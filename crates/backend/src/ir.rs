@@ -936,6 +936,10 @@ enum CallType {
 /// A call signature: parameter types and the result, `void` as its class.
 type Signature = (Vec<CallType>, CallType);
 
+/// The signature of each undefined callee's first call by its symbol's bytes, which codegen declares it by, so two
+/// symbols of one name are one callee.
+type Signatures<'module> = BTreeMap<&'module [u8], Signature>;
+
 /// Checks every rule of the module; the first broken one is the error.
 pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
     let module_error =
@@ -999,7 +1003,7 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
         }
     }
     let layout_hashes: Vec<Vec<u128>> = module.functions.iter().map(IrFunction::layout_hashes).collect();
-    let mut signatures: BTreeMap<SymbolIndex, Signature> = BTreeMap::new();
+    let mut signatures: Signatures<'_> = BTreeMap::new();
     for (function, layouts) in module.functions.iter().zip(&layout_hashes) {
         let _span = harness::probe!("ir.verify", u64::from(function.symbol.0));
         let dominators = Dominators::new(function);
@@ -1161,7 +1165,7 @@ impl Dominators {
     }
 }
 
-impl FunctionVerifier<'_> {
+impl<'module> FunctionVerifier<'module> {
     fn error(&self, instruction: Option<u32>, rule: impl Into<String>) -> VerifyError {
         VerifyError {
             module: self.module.name.clone(),
@@ -1177,8 +1181,8 @@ impl FunctionVerifier<'_> {
         value_type.as_class().is_some() || self.function.layout(value_type).is_some()
     }
 
-    /// A class a value may have across a call or in a parameter: a scalar, never `void` or `b1`, which LLVM holds only
-    /// in branches, R-294.
+    /// A class a value may have across a call or in a parameter: a scalar, never `void` or `b1`, the IR's own
+    /// truth value, which crosses as a `b8`.
     fn crosses_calls(class: Class) -> bool {
         !matches!(class, Class::Void | Class::B1)
     }
@@ -1224,7 +1228,7 @@ impl FunctionVerifier<'_> {
         Ok(())
     }
 
-    fn verify(&self, signatures: &mut BTreeMap<SymbolIndex, Signature>) -> Result<(), VerifyError> {
+    fn verify(&self, signatures: &mut Signatures<'module>) -> Result<(), VerifyError> {
         self.layouts_verify()?;
         let function = self.function;
         if Self::result_type(self.layouts, function.result).is_none() {
@@ -1354,7 +1358,7 @@ impl FunctionVerifier<'_> {
         index: u32,
         instruction: &Instruction,
         block: u32,
-        signatures: &mut BTreeMap<SymbolIndex, Signature>,
+        signatures: &mut Signatures<'module>,
     ) -> Result<(), VerifyError> {
         let [first, second] = instruction.operands;
         let type_word = instruction.type_word;
@@ -1489,13 +1493,20 @@ impl FunctionVerifier<'_> {
                 if self.function.size_align(type_word).is_none() {
                     return fail("a load reads a type with a size");
                 }
-                self.place(index, block, first)
+                self.place(index, block, first)?;
+                if !self.holds(index, block, first, type_word)? {
+                    return fail("a load from an aggregate's value fits the layout's size and alignment");
+                }
+                Ok(())
             }
             Opcode::Store => {
                 if !class.is_some_and(|class| class != Class::Void) {
                     return fail("a store writes a scalar; an aggregate is a copy");
                 }
                 self.place(index, block, first)?;
+                if !self.holds(index, block, first, type_word)? {
+                    return fail("a store to an aggregate's value fits the layout's size and alignment");
+                }
                 if self.operand(index, block, second)? != type_word {
                     return fail("the stored value has the type word's class");
                 }
@@ -1505,8 +1516,13 @@ impl FunctionVerifier<'_> {
                 if type_word.as_layout().is_none() {
                     return fail("a copy moves an aggregate; a scalar is a store");
                 }
-                self.place(index, block, first)?;
-                self.place(index, block, second)
+                for place in [first, second] {
+                    self.place(index, block, place)?;
+                    if !self.holds(index, block, place, type_word)? {
+                        return fail("a copy at an aggregate's value fits the layout's size and alignment");
+                    }
+                }
+                Ok(())
             }
             Opcode::Check | Opcode::Trap => {
                 let Some((_, message)) = self.function.trap(instruction) else {
@@ -1570,7 +1586,7 @@ impl FunctionVerifier<'_> {
                     self.function.list(second).ok_or_else(|| self.error(Some(index), "no argument list"))?;
                 for argument in arguments {
                     if !Self::crosses_calls(self.operand_class(index, block, *argument)?) {
-                        return fail("a C argument is a scalar other than b1; an aggregate needs R-303, P8");
+                        return fail("a C argument is a scalar other than b1; an aggregate needs R-303, P3");
                     }
                 }
                 Ok(())
@@ -1597,6 +1613,14 @@ impl FunctionVerifier<'_> {
         Ok(())
     }
 
+    /// Whether the place `operand`, when it is an aggregate's value, holds a value of `accessed`, a type with a size;
+    /// what a `ptr` points at is not known.
+    fn holds(&self, index: u32, block: u32, operand: u32, accessed: Type) -> Result<bool, VerifyError> {
+        let held = self.function.layout(self.operand(index, block, operand)?);
+        let Some((held, (size, align))) = held.zip(self.function.size_align(accessed)) else { return Ok(true) };
+        Ok(size <= held.size && align <= held.align)
+    }
+
     /// The types the argument list of a nya call crosses as.
     fn arguments(&self, index: u32, block: u32, list: u32) -> Result<Vec<CallType>, VerifyError> {
         let arguments = self.function.list(list).ok_or_else(|| self.error(Some(index), "no argument list"))?;
@@ -1617,7 +1641,7 @@ impl FunctionVerifier<'_> {
         index: u32,
         block: u32,
         instruction: &Instruction,
-        signatures: &mut BTreeMap<SymbolIndex, Signature>,
+        signatures: &mut Signatures<'module>,
     ) -> Result<(), VerifyError> {
         let fail = |rule: &str| Err(self.error(Some(index), rule));
         let callee = SymbolIndex(instruction.operands[0]);
@@ -1642,12 +1666,12 @@ impl FunctionVerifier<'_> {
             return Ok(());
         }
         let signature = (parameters, result);
-        if let Some(earlier) = signatures.get(&callee) {
+        if let Some(earlier) = signatures.get(name) {
             if *earlier != signature {
                 return fail("every call of an undefined callee has one signature");
             }
         } else {
-            signatures.insert(callee, signature);
+            signatures.insert(name, signature);
         }
         Ok(())
     }
@@ -1710,6 +1734,7 @@ impl IrFunction {
         let mut hasher = FunctionHasher { function: self, symbols, layouts, state: Xxh3::new() };
         hasher.symbol(self.symbol);
         hasher.type_word(self.result);
+        hasher.word(self.blocks.len() as u32);
         for block in &self.blocks {
             hasher.word(block.argument_count);
             for argument in 0..block.argument_count {
@@ -1758,6 +1783,8 @@ impl IrFunction {
     }
 }
 
+/// Writes a function's IR to the hash: every run of variable length after its count, so no two functions write one
+/// byte sequence.
 struct FunctionHasher<'function> {
     function: &'function IrFunction,
     symbols: &'function Symbols,
@@ -1803,6 +1830,7 @@ impl FunctionHasher<'_> {
             Opcode::Const => {
                 if let Some(constant) = self.function.constant(first) {
                     self.word(constant.byte_count);
+                    self.word(constant.relocations.len() as u32);
                     for (bytes, used) in constant.chunks() {
                         self.state.update(&bytes[..used]);
                     }
@@ -1818,7 +1846,9 @@ impl FunctionHasher<'_> {
                 } else {
                     self.word(first);
                 }
-                for argument in self.function.list(second).unwrap_or_default() {
+                let arguments = self.function.list(second).unwrap_or_default();
+                self.word(arguments.len() as u32);
+                for argument in arguments {
                     self.word(*argument);
                 }
             }
@@ -1826,6 +1856,7 @@ impl FunctionHasher<'_> {
                 self.word(first);
                 if let Some((kind, message)) = self.function.trap(instruction) {
                     self.word(kind as u32);
+                    self.word(u32::from(message.is_some()));
                     message.into_iter().for_each(|message| self.symbol(message));
                 }
             }
@@ -1833,7 +1864,9 @@ impl FunctionHasher<'_> {
                 if instruction.opcode != Opcode::Jump {
                     self.word(first);
                 }
-                for edge in self.function.edges(instruction).unwrap_or_default() {
+                let edges = self.function.edges(instruction).unwrap_or_default();
+                self.word(edges.len() as u32);
+                for edge in edges {
                     self.word(edge.block);
                     self.word(edge.arguments.len() as u32);
                     edge.arguments.iter().for_each(|argument| self.word(*argument));

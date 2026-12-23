@@ -72,8 +72,8 @@ enum Aggregate {
     Union(Class),
 }
 
-/// What a parameter or argument is, so a caller passes what its callee takes: the layout of an aggregate is the
-/// function's own, and agrees with the callee's by its contents.
+/// What a parameter, an argument or a result is, so a caller passes what its callee takes: the layout of an aggregate
+/// is the function's own, and agrees with the callee's by its contents.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Shape {
     Scalar(Class),
@@ -277,40 +277,28 @@ impl Generator<'_> {
         let symbol = self.symbols.add(SymbolKind::Function, format!("{module_name}.f{index}").as_bytes());
         let parameter_count = self.below(PARAMETERS_MAX + 1);
         let shapes: Vec<Shape> = (0..parameter_count).map(|_| self.shape()).collect();
-        // A layout parameter names the function's layouts in their order of first use, added once the builder is.
-        self.layouts.clear();
-        let mut parameter_layouts: Vec<Aggregate> = Vec::new();
-        let parameters: Vec<Type> = shapes
-            .iter()
-            .map(|shape| match shape {
-                Shape::Scalar(class) => Type::class(*class),
-                Shape::Aggregate(aggregate) => {
-                    let index = parameter_layouts.iter().position(|layout| layout == aggregate).unwrap_or_else(|| {
-                        parameter_layouts.push(*aggregate);
-                        parameter_layouts.len() - 1
-                    });
-                    Type::layout(index as u32)
-                }
-            })
-            .collect();
         let result = match self.below(3) {
             0 => None,
             1 if self.with_blocks => Some(self.shape()),
             _ => Some(Shape::Scalar(self.scalar_class())),
         };
-        let result_type = match result {
-            None => Type::VOID,
-            Some(Shape::Scalar(class)) => Type::class(class),
-            Some(Shape::Aggregate(aggregate)) => {
-                let known = parameter_layouts.iter().position(|layout| *layout == aggregate);
-                Type::layout(known.unwrap_or_else(|| {
-                    parameter_layouts.push(aggregate);
-                    parameter_layouts.len() - 1
-                }) as u32)
+        // A signature names the function's layouts in their order of first use, added once the builder is.
+        self.layouts.clear();
+        let mut signature_layouts: Vec<Aggregate> = Vec::new();
+        let mut type_of = |shape: Shape| match shape {
+            Shape::Scalar(class) => Type::class(class),
+            Shape::Aggregate(aggregate) => {
+                let index = signature_layouts.iter().position(|layout| *layout == aggregate).unwrap_or_else(|| {
+                    signature_layouts.push(aggregate);
+                    signature_layouts.len() - 1
+                });
+                Type::layout(index as u32)
             }
         };
+        let parameters: Vec<Type> = shapes.iter().map(|shape| type_of(*shape)).collect();
+        let result_type = result.map_or(Type::VOID, &mut type_of);
         let mut builder = FunctionBuilder::new(symbol, &parameters, result_type);
-        for aggregate in parameter_layouts {
+        for aggregate in signature_layouts {
             self.layout_of(&mut builder, aggregate);
         }
         let mut pool: Vec<Typed> = parameters
@@ -618,7 +606,11 @@ impl Generator<'_> {
             self.external_count += 1;
             let count = self.below(PARAMETERS_MAX + 1);
             let parameters = (0..count).map(|_| self.shape()).collect();
-            let result = if self.below(2) == 0 { None } else { Some(Shape::Scalar(self.scalar_class())) };
+            let result = match self.below(2) {
+                0 => None,
+                _ if self.with_blocks => Some(self.shape()),
+                _ => Some(Shape::Scalar(self.scalar_class())),
+            };
             (symbol, parameters, result)
         };
         let arguments: Vec<Value> =

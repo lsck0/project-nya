@@ -14,6 +14,7 @@
 //! the kinds `checks = .off` removes, never as an assumption, R-121.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,19 +26,23 @@ use backend::ir::opcode::{Opcode, TrapKind};
 use backend::ir::{
     Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
 };
+use harness::NotSupported;
 use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
 use harness::sim::{Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, files_remove, seeded_run};
 use harness::trace::chrome_counter_total;
 
+use fuzz::differential::clang_version_check;
 use fuzz::generate_ir::{hello_module, module_random, module_random_blocks, string_constant, string_layout};
 
 use crate::{
-    PROGRAM_DIRECTORY, arguments, console_events, executable_run, llvm_dump, llvm_dump_of, module_run,
-    platform_real_captured, program_build, program_run, program_write,
+    BUILD_DIRECTORY, PROGRAM_DIRECTORY, arguments, console_events, executable_run, llc_run, llvm_dump, llvm_dump_of,
+    module_run, platform_real_captured, program_build, program_run, program_write,
 };
 
 const GENERATED_SEED: Seed = Seed(0x0063_6f64_6567_656e);
 const FUNCTIONS_PER_MODULE_MAX: u64 = 6;
+/// How many generated modules run through `llc` on each target.
+const FASTISEL_MODULES: usize = 24;
 const THREAD_COUNTS: &[usize] = &[1, 2, 8];
 /// What no emitted module may carry, R-348; `notail` is matched apart, since it contains no flag.
 const POISON_FLAGS: &[&str] =
@@ -45,6 +50,13 @@ const POISON_FLAGS: &[&str] =
 
 fn options_with_text() -> CodegenOptions {
     CodegenOptions { verify: true, text: true, ..CodegenOptions::host() }
+}
+
+/// `options_with_text` for the target `triple`.
+fn options_for(triple: &str) -> CodegenOptions {
+    let mut options = options_with_text();
+    options.target.triple = triple.to_owned();
+    options
 }
 
 fn generate_one(module: Module) -> Result<Object, CodegenError> {
@@ -270,7 +282,28 @@ fn text_scan(object: &Object) -> Result<(), String> {
     if ordinary_tail {
         return Err(format!("module `{}` marks an ordinary call tail", object.name));
     }
+    if let Some(violation) = shape_violations(text).iter().find(|violation| words(violation).contains(&"i1")) {
+        return Err(format!("module `{}` holds {violation}", object.name));
+    }
+    if let Some(prototype) = narrow_prototypes(text).first() {
+        return Err(format!("module `{}` holds a nya prototype with a narrow integer: {prototype}", object.name));
+    }
     Ok(())
+}
+
+/// The definitions and declarations of nya functions, whose symbols hold a `.` in these tests, that take or return an
+/// integer under 32 bits, which FastISel lowers in no prototype, R-294.
+fn narrow_prototypes(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.starts_with("define ") || line.starts_with("declare "))
+        .filter(|line| {
+            let (start, open) = applied_name(line, 0).expect("a declaration names its function");
+            let name = name_text(&line[start..open]);
+            name.contains('.')
+                && !name.starts_with("llvm.")
+                && words(line).iter().any(|word| matches!(*word, "i1" | "i8" | "i16"))
+        })
+        .collect()
 }
 
 fn random_ir_case(seed: Seed) -> Result<(), String> {
@@ -293,16 +326,23 @@ fn codegen_random_ir_never_panics() {
 }
 
 /// What the generator must reach for the property test to cover codegen's aggregate paths: a layout parameter, a call
-/// passing an aggregate, and a field of a `ptr` and of an aggregate parameter.
+/// passing an aggregate, a field of a `ptr` and of an aggregate parameter, and an aggregate result, one that holds a
+/// `b1` among them, defined and called.
 #[test]
-fn generated_ir_reaches_aggregate_parameters_arguments_and_places() {
+fn generated_ir_reaches_aggregate_parameters_arguments_places_and_results() {
+    let (mut results, mut flag_results, mut called_results) = (0, 0, 0);
     let (mut parameters, mut arguments, mut pointer_fields, mut parameter_fields) = (0, 0, 0, 0);
     for seed in 0..64 {
         let mut random = Random::from_seed(Seed(seed));
-        let module = module_random(&mut random, "generated", FUNCTIONS_PER_MODULE_MAX);
+        let module = module_random_blocks(&mut random, "generated", FUNCTIONS_PER_MODULE_MAX);
         for function in &module.functions {
             let is_aggregate =
                 |value| function.value_type(value).is_some_and(|value_type| value_type.as_layout().is_some());
+            if let Some(layout) = function.layout(function.result) {
+                results += 1;
+                let mut fields = (0..layout.field_count).filter_map(|index| function.field(layout, index));
+                flag_results += usize::from(fields.any(|field| field.field_type == Type::class(Class::B1)));
+            }
             parameters +=
                 function.parameters().iter().filter(|parameter| Type(**parameter).as_layout().is_some()).count();
             for instruction in &function.instructions {
@@ -311,6 +351,7 @@ fn generated_ir_reaches_aggregate_parameters_arguments_and_places() {
                     Opcode::Call => {
                         let list = function.list(second).unwrap_or_default();
                         arguments += list.iter().filter(|argument| is_aggregate(Value(**argument))).count();
+                        called_results += usize::from(instruction.type_word.as_layout().is_some());
                     }
                     Opcode::Field if function.value_type(Value(first)) == Some(Type::class(Class::Pointer)) => {
                         pointer_fields += 1;
@@ -327,6 +368,643 @@ fn generated_ir_reaches_aggregate_parameters_arguments_and_places() {
     assert!(arguments > 0, "no aggregate argument");
     assert!(pointer_fields > 0, "no field of a ptr");
     assert!(parameter_fields > 0, "no field of an aggregate parameter");
+    assert!(results > flag_results && flag_results > 0, "{results} aggregate results, {flag_results} with a b1");
+    assert!(called_results > 0, "no call returning an aggregate");
+}
+
+// ------------------------------------------------------------------------------- every scalar row through FastISel
+
+/// Functions named `rows.<row>_<class>` appended to one module.
+struct RowsModule {
+    symbols: Symbols,
+    functions: Vec<IrFunction>,
+}
+
+impl RowsModule {
+    fn function(
+        &mut self,
+        name: &str,
+        parameters: &[Type],
+        result: Type,
+        body: impl FnOnce(&mut FunctionBuilder, &mut Symbols) -> Value,
+    ) {
+        let symbol = self.symbols.add(SymbolKind::Function, format!("rows.{name}").as_bytes());
+        let mut builder = FunctionBuilder::new(symbol, parameters, result);
+        let returned = body(&mut builder, &mut self.symbols);
+        builder.return_value(Some(returned));
+        self.functions.push(builder.finish());
+    }
+}
+
+/// The type a value of `class` crosses a nya call as: a `b1`, which crosses none, as a `b8`.
+fn crossing(class: Class) -> Type {
+    Type::class(if class == Class::B1 { Class::B8 } else { class })
+}
+
+/// The parameter at `index`, of `crossing(class)`, as a value of `class`.
+fn crossed(builder: &mut FunctionBuilder, class: Class, index: u32) -> Value {
+    let parameter = builder.parameter(index);
+    if class == Class::B1 { builder.unary(Opcode::Convert, Type::class(class), parameter) } else { parameter }
+}
+
+/// `value` of `class` as the result a function of `crossing(class)` returns.
+fn crossing_value(builder: &mut FunctionBuilder, class: Class, value: Value) -> Value {
+    if class == Class::B1 { builder.unary(Opcode::Convert, crossing(class), value) } else { value }
+}
+
+/// Every row of the opcode table over every class of 64 bits or fewer it takes, one function each, its operands the
+/// function's parameters and its value the result, so each class but `b1` also crosses a nya and a C call both ways;
+/// the match names every opcode, so a row added to the table is a row here or says why it is none. A shift also takes a
+/// constant count below, at and past the width, which LLVM folds into the shift. The 128-bit classes
+/// are no register's, so R-294's lowering is not asked of them.
+fn scalar_rows_module() -> Module {
+    let mut rows = RowsModule { symbols: Symbols::default(), functions: Vec::new() };
+    let classes = Class::ALL.iter().copied().filter(|class| *class != Class::Void && class.bits() <= 64);
+    let classes: Vec<Class> = classes.collect();
+    let (b1, pointer) = (Type::class(Class::B1), Type::class(Class::Pointer));
+    for &class in &classes {
+        let (class_type, crossed_type, name) = (Type::class(class), crossing(class), class.name());
+        for opcode in Opcode::ALL.iter().copied() {
+            let row = format!("{opcode}_{name}");
+            match opcode {
+                Opcode::Const => rows.function(&row, &[], crossed_type, |builder, symbols| {
+                    let value = if class == Class::Pointer {
+                        let text = symbols.add(SymbolKind::Text, b"rows");
+                        builder.address(text)
+                    } else {
+                        builder.integer(class, 1)
+                    };
+                    crossing_value(builder, class, value)
+                }),
+                Opcode::Add
+                | Opcode::Sub
+                | Opcode::Mul
+                | Opcode::AddWrap
+                | Opcode::SubWrap
+                | Opcode::MulWrap
+                | Opcode::Div
+                | Opcode::Rem
+                | Opcode::Shl
+                | Opcode::Shr
+                | Opcode::And
+                | Opcode::Or
+                | Opcode::Xor => {
+                    if class.is_integer() || (opcode.is_bitwise() && class == Class::B1) {
+                        rows.function(&row, &[crossed_type, crossed_type], crossed_type, |builder, _| {
+                            let (left, right) = (crossed(builder, class, 0), crossed(builder, class, 1));
+                            let value = builder.binary(opcode, class_type, left, right);
+                            crossing_value(builder, class, value)
+                        });
+                    }
+                    if opcode.is_shift() && class.is_integer() {
+                        for (place, count) in [("in", class.bits() - 1), ("at", class.bits()), ("past", 215)] {
+                            rows.function(&format!("{row}_{place}_width"), &[class_type], class_type, |builder, _| {
+                                let count = builder.integer(Class::U32, u128::from(count));
+                                builder.binary(opcode, class_type, builder.parameter(0), count)
+                            });
+                        }
+                    }
+                }
+                Opcode::Not => {
+                    if class.is_integer() || class == Class::B1 {
+                        rows.function(&row, &[crossed_type], crossed_type, |builder, _| {
+                            let operand = crossed(builder, class, 0);
+                            let value = builder.unary(opcode, class_type, operand);
+                            crossing_value(builder, class, value)
+                        });
+                    }
+                }
+                Opcode::AddOverflow | Opcode::SubOverflow | Opcode::MulOverflow => {
+                    if class.is_integer() {
+                        let bytes = class.bytes();
+                        rows.function(&row, &[class_type, class_type], Type::layout(0), |builder, _| {
+                            let fields = [(0, class_type), (u64::from(bytes), b1)];
+                            let tuple = builder.layout_add(u64::from(bytes) * 2, bytes, &fields);
+                            builder.binary(opcode, tuple, builder.parameter(0), builder.parameter(1))
+                        });
+                    }
+                }
+                Opcode::CompareEq
+                | Opcode::CompareNe
+                | Opcode::CompareLt
+                | Opcode::CompareLe
+                | Opcode::CompareGt
+                | Opcode::CompareGe => {
+                    if class.is_integer() || matches!(opcode, Opcode::CompareEq | Opcode::CompareNe) {
+                        rows.function(&row, &[crossed_type, crossed_type], crossing(Class::B1), |builder, _| {
+                            let (left, right) = (crossed(builder, class, 0), crossed(builder, class, 1));
+                            let truth = builder.compare(opcode, left, right);
+                            crossing_value(builder, Class::B1, truth)
+                        });
+                    }
+                }
+                Opcode::Convert | Opcode::ConvertWrap => {
+                    for &target in &classes {
+                        let taken = if opcode == Opcode::Convert {
+                            class.is_bit_pattern() && target.is_bit_pattern()
+                        } else {
+                            class.is_integer() && target.is_integer() && target.bits() < class.bits()
+                        };
+                        if taken {
+                            let row = format!("{row}_{}", target.name());
+                            rows.function(&row, &[crossed_type], crossing(target), |builder, _| {
+                                let operand = crossed(builder, class, 0);
+                                let value = builder.unary(opcode, Type::class(target), operand);
+                                crossing_value(builder, target, value)
+                            });
+                        }
+                    }
+                }
+                Opcode::Field => rows.function(&row, &[pointer], pointer, |builder, _| {
+                    let bytes = class.bytes();
+                    let fields = [(0, class_type), (u64::from(bytes), class_type)];
+                    let layout = builder.layout_add(u64::from(bytes) * 2, bytes, &fields);
+                    builder.field(layout, builder.parameter(0), 1)
+                }),
+                Opcode::Load => rows.function(&row, &[pointer], crossed_type, |builder, _| {
+                    let value = builder.load(class_type, builder.parameter(0));
+                    crossing_value(builder, class, value)
+                }),
+                Opcode::Local | Opcode::Store => rows.function(&row, &[crossed_type], pointer, |builder, _| {
+                    let value = crossed(builder, class, 0);
+                    let slot = builder.local(class_type);
+                    if opcode == Opcode::Store {
+                        builder.store(class_type, slot, value);
+                    }
+                    slot
+                }),
+                Opcode::Element => rows.function(&row, &[pointer, Type::class(Class::U64)], pointer, |builder, _| {
+                    builder.element(class_type, builder.parameter(0), builder.parameter(1))
+                }),
+                Opcode::Copy => rows.function(&row, &[pointer, pointer], pointer, |builder, _| {
+                    let bytes = class.bytes();
+                    let fields = [(0, class_type), (u64::from(bytes), class_type)];
+                    let layout = builder.layout_add(u64::from(bytes) * 2, bytes, &fields);
+                    let (to, from) = (builder.parameter(0), builder.parameter(1));
+                    builder.copy(layout, to, from);
+                    to
+                }),
+                // An edge passes no `b1`, so a block's argument is of the crossing type, as a call's is.
+                Opcode::Check | Opcode::Trap | Opcode::Jump | Opcode::Branch => {
+                    rows.function(&row, &[crossed_type, crossed_type], crossed_type, |builder, _| {
+                        let (left, right) = (builder.parameter(0), builder.parameter(1));
+                        let (first, second) = (crossed(builder, class, 0), crossed(builder, class, 1));
+                        let holds = builder.compare(Opcode::CompareEq, first, second);
+                        match opcode {
+                            Opcode::Check => {
+                                builder.check(holds, TrapKind::Overflow, None);
+                                left
+                            }
+                            Opcode::Trap => {
+                                let (done, failed) = (builder.label(), builder.label());
+                                builder.branch(holds, (done.block(), &[]), (failed.block(), &[]));
+                                builder.label_begin(failed, &[]);
+                                builder.trap(TrapKind::Overflow, None);
+                                builder.label_begin(done, &[]);
+                                left
+                            }
+                            Opcode::Jump => {
+                                let done = builder.label();
+                                builder.jump(done.block(), &[left]);
+                                builder.label_begin(done, &[crossed_type]);
+                                builder.argument(0)
+                            }
+                            _ => {
+                                let done = builder.label();
+                                builder.branch(holds, (done.block(), &[left]), (done.block(), &[right]));
+                                builder.label_begin(done, &[crossed_type]);
+                                builder.argument(0)
+                            }
+                        }
+                    });
+                }
+                Opcode::Switch => {
+                    if class.is_integer() || class == Class::B8 {
+                        rows.function(&row, &[class_type], class_type, |builder, _| {
+                            let scrutinee = builder.parameter(0);
+                            let (zero, done) = (builder.integer(class, 0), builder.label());
+                            let cases = [(0, done.block(), &[scrutinee][..]), (1, done.block(), &[zero])];
+                            builder.switch(scrutinee, (done.block(), &[zero]), &cases);
+                            builder.label_begin(done, &[class_type]);
+                            builder.argument(0)
+                        });
+                    }
+                }
+                Opcode::CallValue => {
+                    if class != Class::B1 {
+                        rows.function(&row, &[pointer, class_type], class_type, |builder, _| {
+                            builder.call_value(builder.parameter(0), class_type, &[builder.parameter(1)])
+                        });
+                    }
+                }
+                Opcode::Call | Opcode::CallC => {
+                    if class != Class::B1 {
+                        rows.function(&row, &[class_type], class_type, |builder, symbols| {
+                            let argument = builder.parameter(0);
+                            if opcode == Opcode::Call {
+                                let callee = symbols.add(SymbolKind::Function, format!("other.{name}").as_bytes());
+                                return builder.call(callee, class_type, &[argument]);
+                            }
+                            let callee = symbols.add(SymbolKind::CFunction, format!("c_{name}").as_bytes());
+                            let address = builder.address(callee);
+                            builder.call_c(address, class_type, &[argument])
+                        });
+                    }
+                }
+                // The end of every function above.
+                Opcode::Return => {}
+            }
+        }
+    }
+    Module { name: "rows".to_owned(), symbols: rows.symbols, functions: rows.functions, entry: None }
+}
+
+/// The remarks `llc` writes for `module`'s IR on `triple` as codegen writes it, one a FastISel fallback, each with the
+/// text of the function it names.
+fn fastisel_fallbacks(platform: &Platform, triple: &str, module: Module) -> Vec<(String, String)> {
+    let results = modules_generate(&ThreadExecutor::new(1), vec![Arc::new(module)], &options_for(triple));
+    let mut fallbacks = Vec::new();
+    for result in results {
+        let object = result.unwrap_or_else(|error| panic!("the module generates for {triple}: {error}"));
+        let text = object.text.expect("text was asked");
+        let path = Path::new(BUILD_DIRECTORY).join("fastisel").join(format!("{triple}.{}.ll", object.name));
+        platform.files.write(&path, text.as_bytes()).expect("the IR writes");
+        let mut words = arguments(&["-O0", "-fast-isel", "-global-isel=0", "-relocation-model=pic"]);
+        words.extend(arguments(&["-pass-remarks-missed=sdagisel", "-o", "/dev/null", &path.to_string_lossy()]));
+        for remark in llc_run(platform, words).lines().filter(|line| line.contains("FastISel")) {
+            let (_, named) = remark.rsplit_once("(in function: ").expect("a remark names its function");
+            let name = named.trim_end_matches(')');
+            let start = text.find(&format!("@{name}(ptr %0")).expect("the named function is defined");
+            let start = text[..start].rfind("define ").expect("a definition");
+            let end = start + text[start..].find("\n}").expect("the function ends");
+            fallbacks.push((remark.to_owned(), text[start..end].to_owned()));
+        }
+    }
+    fallbacks
+}
+
+/// Whether the terminator `remark` names enters a block of `function` that takes a 128-bit argument.
+fn enters_wide_block(remark: &str, function: &str) -> bool {
+    remark.contains("missed terminator")
+        && remark.split("label %").skip(1).any(|rest| {
+            let label = rest.split([',', ' ']).next().unwrap_or_default();
+            let block = function.split_once(&format!("\n{label}:")).map(|(_, block)| block).unwrap_or_default();
+            block.lines().skip(1).take_while(|line| line.contains(" = phi ")).any(|line| line.contains(" = phi i128 "))
+        })
+}
+
+const FASTISEL_TRIPLES: [(&str, usize); 2] = [("x86_64-unknown-linux-gnu", 6), ("aarch64-unknown-linux-gnu", 8)];
+
+/// No scalar row falls back from FastISel to SelectionDAG on `x86_64` and `aarch64`, over every module of the rows as
+/// codegen writes it, a prototype's narrow integers included; `llc` reports each fallback as a remark. What still
+/// falls back, `wasm64`'s rows, every row over a 128-bit class and parameters past the registers, is TODO.md's question
+/// on R-294.
+#[test]
+fn every_scalar_row_selects_through_fastisel_without_a_fallback() {
+    let platform = Platform::real();
+    for (triple, _) in FASTISEL_TRIPLES {
+        let fallbacks: Vec<String> =
+            fastisel_fallbacks(&platform, triple, scalar_rows_module()).into_iter().map(|(remark, _)| remark).collect();
+        assert!(fallbacks.is_empty(), "{} fallbacks on {triple}: {fallbacks:#?}", fallbacks.len());
+    }
+}
+
+/// The two shapes COMPILER_SPEC lists after R-294 are all that falls back on `x86_64` and `aarch64`, over generated IR
+/// whose operands are often constants: an instruction over a 128-bit value, the branch on its `i1` or a jump passing it
+/// to a block, and the argument lowering of a function with more parameters than the target's integer registers.
+#[test]
+fn generated_ir_falls_back_only_on_the_listed_shapes() {
+    let platform = Platform::real();
+    let mut random = Random::from_seed(GENERATED_SEED);
+    for index in 0..FASTISEL_MODULES {
+        let generate = if index.is_multiple_of(2) { module_random } else { module_random_blocks };
+        let module = generate(&mut random, &format!("generated{index}"), FUNCTIONS_PER_MODULE_MAX);
+        for (triple, registers) in FASTISEL_TRIPLES {
+            for (remark, function) in fastisel_fallbacks(&platform, triple, module.clone()) {
+                let header = function.lines().next().unwrap_or_default();
+                let parameters = header.split_once('(').map_or(0, |(_, rest)| rest.split(',').count());
+                let condition = remark.split_once("br i1 ").and_then(|(_, rest)| rest.split(',').next());
+                let condition = condition.map(|name| format!("  {name} = "));
+                let listed = remark.contains("i128")
+                    || enters_wide_block(&remark, &function)
+                    || (remark.contains("lower all arguments") && parameters > registers)
+                    || condition.is_some_and(|start| {
+                        function.lines().any(|line| line.starts_with(&start) && line.contains("i128"))
+                    });
+                assert!(listed, "an unlisted fallback on {triple}: {remark}\n{function}");
+            }
+        }
+    }
+}
+
+fn target_object(triple: &str, module: Module) -> Result<Object, CodegenError> {
+    module_generate(&Arc::new(module), &options_for(triple))
+}
+
+/// A function calling C's `write` with each of `results` as the call's result class, over one descriptor, start and
+/// count.
+fn write_calls_module(results: &[Class]) -> Module {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.write_all");
+    let write = symbols.add(SymbolKind::CFunction, b"write");
+    let parameters = [Class::S32, Class::Pointer, Class::U64].map(Type::class);
+    let mut builder = FunctionBuilder::new(symbol, &parameters, Type::VOID);
+    let address = builder.address(write);
+    for result in results {
+        let words = [builder.parameter(0), builder.parameter(1), builder.parameter(2)];
+        builder.call_c(address, Type::class(*result), &words);
+    }
+    builder.return_value(None);
+    Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
+}
+
+#[test]
+fn wasm64_declares_a_c_function_by_its_calls_signature_and_refuses_two() {
+    let triple = "wasm64-unknown-unknown";
+    let object = target_object(triple, write_calls_module(&[Class::S64, Class::S64])).expect("one signature");
+    let text = object.text.expect("text was asked");
+    assert!(text.contains("declare i64 @write(i32, ptr, i64)"), "{text}");
+    let thunk = b"bitcast";
+    assert!(
+        !object.bytes.windows(thunk.len()).any(|window| window == thunk),
+        "LLVM wrote a thunk that drops arguments"
+    );
+    let error = target_object(triple, write_calls_module(&[Class::S64, Class::S32])).expect_err("two signatures");
+    assert!(error.to_string().contains("`write`"), "{error}");
+    let mut uncalled = write_calls_module(&[]);
+    uncalled.name = "uncalled".to_owned();
+    let error = target_object(triple, uncalled).expect_err("no call states the signature");
+    assert!(error.to_string().contains("`write`"), "{error}");
+    let native = target_object("x86_64-unknown-linux-gnu", write_calls_module(&[Class::S64, Class::S32]));
+    assert!(native.is_ok(), "a native call reads no declaration: {native:?}");
+}
+
+/// A nya function of another file module is typed on `wasm64` by the module's calls of it, wherever its address stands,
+/// and one whose address alone the module names is refused, since its import would not be the definition's type.
+#[test]
+fn wasm64_declares_a_nya_function_by_its_calls_signature_and_refuses_none() {
+    let module = |is_called: bool| {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.caller");
+        let other = symbols.add(SymbolKind::Function, b"other.callee");
+        let mut builder = FunctionBuilder::new(symbol, &[Type::class(Class::U64)], Type::class(Class::Pointer));
+        let address = builder.address(other);
+        if is_called {
+            let argument = builder.parameter(0);
+            builder.call(other, Type::class(Class::U8), &[argument]);
+        }
+        builder.return_value(Some(address));
+        Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
+    };
+    for triple in ["wasm64-unknown-unknown", "x86_64-unknown-linux-gnu"] {
+        let object = target_object(triple, module(true)).expect("one signature");
+        let text = object.text.expect("text was asked");
+        assert!(text.contains("declare i32 @other.callee(ptr, i64)"), "{text}");
+        assert!(text.contains("call i32 @other.callee(ptr %0, i64 %1)"), "{text}");
+        let thunk = b"bitcast";
+        assert!(!object.bytes.windows(thunk.len()).any(|window| window == thunk), "LLVM wrote a thunk");
+    }
+    let error = target_object("wasm64-unknown-unknown", module(false)).expect_err("no call states the signature");
+    assert!(error.to_string().contains("`other.callee`"), "{error}");
+    let native = target_object("x86_64-unknown-linux-gnu", module(false));
+    assert!(native.is_ok(), "a native address needs no type: {native:?}");
+}
+
+/// The same holds for an address anywhere in an aggregate constant, here behind a string literal's.
+#[test]
+fn a_nya_function_addressed_inside_an_aggregate_is_called_with_its_own_signature() {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.caller");
+    let text = symbols.add(SymbolKind::Text, b"hi");
+    let other = symbols.add(SymbolKind::Function, b"other.callee");
+    let (byte, pointer) = (Type::class(Class::U8), Type::class(Class::Pointer));
+    let mut builder = FunctionBuilder::new(symbol, &[Type::class(Class::U64)], byte);
+    let layout = builder.layout_add(16, 8, &[(0, pointer), (8, pointer)]);
+    builder.constant(layout, &[0; 16], &[(0, text), (8, other)]);
+    let argument = builder.parameter(0);
+    let called = builder.call(other, byte, &[argument]);
+    builder.return_value(Some(called));
+    let module = Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None };
+    for triple in ["wasm64-unknown-unknown", "x86_64-unknown-linux-gnu"] {
+        let object = target_object(triple, module.clone()).expect("one signature");
+        let text = object.text.expect("text was asked");
+        assert!(text.contains("declare i32 @other.callee(ptr, i64)"), "{text}");
+        assert!(text.contains("call i32 @other.callee(ptr %0, i64 %1)"), "{text}");
+    }
+}
+
+/// A C function's signature is its file module's, wherever the split into LLVM modules falls: on `wasm64` a call in one
+/// part types an address another part takes, and two calls that disagree are refused from two parts as from one.
+#[test]
+fn wasm64_types_a_c_function_over_every_part_of_a_split_module() {
+    let split = |first: Option<Class>, last: Class| {
+        let mut symbols = Symbols::default();
+        let write = symbols.add(SymbolKind::CFunction, b"write");
+        let functions = (0..=MODULE_FUNCTIONS_MAX)
+            .map(|index| {
+                let symbol = symbols.add(SymbolKind::Function, format!("split.f{index:03}").as_bytes());
+                let mut builder = FunctionBuilder::new(symbol, &[], Type::VOID);
+                let result = if index == 0 { first } else { Some(last) };
+                if index == 0 || index == MODULE_FUNCTIONS_MAX {
+                    let address = builder.address(write);
+                    if let Some(result) = result {
+                        builder.call_c(address, Type::class(result), &[]);
+                    }
+                }
+                builder.return_value(None);
+                builder.finish()
+            })
+            .collect();
+        let module = Module { name: "split".to_owned(), symbols, functions, entry: None };
+        let options = options_for("wasm64-unknown-unknown");
+        let results = modules_generate(&ThreadExecutor::new(2), vec![Arc::new(module)], &options);
+        assert_eq!(results.len(), 2, "the module splits in two");
+        results
+    };
+    for result in split(None, Class::S64) {
+        let text = result.expect("the other part's call types the address").text.expect("text was asked");
+        assert!(text.contains("declare i64 @write()"), "{text}");
+    }
+    for result in split(Some(Class::S64), Class::S32) {
+        let error = result.expect_err("two parts disagree");
+        assert!(error.to_string().contains("`write`"), "{error}");
+    }
+}
+
+/// A triple of each target row of R-012.
+const C_TRIPLES: [&str; 9] = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "riscv64-unknown-linux-gnu",
+    "x86_64-linux-android",
+    "aarch64-linux-android",
+    "riscv64-linux-android",
+    "x86_64-pc-windows-gnu",
+    "aarch64-pc-windows-gnu",
+    "wasm64-unknown-unknown",
+];
+
+/// Whether codegen refuses `class` in a C call on `triple` until clang's classifier lowers it, R-303.
+fn c_call_refused(class: Class, triple: &str) -> bool {
+    class.bits() == 128 && triple == "x86_64-pc-windows-gnu"
+}
+
+fn c_type_name(class: Class) -> &'static str {
+    match class {
+        Class::B8 => "_Bool",
+        Class::U8 => "unsigned char",
+        Class::S8 => "signed char",
+        Class::U16 => "unsigned short",
+        Class::S16 => "short",
+        Class::U32 => "unsigned",
+        Class::S32 => "int",
+        Class::U64 => "unsigned long long",
+        Class::S64 => "long long",
+        Class::U128 => "unsigned __int128",
+        Class::S128 => "__int128",
+        Class::Pointer => "void *",
+        Class::Void | Class::B1 => panic!("no C parameter has the class {}", class.name()),
+    }
+}
+
+/// C calls in nya IR and the same calls in C, one function per class in `classes`: a C function taking the class past
+/// the registers and returning it, then one taking that result in a register and on the stack among 64-bit words; and
+/// one function taking every class in turn. An integer argument has every bit set, so its upper bits show who
+/// widens it.
+fn c_calls_module(classes: &[Class]) -> (Module, String) {
+    const WORDS: usize = 9;
+    let mut symbols = Symbols::default();
+    let mut functions = Vec::new();
+    let mut source = String::new();
+    let argument = |builder: &mut FunctionBuilder, class: Class| match class {
+        Class::Pointer => (builder.parameter(0), "pointer".to_owned()),
+        Class::B8 => (builder.integer(class, 1), "1".to_owned()),
+        _ => (builder.integer(class, u128::MAX >> (128 - class.bits())), format!("({})-1", c_type_name(class))),
+    };
+    let mut caller = |name: &str, first: &[Class], result: Class, word_count: usize| {
+        let symbol = symbols.add(SymbolKind::Function, format!("unit.{name}").as_bytes());
+        let give = symbols.add(SymbolKind::CFunction, format!("give_{name}").as_bytes());
+        let take = symbols.add(SymbolKind::CFunction, format!("take_{name}").as_bytes());
+        let mut builder = FunctionBuilder::new(symbol, &[Type::class(Class::Pointer)], Type::VOID);
+        let (values, texts): (Vec<Value>, Vec<String>) =
+            first.iter().map(|class| argument(&mut builder, *class)).unzip();
+        let address = builder.address(give);
+        let given = builder.call_c(address, Type::class(result), &values);
+        let word = builder.integer(Class::U64, 7);
+        // clang keeps a `_Bool` as an `i1`, which it masks out of the byte a call returned; nya keeps the byte.
+        let passed = if result == Class::B8 { builder.integer(result, 1) } else { given };
+        let mut taken = vec![word; word_count + 2];
+        taken[0] = passed;
+        taken[word_count + 1] = passed;
+        let address = builder.address(take);
+        builder.call_c(address, Type::VOID, &taken);
+        builder.return_value(None);
+        functions.push(builder.finish());
+        let passed = if result == Class::B8 { "1" } else { "given" };
+        let (result, words) = (c_type_name(result), "unsigned long long, ".repeat(word_count));
+        let types: Vec<&str> = first.iter().map(|class| c_type_name(*class)).collect();
+        writeln!(source, "{result} give_{name}({});", types.join(", ")).expect("a String writes");
+        writeln!(source, "void take_{name}({result}, {words}{result});").expect("a String writes");
+        writeln!(source, "void {name}(void *context, void *pointer) {{").expect("a String writes");
+        writeln!(source, "    {result} given = give_{name}({});", texts.join(", ")).expect("a String writes");
+        writeln!(source, "    take_{name}({passed}, {}{passed});\n}}", "7, ".repeat(word_count))
+            .expect("a String writes");
+    };
+    for class in classes {
+        caller(&format!("each_{}", class.name()), &[*class; 10], *class, WORDS);
+    }
+    caller("mixed", &[classes, classes].concat(), Class::U64, WORDS);
+    (Module { name: "unit".to_owned(), symbols, functions, entry: None }, source)
+}
+
+/// The instructions of each function clang writes for `input`, a C or an IR file, at `-O2` on `triple`, directives,
+/// labels and comments left out.
+fn clang_instructions(platform: &Platform, triple: &str, input: &Path) -> BTreeMap<String, Vec<String>> {
+    let output = input.with_extension(format!("{}.s", input.extension().unwrap_or_default().to_string_lossy()));
+    let mut words = arguments(&["-S", "-O2", "-ffreestanding", "-fno-builtin", "-fno-optimize-sibling-calls"]);
+    words.extend(arguments(&["-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-Wno-override-module"]));
+    // nya's declarations promise no `nounwind`, which orders the instructions of a prologue.
+    words.push("-fexceptions".to_owned());
+    words.extend([format!("--target={triple}"), "-o".to_owned(), output.to_string_lossy().into_owned()]);
+    words.push(input.to_string_lossy().into_owned());
+    // Nix's compiler wrapper otherwise adds the host's hardening to every target.
+    let environment = vec![("NIX_HARDENING_ENABLE".to_owned(), String::new())];
+    let command = ProcessCommand { program: PathBuf::from("clang"), arguments: words, directory: None, environment };
+    let ran = platform.processes.run(&command).expect("clang runs");
+    assert_eq!(ran.code, Some(0), "clang on {triple}: {}", String::from_utf8_lossy(&ran.stderr));
+    let text = String::from_utf8(platform.files.read(&output).expect("the assembly reads")).expect("UTF-8");
+    // `#` starts an immediate on `aarch64`.
+    let comment = if triple.starts_with("aarch64") { "//" } else { "#" };
+    let mut functions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut name = String::new();
+    for line in text.lines() {
+        let code = line.split(comment).next().unwrap_or_default();
+        let line = code.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(label) = line.strip_suffix(':') {
+            let label = label.trim_matches('"').trim_start_matches("unit.");
+            if label.starts_with("each_") || label == "mixed" {
+                name = label.to_owned();
+                functions.insert(name.clone(), Vec::new());
+            }
+        } else if !line.is_empty() && !line.starts_with('.') && !name.is_empty() {
+            functions.get_mut(&name).expect("inserted at its label").push(line);
+        }
+    }
+    functions
+}
+
+/// A C call compiles to the instructions the pinned clang gives the same call in C, for every scalar class, in the
+/// registers and past them, taken and returned, on every target row: which side widens a narrow scalar, where a
+/// 128-bit one lies and how a stack argument is written, R-303, R-057.
+#[test]
+fn c_calls_compile_to_clangs_instructions_on_every_target() {
+    let platform = Platform::real();
+    clang_version_check(&platform).expect("the pinned clang");
+    let classes = Class::ALL.iter().copied().filter(|class| !matches!(class, Class::Void | Class::B1));
+    let classes: Vec<Class> = classes.collect();
+    for triple in C_TRIPLES {
+        let taken: Vec<Class> = classes.iter().copied().filter(|class| !c_call_refused(*class, triple)).collect();
+        let (module, source) = c_calls_module(&taken);
+        let text = target_object(triple, module).expect("the calls generate").text.expect("text was asked");
+        let base = Path::new(BUILD_DIRECTORY).join("c_calls").join(triple);
+        let (nya, c) = (base.with_extension("ll"), base.with_extension("c"));
+        platform.files.write(&nya, text.as_bytes()).expect("the IR writes");
+        platform.files.write(&c, source.as_bytes()).expect("the C source writes");
+        let (given, expected) =
+            (clang_instructions(&platform, triple, &nya), clang_instructions(&platform, triple, &c));
+        assert_eq!(expected.len(), taken.len() + 1, "clang compiles every function on {triple}");
+        for (name, instructions) in &expected {
+            assert!(!instructions.is_empty(), "`{name}` has instructions on {triple}");
+            assert_eq!(given.get(name), Some(instructions), "`{name}` on {triple}, nya left and clang right");
+        }
+    }
+}
+
+/// `x86_64-windows` passes a 128-bit integer by a pointer and returns it in a vector register, which only clang's
+/// classifier lowers, R-303: until it is linked, codegen reports the call as not supported yet, taken or returned,
+/// never passing it as a pair of registers C does not read.
+#[test]
+fn a_128_bit_c_scalar_is_not_supported_yet_on_x86_64_windows() {
+    for class in [Class::U128, Class::S128] {
+        for (parameter, result) in [(class, Class::S32), (Class::S32, class)] {
+            let module = || {
+                let mut symbols = Symbols::default();
+                let symbol = symbols.add(SymbolKind::Function, b"unit.call");
+                let function = symbols.add(SymbolKind::CFunction, b"c_function");
+                let mut builder = FunctionBuilder::new(symbol, &[Type::class(parameter)], Type::VOID);
+                let address = builder.address(function);
+                let argument = builder.parameter(0);
+                builder.call_c(address, Type::class(result), &[argument]);
+                builder.return_value(None);
+                Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
+            };
+            target_object("aarch64-pc-windows-gnu", module()).expect("a register pair is what C takes there");
+            let refused = std::panic::catch_unwind(|| target_object("x86_64-pc-windows-gnu", module()));
+            let Err(payload) = refused else { panic!("the call is refused") };
+            let phase = payload.downcast_ref::<NotSupported>().expect("as not supported yet");
+            assert_eq!(*phase, NotSupported("P3"), "{} to {}", parameter.name(), result.name());
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------- determinism
@@ -1730,7 +2408,13 @@ fn shape_violations(text: &str) -> Vec<String> {
         let branch = line.starts_with("br i1 ");
         let conversion = line.contains("zext i1 ") || (line.contains("trunc ") && line.ends_with(" to i1"));
         let overflow_flag = overflow_call || line.contains("extractvalue ");
-        if words(line).contains(&"i1") && !(branch || conversion || overflow_flag) {
+        // The volatile flag of a copy or a fill, an immediate LLVM's own signature types as `i1`, is no value.
+        let volatile_flag = call_parse(line).is_some_and(|call| {
+            let fills = call.callee.starts_with("llvm.memcpy.") || call.callee.starts_with("llvm.memset.");
+            let flags = call.arguments.iter().filter(|argument| type_word(argument) == "i1").count();
+            fills && flags == 1 && call.arguments.last().is_some_and(|argument| argument.trim() == "i1 false")
+        });
+        if words(line).contains(&"i1") && !(branch || conversion || overflow_flag || volatile_flag) {
             violations.push(format!("an i1 outside a branch's condition: {line}"));
         }
     }

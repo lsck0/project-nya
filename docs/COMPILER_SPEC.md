@@ -1173,6 +1173,24 @@ modules, with no ThinLTO, so P3's and P9's gates measure an optimized build; P10
       LLVM `-O0` for `debug` on `x86_64` and `aarch64` behind the same `function_code` query, consuming the same IR, so
       one lowering stays.
 
+A `b1` value is an `i8` holding 0 or 1, and an `i1` lives only between a compare or an overflow flag and its branch or
+its byte; a `b1` read from memory keeps its low bit. A nya prototype takes and returns an 8- or 16-bit class as `i32`,
+widened by its sign at the call or the return and truncated on the other side, since FastISel lowers no narrower
+parameter on `x86_64` and no narrower result on `aarch64`. On `aarch64`, whose FastISel takes the overflow intrinsics
+and divisions at `i32` and `i64` alone, narrow checked arithmetic and division run at `i32`, a result that truncation
+changes being the overflow. A shift's count is masked to the width after its trap check, since `aarch64`'s FastISel
+takes no constant count at or past the width, even in a block no run reaches.
+`every_scalar_row_selects_through_fastisel_without_a_fallback` runs every row over every class of 64 bits or fewer it
+takes through `llc`, with no fallback on either architecture, and `generated_ir_falls_back_only_on_the_listed_shapes`
+holds generated IR to the list below.
+
+Four shapes this lowering emits still fall back, measured 2026-12-23 with the devenv's `llc` 23.1.7 at `-O0`: a function
+on `x86_64` whose integer and pointer parameters, the context and the result address among them, pass six, and one on
+`aarch64` whose pass eight, for its argument lowering; every row over a 128-bit class, its parameters, results, loads,
+stores, arithmetic and compares, the branch on such a compare and a jump passing one to a block, on every architecture;
+and on `wasm64` every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic. Whether they are counted apart
+or lowered another way is a question for the designer in `TODO.md`; until then they count as R-294 says.
+
 The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits,
 `codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and `codegen.fastisel_fallbacks_apart`,
 those reported apart, Windows' argument lowering and the `musttail` blocks of tail calls. Beside its row's dump, it

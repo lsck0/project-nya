@@ -60,7 +60,8 @@ impl std::error::Error for LinkError {}
 /// platform's files first. The linker writes a path of its own under `object_directory`, `<output name>.<16 hex
 /// digits>.link`, the digits drawn from the platform's entropy, and a link that succeeds renames it onto `output` in
 /// one step, so a reader or a start of `output` meets the old executable or the new one whole while another link
-/// writes. A failed link removes its own path and `output`, so it never leaves an executable that looks current.
+/// writes. A link that fails at any step, before the linker runs too, removes its own path and `output`, so it never
+/// leaves an executable that looks current.
 pub fn executable_link(
     platform: &Platform,
     objects: &[Object],
@@ -69,30 +70,12 @@ pub fn executable_link(
 ) -> Result<(), LinkError> {
     let object_count = objects.len() as u64;
     let _span = harness::probe!("link", object_count);
-    let mut order: Vec<&Object> = objects.iter().collect();
-    order.sort_by(|left, right| left.name.cmp(&right.name));
-    if let Some(pair) = order.windows(2).find(|pair| pair[0].name == pair[1].name) {
-        return Err(LinkError::DuplicateObject { name: pair[0].name.clone() });
-    }
-    let mut arguments = Vec::with_capacity(order.len() + 2);
-    let mut bytes = 0u64;
-    for object in order {
-        let path = object_directory.join(format!("{}.o", object.name));
-        let text = path_text(&path)?;
-        platform
-            .files
-            .write(&path, &object.bytes)
-            .map_err(|error| LinkError::Write { path: path.clone(), message: error.to_string() })?;
-        bytes += object.bytes.len() as u64;
-        arguments.push(text);
-    }
+    let bytes = objects.iter().map(|object| object.bytes.len() as u64).sum::<u64>();
     let linked = link_path(platform, object_directory, output);
-    arguments.extend(["-o".to_owned(), path_text(&linked)?]);
-    let result = linker_run(platform, arguments).and_then(|()| {
-        platform
-            .files
-            .rename(&linked, output)
-            .map_err(|error| LinkError::Write { path: output.to_path_buf(), message: error.to_string() })
+    let result = objects_write(platform, objects, object_directory).and_then(|mut arguments| {
+        arguments.extend(["-o".to_owned(), path_text(&linked)?]);
+        linker_run(platform, arguments)?;
+        platform.files.rename(&linked, output).map_err(|error| write_error(output, error.to_string()))
     });
     match &result {
         Ok(()) => harness::log!(Level::Debug, "link.linked", object_count, bytes),
@@ -111,6 +94,27 @@ pub fn executable_link(
         }
     }
     result
+}
+
+/// Writes each object to `object_directory/<module>.o` and returns the paths in name order, the linker's arguments.
+fn objects_write(platform: &Platform, objects: &[Object], object_directory: &Path) -> Result<Vec<String>, LinkError> {
+    let mut order: Vec<&Object> = objects.iter().collect();
+    order.sort_by(|left, right| left.name.cmp(&right.name));
+    if let Some(pair) = order.windows(2).find(|pair| pair[0].name == pair[1].name) {
+        return Err(LinkError::DuplicateObject { name: pair[0].name.clone() });
+    }
+    let mut arguments = Vec::with_capacity(order.len() + 2);
+    for object in order {
+        let path = object_directory.join(format!("{}.o", object.name));
+        let text = path_text(&path)?;
+        platform.files.write(&path, &object.bytes).map_err(|error| write_error(&path, error.to_string()))?;
+        arguments.push(text);
+    }
+    Ok(arguments)
+}
+
+fn write_error(path: &Path, message: String) -> LinkError {
+    LinkError::Write { path: path.to_path_buf(), message }
 }
 
 /// The path the linker writes before the rename onto `output`: under `object_directory`, named by `output`'s file
@@ -140,10 +144,9 @@ fn linker_run(platform: &Platform, arguments: Vec<String>) -> Result<(), LinkErr
 
 /// The path as the linker's argument; one that is not UTF-8 is a write error, never a lossy stand-in.
 fn path_text(path: &Path) -> Result<String, LinkError> {
-    path.to_str().map(str::to_owned).ok_or_else(|| LinkError::Write {
-        path: path.to_path_buf(),
-        message: "the path is not UTF-8, which the linker's command line needs".to_owned(),
-    })
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| write_error(path, "the path is not UTF-8, which the linker's command line needs".to_owned()))
 }
 
 #[cfg(test)]

@@ -1402,6 +1402,7 @@ xtask ci` fails an `#[ignore]` test.
 | `type_substitution`       | P3         | the interpreter                                                            |
 | `print_line_function`     | P5         | R-209's `io.print_line` macro                                              |
 | `print_line_write_results` | P7 | `print_line`'s own exits through `context.processes`, R-224, 141 on a broken pipe and 74 on another write failure, and the short-write loop |
+| `c_scalar_classes`        | P3         | clang's classification of every C signature, R-303                         |
 | `trap_without_report`     | P1a        | the default handler's trap line, `nya.trap_sites` and status 101, R-121    |
 
 The golden document, `tests/golden/language.md`, holds every feature and use case of the language as cases, each
@@ -4131,17 +4132,17 @@ confirmed it. Requirement ids point to where the rule lives now.
   check through the overflow intrinsics, `div` and `rem` zero and the minimum by minus one, shifts a count at or past
   the width, `convert` a value the target does not hold, to `b8` any value but 0 and 1, R-329. `load`'s row lists the
   table's `tag` and `uninitialized` traps, which week 4's codegen never raises, its loads never `validated` and no
-  `local` existing before P1a. A C import is declared `void()` and called with the call site's type, a narrow integer
-  argument `zeroext` or `signext` as clang passes it. Text is emitted once per distinct byte string with one zero byte
-  after its count, R-106. A file module over 100 functions splits into parts `<name>.<k>` in symbol order, each a job,
-  so the object set does not depend on the thread count, and the `.` keeps a part's name off every module's; `k` is
-  zero-padded to the digits of the last part's index, so the names sort in part order, the order the link takes them.
-  Each module is verified and sorted by symbol bytes once, one job of `jobs::map` per module, and its parts share that
-  order, which splits the module and finds a callee's definition by binary search; a module the verifier rejects is one
-  error in place of its parts. Codegen verifies the module it is handed in every build, release included, beside R-347's
-  verifier after each lowering in debug and fuzz builds: codegen's paths are total only over verified IR, and LLVM
-  aborts the process on a module it rejects instead of returning an error, so an unverified module in a release build
-  would crash `nya` where it must give a diagnostic; the check is one linear pass, small beside LLVM's `-O0` work.
+  `local` existing before P1a. A C import is called with the call site's type, its declaration and its arguments'
+  widening since 2026-12-23 in the backend's review fixes below. Text is emitted once per distinct byte string with one
+  zero byte after its count, R-106. A file module over 100 functions splits into parts `<name>.<k>` in symbol order,
+  each a job, so the object set does not depend on the thread count, and the `.` keeps a part's name off every module's;
+  `k` is zero-padded to the digits of the last part's index, so the names sort in part order, the order the link takes
+  them. Each module is verified and sorted by symbol bytes once, one job of `jobs::map` per module, and its parts share
+  that order, which splits the module and finds a callee's definition by binary search; a module the verifier rejects is
+  one error in place of its parts. Codegen verifies the module it is handed in every build, release included, beside
+  R-347's verifier after each lowering in debug and fuzz builds: codegen's paths are total only over verified IR, and
+  LLVM aborts the process on a module it rejects instead of returning an error, so an unverified module in a release
+  build would crash `nya` where it must give a diagnostic; the check is one linear pass, small beside LLVM's `-O0` work.
   Codegen runs at `-O0`, PIC, for the `generic` CPU of a triple's architecture, which the facade takes from the triple
   alone, so an object is the same on every machine of the triple: FastISel on `x86_64`, `aarch64` and `wasm64`,
   SelectionDAG on `riscv64`, GlobalISel off on all, and `riscv64` RV64GC, `+m,+a,+f,+d,+c` with the `lp64d` ABI on the
@@ -4155,18 +4156,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   and process faults, the link's simulation test injects them itself: a seeded write fault over the simulated files and
   a scripted linker that is refused, exits 1, is ended by a signal or succeeds, each met under every seed. Hello's IR is
   built by hand in `crates/fuzz/src/generate_ir.rs` beside a seeded generator of valid IR over week 4's rows, its
-  parameters, arguments and places scalars, `String` and the `_overflow` tuples, behind the fuzz crate's `backend`
-  feature: the backend's input without the frontend, which the backend's tests, the bench input `inputs::codegen`,
-  hello's IR and 8 generated modules of 16 functions linked on the simulated platform, and the `codegen` fuzz target
-  share. The code generation row is fuzzed by `codegen`, a row COMPILER_SPEC, Fuzzing, gains: the input's first 8 bytes
-  seed the generator and the ninth gives the function count, and the IR verifier, LLVM's verifier and code generation
-  must accept the module, the table's 20th target; `check` reaches the same code once it lowers, under its own row, and
-  `-compiler_dump codegen` joins `check`'s dump stages then, printing `Module::items`. The `codegen` row's first budget,
-  183924500 instructions, is its count under the devenv's toolchain and LLVM, the first count a new row takes, as
-  Development has it; before the devenv the same bench counted 160575339 against the machine's LLVM. Rejected: a
-  per-node value tree (no flat arrays), the context as an explicit IR parameter (every lowering and interpreter would
-  repeat it), interning text by index (a hash reading indices changes when an unrelated literal is added), `libc` calls
-  declared from their first call's type (a second call with another type would need a cast at the declaration).
+  parameters, arguments, places and results scalars, `String` and the `_overflow` tuples, behind the fuzz crate's
+  `backend` feature: the backend's input without the frontend, which the backend's tests, the bench input
+  `inputs::codegen`, hello's IR and 8 generated modules of 16 functions linked on the simulated platform, and the
+  `codegen` fuzz target share. The code generation row is fuzzed by `codegen`, a row COMPILER_SPEC, Fuzzing, gains: the
+  input's first 8 bytes seed the generator and the ninth gives the function count, and the IR verifier, LLVM's verifier
+  and code generation must accept the module, the table's 20th target; `check` reaches the same code once it lowers,
+  under its own row, and `-compiler_dump codegen` joins `check`'s dump stages then, printing `Module::items`. The
+  `codegen` row's first budget, 183924500 instructions, is its count under the devenv's toolchain and LLVM, the first
+  count a new row takes, as Development has it; before the devenv the same bench counted 160575339 against the machine's
+  LLVM. Rejected: a per-node value tree (no flat arrays), the context as an explicit IR parameter (every lowering and
+  interpreter would repeat it), interning text by index (a hash reading indices changes when an unrelated literal is
+  added).
 
 - 2026-12-22, the base std, by the designer: the first set of `std` modules is the platform layer, `std/platform`,
   R-308, and `std/process`; files, `std/file`; memory, `std/arena` and `std/slice`; the network, `std/net`; the clock,
@@ -6471,3 +6472,34 @@ confirmed it. Requirement ids point to where the rule lives now.
   that breaks with any change of the code between two steps), one stream for the code and the steps (a step read from
   its record draws nothing, so every later draw shifts), and simulated effect tables around the workflow's code (they
   would hide that a file or a clock was read again).
+- 2026-12-23, the backend's review fixes, decided by the agent under the principles of R-017, R-294, R-303 and R-347:
+  the IR hash writes the count of a call's arguments, of a constant's relocations, of a function's blocks and of a
+  terminator's edges before them, and whether a trap has a message, so no two functions write one byte sequence. The IR
+  verifier keys an undefined callee's one signature by its symbol's bytes, as codegen declares it, and refuses a load
+  from an aggregate's value, and a store or a copy at one, that the layout's size or alignment does not hold. A `b1` is
+  an `i8` outside a branch, a nya prototype takes and returns 8- and 16-bit classes as `i32`, `aarch64` runs narrow
+  checked arithmetic and division at `i32`, and a shift's count is masked to the width after its trap check,
+  COMPILER_SPEC, Backends, linking and targets, tested by running every scalar row's IR through the devenv's `llc`; what
+  still falls back, `wasm64`'s rows, 128-bit values and the parameters past the registers, contradicts R-294 as written
+  and is a question in `TODO.md`. The minimum by minus one is one compare, of the two operands' differences from them
+  or-ed together. A C function is declared with the signature of its file module's first call of it, whichever part of a
+  split module holds the call, `no-builtins` as a definition is, so LLVM infers nothing from a library name; a native
+  call through an address states its own type, but WebAssembly types the function, so on `wasm64` one without a call in
+  its file module to type it, or with two calls there of two types, is a code generation error. A nya function of
+  another file module is declared the same way, by the module's calls, which the verifier holds to one signature, and
+  refused on `wasm64` when its address alone is named. A C scalar is widened as the pinned clang 23.1.7 widens it: under
+  32 bits by its own sign on `x86_64`, `riscv64` and `wasm64`, a 32-bit one by sign on `riscv64`, only `b8` on Windows,
+  and nothing on `aarch64`, whose callee leaves a result's upper bits unspecified. These classes are the temporary
+  `c_scalar_classes`, since the Plan has clang classify every C signature from P3, an aggregate's among them, where the
+  entry of 2026-12-22 on week 4's nya IR says P8. A test holds them to the pinned clang itself: C calls over every
+  scalar class, in the registers and past them, taken and returned, compile to the instructions clang gives the same
+  calls in C, on every target row of R-012. A 128-bit C scalar on `x86_64-windows`, which clang passes by a pointer and
+  returns in a vector register, is reported as not supported yet, P3, never passed as a pair of registers. The shape
+  test of R-294 takes the volatile flag of `llvm.memcpy` and `llvm.memset`, an immediate `i1 false` LLVM's own signature
+  asks for, as no value. A link that fails before the linker runs, two objects of one name, a path that is not UTF-8 or
+  an object that cannot be written, removes the executable as every failed link does. Reverses the C import declared
+  `void()`, which made LLVM's `wasm64` backend drop a call's arguments. Rejected: a verifier rule that every call of a C
+  function has one signature (a file may import one symbol under two types, a program error at most, never an internal
+  one), the widened arithmetic on `x86_64` too (its FastISel takes the narrow intrinsics, and the instructions per line
+  would rise), and refusing `call_c` on `wasm64` and `riscv64` until P8 (a scalar of 64 bits or fewer crosses there as
+  clang passes it).

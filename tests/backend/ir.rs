@@ -377,6 +377,73 @@ fn verifier_rejects_two_signatures_for_one_undefined_callee() {
 }
 
 #[test]
+fn verifier_rejects_two_signatures_for_one_undefined_name_at_two_symbol_indices() {
+    let module = function_module(&[], Type::VOID, |builder, symbols| {
+        let (first, second) =
+            (symbols.add(SymbolKind::Function, b"other.g"), symbols.add(SymbolKind::Function, b"other.g"));
+        let argument = builder.integer(Class::U64, 1);
+        builder.call(first, Type::VOID, &[argument]);
+        builder.call(second, Type::VOID, &[]);
+        None
+    });
+    assert!(rule_broken(&module).contains("one signature"));
+}
+
+/// A store or a copy at an aggregate's value stays within the layout, on either side of a copy.
+#[test]
+fn verifier_rejects_a_store_or_a_copy_past_the_aggregate_it_touches() {
+    let copy = |to: usize, from: usize| {
+        function_module(&[], Type::VOID, |builder, _| {
+            let aggregates = [1, 2].map(|count: u64| {
+                let fields: Vec<(u64, Type)> = (0..count).map(|index| (index * 8, Type::class(Class::U64))).collect();
+                let layout = builder.layout_add(count * 8, 8, &fields);
+                (layout, builder.constant(layout, &vec![0; count as usize * 8], &[]))
+            });
+            builder.copy(aggregates[1].0, aggregates[to].1, aggregates[from].1);
+            None
+        })
+    };
+    assert!(rule_broken(&copy(1, 0)).contains("size and alignment"), "a copy past its source");
+    assert!(rule_broken(&copy(0, 1)).contains("size and alignment"), "a copy past its destination");
+    assert_eq!(module_verify(&copy(1, 1)), Ok(()));
+    let store = |held: Class| {
+        function_module(&[], Type::VOID, |builder, _| {
+            let layout = builder.layout_add(u64::from(held.bytes()), held.bytes(), &[(0, Type::class(held))]);
+            let aggregate = builder.constant(layout, &vec![0; held.bytes() as usize], &[]);
+            let value = builder.integer(Class::U64, 1);
+            builder.store(Type::class(Class::U64), aggregate, value);
+            None
+        })
+    };
+    assert!(rule_broken(&store(Class::U8)).contains("size and alignment"));
+    assert_eq!(module_verify(&store(Class::U64)), Ok(()));
+}
+
+/// A module that loads `class` straight from a constant of a layout holding one `held`.
+fn aggregate_load(held: Class, class: Class) -> Module {
+    function_module(&[], Type::VOID, |builder, _| {
+        let layout = builder.layout_add(u64::from(held.bytes()), held.bytes(), &[(0, Type::class(held))]);
+        let aggregate = builder.constant(layout, &vec![0; held.bytes() as usize], &[]);
+        builder.load(Type::class(class), aggregate);
+        None
+    })
+}
+
+#[test]
+fn verifier_rejects_a_load_wider_than_the_aggregate_it_reads() {
+    assert!(rule_broken(&aggregate_load(Class::U8, Class::U64)).contains("size and alignment"));
+    assert_eq!(module_verify(&aggregate_load(Class::U64, Class::U64)), Ok(()));
+    let packed = function_module(&[], Type::VOID, |builder, _| {
+        let fields: Vec<(u64, Type)> = (0..8).map(|offset| (offset, Type::class(Class::U8))).collect();
+        let layout = builder.layout_add(8, 1, &fields);
+        let aggregate = builder.constant(layout, &[0; 8], &[]);
+        builder.load(Type::class(Class::U64), aggregate);
+        None
+    });
+    assert!(rule_broken(&packed).contains("size and alignment"), "eight bytes aligned to one hold no aligned u64");
+}
+
+#[test]
 fn verifier_rejects_an_entry_with_parameters_and_a_nya_main() {
     let mut module = function_module(&[Type::class(Class::U8)], Type::VOID, |_, _| None);
     module.entry = Some(0);
@@ -439,6 +506,86 @@ fn hash_is_equal_for_equal_ir_and_differs_for_a_changed_constant() {
     main.extra[relocation_symbol] = text_symbol.0;
     assert_eq!(module_verify(&changed), Ok(()));
     assert_ne!(hash(&changed, 0), hash(&first, 0));
+}
+
+/// Two functions of equal instruction counts whose words after the first call are the same when read as a list and as
+/// instructions: one passes three arguments and calls `write` with one, the other none and `write` with four.
+#[test]
+fn hash_tells_a_calls_arguments_from_the_instruction_after_it() {
+    let build = |arguments_in_the_first_call: bool| {
+        function_module(&[], Type::VOID, |builder, symbols| {
+            let write = symbols.add(SymbolKind::CFunction, b"write");
+            let callee = symbols.add(SymbolKind::Function, b"other.g");
+            let address = builder.address(write);
+            let constants: Vec<Value> =
+                std::iter::once(address).chain((1..40).map(|value| builder.integer(Class::U8, value))).collect();
+            let shared = [constants[Opcode::CallC as usize], constants[Class::S64 as usize], address];
+            let (nya, c) = if arguments_in_the_first_call {
+                (shared.to_vec(), vec![constants[1]])
+            } else {
+                (Vec::new(), [&shared[..], &[constants[1]]].concat())
+            };
+            builder.call(callee, Type::VOID, &nya);
+            builder.call_c(address, Type::class(Class::S64), &c);
+            None
+        })
+    };
+    let (first, second) = (build(true), build(false));
+    assert_eq!((module_verify(&first), module_verify(&second)), (Ok(()), Ok(())));
+    assert_ne!(first.functions[0].hash(&first.symbols), second.functions[0].hash(&second.symbols));
+}
+
+/// Two functions that write the same words but for a count: a constant with two relocations, whose offsets and symbols
+/// the other's words give as two more instructions. The verifier rejects both, since those operands name no value and
+/// the first's block counts the second's instructions, but only the relocation count tells them apart.
+#[test]
+fn hash_tells_a_constants_relocations_from_the_instructions_after_it() {
+    let build = |relocated: bool| {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+        let empty = symbols.add(SymbolKind::Text, b"");
+        let named = symbols.add(SymbolKind::Text, &[0, 0, Class::U8 as u8, 0, 0, 0]);
+        let mut builder = FunctionBuilder::new(symbol, &[], Type::VOID);
+        let pointer = Type::class(Class::Pointer);
+        let layout = builder.layout_add(24, 8, &[(0, Type::class(Class::U64)), (8, pointer), (16, pointer)]);
+        if relocated {
+            builder.constant(layout, &[0; 24], &[(Opcode::SubOverflow as u32, empty), (16, named)]);
+        } else {
+            builder.constant(layout, &[0; 24], &[]);
+            // The kind and the length of the empty text, one byte into the words, shift those of the pair after it.
+            let text = SymbolKind::Text as u32;
+            builder.instruction_push(Opcode::SubOverflow, Type(text), [16 << 8, text << 8 | 6 << 16]);
+            builder.instruction_push(Opcode::Const, Type::class(Class::U8), [Value::NONE.0; 2]);
+        }
+        let mut function = builder.finish();
+        function.blocks[0].instruction_count = 3;
+        function.hash(&symbols)
+    };
+    assert_eq!(Opcode::SubOverflow as u32, 8, "the first relocated slot's offset reads as this opcode");
+    assert_ne!(build(true), build(false));
+}
+
+/// Two functions that write the same words but for the count of their blocks: an instruction of the one is the header
+/// of the other's second block. The verifier rejects both, a function being one block until P1a.
+#[test]
+fn hash_tells_a_block_from_the_instructions_after_it() {
+    let build = |second_block: bool| {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+        let mut builder = FunctionBuilder::new(symbol, &[], Type::VOID);
+        if second_block {
+            builder.block_begin(&[]);
+        } else {
+            builder.instruction_push(Opcode::Const, Type::class(Class::U8), [Value::NONE.0; 2]);
+        }
+        let mut function = builder.finish();
+        function.blocks[0].instruction_count = 0;
+        if let Some(block) = function.blocks.get_mut(1) {
+            block.instruction_count = Class::U8 as u32;
+        }
+        function.hash(&symbols)
+    };
+    assert_ne!(build(true), build(false));
 }
 
 #[test]

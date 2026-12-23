@@ -85,7 +85,7 @@ mod llvm {
         Pointer,
     }
 
-    /// How a C parameter or result narrower than 32 bits is widened in its register, as clang classifies a C scalar.
+    /// How a C parameter or result narrower than its register is widened in it, as clang classifies a C scalar.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Extension {
         None,
@@ -206,11 +206,21 @@ mod llvm {
             let triple = TargetMachine::get_default_triple();
             Self { triple: triple.as_str().to_string_lossy().into_owned() }
         }
+
+        /// The architecture the triple's first component names, refused when R-012 has no such target.
+        pub fn architecture(&self) -> Result<Architecture, NativeError> {
+            Architecture::of_triple(&self.triple)
+        }
+
+        /// Whether C calls follow Windows' ABI, which the triple's operating system decides.
+        pub fn is_windows(&self) -> bool {
+            self.triple.split('-').any(|component| component.starts_with("windows"))
+        }
     }
 
     /// The architectures of R-012's targets, each with what its TargetMachine needs, COMPILER_SPEC, Backends.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum Architecture {
+    pub enum Architecture {
         X86_64,
         Aarch64,
         Riscv64,
@@ -286,7 +296,7 @@ mod llvm {
     /// architecture has it, GlobalISel off everywhere, since AArch64 defaults to GlobalISel at `-O0`;
     /// position-independent code in the small code model.
     fn target_machine_create(target: &TargetOptions) -> Result<(TargetMachine, Architecture), NativeError> {
-        let architecture = Architecture::of_triple(&target.triple)?;
+        let architecture = target.architecture()?;
         targets_initialize();
         let triple = TargetTriple::create(&target.triple);
         let llvm_target = Target::from_triple(&triple)
@@ -462,8 +472,9 @@ mod llvm {
             }
         }
 
-        /// Declares a function, defined later by `body_begin` or imported from another object. A definition carries
-        /// `no-builtins`, so LLVM recognizes no library function in it, R-294.
+        /// Declares a function, defined later by `body_begin` or imported from another object. It carries
+        /// `no-builtins`, so LLVM recognizes no library function in a definition and infers no attribute for a C
+        /// declaration of `write`'s name and type, R-294.
         pub fn function_declare(
             &mut self,
             name: &str,
@@ -472,6 +483,8 @@ mod llvm {
         ) -> Result<FunctionId, NativeError> {
             let function_type = self.function_type(parameters, result)?;
             let function = self.module.add_function(name, function_type, Some(Linkage::External));
+            let no_builtins = self.context.create_string_attribute("no-builtins", "");
+            function.add_attribute(AttributeLoc::Function, no_builtins);
             self.functions.push(function);
             Ok(FunctionId((self.functions.len() - 1) as u32))
         }
@@ -513,8 +526,6 @@ mod llvm {
         /// Starts the body of a declared function; its values restart from zero.
         pub fn body_begin(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
-            let no_builtins = self.context.create_string_attribute("no-builtins", "");
-            function.add_attribute(AttributeLoc::Function, no_builtins);
             let entry = self.context.append_basic_block(function, "entry");
             self.builder.position_at_end(entry);
             self.values.clear();

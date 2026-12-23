@@ -1109,6 +1109,8 @@ const LINKER_OUTCOMES: [LinkerOutcome; 4] =
     [LinkerOutcome::Refused, LinkerOutcome::Exit(1), LinkerOutcome::Signal, LinkerOutcome::Exit(0)];
 
 const LINKER_STDERR: &str = "ld: scripted failure";
+/// What `CODEGEN_EXECUTABLE_PATH` holds before each link.
+const LAST_EXECUTABLE: &[u8] = b"the last build";
 
 /// A linker that gives `outcome` and, when it succeeds, writes an empty executable at its `-o` path into `files`, as
 /// `cc` does.
@@ -1140,8 +1142,8 @@ impl Processes for ScriptedProcesses {
 
 /// Links `objects` on the simulated platform of `seed` whose linker gives `outcome` and whose writes and renames fail
 /// at the seeded rate, and checks the result against the fault met: a failed write or rename is the write error naming
-/// its path, a linker that did not start or failed is the error naming `cc`, every failure leaves no executable, and a
-/// link that succeeds wrote every object and left no temporary output beside them.
+/// its path, a linker that did not start or failed is the error naming `cc`, every failure leaves no executable, not
+/// even the last build's, and a link that succeeds wrote every object and left no temporary output beside them.
 fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<(), String> {
     let simulated = Platform::simulated(seed, Faults::STANDARD);
     let files = Arc::new(WriteFaultedFiles {
@@ -1156,6 +1158,7 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
         ..simulated
     };
     let output = Path::new(CODEGEN_EXECUTABLE_PATH);
+    files.files.write(output, LAST_EXECUTABLE).map_err(|error| error.to_string())?;
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let linked = executable_link(&platform, objects, Path::new(CODEGEN_OBJECT_DIRECTORY), output);

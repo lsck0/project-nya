@@ -167,9 +167,9 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 - 2026-12-22, week 4's nya IR, code generation and link: the module's symbol table, the flat function arrays and
   constant records, aggregates as addresses, an aggregate argument by address and only an aggregate result waiting for
   P1a, the bitwise rows over integers and `b1`, the module-name and symbol rules, the context added by codegen, traps
-  as `llvm.trap`, C imports declared `void()`, text once per byte string, a module split over 100 functions and
-  verified once, FastISel's two `llvm_sys` calls, `cc` given objects sorted by name, hello's IR and the IR generator in
-  `crates/fuzz/src/generate_ir.rs`; PROJECT_SPEC, Decisions.
+  as `llvm.trap`, C imports called by the call site's type, text once per byte string, a module split over 100 functions
+  and verified once, FastISel's two `llvm_sys` calls, `cc` given objects sorted by name, hello's IR and the IR generator
+  in `crates/fuzz/src/generate_ir.rs`; PROJECT_SPEC, Decisions.
 
 - 2026-12-22, the week-1 CLI: each declared command's phase, `N0002` for a failed read, a simulated read faulting only
   inside a trace session, the `version` event and the summary's lines; PROJECT_SPEC, Decisions.
@@ -296,6 +296,10 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   symbol and a pattern match, exit codes; PROJECT_SPEC, Decisions.
 - 2026-12-23, what of a durable workflow runs again: it records its steps, not every crossing, `context.random` repeats
   outside them and in each step's body, and every other effect belongs inside a step; PROJECT_SPEC, Decisions.
+- 2026-12-23, the backend's review fixes: counts hashed before each list and the blocks, a callee's one signature by
+  name, a load held to its layout, `b1` an `i8` outside branches, nya prototypes at `i32` for narrow classes,
+  `aarch64`'s narrow arithmetic at `i32`, C functions declared by their first call and widened as clang does per target,
+  a failed link removing the executable whatever failed; PROJECT_SPEC, Decisions.
 
 ## Questions
 
@@ -1249,6 +1253,21 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   measured. Recommendation: (c), since one slice without its model is too little to extrapolate from, and the row's 8k
   holds today.
 
+- 2026-12-23, R-294 against FastISel's own limits. R-294 has the lowering emit only what fast instruction selection
+  handles, names `x86_64`, `aarch64` and `wasm64`, calls every fallback in `debug` a performance bug and exempts Windows
+  alone. The devenv's `llc` 23.1.7 at `-O0` still falls back on four shapes the lowering emits: more than six integer
+  and pointer parameters on `x86_64`, the context and an aggregate's result address among them, so a nya function of six
+  parameters, and more than eight on `aarch64`; every row over a 128-bit class, its parameters, results, loads, stores,
+  arithmetic and compares, the branch on such a compare and a jump passing one to a block, on all three; and on `wasm64`
+  every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic, so nearly every function there. Options: (a)
+  R-294 counts these apart, as it does Windows' argument lowering and `musttail` blocks, each shape named, and the bug
+  count keeps every other fallback at zero on `x86_64` and `aarch64`; (b) the arguments past the registers pass through
+  a block of the caller's stack and a 128-bit value as two `i64`, which clears both on `x86_64` and `aarch64`, but a
+  tail call's arguments would lie in the frame R-390's `musttail` drops, so no such function could be tail called, and
+  `wasm64` still needs its own checked arithmetic; (c) `wasm64` moves to SelectionDAG beside `riscv64`, with (a) for the
+  rest. Recommendation: (a), with (b)'s 128-bit half and (c) decided on `benches/compile_cold`'s numbers at P4; it
+  changes R-294's text, so it waits. Until then the lowering stays as it is.
+
 ## Last stop
 
 2026-12-23: wrote six answers of the designer into the specs, logs on standard error, `cli.Diagnostics`, `scope
@@ -1455,3 +1474,8 @@ its fix fills, R-141, certain where the line, the block or the file ends there a
 on the same line, an import that does not load to its path literal and a missing return to the closing `}`, both R-143.
 A malformed integer stands at its first wrong byte and names it, R-262, a misplaced `limit` is an error at that word,
 R-122, and no message, help text among them, names a requirement id, R-140.
+2026-12-23: fixed the backend's seven review findings on `wip/fix-backend`, each from a failing test, and what two
+reviews of it found: the count of blocks hashed, a test for the relocation count and for a `b1` read from a byte C
+wrote, every opcode named in the FastISel rows. The `codegen` bench, over the same input with the new lowering, counts
+187348230 instructions against its budget of 183924500, inside the 10% margin. What FastISel still refuses is under
+Questions, R-294.

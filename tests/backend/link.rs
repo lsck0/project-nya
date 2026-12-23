@@ -1,19 +1,22 @@
 //! `crates/backend/src/link.rs` on the real platform: IR generated, linked by the system `cc` and run through
 //! `Processes`, its output and exit code checked; a trap ends the run by a signal; a failing link names `cc` and leaves
-//! no executable. On the simulated platform: objects of one name and a path that is not UTF-8 are refused.
+//! no executable. On the simulated platform: objects of one name and a path that is not UTF-8 are refused, and an
+//! error before the linker runs removes the last build's executable too.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenOptions, Object, module_generate};
 use backend::ir::opcode::{Opcode, TrapKind};
-use backend::ir::{Class, FunctionBuilder, SymbolKind, Symbols, Type, Value};
+use backend::ir::{Class, FunctionBuilder, Module, SymbolIndex, SymbolKind, Symbols, Type, Value};
 use backend::link::{LINKER, LinkError, executable_link};
-use harness::sim::{Faults, Platform, Seed};
+use harness::sim::{Faults, Platform, ProcessOutput, Seed};
 
 use fuzz::generate_ir::{hello_module, string_constant, string_layout};
 
-use crate::{BUILD_DIRECTORY, HELLO_OUTPUT, exit_module, module_run};
+use crate::{
+    BUILD_DIRECTORY, HELLO_OUTPUT, arguments, executable_build, executable_run, exit_module, llc_run, module_run,
+};
 
 #[test]
 fn hello_links_and_prints_hello() {
@@ -40,8 +43,7 @@ fn strlen_stops_at_the_zero_byte_after_the_count() {
     let write_address = builder.address(write);
     builder.call_c(write_address, Type::class(Class::S64), &[descriptor, start, length]);
     builder.return_value(None);
-    let module =
-        backend::ir::Module { name: "zero".to_owned(), symbols, functions: vec![builder.finish()], entry: Some(0) };
+    let module = Module { name: "zero".to_owned(), symbols, functions: vec![builder.finish()], entry: Some(0) };
     let output = module_run(module);
     assert_eq!(output.code, Some(0));
     assert_eq!(output.stdout, b"zero\n");
@@ -95,7 +97,7 @@ const CASES: &[Case] = &[
 ];
 
 /// The status a case's program exits with: the result's low byte, a compare's `b1` as 0 or 1.
-fn case_module(index: usize, case: &Case) -> backend::ir::Module {
+fn case_module(index: usize, case: &Case) -> Module {
     exit_module(&format!("case{index}"), |builder, _| {
         let left = builder.integer(case.class, case.left);
         let right = builder.integer(case.class, case.right);
@@ -192,6 +194,63 @@ fn a_check_traps_only_when_false() {
     }
 }
 
+/// Runs on this machine the IR `module` lowers to for `aarch64`, its two target lines removed and `llc` compiling it,
+/// so the rows that architecture computes at `i32` are checked by their results wherever the tests run.
+fn aarch64_ir_run(module: Module) -> ProcessOutput {
+    let platform = Platform::real();
+    let name = format!("aarch64_{}", module.name);
+    let mut options = CodegenOptions { text: true, ..CodegenOptions::host() };
+    options.target.triple = "aarch64-unknown-linux-gnu".to_owned();
+    let object = module_generate(&Arc::new(module), &options).expect("the module generates");
+    let text = object.text.as_deref().expect("text was asked");
+    assert!(!text.contains(".with.overflow.i8") && !text.contains(".with.overflow.i16"), "{text}");
+    let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with("target ")).collect();
+    let directory = Path::new(BUILD_DIRECTORY).join(&name);
+    let (ir_path, object_path) = (directory.join("module.ll"), directory.join("module.o"));
+    platform.files.write(&ir_path, lines.join("\n").as_bytes()).expect("the IR writes");
+    let paths = [&object_path, &ir_path].map(|path| path.to_string_lossy());
+    let words = arguments(&["-O0", "-relocation-model=pic", "-filetype=obj", "-o", &paths[0], &paths[1]]);
+    llc_run(&platform, words);
+    let bytes = platform.files.read(&object_path).expect("llc wrote the object");
+    let executable = executable_build(&platform, &name, &[Object { bytes, ..object }]);
+    executable_run(&executable, None)
+}
+
+#[test]
+fn rows_aarch64_widens_compute_the_same_and_trap_the_same() {
+    const EXACT: &[Case] = &[
+        case(Opcode::Add, Class::S8, S8_MINUS_ONE, 0x80 - 1, 126),
+        case(Opcode::Sub, Class::S16, 0xffff, 0x7fff, 0),
+        case(Opcode::Mul, Class::S8, 0xf0, 8, 128),
+        case(Opcode::Mul, Class::U16, 0xff, 0x101, 255),
+        case(Opcode::Div, Class::S8, 0x80, 2, 192),
+        case(Opcode::Rem, Class::S16, 0xfff9, 2, 255),
+        case(Opcode::Div, Class::U8, 0xff, 2, 127),
+    ];
+    let narrow = CASES.iter().filter(|case| case.class.bits() < 32);
+    for (index, case) in narrow.chain(EXACT).enumerate() {
+        let what = format!("{} {} {} {}", case.opcode, case.class.name(), case.left, case.right);
+        assert_eq!(aarch64_ir_run(case_module(index, case)).code, Some(case.status), "{what}");
+        assert_eq!(module_run(case_module(1000 + index, case)).code, Some(case.status), "{what} on the host");
+    }
+    const TRAPPING: &[Case] = &[
+        case(Opcode::Add, Class::U8, 200, 56, 0),
+        case(Opcode::Add, Class::S8, 0x7f, 1, 0),
+        case(Opcode::Sub, Class::U16, 0, 1, 0),
+        case(Opcode::Sub, Class::S8, 0x80, 1, 0),
+        case(Opcode::Mul, Class::U16, 0xffff, 0xffff, 0),
+        case(Opcode::Mul, Class::S16, 0x8000, 0x8000, 0),
+        case(Opcode::Div, Class::S8, 0x80, S8_MINUS_ONE, 0),
+        case(Opcode::Rem, Class::S16, 0x8000, 0xffff, 0),
+        case(Opcode::Div, Class::U8, 1, 0, 0),
+    ];
+    for (index, case) in TRAPPING.iter().enumerate() {
+        let what = format!("{} {} {} {}", case.opcode, case.class.name(), case.left, case.right);
+        assert_eq!(aarch64_ir_run(case_module(2000 + index, case)).code, None, "{what} traps");
+        assert_eq!(module_run(case_module(3000 + index, case)).code, None, "{what} traps on the host");
+    }
+}
+
 #[test]
 fn overflow_row_gives_wrapped_value_and_flag() {
     let module = exit_module("overflow", |builder, _| {
@@ -227,6 +286,113 @@ fn exact_conversions_keep_values_the_target_holds() {
         builder.unary(Opcode::Convert, Type::class(Class::S32), boolean)
     });
     assert_eq!(module_run(module).code, Some(1));
+}
+
+#[test]
+fn narrow_values_cross_nya_calls_at_i32_and_keep_their_bits() {
+    let mut module = exit_module("narrow_calls", |builder, symbols| {
+        let mix = symbols.add(SymbolKind::Function, b"narrow_calls.mix");
+        let double = symbols.add(SymbolKind::Function, b"narrow_calls.double");
+        let tuple = builder.layout_add(2, 1, &[(0, Type::class(Class::U8)), (1, Type::class(Class::B1))]);
+        let narrow = [
+            builder.integer(Class::S8, S8_MINUS_ONE),
+            builder.integer(Class::U8, 200),
+            builder.integer(Class::S16, 0xfed4),
+            builder.integer(Class::U16, 0xffff),
+        ];
+        let mixed = builder.call(mix, Type::class(Class::S16), &narrow);
+        let pair = builder.call(double, tuple, &[narrow[1]]);
+        let value_place = builder.field(tuple, pair, 0);
+        let value = builder.load(Type::class(Class::U8), value_place);
+        let flag_place = builder.field(tuple, pair, 1);
+        let flag = builder.load(Type::class(Class::B1), flag_place);
+        let s32_type = Type::class(Class::S32);
+        let terms = [mixed, value, flag].map(|term| builder.unary(Opcode::Convert, s32_type, term));
+        let sum = builder.binary(Opcode::Add, s32_type, terms[0], terms[1]);
+        builder.binary(Opcode::Add, s32_type, sum, terms[2])
+    });
+    let symbol = |module: &Module, name: &[u8]| {
+        let entries = &module.symbols.entries;
+        let position = entries.iter().position(|entry| module.symbols.symbol_bytes(*entry) == name).expect("named");
+        SymbolIndex(position as u32)
+    };
+    let s32_type = Type::class(Class::S32);
+    let parameters = [Class::S8, Class::U8, Class::S16, Class::U16].map(Type::class);
+    let mut mix = FunctionBuilder::new(symbol(&module, b"narrow_calls.mix"), &parameters, Type::class(Class::S16));
+    let mut sum = mix.integer(Class::S32, 0xffff_0000);
+    for index in 0..4 {
+        let argument = mix.parameter(index);
+        let term = mix.unary(Opcode::Convert, s32_type, argument);
+        sum = mix.binary(Opcode::Add, s32_type, sum, term);
+    }
+    let returned = mix.unary(Opcode::Convert, Type::class(Class::S16), sum);
+    mix.return_value(Some(returned));
+    let mut double =
+        FunctionBuilder::new(symbol(&module, b"narrow_calls.double"), &[Type::class(Class::U8)], Type::layout(0));
+    let tuple = double.layout_add(2, 1, &[(0, Type::class(Class::U8)), (1, Type::class(Class::B1))]);
+    let argument = double.parameter(0);
+    let doubled = double.binary(Opcode::AddOverflow, tuple, argument, argument);
+    double.return_value(Some(doubled));
+    module.functions.extend([mix.finish(), double.finish()]);
+    let options = CodegenOptions { text: true, ..CodegenOptions::host() };
+    let object = module_generate(&Arc::new(module.clone()), &options).expect("the module generates");
+    let text = object.text.expect("text was asked");
+    let prototype = "define i32 @narrow_calls.mix(ptr %0, i32 %1, i32 %2, i32 %3, i32 %4)";
+    assert!(text.contains(prototype), "{text}");
+    // -65536 - 1 + 200 - 300 + 65535 is -102, and 200 doubled wraps to 144 and overflows.
+    assert_eq!(module_run(module).code, Some(-102 + 144 + 1));
+}
+
+/// Has C write `byte` over the flag of a checked `u8` sum's tuple and gives the tuple's value.
+fn flag_written_by_c(builder: &mut FunctionBuilder, symbols: &mut Symbols, tuple: Type, byte: u128) -> Value {
+    let memset = symbols.add(SymbolKind::CFunction, b"memset");
+    let one = builder.integer(Class::U8, 1);
+    let pair = builder.binary(Opcode::AddOverflow, tuple, one, one);
+    let flag_place = builder.field(tuple, pair, 1);
+    let address = builder.address(memset);
+    let written = [builder.integer(Class::S32, byte), builder.integer(Class::U64, 1)];
+    builder.call_c(address, Type::class(Class::Pointer), &[flag_place, written[0], written[1]]);
+    pair
+}
+
+/// C may leave any byte where a `b1` is read: a load takes its low bit, from the function's own tuple and from one a
+/// nya call returned, copied field by field; neither reads the byte as an `i1`, whose value LLVM leaves unspecified for
+/// any byte but 0 and 1, so what one machine's code happens to give proves nothing alone.
+#[test]
+fn a_b1_loaded_from_a_byte_c_wrote_is_its_low_bit() {
+    let tuple_layout = |builder: &mut FunctionBuilder| {
+        builder.layout_add(2, 1, &[(0, Type::class(Class::U8)), (1, Type::class(Class::B1))])
+    };
+    for (byte, bit) in [(0, 0), (1, 1), (2, 0), (3, 1), (0xfe, 0), (0xff, 1)] {
+        let name = format!("c_byte_{byte}");
+        let callee = format!("{name}.flagged");
+        let mut module = exit_module(&name, |builder, symbols| {
+            let flagged = symbols.add(SymbolKind::Function, callee.as_bytes());
+            let tuple = tuple_layout(builder);
+            let own = flag_written_by_c(builder, symbols, tuple, byte);
+            let returned = builder.call(flagged, tuple, &[]);
+            let s32_type = Type::class(Class::S32);
+            let [own, returned] = [own, returned].map(|pair| {
+                let flag_place = builder.field(tuple, pair, 1);
+                let flag = builder.load(Type::class(Class::B1), flag_place);
+                builder.unary(Opcode::Convert, s32_type, flag)
+            });
+            let ten = builder.integer(Class::S32, 10);
+            let tens = builder.binary(Opcode::MulWrap, s32_type, returned, ten);
+            builder.binary(Opcode::AddWrap, s32_type, own, tens)
+        });
+        let flagged = module.symbols.add(SymbolKind::Function, callee.as_bytes());
+        let mut builder = FunctionBuilder::new(flagged, &[], Type::layout(0));
+        let tuple = tuple_layout(&mut builder);
+        let pair = flag_written_by_c(&mut builder, &mut module.symbols, tuple, byte);
+        builder.return_value(Some(pair));
+        module.functions.push(builder.finish());
+        let options = CodegenOptions { text: true, ..CodegenOptions::host() };
+        let object = module_generate(&Arc::new(module.clone()), &options).expect("the module generates");
+        let text = object.text.expect("text was asked");
+        assert!(!text.contains("load i1"), "{text}");
+        assert_eq!(module_run(module).code, Some(11 * bit), "the byte {byte}");
+    }
 }
 
 /// A program whose one computation traps: its run ends by a signal, never with a wrong value.
@@ -303,6 +469,28 @@ fn a_path_that_is_not_utf8_is_a_write_error_not_a_lossy_argument() {
             assert!(message.contains("UTF-8"), "{message}");
         }
         other => panic!("a non-UTF-8 object path gave {other:?}"),
+    }
+}
+
+#[test]
+fn a_link_that_fails_before_the_linker_runs_removes_the_last_executable() {
+    use std::os::unix::ffi::OsStrExt;
+    let object = |name: &str| Object { name: name.to_owned(), bytes: vec![1], function_count: 1, text: None };
+    let output = Path::new("/out/bin/main");
+    let blocked = Path::new("/out/blocked");
+    let not_utf8 = Path::new(std::ffi::OsStr::from_bytes(b"/out/\xffobjects"));
+    let cases = [
+        (vec![object("twice"), object("twice")], Path::new("/out/objects"), "two objects of one name"),
+        (vec![object("main")], not_utf8, "a path that is not UTF-8"),
+        (vec![object("main")], blocked, "an object that cannot be written"),
+    ];
+    for (objects, directory, case) in cases {
+        let platform = Platform::simulated(Seed(0), Faults::NONE);
+        platform.files.write(blocked, b"a file where the directory would be").expect("the file writes");
+        platform.files.write(output, b"the last build").expect("the old executable writes");
+        let error = executable_link(&platform, &objects, directory, output).expect_err(case);
+        assert_eq!(error.tool(), None, "{case} fails before the linker: {error}");
+        assert!(!platform.files.exists(output), "{case} left the last build's executable: {error}");
     }
 }
 

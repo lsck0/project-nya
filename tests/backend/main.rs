@@ -53,6 +53,16 @@ pub fn module_run(module: Module) -> ProcessOutput {
         .expect("the executable runs")
 }
 
+/// Runs the devenv's `llc`, of the LLVM the compiler links, and returns what it wrote to standard error.
+pub fn llc_run(platform: &Platform, arguments: Vec<String>) -> String {
+    let program = PathBuf::from(concat!(env!("LLVM_SYS_231_PREFIX"), "/bin/llc"));
+    let command = ProcessCommand { program, arguments, directory: None, environment: Vec::new() };
+    let output = platform.processes.run(&command).expect("llc runs");
+    let remarks = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.code, Some(0), "{remarks}");
+    remarks
+}
+
 /// Links `objects` into `BUILD_DIRECTORY/<name>/<name>` and returns its path.
 pub fn executable_build(platform: &Platform, name: &str, objects: &[Object]) -> PathBuf {
     let directory = Path::new(BUILD_DIRECTORY).join(name);
