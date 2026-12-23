@@ -7454,9 +7454,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   layouts a type reaches as a table in order of first use. The dump writes the same operands from the same walk, and
   before a block's first instruction its arguments and cleanup scope, before a function's first its signature, layouts
   and scopes. A decoder in the tests reads the stream back into the function, over generated functions and verified
-  mutants, and two functions have one stream exactly when they have one dump. A trap site always has an offset. A
-  vector `divide` or `remainder` traps the kind of its first failing lane, R-045. Rejected: a list of the fields the
-  hash must hold (two reviews each found another one missing).
+  mutants, and two functions have one stream exactly when they have one dump. A trap site always has an offset, which
+  the dump writes behind the instruction and before the site's place, so the place ends the line. A vector `divide` or
+  `remainder` traps the kind of its first failing lane, R-045. Rejected: a list of the fields the hash must hold (two
+  reviews each found another one missing).
 - 2026-12-23, what a run could still take as measured, decided by the agent under the principles of Development's
   honesty rules, a run is passed only when every check ran: the gate clears every `CARGO_*` variable but where cargo
   keeps its registry and builds, and what steers the bench runners, valgrind, the sanitizers, `rg` and git's repository

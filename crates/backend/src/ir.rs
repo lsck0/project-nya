@@ -2722,11 +2722,12 @@ impl InstructionItem {
         fields
     }
 
+    /// The item as text, its trap site's offset behind the instruction and the site's place at the line's end.
     pub fn line(&self) -> String {
         let site = self.site.as_ref().map(|site| format!(" at {}:{}:{}", site.path, site.line, site.column));
         let offset = self.offset.map(|offset| format!(" +{offset}")).unwrap_or_default();
         let header: String = self.header.lines().map(|line| format!("{} {line}\n", self.function)).collect();
-        format!("{header}{} {}{}{offset}", self.function, self.text, site.unwrap_or_default())
+        format!("{header}{} {}{offset}{}", self.function, self.text, site.unwrap_or_default())
     }
 }
 
