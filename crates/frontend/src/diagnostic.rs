@@ -184,6 +184,10 @@ pub enum Code {
     ParenthesesNeeded = 23,
     /// A precedence group or an operator's group the program's graph refuses, R-269.
     PrecedenceInvalid = 24,
+    /// A type past the largest size, once, at the declaration whose parts all have a size, R-330.
+    TypeTooLarge = 25,
+    /// A function whose values need more stack than `layout::FRAME_BYTES_MAX`, R-330.
+    FrameTooLarge = 26,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -217,6 +221,8 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::ChainInvalid, summary: "operator does not chain" },
     CodeEntry { code: Code::ParenthesesNeeded, summary: "operators need parentheses" },
     CodeEntry { code: Code::PrecedenceInvalid, summary: "invalid precedence group" },
+    CodeEntry { code: Code::TypeTooLarge, summary: "type too large" },
+    CodeEntry { code: Code::FrameTooLarge, summary: "stack frame too large" },
 ];
 
 impl Code {

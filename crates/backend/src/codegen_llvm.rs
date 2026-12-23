@@ -4,10 +4,12 @@
 //!
 //! Every nya function takes the context pointer first, R-315, and a `call` passes its caller's on; a `call_c` passes
 //! none. A string literal's bytes are read-only data with a zero byte after them, outside its count, R-106. A trap
-//! ends the thread's run at `llvm.trap`, where the crash handler of R-121 catches it. No `nsw`, `nuw`, `exact`,
-//! `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail`.
+//! ends the thread's run at `llvm.trap`, and `trap_write` writes every one, with its kind and site. A block argument is
+//! a phi of its LLVM block, and an edge that would give one block two values for it goes through a block of its own.
+//! FastISel selects no `switch`, R-294, so one is a search over its sorted values in compares and branches. No `nsw`,
+//! `nuw`, `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -15,13 +17,14 @@ use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use nya_native::{
-    Address, EmitOptions, Extension, FunctionId, GlobalId, IntegerOperation, ModuleWriter, NativeError,
-    OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
+    Address, ArgumentId, BlockId, EmitOptions, Extension, FunctionId, GlobalId, IntegerOperation, ModuleWriter,
+    NativeError, OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
 
-use crate::ir::opcode::Opcode;
+use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{
-    Class, Instruction, IrFunction, Module, SymbolIndex, SymbolKind, Type, Value, VerifyError, module_verify,
+    Class, Edge, Instruction, IrFunction, Module, SymbolIndex, SymbolKind, TrapSite, Type, Value, VerifyError,
+    module_verify,
 };
 
 /// The most functions one LLVM module holds, COMPILER_SPEC, Backends, linking and targets.
@@ -325,13 +328,49 @@ fn invalid(message: &str) -> NativeError {
     NativeError { message: format!("verified IR broke a rule codegen relies on: {message}") }
 }
 
-/// What every instruction of a function body reads: its context pointer and, for an aggregate result, the address
-/// the caller's slot gives.
-#[derive(Clone, Copy)]
-struct Frame {
+/// A function body being written: its context pointer, for an aggregate result the address the caller's slot gives,
+/// its blocks and the value each argument and instruction gave.
+struct Body<'module> {
+    function: &'module IrFunction,
     context: ValueId,
     result_address: Option<ValueId>,
+    blocks: Vec<BlockId>,
+    /// Each block's first position in `arguments`.
+    argument_starts: Vec<u32>,
+    /// Each block argument's value, in block order, and where an edge passes it, `None` for a parameter.
+    arguments: Vec<(ValueId, Option<ArgumentId>)>,
+    instructions: Vec<Option<(ValueId, Type)>>,
 }
+
+impl Body<'_> {
+    /// An operand's value and type.
+    fn operand(&self, operand: u32) -> Result<(ValueId, Type), NativeError> {
+        let value = Value(operand);
+        let found = match value.as_argument() {
+            Some(argument) => self.function.argument_block(argument).and_then(|block| {
+                let position = argument - self.function.blocks[block as usize].arguments_start;
+                let slot = self.argument_starts.get(block as usize)? + position;
+                Some((self.arguments.get(slot as usize)?.0, self.function.value_type(value)?))
+            }),
+            None => self.instructions.get(operand as usize).copied().flatten(),
+        };
+        found.ok_or_else(|| invalid("an operand without a value"))
+    }
+
+    fn value(&self, operand: u32) -> Result<ValueId, NativeError> {
+        self.operand(operand).map(|(value, _)| value)
+    }
+
+    /// Where the edges into `block` pass its arguments.
+    fn block_arguments(&self, block: u32) -> &[(ValueId, Option<ArgumentId>)] {
+        let start = self.argument_starts.get(block as usize).map_or(0, |start| *start as usize);
+        let count = self.function.blocks.get(block as usize).map_or(0, |block| block.argument_count as usize);
+        self.arguments.get(start..start + count).unwrap_or_default()
+    }
+}
+
+/// The cases of a `switch` a run of compares equal tells apart before the search halves them.
+const SWITCH_RUN_MAX: usize = 4;
 
 /// Writes one part's functions into its LLVM module.
 struct PartWriter<'part, 'writer, 'context> {
@@ -341,6 +380,8 @@ struct PartWriter<'part, 'writer, 'context> {
     writer: &'writer mut ModuleWriter<'context>,
     /// Each declared function by its symbol's bytes, so one name is declared once.
     functions: BTreeMap<&'part [u8], FunctionId>,
+    /// The declared nya functions known by address alone, their LLVM type not theirs, so a call goes through it.
+    typeless: BTreeSet<&'part [u8]>,
     /// Each string literal's global by its bytes, so equal literals share one copy.
     texts: BTreeMap<&'part [u8], GlobalId>,
 }
@@ -353,6 +394,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             part,
             writer,
             functions: BTreeMap::new(),
+            typeless: BTreeSet::new(),
             texts: BTreeMap::new(),
         }
     }
@@ -400,27 +442,49 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(function)
     }
 
-    /// The callee of a `call`: its definition's signature when this module defines it, else the call's own.
-    fn callee_declare(
-        &mut self,
-        function: &IrFunction,
-        instruction: &Instruction,
-        values: &[Option<(ValueId, Type)>],
+    /// The LLVM parameters and result of a call of `result` passing `arguments`.
+    fn call_signature(
+        body: &Body<'_>,
+        result: Type,
         arguments: &[u32],
-    ) -> Result<FunctionId, NativeError> {
-        let callee = SymbolIndex(instruction.operands[0]);
-        let entry = self.module.symbols.get(callee).ok_or_else(|| invalid("a callee out of range"))?;
-        let signature = match self.ordered.definition(self.module.symbols.symbol_bytes(entry)) {
-            Some(definition) => Self::signature(definition),
-            None => {
-                let mut parameters = leading_parameters(instruction.type_word);
-                for argument in arguments {
-                    parameters.push(value_type(Self::operand(function, values, *argument)?.1));
-                }
-                (parameters, result_type(instruction.type_word))
+    ) -> Result<(Vec<ValueType>, Option<ValueType>), NativeError> {
+        let mut parameters = leading_parameters(result);
+        for argument in arguments {
+            parameters.push(value_type(body.operand(*argument)?.1));
+        }
+        Ok((parameters, result_type(result)))
+    }
+
+    /// A `call` or `call_value`: the context first, R-315, then for an aggregate result a slot of the caller's its
+    /// bytes are written to, whose address is the call's value.
+    fn call_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<Option<ValueId>, NativeError> {
+        let [callee, list] = instruction.operands;
+        let list = body.function.list(list).ok_or_else(|| invalid("a call without arguments"))?;
+        let result = instruction.type_word;
+        let result_slot = match body.function.layout(result) {
+            Some(layout) => Some(self.writer.stack_slot(layout.size, layout.align)?),
+            None => None,
+        };
+        let mut arguments = vec![body.context];
+        arguments.extend(result_slot);
+        for argument in list {
+            arguments.push(body.value(*argument)?);
+        }
+        let signature = Self::call_signature(body, result, list)?;
+        let returned = if instruction.opcode == Opcode::CallValue {
+            self.writer.call_value(body.value(callee)?, &signature.0, signature.1, &arguments)?
+        } else {
+            let symbol = SymbolIndex(callee);
+            let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a callee out of range"))?;
+            let function = self.nya_function_declare(symbol, &signature)?;
+            if self.typeless.contains(self.module.symbols.symbol_bytes(entry)) {
+                let address = self.writer.address(Address::Function(function))?;
+                self.writer.call_value(address, &signature.0, signature.1, &arguments)?
+            } else {
+                self.writer.call(function, &arguments)?
             }
         };
-        self.nya_function_declare(callee, &signature)
+        Ok(result_slot.or(returned))
     }
 
     /// The address a relocation names: a string literal's global, its zero byte after its count, R-106, or a C
@@ -449,73 +513,176 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 self.functions.insert(bytes, function);
                 Ok(Address::Function(function))
             }
-            SymbolKind::Function => Err(invalid("a relocation naming a nya function")),
+            // The address of a nya function of another part says nothing of its type, which no call reads from it.
+            SymbolKind::Function => {
+                if !self.functions.contains_key(bytes) {
+                    let definition = self.ordered.definition(bytes);
+                    if definition.is_none() {
+                        self.typeless.insert(bytes);
+                    }
+                    let signature = definition.map_or((leading_parameters(Type::VOID), None), Self::signature);
+                    self.nya_function_declare(symbol, &signature)?;
+                }
+                let function = self.functions.get(bytes).ok_or_else(|| invalid("an undeclared function"))?;
+                Ok(Address::Function(*function))
+            }
         }
     }
 
-    fn operand(
-        function: &IrFunction,
-        values: &[Option<(ValueId, Type)>],
-        operand: u32,
-    ) -> Result<(ValueId, Type), NativeError> {
-        let block = function.entry().ok_or_else(|| invalid("a function without a block"))?;
-        let slot = match Value(operand).as_argument() {
-            Some(extra_index) => extra_index.checked_sub(block.arguments_start).map(|position| position as usize),
-            None => Some(block.argument_count as usize + operand as usize),
-        };
-        slot.and_then(|slot| values.get(slot).copied().flatten()).ok_or_else(|| invalid("an operand without a value"))
-    }
-
-    fn function_write(&mut self, function: &IrFunction) -> Result<(), NativeError> {
+    fn function_write(&mut self, function: &'part IrFunction) -> Result<(), NativeError> {
         let llvm_function = self.nya_function_declare(function.symbol, &Self::signature(function))?;
         self.writer.body_begin(llvm_function)?;
         let context = self.writer.parameter(0)?;
         let leading = leading_parameters(function.result).len() as u32;
         let result_address = if leading > 1 { Some(self.writer.parameter(1)?) } else { None };
-        let block = function.entry().ok_or_else(|| invalid("a function without a block"))?;
-        // A block argument's value sits at its position, an instruction's after the arguments.
-        let mut values: Vec<Option<(ValueId, Type)>> =
-            Vec::with_capacity(block.argument_count as usize + function.instructions.len());
-        for (position, parameter) in function.parameters().iter().enumerate() {
-            values.push(Some((self.writer.parameter(position as u32 + leading)?, Type(*parameter))));
+        let mut body = Body {
+            function,
+            context,
+            result_address,
+            blocks: vec![BlockId(0)],
+            argument_starts: Vec::with_capacity(function.blocks.len()),
+            arguments: Vec::with_capacity(function.parameters().len()),
+            instructions: Vec::with_capacity(function.instructions.len()),
+        };
+        for (index, block) in function.blocks.iter().enumerate() {
+            body.argument_starts.push(body.arguments.len() as u32);
+            if index > 0 {
+                body.blocks.push(self.writer.block_create()?);
+            }
+            for position in 0..block.argument_count {
+                let argument = if index == 0 {
+                    (self.writer.parameter(position + leading)?, None)
+                } else {
+                    let word = function.extra[(block.arguments_start + position) as usize];
+                    let (argument, value) = self.writer.block_argument(body.blocks[index], value_type(Type(word)))?;
+                    (value, Some(argument))
+                };
+                body.arguments.push(argument);
+            }
         }
-        let frame = Frame { context, result_address };
-        for (index, instruction) in function.instructions.iter().enumerate() {
-            let value = match self.instruction_write(function, instruction, &values, frame)? {
-                Some(value) => {
-                    let value_type = function.value_type(Value(index as u32));
-                    Some((value, value_type.ok_or_else(|| invalid("an instruction value without an IR type"))?))
-                }
-                None => None,
-            };
-            values.push(value);
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            if block_index > 0 {
+                self.writer.block_begin(body.blocks[block_index])?;
+            }
+            for index in block.instructions_start..block.instructions_start + block.instruction_count {
+                let instruction = &function.instructions[index as usize];
+                let value = match self.instruction_write(&body, index, instruction)? {
+                    Some(value) => {
+                        let value_type = function.value_type(Value(index));
+                        Some((value, value_type.ok_or_else(|| invalid("an instruction value without an IR type"))?))
+                    }
+                    None => None,
+                };
+                body.instructions.push(value);
+            }
         }
         Ok(())
     }
 
-    /// Copies an aggregate of `layout_type` field by field from one address to another, a nested aggregate through its
-    /// own fields.
-    fn aggregate_copy(
-        &mut self,
-        function: &IrFunction,
-        layout_type: Type,
-        from: ValueId,
-        to: ValueId,
+    /// Ends the thread's run for `kind` at the instruction's `site`, R-121, when `condition` is true, or always
+    /// without one, which ends the block.
+    fn trap_write(
+        writer: &mut ModuleWriter<'_>,
+        condition: Option<ValueId>,
+        _kind: TrapKind,
+        _site: Option<&TrapSite>,
     ) -> Result<(), NativeError> {
-        let layout = function.layout(layout_type).ok_or_else(|| invalid("an aggregate without a layout"))?;
-        for index in 0..layout.field_count {
-            let field = function.field(layout, index).ok_or_else(|| invalid("a layout without its fields"))?;
-            let field_from = self.writer.offset_address(from, field.offset)?;
-            let field_to = self.writer.offset_address(to, field.offset)?;
-            match field.field_type.as_class() {
-                Some(class) => {
-                    let value = self.writer.load(value_type(field.field_type), field_from, class.bytes())?;
-                    self.writer.store(value, field_to, class.bytes())?;
-                }
-                None => self.aggregate_copy(function, field.field_type, field_from, field_to)?,
+        // temporary(trap_without_report): until P1a
+        match condition {
+            Some(condition) => writer.trap_when(condition),
+            None => writer.trap(),
+        }
+    }
+
+    /// Passes the arguments of an edge from the LLVM block being written to its block.
+    fn edge_pass(&mut self, body: &Body<'_>, edge: Edge<'_>) -> Result<(), NativeError> {
+        for ((_, slot), argument) in body.block_arguments(edge.block).iter().zip(edge.arguments) {
+            let slot = slot.ok_or_else(|| invalid("an edge into the entry block"))?;
+            self.writer.argument_pass(slot, body.value(*argument)?)?;
+        }
+        Ok(())
+    }
+
+    /// The LLVM block a conditional edge goes to: its target, or for an edge with arguments a block of its own that
+    /// passes them and jumps there, since LLVM gives an argument one value per block it comes from.
+    fn edge_block(&mut self, body: &Body<'_>, edge: Edge<'_>) -> Result<BlockId, NativeError> {
+        if edge.arguments.is_empty() {
+            return Ok(body.blocks[edge.block as usize]);
+        }
+        self.writer.block_create()
+    }
+
+    /// Writes the blocks `edge_block` made, after the terminator that enters them.
+    fn edge_blocks_write(
+        &mut self,
+        body: &Body<'_>,
+        edges: &[Edge<'_>],
+        blocks: &[BlockId],
+    ) -> Result<(), NativeError> {
+        for (edge, block) in edges.iter().zip(blocks) {
+            if !edge.arguments.is_empty() {
+                self.writer.block_begin(*block)?;
+                self.edge_pass(body, *edge)?;
+                self.writer.jump(body.blocks[edge.block as usize])?;
             }
         }
         Ok(())
+    }
+
+    /// A `switch` as a search of its sorted cases: halves by an unsigned compare down to `SWITCH_RUN_MAX`, then
+    /// compares for equality, falling to the default.
+    fn switch_write(
+        &mut self,
+        scrutinee: ValueId,
+        bits: u32,
+        default: BlockId,
+        cases: &[(u128, BlockId)],
+    ) -> Result<(), NativeError> {
+        if cases.len() > SWITCH_RUN_MAX {
+            let (low, high) = cases.split_at(cases.len() / 2);
+            let (low_block, high_block) = (self.writer.block_create()?, self.writer.block_create()?);
+            let middle = self.writer.integer_constant(bits, high[0].0)?;
+            let below = self.writer.compare(Predicate::LessUnsigned, scrutinee, middle)?;
+            self.writer.branch(below, low_block, high_block)?;
+            for (block, half) in [(low_block, low), (high_block, high)] {
+                self.writer.block_begin(block)?;
+                self.switch_write(scrutinee, bits, default, half)?;
+            }
+            return Ok(());
+        }
+        for (index, (value, target)) in cases.iter().enumerate() {
+            let next = if index + 1 == cases.len() { default } else { self.writer.block_create()? };
+            let value = self.writer.integer_constant(bits, *value)?;
+            let equal = self.writer.compare(Predicate::Equal, scrutinee, value)?;
+            self.writer.branch(equal, *target, next)?;
+            if index + 1 < cases.len() {
+                self.writer.block_begin(next)?;
+            }
+        }
+        if cases.is_empty() { self.writer.jump(default) } else { Ok(()) }
+    }
+
+    fn edges_write(&mut self, body: &Body<'_>, instruction: &Instruction) -> Result<(), NativeError> {
+        let edges = body.function.edges(instruction).ok_or_else(|| invalid("a terminator without its edges"))?;
+        if let (Opcode::Jump, [edge]) = (instruction.opcode, edges.as_slice()) {
+            self.edge_pass(body, *edge)?;
+            return self.writer.jump(body.blocks[edge.block as usize]);
+        }
+        let (operand, operand_type) = body.operand(instruction.operands[0])?;
+        let blocks: Vec<BlockId> =
+            edges.iter().map(|edge| self.edge_block(body, *edge)).collect::<Result<_, NativeError>>()?;
+        match (instruction.opcode, blocks.as_slice()) {
+            (Opcode::Branch, [then, otherwise]) => self.writer.branch(operand, *then, *otherwise)?,
+            (Opcode::Switch, [default, targets @ ..]) => {
+                let values =
+                    body.function.switch_values(instruction).ok_or_else(|| invalid("a switch without its cases"))?;
+                let mut cases: Vec<(u128, BlockId)> = values.into_iter().zip(targets.iter().copied()).collect();
+                cases.sort_unstable_by_key(|(value, _)| *value);
+                self.switch_write(operand, Self::class_of(operand_type)?.bits(), *default, &cases)?;
+            }
+            _ => return Err(invalid("an edge of no terminator")),
+        }
+        self.edge_blocks_write(body, &edges, &blocks)
     }
 
     fn class_of(value_type: Type) -> Result<Class, NativeError> {
@@ -524,40 +691,26 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     fn instruction_write(
         &mut self,
-        function: &IrFunction,
+        body: &Body<'part>,
+        index: u32,
         instruction: &Instruction,
-        values: &[Option<(ValueId, Type)>],
-        frame: Frame,
     ) -> Result<Option<ValueId>, NativeError> {
-        let context = frame.context;
+        let function = body.function;
         let [first, second] = instruction.operands;
-        let operand = |operand: u32| Self::operand(function, values, operand);
+        let operand = |operand: u32| body.operand(operand);
+        let site = if instruction.opcode.has_site() { function.site(index) } else { None };
         let binary = |writer: &mut ModuleWriter<'_>, operation: IntegerOperation| {
             writer.integer_binary(operation, operand(first)?.0, operand(second)?.0)
         };
         let value = match instruction.opcode {
             Opcode::Const => self.constant_write(function, instruction)?,
-            Opcode::Call => {
-                let list = function.list(second).ok_or_else(|| invalid("a call without arguments"))?;
-                let callee = self.callee_declare(function, instruction, values, list)?;
-                let mut arguments = vec![context];
-                let result_slot = match function.layout(instruction.type_word) {
-                    Some(layout) => Some(self.writer.stack_slot(layout.size, layout.align)?),
-                    None => None,
-                };
-                arguments.extend(result_slot);
-                for argument in list {
-                    arguments.push(operand(*argument)?.0);
-                }
-                let returned = self.writer.call(callee, &arguments)?;
-                return Ok(result_slot.or(returned));
-            }
+            Opcode::Call | Opcode::CallValue => return self.call_write(body, instruction),
             Opcode::Add | Opcode::Sub | Opcode::Mul => {
                 let class = Self::class_of(instruction.type_word)?;
                 let operation = overflow_operation(instruction.opcode, class.is_signed());
                 let (wrapped, overflowed) =
                     self.writer.integer_overflow(operation, operand(first)?.0, operand(second)?.0)?;
-                self.writer.trap_when(overflowed)?;
+                Self::trap_write(self.writer, Some(overflowed), TrapKind::Overflow, site)?;
                 wrapped
             }
             Opcode::AddWrap => binary(self.writer, IntegerOperation::Add)?,
@@ -595,14 +748,14 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let writer = &mut *self.writer;
                 let zero = writer.integer_constant(class.bits(), 0)?;
                 let divisor_zero = writer.compare(Predicate::Equal, right, zero)?;
-                writer.trap_when(divisor_zero)?;
+                Self::trap_write(writer, Some(divisor_zero), TrapKind::Division, site)?;
                 if class.is_signed() {
                     let minimum = writer.integer_constant(class.bits(), 1u128 << (class.bits() - 1))?;
                     let minus_one = writer.integer_constant(class.bits(), u128::MAX)?;
                     let left_minimum = writer.compare(Predicate::Equal, left, minimum)?;
                     let right_minus_one = writer.compare(Predicate::Equal, right, minus_one)?;
                     let overflows = writer.integer_binary(IntegerOperation::And, left_minimum, right_minus_one)?;
-                    writer.trap_when(overflows)?;
+                    Self::trap_write(writer, Some(overflows), TrapKind::Overflow, site)?;
                 }
                 let operation = match (instruction.opcode == Opcode::Div, class.is_signed()) {
                     (true, true) => IntegerOperation::DivideSigned,
@@ -619,7 +772,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let writer = &mut *self.writer;
                 let width = writer.integer_constant(count_class.bits(), u128::from(class.bits()))?;
                 let past_width = writer.compare(Predicate::GreaterOrEqualUnsigned, count, width)?;
-                writer.trap_when(past_width)?;
+                Self::trap_write(writer, Some(past_width), TrapKind::Shift, site)?;
                 let count = writer.integer_resize(count, class.bits(), false)?;
                 let operation = match (instruction.opcode == Opcode::Shl, class.is_signed()) {
                     (true, _) => IntegerOperation::ShiftLeft,
@@ -642,7 +795,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let (source_value, source_type) = operand(first)?;
                 let source = Self::class_of(source_type)?;
                 let target = Self::class_of(instruction.type_word)?;
-                convert_write(self.writer, source_value, source, target)?
+                convert_write(self.writer, source_value, source, target, |writer, inexact| {
+                    Self::trap_write(writer, Some(inexact), TrapKind::Overflow, site)
+                })?
             }
             Opcode::ConvertWrap => {
                 let target = Self::class_of(instruction.type_word)?;
@@ -653,9 +808,53 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let field = function.field(layout, second).ok_or_else(|| invalid("a field out of its layout"))?;
                 self.writer.offset_address(operand(first)?.0, field.offset)?
             }
-            Opcode::Load => {
+            Opcode::Local => {
+                let (size, align) =
+                    function.size_align(instruction.type_word).ok_or_else(|| invalid("a slot without a size"))?;
+                self.writer.stack_slot(size, align)?
+            }
+            Opcode::Element => {
+                let (size, _) =
+                    function.size_align(instruction.type_word).ok_or_else(|| invalid("an element without a size"))?;
+                self.writer.element_address(operand(first)?.0, operand(second)?.0, size)?
+            }
+            Opcode::Store => {
                 let class = Self::class_of(instruction.type_word)?;
+                let (place, value) = (operand(first)?.0, operand(second)?.0);
+                let value = if class == Class::B1 { self.writer.integer_resize(value, 8, false)? } else { value };
+                self.writer.store(value, place, class.bytes())?;
+                return Ok(None);
+            }
+            Opcode::Copy => {
+                let layout = function.layout(instruction.type_word).ok_or_else(|| invalid("a copy of no layout"))?;
+                self.writer.memory_copy(operand(first)?.0, operand(second)?.0, layout.size, layout.align)?;
+                return Ok(None);
+            }
+            Opcode::Check => {
+                let (kind, _) = function.trap(instruction).ok_or_else(|| invalid("a check without its kind"))?;
+                let holds = operand(first)?.0;
+                let one = self.writer.integer_constant(1, 1)?;
+                let failed = self.writer.compare(Predicate::NotEqual, holds, one)?;
+                Self::trap_write(self.writer, Some(failed), kind, site)?;
+                return Ok(None);
+            }
+            Opcode::Trap => {
+                let (kind, _) = function.trap(instruction).ok_or_else(|| invalid("a trap without its kind"))?;
+                Self::trap_write(self.writer, None, kind, site)?;
+                return Ok(None);
+            }
+            Opcode::Jump | Opcode::Branch | Opcode::Switch => {
+                self.edges_write(body, instruction)?;
+                return Ok(None);
+            }
+            Opcode::Load => {
                 let place = operand(first)?.0;
+                if let Some(layout) = function.layout(instruction.type_word) {
+                    let slot = self.writer.stack_slot(layout.size, layout.align)?;
+                    self.writer.memory_copy(slot, place, layout.size, layout.align)?;
+                    return Ok(Some(slot));
+                }
+                let class = Self::class_of(instruction.type_word)?;
                 if class == Class::B1 {
                     let byte = self.writer.load(ValueType::Integer(8), place, 1)?;
                     self.writer.integer_resize(byte, 1, false)?
@@ -688,9 +887,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
             Opcode::Return => {
                 let returned = if first == Value::NONE.0 { None } else { Some(operand(first)?) };
-                match (returned, frame.result_address) {
+                match (returned, body.result_address) {
                     (Some((address, layout_type)), Some(result_address)) => {
-                        self.aggregate_copy(function, layout_type, address, result_address)?;
+                        let layout =
+                            function.layout(layout_type).ok_or_else(|| invalid("an aggregate without a layout"))?;
+                        self.writer.memory_copy(result_address, address, layout.size, layout.align)?;
                         self.writer.return_value(None)?;
                     }
                     (returned, _) => self.writer.return_value(returned.map(|(value, _)| value))?,
@@ -776,6 +977,7 @@ fn convert_write(
     value: ValueId,
     source: Class,
     target: Class,
+    trap_when: impl Fn(&mut ModuleWriter<'_>, ValueId) -> Result<(), NativeError>,
 ) -> Result<ValueId, NativeError> {
     let (source_bits, target_bits) = (source.bits(), target.bits());
     let resized = writer.integer_resize(value, target_bits, source.is_signed())?;
@@ -783,23 +985,23 @@ fn convert_write(
         if source_bits > 1 {
             let one = writer.integer_constant(source_bits, 1)?;
             let not_boolean = writer.compare(Predicate::GreaterUnsigned, value, one)?;
-            writer.trap_when(not_boolean)?;
+            trap_when(writer, not_boolean)?;
         }
         return Ok(resized);
     }
     if target_bits < source_bits {
         let back = writer.integer_resize(resized, source_bits, target.is_signed())?;
         let changed = writer.compare(Predicate::NotEqual, back, value)?;
-        writer.trap_when(changed)?;
+        trap_when(writer, changed)?;
     }
     if source.is_signed() && !target.is_signed() {
         let zero = writer.integer_constant(source_bits, 0)?;
         let negative = writer.compare(Predicate::LessSigned, value, zero)?;
-        writer.trap_when(negative)?;
+        trap_when(writer, negative)?;
     } else if !source.is_signed() && target.is_signed() && target_bits <= source_bits {
         let zero = writer.integer_constant(target_bits, 0)?;
         let negative = writer.compare(Predicate::LessSigned, resized, zero)?;
-        writer.trap_when(negative)?;
+        trap_when(writer, negative)?;
     }
     Ok(resized)
 }

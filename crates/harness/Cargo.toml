@@ -8,6 +8,7 @@ publish.workspace = true
 crossbeam-deque.workspace = true
 getrandom.workspace = true
 hashbrown.workspace = true
+rustc-hash.workspace = true
 serde_json.workspace = true
 xxhash-rust.workspace = true
 

@@ -1,11 +1,11 @@
 //! The sharded name interner of `crates/harness/src/intern.rs`: one id per distinct name at any thread count, every
-//! name read back without a lock, and the counters it records into the trace.
+//! name read back without a lock, and the counters it records into the trace; the type pool beside it, the same.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use harness::crash::PanicRecord;
-use harness::intern::{NameId, NameInterner};
+use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{Random, Seed, SeededTest, seeded_run};
@@ -270,6 +270,95 @@ fn intern_matches_the_first_seen_model() {
         let length = random.below(512) as usize;
         let bytes: Vec<u8> = (0..length).map(|_| ALPHABET[random.below(ALPHABET.len() as u64) as usize]).collect();
         intern_model_check(&bytes);
+        Ok(())
+    });
+}
+
+/// A key as types have them: some name other types by id, so a pool holds chains and trees of keys.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Key {
+    Leaf(u32),
+    Pair(TypeId, TypeId),
+    Triple([TypeId; 3]),
+}
+
+/// Interns `count` seeded keys over earlier ones, as every job does alike, giving each step's id.
+fn keys_intern(pool: &TypePool<Key>, seed: Seed, count: usize) -> Vec<TypeId> {
+    let mut random = Random::from_seed(seed);
+    let mut ids: Vec<TypeId> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let earlier = |random: &mut Random| ids[random.below(ids.len() as u64) as usize];
+        let key = match random.below(3) {
+            0 if !ids.is_empty() => Key::Pair(earlier(&mut random), earlier(&mut random)),
+            1 if !ids.is_empty() => Key::Triple(std::array::from_fn(|_| earlier(&mut random))),
+            _ => Key::Leaf(random.below(64) as u32),
+        };
+        ids.push(pool.intern(key));
+    }
+    ids
+}
+
+/// Every id reads back a key that interns to it, and equal keys have one id.
+fn pool_check(pool: &TypePool<Key>, ids: &[TypeId], context: &str) {
+    let mut distinct: Vec<u32> = ids.iter().map(|id| id.0).collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    for &id in &distinct {
+        assert_eq!(pool.intern(*pool.key(TypeId(id))), TypeId(id), "{context}: id {id}");
+    }
+    assert_eq!(pool.type_count(), distinct.len() as u64, "{context}: each key is linked once");
+}
+
+#[test]
+fn type_pool_racing_threads_agree_on_every_id() {
+    for threads in [1, 2, 8] {
+        let executor = ThreadExecutor::new(threads);
+        let pool = Arc::new(TypePool::new([]));
+        let shared = pool.clone();
+        let work = Arc::new(move |_: usize| keys_intern(&shared, CORPUS_SEED, VOCABULARY_SIZE));
+        let results = map(&executor, (0..RACE_JOB_COUNT).collect(), work);
+        let results: Vec<Vec<TypeId>> = results.into_iter().map(|ids| ids.expect("no job panics")).collect();
+        for ids in &results {
+            assert_eq!(ids, &results[0], "{threads} threads give one key two ids");
+        }
+        pool_check(&pool, &results[0], &format!("{threads} threads"));
+    }
+}
+
+#[test]
+fn type_pool_seeds_take_the_first_ids_and_count_with_the_rest() {
+    let session = session_counting(Level::Info, None);
+    let pool = TypePool::new((0..20).map(Key::Leaf));
+    for index in 0..20 {
+        assert_eq!(pool.intern(Key::Leaf(index)), TypeId(index));
+        assert_eq!(pool.key(TypeId(index)), &Key::Leaf(index));
+    }
+    assert_eq!(pool.intern(Key::Pair(TypeId(1), TypeId(2))), TypeId(20));
+    let totals = intern_counter_totals(&session.end());
+    assert_eq!(totals["intern.types"], 21);
+    assert!(totals["intern.type_bytes"] < pool.bytes(), "the bytes count the roots beside the chunks");
+}
+
+#[test]
+#[should_panic(expected = "TypeId 7 was never returned by this pool")]
+fn type_pool_key_of_an_id_not_returned_panics() {
+    TypePool::<Key>::new([]).key(TypeId(7));
+}
+
+#[test]
+fn type_pool_matches_the_first_seen_model() {
+    let test = SeededTest { target: "harness", name: "type_pool_matches_the_first_seen_model", seeds_full: 200 };
+    seeded_run(&test, |seed| {
+        let pool = TypePool::new([]);
+        let ids = keys_intern(&pool, seed, 300);
+        let mut next = 0;
+        for id in &ids {
+            if id.0 > next {
+                return Err(format!("{id:?} follows {next} distinct keys"));
+            }
+            next = next.max(id.0 + 1);
+        }
+        pool_check(&pool, &ids, "one thread");
         Ok(())
     });
 }

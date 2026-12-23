@@ -19,7 +19,7 @@ use frontend::diagnostic::{
 use fuzz::fuzz::Mutator;
 use fuzz::generate::{GenerateOptions, program_generate, program_replay};
 use fuzz::generate_ir::{hello_module, module_random};
-use harness::intern::NameInterner;
+use harness::intern::{NameInterner, TypeId, TypePool};
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
@@ -58,6 +58,7 @@ pub const INPUTS: &[Input] = &[
     Input { name: "codegen", run: codegen, prepare: None, items: CODEGEN_FUNCTION_COUNT },
     Input { name: "render", run: render, prepare: None, items: RENDER_DIAGNOSTICS },
     Input { name: "intern", run: intern, prepare: Some(intern_prepare), items: INTERN_DRAW_COUNT },
+    Input { name: "type_intern", run: type_intern, prepare: None, items: TYPE_DRAW_COUNT },
     Input {
         name: "language_server_edit",
         run: language_server_edit,
@@ -459,6 +460,37 @@ pub fn intern() {
         for &draw in &stream.draws {
             let id = interner.intern(black_box(&stream.vocabulary[draw as usize]));
             black_box(interner.name(id));
+        }
+    }));
+}
+
+// ---------------------------------------------------------------------------------------------------------- type pool
+
+const TYPE_DRAW_COUNT: u64 = 65_536;
+const TYPE_LEAF_COUNT: u64 = 256;
+
+/// A key of a type's shape: a leaf, or a pointer or function over earlier types.
+#[derive(PartialEq, Eq, Hash)]
+enum TypeShape {
+    Leaf(u32),
+    Pointer(TypeId),
+    Function([TypeId; 2]),
+}
+
+/// Interns a seeded stream of type keys into a fresh pool, half of them leaves, reading each id's key back.
+pub fn type_intern() {
+    ThreadExecutor::new(1).run(Box::new(move |_| {
+        let mut random = Random::from_seed(INTERN_SEED);
+        let pool = TypePool::new((0..TYPE_LEAF_COUNT as u32).map(TypeShape::Leaf));
+        for _ in 0..TYPE_DRAW_COUNT {
+            let mut earlier = || TypeId(random.below(TYPE_LEAF_COUNT) as u32);
+            let (first, second) = (earlier(), earlier());
+            let key = match (first.0 ^ second.0) % 4 {
+                0 | 1 => TypeShape::Leaf(first.0),
+                2 => TypeShape::Pointer(first),
+                _ => TypeShape::Function([first, second]),
+            };
+            black_box(pool.key(pool.intern(black_box(key))));
         }
     }));
 }

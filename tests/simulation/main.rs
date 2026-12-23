@@ -25,7 +25,7 @@ use frontend::diagnostic::{Code, FileId};
 use frontend::format::{Refusal, format};
 use frontend::loader::{self, Layout};
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
-use harness::intern::{NameId, NameInterner};
+use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
@@ -206,6 +206,72 @@ fn intern_schedules() {
     failed_reads_assert(&test, failed);
 }
 
+/// A key as types have them: a leaf naming a word, or two earlier types.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum PoolKey {
+    Word(NameId),
+    Pair(TypeId, TypeId),
+}
+
+/// The canonical text of a type, the stable key its id is never compared for.
+fn pool_text(names: &NameInterner, pool: &TypePool<PoolKey>, id: TypeId) -> String {
+    match *pool.key(id) {
+        PoolKey::Word(word) => names.name(word).to_owned(),
+        PoolKey::Pair(left, right) => {
+            format!("({} {})", pool_text(names, pool, left), pool_text(names, pool, right))
+        }
+    }
+}
+
+/// Every file's words interned as leaves and each two neighbours as a pair, one job per file: each file's types as
+/// their canonical texts, or its read error, and the pool's count.
+fn type_pool_run(platform: &Platform, schedule: Seed, paths: Vec<PathBuf>) -> (Vec<Result<Vec<String>, String>>, u64) {
+    let (names, pool) = (Arc::new(NameInterner::new()), Arc::new(TypePool::new([])));
+    let (job_names, job_pool) = (names.clone(), pool.clone());
+    let types_intern = move |bytes: &[u8], _: &str| -> Vec<TypeId> {
+        let text = String::from_utf8_lossy(bytes);
+        let words: Vec<TypeId> =
+            text.split_whitespace().map(|word| job_pool.intern(PoolKey::Word(job_names.intern(word)))).collect();
+        let pairs = words.windows(2).map(|pair| job_pool.intern(PoolKey::Pair(pair[0], pair[1]))).collect::<Vec<_>>();
+        [words, pairs].concat()
+    };
+    let texts = stage_run(platform, schedule, paths, types_intern)
+        .into_iter()
+        .map(|output| output.map(|(_, ids)| ids.into_iter().map(|id| pool_text(&names, &pool, id)).collect()))
+        .collect();
+    (texts, pool.type_count())
+}
+
+/// Every schedule gives each file the same types, one id per distinct key, whatever ids they got; a faulted read costs
+/// that file alone.
+#[test]
+fn type_pool_schedules() {
+    let reference_platform = Platform::simulated(Seed(0), Faults::NONE);
+    let paths = names_corpus_write(&reference_platform);
+    let (reference, _) = type_pool_run(&reference_platform, Seed(0), paths.clone());
+    let test = SeededTest { target: "simulation", name: "type_pool_schedules", seeds_full: 100 };
+    let mut failed = 0;
+    seeded_run(&test, |seed| {
+        for faults in [Faults::NONE, Faults::STANDARD] {
+            let platform = Platform::simulated(seed, faults);
+            names_corpus_write(&platform);
+            let (files, count) = type_pool_run(&platform, seed, paths.clone());
+            failed += files.iter().filter(|file| file.is_err()).count();
+            let mut distinct: Vec<&String> = files.iter().flatten().flatten().collect();
+            distinct.sort_unstable();
+            distinct.dedup();
+            if distinct.len() as u64 != count {
+                return Err(format!("{count} ids for {} distinct types", distinct.len()));
+            }
+            if faults == Faults::NONE && files != reference {
+                return Err(format!("schedule {seed:?} gives a file other types than the reference"));
+            }
+        }
+        Ok(())
+    });
+    failed_reads_assert(&test, failed);
+}
+
 /// Program-shaped words for the parser's files: whole declarations, some cut short by a faulted read.
 const PARSE_WORDS: &[&str] = &[
     "const x := f(a, b);\n",
@@ -354,11 +420,15 @@ pub fn part_path(index: usize) -> PathBuf {
     PathBuf::from(format!("/project/part_{index}.nl"))
 }
 
-/// The parts the file of `index` imports, `None` the root.
+/// The parts the file of `index` imports, `None` the root, each once, since a scope binds a name once, R-210.
 pub fn part_imports(index: Option<usize>) -> Vec<usize> {
     match index {
         None => (0..4).collect(),
-        Some(index) => vec![(index * 3 + 1) % PART_COUNT, (index + 5) % PART_COUNT],
+        Some(index) => {
+            let mut imports = vec![(index * 3 + 1) % PART_COUNT, (index + 5) % PART_COUNT];
+            imports.dedup();
+            imports
+        }
     }
 }
 

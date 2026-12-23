@@ -965,6 +965,16 @@ impl SyntaxTree {
         self.slots(node).flatten()
     }
 
+    /// Whether the node is a statement's assignment, `=` or a compound one, a chain with one among its operators,
+    /// R-116, R-269.
+    pub fn is_assignment(&self, node: NodeIndex, source: &[u8]) -> bool {
+        self.kind(node) == NodeKind::Chain
+            && self.children(node).any(|child| {
+                self.kind(child) == NodeKind::Operator
+                    && is_assignment(self.tokens.text(self.main_token(child), source))
+            })
+    }
+
     /// The node's last present child.
     pub fn child_last(&self, node: NodeIndex) -> Option<NodeIndex> {
         self.children(node).next_back()
@@ -1934,7 +1944,8 @@ impl Parser<'_> {
     /// after a block's value, which an assignment is not, R-269, but in a `quote`, whose code may be one, R-255.
     fn statement_end(&mut self, expression: u32, mode: Statements) {
         let value = self.peek() == TokenKind::BraceClose
-            && (mode == Statements::Quote || (mode == Statements::Block && !self.is_assignment(expression)));
+            && (mode == Statements::Quote
+                || (mode == Statements::Block && !self.tree.is_assignment(NodeIndex(expression), self.source)));
         if expression != 0 && self.tree.ends_in_block(NodeIndex(expression)) {
             if self.peek() == TokenKind::Semicolon {
                 // Without the `;` a name on the `}`'s line would go on with the form, R-270: `if a { }; go();`.
@@ -1946,14 +1957,6 @@ impl Parser<'_> {
         } else if expression == 0 || !value {
             self.semicolon_expect();
         }
-    }
-
-    fn is_assignment(&self, node: u32) -> bool {
-        self.tree.kind(NodeIndex(node)) == NodeKind::Chain
-            && self.tree.children(NodeIndex(node)).any(|child| {
-                self.tree.kind(child) == NodeKind::Operator
-                    && is_assignment(self.tree.tokens.text(TokenIndex(self.first_token(child.0)), self.source))
-            })
     }
 
     /// Marks and tags, then what they stand before, R-073: a declaration, or a block after marks alone, `@trace`'s.
@@ -3361,7 +3364,7 @@ impl Parser<'_> {
                 break;
             }
             self.stack.push(element);
-            assigns |= next == Element::Operand && self.is_assignment(element);
+            assigns |= next == Element::Operand && self.tree.is_assignment(NodeIndex(element), self.source);
             if next == Element::Block && previous == Element::OperandFailed {
                 self.guessed_end = self.position;
             }
@@ -4001,6 +4004,20 @@ mod tests {
             "(declaration identifier:step (function (parameter_list (parameter identifier:x identifier:f32))))"
         );
         assert_eq!(expression("fn() -> Result(u32, union { empty; }) { }").matches("(union").count(), 1);
+    }
+
+    #[test]
+    fn a_function_type_as_a_result_leaves_the_clauses_and_the_body_to_the_outermost_function() {
+        assert_eq!(
+            expression("fn(p: u8) -> fn(a: u32) -> u32 { return g; }"),
+            "(function (parameter_list (parameter identifier:p identifier:u8)) (function (parameter_list (parameter \
+             identifier:a identifier:u32)) identifier:u32) (block (return identifier:g)))"
+        );
+        assert_eq!(
+            expression("fn() -> f: fn() -> fn() limit depth 8 { }"),
+            "(function (parameter_list) (named identifier:f (function (parameter_list) (function (parameter_list)))) \
+             (limit word:depth number:8) (block))"
+        );
     }
 
     #[test]

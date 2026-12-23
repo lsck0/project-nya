@@ -1,0 +1,57 @@
+//! Calls: the choice among a name's overloads and the diagnostics of a call's arguments.
+
+use harness::sim::Seed;
+
+use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+
+#[test]
+fn string_literal_chooses_the_string_or_byte_pointer_overload_alone() {
+    let platform = platform_with_std(Seed(0));
+    let overloads = b"scope main;\n\nconst f := fn(text: String) -> u8 {\n    return 1;\n};\n\nconst f := fn(words: *u32) -> u8 {\n    return 2;\n};\n\nconst main := fn() {\n    let chosen := f(\"x\");\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, overloads);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a literal takes String over *u32: {diagnostics:?}");
+    let pointers = b"scope main;\n\n@c_import const f: fn(words: *s32) -> s32;\n\n@c_import(.{ symbol = \"g\" }) const f: fn(bytes: *u8) -> s32;\n\nconst main := fn() {\n    let chosen := f(\"hi\");\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, pointers);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a literal takes *u8 over *s32: {diagnostics:?}");
+    let alone = b"scope main;\n\nconst f := fn(words: *u32) -> u8 {\n    return 2;\n};\n\nconst main := fn() {\n    let chosen := f(\"x\");\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, alone);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0009".to_owned(), 8)], "a literal is no *u32");
+}
+
+#[test]
+fn overload_choice_keeps_its_arguments_diagnostics() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst h := fn(value: u8) -> u8 {\n    return value;\n};\n\nconst g := fn(value: s8) -> s8 {\n    return value;\n};\n\nconst g := fn(value: b8) -> b8 {\n    return value;\n};\n\nconst main := fn(text: String) {\n    let wide := g(h(text));\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let found = codes_and_lines(&diagnostics);
+    assert_eq!(
+        found,
+        [("N0012".to_owned(), 16), ("N0009".to_owned(), 16)],
+        "the choice's error and the argument's, a `u8` widening into neither"
+    );
+}
+
+#[test]
+fn overloads_a_literal_alone_tells_apart_wait_for_the_parameter_choice() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst f := fn(value: u8) -> u8 {\n    return value;\n};\n\nconst f := fn(value: s32) -> s32 {\n    return value;\n};\n\nconst main := fn() {\n    let chosen := f(5);\n};\n";
+    let (code, errors) = check_error_text(&platform, source);
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "R-186's choice is P2's");
+}
+
+#[test]
+fn an_overload_a_pointer_reaches_by_a_conversion_waits_for_the_parameter_choice() {
+    let platform = platform_with_std(Seed(0));
+    for (parameters, argument) in [("*u32 *u8", "*mut u32"), ("u32 b8", "*u32"), ("u64 b8", "*mut u32")] {
+        let overloads: String = parameters
+            .split(' ')
+            .map(|parameter| format!("const read := fn(p: {parameter}) -> u8 {{\n    return 1;\n}};\n\n"))
+            .collect();
+        let source =
+            format!("scope main;\n\n{overloads}const f := fn(p: {argument}) -> u8 {{\n    return read(p);\n}};\n");
+        let (code, errors) = check_error_text(&platform, source.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "{parameters} {argument}");
+    }
+}

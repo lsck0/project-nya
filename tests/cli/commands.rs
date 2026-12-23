@@ -396,6 +396,55 @@ fn check_lowers_a_program_that_checks_and_dumps_its_ir() {
     assert_eq!((code, dumps.len()), (1, 0), "a program with an error lowers nothing");
 }
 
+/// The driver gives each trap site its place in the file, R-121: the functions of two files, one behind a mark, and a
+/// function after others, each at the token whose check fails.
+#[test]
+fn codegen_dump_places_each_trap_site_in_its_file() {
+    const JOINED: &str = "\n@precedence(.add)\npub const String.(_ + _) := fn(left: String, right: String) -> String {\n    \
+                          let count := left.count + right.count;\n    return left;\n};\n";
+    let (platform, console) = platform_with_std_console();
+    let core_path = format!("{STD_PATH}/core.nl");
+    let mut core = platform.files.read(Path::new(&core_path)).expect("the copied core reads");
+    core.extend_from_slice(JOINED.as_bytes());
+    platform.files.write(Path::new(&core_path), &core).expect("the simulated file system writes");
+    let source = "scope main;\n\nconst first := fn(value: u8) -> u8 {\n    return value + 1;\n};\n\n\
+                  // A comment before it is part of no declaration.\nconst second := fn(value: u8) -> u8 {\n    \
+                  let twice := value * 2;\n    return twice - value;\n};\n";
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let line = ["check", SOURCE_PATH, "-compiler_dump", "codegen", "-format", "json"];
+    assert_eq!(cli::run(&arguments(&line), &platform), 0);
+    let sites: BTreeSet<(String, String, u64, u64)> = json_events(&console)
+        .iter()
+        .filter(|event| event["event"] == "dump" && event["line"].is_u64())
+        .map(|event| {
+            let text = |name: &str| event[name].as_str().unwrap_or_default().to_owned();
+            let number = |name: &str| event[name].as_u64().unwrap_or_default();
+            (text("opcode"), text("path"), number("line"), number("column"))
+        })
+        .collect();
+    let place = |opcode: &str, path: &str, text: &[u8], needle: &str| {
+        let text = std::str::from_utf8(text).expect("the file is UTF-8");
+        let before = &text[..text.rfind(needle).expect("the needle stands in the file") + needle.len() - 1];
+        let column = before.len() - before.rfind('\n').map_or(0, |newline| newline + 1) + 1;
+        (opcode.to_owned(), path.to_owned(), before.matches('\n').count() as u64 + 1, column as u64)
+    };
+    let expected = BTreeSet::from([
+        place("add", &core_path, &core, "left.count +"),
+        place("add", SOURCE_PATH, source.as_bytes(), "return value +"),
+        place("mul", SOURCE_PATH, source.as_bytes(), "value *"),
+        place("sub", SOURCE_PATH, source.as_bytes(), "twice -"),
+    ]);
+    assert_eq!(sites, expected);
+    let line = ["check", SOURCE_PATH, "-compiler_dump", "codegen", "-format", "short"];
+    let before = console.output().len();
+    assert_eq!(cli::run(&arguments(&line), &platform), 0);
+    let text = String::from_utf8_lossy(&console.output()[before..]).into_owned();
+    assert!(
+        text.lines().any(|line| line.contains(" = add u8 ") && line.ends_with(" at /project/main.nl:4:18")),
+        "{text}"
+    );
+}
+
 #[test]
 fn check_dumps_one_event_per_syntax_node() {
     let source = b"scope main;\nconst f := fn(a: u32, b: u32) -> u32 {\n    return f(a, 1);\n};\n";

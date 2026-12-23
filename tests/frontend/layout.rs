@@ -15,14 +15,19 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Arc;
 
+use frontend::check::{Type, type_name};
+use frontend::lang::Scalar;
+use frontend::layout::LayoutKind;
 use fuzz::differential::constant_interpret;
-use harness::sim::{Platform, Seed};
+use harness::sim::{Platform, Seed, SimulatedConsole};
 
 use super::check::{
-    algebraic_build_run, algebraic_reports, assert_bytes, no_diagnostic, one_error_at, platform_with_std,
-    program_built_run,
+    SOURCE_PATH, algebraic_build_run, algebraic_reports, assert_bytes, check_run, codes_and_lines, no_diagnostic,
+    one_error_at, platform_with_std, program_built_run,
 };
+use super::database::{database_of, declared};
 use super::meta::{assert_one_error_on_needle, check_lines};
 
 const OPTIONAL_SIZES: &str = "\
@@ -978,4 +983,133 @@ const main := fn() {
         "the tag, at offset 0 by R-330, numbers alpha, beta and gamma 0, 1 and 2, sorted by name: {:?}",
         output.stdout
     );
+}
+
+const CORE_LAYOUTS: &str = "scope main;
+
+const Pair := struct {
+    first: u8;
+    second: Inner;
+    third: *Pair;
+    fourth: fn(value: u8) -> u8;
+};
+
+const Inner := struct {
+    wide: u32;
+    narrow: u8;
+};
+
+const Empty := struct {};
+const Never := union {};
+";
+
+#[test]
+fn a_declared_type_lies_as_its_fields_do() {
+    let database = database_of(CORE_LAYOUTS);
+    let layout = database.type_layout(Type::named(&database, declared(&database, "Pair")));
+    assert_eq!((layout.size, layout.align), (32, 8));
+    assert_eq!(layout.kind, LayoutKind::Struct { offsets: vec![0, 4, 16, 24] });
+    for (name, kind) in [("Empty", LayoutKind::Empty), ("Never", LayoutKind::Never)] {
+        let written = Type::named(&database, declared(&database, name));
+        let layout = database.type_layout(written);
+        assert_eq!((layout.size, layout.align, &layout.kind), (0, 1, &kind));
+        assert_eq!(type_name(&database, written), name);
+    }
+    let byte = database.type_layout(Type::scalar(Scalar::U8));
+    assert_eq!((byte.size, byte.align, &byte.kind), (1, 1, &LayoutKind::Scalar(Scalar::U8)));
+}
+
+#[test]
+fn a_type_holding_itself_by_value_has_no_layout_wherever_the_cycle_is_entered() {
+    let source = "scope main;\n\nconst A := struct { b: B; };\nconst B := struct { a: A; };\n\
+                  const Outside := struct { a: A; };\nconst Through := struct { a: *A; };\n";
+    for (first, second) in [("A", "B"), ("B", "A"), ("Outside", "B")] {
+        let database = database_of(source);
+        for name in [first, second] {
+            assert_eq!(
+                database.type_layout(Type::named(&database, declared(&database, name))).kind,
+                LayoutKind::Cyclic,
+                "{name}, {first} first"
+            );
+        }
+    }
+    let database = database_of(source);
+    let through = database.type_layout(Type::named(&database, declared(&database, "Through")));
+    assert_eq!(through.kind, LayoutKind::Struct { offsets: vec![0] }, "a pointer ends the cycle");
+}
+
+/// `count` structs, the first of two `u64` and each later one of two of the one before it, so `T<i>` is 2^(4 + i) bytes.
+fn doubling_structs(count: usize) -> String {
+    let mut source = "scope main;\nconst T0 := struct { a: u64; b: u64; };\n".to_owned();
+    for index in 1..count {
+        let held = index - 1;
+        let _ = writeln!(source, "const T{index} := struct {{ a: T{held}; b: T{held}; }};");
+    }
+    source
+}
+
+#[test]
+fn a_type_past_the_largest_size_is_one_error_at_the_first_declaration_that_passes_it() {
+    let platform = platform_with_std(Seed(0));
+    let (_, code, diagnostics) = check_run(&platform, doubling_structs(57).as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "T56 holds 2^60 bytes: {diagnostics:?}");
+    let uses = "const f := fn(value: *T69) { };\nconst g := fn(value: T60) -> T60 {\n    return value;\n};\n\
+                const Either := union {};\n";
+    let (_, code, diagnostics) = check_run(&platform, format!("{}{uses}", doubling_structs(70)).as_bytes());
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0025".to_owned(), 59)], "T57 alone, never what holds it");
+    assert_eq!(
+        diagnostics[0]["message"], "`T57` is larger than a type may be, 2305843009213693951 bytes",
+        "R-330 states the limit"
+    );
+}
+
+/// Each value a function keeps on its stack, one of 2^32 bytes and then many that pass the limit together: the error is
+/// the program's, at the function, from `nya check` and from `nya run` alike, never the environment's.
+#[test]
+fn a_frame_past_the_largest_is_one_error_at_its_function() {
+    for function in [
+        "const f := fn(value: T28) -> T28 {\n    let mut held := value;\n    return held;\n};\n",
+        "const f := fn(value: *T28) -> T28 {\n    return f(value);\n};\n",
+        "const f := fn(value: T26) {\n    let mut first := value;\n    let mut second := value;\n};\n",
+    ] {
+        let source = format!("{}{function}\nconst main := fn() {{ }};\n", doubling_structs(29));
+        for command in ["check", "run"] {
+            let platform = platform_with_std(Seed(0));
+            let console = Arc::new(SimulatedConsole::new());
+            let platform = Platform { console: console.clone(), ..platform };
+            platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+            let line = [command, SOURCE_PATH, "-format", "json"].map(str::to_owned);
+            let code = cli::run(&line, &platform);
+            let diagnostics: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|event| event["event"] == "diagnostic")
+                .collect();
+            assert_eq!(code, 1, "nya {command}: {diagnostics:?}");
+            assert_eq!(codes_and_lines(&diagnostics), [("N0026".to_owned(), 31)], "nya {command}: {function}");
+        }
+    }
+    let small = format!(
+        "{}const f := fn(value: *T28, held: T25) -> *T28 {{\n    let mut kept := held;\n    return value;\n}};\n\
+         const passed := fn(value: T28) -> T28 {{\n    return value;\n}};\n",
+        doubling_structs(29)
+    );
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), small.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "a pointer to T28 and 2^29 bytes fit: {diagnostics:?}");
+}
+
+#[test]
+fn a_type_holding_one_past_the_largest_size_has_no_layout_and_no_function_over_it_lowers() {
+    let uses = "const f := fn(value: T60) -> u8 {\n    return 1;\n};\n\
+                const A := struct { big: T60; b: B; };\nconst B := struct { a: A; };\n";
+    let database = database_of(&format!("{}{uses}", doubling_structs(70)));
+    let kind = |name: &str| {
+        let written = Type::named(&database, declared(&database, name));
+        database.type_layout(written).kind.clone()
+    };
+    assert!(matches!(kind("T56"), LayoutKind::Struct { .. }));
+    assert_eq!([kind("T57"), kind("T69")], [LayoutKind::TooLarge, LayoutKind::TooLarge]);
+    assert_eq!([kind("A"), kind("B")], [LayoutKind::Cyclic, LayoutKind::Cyclic], "a cycle is found beside it");
+    assert!(database.function_input(declared(&database, "f")).is_none());
 }

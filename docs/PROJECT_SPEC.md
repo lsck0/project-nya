@@ -134,7 +134,17 @@ crates/
     expand.rs               templates and macro expansion, hygiene, origins, interned expansions, R-268, R-271 to R-274
     summary.rs              a file's declarations and signatures
     interface.rs            .ni interfaces of C and binary libraries, R-086, R-227
-    check.rs                types, shapes, exhaustiveness and initialization
+    check.rs                types, shapes, exhaustiveness and initialization: the program, the rows of a checked body
+    check/types.rs          a type as its id in the pool, its canonical key, its names
+    check/signatures.rs     what a declaration's signature reads as, types written in source
+    check/operators.rs      the index of operators and conversions and their precedence groups
+    check/names.rs          names in a body and in scopes, `let`
+    check/places.rs         places, fields and pointers
+    check/calls.rs          calls and the choice of an overload
+    check/control.rs        blocks, statements, `switch` and `loop`
+    check/integers.rs       literals, integer types, conversions and operator chains
+    check/input.rs          the lowering's input: shapes, layouts and conversions
+    check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
     exact.rs                exact literal arithmetic: big integers, rationals, correctly rounded floats, R-262, R-310
     resolve.rs              two-pass overload and return-type resolution, R-186, R-282
     lang.rs                 language items: the `@lang` table, its checks and native implementations, R-401
@@ -153,7 +163,11 @@ crates/
   backend/src/              nya IR to machine code
     ir.rs                   nya IR and the IR verifier run in debug and fuzz builds, R-347
     ir/opcode.rs            the opcode table: each opcode's meaning, operands and traps, R-347, R-350
-    lower.rs                checked bodies to nya IR
+    lower.rs                checked bodies to nya IR: the walk over a body's rows
+    lower/places.rs         locals, places and aggregates
+    lower/calls.rs          calls; function values from P3
+    lower/control.rs        blocks, statements, `switch` and `loop`
+    lower/scalars.rs        constants, scalar intrinsics and conversions
     codegen_llvm.rs         every mode: a module per file, `-O2` per file for release, ORC under nya run, ThinLTO
                             units, R-069
     debug_info.rs           DWARF and CodeView through DIBuilder, R-162
@@ -1285,13 +1299,14 @@ instructions = 0
 [component.type_checker]        # Line budgets: one row per row of the table, its paths that table's column
 lines = 24000
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs",
-         "crates/frontend/src/exact.rs"]
+         "crates/frontend/src/exact.rs", "crates/frontend/src/check/**"]
 [gate.P0]
 cpu_hours = 2
 tests = { "tests/diagnostics.rs::r145_runner_reads_every_golden" = "xxh3-128 hex of the test's tokens" }
 [mutants.frontend]
 survivors = 0.0                 # the surviving share, from P2
-files = ["crates/frontend/src/check.rs", "crates/frontend/src/resolve.rs"]   # the sources cargo-mutants mutates
+files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs",
+         "crates/frontend/src/resolve.rs"]              # the sources cargo-mutants mutates
 [diagnostics]                   # R-309's one-mutation suite, from P2
 one_mutation_pass_rate = 0.9    # the pass rate's budget, raised by dated decisions
 rename_candidate_rate = 0.0     # per rename, the share whose candidates hold the original name, tracked
@@ -1341,7 +1356,7 @@ fails an `#[ignore]` test.
 | `type_substitution`       | P3         | the interpreter                                                            |
 | `print_line_function`     | P5         | R-209's `io.print_line` macro                                              |
 | `print_line_write_results` | P7 | `print_line`'s own exits through `context.processes`, R-224, 141 on a broken pipe and 74 on another write failure, and the short-write loop |
-| `type_key`                | P1a        | `check.rs`'s `Type` a `TypeId` of the type pool, COMPILER_SPEC             |
+| `trap_without_report`     | P1a        | the default handler's trap line, `nya.trap_sites` and status 101, R-121    |
 
 The golden document, `tests/golden/language.md`, holds every feature and use case of the language as cases, each
 tagged with the phase that delivers it, and its runner, `tests/golden.rs::golden_document_cases_of_the_phase_pass`,
@@ -5585,7 +5600,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   `scope main;` without a `std/` still checks, and a prelude that did not read or parse makes every miss of what it
   would declare silent, its read being the one diagnostic. The checker skips a file that did not read or parse, so a
   failed read stays one diagnostic. Types are values of `check.rs`'s `Type`, a base and pointer levels, until P1a's type
-  pool, the `type_key` temporary. The checker's codes are `N0008` to `N0020`, from an unknown name to an unknown field.
+  pool, the entry of 2026-12-23. The checker's codes are `N0008` to `N0020`, from an unknown name to an unknown field.
   An integer constant without a declared type is untyped wherever it is named, `N` or `scope.N`: it takes its
   place's type, chooses an overload and joins an operator as a literal does, R-261, its range checked at the use,
   R-310; one with a declared type holds a value of it, its range checked at the declaration.
@@ -5936,7 +5951,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   `crash.can_draw`, 2026-12-20 to 2026-12-22, and the viewer in the gates of P8 and P10. Rejected: a run time hook in
   the context (dropped before, R-200, since a trap may come from a broken context), and a viewer kept for the engine
   alone (the engine writes its own).
-
 - 2026-12-23, the fold's queries, names and errors, decided by the agent under the principles of R-269, R-258, R-257,
   R-336 and R-380: `file_precedence(file)` stands between the declarations' copies and `precedence_table(program)`, so a
   body edit reads no operator head again. A relation or a mark's `.name` means the file's own group, then `std/core`'s,
@@ -5969,3 +5983,66 @@ confirmed it. Requirement ids point to where the rule lives now.
   parentheses, null for one that did not fold. The `fold` bench folds with the table built, and `precedence_table` has a
   bench and a budget of its own. Rejected: folding on past an error with a guessed order, which types a tree the source
   does not state, and one diagnostic per pair of a chain.
+
+- 2026-12-23, the shared ground of P1a's checker track, decided by the agent under the principles of R-378 (flat arrays),
+  R-017 (one hash in every process), R-121 and R-337: `check.rs` and `lower.rs` keep the walk over a body and split into
+  a file per item of the phase, each with its test file. A type is a `TypeId` of the database's pool, whose first ids
+  are the error type and the scalars, so their questions read no pool; the pool is a trie over the key's hash whose
+  nodes are the ids, so no operation locks and no table is ever moved. `type_layout` is memoized per declared type
+  alone, a pointer's and a scalar's following from the key, and takes no target while every target of R-002 lays types
+  out alike; a type of a by-value cycle has the layout `Cyclic` wherever the cycle was entered. A checked body names
+  storage by places, expressions and statements being rows over them, COMPILER_SPEC, Pipeline and data structures. A
+  trap's site is an offset in the declaration's copy until the driver, which alone reads positions, writes the line
+  and column into the lowered module, and the IR hash reads the offset and never the line, so an edit above a function
+  keeps its hash; the objects of a module are written with the lines of the same revision. The opcode table gets
+  `call_value`, since `call` names an `InstanceId` and `call_c` is the C ABI. FastISel selects no `switch`, R-294, so
+  codegen writes one as a search in compares. What a call returning `noreturn` leaves behind is a `trap` of
+  `unreachable`, R-060. A parameter of a type without bytes reports P1a until its item lands. Rejected: a tree of boxed
+  expressions, a line in the hash (every edit would regenerate each function below it), and one memo per type (a
+  pointer's layout costs less than its lookup).
+
+- 2026-12-23, aggregates, traps and refusals in P1a's shared ground, decided by the agent under the principles of R-347
+  (one meaning per opcode), R-121, R-113, R-050 and R-337: a place in nya IR is a `ptr` and an aggregate a value of its
+  layout, so `load` takes a layout too and gives a value no later write reaches, which is what `let`, a call and a
+  `return` take from a slot, a field or a pointer; a `return` copies the layout's whole bytes into the caller's slot,
+  replacing the field by field copy of 2026-12-22, which had no answer for a `void` part. No aggregate crosses an edge
+  between blocks: its address is a slot the same instruction writes again in a loop. A typed integer constant is a
+  place, its bytes a read-only global, for `&CONSTANT`. nya IR's trap kinds carry `bounds`, as the designer's entry
+  keeps the check in R-121, before the item that raises it. Codegen writes every trap through one function that has its
+  kind and site and, until R-121's handler lands in this phase, drops them, the temporary `trap_without_report`. A
+  function type takes no body, so one written on it is `N0003` at the body, a result's being the outer function's by the
+  entry above. In a function type a parameter may be its type alone, `fn(u32) -> u32`, a name being no part of the type.
+  What an item of the phase still brings is refused as not supported and never as an error of the program or a pass: a
+  pointer operand whose read finds an operator, R-283, a `let mut` of an untyped literal and the names R-210 refuses,
+  and a declared type holding itself by value, R-198, asked for every declared type whether used or not. Rejected: a
+  second copy opcode for aggregate values (`load` already means the bytes read), and aggregates as `ptr` everywhere (a
+  call could not tell a pointer argument from an aggregate one).
+
+- 2026-12-23, a type's largest size, `noreturn` in P1a's shared ground and the floats, decided by the agent under the
+  principles of R-330, R-337 (no crash on a program), R-060 and R-380 (one diagnostic for one mistake): a type is at
+  most 2^61 - 1 bytes, `N0025` past it, since LLVM counts a type's bits in 64 and a wrapped size would build a wrong
+  program; the first declaration that passes it reports it and what holds it is silent, a by-value cycle coming before
+  it. A `noreturn` value passes where any type is wanted without a conversion, `return exit(5);` and `f(exit(5))`; as an
+  operator's operand or among overloads it leaves the choice to R-282, P2's. A path ends at any expression of `noreturn`,
+  an operand included, and at any statement that leaves the block, whatever follows it, for the check of a missing
+  `return` as for the lowering, whose rows stop at the first operand that ended the path. `f32` and `f64` are scalars of
+  the checker, whose literals are P1a's and whose operators, conversions and lowering are P3's; a type the language
+  names in lowercase and the checker does not hold yet, `b1`, `f16`, a vector or `char`, reports its phase and never an
+  unknown name. A parameter binds its name through the same refusals as a `let`, R-210. `-compiler_dump codegen` shows
+  each trap site's file, line and column. An operator whose operands are both untyped reports P2, whose exact folding
+  R-261 needs, or P3 for a float's, instead of taking `s32` on the way. A name a scope or a struct declares twice reports
+  P1a until the error naming both lands, R-210, and two functions of one name, parameters and result report P2, R-186.
+  Rejected: a limit per target (a type would lay out on one and not another), and the error at every type past the limit
+  (one mistake, many errors).
+
+- 2026-12-23, a function's stack in P1a's shared ground, decided by the agent under the principles of R-330, R-337 (what
+  the source does wrong is an error of the program, exit 1, never of the environment) and R-380: the stack slots of one
+  function take at most 2^31 - 1 bytes on every target, `N0026` at its name past it, from `nya check` on, since the
+  check lowers every function of a program that checks. `function_code` answers the bytes of the slots beside the hash,
+  the verifier holds nya IR to the limit, and a type past it is reached through a pointer, its elements stepped over by
+  a 64-bit size. LLVM 23.1.7 at `-O0` builds a frame past 4 GiB on `x86_64` with a warning on standard error, and on
+  `aarch64` writes a larger one as one instruction per 16 MiB, so a legal type of 2^60 bytes as a local would run it out
+  of memory; a displacement of 32 signed bits reaches the whole frame on every target. The type pool holds a function
+  type's parameters as lists of its own, and a key owns no memory beside its node. Rejected: a lower limit for every
+  type (a mapped file or a device's memory is one, through a pointer), and the size of each value alone (many legal
+  values make one frame).

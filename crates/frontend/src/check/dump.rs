@@ -1,0 +1,112 @@
+//! What `-compiler_dump check` shows of a declaration, R-378: its signature, a declared type's layout, and its body's
+//! rows, each as the checker holds it beside the types a row's index finds in the parallel arrays.
+
+use serde_json::{Map, Value, json};
+
+use super::{CheckedBody, Db, SITE_NONE, SignatureKind, Target, Type, type_name};
+use crate::database::{self as queries, Declaration, declaration_name};
+use crate::layout::{LayoutKind, TypeLayout, type_layout};
+
+/// The layout's fields and its line, `size 16 align 8 offsets [0, 8]`.
+fn layout_item(layout: &TypeLayout) -> (Value, String) {
+    let mut fields = Map::new();
+    fields.insert("size".to_owned(), layout.size.into());
+    fields.insert("align".to_owned(), layout.align.into());
+    let place = match &layout.kind {
+        LayoutKind::Struct { offsets } => {
+            fields.insert("offsets".to_owned(), offsets.clone().into());
+            format!(" offsets {offsets:?}")
+        }
+        LayoutKind::Union { tag, payload_offset } => {
+            fields.insert("tag".to_owned(), tag.name().into());
+            fields.insert("payload_offset".to_owned(), (*payload_offset).into());
+            format!(" tag {tag} payload_offset {payload_offset}")
+        }
+        LayoutKind::Empty
+        | LayoutKind::Never
+        | LayoutKind::Scalar(_)
+        | LayoutKind::Pointer
+        | LayoutKind::Cyclic
+        | LayoutKind::TooLarge => String::new(),
+    };
+    let line = format!(" size {} align {}{place}", layout.size, layout.align);
+    (Value::Object(fields), line)
+}
+
+/// An expression's row and type, the type it converts into when its place wants another, and its trap site.
+fn expression_item(db: Db<'_>, body: &CheckedBody, index: usize) -> Value {
+    let (written, converted, site) = (body.types[index], body.converted[index], body.sites[index]);
+    let mut fields = Map::new();
+    fields.insert("row".to_owned(), format!("{:?}", body.expressions[index]).into());
+    fields.insert("type".to_owned(), type_name(db, written).into());
+    if converted != written {
+        fields.insert("converted".to_owned(), type_name(db, converted).into());
+    }
+    if site != SITE_NONE {
+        fields.insert("site".to_owned(), site.into());
+    }
+    Value::Object(fields)
+}
+
+/// The body's arrays by name, each row at its index.
+fn body_fields(db: Db<'_>, body: &CheckedBody, fields: &mut Map<String, Value>) {
+    let type_of = |written: Type| type_name(db, written);
+    let mut rows = |name: &str, items: Vec<Value>| {
+        fields.insert(name.to_owned(), items.into());
+    };
+    rows("expression_rows", (0..body.expressions.len()).map(|index| expression_item(db, body, index)).collect());
+    let places = body.places.iter().zip(&body.place_types);
+    rows("places", places.map(|(row, &at)| json!({ "row": format!("{row:?}"), "type": type_of(at) })).collect());
+    rows("statement_rows", body.statements.iter().map(|row| format!("{row:?}").into()).collect());
+    rows(
+        "blocks",
+        body.blocks.iter().map(|block| json!({ "statements": block.statements, "value": block.value })).collect(),
+    );
+    let arms = body.arms.iter().map(|arm| {
+        let patterns = &body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
+        let patterns: Vec<String> = patterns.iter().map(|pattern| format!("{pattern:?}")).collect();
+        json!({ "patterns": patterns, "binding": arm.binding, "block": arm.block })
+    });
+    rows("arms", arms.collect());
+    let targets = body.targets.iter().map(|target| match target {
+        Target::Block => json!({ "kind": "block" }),
+        Target::Loop { limit } => json!({ "kind": "loop", "limit": limit }),
+    });
+    rows("targets", targets.collect());
+    let locals = body.locals.iter().map(
+        |local| json!({ "type": type_of(local.local_type), "mutable": local.mutable, "addressed": local.addressed }),
+    );
+    rows("locals", locals.collect());
+    rows("callees", body.callees.iter().map(|&callee| declaration_name(db, callee).into()).collect());
+}
+
+/// The fields and the line of a declaration's `dump` event.
+pub(crate) fn declaration_item(db: Db<'_>, declaration: Declaration) -> (Map<String, Value>, String) {
+    let signature = queries::declaration_signature(db, declaration);
+    let body = queries::body_check(db, declaration);
+    let name = declaration_name(db, declaration);
+    let described = signature.describe(db);
+    let (statements, expressions) = (body.statements.len(), body.expressions.len());
+    let mut line = format!("{name} {described} statements {statements} expressions {expressions}");
+    let mut fields = Map::new();
+    fields.insert("name".to_owned(), name.into());
+    fields.insert("ordinal".to_owned(), declaration.ordinal(db).into());
+    fields.insert("signature".to_owned(), described.into());
+    fields.insert("statements".to_owned(), statements.into());
+    fields.insert("expressions".to_owned(), expressions.into());
+    if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
+        let (layout, layout_line) = layout_item(&type_layout(db, Type::named(db, declaration)));
+        fields.insert("layout".to_owned(), layout);
+        line.push_str(&layout_line);
+    }
+    if !body.blocks.is_empty() {
+        body_fields(db, &body, &mut fields);
+        line.push_str(&format!(
+            " places {} blocks {} locals {}",
+            body.places.len(),
+            body.blocks.len(),
+            body.locals.len()
+        ));
+    }
+    (fields, line)
+}

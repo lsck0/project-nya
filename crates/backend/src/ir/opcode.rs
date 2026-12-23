@@ -1,35 +1,63 @@
 //! The opcode table of COMPILER_SPEC, nya IR, R-347: each opcode's operands, meaning and traps, written once here, and
 //! the lowering and every emitter are checked against it, never against each other. This file declares only rows of
-//! that table: week 4 holds what week 4's checker reaches, `const`, `field`, `load`, `call`, `call_c`, `return`, the
-//! integer arithmetic, bitwise and `compare_` rows, `convert` and `convert_wrap`; P1a and P3 add the rest.
+//! that table: P1a holds the integer arithmetic, bitwise and `compare_` rows, `convert` and `convert_wrap`, places,
+//! `check` and `trap`, the calls and the terminators; P3 adds the rest.
 //!
 //! How each row is encoded in an `Instruction`, its type word and its two operand words, is part of the row: a value
 //! operand is a `Value`, a list lives in the function's `extra` at the index the operand holds, and an unused operand
-//! is `Value::NONE`.
+//! is `Value::NONE`. A block operand is a block's index; the blocks and arguments of a `branch` or `switch` are a
+//! record in `extra`, read through `IrFunction::edges`.
 
 use std::fmt;
 
-/// A run time trap's kind, `meta.TrapKind`, R-121: the ones week 4's rows name.
+/// A run time trap's kind, `meta.TrapKind`, in R-121's order: the ones the rows below name or a `check` or `trap` of
+/// P1a raises. `Bounds` is a `check`'s, before an `element`.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TrapKind {
+    Bounds,
     Overflow,
-    Division,
     Shift,
-    Stack,
+    Division,
     Tag,
+    Limit,
+    /// Control passed a call returning `noreturn`, R-060.
+    Unreachable,
     Uninitialized,
+    Stack,
 }
 
+const _: () = assert!(size_of::<TrapKind>() == 1);
+
 impl TrapKind {
+    pub const ALL: &[TrapKind] = &[
+        Self::Bounds,
+        Self::Overflow,
+        Self::Shift,
+        Self::Division,
+        Self::Tag,
+        Self::Limit,
+        Self::Unreachable,
+        Self::Uninitialized,
+        Self::Stack,
+    ];
+
+    /// The kind an operand word of `check` and `trap` holds.
+    pub fn from_word(word: u32) -> Option<Self> {
+        Self::ALL.get(word as usize).copied()
+    }
+
     pub fn name(self) -> &'static str {
         match self {
+            Self::Bounds => "bounds",
             Self::Overflow => "overflow",
-            Self::Division => "division",
             Self::Shift => "shift",
-            Self::Stack => "stack",
+            Self::Division => "division",
             Self::Tag => "tag",
+            Self::Limit => "limit",
+            Self::Unreachable => "unreachable",
             Self::Uninitialized => "uninitialized",
+            Self::Stack => "stack",
         }
     }
 }
@@ -115,14 +143,35 @@ opcodes! {
     ConvertWrap = "convert_wrap", "type: a narrower integer class; first: an integer", "the low bits", [];
     Field = "field", "type: the place's aggregate layout; first: the place; second: the field's index",
         "the place of the field, a ptr with the place's provenance", [];
-    Load = "load", "type: the class read; first: a place; never `validated` and no `local` before P1a, which brings both, \
-        so week 4's codegen raises neither trap",
-        "the bytes read; a `validated` load checks the valid patterns of R-329: `b8`, enum, tag, `char` and a declared \
-        niche", [Tag, Uninitialized];
-    Call = "call", "type: the result class or void; first: the callee's symbol; second: the extra index of the \
-        argument count and the arguments", "a direct call, the caller's context passed first, R-315", [Stack];
+    Local = "local", "type: the class or layout the slot holds",
+        "a stack slot, allocated once at function entry, its own provenance, uninitialized; a ptr to it", [Stack];
+    Element = "element", "type: the element's class or layout; first: a ptr to the elements; second: a u64 index",
+        "the place `index` whole elements on, a ptr with the place's provenance", [];
+    Store = "store", "type: the class written; first: the place; second: the value", "bytes written", [];
+    Copy = "copy", "type: the layout copied, its size; first: the place written; second: the place read",
+        "bytes written; the two places are one or do not overlap", [];
+    Load = "load", "type: the class or layout read; first: a place; never `validated` before the phase of R-329, so \
+        codegen raises neither trap yet",
+        "the bytes read, an aggregate's a value no later write reaches; a `validated` load checks the valid patterns \
+        of R-329: `b8`, enum, tag, `char` and a declared niche", [Tag, Uninitialized];
+    Call = "call", "type: the result class, layout or void; first: the callee's symbol; second: the extra index of \
+        the argument count and the arguments", "a direct call, the caller's context passed first, R-315", [Stack];
+    CallValue = "call_value", "type: the result class, layout or void; first: a ptr to a nya function; second: the \
+        extra index of the argument count and the arguments",
+        "a call of the nya function a function value holds, the caller's context passed first, R-315", [Stack];
     CallC = "call_c", "type: the result class or void; first: a c_fn value; second: the extra index of the argument \
         count and the arguments", "a call by the C ABI of R-303, passing no context", [];
+    Check = "check", "type: void; first: a b1; second: the extra index of the trap kind and the message's text symbol, \
+        `Value::NONE` without one", "traps when false; never an assumption, R-348; its trap is the kind it names", [];
+    Trap = "trap", "type: void; second: the extra index of the trap kind and the message, as `check`'s",
+        "ends the thread's run at the crash handler, R-242; its trap is the kind it names", [];
+    Jump = "jump", "type: void; first: the block; second: the extra index of the argument count and the arguments",
+        "control transfer to the block, its arguments bound, scalars and pointers", [];
+    Branch = "branch", "type: void; first: a b1; second: the extra index of the block taken when true, its argument \
+        list's extra index, the block taken when false and its list's", "control transfer to one of two blocks", [];
+    Switch = "switch", "type: void; first: an integer or b8; second: the extra index of the case count, the default \
+        block and its argument list's extra index, then per case its value's four words, low first, its block and its \
+        list's extra index", "control transfer to the case whose value the operand has, else to the default", [];
     Return = "return", "type: void; first: the returned value, or none from a function returning void",
         "control transfer out of the function", [];
 }
@@ -146,7 +195,31 @@ impl Opcode {
 
     /// An opcode that ends its block.
     pub fn is_terminator(self) -> bool {
-        matches!(self, Self::Return)
+        matches!(self, Self::Return | Self::Jump | Self::Branch | Self::Switch | Self::Trap)
+    }
+
+    /// An opcode that gives no value.
+    pub fn is_valueless(self) -> bool {
+        self.is_terminator() || matches!(self, Self::Store | Self::Copy | Self::Check)
+    }
+
+    /// An opcode whose failure is a check of the program's own operation, so its instruction carries the site of
+    /// R-121: every row that traps on its operands. `stack` is a guard page's and a `load`'s kinds come with its
+    /// `validated` form.
+    pub fn has_site(self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::Sub
+                | Self::Mul
+                | Self::Div
+                | Self::Rem
+                | Self::Shl
+                | Self::Shr
+                | Self::Convert
+                | Self::Check
+                | Self::Trap
+        )
     }
 
     /// A compare, its result a `b1`.
@@ -154,6 +227,20 @@ impl Opcode {
         matches!(
             self,
             Self::CompareEq | Self::CompareNe | Self::CompareLt | Self::CompareLe | Self::CompareGt | Self::CompareGe
+        )
+    }
+
+    /// An instruction whose aggregate, or whose place for a `local`, codegen keeps in a stack slot of its own.
+    pub fn has_slot(self) -> bool {
+        matches!(
+            self,
+            Self::Local
+                | Self::Load
+                | Self::Call
+                | Self::CallValue
+                | Self::AddOverflow
+                | Self::SubOverflow
+                | Self::MulOverflow
         )
     }
 
@@ -191,6 +278,24 @@ mod tests {
         for (index, row) in OPCODES.iter().enumerate() {
             assert!(row.name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'), "{}", row.name);
             assert!(OPCODES[..index].iter().all(|earlier| earlier.name != row.name), "{} twice", row.name);
+        }
+    }
+
+    #[test]
+    fn trap_kinds_read_back_from_their_words() {
+        for &kind in TrapKind::ALL {
+            assert_eq!(TrapKind::from_word(kind as u32), Some(kind), "{}", kind.name());
+        }
+        assert_eq!(TrapKind::from_word(TrapKind::ALL.len() as u32), None);
+    }
+
+    #[test]
+    fn every_row_trapping_on_its_operands_has_a_site() {
+        for &opcode in Opcode::ALL {
+            let checked = [TrapKind::Overflow, TrapKind::Division, TrapKind::Shift];
+            let traps = opcode.row().traps.iter().any(|kind| checked.contains(kind));
+            let named = matches!(opcode, Opcode::Check | Opcode::Trap);
+            assert_eq!(opcode.has_site(), traps || named, "{opcode}");
         }
     }
 

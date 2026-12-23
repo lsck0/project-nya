@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenOptions, Object, module_generate};
-use backend::ir::opcode::Opcode;
+use backend::ir::opcode::{Opcode, TrapKind};
 use backend::ir::{Class, FunctionBuilder, SymbolKind, Symbols, Type, Value};
 use backend::link::{LINKER, LinkError, executable_link};
 use harness::sim::{Faults, Platform, Seed};
@@ -133,6 +133,62 @@ fn integer_rows_compute_their_table_meaning_on_the_host() {
             case.left,
             case.right
         );
+    }
+}
+
+/// A loop over the cases of a switch summed through a slot, block arguments and an element: `0..12` picks 1, 2, 3 or 4
+/// for the values 0, 3, 6 and 9 and the default's 10 for the rest, 90 in all.
+#[test]
+fn blocks_slots_and_switches_run_as_their_rows_say() {
+    let output = module_run(exit_module("blocks", |builder, _| {
+        let (s32, u64_type) = (Type::class(Class::S32), Type::class(Class::U64));
+        let pair = builder.layout_add(8, 4, &[(0, s32), (4, s32)]);
+        let (first, copied) = (builder.local(pair), builder.local(pair));
+        let zero = builder.integer(Class::S32, 0);
+        let index = builder.integer(Class::U64, 1);
+        let total = builder.element(s32, first, index);
+        builder.store(s32, total, zero);
+        let (start, one, trips) =
+            (builder.integer(Class::U64, 0), builder.integer(Class::U64, 1), builder.integer(Class::U64, 12));
+        let picks: Vec<[Value; 1]> = (1..=4).map(|value| [builder.integer(Class::S32, value)]).collect();
+        let ten = [builder.integer(Class::S32, 10)];
+        let (header, body, joined, done) = (builder.label(), builder.label(), builder.label(), builder.label());
+        builder.jump(header.block(), &[start]);
+        builder.label_begin(header, &[u64_type]);
+        let count = builder.argument(0);
+        let more = builder.compare(Opcode::CompareLt, count, trips);
+        builder.branch(more, (body.block(), &[]), (done.block(), &[]));
+        builder.label_begin(body, &[]);
+        let cases: Vec<(u128, u32, &[Value])> =
+            picks.iter().enumerate().map(|(at, pick)| (at as u128 * 3, joined.block(), pick.as_slice())).collect();
+        builder.switch(count, (joined.block(), &ten), &cases);
+        builder.label_begin(joined, &[s32]);
+        let picked = builder.argument(0);
+        let sum = builder.load(s32, total);
+        let sum = builder.binary(Opcode::Add, s32, sum, picked);
+        builder.store(s32, total, sum);
+        let next = builder.binary(Opcode::Add, u64_type, count, one);
+        builder.jump(header.block(), &[next]);
+        builder.label_begin(done, &[]);
+        builder.copy(pair, copied, first);
+        let read = builder.field(pair, copied, 1);
+        builder.load(s32, read)
+    }));
+    assert_eq!(output.code, Some(90));
+}
+
+/// A `check` passes while its condition holds and ends the run when it does not.
+#[test]
+fn a_check_traps_only_when_false() {
+    for (bound, code) in [(4, Some(3)), (3, None)] {
+        let output = module_run(exit_module(&format!("check{bound}"), |builder, _| {
+            let value = builder.integer(Class::S32, 3);
+            let bound = builder.integer(Class::S32, bound);
+            let below = builder.compare(Opcode::CompareLt, value, bound);
+            builder.check(below, TrapKind::Limit, None);
+            value
+        }));
+        assert_eq!(output.code, code, "3 below {bound}");
     }
 }
 

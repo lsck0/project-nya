@@ -95,6 +95,19 @@ over the new CLI. The checker's codes follow master's `N0007`: `N0008` to `N0020
 `N0022` for a second operator of a `.none` group. The week's command, `cargo run --package cli --bin nya -- run
 examples/hello/main.nl`, prints `hello, world`.
 
+P1a's shared ground for the checker track landed ahead on 2026-12-23: types as ids of a lock-free pool with pointers and
+function types, `layout.rs`, the rows of a checked body for every P1a core form with places, blocks, targets and trap
+sites, the lowering's input over them, nya IR's blocks, slots, `check`, `trap`, `switch` and `call_value` with their
+verifier and code generation, and `check.rs` and `lower.rs` split into a file per item under `check/` and `lower/`.
+Beyond hello it checks and lowers `let mut` with a type or a typed value, nested blocks, calls of `noreturn`, `*mut T`
+passed as `*T`, and an aggregate read from a local or a field, bound, passed and returned. What an item brings reports
+`not supported yet: P1a` in its own file, each node and row a method there: structs and places in `places.rs`; functions
+and calls in `calls.rs` and `signatures.rs`; control flow in `control.rs`; integers, conversions and traps in
+`integers.rs` and `scalars.rs`; constants, scopes and names in `names.rs`. Function values report P3, where R-263 lives.
+A constant's place is in the rows and lowers, but no checked program names one before `&` lands with the places item.
+The default handler, R-121, removes the temporary `trap_without_report`, a P1a row, with the traps item. A pointer to a
+pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a, open with the item that needs it.
+
 ## Next
 
 - P1a's exit, clauses of its row no gate test holds yet, their tests to be written after its features: `first_light`'s
@@ -261,7 +274,7 @@ examples/hello/main.nl`, prints `hello, world`.
   from the project root, the name a `NameId` of one interner per database, the fuzz target `incremental_edit`;
   PROJECT_SPEC, Decisions.
 - 2026-12-22, week 4's checker, lowering and first executable: the prelude loaded beside the root when it exists, a
-  broken file left unchecked, `check.rs`'s `Type` the temporary `type_key`, codes `N0008` to `N0020`, later phases'
+  broken file left unchecked, codes `N0008` to `N0020`, later phases'
   forms reported as not supported, `FunctionInput` and the installed hasher of `function_code`, `nya check` lowering
   every function of a program that checks, an aggregate result through codegen's hidden result address, the `out/`
   paths of `nya build` and `nya run`, the link to a path of its own renamed onto the executable through the new
@@ -270,6 +283,13 @@ examples/hello/main.nl`, prints `hello, world`.
   second operator of a `.none` group; PROJECT_SPEC, Decisions.
 - 2026-12-23, `nya format` as a command: which files its paths reach, the replacing write, a difference under `+check`
   as a `difference` event with no code, the exit codes and the counts; R-336, PROJECT_SPEC, Decisions.
+- 2026-12-23, a function's largest stack, 2^31 - 1 bytes and `N0026`; R-330, PROJECT_SPEC, Decisions.
+- 2026-12-23, a type's largest size, 2^61 - 1 bytes and `N0025`, where `noreturn` stands, `f32` and `f64` known to the
+  checker, and the phase a later type names; R-330, PROJECT_SPEC, Decisions.
+- 2026-12-23, the shared ground of P1a's checker track: `type_layout` memoized per declared type and without a target,
+  a trap site an offset until the driver places it, `call_value` in the opcode table, a `switch` as compares, the
+  `unreachable` trap after a call returning `noreturn`; PROJECT_SPEC, Decisions, COMPILER_SPEC, Pipeline and data
+  structures.
 
 ## Questions
 

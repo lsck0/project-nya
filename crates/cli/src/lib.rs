@@ -15,7 +15,7 @@ use backend::ir::Module;
 use backend::link::executable_link;
 use backend::lower;
 
-use frontend::database::SourceText;
+use frontend::database::{SourceFile, SourceText};
 use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_event, span_json};
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
@@ -355,20 +355,16 @@ fn check(
     for &file in loaded.database.files() {
         let mut diagnostics = loaded.diagnostics(file);
         diagnostics.extend(loaded.database.file_check_diagnostics(file));
-        if diagnostics.is_empty() {
-            continue;
-        }
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        let path = loaded.database.path(file).to_string_lossy();
-        let source = loaded.database.text(file).bytes();
-        let lines = LineIndex::new(source);
-        let views = [SourceView { path: &path, source, lines: &lines }];
-        outcome = outcomes_join(outcome, diagnostics_report(&diagnostics, &views, output));
+        outcome = file_report(&loaded, file, &diagnostics, outcome, output);
     }
     let declarations = loaded.database.check_count();
     harness::log!(Level::Debug, "check.program", declarations, outcome.counts[0].1);
     if outcome.exit_code == EXIT_SUCCESS {
         loaded.database.functions_lower();
+        for &file in loaded.database.files() {
+            outcome = file_report(&loaded, file, &loaded.database.file_code_diagnostics(file), outcome, output);
+        }
     }
     match invocation.text("compiler_dump") {
         Some("check") => check_dump(&loaded, output),
@@ -385,32 +381,35 @@ fn check(
     (outcome, Some((loaded, root)))
 }
 
-/// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature
-/// and its body's size.
+/// Writes a file's diagnostics and joins what they give into `outcome`.
+fn file_report(
+    loaded: &Loaded,
+    file: SourceFile,
+    diagnostics: &[Diagnostic],
+    outcome: Outcome,
+    output: &Output<'_>,
+) -> Outcome {
+    if diagnostics.is_empty() {
+        return outcome;
+    }
+    let path = loaded.database.path(file).to_string_lossy();
+    let source = loaded.database.text(file).bytes();
+    let lines = LineIndex::new(source);
+    let views = [SourceView { path: &path, source, lines: &lines }];
+    outcomes_join(outcome, diagnostics_report(diagnostics, &views, output))
+}
+
+/// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature, a
+/// declared type's layout and its body's rows.
 fn check_dump(loaded: &Loaded, output: &Output<'_>) {
     let database = &loaded.database;
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
         let path = database.path(file).to_string_lossy().into_owned();
         for &declaration in &database.file_summary(file).declarations {
-            let signature = database.declaration_signature(declaration);
-            let body = database.body_check(declaration);
-            let key = database.declaration_key(declaration);
-            let described = signature.describe(database);
-            let line = format!(
-                "{path} {} {described} statements {} expressions {}",
-                key.name,
-                body.statements.len(),
-                body.expressions.len()
-            );
-            let mut fields = Map::new();
+            let (mut fields, line) = database.declaration_item(declaration);
             fields.insert("path".to_owned(), path.clone().into());
-            fields.insert("name".to_owned(), key.name.into());
-            fields.insert("ordinal".to_owned(), key.ordinal.into());
-            fields.insert("signature".to_owned(), described.into());
-            fields.insert("statements".to_owned(), body.statements.len().into());
-            fields.insert("expressions".to_owned(), body.expressions.len().into());
-            output.event(&dump_event("check", fields, &line));
+            output.event(&dump_event("check", fields, &format!("{path} {line}")));
         }
     }
 }
@@ -424,6 +423,7 @@ fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
         let mut inputs = Vec::new();
+        let mut starts = Vec::new();
         let mut entry = None;
         for &declaration in &database.file_summary(file).declarations {
             if database.function_code(declaration).is_none() {
@@ -431,7 +431,7 @@ fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
             }
             let Some(input) = database.function_input(declaration) else { continue };
             let returns_void = database.declaration_signature(declaration).function().is_some_and(|function| {
-                function.result.as_named().is_some_and(|result| Some(result) == database.language_items().void)
+                function.result.as_named(database).is_some_and(|result| Some(result) == database.language_items().void)
             });
             let is_main = database.declaration_key(declaration).name == ROOT_FUNCTION
                 && input.parameters.is_empty()
@@ -440,12 +440,19 @@ fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
                 entry = Some(inputs.len() as u32);
             }
             inputs.push(input);
+            starts.push(database.declaration_start(declaration).expect("a lowered declaration stands in its file"));
         }
         if inputs.is_empty() {
             continue;
         }
         let name = database.scope_path(file).replace('.', "-");
-        modules.push(Arc::new(lower::module_lower(&name, &inputs, entry)));
+        let mut module = lower::module_lower(&name, &inputs, entry);
+        let lines = LineIndex::new(database.text(file).bytes());
+        lower::module_sites_place(&mut module, &database.path(file).to_string_lossy(), |function, offset| {
+            let position = lines.position(starts[function] + offset);
+            (position.line, position.column)
+        });
+        modules.push(Arc::new(module));
     }
     modules
 }

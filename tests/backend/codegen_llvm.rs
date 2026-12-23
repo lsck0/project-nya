@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use backend::codegen_llvm::{
     CallSlots, CodegenError, CodegenOptions, Jit, MODULE_FUNCTIONS_MAX, Object, module_generate, modules_generate,
 };
-use backend::ir::opcode::Opcode;
+use backend::ir::opcode::{Opcode, TrapKind};
 use backend::ir::{
     Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
 };
@@ -29,11 +29,11 @@ use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
 use harness::sim::{Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, files_remove, seeded_run};
 use harness::trace::chrome_counter_total;
 
-use fuzz::generate_ir::{hello_module, module_random, string_constant, string_layout};
+use fuzz::generate_ir::{hello_module, module_random, module_random_blocks, string_constant, string_layout};
 
 use crate::{
-    PROGRAM_DIRECTORY, arguments, console_events, executable_run, llvm_dump, llvm_dump_of, platform_real_captured,
-    program_build, program_run, program_write,
+    PROGRAM_DIRECTORY, arguments, console_events, executable_run, llvm_dump, llvm_dump_of, module_run,
+    platform_real_captured, program_build, program_run, program_write,
 };
 
 const GENERATED_SEED: Seed = Seed(0x0063_6f64_6567_656e);
@@ -133,6 +133,66 @@ fn opcode_module(opcode: Opcode) -> Module {
             let absolute = builder.call_c(address, Type::class(Class::S32), &[signed]);
             builder.unary(Opcode::Convert, u32_type, absolute)
         }
+        Opcode::Local | Opcode::Store => {
+            let slot = builder.local(u32_type);
+            builder.store(u32_type, slot, left);
+            builder.load(u32_type, slot)
+        }
+        Opcode::Element => {
+            let text = symbols.add(SymbolKind::Text, b"elements");
+            let start = builder.address(text);
+            let index = builder.unary(Opcode::Convert, Type::class(Class::U64), left);
+            let place = builder.element(Type::class(Class::U8), start, index);
+            let byte = builder.load(Type::class(Class::U8), place);
+            builder.unary(Opcode::Convert, u32_type, byte)
+        }
+        Opcode::Copy => {
+            let pair = builder.layout_add(8, 4, &[(0, u32_type), (4, u32_type)]);
+            let (from, to) = (builder.local(pair), builder.local(pair));
+            let written = builder.field(pair, from, 1);
+            builder.store(u32_type, written, left);
+            builder.copy(pair, to, from);
+            let read = builder.field(pair, to, 1);
+            builder.load(u32_type, read)
+        }
+        Opcode::CallValue => {
+            let callee = symbols.add(SymbolKind::Function, b"unit.callee");
+            let mut callee_builder = FunctionBuilder::new(callee, &[u32_type], u32_type);
+            let argument = callee_builder.parameter(0);
+            callee_builder.return_value(Some(argument));
+            other_functions.push(callee_builder.finish());
+            let value = builder.address(callee);
+            builder.call_value(value, u32_type, &[left])
+        }
+        Opcode::Check => {
+            let below = builder.compare(Opcode::CompareLt, left, right);
+            builder.check(below, TrapKind::Limit, None);
+            left
+        }
+        Opcode::Jump => {
+            let next = builder.label();
+            builder.jump(next.block(), &[left]);
+            builder.label_begin(next, &[u32_type]);
+            builder.argument(0)
+        }
+        Opcode::Branch | Opcode::Trap => {
+            let (trapping, joined) = (builder.label(), builder.label());
+            let below = builder.compare(Opcode::CompareLt, left, right);
+            builder.branch(below, (joined.block(), &[right]), (trapping.block(), &[]));
+            builder.label_begin(trapping, &[]);
+            builder.trap(TrapKind::Tag, None);
+            builder.label_begin(joined, &[u32_type]);
+            builder.argument(0)
+        }
+        Opcode::Switch => {
+            let joined = builder.label();
+            let passed = [[left], [right]];
+            let cases: Vec<(u128, u32, &[Value])> =
+                (0..9).map(|index: usize| (index as u128 * 3, joined.block(), passed[index % 2].as_slice())).collect();
+            builder.switch(left, (joined.block(), &[right]), &cases);
+            builder.label_begin(joined, &[u32_type]);
+            builder.argument(0)
+        }
         Opcode::Return => left,
     };
     builder.return_value(Some(returned));
@@ -154,12 +214,53 @@ fn every_opcode_has_codegen() {
     }
 }
 
+/// A layout with a `void` part, a union's variant without a payload, returned and read back, and a value loaded from a
+/// slot that keeps its bytes past a later write.
+#[test]
+fn an_aggregate_with_a_void_part_returns_whole_and_a_loaded_one_outlives_a_write() {
+    let mut symbols = Symbols::default();
+    let main = symbols.add(SymbolKind::Function, b"unit.main");
+    let same = symbols.add(SymbolKind::Function, b"unit.same");
+    let exit = symbols.add(SymbolKind::CFunction, b"exit");
+    let (u8_type, s32_type) = (Type::class(Class::U8), Type::class(Class::S32));
+    let parts = [(0, u8_type), (4, Type::VOID), (4, s32_type)];
+
+    let mut builder = FunctionBuilder::new(same, &[Type::layout(0)], Type::layout(0));
+    builder.layout_add(8, 4, &parts);
+    let value = builder.parameter(0);
+    builder.return_value(Some(value));
+    let same_function = builder.finish();
+
+    let mut builder = FunctionBuilder::new(main, &[], Type::VOID);
+    let layout = builder.layout_add(8, 4, &parts);
+    let slot = builder.local(layout);
+    let payload = builder.field(layout, slot, 2);
+    let (first, second) = (builder.integer(Class::S32, 40), builder.integer(Class::S32, 2));
+    builder.store(s32_type, payload, first);
+    let held = builder.load(layout, slot);
+    builder.store(s32_type, payload, second);
+    let returned = builder.call(same, layout, &[held]);
+    let returned_payload = builder.field(layout, returned, 2);
+    let (left, right) = (builder.load(s32_type, returned_payload), builder.load(s32_type, payload));
+    let sum = builder.binary(Opcode::Add, s32_type, left, right);
+    let exit_address = builder.address(exit);
+    builder.call_c(exit_address, Type::VOID, &[sum]);
+    builder.return_value(None);
+    let functions = vec![builder.finish(), same_function];
+    let module = Module { name: "void_part".to_owned(), symbols, functions, entry: Some(0) };
+    assert_eq!(module_verify(&module), Ok(()));
+    assert_eq!(module_run(module).code, Some(42));
+}
+
 // --------------------------------------------------------------------------------------------- random IR
 
 fn text_scan(object: &Object) -> Result<(), String> {
     let text = object.text.as_deref().ok_or("no LLVM IR text was kept")?;
+    // An intrinsic's declaration carries LLVM's own attributes, `llvm.memcpy`'s `noalias` among them.
+    let own: Vec<&str> =
+        text.lines().filter(|line| !(line.starts_with("declare ") && line.contains("@llvm."))).collect();
     for flag in POISON_FLAGS {
-        if text.contains(flag) {
+        if own.iter().any(|line| line.contains(flag)) {
             return Err(format!("module `{}` carries `{}`", object.name, flag.trim()));
         }
     }
@@ -175,7 +276,8 @@ fn text_scan(object: &Object) -> Result<(), String> {
 fn random_ir_case(seed: Seed) -> Result<(), String> {
     let mut random = Random::from_seed(seed);
     let function_count = random.below(FUNCTIONS_PER_MODULE_MAX) + 1;
-    let module = module_random(&mut random, "generated", function_count);
+    let generate = if seed.0.is_multiple_of(2) { module_random } else { module_random_blocks };
+    let module = generate(&mut random, "generated", function_count);
     module_verify(&module).map_err(|error| format!("the generator made invalid IR: {error}"))?;
     let object = generate_one(module).map_err(|error| error.to_string())?;
     if object.bytes.is_empty() {
@@ -234,7 +336,8 @@ fn modules_for_determinism() -> Vec<Arc<Module>> {
     let mut modules = vec![Arc::new(hello_module())];
     for index in 0..12 {
         let function_count = random.below(FUNCTIONS_PER_MODULE_MAX) + 1;
-        modules.push(Arc::new(module_random(&mut random, &format!("generated{index}"), function_count)));
+        let generate = if index % 2 == 0 { module_random } else { module_random_blocks };
+        modules.push(Arc::new(generate(&mut random, &format!("generated{index}"), function_count)));
     }
     modules
 }

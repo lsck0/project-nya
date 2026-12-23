@@ -1,0 +1,192 @@
+//! Signatures read from declarations: which marks a declaration may carry, which scope owns a conversion, and what
+//! `@c_import` takes.
+
+use std::path::Path;
+
+use harness::sim::Seed;
+
+use super::super::check::{SOURCE_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::database::{database_of, declared};
+
+#[test]
+fn intrinsic_outside_std_is_one_mark_error() {
+    let platform = platform_with_std(Seed(0));
+    let operator = b"scope main;\n\n@intrinsic(\"u8.add\") const u8.(_ + _): fn(left: u8, right: u8) -> u8;\n";
+    let (_, code, diagnostics) = check_run(&platform, operator);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "only std declares intrinsics");
+    let function = b"scope main;\n\n@intrinsic(\"u8.add\") const add: fn(left: u8, right: u8) -> u8;\n";
+    let (_, code, diagnostics) = check_run(&platform, function);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "and no missing body beside it");
+}
+
+#[test]
+fn conversion_is_declared_by_a_scope_owning_one_of_its_types() {
+    let platform = platform_with_std(Seed(0));
+    let foreign = b"scope main;\n\nconst u64.(_) := fn(value: s8) -> u64 {\n    return 0;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, foreign);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 3)], "main owns neither u64 nor s8");
+    let owned = b"scope main;\n\nconst Meters := struct {\n    length: u64;\n};\n\nconst u64.(_) := fn(meters: Meters) -> u64 {\n    return meters.length;\n};\n\nconst length := fn(distance: Meters) -> u64 {\n    return u64.(distance);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, owned);
+    assert_eq!((code, diagnostics.len()), (0, 0), "main owns Meters: {diagnostics:?}");
+    let identity = b"scope main;\n\nconst same := fn(count: u64) -> u64 {\n    return u64.(count);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, identity);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "std/core declares no u64.(u64)");
+}
+
+#[test]
+fn scalar_conversion_operator_widens_only() {
+    let platform = platform_with_std(Seed(0));
+    let core_path = Path::new(STD_PATH).join("core.nl");
+    let mut core = platform.files.read(&core_path).expect("the copied core reads");
+    core.extend_from_slice(b"\n@intrinsic(\"u64.convert.u8\") pub const u8.(_): fn(value: u64) -> u8;\n");
+    platform.files.write(&core_path, &core).expect("the simulated file system writes");
+    let (_, code, diagnostics) = check_run(&platform, b"scope main;\n");
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(diagnostics.len(), 1, "a narrowing u8.(_) is one error: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "N0013", "at its intrinsic mark");
+}
+
+#[test]
+fn c_import_takes_the_c_library_alone_and_no_body() {
+    let platform = platform_with_std(Seed(0));
+    let library = b"scope main;\n\n@c_import(.{ library = \"m\" }) const cosine_bits: fn(value: u64) -> u64;\n";
+    let (_, code, diagnostics) = check_run(&platform, library);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "a single file links libc alone");
+    let body = b"scope main;\n\n@c_import const f := fn() {\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, body);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "a body takes no @c_import");
+}
+
+#[test]
+fn a_c_import_of_an_aggregate_waits_for_the_c_classification() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst Pair := struct {\n    left: u32;\n    right: u32;\n};\n\n@c_import(.{ library = \"c\" })\nconst take: fn(pair: Pair);\n";
+    let (code, errors) = check_error_text(&platform, source);
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P8\n"), "R-303's classification is P8's");
+}
+
+#[test]
+fn a_function_type_s_result_leaves_the_body_to_the_function_and_takes_none_itself() {
+    let platform = platform_with_std(Seed(0));
+    let returned = b"scope main;\n\nconst g := fn(p: *u32) -> fn(a: u32) -> u32 {\n    return g(p);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, returned);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the block is g's, R-050: {diagnostics:?}");
+    let written = [
+        "const f := fn(g: fn(a: u32) -> u32 { return a; }) -> u32 {\n    return 1;\n};\n",
+        "@c_import const f: fn(a: u32) -> u32 { return a; };\n",
+        "const f: fn(x: u8) { return; };\n",
+    ];
+    for declaration in written {
+        let source = format!("scope main;\n\n{declaration}");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!(code, 1, "{diagnostics:?}");
+        assert_eq!(codes_and_lines(&diagnostics), [("N0003".to_owned(), 3)], "a type takes no body: {declaration}");
+    }
+}
+
+#[test]
+fn a_function_without_a_body_is_one_error() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst f := fn() -> u8;\n\nconst g := fn() -> u8 {\n    return f();\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0019".to_owned(), 3)], "and it never lowers as an empty body");
+}
+
+#[test]
+fn a_function_type_may_leave_out_its_parameters_names() {
+    let database = database_of(
+        "scope main;\n\nconst Pair := struct { left: u8; };\n\n\
+         const f := fn(named: fn(left: u32, right: Pair) -> u32, bare: fn(u32, Pair) -> u32) -> u8 {\n    \
+         return 1;\n};\n",
+    );
+    let f = declared(&database, "f");
+    let signature = database.declaration_signature(f);
+    assert_eq!(signature.diagnostics, []);
+    let function = signature.function().expect("f is a function");
+    assert_eq!(function.parameters[0], function.parameters[1], "a name is no part of the type, R-050");
+}
+
+#[test]
+fn a_type_holding_itself_by_value_is_never_clean_though_nothing_uses_it() {
+    let platform = platform_with_std(Seed(0));
+    let types = "const A := struct { b: B; };\n\nconst B := struct { a: A; };\n";
+    for rest in ["", "\nconst f := fn(a: *A) { };\n"] {
+        let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{types}{rest}").as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1a\n"), "R-198's error: {rest}");
+    }
+}
+
+#[test]
+fn a_name_declared_twice_in_a_scope_or_a_struct_is_never_clean() {
+    let platform = platform_with_std(Seed(0));
+    for twice in [
+        "const S := struct { a: u8; a: u16; };",
+        "const f := 1;\n\nconst f := 2;",
+        "const T := struct { a: u8; };\n\nconst T := struct { a: u16; };",
+        "const f := 1;\n\nconst f := fn() {};",
+        "const f := fn() {};\n\nconst f := 1;",
+    ] {
+        let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{twice}\n").as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1a\n"), "R-210's error: {twice}");
+    }
+    let equal = b"scope main;\n\nconst f := fn(a: u8) {};\n\nconst f := fn(a: u16) {};\n\nconst f := fn(b: u8) {};\n";
+    let (code, errors) = check_error_text(&platform, equal);
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "equal overloads, R-186");
+    let allowed = b"scope main;\n\nconst _ := 1;\n\nconst _ := 2;\n\nconst f := fn(a: u8) {};\n\n\
+        const f := fn(a: u16) {};\n";
+    let (_, code, diagnostics) = check_run(&platform, allowed);
+    assert_eq!((code, diagnostics.len()), (0, 0), "overloads and `const _` repeat a name, R-210: {diagnostics:?}");
+}
+
+#[test]
+fn overloads_over_a_broken_files_types_are_not_taken_for_equal() {
+    let platform = platform_with_std(Seed(0));
+    let shapes = Path::new(SOURCE_PATH).with_file_name("shapes.nl");
+    platform.files.write(&shapes, b"scope shapes;\n\npub const := ;\n").expect("the simulated file system writes");
+    let source = b"scope main;\n\nconst shapes := scope \"shapes\";\n\nconst area := fn(shape: shapes.Circle) {};\n\n\
+        const area := fn(shape: shapes.Square) {};\n";
+    let (code, errors) = check_error_text(&platform, source);
+    assert_eq!((code, errors.as_str()), (1, ""), "the broken file's own diagnostics are its one report, R-380");
+}
+
+#[test]
+fn the_float_types_are_known_and_a_later_type_names_its_phase() {
+    let database = database_of("scope main;\n\nconst P := struct { x: f32; y: f64; };\n");
+    let signature = database.declaration_signature(declared(&database, "P"));
+    assert_eq!(signature.diagnostics, []);
+    assert_eq!(signature.describe(&database), "struct { x: f32; y: f64 }");
+    let platform = platform_with_std(Seed(0));
+    let known = b"scope main;\n\nconst P := struct { x: f32; };\n\nconst f := fn(p: P, y: f64) -> f32 {\n    \
+        return p.x;\n};\n";
+    let (code, errors) = check_error_text(&platform, known);
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "it checks, and lowers at P3");
+    for (declaration, phase) in [
+        ("const f := fn(flag: b1) { };", "P3"),
+        ("const P := struct { half: f16; };", "P3"),
+        ("const P := struct { position: f32x3; };", "P3"),
+        ("const f := fn(letter: char) { };", "P3"),
+        ("const X: f32 = 1;", "P1a"),
+        ("const X: f32 = 1.5;", "P1a"),
+        ("const X := 1.5;", "P1a"),
+        ("const f := fn() { let x: f32 = 1; };", "P1a"),
+        ("const f := fn() { let x: f64 = 1.5; };", "P1a"),
+        ("const f := fn(x: f32) -> f32 { return x + x; };", "P3"),
+        ("const f := fn(x: f32) -> f64 { return f64.(x); };", "P3"),
+        ("const f := fn(x: f32) -> f64 { return x; };", "P3"),
+        ("const f := fn() { let x := 1.5; };", "P3"),
+        ("const g := fn(x: f32) {};\n\nconst g := fn(x: b8) {};\n\nconst f := fn() { g(1); };", "P3"),
+    ] {
+        let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
+        assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{declaration}");
+    }
+    let unknown = b"scope main;\n\nconst P := struct { x: f33; };\n";
+    let (_, code, diagnostics) = check_run(&platform, unknown);
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0008".to_owned(), 3)]));
+}

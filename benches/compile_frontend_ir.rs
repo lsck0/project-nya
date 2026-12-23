@@ -27,6 +27,7 @@ fn input_prepare(name: &str) -> inputs::Measured {
 #[bench::codegen(args = ("codegen"), setup = input_prepare)]
 #[bench::render(args = ("render"), setup = input_prepare)]
 #[bench::intern(args = ("intern"), setup = input_prepare)]
+#[bench::type_intern(args = ("type_intern"), setup = input_prepare)]
 #[bench::language_server_edit(args = ("language_server_edit"), setup = input_prepare)]
 #[bench::generate(args = ("generate"), setup = input_prepare)]
 #[bench::load(args = ("load"), setup = input_prepare)]

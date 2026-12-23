@@ -17,11 +17,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use harness::intern::{NameId, NameInterner};
+use harness::intern::{NameId, NameInterner, TypePool};
 use salsa::{Durability, Setter as _};
+use serde_json::{Map, Value};
 
-use crate::check::{self, CheckedBody, FunctionInput, LanguageItems, Operators, Signature};
+use crate::check::{self, CheckedBody, FunctionInput, LanguageItems, Operators, Signature, Type, TypeKey};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
 use crate::syntax::{NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, parse};
@@ -121,9 +123,29 @@ struct Names {
     interner: Arc<NameInterner>,
 }
 
-/// The hash of a function's lowered code, which the driver installs, since the lowering is the back end's and the
+/// The types of every query, interned once per database as its names are; set once and never written again.
+#[salsa::input(singleton)]
+struct Types {
+    #[returns(ref)]
+    pool: Arc<TypePool<TypeKey>>,
+}
+
+/// The database's type pool, which `check::Type`'s methods alone read.
+pub(crate) fn type_pool(db: &dyn salsa::Database) -> &TypePool<TypeKey> {
+    Types::get(db).pool(db)
+}
+
+/// What lowering a function tells the front end: the hash of its code, R-017, and the bytes of its stack slots.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FunctionCode {
+    pub hash: u128,
+    pub frame_bytes: u64,
+}
+const _: () = assert!(size_of::<FunctionCode>() == 32);
+
+/// Lowers a function for its `FunctionCode`, which the driver installs, since the lowering is the back end's and the
 /// front end names it only through this, COMPILER_SPEC, Salsa; set once and never written again.
-pub type FunctionHash = fn(&FunctionInput) -> u128;
+pub type FunctionHash = fn(&FunctionInput) -> FunctionCode;
 
 #[salsa::input(singleton)]
 struct CodeHasher {
@@ -249,6 +271,19 @@ pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Decla
     Arc::new(check::signature_build(db, declaration))
 }
 
+/// The layout of a declared type, R-330, the memo of `layout::type_layout`, whose other types need none. A type that
+/// holds itself by value has `LayoutKind::Cyclic`, wherever the cycle was entered, R-198.
+#[salsa::tracked(returns(clone), cycle_result = declaration_layout_cyclic)]
+pub(crate) fn declaration_layout(db: &dyn salsa::Database, declaration: Declaration) -> Arc<TypeLayout> {
+    let _span = harness::probe!("declaration_layout");
+    harness::counter!("check.layouts", 1);
+    Arc::new(layout::declaration_layout_build(db, declaration))
+}
+
+fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _declaration: Declaration) -> Arc<TypeLayout> {
+    Arc::new(TypeLayout::cyclic())
+}
+
 /// Every operator declaration of the program and its index, for the choice of operators and conversions.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn operators(db: &dyn salsa::Database) -> Arc<Operators> {
@@ -287,10 +322,10 @@ pub(crate) fn body_check(db: &dyn salsa::Database, declaration: Declaration) -> 
     Arc::new(body)
 }
 
-/// The hash of the function's lowered code, `None` for a declaration that lowers to no function or when no lowering
-/// is installed, as on the check-only path.
+/// The hash and the stack of the function's lowered code, `None` for a declaration that lowers to no function or when
+/// no lowering is installed, as on the check-only path.
 #[salsa::tracked(returns(copy))]
-pub(crate) fn function_code(db: &dyn salsa::Database, declaration: Declaration) -> Option<u128> {
+pub(crate) fn function_code(db: &dyn salsa::Database, declaration: Declaration) -> Option<FunctionCode> {
     let _span = harness::probe!("function_code");
     let hash = (*CodeHasher::get(db).hash(db))?;
     check::function_input_build(db, declaration).map(|input| hash(&input))
@@ -428,6 +463,18 @@ pub struct DeclarationKey<'database> {
     pub ordinal: u32,
 }
 
+/// A diagnostic of a declaration's copy, which starts at `start` in its file, in the file.
+fn diagnostic_moved(diagnostic: &Diagnostic, start: u32) -> Diagnostic {
+    let mut diagnostic = diagnostic.clone();
+    for label in &mut diagnostic.labels {
+        label.span = Span::new(label.span.file, label.span.start + start, label.span.end + start);
+    }
+    for edit in &mut diagnostic.edits {
+        edit.span = Span::new(edit.span.file, edit.span.start + start, edit.span.end + start);
+    }
+    diagnostic
+}
+
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
     pub fn new(layout: Layout, threads: usize) -> Self {
@@ -435,6 +482,7 @@ impl Database {
             Self { storage: salsa::Storage::new(Some(Box::new(query_event))), cache_hits: Arc::default() };
         let _program = Program::builder(Vec::new(), layout).layout_durability(Durability::HIGH).new(&database);
         let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
+        let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
         file_parse::set_lru_capacity(&mut database, threads.max(1));
@@ -516,8 +564,18 @@ impl Database {
         self.asked(|database| body_check(database, declaration))
     }
 
+    /// The fields and the line of the declaration's `-compiler_dump check` event, R-378, without its file.
+    pub fn declaration_item(&self, declaration: Declaration) -> (Map<String, Value>, String) {
+        self.asked(|database| check::declaration_item(database, declaration))
+    }
+
+    pub fn type_layout(&self, written: Type) -> Arc<TypeLayout> {
+        self.asked(|database| layout::type_layout(database, written))
+    }
+
+    /// The hash of the function's lowered code.
     pub fn function_code(&self, declaration: Declaration) -> Option<u128> {
-        self.asked(|database| function_code(database, declaration))
+        self.asked(|database| function_code(database, declaration)).map(|code| code.hash)
     }
 
     /// Asks every declaration's `function_code`, which lowers each function of a program that checked to nya IR and
@@ -554,8 +612,20 @@ impl Database {
         let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
         let signature = self.declaration_signature(declaration);
         let body = self.body_check(declaration);
-        let moved = |diagnostic: &Diagnostic| diagnostic_moved(diagnostic, start);
-        signature.diagnostics.iter().chain(&body.diagnostics).map(moved).collect()
+        signature.diagnostics.iter().chain(&body.diagnostics).map(|found| diagnostic_moved(found, start)).collect()
+    }
+
+    /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
+    pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for &declaration in &self.file_summary(file).declarations {
+            let code = self.asked(|database| function_code(database, declaration));
+            let Some(code) = code.filter(|code| code.frame_bytes > FRAME_BYTES_MAX) else { continue };
+            let error = check::frame_diagnostic(self, declaration, code.frame_bytes);
+            let start = self.declaration_start(declaration);
+            diagnostics.extend(error.zip(start).map(|(error, start)| diagnostic_moved(&error, start)));
+        }
+        diagnostics
     }
 
     /// The checker's diagnostics of a file, in position order; none for a file that did not read or parse, whose own
@@ -564,6 +634,7 @@ impl Database {
         if check::file_broken(self, file) {
             return Vec::new();
         }
+        self.asked(|database| check::names_unique_check(database, file));
         let summary = self.file_summary(file);
         let mut diagnostics: Vec<Diagnostic> =
             summary.declarations.iter().flat_map(|&declaration| self.declaration_diagnostics(declaration)).collect();
@@ -739,18 +810,6 @@ impl Database {
             Durability::LOW
         }
     }
-}
-
-/// A diagnostic of a declaration's copy in its file, where the copy starts at `start`.
-fn diagnostic_moved(diagnostic: &Diagnostic, start: u32) -> Diagnostic {
-    let mut diagnostic = diagnostic.clone();
-    for label in &mut diagnostic.labels {
-        label.span = Span::new(label.span.file, label.span.start + start, label.span.end + start);
-    }
-    for edit in &mut diagnostic.edits {
-        edit.span = Span::new(edit.span.file, edit.span.start + start, edit.span.end + start);
-    }
-    diagnostic
 }
 
 /// A declaration with its copy, as an edit compares them.

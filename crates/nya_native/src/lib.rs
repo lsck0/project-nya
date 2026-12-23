@@ -40,10 +40,12 @@ mod llvm {
     use inkwell::targets::{
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetMachineOptions, TargetTriple,
     };
-    use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType, IntType};
+    use inkwell::types::{
+        ArrayType, AsTypeRef, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType, IntType,
+    };
     use inkwell::values::{
         BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue, GlobalValue, IntValue,
-        PointerValue, UnnamedAddress,
+        PhiValue, PointerValue, UnnamedAddress,
     };
     use inkwell::{AddressSpace, IntPredicate, OptimizationLevel};
 
@@ -175,6 +177,15 @@ mod llvm {
     /// A value of the function being written; the table restarts at each `body_begin`.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct ValueId(pub u32);
+
+    /// A block of the function being written; the table restarts at each `body_begin`, the entry block first.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct BlockId(pub u32);
+
+    /// An argument of a block, `BlockId`'s, whose value each edge into it gives; the table restarts at each
+    /// `body_begin`.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct ArgumentId(pub u32);
 
     /// Something with an address: a function or a global.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -331,6 +342,8 @@ mod llvm {
             functions: Vec::new(),
             globals: Vec::new(),
             values: Vec::new(),
+            blocks: Vec::new(),
+            arguments: Vec::new(),
             current: None,
         };
         write(&mut writer)?;
@@ -363,6 +376,8 @@ mod llvm {
         functions: Vec<FunctionValue<'context>>,
         globals: Vec<GlobalValue<'context>>,
         values: Vec<BasicValueEnum<'context>>,
+        blocks: Vec<BasicBlock<'context>>,
+        arguments: Vec<PhiValue<'context>>,
         current: Option<Current<'context>>,
     }
 
@@ -374,6 +389,13 @@ mod llvm {
                 }
                 _ => Err(NativeError::new(format!("an integer of {bits} bits"))),
             }
+        }
+
+        /// `size` bytes as a type, `[size x i8]`, whose count `inkwell` takes in 32 bits alone.
+        fn bytes_type(&self, size: u64) -> ArrayType<'context> {
+            // SAFETY: the element is the live context's `i8`, sized and so an array's, and what LLVM returns is an
+            // array type of the same context.
+            unsafe { ArrayType::new(llvm_sys::core::LLVMArrayType2(self.context.i8_type().as_type_ref(), size)) }
         }
 
         fn basic_type(&self, value_type: ValueType) -> Result<BasicTypeEnum<'context>, NativeError> {
@@ -496,8 +518,68 @@ mod llvm {
             let entry = self.context.append_basic_block(function, "entry");
             self.builder.position_at_end(entry);
             self.values.clear();
+            self.blocks.clear();
+            self.blocks.push(entry);
+            self.arguments.clear();
             self.current = Some(Current { function, entry });
             Ok(())
+        }
+
+        fn block(&self, block: BlockId) -> Result<BasicBlock<'context>, NativeError> {
+            self.blocks.get(block.0 as usize).copied().ok_or_else(|| NativeError::new("an unknown block"))
+        }
+
+        /// A new block after the body's others; instructions still go where they went.
+        pub fn block_create(&mut self) -> Result<BlockId, NativeError> {
+            let block = self.context.append_basic_block(self.current()?.function, "block");
+            self.blocks.push(block);
+            Ok(BlockId((self.blocks.len() - 1) as u32))
+        }
+
+        /// Puts the instructions written next at the end of `block`.
+        pub fn block_begin(&mut self, block: BlockId) -> Result<(), NativeError> {
+            let block = self.block(block)?;
+            self.builder.position_at_end(block);
+            Ok(())
+        }
+
+        /// An argument of `block`, made before any instruction of it; its value is the one `argument_pass` gave on the
+        /// edge taken.
+        pub fn block_argument(
+            &mut self,
+            block: BlockId,
+            value_type: ValueType,
+        ) -> Result<(ArgumentId, ValueId), NativeError> {
+            let block = self.block(block)?;
+            let value_type = self.basic_type(value_type)?;
+            self.slot_builder.position_at_end(block);
+            let argument = self.slot_builder.build_phi(value_type, "").map_err(builder_error)?;
+            self.arguments.push(argument);
+            let value = self.value_push(argument.as_basic_value());
+            Ok((ArgumentId((self.arguments.len() - 1) as u32), value))
+        }
+
+        /// Gives `argument` its value on the edge from the block being written, once per edge entering the argument's
+        /// block.
+        pub fn argument_pass(&mut self, argument: ArgumentId, value: ValueId) -> Result<(), NativeError> {
+            let phi = self.arguments.get(argument.0 as usize).copied();
+            let phi = phi.ok_or_else(|| NativeError::new("an unknown block argument"))?;
+            let value = self.value(value)?;
+            let from = self.builder.get_insert_block().ok_or_else(|| NativeError::new("an edge from no block"))?;
+            phi.add_incoming(&[(&value as &dyn BasicValue<'context>, from)]);
+            Ok(())
+        }
+
+        /// Ends the block with a jump to `target`.
+        pub fn jump(&mut self, target: BlockId) -> Result<(), NativeError> {
+            let target = self.block(target)?;
+            self.builder.build_unconditional_branch(target).map_err(builder_error).map(|_| ())
+        }
+
+        /// Ends the block with a jump to `then` when `condition`, an `i1`, is true and to `otherwise` when false.
+        pub fn branch(&mut self, condition: ValueId, then: BlockId, otherwise: BlockId) -> Result<(), NativeError> {
+            let (condition, then, otherwise) = (self.integer(condition)?, self.block(then)?, self.block(otherwise)?);
+            self.builder.build_conditional_branch(condition, then, otherwise).map_err(builder_error).map(|_| ())
         }
 
         /// The body's parameter at `index`.
@@ -543,6 +625,25 @@ mod llvm {
             Ok(self.value_push(address.into()))
         }
 
+        /// The address of the element at `index`, an `i64`, of elements of `size` bytes from `base`, a plain
+        /// `getelementptr` with no `inbounds` or `nuw`, R-348.
+        pub fn element_address(&mut self, base: ValueId, index: ValueId, size: u64) -> Result<ValueId, NativeError> {
+            let (base, index) = (self.pointer(base)?, self.integer(index)?);
+            let element = self.bytes_type(size);
+            // SAFETY: a GEP over a sized array type with one index computes an address and reads nothing; whether the
+            // address is inside its allocation is the program's to keep, R-325, and no `inbounds` lets LLVM assume it.
+            let address = unsafe { self.builder.build_gep(element, base, &[index], "") }.map_err(builder_error)?;
+            Ok(self.value_push(address.into()))
+        }
+
+        /// Copies `size` bytes from one place to another, the two equal or apart, both at `align`, by `llvm.memcpy`,
+        /// which FastISel selects, R-294.
+        pub fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
+            let (to, from) = (self.pointer(to)?, self.pointer(from)?);
+            let size = self.context.i64_type().const_int(size, false);
+            self.builder.build_memcpy(to, align, from, align, size).map_err(builder_error).map(|_| ())
+        }
+
         pub fn load(&mut self, value_type: ValueType, place: ValueId, align: u32) -> Result<ValueId, NativeError> {
             let place = self.pointer(place)?;
             let loaded = self.builder.build_load(self.basic_type(value_type)?, place, "").map_err(builder_error)?;
@@ -561,14 +662,12 @@ mod llvm {
 
         /// A stack slot of `size` bytes at the top of the entry block, so it is allocated once at function entry.
         pub fn stack_slot(&mut self, size: u64, align: u32) -> Result<ValueId, NativeError> {
-            let size = u32::try_from(size).map_err(|_| NativeError::new(format!("a stack slot of {size} bytes")))?;
             let entry = self.current()?.entry;
             match entry.get_first_instruction() {
                 Some(first) => self.slot_builder.position_before(&first),
                 None => self.slot_builder.position_at_end(entry),
             }
-            let slot =
-                self.slot_builder.build_alloca(self.context.i8_type().array_type(size), "").map_err(builder_error)?;
+            let slot = self.slot_builder.build_alloca(self.bytes_type(size), "").map_err(builder_error)?;
             if let Some(instruction) = slot.as_instruction() {
                 instruction.set_alignment(align).map_err(builder_error)?;
             }
@@ -665,13 +764,18 @@ mod llvm {
             let proceed = self.context.append_basic_block(function, "proceed");
             self.builder.build_conditional_branch(condition, trap, proceed).map_err(builder_error)?;
             self.builder.position_at_end(trap);
+            self.trap()?;
+            self.builder.position_at_end(proceed);
+            Ok(())
+        }
+
+        /// Ends the block and the run of the thread at `llvm.trap`.
+        pub fn trap(&mut self) -> Result<(), NativeError> {
             let intrinsic = Intrinsic::find("llvm.trap").ok_or_else(|| NativeError::new("LLVM lacks llvm.trap"))?;
             let declaration =
                 intrinsic.get_declaration(&self.module, &[]).ok_or_else(|| NativeError::new("llvm.trap undeclared"))?;
             self.builder.build_call(declaration, &[], "").map_err(builder_error)?;
-            self.builder.build_unreachable().map_err(builder_error)?;
-            self.builder.position_at_end(proceed);
-            Ok(())
+            self.builder.build_unreachable().map_err(builder_error).map(|_| ())
         }
 
         fn arguments(&self, arguments: &[ValueId]) -> Result<Vec<BasicMetadataValueEnum<'context>>, NativeError> {
@@ -685,6 +789,18 @@ mod llvm {
             let call = self.builder.build_call(function, &arguments, "").map_err(builder_error)?;
             call.set_tail_call_kind(inkwell::values::LLVMTailCallKind::LLVMTailCallKindNoTail);
             Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
+        }
+
+        /// A call through `callee`, a pointer to a nya function of these parameters and result, by nya's convention and
+        /// marked `notail` as `call` is.
+        pub fn call_value(
+            &mut self,
+            callee: ValueId,
+            parameters: &[ValueType],
+            result: Option<ValueType>,
+            arguments: &[ValueId],
+        ) -> Result<Option<ValueId>, NativeError> {
+            self.call_c(callee, parameters, result, arguments, &[], Extension::None)
         }
 
         /// A call through `callee` by the C calling convention, each narrow argument and the result widened as
@@ -786,6 +902,51 @@ mod llvm {
             for flag in ["nsw", "nuw", "inbounds", "noundef", "noalias"] {
                 assert!(!text.contains(flag), "{flag} in {text}");
             }
+        }
+
+        #[test]
+        fn blocks_carry_their_arguments_on_each_edge() {
+            let emitted = host_emit(|writer| {
+                let function =
+                    writer.function_declare("sum", &[ValueType::Integer(64)], Some(ValueType::Integer(64)))?;
+                writer.body_begin(function)?;
+                let bound = writer.parameter(0)?;
+                let zero = writer.integer_constant(64, 0)?;
+                let one = writer.integer_constant(64, 1)?;
+                let (body, done) = (writer.block_create()?, writer.block_create()?);
+                let (argument, index) = writer.block_argument(body, ValueType::Integer(64))?;
+                writer.argument_pass(argument, zero)?;
+                writer.jump(body)?;
+                writer.block_begin(body)?;
+                let next = writer.integer_binary(IntegerOperation::Add, index, one)?;
+                let more = writer.compare(Predicate::LessUnsigned, next, bound)?;
+                writer.argument_pass(argument, next)?;
+                writer.branch(more, body, done)?;
+                writer.block_begin(done)?;
+                writer.return_value(Some(next))
+            });
+            let text = emitted.text.expect("text was asked");
+            assert!(text.contains("phi i64 [ 0, %entry ]"), "{text}");
+            assert!(text.contains("br i1 "), "{text}");
+        }
+
+        #[test]
+        fn elements_and_slots_past_4_gib_keep_their_size() {
+            const SIZE: u64 = (1 << 32) + 16;
+            let emitted = host_emit(|writer| {
+                let parameters = [ValueType::Pointer, ValueType::Integer(64)];
+                let function = writer.function_declare("large", &parameters, Some(ValueType::Pointer))?;
+                writer.body_begin(function)?;
+                let (base, index) = (writer.parameter(0)?, writer.parameter(1)?);
+                let element = writer.element_address(base, index, SIZE)?;
+                let slot = writer.stack_slot(SIZE, 8)?;
+                writer.memory_copy(slot, element, SIZE, 8)?;
+                writer.return_value(Some(element))
+            });
+            let text = emitted.text.expect("text was asked");
+            assert!(text.contains(&format!("getelementptr [{SIZE} x i8], ptr %0, i64 %1")), "{text}");
+            assert!(text.contains(&format!("alloca [{SIZE} x i8]")), "{text}");
+            assert!(text.contains(&format!("i64 {SIZE}, i1 false")), "{text}");
         }
 
         #[test]

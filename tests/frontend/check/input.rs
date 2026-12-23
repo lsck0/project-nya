@@ -1,0 +1,37 @@
+//! The lowering's input: shapes, layouts and conversions as the checker answers them, and nothing for a body in error.
+
+use frontend::check::{Conversion, Shape};
+use frontend::lang::Scalar;
+
+use super::super::database::{database_of, declared};
+
+const TYPES: &str = "scope main;\n\nconst Inner := struct { byte: u8; word: u32; };\n\n\
+                     const Outer := struct { inner: Inner; pointer: *Outer; };\n\n";
+
+#[test]
+fn an_aggregate_s_layout_follows_those_of_the_aggregates_it_holds() {
+    let database =
+        database_of(&format!("{TYPES}const f := fn(outer: Outer) -> u32 {{\n    return outer.inner.word;\n}};\n"));
+    let input = database.function_input(declared(&database, "f")).expect("f checks clean");
+    assert_eq!((input.parameters.as_slice(), input.result), (&[Shape::Aggregate(1)][..], Shape::Scalar(Scalar::U32)));
+    let layouts: Vec<(u64, u32)> = input.aggregates.iter().map(|layout| (layout.size, layout.align)).collect();
+    assert_eq!(layouts, [(8, 4), (16, 8)]);
+    let parts = input.aggregate_parts(&input.aggregates[1]);
+    assert_eq!(parts, [(0, Shape::Aggregate(0)), (8, Shape::Pointer)]);
+    let places: Vec<Shape> = input.places.clone();
+    assert_eq!(places, [Shape::Aggregate(1), Shape::Aggregate(0), Shape::Scalar(Scalar::U32)]);
+}
+
+#[test]
+fn a_pointer_passing_as_a_reading_one_needs_no_code() {
+    let database = database_of("scope main;\n\nconst f := fn(pointer: *mut u8) -> *u8 {\n    return pointer;\n};\n");
+    let input = database.function_input(declared(&database, "f")).expect("f checks clean");
+    assert_ne!(input.body.types, input.body.converted, "the conversion is recorded");
+    assert_eq!(input.conversions, [Conversion::Same]);
+}
+
+#[test]
+fn a_body_in_error_has_no_input() {
+    let database = database_of("scope main;\n\nconst f := fn(value: u8) -> *u8 {\n    return value;\n};\n");
+    assert!(database.function_input(declared(&database, "f")).is_none());
+}

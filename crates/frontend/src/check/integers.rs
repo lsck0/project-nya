@@ -1,0 +1,518 @@
+//! Literals, conversions and operator chains, R-261, R-310, R-044, R-269. The item "integers, conversions and traps" of
+//! P1a is this file's.
+
+use super::names::{Found, member_find, name_find};
+use super::{Associativity, BodyChecker, Expression, SignatureKind, SymbolGroup, Type, View, prelude_broken};
+use crate::database as queries;
+use crate::diagnostic::{Code, FileId, Span};
+use crate::lang::{self, Integer, NumberProblem, Scalar, StringProblem};
+use crate::syntax::{Fixity, NodeIndex, NodeKind};
+
+/// A number's problem as its diagnostic writes it. A literal past 128 bits is out of the range of every integer type, so
+/// with its place's integer type, `target`, known it names that type's range, R-310.
+pub(super) fn number_problem_text(
+    problem: &NumberProblem,
+    literal: &str,
+    target: Option<Type>,
+) -> (String, &'static str) {
+    let scalar = target.and_then(Type::as_scalar).filter(|scalar| scalar.is_integer());
+    let bounds = scalar.and_then(|scalar| {
+        lang::integer_literal(scalar, Integer::negative(u128::MAX)).err().map(|error| (scalar, error))
+    });
+    if let (NumberProblem::TooWide, Some((scalar, lang::LiteralError::OutOfRange { minimum, maximum }))) =
+        (problem, bounds)
+    {
+        return (format!("`{literal}` is out of the range of `{scalar}`, {minimum} to {maximum}"), "out of range");
+    }
+    match problem {
+        NumberProblem::Malformed(offset) => {
+            (format!("this number is no integer literal of R-262: byte {offset} is wrong"), "malformed")
+        }
+        NumberProblem::TooWide => ("this integer passes 128 bits, which no integer type holds".to_owned(), "too wide"),
+        NumberProblem::Float => ("this number is a float".to_owned(), "a float"),
+    }
+}
+
+/// A chain's operand being folded: checked, a node not yet checked, or a literal not yet typed, R-261.
+#[derive(Clone, Copy)]
+pub(super) enum Operand {
+    Checked(u32),
+    Node(NodeIndex),
+    Literal(NodeIndex),
+}
+
+impl BodyChecker<'_> {
+    /// Whether a node is untyped, R-261: a number, a negated number, a string, or a name of an integer constant
+    /// declared without a type, which takes its place's type as a literal does.
+    pub(super) fn is_literal(&self, node: NodeIndex) -> bool {
+        let view = &self.view;
+        match view.kind(node) {
+            NodeKind::Number | NodeKind::String => true,
+            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_literal(inner)),
+            NodeKind::Chain => {
+                let children = view.children(node);
+                matches!(children.as_slice(), [operator, operand]
+                    if view.kind(*operator) == NodeKind::Operator
+                        && view.token_text(*operator) == "-"
+                        && view.kind(*operand) == NodeKind::Number)
+            }
+            NodeKind::Identifier | NodeKind::Member => self.untyped_constant(node).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether a literal is a float's, itself or within parentheses or behind a `-`, R-262.
+    fn is_float_literal(&self, node: NodeIndex) -> bool {
+        let view = &self.view;
+        match view.kind(node) {
+            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_float_literal(inner)),
+            NodeKind::Chain => view.children(node).last().is_some_and(|&number| self.is_float_literal(number)),
+            NodeKind::Number => matches!(lang::integer_parse(view.token_bytes(node)), Err(NumberProblem::Float)),
+            _ => false,
+        }
+    }
+
+    /// Whether a value is untyped in R-261's sense: a literal, an untyped constant, or operators over those alone, which
+    /// fold, as `2 + 3` or `-(LIMIT + 1)`.
+    pub(super) fn is_untyped(&self, node: NodeIndex) -> bool {
+        let view = &self.view;
+        match view.kind(node) {
+            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_untyped(inner)),
+            NodeKind::Chain => {
+                let children = view.children(node);
+                children.iter().all(|&child| view.kind(child) == NodeKind::Operator || self.is_untyped(child))
+            }
+            _ => self.is_literal(node),
+        }
+    }
+
+    /// The value of the integer constant declared without a type that `name` or `scope.name` names, R-261; `None`
+    /// for a local, a typed constant or anything else.
+    pub(super) fn untyped_constant(&self, node: NodeIndex) -> Option<Integer> {
+        let found = match self.view.kind(node) {
+            NodeKind::Identifier => {
+                let name = self.view.token_text(node);
+                if self.local_find(name).is_some() {
+                    return None;
+                }
+                name_find(self.db, self.file, name)
+            }
+            NodeKind::Member => {
+                let target = self.scope_of(self.view.slot(node, 0)?)?;
+                member_find(self.db, target, self.member_name(node).0)
+            }
+            _ => return None,
+        };
+        let Found::Declarations(named) = found else { return None };
+        match queries::declaration_signature(self.db, named.first()).kind {
+            SignatureKind::Integer { value, declared: None } => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn literal_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        match self.view.kind(node) {
+            NodeKind::Paren => match self.view.slot(node, 0) {
+                Some(inner) => self.literal_check(inner, expected),
+                None => self.error_expression(),
+            },
+            NodeKind::String => self.string_check(node, expected),
+            NodeKind::Number => self.integer_check(node, false, expected),
+            NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
+                Some(value) => self.integer_into(value, node, expected),
+                None => panic!("a literal name names an integer constant without a type"),
+            },
+            _ => match self.view.children(node).last() {
+                Some(&number) => self.integer_check(number, true, expected),
+                None => self.error_expression(),
+            },
+        }
+    }
+
+    /// A string literal, R-106: valid UTF-8 after its escapes, a `String` of the `string` item, or `*u8` where one is
+    /// wanted.
+    pub(super) fn string_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        let span = self.view.token_span(node);
+        let bytes = match lang::string_decode(self.view.token_bytes(node)) {
+            Ok(bytes) => bytes,
+            Err(problem) => {
+                let (offset, length, message) = match problem {
+                    StringProblem::UnknownEscape(offset, length) => (
+                        offset,
+                        length,
+                        "no escape of R-106: `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`",
+                    ),
+                    StringProblem::InvalidScalar(offset, length) => {
+                        (offset, length, "`\\u{...}` takes a Unicode scalar value")
+                    }
+                    StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8, R-106"),
+                };
+                let at = Span::new(FileId(0), span.start + offset, span.start + offset + length);
+                self.error(Code::LiteralInvalid, message.to_owned(), at, "here");
+                return self.error_expression();
+            }
+        };
+        let start = self.body.text.len() as u32;
+        self.body.text.extend_from_slice(&bytes);
+        let expression = Expression::Text { start, end: self.body.text.len() as u32 };
+        let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
+        if expected == Some(byte_pointer) {
+            return self.push(expression, byte_pointer);
+        }
+        let Some(string) = queries::language_items(self.db).string else {
+            if prelude_broken(self.db) {
+                return self.error_expression();
+            }
+            let message = "a string literal is a `String`, and `std/core.nl` marks no `@lang(.string)`".to_owned();
+            self.error(Code::LanguageItemInvalid, message, span, "a string literal");
+            return self.error_expression();
+        };
+        let checked = self.push(expression, Type::named(self.db, string));
+        if let Some(expected) = expected {
+            self.coerce(checked, node, expected);
+        }
+        checked
+    }
+
+    /// An integer literal into the type its place wants, `s32` where it wants none, R-261, through the scalar's
+    /// literal hook, R-310.
+    pub(super) fn integer_check(&mut self, number: NodeIndex, negative: bool, expected: Option<Type>) -> u32 {
+        let span = self.view.token_span(number);
+        let magnitude = match lang::integer_parse(self.view.token_bytes(number)) {
+            Ok(value) => value.magnitude,
+            // A float literal without a place's type defaults to `f64`, R-261, with the floats' operators at P3.
+            Err(NumberProblem::Float) => harness::not_supported(if expected.is_some() { "P1a" } else { "P3" }),
+            Err(problem) => {
+                // Only a place's own type has a range to name; with none, no candidate or default decided one.
+                let target = expected;
+                let literal = format!("{}{}", if negative { "-" } else { "" }, self.view.token_text(number));
+                let (message, label) = number_problem_text(&problem, &literal, target);
+                self.error(Code::LiteralInvalid, message, span, label);
+                return self.error_expression();
+            }
+        };
+        let value = if negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) };
+        self.integer_into(value, number, expected)
+    }
+
+    pub(super) fn integer_into(&mut self, value: Integer, at: NodeIndex, expected: Option<Type>) -> u32 {
+        let target = expected.unwrap_or(Type::scalar(Scalar::S32));
+        if target.is_error() {
+            return self.error_expression();
+        }
+        // An integer literal exact in a float type takes it, R-262.
+        if target.is_float() {
+            harness::not_supported("P1a");
+        }
+        let span = self.view.span(at);
+        let Some(scalar) = target.as_scalar().filter(|scalar| scalar.is_integer()) else {
+            let message = format!("expected `{}`, found an integer literal", self.name(target));
+            self.error(Code::TypeMismatch, message, span, "an integer");
+            return self.error_expression();
+        };
+        match lang::integer_literal(scalar, value) {
+            Ok(bits) => {
+                self.body.integers.push(bits);
+                let index = (self.body.integers.len() - 1) as u32;
+                self.push(Expression::Integer(index), target)
+            }
+            Err(lang::LiteralError::OutOfRange { minimum, maximum }) => {
+                let message = format!("`{value}` is out of the range of `{scalar}`, {minimum} to {maximum}");
+                self.error(Code::LiteralInvalid, message, span, "out of range");
+                self.error_expression()
+            }
+        }
+    }
+
+    /// Whether a literal's text reads as R-262's integer or R-106's string, before any type is given it; an untyped
+    /// constant's value was read at its declaration.
+    pub(super) fn literal_reads(view: &View<'_>, node: NodeIndex) -> bool {
+        match view.kind(node) {
+            NodeKind::String => lang::string_decode(view.token_bytes(node)).is_ok(),
+            NodeKind::Number => lang::integer_parse(view.token_bytes(node)).is_ok(),
+            NodeKind::Identifier | NodeKind::Member => true,
+            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| Self::literal_reads(view, inner)),
+            _ => view.children(node).last().is_some_and(|&number| Self::literal_reads(view, number)),
+        }
+    }
+
+    /// Whether a literal takes a type: a string `String` or `*u8` alone, R-106, an integer or an untyped constant any
+    /// integer scalar that holds it, R-261, R-310. Whether a number fits a float parameter is R-186's choice by a
+    /// literal's class, P3's for floats.
+    pub(super) fn literal_fits(&self, node: NodeIndex, parameter: Type) -> bool {
+        let view = &self.view;
+        if parameter.is_float() && !matches!(view.kind(node), NodeKind::String | NodeKind::Paren) {
+            harness::not_supported("P3");
+        }
+        match view.kind(node) {
+            NodeKind::String => {
+                let string = queries::language_items(self.db).string;
+                parameter == Type::scalar(Scalar::U8).pointer_to(self.db, false)
+                    || string.is_some() && parameter.as_named(self.db) == string
+            }
+            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.literal_fits(inner, parameter)),
+            NodeKind::Identifier | NodeKind::Member => match (self.untyped_constant(node), parameter.as_scalar()) {
+                (Some(value), Some(scalar)) => lang::integer_literal(scalar, value).is_ok(),
+                _ => false,
+            },
+            _ => {
+                let negative = view.kind(node) == NodeKind::Chain;
+                let number = if negative { view.children(node).last().copied() } else { Some(node) };
+                let value = number.and_then(|number| lang::integer_parse(view.token_bytes(number)).ok());
+                match (value, parameter.as_scalar()) {
+                    (Some(value), Some(scalar)) => {
+                        let value = if negative { Integer::negative(value.magnitude) } else { value };
+                        lang::integer_literal(scalar, value).is_ok()
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    /// `T.(x)`, R-044: a literal into `T`, or a call of the one conversion `T.(_)` declared over `x`'s type, which
+    /// `std/core` declares for the integers that widen into `T`; every other integer conversion is a `std/convert`
+    /// call, R-031.
+    pub(super) fn convert_check(&mut self, node: NodeIndex) -> u32 {
+        let (Some(type_node), Some(value)) = (self.view.slot(node, 0), self.view.slot(node, 1)) else {
+            return self.error_expression();
+        };
+        let target = self.type_read(type_node);
+        if self.is_literal(value) {
+            return self.literal_check(value, Some(target));
+        }
+        let checked = self.expression_check(value, None);
+        let source = self.type_of(checked);
+        if target.is_error() || source.is_error() {
+            return self.error_expression();
+        }
+        let operators = queries::operators(self.db);
+        let found = operators.find("", target, source);
+        let span = self.view.token_span(node);
+        match (found.first, found.count) {
+            (Some(entry), 1) => self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node)),
+            (None, _) if prelude_broken(self.db) => self.error_expression(),
+            (None, _) if self.operand_reads(source).any(|read| operators.find("", target, read).count > 0) => {
+                harness::not_supported("P1a")
+            }
+            // `noreturn` is every type's, so the target alone chooses, R-282's; the conversions into a float are P3's.
+            (None, _) if source.is_never(self.db) => harness::not_supported("P2"),
+            (None, _)
+                if target.is_float()
+                    && [source].into_iter().chain(self.operand_reads(source)).any(|read| read.widens_to(target)) =>
+            {
+                harness::not_supported("P3")
+            }
+            (None, _) => {
+                let integers = source
+                    .as_scalar()
+                    .zip(target.as_scalar())
+                    .filter(|(from, to)| from.is_integer() && to.is_integer());
+                let message = match integers {
+                    _ if source == target => format!(
+                        "no conversion `{0}.(_)` takes `{0}`: the value is one already, and `T.(x)` calls a declared \
+                         `T.(_)`, R-044",
+                        self.name(target)
+                    ),
+                    Some((from, to)) => format!(
+                        "`{to}.(_)` takes the integer types that widen into `{to}`, and `{from}` does not; \
+                         a narrowing or sign-changing conversion is a `std/convert` call, R-031"
+                    ),
+                    None => format!("no conversion `{}.(_)` takes `{}`", self.name(target), self.name(source)),
+                };
+                self.error(Code::ConversionInvalid, message, span, "converted here");
+                self.error_expression()
+            }
+            (Some(_), count) => {
+                let message = format!("{count} conversions `{}.(_)` take `{}`", self.name(target), self.name(source));
+                self.error(Code::OverloadAmbiguous, message, span, "converted here");
+                self.error_expression()
+            }
+        }
+    }
+
+    /// `true` or `false`.
+    pub(super) fn boolean_check(&mut self, _node: NodeIndex) -> u32 {
+        harness::not_supported("P1a")
+    }
+
+    /// A prefix operator declared over its operand's type, `-x`.
+    pub(super) fn prefix_check(&mut self, _node: NodeIndex) -> u32 {
+        harness::not_supported("P1a")
+    }
+
+    /// A chain of infix operators, R-269: one operator repeated, folded as its group associates, so a second operator
+    /// of a group of `associativity = .none` is an error; chains of several operators wait for P1b's precedence pass.
+    pub(super) fn infix_check(&mut self, node: NodeIndex) -> u32 {
+        let children = self.view.children(node);
+        let is_operator = |view: &View<'_>, child: NodeIndex| view.kind(child) == NodeKind::Operator;
+        if children.len() < 3 || children.len().is_multiple_of(2) {
+            harness::not_supported("P1a");
+        }
+        let operators: Vec<NodeIndex> = children.iter().copied().skip(1).step_by(2).collect();
+        let operands: Vec<NodeIndex> = children.iter().copied().step_by(2).collect();
+        if operands.iter().any(|&operand| is_operator(&self.view, operand))
+            || operators.iter().any(|&operator| !is_operator(&self.view, operator))
+        {
+            harness::not_supported("P1a");
+        }
+        let symbol = self.view.token_text(operators[0]);
+        if operators.iter().any(|&operator| {
+            self.view.token_text(operator) != symbol
+                || Fixity::from_word(self.view.tree.data(operator)[0]) != Fixity::Infix
+        }) {
+            harness::not_supported("P1b");
+        }
+        let associativity = match queries::operators(self.db).group(symbol) {
+            _ if operators.len() == 1 => Associativity::Left,
+            SymbolGroup::Grouped(associativity) => associativity,
+            // The first operator already has no declaration, its one error whichever way the chain folds.
+            SymbolGroup::Undeclared => Associativity::Left,
+            SymbolGroup::Ungrouped => harness::not_supported("P1b"),
+        };
+        let folded = match associativity {
+            Associativity::Left => {
+                let mut left = self.operand_of(operands[0]);
+                for (index, &right) in operands.iter().enumerate().skip(1) {
+                    left = Operand::Checked(self.binary_check(left, self.operand_of(right), operators[index - 1]));
+                }
+                left
+            }
+            Associativity::Right => {
+                let mut right = self.operand_of(operands[operands.len() - 1]);
+                for index in (0..operands.len() - 1).rev() {
+                    right =
+                        Operand::Checked(self.binary_check(self.operand_of(operands[index]), right, operators[index]));
+                }
+                right
+            }
+            Associativity::None => {
+                let message = format!(
+                    "`{symbol}` does not chain: its precedence group is `associativity = .none`, R-269; parenthesize \
+                     one pair"
+                );
+                self.error(Code::ChainInvalid, message, self.view.token_span(operators[1]), "a second operator");
+                for &operand in &operands {
+                    self.operand_alone(operand);
+                }
+                return self.error_expression();
+            }
+        };
+        match folded {
+            Operand::Checked(checked) => checked,
+            Operand::Node(_) | Operand::Literal(_) => self.error_expression(),
+        }
+    }
+
+    /// An operand of a chain that folds to no value, checked alone so its own mistakes are reported once.
+    pub(super) fn operand_alone(&mut self, node: NodeIndex) {
+        match self.operand_of(node) {
+            Operand::Literal(literal) if !Self::literal_reads(&self.view, literal) => {
+                self.literal_check(literal, None);
+            }
+            Operand::Literal(_) | Operand::Checked(_) => {}
+            Operand::Node(node) => {
+                self.expression_check(node, None);
+            }
+        }
+    }
+
+    pub(super) fn operand_of(&self, node: NodeIndex) -> Operand {
+        if self.is_literal(node) && self.view.kind(node) != NodeKind::String {
+            Operand::Literal(node)
+        } else {
+            Operand::Node(node)
+        }
+    }
+
+    /// `left op right` through the one operator declaration over the operands' types, a literal taking the other
+    /// operand's type, R-261.
+    pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
+        if let (Operand::Literal(left), Operand::Literal(right)) = (left, right) {
+            // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float's
+            // fold is P3's.
+            let is_float = [left, right].into_iter().any(|literal| self.is_float_literal(literal));
+            harness::not_supported(if is_float { "P3" } else { "P2" });
+        }
+        let literal_first = matches!(left, Operand::Literal(_)) && !matches!(right, Operand::Literal(_));
+        let (left, right) = if literal_first {
+            let right = self.operand_value(right, None);
+            let left = self.operand_value(left, Some(self.type_of(right)));
+            (left, right)
+        } else {
+            let left = self.operand_value(left, None);
+            let right = self.operand_value(right, Some(self.type_of(left)));
+            (left, right)
+        };
+        let (left_type, right_type) = (self.type_of(left), self.type_of(right));
+        if left_type.is_error() || right_type.is_error() {
+            return self.error_expression();
+        }
+        let symbol = self.view.token_text(operator);
+        let operators = queries::operators(self.db);
+        let found = operators.find(symbol, left_type, right_type);
+        let span = self.view.token_span(operator);
+        match (found.first, found.count) {
+            (Some(entry), 1) => self.operator_call(entry.declaration, vec![left, right], self.view.start(operator)),
+            (None, _) if prelude_broken(self.db) => self.error_expression(),
+            // An operand of `noreturn` leaves the choice to the other, R-282's, and the floats' operators are P3's.
+            (None, _) if left_type.is_never(self.db) || right_type.is_never(self.db) => harness::not_supported("P2"),
+            (None, _)
+                if [left_type, right_type]
+                    .into_iter()
+                    .any(|written| written.is_float() || self.operand_reads(written).any(Type::is_float)) =>
+            {
+                harness::not_supported("P3")
+            }
+            // R-031's operand join takes the wider of two integer types when one widens into the other, P2's.
+            (None, _) if left_type.widens_to(right_type) || right_type.widens_to(left_type) => {
+                harness::not_supported("P2")
+            }
+            // An operand that is a pointer reads as its pointee or passes as the `*T` of its `*mut T`, R-283.
+            (None, _) if self.operands_read(symbol, left_type, right_type) => harness::not_supported("P1a"),
+            (None, _) => {
+                let message =
+                    format!("no operator `{symbol}` takes `{}` and `{}`", self.name(left_type), self.name(right_type));
+                self.error(Code::OperatorUnknown, message, span, "this operator");
+                self.error_expression()
+            }
+            (Some(_), count) => {
+                let message = format!("{count} operators `{symbol}` take these operands");
+                self.error(Code::OverloadAmbiguous, message, span, "this operator");
+                self.error_expression()
+            }
+        }
+    }
+
+    /// What an operand of a pointer type may also stand as, R-283: its pointee, and `*T` for a `*mut T`.
+    fn operand_reads(&self, written: Type) -> impl Iterator<Item = Type> + use<> {
+        let pointee = written.pointee(self.db);
+        let narrowed = pointee.filter(|(_, mutable)| *mutable).map(|(pointee, _)| pointee.pointer_to(self.db, false));
+        pointee.map(|(pointee, _)| pointee).into_iter().chain(narrowed)
+    }
+
+    /// Whether an operator, or R-031's join before one, takes two operands once a pointer among them is read.
+    fn operands_read(&self, symbol: &str, left: Type, right: Type) -> bool {
+        let operators = queries::operators(self.db);
+        let rights: Vec<Type> = [right].into_iter().chain(self.operand_reads(right)).collect();
+        [left].into_iter().chain(self.operand_reads(left)).any(|left| {
+            rights.iter().any(|&right| {
+                operators.find(symbol, left, right).count > 0 || left.widens_to(right) || right.widens_to(left)
+            })
+        })
+    }
+
+    /// An operand checked: a literal into the integer type the other operand has, itself or read through a pointer,
+    /// R-283, `s32` without one, R-261.
+    pub(super) fn operand_value(&mut self, operand: Operand, other: Option<Type>) -> u32 {
+        match operand {
+            Operand::Checked(checked) => checked,
+            Operand::Node(node) => self.expression_check(node, None),
+            Operand::Literal(node) => {
+                let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
+                let into = read.filter(|read| read.as_scalar().is_some_and(Scalar::is_integer));
+                self.literal_check(node, into)
+            }
+        }
+    }
+}

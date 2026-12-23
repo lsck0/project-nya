@@ -8,7 +8,8 @@ use std::fmt;
 
 // ---------------------------------------------------------------------------------------------------------- scalars
 
-/// A scalar the checker types, R-030: `b8` and the integers. `b1`, the floats and the vectors join with their phases.
+/// A scalar the checker types, R-030, R-043: `b8`, the integers, and `f32` and `f64`, which float literals take, R-262.
+/// `later_type_phase` names the others' phases.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Scalar {
@@ -23,6 +24,8 @@ pub enum Scalar {
     S32,
     S64,
     S128,
+    F32,
+    F64,
 }
 
 impl Scalar {
@@ -38,6 +41,8 @@ impl Scalar {
         Self::S32,
         Self::S64,
         Self::S128,
+        Self::F32,
+        Self::F64,
     ];
     pub const INTEGERS: &[Scalar] =
         &[Self::U8, Self::U16, Self::U32, Self::U64, Self::U128, Self::S8, Self::S16, Self::S32, Self::S64, Self::S128];
@@ -55,6 +60,8 @@ impl Scalar {
             Self::S32 => "s32",
             Self::S64 => "s64",
             Self::S128 => "s128",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
         }
     }
 
@@ -67,14 +74,18 @@ impl Scalar {
         match self {
             Self::B8 | Self::U8 | Self::S8 => 8,
             Self::U16 | Self::S16 => 16,
-            Self::U32 | Self::S32 => 32,
-            Self::U64 | Self::S64 => 64,
+            Self::U32 | Self::S32 | Self::F32 => 32,
+            Self::U64 | Self::S64 | Self::F64 => 64,
             Self::U128 | Self::S128 => 128,
         }
     }
 
     pub fn is_integer(self) -> bool {
-        self != Self::B8
+        self != Self::B8 && !self.is_float()
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, Self::F32 | Self::F64)
     }
 
     pub fn is_signed(self) -> bool {
@@ -82,8 +93,13 @@ impl Scalar {
     }
 
     /// Whether every value of `self` converts into `to` exactly, R-031: a wider integer of the same signedness, or an
-    /// unsigned integer into a strictly wider signed one. `b8` widens into nothing.
+    /// unsigned integer into a strictly wider signed one, an integer into a float that holds each of its values, `f32`
+    /// into `f64`. `b8` widens into nothing.
     pub fn widens_to(self, to: Scalar) -> bool {
+        if to.is_float() {
+            let exact_bits = if to == Self::F32 { 16 } else { 32 };
+            return self.is_integer() && self.bits() <= exact_bits || (self, to) == (Self::F32, Self::F64);
+        }
         if !self.is_integer() || !to.is_integer() || self == to {
             return false;
         }
@@ -514,8 +530,27 @@ const OPCODES_LATER: &[(&str, &str)] = &[
     ("reduce_or", "P3"),
 ];
 
-/// The scalar names the table's operations take beside week 4's: `b1`, the floats and the vectors.
-const SCALARS_LATER: &[(&str, &str)] = &[("b1", "P3"), ("f16", "P3"), ("f32", "P3"), ("f64", "P3")];
+/// The scalars `Scalar` does not hold yet and the phase each lands.
+const SCALARS_LATER: &[(&str, &str)] = &[("b1", "P3"), ("f16", "P3")];
+
+fn later_scalar_phase(name: &str) -> Option<&'static str> {
+    SCALARS_LATER.iter().find(|(later, _)| *later == name).map(|(_, phase)| *phase)
+}
+
+/// The phase that brings a type the language names in lowercase, R-210, and the checker does not hold yet: a scalar, a
+/// vector or matrix of one, `f32x3`, `f32x4x4`, R-045, or `char`, R-108. `None` for any other name.
+pub fn later_type_phase(name: &str) -> Option<&'static str> {
+    if let Some(phase) = later_scalar_phase(name) {
+        return Some(phase);
+    }
+    let mut parts = name.split('x');
+    let element = parts.next().unwrap_or_default();
+    let counts: Vec<&str> = parts.collect();
+    let is_counted = matches!(counts.len(), 1 | 2)
+        && counts.iter().all(|count| !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()));
+    let is_vector = is_counted && (Scalar::from_name(element).is_some() || later_scalar_phase(element).is_some());
+    (is_vector || name == "char").then_some("P3")
+}
 
 /// The intrinsic an `@intrinsic("name")` names, R-247.
 pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
@@ -524,11 +559,9 @@ pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
     }
     let parts: Vec<&str> = name.split('.').collect();
     let scalar_of = |part: &str| match Scalar::from_name(part) {
+        Some(scalar) if scalar.is_float() => Err(IntrinsicProblem::Later("P3")),
         Some(scalar) => Ok(scalar),
-        None => match SCALARS_LATER.iter().find(|(later, _)| *later == part) {
-            Some((_, phase)) => Err(IntrinsicProblem::Later(phase)),
-            None => Err(IntrinsicProblem::Unknown),
-        },
+        None => Err(later_scalar_phase(part).map_or(IntrinsicProblem::Unknown, IntrinsicProblem::Later)),
     };
     match parts.as_slice() {
         [operand, opcode] => {
@@ -635,7 +668,21 @@ mod tests {
         assert!(Scalar::U32.widens_to(Scalar::U64) && Scalar::U32.widens_to(Scalar::S64));
         assert!(!Scalar::U32.widens_to(Scalar::S32) && !Scalar::S8.widens_to(Scalar::U16));
         assert!(!Scalar::U64.widens_to(Scalar::U32) && !Scalar::B8.widens_to(Scalar::U8));
-        assert!(Scalar::INTEGERS.iter().all(|scalar| !scalar.widens_to(*scalar)));
+        assert!(Scalar::ALL.iter().all(|scalar| !scalar.widens_to(*scalar)));
+        assert!(Scalar::U16.widens_to(Scalar::F32) && Scalar::S32.widens_to(Scalar::F64));
+        assert!(!Scalar::S32.widens_to(Scalar::F32) && !Scalar::U64.widens_to(Scalar::F64));
+        assert!(Scalar::F32.widens_to(Scalar::F64) && !Scalar::F64.widens_to(Scalar::F32));
+        assert!(!Scalar::F32.widens_to(Scalar::S128) && !Scalar::B8.widens_to(Scalar::F64));
+    }
+
+    #[test]
+    fn a_type_of_a_later_phase_is_named_with_it() {
+        for later in ["b1", "f16", "f32x3", "f32x4x4", "b8x64", "b1x8", "char"] {
+            assert_eq!(later_type_phase(later), Some("P3"), "{later}");
+        }
+        for other in ["f32", "u8", "f32x", "x3", "f32x4x4x4", "f32xa", "max", "Pair"] {
+            assert_eq!(later_type_phase(other), None, "{other}");
+        }
     }
 
     #[test]

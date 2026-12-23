@@ -2,9 +2,12 @@
 
 mod opcode;
 
-use backend::ir::opcode::Opcode;
-use backend::ir::{Class, Constant, FunctionBuilder, Layout, Module, SymbolKind, Symbols, Type, Value, module_verify};
+use backend::ir::opcode::{Opcode, TrapKind};
+use backend::ir::{
+    Class, Constant, FunctionBuilder, Layout, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
+};
 
+use frontend::layout::FRAME_BYTES_MAX;
 use fuzz::generate_ir::{hello_module, string_constant, string_layout};
 
 fn one_function(symbols: Symbols, function: backend::ir::IrFunction) -> Module {
@@ -56,13 +59,176 @@ fn verifier_rejects_a_constant_of_the_wrong_size() {
 }
 
 #[test]
-fn verifier_rejects_a_relocation_naming_a_nya_function() {
-    let module = function_module(&[], Type::VOID, |builder, symbols| {
-        let other = symbols.add(SymbolKind::Function, b"unit.other");
-        builder.address(other);
+fn verifier_takes_a_function_value_and_rejects_a_relocation_to_no_symbol() {
+    let module = |other: u32| {
+        function_module(&[], Type::VOID, |builder, symbols| {
+            symbols.add(SymbolKind::Function, b"unit.other");
+            let value = builder.address(SymbolIndex(other));
+            builder.call_value(value, Type::VOID, &[]);
+            None
+        })
+    };
+    assert_eq!(module_verify(&module(1)), Ok(()));
+    assert!(rule_broken(&module(2)).contains("a nya function"));
+}
+
+/// `unit.f(u8) -> u8` of one diamond: the entry branches to `then` and `otherwise`, both jump to the join, which
+/// returns what `body` picks from the parameter and the value `then` made.
+fn diamond(
+    passed: impl FnOnce(&mut FunctionBuilder, Value, Value, u32),
+    returned: impl Fn(Value, Value) -> Value,
+) -> Module {
+    let u8_type = Type::class(Class::U8);
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+    let mut builder = FunctionBuilder::new(symbol, &[u8_type], u8_type);
+    let parameter = builder.parameter(0);
+    let (then, otherwise, join) = (builder.label(), builder.label(), builder.label());
+    let equal = builder.compare(Opcode::CompareEq, parameter, parameter);
+    builder.branch(equal, (then.block(), &[]), (otherwise.block(), &[]));
+    builder.label_begin(then, &[]);
+    let made = builder.binary(Opcode::AddWrap, u8_type, parameter, parameter);
+    passed(&mut builder, parameter, made, join.block());
+    builder.label_begin(otherwise, &[]);
+    builder.jump(join.block(), &[parameter]);
+    builder.label_begin(join, &[u8_type]);
+    builder.return_value(Some(returned(builder.argument(0), made)));
+    one_function(symbols, builder.finish())
+}
+
+#[test]
+fn verifier_takes_a_join_and_rejects_a_value_that_does_not_dominate_it() {
+    let joined = diamond(|builder, _, made, join| builder.jump(join, &[made]), |argument, _| argument);
+    assert_eq!(module_verify(&joined), Ok(()));
+    let undominated = diamond(|builder, _, made, join| builder.jump(join, &[made]), |_, made| made);
+    assert!(rule_broken(&undominated).contains("no value defined before it"));
+}
+
+#[test]
+fn verifier_holds_each_edge_to_its_blocks_arguments() {
+    let short = diamond(|builder, _, _, join| builder.jump(join, &[]), |argument, _| argument);
+    assert!(rule_broken(&short).contains("one value for each argument"));
+    let mistyped = diamond(
+        |builder, _, _, join| {
+            let wide = builder.integer(Class::U16, 1);
+            builder.jump(join, &[wide]);
+        },
+        |argument, _| argument,
+    );
+    assert!(rule_broken(&mistyped).contains("block's argument types"));
+    let entered = diamond(|builder, parameter, _, _| builder.jump(0, &[parameter]), |argument, _| argument);
+    assert!(rule_broken(&entered).contains("other than the entry"));
+    let missing = diamond(|builder, _, _, _| builder.jump(9, &[]), |argument, _| argument);
+    assert!(rule_broken(&missing).contains("other than the entry"));
+}
+
+#[test]
+fn verifier_rejects_a_terminator_inside_a_block_and_a_trap_without_a_kind() {
+    let ended = diamond(
+        |builder, _, made, join| {
+            builder.jump(join, &[made]);
+            builder.jump(join, &[made]);
+        },
+        |argument, _| argument,
+    );
+    assert!(rule_broken(&ended).contains("one terminator"));
+    let mut trapping = diamond(|builder, _, _, _| builder.trap(TrapKind::Limit, None), |argument, _| argument);
+    assert_eq!(module_verify(&trapping), Ok(()));
+    let function = &mut trapping.functions[0];
+    let trap = function.instructions.iter().find(|item| item.opcode == Opcode::Trap).expect("the trap is written");
+    let record = trap.operands[1] as usize;
+    function.extra[record] = 99;
+    assert!(rule_broken(&trapping).contains("names a trap kind"));
+}
+
+#[test]
+fn verifier_rejects_two_cases_of_one_value_and_a_case_past_the_class() {
+    let switching = |first: u128, second: u128| {
+        diamond(
+            |builder, parameter, made, join| {
+                let cases = [(first, join, &[made][..]), (second, join, &[parameter][..])];
+                builder.switch(parameter, (join, &[made]), &cases);
+            },
+            |argument, _| argument,
+        )
+    };
+    assert_eq!(module_verify(&switching(1, 255)), Ok(()));
+    assert!(rule_broken(&switching(4, 4)).contains("another value"));
+    assert!(rule_broken(&switching(4, 256)).contains("another value"));
+}
+
+#[test]
+fn verifier_holds_places_and_their_types() {
+    let wrong_store = function_module(&[Type::class(Class::U8)], Type::VOID, |builder, _| {
+        let value = builder.parameter(0);
+        let slot = builder.local(Type::class(Class::U16));
+        builder.store(Type::class(Class::U16), slot, value);
         None
     });
-    assert!(rule_broken(&module).contains("string literal or a C function"));
+    assert!(rule_broken(&wrong_store).contains("stored value"));
+    let scalar_copy = function_module(&[], Type::VOID, |builder, _| {
+        let slot = builder.local(Type::class(Class::U16));
+        builder.copy(Type::class(Class::U16), slot, slot);
+        None
+    });
+    assert!(rule_broken(&scalar_copy).contains("a scalar is a store"));
+    let narrow_index = function_module(&[Type::class(Class::U8)], Type::VOID, |builder, _| {
+        let index = builder.parameter(0);
+        let slot = builder.local(Type::class(Class::U16));
+        builder.element(Type::class(Class::U16), slot, index);
+        None
+    });
+    assert!(rule_broken(&narrow_index).contains("index is a u64"));
+}
+
+#[test]
+fn verifier_holds_the_stack_slots_to_the_largest_frame() {
+    let slots = |sizes: &[u64]| {
+        function_module(&[], Type::VOID, |builder, _| {
+            for &size in sizes {
+                let held = builder.layout_add(size, 8, &[]);
+                builder.local(held);
+            }
+            builder.local(Type::class(Class::U8));
+            None
+        })
+    };
+    let whole = FRAME_BYTES_MAX - 7;
+    assert_eq!(slots(&[whole - 8, 0]).functions[0].frame_bytes(), whole - 7);
+    assert_eq!(module_verify(&slots(&[whole - 8])), Ok(()));
+    for sizes in [&[whole + 8][..], &[whole - 8, 16], &[1 << 60; 20]] {
+        assert!(rule_broken(&slots(sizes)).contains("stack slots"), "{sizes:?}");
+    }
+    assert_eq!(slots(&[1 << 60; 20]).functions[0].frame_bytes(), u64::MAX, "the sum never wraps");
+}
+
+/// The hash reads a site's offset in its declaration, never its line, and the verifier holds a site to an
+/// instruction that checks.
+#[test]
+fn sites_are_hashed_by_offset_alone_and_placed_in_their_file() {
+    let build = |offset: u32| {
+        function_module(&[Type::class(Class::U8)], Type::VOID, |builder, _| {
+            let value = builder.parameter(0);
+            builder.site_set(offset);
+            builder.compare(Opcode::CompareEq, value, value);
+            builder.binary(Opcode::Add, Type::class(Class::U8), value, value);
+            builder.site_set(backend::ir::SITE_NONE);
+            builder.binary(Opcode::Add, Type::class(Class::U8), value, value);
+            None
+        })
+    };
+    let (first, mut placed) = (build(7), build(7));
+    let path = placed.symbols.add(SymbolKind::Text, b"main.nl");
+    placed.functions[0].sites_place(path, |offset| (offset + 1, 2));
+    assert_eq!(module_verify(&placed), Ok(()));
+    let site = placed.functions[0].site(1).expect("the checked add has a site");
+    assert_eq!((site.offset, site.line, site.column), (7, 8, 2));
+    assert_eq!((first.functions[0].sites.len(), first.functions[0].site(2)), (1, None));
+    let hash = |module: &Module| module.functions[0].hash(&module.symbols);
+    assert_eq!(hash(&first), hash(&placed));
+    assert_ne!(hash(&first), hash(&build(8)));
+    placed.functions[0].sites[0].instruction = 0;
+    assert!(rule_broken(&placed).contains("each site"));
 }
 
 #[test]
@@ -96,6 +262,40 @@ fn verifier_accepts_an_aggregate_result_returned_by_its_layout() {
     let text = builder.parameter(0);
     builder.return_value(Some(text));
     assert_eq!(module_verify(&one_function(symbols, builder.finish())), Ok(()));
+}
+
+#[test]
+fn verifier_accepts_an_aggregate_loaded_from_a_place_and_rejects_the_place_itself() {
+    for loaded in [true, false] {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+        let mut builder = FunctionBuilder::new(symbol, &[Type::layout(0)], Type::layout(0));
+        let layout = string_layout(&mut builder);
+        let slot = builder.local(layout);
+        let text = builder.parameter(0);
+        builder.copy(layout, slot, text);
+        let returned = if loaded { builder.load(layout, slot) } else { slot };
+        builder.return_value(Some(returned));
+        let module = one_function(symbols, builder.finish());
+        match loaded {
+            true => assert_eq!(module_verify(&module), Ok(())),
+            false => assert!(rule_broken(&module).contains("the function's result type")),
+        }
+    }
+}
+
+#[test]
+fn verifier_rejects_an_aggregate_argument_of_a_block_past_the_entry() {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+    let mut builder = FunctionBuilder::new(symbol, &[Type::layout(0)], Type::VOID);
+    let layout = string_layout(&mut builder);
+    let next = builder.label();
+    let text = builder.parameter(0);
+    builder.jump(next.block(), &[text]);
+    builder.label_begin(next, &[layout]);
+    builder.return_value(None);
+    assert!(rule_broken(&one_function(symbols, builder.finish())).contains("block 1's argument is a scalar"));
 }
 
 #[test]

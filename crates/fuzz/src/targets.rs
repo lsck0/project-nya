@@ -26,7 +26,7 @@ use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, O
 #[cfg(feature = "backend")]
 use crate::executors::LoweringBug;
 #[cfg(feature = "backend")]
-use crate::generate_ir::module_random;
+use crate::generate_ir::{module_random, module_random_blocks};
 
 /// The most functions one `codegen` input's module holds.
 #[cfg(feature = "backend")]
@@ -298,7 +298,7 @@ fn integer_literal_oracle(scalar: Scalar, negative: bool, magnitude: u128) -> Op
         Scalar::S32 => signed.and_then(|value| i32::try_from(value).ok()).map(|value| u128::from(value as u32)),
         Scalar::S64 => signed.and_then(|value| i64::try_from(value).ok()).map(|value| u128::from(value as u64)),
         Scalar::S128 => signed.map(|value| value as u128),
-        Scalar::B8 => None,
+        Scalar::B8 | Scalar::F32 | Scalar::F64 => None,
     }
 }
 
@@ -316,7 +316,7 @@ fn integer_bounds_oracle(scalar: Scalar) -> (String, String) {
         Scalar::S32 => pair(&i32::MIN, &i32::MAX),
         Scalar::S64 => pair(&i64::MIN, &i64::MAX),
         Scalar::S128 => pair(&i128::MIN, &i128::MAX),
-        Scalar::B8 => pair(&0, &0),
+        Scalar::B8 | Scalar::F32 | Scalar::F64 => pair(&0, &0),
     }
 }
 
@@ -402,7 +402,7 @@ fn check_run(bytes: &[u8]) {
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving
 /// one object. The input's first 8 bytes are the generator's seed, little endian and zero padded, the ninth its
-/// function count.
+/// function count and, by its top bit, whether the functions have more than one block.
 #[cfg(feature = "backend")]
 pub fn codegen(bytes: &[u8]) {
     let mut seed = [0u8; 8];
@@ -410,7 +410,8 @@ pub fn codegen(bytes: &[u8]) {
         *slot = *byte;
     }
     let function_count = u64::from(bytes.get(8).copied().unwrap_or(0) % CODEGEN_FUNCTIONS_MAX + 1);
-    let module = module_random(&mut Random::from_seed(Seed(u64::from_le_bytes(seed))), "generated", function_count);
+    let generate = if bytes.get(8).is_some_and(|byte| byte >> 7 == 1) { module_random_blocks } else { module_random };
+    let module = generate(&mut Random::from_seed(Seed(u64::from_le_bytes(seed))), "generated", function_count);
     let options = CodegenOptions { verify: true, ..CodegenOptions::host() };
     let results = modules_generate(&ThreadExecutor::new(1), vec![Arc::new(module)], &options);
     assert_eq!(results.len(), 1, "one object for the module");

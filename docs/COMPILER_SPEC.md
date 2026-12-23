@@ -131,7 +131,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | fold             | `expression_fold(declaration)`       | folded chains, matched shapes, adjacency errors              | per declaration  |
 | signatures       | `declaration_signature(declaration)` | parameter and return `TypeId`s, defaults, `requires`, `limit`| per declaration  |
 | constants        | `constant_value(declaration, args)`  | `ConstValue`: bytes, relocations, compile time handles       | dependency order |
-| layouts          | `type_layout(type, target)`          | size, alignment, field offsets, niche                        | per type         |
+| layouts          | `type_layout(type, target)`          | size, alignment, field offsets, niche                        | per declared type |
 | bodies           | `body_check(instance)`               | `CheckedBody` plus diagnostics                               | per instance     |
 | expansion        | `expansion(use)`                     | interned `ExpansionId`: tree, origins, mark chains           | per use          |
 | macro code       | `macro_code(definition, target)`     | a macro's native code under `out/cache/macros/`           | per definition   |
@@ -202,6 +202,21 @@ places".
 pointer read or an `@implicit` wrap, so the interpreter and the lowering derive one conversion from the pair and
 neither re-derives an expected type. `meta.body`, R-244, reads this structure; the IR stays internal.
 
+The rows are a tree over parallel arrays: an expression names its operands, a place or a block by index, lists are
+ranges of one argument array, and every operand comes before its user. Storage is a `Place`: a local, a pointer's
+pointee, a field of a place, a value held while a part of it is read, or a constant's bytes, which `&CONSTANT` names,
+R-113, and which lower to a `const` of a layout holding the value alone, a read-only global. `Read`, `Address` and
+`Assign` name a place; rows naming one place by the same index evaluate its operands once, at the first of them, which
+is how a compound assignment evaluates its place once, R-116. A block is a range of statements and an optional value; a
+`break` or `continue` names its target by index. A local records whether it is mutable and whether its address is taken,
+so the lowering gives only those a `local`. An expression whose operand ended the path, R-060, is not lowered. An
+operation that can trap records its R-121 token as an offset in the declaration's copy; the driver turns it into a line
+and column after lowering, and the IR hash reads only the offset, so moving a function changes neither its body nor its
+hash. In nya IR a place is a `ptr` and an aggregate a value of its layout, which only a `const`, a parameter, a call, an
+`_overflow` row or a `load` of a place gives: calls, `return` and `copy` take the value, never the place, and no later
+write to the place reaches it. Codegen holds the value as the address of bytes of its own. A block argument carries
+scalars and pointers, and an aggregate joining several paths is copied into one slot on each and loaded where they join.
+
 - [ ] **R-380** An expression, binding or import that failed has the type `Error`. `Error` is compatible with every
       type, every rule that meets it reports nothing, and the flow checks, a missing `return` or a `break` outside a
       loop, skip a body whose block is an error node. A failed import binds each name it would give to `Error` and is
@@ -258,9 +273,12 @@ parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 m
 one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
 
 The `TypeId` pool interns lock-free as well, since the checker interns from every thread: a type's key is hashed once,
-its slot in a shard claimed by compare-and-swap in the same never-moving chunks, and a thread losing the race takes the
-winner's id. Measured 2026-12-22 (design repo: `experiments/types-impl/REPORT.md`): one mutex on insert cost 7% more
-instructions per function at 8 threads, but 30 ms of CPU summed against 7.2 ms on one thread, 4 times, all contention.
+its slot in a hash trie claimed by compare-and-swap, its node in the same never-moving chunks, and a thread losing the
+race takes the winner's id. A key is its node's bytes and owns no other memory, so the pool's nodes are all it holds,
+R-003: a function type names its parameters as a list, a key of its first type and the list after it, so finding a type
+that is there allocates nothing. Measured 2026-12-22 (design repo: `experiments/types-impl/REPORT.md`): one mutex on
+insert cost 7% more instructions per function at 8 threads, but 30 ms of CPU summed against 7.2 ms on one thread, 4
+times, all contention.
 
 A `const`-bound struct's canonical type key is its declaration's stable symbol and its arguments' canonical encoding,
 R-311; an anonymous struct's is its fields in order, each its name, its type's key and whatever else it carries,
@@ -714,17 +732,18 @@ removes, R-121's table.
 | `bitcast`                               | a value and a type of equal size  | the same bits                                             | none |
 | `local`                                 | a layout                          | a stack slot, its own provenance, uninitialized           | `stack` at function entry |
 | `field`, `element`                      | a place and an index              | the place of a field or element, same provenance          | none: a step is address arithmetic, and a load or store outside the provenance is illegal behaviour, R-325, R-327 |
-| `load`                                  | a type and a place                | the bytes read; a `validated` load checks the valid patterns of R-329: `b8`, enum, tag, `char` and a declared niche | `tag`; `uninitialized`, removable |
+| `load`                                  | a type, a layout included, and a place | the bytes read, an aggregate's a value no later write to the place reaches; a `validated` load checks the valid patterns of R-329: `b8`, enum, tag, `char` and a declared niche | `tag`; `uninitialized`, removable |
 | `store`, `copy`                         | a place and a value, or two places and a size | bytes written                                 | none |
 | `atomic_load`, `atomic_store`, `atomic_rmw`, `compare_exchange`, `compare_exchange_weak`, `fence` | a place, values, orderings | R-297's model; `compare_exchange` takes a failure ordering | none |
 | `check`                                 | a trap kind, a `b1`, a message    | traps when false; never an assumption, R-348              | its kind; `assert`, `predicate`, `alias`, `uninitialized`, `limit` removable |
 | `trap`                                  | a trap kind, a message            | ends the thread's run at the crash handler, R-242         | its kind |
 | `call`                                  | an `InstanceId`, arguments        | a direct call; under `nya run` and `nya watch` from P4, R-002, through its slot of R-019 | `stack` |
+| `call_value`                            | a `ptr` to a nya function, arguments | a call through a function value, by nya's convention: the context first, R-315, marked `notail` | `stack` |
 | `tail_call`                             | an `InstanceId`, arguments        | a call that replaces the frame, R-390; LLVM `musttail` then `ret` | none |
 | `call_c`                                | a `c_fn` value, arguments         | a call by the C ABI of R-303                              | none |
 | `yield`                                 | a source site number              | a schedule point of R-314, R-350                          | none |
 | `asm`                                   | the block of R-241                | what the block declares                                   | none |
-| `jump`, `branch`, `switch`, `return`    | blocks and their arguments        | control transfer; a `cleanup` edge runs `defer` code      | none |
+| `jump`, `branch`, `switch`, `return`    | blocks and their arguments, scalars and pointers | control transfer; a `cleanup` edge runs `defer` code      | none |
 
 - [ ] **R-347** nya IR has the opcode table above, one row per opcode with its operands, meaning and traps, and
       `crates/backend/src/ir/opcode.rs` declares no opcode the table lacks. An IR verifier checks types, dominance,
@@ -1876,13 +1895,13 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,checkout,summary,interface}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
-| type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,lang,layout,exact}.rs` | 24k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
+| type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 24k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
 | overload resolution | `crates/frontend/src/resolve.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
 | compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,meta,build_loop}.rs` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k: 14k to 14.5k, the slack kept for R-349's unmeasured threaded mode |
 | incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,schedule,cache}.rs` | 3.5k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |
 | diagnostics | `crates/frontend/src/diagnostic.rs` | 3k | measured 0.06 to 0.16k for a renderer; R-140's model, secondary spans, edits, JSON, candidate lists closest first; `nya explain`'s long texts are data files, not code |
-| IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/ir/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
+| IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/{ir,lower}/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
 | LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native}.rs` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
 | SPIR-V backend | `crates/backend/src/codegen_spirv.rs` | 5k | unmeasured; reset after P3's compute shader spike |
 | linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 12k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |

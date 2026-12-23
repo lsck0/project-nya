@@ -1,5 +1,6 @@
-//! The sharded name interner of COMPILER_SPEC, Interned ids and arenas: `NameId(u32)` handed out first come, first
-//! served, and a name read back from its id in two acquire loads, taking no lock.
+//! The sharded name interner and the type pool of COMPILER_SPEC, Interned ids and arenas: `NameId(u32)` and
+//! `TypeId(u32)` handed out first come, first served, and a name or key read back from its id in two acquire loads,
+//! taking no lock.
 //!
 //! An id indexes append-only chunks of doubling size, each allocated once and never moved, so a reader never waits on
 //! a writer. Interning looks in the calling thread's cache first, kept across files and jobs; only a miss locks the one
@@ -11,12 +12,19 @@
 //! names' bytes, which never shrink while the interner lives, so their sum is its peak; the trace records them into the
 //! thread's session just before the thread leaves it, as a session or a job on another thread ends, and drops those
 //! made outside every session. The memory the thread caches hold for an interner is in its `statistics` as well, R-003.
+//!
+//! The type pool takes no lock to intern either, since every checking thread interns. Its keys lie in the same chunks,
+//! each in a node of a hash trie: a key's hash picks a root, then a child per level, two bits each, and an empty link
+//! is claimed by compare-and-swap once the node's key is set. A thread losing the race compares its key with the
+//! winner's and takes its id or goes on below it, its own node left unlinked, its id never returned.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use hashbrown::HashTable;
+use rustc_hash::FxHasher;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::jobs::lock;
@@ -33,6 +41,10 @@ impl NameId {
         self.0 as usize
     }
 }
+
+/// A type's id in the pool that returned it, equal exactly when the canonical keys are. It has no `Ord`, as `NameId`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TypeId(pub u32);
 
 const SHARD_COUNT: usize = 64;
 /// The hash bits picking a shard sit above those `hashbrown` takes for a bucket and below the 7 of its control byte.
@@ -71,10 +83,10 @@ const _: () = assert!(align_of::<ShardLock>() == 128);
 const _: () = assert!(CHUNK_COUNT == 23);
 const _: () = assert!(SHARD_COUNT.is_power_of_two() && SHARD_COUNT.ilog2() + SHARD_SHIFT <= 57);
 
-/// The chunk holding `id` and the id's slot in it.
-fn chunk_locate(id: NameId) -> (usize, usize) {
-    let chunk = (u32::BITS - (id.0 >> FIRST_CHUNK_BITS).leading_zeros()) as usize;
-    (chunk, id.index() - chunk_start(chunk))
+/// The chunk holding the id `index` and the id's slot in it.
+fn chunk_locate(index: u32) -> (usize, usize) {
+    let chunk = (u32::BITS - (index >> FIRST_CHUNK_BITS).leading_zeros()) as usize;
+    (chunk, index as usize - chunk_start(chunk))
 }
 
 /// The first id of `chunk`; past chunk 0 it equals the chunk's slot count.
@@ -166,7 +178,7 @@ impl NameInterner {
 
     /// The name of `id`, `None` for an id this interner has not returned.
     pub fn name_get(&self, id: NameId) -> Option<&str> {
-        let (chunk, slot) = chunk_locate(id);
+        let (chunk, slot) = chunk_locate(id.0);
         self.chunks[chunk].get()?.get(slot)?.get().map(|name| &**name)
     }
 
@@ -223,7 +235,7 @@ impl NameInterner {
             return (*entry, None);
         }
         let id = self.id_allocate();
-        let (chunk, slot) = chunk_locate(id);
+        let (chunk, slot) = chunk_locate(id.0);
         let written = self.chunks[chunk].get_or_init(|| chunk_allocate(chunk))[slot].set(Box::from(name));
         assert!(written.is_ok(), "NameId {} was handed out twice", id.0);
         let entry = Entry { hash, id };
@@ -238,6 +250,145 @@ impl NameInterner {
             Ok(index) => NameId(index),
             Err(_) => panic!("the name interner is full: all {NAME_COUNT_MAX} NameIds are taken"),
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------- type pool
+
+const ROOT_BITS: u32 = 12;
+const ROOT_COUNT: usize = 1 << ROOT_BITS;
+const LEVEL_BITS: u32 = 2;
+const CHILD_COUNT: usize = 1 << LEVEL_BITS;
+
+/// A key with its hash, set once by the thread that took the node's id, and the links below it: an id plus one, 0 for
+/// none.
+struct Node<Key> {
+    key: OnceLock<(u64, Key)>,
+    children: [AtomicU32; CHILD_COUNT],
+}
+
+const _: () = assert!(size_of::<Node<()>>() == 32);
+
+/// Canonical type keys to `TypeId`s and back, shared by every thread of a session, no operation taking a lock.
+pub struct TypePool<Key> {
+    /// The ids taken, those of nodes that lost their race among them.
+    taken: AtomicU64,
+    /// The keys linked, each once.
+    linked: AtomicU64,
+    chunks: [OnceLock<Box<[Node<Key>]>>; CHUNK_COUNT],
+    roots: Box<[AtomicU32]>,
+}
+
+const _: fn() = || {
+    fn shared<Value: Send + Sync>() {}
+    shared::<TypePool<u64>>();
+};
+
+impl<Key: Hash + Eq> TypePool<Key> {
+    /// A pool holding `seeds`, distinct keys, whose ids are 0, 1, 2 and on in their order, the same in every process.
+    pub fn new(seeds: impl IntoIterator<Item = Key>) -> Self {
+        const { assert!(!std::mem::needs_drop::<Key>(), "a key owns no memory, so `bytes` counts all the pool holds") }
+        let pool = Self {
+            taken: AtomicU64::new(0),
+            linked: AtomicU64::new(0),
+            chunks: [const { OnceLock::new() }; CHUNK_COUNT],
+            roots: (0..ROOT_COUNT).map(|_| AtomicU32::new(0)).collect(),
+        };
+        for (index, seed) in seeds.into_iter().enumerate() {
+            let id = pool.intern(seed);
+            assert!(id.0 as usize == index, "the pool's seeds are distinct");
+        }
+        pool
+    }
+
+    fn node(&self, id: TypeId) -> Option<&Node<Key>> {
+        let (chunk, slot) = chunk_locate(id.0);
+        self.chunks[chunk].get()?.get(slot)
+    }
+
+    /// The id of `key`, the same for every call with an equal key on any thread. Panics once every id is taken.
+    pub fn intern(&self, key: Key) -> TypeId {
+        let mut hasher = FxHasher::default();
+        key.hash(&mut hasher);
+        let hash = hasher.finish();
+        let mut link = &self.roots[hash as usize & (ROOT_COUNT - 1)];
+        let mut depth = ROOT_BITS;
+        let mut key = Some(key);
+        let mut own = None;
+        loop {
+            let mut found = link.load(Ordering::Acquire);
+            if found == 0 {
+                let id = match own.or_else(|| key.take().map(|key| self.node_write(hash, key))) {
+                    Some(id) => id,
+                    None => panic!("a key is written to one node"),
+                };
+                own = Some(id);
+                match link.compare_exchange(0, id.0 + 1, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => {
+                        self.linked.fetch_add(1, Ordering::Relaxed);
+                        crate::counter!("intern.types", 1u64);
+                        return id;
+                    }
+                    Err(winner) => found = winner,
+                }
+            }
+            let id = TypeId(found - 1);
+            let own_key = own.map(|own| self.key(own));
+            let node = self.linked_node(id);
+            if node.key.get().is_some_and(|held| held.0 == hash && Some(&held.1) == key.as_ref().or(own_key)) {
+                return id;
+            }
+            link = &node.children[hash.checked_shr(depth).unwrap_or(0) as usize & (CHILD_COUNT - 1)];
+            depth += LEVEL_BITS;
+        }
+    }
+
+    fn linked_node(&self, id: TypeId) -> &Node<Key> {
+        match self.node(id) {
+            Some(node) => node,
+            None => panic!("TypeId {} was never returned by this pool", id.0),
+        }
+    }
+
+    /// Takes the next id and sets its node's key, linked nowhere yet.
+    fn node_write(&self, hash: u64, key: Key) -> TypeId {
+        let index = self.taken.fetch_add(1, Ordering::Relaxed);
+        let Some(id) = u32::try_from(index).ok().filter(|index| *index != u32::MAX) else {
+            panic!("the type pool is full: every TypeId is taken")
+        };
+        let (chunk, slot) = chunk_locate(id);
+        let nodes = self.chunks[chunk].get_or_init(|| {
+            let slots = chunk_slots(chunk);
+            crate::log!(Level::Debug, "intern.type_chunk", chunk as u64, slots as u64);
+            let bytes = (slots * size_of::<Node<Key>>()) as u64;
+            crate::counter!("intern.type_bytes", bytes);
+            (0..slots)
+                .map(|_| Node { key: OnceLock::new(), children: [const { AtomicU32::new(0) }; CHILD_COUNT] })
+                .collect()
+        });
+        assert!(nodes[slot].key.set((hash, key)).is_ok(), "TypeId {id} was handed out twice");
+        TypeId(id)
+    }
+
+    /// The key of an id this pool returned, without a lock. Panics on an id it never returned.
+    pub fn key(&self, id: TypeId) -> &Key {
+        match self.linked_node(id).key.get() {
+            Some((_, key)) => key,
+            None => panic!("TypeId {} was never returned by this pool", id.0),
+        }
+    }
+
+    /// The distinct keys interned.
+    pub fn type_count(&self) -> u64 {
+        self.linked.load(Ordering::Relaxed)
+    }
+
+    /// The chunks' and roots' bytes, every node counted whether set or not, its row of R-003's memory table: all the
+    /// pool holds, since `new` takes no key that owns memory beside its node.
+    pub fn bytes(&self) -> u64 {
+        let chunks = self.chunks.iter().enumerate().filter(|(_, nodes)| nodes.get().is_some());
+        let nodes: usize = chunks.map(|(chunk, _)| chunk_slots(chunk)).sum();
+        (nodes * size_of::<Node<Key>>() + ROOT_COUNT * size_of::<AtomicU32>()) as u64
     }
 }
 
@@ -348,12 +499,12 @@ mod tests {
 
     #[test]
     fn chunk_locate_puts_each_boundary_id_in_its_chunk() {
-        assert_eq!(chunk_locate(NameId(0)), (0, 0));
-        assert_eq!(chunk_locate(NameId(1023)), (0, 1023));
-        assert_eq!(chunk_locate(NameId(1024)), (1, 0));
-        assert_eq!(chunk_locate(NameId(2047)), (1, 1023));
-        assert_eq!(chunk_locate(NameId(2048)), (2, 0));
-        assert_eq!(chunk_locate(NameId(u32::MAX)), (CHUNK_COUNT - 1, (1 << 31) - 1));
+        assert_eq!(chunk_locate(0), (0, 0));
+        assert_eq!(chunk_locate(1023), (0, 1023));
+        assert_eq!(chunk_locate(1024), (1, 0));
+        assert_eq!(chunk_locate(2047), (1, 1023));
+        assert_eq!(chunk_locate(2048), (2, 0));
+        assert_eq!(chunk_locate(u32::MAX), (CHUNK_COUNT - 1, (1 << 31) - 1));
     }
 
     #[test]
@@ -362,7 +513,7 @@ mod tests {
         for chunk in 0..CHUNK_COUNT {
             assert_eq!(chunk_start(chunk) as u64, next, "chunk {chunk}");
             let last = next + chunk_slots(chunk) as u64 - 1;
-            assert_eq!(chunk_locate(NameId(last as u32)), (chunk, chunk_slots(chunk) - 1));
+            assert_eq!(chunk_locate(last as u32), (chunk, chunk_slots(chunk) - 1));
             next += chunk_slots(chunk) as u64;
         }
         assert_eq!(next, NAME_COUNT_MAX);
@@ -427,6 +578,27 @@ mod tests {
         assert!(statistics.table_bytes > 0);
         assert_eq!(statistics.chunk_bytes, (FIRST_CHUNK_SLOTS * size_of::<Slot>()) as u64);
         assert_eq!(statistics.cache_bytes, cache_with(|cache| cache.table.allocation_size() as u64).unwrap_or(0));
+    }
+
+    /// A key whose hash is one value for every key, so all of them share each level's link.
+    #[derive(PartialEq, Eq, Debug)]
+    struct Colliding(u32);
+
+    impl Hash for Colliding {
+        fn hash<State: Hasher>(&self, state: &mut State) {
+            state.write_u32(7);
+        }
+    }
+
+    #[test]
+    fn type_pool_tells_apart_keys_of_one_hash() {
+        let pool = TypePool::new((0..100).map(Colliding));
+        for index in 0..100 {
+            assert_eq!(pool.intern(Colliding(index)), TypeId(index));
+            assert_eq!(pool.key(TypeId(index)), &Colliding(index));
+        }
+        assert_eq!(pool.type_count(), 100);
+        assert_eq!(pool.taken.load(Ordering::Relaxed), 100, "a hit takes no id");
     }
 
     #[test]

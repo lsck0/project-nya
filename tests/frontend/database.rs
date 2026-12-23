@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use frontend::database::{Database, DeclarationKind, DeclarationSyntax, SourceFile, SourceText};
+use frontend::database::{Database, Declaration, DeclarationKind, DeclarationSyntax, SourceFile, SourceText};
 use frontend::diagnostic::Code;
 use frontend::loader::Layout;
 use harness::sim::{Platform, Seed, SimulatedEnvironment};
@@ -222,4 +222,18 @@ fn a_failed_read_is_its_one_diagnostic_and_an_empty_file() {
     assert_eq!(diagnostics[0].code, Code::ReadFailed);
     assert!(diagnostics[0].message.contains(MAIN) && diagnostics[0].message.contains("Input/output error"));
     assert!(database.file_summary(file).declarations.is_empty());
+}
+
+/// A database of one file at the project's root.
+pub fn database_of(source: &str) -> Database {
+    let mut database = Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1);
+    database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![SourceText::read(source.as_bytes().to_vec())]);
+    database
+}
+
+/// What the one file declares as `name`.
+pub fn declared(database: &Database, name: &str) -> Declaration {
+    let summary = database.file_summary(database.files()[0]);
+    let declaration = summary.declarations.iter().find(|&&found| database.declaration_key(found).name == name);
+    *declaration.expect("the name is declared")
 }

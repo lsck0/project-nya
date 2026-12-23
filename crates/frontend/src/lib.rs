@@ -5,6 +5,7 @@ pub mod database;
 pub mod diagnostic;
 pub mod format;
 pub mod lang;
+pub mod layout;
 pub mod loader;
 pub mod precedence;
 pub mod syntax;

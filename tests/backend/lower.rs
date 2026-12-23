@@ -28,6 +28,11 @@
 //! links and prints hello; a function's hash is its IR's, so moving its file's lines keeps it and changing its body
 //! does not; an integer program lowers to the exit code it computes, and a `String` result reaches its caller.
 
+mod calls;
+mod control;
+mod places;
+mod scalars;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -4407,29 +4412,6 @@ fn hello_lowers_verifies_and_prints_hello() {
 }
 
 #[test]
-fn a_string_result_reaches_its_caller_through_its_slot() {
-    let source = b"scope main;\n\nconst io := scope \"std/io\";\n\n\
-        const greeting := fn() -> String {\n    return \"hello, world\";\n};\n\n\
-        const same := fn(text: String) -> String {\n    return text;\n};\n\n\
-        const main := fn() {\n    io.print_line(same(greeting()));\n};\n";
-    let module = program_module(&database_with(source), "lower_string_result");
-    assert_eq!(module_verify(&module), Ok(()));
-    let output = module_run(module);
-    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, HELLO_OUTPUT);
-}
-
-#[test]
-fn integer_arithmetic_lowers_to_the_exit_code_it_computes() {
-    let source = b"scope main;\n\n@c_import(.{ library = \"c\" })\nconst exit: fn(status: s32) -> noreturn;\n\n\
-        const twice := fn(value: u8) -> u8 {\n    return value + value;\n};\n\n\
-        const main := fn() {\n    exit(s32.(twice(21)));\n};\n";
-    let module = program_module(&database_with(source), "lower_exit");
-    assert_eq!(module_verify(&module), Ok(()));
-    assert_eq!(module_run(module).code, Some(42));
-}
-
-#[test]
 fn function_hash_holds_across_moved_lines_and_changes_with_the_body() {
     let source = "scope main;\n\nconst f := fn(value: u32) -> u32 {\n    return value + 1;\n};\n";
     let hash = root_hash(&database_with(source.as_bytes()), "f");
@@ -4438,4 +4420,19 @@ fn function_hash_holds_across_moved_lines_and_changes_with_the_body() {
     assert_eq!(root_hash(&database_with(moved.as_bytes()), "f"), hash, "moving the lines keeps the hash");
     let changed = source.replacen("+ 1", "+ 2", 1);
     assert_ne!(root_hash(&database_with(changed.as_bytes()), "f"), hash, "a changed body changes the hash");
+}
+
+/// The program's `main` exits with the `s32` the body gives `exit`.
+fn exiting(declarations: &str, body: &str) -> String {
+    format!(
+        "scope main;\n\n@c_import(.{{ library = \"c\" }})\nconst exit: fn(status: s32) -> noreturn;\n\n{declarations}\n\
+         const main := fn() {{\n{body}}};\n"
+    )
+}
+
+/// The lowered root function `name`.
+fn root_function(module: &backend::ir::Module, name: &str) -> backend::ir::IrFunction {
+    let start = format!("main.{name}(");
+    let found = module.functions.iter().find(|function| module.symbols.text(function.symbol).starts_with(&start));
+    found.unwrap_or_else(|| panic!("{name} lowered")).clone()
 }

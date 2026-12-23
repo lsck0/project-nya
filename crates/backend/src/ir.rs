@@ -6,21 +6,31 @@
 //!
 //! A value is an instruction's index, or a block argument tagged by `Value::ARGUMENT`, the index in `extra` where the
 //! argument's type sits. An aggregate's value is the address of its bytes, R-294: a `const` of a layout is read-only
-//! data, `field` steps into it and `load` reads a scalar out. The entry block's arguments are the function's
-//! parameters; the context pointer, R-315, is not among them, since every nya function takes it first and codegen
-//! passes it, so the IR names it nowhere until P5 reads its fields.
+//! data, `field` steps into it, and `load` reads a scalar out of a place or, over a layout, the whole aggregate, a
+//! value no later write to the place reaches. The entry block's arguments are the function's parameters; the context
+//! pointer, R-315, is not among them, since every nya function takes it first and codegen passes it, so the IR names it
+//! nowhere until P5 reads its fields.
 //!
-//! The verifier, R-347, checks what week 4's rows need: types, operands defined before use, each block ending in its
-//! one terminator, call signatures agreeing; dominance across blocks and cleanup edges come with the opcodes that
-//! make them, P1a and P3.
+//! A block ends in its one terminator, `jump`, `branch`, `switch`, `return` or `trap`, and its edges name blocks by
+//! index and pass each block's arguments, so no value crosses a join any other way. A block's instructions follow the
+//! earlier blocks', so every value has a lower index than its uses.
+//!
+//! An instruction that checks its operands has a site, R-121: the byte offset of the token whose check fails, in the
+//! copy of the function's declaration, so moving the declaration leaves its IR and hash equal. `sites_place` gives
+//! each its line and column in the file, which the hash never reads.
+//!
+//! The verifier, R-347, checks types, each operand defined at a lower index in a block that dominates its use, block
+//! arguments against every edge, each block ending in its one terminator and call signatures agreeing; cleanup edges
+//! come with `defer`, P3.
 
 pub mod opcode;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use frontend::layout::FRAME_BYTES_MAX;
 use nya_native::POINTER_BYTES;
-use opcode::Opcode;
+use opcode::{Opcode, TrapKind};
 use xxhash_rust::xxh3::Xxh3;
 
 // ------------------------------------------------------------------------------------------------------------ types
@@ -217,6 +227,29 @@ pub struct Instruction {
     pub operands: [u32; 2],
 }
 
+/// The offset of an instruction without a site.
+pub const SITE_NONE: u32 = u32::MAX;
+
+/// Where a trap of an instruction is reported, R-121: the byte offset, in the copy of the function's declaration, of
+/// the token whose check failed, and its line and byte column in the file, both from 1, 0 until `sites_place`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TrapSite {
+    pub instruction: u32,
+    pub offset: u32,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// An edge of a terminator: the block it enters and the values it passes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Edge<'function> {
+    pub block: u32,
+    pub arguments: &'function [u32],
+}
+
+/// The words of `extra` a `switch` writes per case: its value's four, its block and its argument list.
+const CASE_WORDS: usize = 6;
+
 /// A symbol's index in its module's table.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -291,6 +324,10 @@ pub struct IrFunction {
     pub instructions: Vec<Instruction>,
     pub extra: Vec<u32>,
     pub layouts: Vec<Layout>,
+    /// The site of each instruction that has one, `Opcode::has_site`, in instruction order.
+    pub sites: Vec<TrapSite>,
+    /// The file the sites lie in, as its diagnostics name it, R-121: a text symbol, `None` until `sites_place`.
+    pub path: Option<SymbolIndex>,
 }
 
 /// One file's functions, the unit of one LLVM module: its name orders its objects for the link.
@@ -310,11 +347,14 @@ const _: () = assert!(size_of::<Layout>() == 24);
 const _: () = assert!(size_of::<Block>() == 16);
 const _: () = assert!(size_of::<Instruction>() == 16);
 const _: () = assert!(size_of::<Symbol>() == 12);
-const _: () = assert!(size_of::<IrFunction>() == 104);
+const _: () = assert!(size_of::<IrFunction>() == 136);
+const _: () = assert!(size_of::<TrapSite>() == 16);
+const _: () = assert!(size_of::<Edge<'_>>() == 24);
 
 const _: () = assert!(size_of::<CallType>() == 32);
 
-const _: () = assert!(size_of::<InstructionItem>() == 56);
+const _: () = assert!(size_of::<SiteItem>() == 32);
+const _: () = assert!(size_of::<InstructionItem>() == 96);
 
 impl Module {
     /// The bytes of the symbol function `index` defines, empty for an index out of range.
@@ -399,8 +439,8 @@ impl IrFunction {
         }
         let instruction = self.instruction(value.as_instruction()?)?;
         let produced = match instruction.opcode {
-            Opcode::Return => return None,
-            Opcode::Field => Type::class(Class::Pointer),
+            opcode if opcode.is_valueless() => return None,
+            Opcode::Local | Opcode::Field | Opcode::Element => Type::class(Class::Pointer),
             opcode if opcode.is_compare() => Type::class(Class::B1),
             _ => instruction.type_word,
         };
@@ -412,6 +452,93 @@ impl IrFunction {
         let count = *self.extra.get(extra_index as usize)? as usize;
         let start = extra_index as usize + 1;
         self.extra.get(start..start + count)
+    }
+
+    fn words(&self, extra_index: u32, count: usize) -> Option<&[u32]> {
+        let start = extra_index as usize;
+        self.extra.get(start..start.checked_add(count)?)
+    }
+
+    fn edge(&self, block: u32, list: u32) -> Option<Edge<'_>> {
+        self.list(list).map(|arguments| Edge { block, arguments })
+    }
+
+    /// The edges of a terminator in its record's order, a `branch`'s taken-when-true edge first and a `switch`'s
+    /// default first; none for a `return`, a `trap` or an instruction that ends no block. `None` when a record lies
+    /// outside `extra`.
+    pub fn edges(&self, instruction: &Instruction) -> Option<Vec<Edge<'_>>> {
+        let mut edges = Vec::new();
+        self.edges_walk(instruction, |edge| edges.push(edge))?;
+        Some(edges)
+    }
+
+    /// Gives `visit` each edge `edges` holds; `None` at the first record that lies outside `extra`.
+    fn edges_walk<'function>(
+        &'function self,
+        instruction: &Instruction,
+        mut visit: impl FnMut(Edge<'function>),
+    ) -> Option<()> {
+        let [first, second] = instruction.operands;
+        match instruction.opcode {
+            Opcode::Jump => visit(self.edge(first, second)?),
+            Opcode::Branch => {
+                for record in self.words(second, 4)?.as_chunks::<2>().0 {
+                    visit(self.edge(record[0], record[1])?);
+                }
+            }
+            Opcode::Switch => {
+                let head = self.words(second, 3)?;
+                visit(self.edge(head[1], head[2])?);
+                for case in self.switch_cases(second)? {
+                    visit(self.edge(case[4], case[5])?);
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn switch_cases(&self, record: u32) -> Option<&[[u32; CASE_WORDS]]> {
+        let count = *self.extra.get(record as usize)? as usize;
+        let words = self.words(record.checked_add(3)?, count.checked_mul(CASE_WORDS)?)?;
+        Some(words.as_chunks::<CASE_WORDS>().0)
+    }
+
+    /// The value of each case of a `switch`, in the order of its edges after the default's.
+    pub fn switch_values(&self, instruction: &Instruction) -> Option<Vec<u128>> {
+        let cases = self.switch_cases(instruction.operands[1])?;
+        let value = |case: &[u32; CASE_WORDS]| (0..4).fold(0, |bits, at| bits | u128::from(case[at]) << (32 * at));
+        Some(cases.iter().map(value).collect())
+    }
+
+    /// The kind and the message's symbol of a `check` or `trap`, `None` for a record that names no kind.
+    pub fn trap(&self, instruction: &Instruction) -> Option<(TrapKind, Option<SymbolIndex>)> {
+        let record = self.words(instruction.operands[1], 2)?;
+        let message = (record[1] != Value::NONE.0).then_some(SymbolIndex(record[1]));
+        TrapKind::from_word(record[0]).map(|kind| (kind, message))
+    }
+
+    /// The site of the instruction at `index`.
+    pub fn site(&self, index: u32) -> Option<&TrapSite> {
+        self.sites.binary_search_by_key(&index, |site| site.instruction).ok().map(|position| &self.sites[position])
+    }
+
+    /// Gives every site its line and byte column, from 1, which `place` reads from its offset, in the file whose path
+    /// is the text symbol `path`.
+    pub fn sites_place(&mut self, path: SymbolIndex, place: impl Fn(u32) -> (u32, u32)) {
+        self.path = Some(path);
+        for site in &mut self.sites {
+            (site.line, site.column) = place(site.offset);
+        }
+    }
+
+    /// The block whose arguments hold the `extra` index `argument`; the verifier holds each block's arguments after
+    /// the earlier block's.
+    pub fn argument_block(&self, argument: u32) -> Option<u32> {
+        let after = self.blocks.partition_point(|block| block.arguments_start <= argument);
+        let index = after.checked_sub(1)?;
+        let block = &self.blocks[index];
+        (argument - block.arguments_start < block.argument_count).then_some(index as u32)
     }
 
     /// The constant record at `extra_index`.
@@ -434,13 +561,43 @@ impl IrFunction {
             None => self.layout(value_type).map(|layout| (layout.size, layout.align)),
         }
     }
+
+    /// The bytes of the stack slots codegen gives the function: each `local`, and the bytes of each aggregate a `load`,
+    /// a call or an `_overflow` row gives; `u64::MAX` for more than a `u64` counts.
+    pub fn frame_bytes(&self) -> u64 {
+        self.instructions.iter().filter(|instruction| instruction.opcode.has_slot()).fold(0, |end, instruction| {
+            let is_slot = instruction.opcode == Opcode::Local || instruction.type_word.as_layout().is_some();
+            let Some((size, align)) = self.size_align(instruction.type_word).filter(|_| is_slot) else { return end };
+            end.checked_next_multiple_of(u64::from(align)).and_then(|start| start.checked_add(size)).unwrap_or(u64::MAX)
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------- builder
 
+/// A block named before it begins, for an edge that goes forward: `label_begin` begins its block, and `finish` writes
+/// the block's index wherever the label stands.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Label(u32);
+
+impl Label {
+    /// Set in an edge's block word that names a label; a function has fewer blocks.
+    const TAG: u32 = 1 << 31;
+
+    /// The block word an edge to this label's block takes.
+    pub fn block(self) -> u32 {
+        self.0 | Self::TAG
+    }
+}
+
 /// Builds one function block by block, each instruction appended to the block begun last.
 pub struct FunctionBuilder {
     function: IrFunction,
+    /// Each label's block, `u32::MAX` until it begins.
+    labels: Vec<u32>,
+    /// The site the instructions appended next have, `SITE_NONE` for none.
+    site: u32,
 }
 
 impl FunctionBuilder {
@@ -454,7 +611,11 @@ impl FunctionBuilder {
                 instructions: Vec::new(),
                 extra: Vec::new(),
                 layouts: Vec::new(),
+                sites: Vec::new(),
+                path: None,
             },
+            labels: Vec::new(),
+            site: SITE_NONE,
         };
         builder.block_begin(parameters);
         builder
@@ -471,6 +632,34 @@ impl FunctionBuilder {
             instruction_count: 0,
         });
         self.function.blocks.len() as u32 - 1
+    }
+
+    /// A label for a block begun later.
+    pub fn label(&mut self) -> Label {
+        self.labels.push(u32::MAX);
+        Label(self.labels.len() as u32 - 1)
+    }
+
+    /// Begins the label's block, once, taking `arguments`.
+    pub fn label_begin(&mut self, label: Label, arguments: &[Type]) -> u32 {
+        let block = self.block_begin(arguments);
+        match self.labels.get_mut(label.0 as usize) {
+            Some(slot) if *slot == u32::MAX => *slot = block,
+            _ => panic!("a label begins one block of its own builder"),
+        }
+        block
+    }
+
+    /// Whether the block begun last has its terminator, so nothing more is appended to it.
+    pub fn is_terminated(&self) -> bool {
+        let ends = |block: &Block| block.instruction_count > 0;
+        self.function.blocks.last().is_some_and(ends)
+            && self.function.instructions.last().is_some_and(|instruction| instruction.opcode.is_terminator())
+    }
+
+    /// The offset of the token at which the instructions appended next trap, `SITE_NONE` for none; the site before it.
+    pub fn site_set(&mut self, offset: u32) -> u32 {
+        std::mem::replace(&mut self.site, offset)
     }
 
     /// The argument at `index` of the block begun last.
@@ -499,6 +688,9 @@ impl FunctionBuilder {
     pub fn instruction_push(&mut self, opcode: Opcode, type_word: Type, operands: [u32; 2]) -> Value {
         let index = self.function.instructions.len() as u32;
         self.function.instructions.push(Instruction { opcode, type_word, operands });
+        if self.site != SITE_NONE && opcode.has_site() {
+            self.function.sites.push(TrapSite { instruction: index, offset: self.site, line: 0, column: 0 });
+        }
         if let Some(block) = self.function.blocks.last_mut() {
             block.instruction_count += 1;
         }
@@ -560,8 +752,51 @@ impl FunctionBuilder {
         self.instruction_push(Opcode::Field, layout, [place.0, index])
     }
 
+    /// The place `index`, a `u64`, whole elements of `element` on from `place`.
+    pub fn element(&mut self, element: Type, place: Value, index: Value) -> Value {
+        self.instruction_push(Opcode::Element, element, [place.0, index.0])
+    }
+
+    /// A stack slot holding a value of `slot_type`.
+    pub fn local(&mut self, slot_type: Type) -> Value {
+        self.instruction_push(Opcode::Local, slot_type, [Value::NONE.0; 2])
+    }
+
+    /// The value of `value_type`, a class or a layout, that a place holds now.
     pub fn load(&mut self, value_type: Type, place: Value) -> Value {
         self.unary(Opcode::Load, value_type, place)
+    }
+
+    pub fn store(&mut self, value_type: Type, place: Value, value: Value) {
+        self.instruction_push(Opcode::Store, value_type, [place.0, value.0]);
+    }
+
+    /// Copies the bytes of an aggregate of `layout` from the place `from` to the place `to`.
+    pub fn copy(&mut self, layout: Type, to: Value, from: Value) {
+        self.instruction_push(Opcode::Copy, layout, [to.0, from.0]);
+    }
+
+    fn trap_record(&mut self, kind: TrapKind, message: Option<SymbolIndex>) -> u32 {
+        self.function.extra.extend([kind as u32, message.map_or(Value::NONE.0, |message| message.0)]);
+        self.function.extra.len() as u32 - 2
+    }
+
+    /// Traps with `kind` when `condition`, a `b1`, is false.
+    pub fn check(&mut self, condition: Value, kind: TrapKind, message: Option<SymbolIndex>) {
+        let record = self.trap_record(kind, message);
+        self.instruction_push(Opcode::Check, Type::VOID, [condition.0, record]);
+    }
+
+    /// Traps with `kind`, the terminator of the block begun last.
+    pub fn trap(&mut self, kind: TrapKind, message: Option<SymbolIndex>) {
+        let record = self.trap_record(kind, message);
+        self.instruction_push(Opcode::Trap, Type::VOID, [Value::NONE.0, record]);
+    }
+
+    /// A call through `callee`, a function value, by nya's convention.
+    pub fn call_value(&mut self, callee: Value, result: Type, arguments: &[Value]) -> Value {
+        let list = self.list_push(arguments.iter().map(|argument| argument.0));
+        self.instruction_push(Opcode::CallValue, result, [callee.0, list])
     }
 
     pub fn call(&mut self, callee: SymbolIndex, result: Type, arguments: &[Value]) -> Value {
@@ -578,16 +813,38 @@ impl FunctionBuilder {
         self.instruction_push(Opcode::Return, Type::VOID, [value.unwrap_or(Value::NONE).0, Value::NONE.0]);
     }
 
-    /// A `jump` to the block `target` passing `arguments`, the terminator of the block begun last; nya IR complete
-    /// from P3, R-347.
-    pub fn jump(&mut self, _target: u32, _arguments: &[Value]) {
-        harness::not_supported("P3")
+    fn edge_list(&mut self, arguments: &[Value]) -> u32 {
+        self.list_push(arguments.iter().map(|argument| argument.0))
+    }
+
+    /// A `jump` to the block `target`, its index or a `Label::block`, passing `arguments`, the terminator of the block
+    /// begun last, R-347.
+    pub fn jump(&mut self, target: u32, arguments: &[Value]) {
+        let list = self.edge_list(arguments);
+        self.instruction_push(Opcode::Jump, Type::VOID, [target, list]);
     }
 
     /// A `branch` on the `b1` `condition`, to `then`'s block with its arguments when true and to `otherwise`'s when
     /// false, the terminator of the block begun last, R-347.
-    pub fn branch(&mut self, _condition: Value, _then: (u32, &[Value]), _otherwise: (u32, &[Value])) {
-        harness::not_supported("P3")
+    pub fn branch(&mut self, condition: Value, then: (u32, &[Value]), otherwise: (u32, &[Value])) {
+        let lists = [self.edge_list(then.1), self.edge_list(otherwise.1)];
+        let record = self.function.extra.len() as u32;
+        self.function.extra.extend([then.0, lists[0], otherwise.0, lists[1]]);
+        self.instruction_push(Opcode::Branch, Type::VOID, [condition.0, record]);
+    }
+
+    /// A `switch` on `scrutinee`, an integer or `b8`: to the block of the case holding its value's bits, else to
+    /// `default`'s, the terminator of the block begun last.
+    pub fn switch(&mut self, scrutinee: Value, default: (u32, &[Value]), cases: &[(u128, u32, &[Value])]) {
+        let default_list = self.edge_list(default.1);
+        let lists: Vec<u32> = cases.iter().map(|case| self.edge_list(case.2)).collect();
+        let record = self.function.extra.len() as u32;
+        self.function.extra.extend([cases.len() as u32, default.0, default_list]);
+        for ((value, block, _), list) in cases.iter().zip(lists) {
+            self.function.extra.extend((0..4).map(|word| (value >> (32 * word)) as u32));
+            self.function.extra.extend([*block, list]);
+        }
+        self.instruction_push(Opcode::Switch, Type::VOID, [scrutinee.0, record]);
     }
 
     /// A `tail_call` of `callee` with `arguments`, whose frame replaces the caller's and whose result the caller
@@ -596,8 +853,42 @@ impl FunctionBuilder {
         harness::not_supported("P3")
     }
 
-    pub fn finish(self) -> IrFunction {
+    /// The function, every label written as its block's index. Panics on an edge to a label whose block never began.
+    pub fn finish(mut self) -> IrFunction {
+        if self.labels.is_empty() {
+            return self.function;
+        }
+        for index in 0..self.function.instructions.len() {
+            let Instruction { opcode, operands: [first, second], .. } = self.function.instructions[index];
+            let record = second as usize;
+            match opcode {
+                Opcode::Jump => self.function.instructions[index].operands[0] = self.block_of(first),
+                Opcode::Branch => self.words_resolve(record..record + 3, 2),
+                Opcode::Switch => {
+                    let cases = self.function.extra[record] as usize;
+                    self.words_resolve(record + 1..record + 2, 1);
+                    self.words_resolve(record + 7..record + 3 + cases * CASE_WORDS, CASE_WORDS);
+                }
+                _ => {}
+            }
+        }
         self.function
+    }
+
+    fn words_resolve(&mut self, words: std::ops::Range<usize>, step: usize) {
+        for word in words.step_by(step) {
+            self.function.extra[word] = self.block_of(self.function.extra[word]);
+        }
+    }
+
+    fn block_of(&self, word: u32) -> u32 {
+        if word & Label::TAG == 0 {
+            return word;
+        }
+        match self.labels.get((word & !Label::TAG) as usize) {
+            Some(&block) if block != u32::MAX => block,
+            _ => panic!("an edge enters a label whose block never began"),
+        }
     }
 }
 
@@ -710,7 +1001,11 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
     let layout_hashes: Vec<Vec<u128>> = module.functions.iter().map(IrFunction::layout_hashes).collect();
     let mut signatures: BTreeMap<SymbolIndex, Signature> = BTreeMap::new();
     for (function, layouts) in module.functions.iter().zip(&layout_hashes) {
-        let verifier = FunctionVerifier { module, function, defined: &defined, layouts, layout_hashes: &layout_hashes };
+        let _span = harness::probe!("ir.verify", u64::from(function.symbol.0));
+        let dominators = Dominators::new(function);
+        let defined = &defined;
+        let verifier =
+            FunctionVerifier { module, function, defined, layouts, layout_hashes: &layout_hashes, dominators };
         verifier.verify(&mut signatures)?;
     }
     Ok(())
@@ -723,6 +1018,147 @@ struct FunctionVerifier<'module> {
     /// This function's layout hashes, and every function's by index.
     layouts: &'module [u128],
     layout_hashes: &'module [Vec<u128>],
+    dominators: Dominators,
+}
+
+/// Each block's neighbours along the edges one way, a range per block of one array.
+struct Neighbours {
+    /// Where each block's range starts in `blocks`, and the end of the last.
+    starts: Vec<u32>,
+    blocks: Vec<u32>,
+}
+
+impl Neighbours {
+    /// The blocks each block's terminator enters; an edge to no block is left out.
+    fn successors(function: &IrFunction) -> Self {
+        let count = function.blocks.len();
+        let mut found = Self { starts: Vec::with_capacity(count + 1), blocks: Vec::with_capacity(2 * count) };
+        found.starts.push(0);
+        for block in &function.blocks {
+            let last = (block.instructions_start as usize + block.instruction_count as usize).checked_sub(1);
+            if let Some(terminator) = last.and_then(|last| function.instructions.get(last)) {
+                let entered =
+                    |edge: Edge<'_>| found.blocks.extend(Some(edge.block).filter(|&to| (to as usize) < count));
+                // The edges before a record outside `extra` are kept; the verifier reports the record.
+                let _ = function.edges_walk(terminator, entered);
+            }
+            found.starts.push(found.blocks.len() as u32);
+        }
+        found
+    }
+
+    /// The same edges the other way.
+    fn reversed(&self) -> Self {
+        let count = self.starts.len() - 1;
+        let mut starts = vec![0u32; count + 1];
+        for &to in &self.blocks {
+            starts[to as usize + 1] += 1;
+        }
+        for index in 0..count {
+            starts[index + 1] += starts[index];
+        }
+        let mut next = starts.clone();
+        let mut blocks = vec![0u32; self.blocks.len()];
+        for from in 0..count as u32 {
+            for &to in self.of(from) {
+                blocks[next[to as usize] as usize] = from;
+                next[to as usize] += 1;
+            }
+        }
+        Self { starts, blocks }
+    }
+
+    fn of(&self, block: u32) -> &[u32] {
+        let block = block as usize;
+        &self.blocks[self.starts[block] as usize..self.starts[block + 1] as usize]
+    }
+}
+
+/// Each block's immediate dominator, by the iteration over reverse postorder of Cooper, Harvey and Kennedy.
+struct Dominators {
+    /// Each block's position in reverse postorder, `u32::MAX` for a block no edge reaches.
+    order: Vec<u32>,
+    /// Each block's immediate dominator, the entry its own.
+    immediate: Vec<u32>,
+}
+
+impl Dominators {
+    /// Total over IR the verifier rejects: an edge to no block is left out here and reported there.
+    fn new(function: &IrFunction) -> Self {
+        let count = function.blocks.len();
+        let mut order = vec![u32::MAX; count];
+        if count <= 1 {
+            return Self { order: vec![0; count], immediate: vec![0; count] };
+        }
+        let successors = Neighbours::successors(function);
+        let mut postorder: Vec<u32> = Vec::with_capacity(count);
+        let mut seen = vec![false; count];
+        let mut open: Vec<(u32, usize)> = vec![(0, 0)];
+        seen[0] = true;
+        while let Some((block, next)) = open.last_mut() {
+            let Some(&successor) = successors.of(*block).get(*next) else {
+                postorder.push(*block);
+                open.pop();
+                continue;
+            };
+            *next += 1;
+            if !std::mem::replace(&mut seen[successor as usize], true) {
+                open.push((successor, 0));
+            }
+        }
+        for (position, &block) in postorder.iter().rev().enumerate() {
+            order[block as usize] = position as u32;
+        }
+        let predecessors = successors.reversed();
+        let mut dominators = Self { order, immediate: vec![u32::MAX; count] };
+        dominators.immediate[0] = 0;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &block in postorder.iter().rev().filter(|&&block| block != 0) {
+                let known = predecessors
+                    .of(block)
+                    .iter()
+                    .copied()
+                    .filter(|&predecessor| dominators.immediate[predecessor as usize] != u32::MAX)
+                    .reduce(|left, right| dominators.common(left, right));
+                if let Some(known) = known
+                    && dominators.immediate[block as usize] != known
+                {
+                    dominators.immediate[block as usize] = known;
+                    changed = true;
+                }
+            }
+        }
+        dominators
+    }
+
+    /// The nearest block dominating both.
+    fn common(&self, mut left: u32, mut right: u32) -> u32 {
+        while left != right {
+            if self.order[left as usize] > self.order[right as usize] {
+                left = self.immediate[left as usize];
+            } else {
+                right = self.immediate[right as usize];
+            }
+        }
+        left
+    }
+
+    /// Whether every path from the entry to `block` passes `dominator`; a block no edge reaches is dominated by all.
+    fn dominates(&self, dominator: u32, block: u32) -> bool {
+        if dominator == block || self.order[block as usize] == u32::MAX {
+            return true;
+        }
+        if self.order[dominator as usize] == u32::MAX {
+            return false;
+        }
+        let mut at = block;
+        while self.order[at as usize] > self.order[dominator as usize] {
+            at = self.immediate[at as usize];
+        }
+        at == dominator
+    }
 }
 
 impl FunctionVerifier<'_> {
@@ -774,14 +1210,11 @@ impl FunctionVerifier<'_> {
                     .field(layout, field_index)
                     .ok_or_else(|| self.error(None, format!("layout {index}'s fields lie outside extra")))?;
                 let nested = field.field_type.as_layout().is_some_and(|nested| nested < index as u32);
-                let class = field.field_type.as_class().filter(|class| *class != Class::Void);
-                if class.is_none() && !nested {
+                if field.field_type.as_class().is_none() && !nested {
                     return Err(self.error(None, format!("layout {index}'s field is a class or an earlier layout")));
                 }
-                let (size, align) = self
-                    .function
-                    .size_align(field.field_type)
-                    .ok_or_else(|| self.error(None, format!("layout {index}'s field has no size")))?;
+                // `void` has no bytes: a field of it, or a union's variant without a payload.
+                let (size, align) = self.function.size_align(field.field_type).unwrap_or((0, 1));
                 let fits = field.offset.checked_add(size).is_some_and(|end| end <= layout.size);
                 if !fits || field.offset % u64::from(align) != 0 || align > layout.align {
                     return Err(self.error(None, format!("layout {index}'s field {field_index} is misplaced")));
@@ -797,59 +1230,120 @@ impl FunctionVerifier<'_> {
         if Self::result_type(self.layouts, function.result).is_none() {
             return Err(self.error(None, "a function returns void, a scalar other than b1, or an aggregate"));
         }
-        if function.blocks.len() != 1 {
-            return Err(self.error(None, "a function is one block until P1a brings jump and branch"));
-        }
-        let block = function.blocks[0];
-        let arguments_end = block.arguments_start as usize + block.argument_count as usize;
-        if arguments_end > function.extra.len() {
-            return Err(self.error(None, "the entry block's arguments lie outside extra"));
+        if function.blocks.is_empty() {
+            return Err(self.error(None, "a function has an entry block"));
         }
         for parameter in function.parameters() {
-            let parameter = Type(*parameter);
-            let scalar = parameter.as_class().is_some_and(Self::crosses_calls);
-            if !scalar && function.layout(parameter).is_none() {
+            if !self.is_parameter(Type(*parameter)) {
                 return Err(self.error(None, "a parameter is a scalar other than b1, or an aggregate"));
             }
         }
-        let instructions_end = block.instructions_start as usize + block.instruction_count as usize;
-        if block.instructions_start != 0
-            || instructions_end != function.instructions.len()
-            || block.instruction_count == 0
-        {
-            return Err(self.error(None, "the block's instructions are the function's"));
+        let mut arguments_end = 0u64;
+        let mut instructions_end = 0u64;
+        for (index, block) in function.blocks.iter().enumerate() {
+            let start = block.arguments_start as usize;
+            let arguments = function.extra.get(start..start + block.argument_count as usize);
+            let Some(arguments) = arguments.filter(|_| u64::from(block.arguments_start) >= arguments_end) else {
+                return Err(
+                    self.error(None, format!("block {index}'s arguments lie in extra after the earlier block's"))
+                );
+            };
+            // An aggregate's value is an address its instruction writes again when it runs again, so none crosses an
+            // edge; the paths to a block write one slot instead.
+            let passes = |argument: &u32| Type(*argument).as_class().is_some_and(Self::crosses_calls);
+            if index > 0 && !arguments.iter().all(passes) {
+                return Err(self.error(None, format!("block {index}'s argument is a scalar other than b1")));
+            }
+            arguments_end = u64::from(block.arguments_start) + u64::from(block.argument_count);
+            if u64::from(block.instructions_start) != instructions_end || block.instruction_count == 0 {
+                return Err(self.error(None, format!("block {index}'s instructions follow the earlier block's")));
+            }
+            instructions_end += u64::from(block.instruction_count);
         }
-        for index in 0..function.instructions.len() as u32 {
-            let instruction = function.instructions[index as usize];
-            let last = index as usize + 1 == function.instructions.len();
-            if instruction.opcode.is_terminator() != last {
-                return Err(self.error(Some(index), "a block ends in its one terminator"));
+        if instructions_end != function.instructions.len() as u64 {
+            return Err(self.error(None, "every instruction is in a block"));
+        }
+        if function.frame_bytes() > FRAME_BYTES_MAX {
+            return Err(self.error(None, format!("the stack slots take at most {FRAME_BYTES_MAX} bytes, R-330")));
+        }
+        self.sites_verify()?;
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            let end = block.instructions_start + block.instruction_count;
+            for index in block.instructions_start..end {
+                let instruction = function.instructions[index as usize];
+                if instruction.opcode.is_terminator() != (index + 1 == end) {
+                    return Err(self.error(Some(index), "a block ends in its one terminator"));
+                }
+                if !self.type_valid(instruction.type_word) {
+                    return Err(self.error(Some(index), "the type word names no class or layout"));
+                }
+                self.instruction_verify(index, &instruction, block_index as u32, signatures)?;
             }
-            if !self.type_valid(instruction.type_word) {
-                return Err(self.error(Some(index), "the type word names no class or layout"));
-            }
-            self.instruction_verify(index, &instruction, &block, signatures)?;
         }
         Ok(())
     }
 
-    /// The operand's type when it is defined before `index` in the block, an argument of the block or an earlier
-    /// instruction giving a value.
-    fn operand(&self, index: u32, block: &Block, operand: u32) -> Result<Type, VerifyError> {
-        let value = Value(operand);
-        let defined_before = match value.as_argument() {
-            Some(extra_index) => {
-                value != Value::NONE
-                    && extra_index >= block.arguments_start
-                    && extra_index < block.arguments_start + block.argument_count
+    /// Whether a function takes a parameter of a type: what crosses calls.
+    fn is_parameter(&self, value_type: Type) -> bool {
+        value_type.as_class().is_some_and(Self::crosses_calls) || self.function.layout(value_type).is_some()
+    }
+
+    fn sites_verify(&self) -> Result<(), VerifyError> {
+        let mut next = 0u32;
+        for site in &self.function.sites {
+            let checks = self.function.instruction(site.instruction).is_some_and(|item| item.opcode.has_site());
+            if site.instruction < next || !checks {
+                return Err(self.error(None, "each site is of an instruction that checks its operands, in order"));
             }
-            None => value.0 < index,
+            next = site.instruction + 1;
+        }
+        let path = self.function.path.map(|path| self.module.symbols.get(path).map(|symbol| symbol.kind));
+        if path.is_some_and(|kind| kind != Some(SymbolKind::Text)) {
+            return Err(self.error(None, "the sites' file is a text symbol"));
+        }
+        Ok(())
+    }
+
+    /// The edges of a terminator: each enters a block other than the entry and passes values of its arguments' types.
+    fn edges_verify(&self, index: u32, instruction: &Instruction, block: u32) -> Result<(), VerifyError> {
+        let edges = self.function.edges(instruction);
+        let edges = edges.ok_or_else(|| self.error(Some(index), "the edges' record lies outside extra"))?;
+        for edge in edges {
+            let Some(target) = self.function.blocks.get(edge.block as usize).filter(|_| edge.block != 0) else {
+                return Err(self.error(Some(index), "an edge enters a block other than the entry"));
+            };
+            if edge.arguments.len() != target.argument_count as usize {
+                return Err(self.error(Some(index), "an edge passes one value for each argument of its block"));
+            }
+            for (position, argument) in edge.arguments.iter().enumerate() {
+                let wanted = Type(self.function.extra[target.arguments_start as usize + position]);
+                if self.operand(index, block, *argument)? != wanted {
+                    return Err(self.error(Some(index), "an edge passes values of its block's argument types"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The operand's type when it is defined before `index`, in this block or one that dominates it: an instruction's
+    /// value or a block's argument.
+    fn operand(&self, index: u32, block: u32, operand: u32) -> Result<Type, VerifyError> {
+        let value = Value(operand);
+        let definition = match value.as_argument() {
+            Some(argument) => self.function.argument_block(argument),
+            None if value == Value::NONE || value.0 >= index => None,
+            None => {
+                let after = self.function.blocks.partition_point(|block| block.instructions_start <= value.0);
+                after.checked_sub(1).map(|index| index as u32)
+            }
         };
+        let defined_before =
+            definition.is_some_and(|definition| definition <= block && self.dominators.dominates(definition, block));
         let value_type = defined_before.then(|| self.function.value_type(value)).flatten();
         value_type.ok_or_else(|| self.error(Some(index), format!("operand {operand:#x} is no value defined before it")))
     }
 
-    fn operand_class(&self, index: u32, block: &Block, operand: u32) -> Result<Class, VerifyError> {
+    fn operand_class(&self, index: u32, block: u32, operand: u32) -> Result<Class, VerifyError> {
         self.operand(index, block, operand)?
             .as_class()
             .ok_or_else(|| self.error(Some(index), "an operand is an aggregate where a scalar stands"))
@@ -859,7 +1353,7 @@ impl FunctionVerifier<'_> {
         &self,
         index: u32,
         instruction: &Instruction,
-        block: &Block,
+        block: u32,
         signatures: &mut BTreeMap<SymbolIndex, Signature>,
     ) -> Result<(), VerifyError> {
         let [first, second] = instruction.operands;
@@ -975,17 +1469,96 @@ impl FunctionVerifier<'_> {
                 }
                 Ok(())
             }
-            Opcode::Load => {
-                if !class.is_some_and(|class| class != Class::Void) {
-                    return fail("a load reads a scalar; an aggregate is a copy, P1a");
-                }
-                let place = self.operand(index, block, first)?;
-                if place.as_layout().is_none() && place != Type::class(Class::Pointer) {
-                    return fail("the place is a ptr or an aggregate's value");
+            Opcode::Local => {
+                if self.function.size_align(type_word).is_none() || [first, second] != [Value::NONE.0; 2] {
+                    return fail("a slot holds a type with a size and takes no operand");
                 }
                 Ok(())
             }
+            Opcode::Element => {
+                if self.function.size_align(type_word).is_none() {
+                    return fail("an element has a type with a size");
+                }
+                self.place(index, block, first)?;
+                if self.operand(index, block, second)? != Type::class(Class::U64) {
+                    return fail("an element's index is a u64");
+                }
+                Ok(())
+            }
+            Opcode::Load => {
+                if self.function.size_align(type_word).is_none() {
+                    return fail("a load reads a type with a size");
+                }
+                self.place(index, block, first)
+            }
+            Opcode::Store => {
+                if !class.is_some_and(|class| class != Class::Void) {
+                    return fail("a store writes a scalar; an aggregate is a copy");
+                }
+                self.place(index, block, first)?;
+                if self.operand(index, block, second)? != type_word {
+                    return fail("the stored value has the type word's class");
+                }
+                Ok(())
+            }
+            Opcode::Copy => {
+                if type_word.as_layout().is_none() {
+                    return fail("a copy moves an aggregate; a scalar is a store");
+                }
+                self.place(index, block, first)?;
+                self.place(index, block, second)
+            }
+            Opcode::Check | Opcode::Trap => {
+                let Some((_, message)) = self.function.trap(instruction) else {
+                    return fail("the record names a trap kind");
+                };
+                if message.is_some_and(|message| {
+                    self.module.symbols.get(message).is_none_or(|symbol| symbol.kind != SymbolKind::Text)
+                }) {
+                    return fail("a trap's message is a text symbol");
+                }
+                if !type_word.is_void() {
+                    return fail("a trap gives no value");
+                }
+                if instruction.opcode == Opcode::Trap && first != Value::NONE.0 {
+                    return fail("a trap takes no condition");
+                }
+                if instruction.opcode == Opcode::Check && self.operand_class(index, block, first)? != Class::B1 {
+                    return fail("a check's condition is a b1");
+                }
+                Ok(())
+            }
+            Opcode::Jump => self.edges_verify(index, instruction, block),
+            Opcode::Branch => {
+                if self.operand_class(index, block, first)? != Class::B1 {
+                    return fail("a branch's condition is a b1");
+                }
+                self.edges_verify(index, instruction, block)
+            }
+            Opcode::Switch => {
+                let scrutinee = self.operand_class(index, block, first)?;
+                if !scrutinee.is_integer() && scrutinee != Class::B8 {
+                    return fail("a switch is over an integer or a b8");
+                }
+                let mut values =
+                    self.function.switch_values(instruction).ok_or_else(|| self.error(Some(index), "no cases"))?;
+                values.sort_unstable();
+                let wide = scrutinee.bits() < 128 && values.last().is_some_and(|last| last >> scrutinee.bits() != 0);
+                if wide || values.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return fail("each case is another value of the scrutinee's bits");
+                }
+                self.edges_verify(index, instruction, block)
+            }
             Opcode::Call => self.call_verify(index, block, instruction, signatures),
+            Opcode::CallValue => {
+                if self.operand_class(index, block, first)? != Class::Pointer {
+                    return fail("the callee is a function value, a ptr");
+                }
+                if Self::result_type(self.layouts, type_word).is_none() {
+                    return fail("a call returns void, a scalar other than b1, or an aggregate");
+                }
+                self.arguments(index, block, second).map(|_| ())
+            }
             Opcode::CallC => {
                 if self.operand_class(index, block, first)? != Class::Pointer {
                     return fail("the callee is a c_fn value, a ptr");
@@ -1015,10 +1588,34 @@ impl FunctionVerifier<'_> {
         }
     }
 
+    /// An operand that is a place: a `ptr` or an aggregate's value, its address.
+    fn place(&self, index: u32, block: u32, operand: u32) -> Result<(), VerifyError> {
+        let place = self.operand(index, block, operand)?;
+        if place.as_layout().is_none() && place != Type::class(Class::Pointer) {
+            return Err(self.error(Some(index), "the place is a ptr or an aggregate's value"));
+        }
+        Ok(())
+    }
+
+    /// The types the argument list of a nya call crosses as.
+    fn arguments(&self, index: u32, block: u32, list: u32) -> Result<Vec<CallType>, VerifyError> {
+        let arguments = self.function.list(list).ok_or_else(|| self.error(Some(index), "no argument list"))?;
+        let mut parameters = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let argument_type = self.operand(index, block, *argument)?;
+            let call_type = Self::call_type(self.layouts, argument_type);
+            parameters
+                .push(call_type.ok_or_else(|| {
+                    self.error(Some(index), "an argument is a scalar other than b1, or an aggregate")
+                })?);
+        }
+        Ok(parameters)
+    }
+
     fn call_verify(
         &self,
         index: u32,
-        block: &Block,
+        block: u32,
         instruction: &Instruction,
         signatures: &mut BTreeMap<SymbolIndex, Signature>,
     ) -> Result<(), VerifyError> {
@@ -1030,16 +1627,7 @@ impl FunctionVerifier<'_> {
         let Some(result) = Self::result_type(self.layouts, instruction.type_word) else {
             return fail("a call returns void, a scalar other than b1, or an aggregate");
         };
-        let arguments =
-            self.function.list(instruction.operands[1]).ok_or_else(|| self.error(Some(index), "no argument list"))?;
-        let mut parameters = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            let argument_type = self.operand(index, block, *argument)?;
-            let Some(call_type) = Self::call_type(self.layouts, argument_type) else {
-                return fail("an argument is a scalar other than b1, or an aggregate");
-            };
-            parameters.push(call_type);
-        }
+        let parameters = self.arguments(index, block, instruction.operands[1])?;
         let name = self.module.symbols.symbol_bytes(symbol);
         if let Some(callee_index) = self.defined.get(name) {
             let callee = &self.module.functions[*callee_index as usize];
@@ -1085,8 +1673,8 @@ impl FunctionVerifier<'_> {
             }
             end = offset + POINTER_BYTES;
             let kind = self.module.symbols.get(symbol).map(|symbol| symbol.kind);
-            if !matches!(kind, Some(SymbolKind::Text | SymbolKind::CFunction)) {
-                return fail("a relocation names a string literal or a C function");
+            if kind.is_none() {
+                return fail("a relocation names a string literal, a C function or a nya function");
             }
         }
         match type_word.as_class() {
@@ -1132,6 +1720,10 @@ impl IrFunction {
         }
         for instruction in &self.instructions {
             hasher.instruction(instruction);
+        }
+        for site in &self.sites {
+            hasher.word(site.instruction);
+            hasher.word(site.offset);
         }
         IrHash(hasher.state.digest128())
     }
@@ -1220,7 +1812,7 @@ impl FunctionHasher<'_> {
                     }
                 }
             }
-            Opcode::Call | Opcode::CallC => {
+            Opcode::Call | Opcode::CallC | Opcode::CallValue => {
                 if instruction.opcode == Opcode::Call {
                     self.symbol(SymbolIndex(first));
                 } else {
@@ -1228,6 +1820,28 @@ impl FunctionHasher<'_> {
                 }
                 for argument in self.function.list(second).unwrap_or_default() {
                     self.word(*argument);
+                }
+            }
+            Opcode::Check | Opcode::Trap => {
+                self.word(first);
+                if let Some((kind, message)) = self.function.trap(instruction) {
+                    self.word(kind as u32);
+                    message.into_iter().for_each(|message| self.symbol(message));
+                }
+            }
+            Opcode::Jump | Opcode::Branch | Opcode::Switch => {
+                if instruction.opcode != Opcode::Jump {
+                    self.word(first);
+                }
+                for edge in self.function.edges(instruction).unwrap_or_default() {
+                    self.word(edge.block);
+                    self.word(edge.arguments.len() as u32);
+                    edge.arguments.iter().for_each(|argument| self.word(*argument));
+                }
+                if instruction.opcode == Opcode::Switch {
+                    for value in self.function.switch_values(instruction).unwrap_or_default() {
+                        self.state.update(&value.to_le_bytes());
+                    }
                 }
             }
             _ => {
@@ -1240,14 +1854,26 @@ impl FunctionHasher<'_> {
 
 // ------------------------------------------------------------------------------------------------------------- dump
 
+/// Where an instruction's trap is reported, R-121: the file and its line and byte column there, from 1.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SiteItem {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+}
+
 /// One instruction as `-compiler_dump codegen` shows it, R-378, R-336.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct InstructionItem {
     pub function: String,
+    /// The block the instruction is in.
+    pub block: u32,
     pub index: u32,
     pub opcode: Opcode,
     /// The instruction as one line of text, `%3 = call_c s64 %2(%0, %1)`.
     pub text: String,
+    /// Its trap site, once `IrFunction::sites_place` placed it.
+    pub site: Option<SiteItem>,
 }
 
 impl InstructionItem {
@@ -1255,14 +1881,21 @@ impl InstructionItem {
     pub fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut fields = serde_json::Map::new();
         fields.insert("function".to_owned(), self.function.clone().into());
+        fields.insert("block".to_owned(), self.block.into());
         fields.insert("index".to_owned(), self.index.into());
         fields.insert("opcode".to_owned(), self.opcode.name().into());
         fields.insert("text".to_owned(), self.text.clone().into());
+        if let Some(site) = &self.site {
+            fields.insert("path".to_owned(), site.path.clone().into());
+            fields.insert("line".to_owned(), site.line.into());
+            fields.insert("column".to_owned(), site.column.into());
+        }
         fields
     }
 
     pub fn line(&self) -> String {
-        format!("{} {}", self.function, self.text)
+        let site = self.site.as_ref().map(|site| format!(" at {}:{}:{}", site.path, site.line, site.column));
+        format!("{} {}{}", self.function, self.text, site.unwrap_or_default())
     }
 }
 
@@ -1273,11 +1906,18 @@ impl Module {
         for function in &self.functions {
             let name = self.symbols.text(function.symbol);
             for (index, instruction) in function.instructions.iter().enumerate() {
+                let begun = function.blocks.partition_point(|block| block.instructions_start <= index as u32);
                 items.push(InstructionItem {
                     function: name.clone(),
+                    block: begun.saturating_sub(1) as u32,
                     index: index as u32,
                     opcode: instruction.opcode,
                     text: function.instruction_text(index as u32, &self.symbols),
+                    site: function.path.zip(function.site(index as u32)).map(|(path, site)| SiteItem {
+                        path: self.symbols.text(path),
+                        line: site.line,
+                        column: site.column,
+                    }),
                 });
             }
         }
@@ -1325,15 +1965,50 @@ impl IrFunction {
                 None => "invalid".to_owned(),
             },
             Opcode::Call => format!("{}({})", symbols.text(SymbolIndex(first)), arguments(second)),
-            Opcode::CallC => format!("{}({})", Self::value_text(first), arguments(second)),
+            Opcode::CallC | Opcode::CallValue => format!("{}({})", Self::value_text(first), arguments(second)),
+            Opcode::Local => String::new(),
+            Opcode::Check | Opcode::Trap => match self.trap(instruction) {
+                Some((kind, message)) => {
+                    let message = message.map(|message| format!(" {:?}", symbols.text(message))).unwrap_or_default();
+                    let condition =
+                        if instruction.opcode == Opcode::Check { Self::value_text(first) } else { String::new() };
+                    format!("{} {condition}{message}", kind.name()).trim_end().to_owned()
+                }
+                None => "invalid".to_owned(),
+            },
+            Opcode::Jump | Opcode::Branch | Opcode::Switch => self.edges_text(instruction),
             Opcode::Field => format!("{}, {second}", Self::value_text(first)),
             _ if second == Value::NONE.0 => Self::value_text(first),
             _ => format!("{}, {}", Self::value_text(first), Self::value_text(second)),
         };
-        match self.value_type(Value(index)) {
+        let line = match self.value_type(Value(index)) {
             Some(_) => format!("%{index} = {opcode} {type_text} {operands}"),
             None => format!("{opcode} {type_text} {operands}"),
+        };
+        line.trim_end().to_owned()
+    }
+
+    /// A terminator's operand and edges: `%4 3: block1(%2), block2()`, a `switch`'s default last.
+    fn edges_text(&self, instruction: &Instruction) -> String {
+        let Some(edges) = self.edges(instruction) else { return "invalid".to_owned() };
+        let mut texts: Vec<String> = edges
+            .iter()
+            .map(|edge| {
+                let arguments: Vec<String> = edge.arguments.iter().map(|word| Self::value_text(*word)).collect();
+                format!("block{}({})", edge.block, arguments.join(", "))
+            })
+            .collect();
+        if instruction.opcode == Opcode::Switch {
+            for (text, value) in texts.iter_mut().skip(1).zip(self.switch_values(instruction).unwrap_or_default()) {
+                *text = format!("{value}: {text}");
+            }
+            texts.rotate_left(1);
         }
+        let operand = match instruction.opcode {
+            Opcode::Jump => String::new(),
+            _ => format!("{}, ", Self::value_text(instruction.operands[0])),
+        };
+        format!("{operand}{}", texts.join(", "))
     }
 }
 
