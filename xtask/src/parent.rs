@@ -637,6 +637,8 @@ impl Cargo<'_> {
 
     fn command_run(&self, command: &mut Command) -> Result<std::process::Output, Failures> {
         command.current_dir(self.directory).env("CARGO_TARGET_DIR", self.target).env("NYA_CI", self.mode.name());
+        // The parent's executable lies elsewhere and would not find the archives beside itself.
+        command.env("NYA_ARCHIVES", self.target.join("archives"));
         if self.shuttle {
             command.env("RUSTFLAGS", SHUTTLE_FLAGS).env("CARGO_TARGET_DIR", self.target.join("shuttle"));
         }

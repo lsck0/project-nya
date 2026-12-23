@@ -5669,8 +5669,8 @@ const cycles_read := fn() -> u64 {
       archive, and those it depends on, only when the exact call graph, R-053, reaches one of its functions, so an
       unused import costs nothing, and `--gc-sections` drops what no call reaches, each archive built with a section per
       function and per object. Two shipped libraries that define one symbol cannot stand in one program, an error naming
-      both libraries and the symbol, never the linker's. Known pairs: raylib with SDL_image, `qoi_decode`, and with
-      SDL_mixer, `drmp3_*`; `lua` with `luajit`, 115 names.
+      both libraries and the symbol, never the linker's. Within one archive no two objects define one symbol, R-404.
+      Known pairs: raylib with SDL_image, `qoi_decode`, and with SDL_mixer, `drmp3_*`; `lua` with `luajit`, 115 names.
 - [ ] **R-404** A shipped library's truth is its source, pinned under the toolchain repository's `vendor/<name>/`. Its
       `SOURCE` holds the upstream address, the exact commit, the licence as an SPDX expression with the side taken of an
       `OR`, the licence of every bundled part that is compiled in, the source files and defines per target, every patch
@@ -5684,7 +5684,7 @@ const cycles_read := fn() -> u64 {
       the licence texts of what an executable links to `out/bin/<name>.licenses.txt`, since most of these licences ask
       for their notice beside a binary. The archives are built from `vendor/`, shipped as the headers of R-011 are,
       compressed and outside the `nya` binary, and not checked in; `cargo xtask ci full` builds them twice, in two
-      directories, and compares the bytes with each other and with the hashes recorded in `vendor/archives.toml`. The
+      directories, and compares the bytes with each other and with the hashes recorded in `xtask/archives.toml`. The
       compile maps its directory away and no source reads the clock, so a hash moves only with a pin, an option or the
       LLVM release. Linux has two archives per architecture, one against glibc's headers at the default floor of R-011
       and one against musl's, since a C file compiled against one libc does not link against the other: glibc's headers
@@ -5693,9 +5693,11 @@ const cycles_read := fn() -> u64 {
       the floor lacks, naming the library, the symbol and the version that has it; a higher floor links as it is.
       Copyleft is refused, so SDL_mixer ships without mpg123, libgme and FluidSynth, all LGPL-2.1, and without its MIDI,
       whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and stb_vorbis decode in their place.
-      Several sets under `vendor/` may make one archive, `archive` in their `SOURCE` naming it, and an archive that
-      shares a symbol with one it links is refused at its build, the two always standing in one program; the `SOURCE`
-      that renames it says so.
+      Several sets under `vendor/` may make one archive, `archive` in their `SOURCE` naming it, and an archive is
+      refused at its build where two of its objects define one symbol, which the linker would choose between by their
+      order, or where it shares one with an archive it links, the two always standing in one program; the `SOURCE` that
+      renames it says so. An archive that is refused, for this or for a hash that is not the recorded one, is neither
+      recorded nor left where `nya` links it.
 - [ ] **R-405** Steam's library never comes with `nya`. The Steamworks SDK Access Agreement, section 1.1, lets a
       licensee "use and locally reproduce the SDK in source code form, solely to develop the Licensee Software", and
       distribute only `redistributable_bin`, "along with the Licensee Software". A program names its developer's own SDK

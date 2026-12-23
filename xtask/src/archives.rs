@@ -1,10 +1,12 @@
 //! `cargo xtask archives`, R-404: compiles every C library `nya` ships from the lists of its `vendor/<name>/SOURCE`
 //! into `<target directory>/archives/<target>/<name>/`, which holds `lib<name>.a`, `link`, what the link takes after
-//! it, and `licences.txt`. Sets that name one `archive` make it together. The compile runs in a patched copy of the pinned source over relative paths, with an empty
-//! environment and the devenv's clang and headers, so the bytes depend on nothing else; their hash stands in
-//! `vendor/archives.toml`. A failure is `ci: FAIL archives <library> <target>: <message>`.
+//! it, and `licences.txt`. Sets that name one `archive` make it together. The compile runs in a patched copy of the
+//! pinned source over relative paths, with an empty environment and the devenv's clang and headers, so the bytes depend
+//! on nothing else; their hash stands in `xtask/archives.toml`. An archive that is refused, for its hash or a symbol
+//! defined twice, is not recorded and leaves its directory, so `nya` never links it. A failure is `ci: FAIL archives
+//! <library> <target>: <message>`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write;
 use std::fs;
@@ -20,15 +22,15 @@ const STEP: &str = "archives";
 const VENDOR_PATH: &str = "vendor";
 const SOURCE_FILE: &str = "SOURCE";
 /// Each archive's hash per target, `[<target>] <name> = "<xxh3-128>"`.
-const HASHES_PATH: &str = "vendor/archives.toml";
+const HASHES_PATH: &str = "xtask/archives.toml";
 /// The clang without Nix's wrapper, the prefix of the headers, and the prefix whose `bin/` holds `llvm-ar`, all the
 /// devenv's.
 const CLANG_VARIABLE: &str = "NYA_ARCHIVE_CLANG";
 const HEADERS_VARIABLE: &str = "NYA_ARCHIVE_HEADERS";
 const LLVM_VARIABLE: &str = "LLVM_SYS_231_PREFIX";
 /// What every archive is compiled with: a section per function and per object for `--gc-sections`, R-403, code any
-/// executable or shared library takes, a frame pointer in every function so a stack trace walks through C, R-242, floats as
-/// R-042 has them, R-013, and no source that reads the clock.
+/// executable or shared library takes, a frame pointer in every function so a stack trace walks through C, R-242,
+/// floats as R-042 has them, R-013, and no source that reads the clock.
 const FLAGS: &[&str] = &[
     "-O2",
     "-fPIC",
@@ -42,6 +44,9 @@ const FLAGS: &[&str] = &[
 ];
 /// The directories the two builds of `--check` run in: names of two lengths, so a path that reaches the bytes shows.
 const BUILD_DIRECTORIES: [&str; 2] = ["build/one", "build/another"];
+/// Where a made archive waits until every check has passed, and the lock two runs over one output share.
+const MADE_DIRECTORY: &str = "build/made";
+const LOCK_FILE: &str = "lock";
 
 /// The tools of the devenv.
 struct Tools {
@@ -102,58 +107,103 @@ struct Recipe {
     sources: Vec<String>,
 }
 
-/// A build's three files.
-struct Built {
-    archive: Vec<u8>,
-    link: String,
-    notices: String,
+/// An archive for a target, `(<archive>, <target>)`, and the sets that make each.
+type Key = (String, String);
+type Archives = BTreeMap<Key, Vec<Recipe>>;
+
+/// An archive that stands in `directory` under the hash of its bytes: where `nya` links it, or waiting to go there.
+struct Made {
+    directory: PathBuf,
+    hash: String,
+    line: String,
 }
 
 #[derive(Default)]
 struct Options {
     check: bool,
     save: bool,
-    /// The archives asked for, every one where none is named.
+    /// Compiles nothing: every `SOURCE` parses, its trees match their pins, and the hashes name what they build.
+    pins: bool,
+    /// The archives asked for, with those they link; every one where none is named.
     names: Vec<String>,
 }
 
 /// `archives [name...]` builds what is not already there for the inputs it has, `--check` builds each archive twice, in
-/// two directories, and compares the bytes, and `--save` records the hashes instead of comparing them.
+/// two directories, and compares the bytes, `--save` records the hashes instead of comparing them, and `--pins` checks
+/// the sources without a compile.
 pub fn archives_run(arguments: &[String]) -> Result<(), Failures> {
     let mut options = Options::default();
     for argument in arguments {
         match argument.as_str() {
             "--check" => options.check = true,
             "--save" => options.save = true,
+            "--pins" => options.pins = true,
             flag if flag.starts_with('-') => {
                 return Err(Failures::one("xtask", STEP, format!("unknown argument {flag}")));
             }
             name => options.names.push(name.to_owned()),
         }
     }
-    let tools = Tools::find()?;
-    let mut hashes = hashes_read()?;
-    let output = std::path::absolute(target_directory().join(STEP))
-        .map_err(|error| Failures::one(STEP, target_directory().display(), error))?;
-    let mut failures = Failures::default();
     let archives = archives_group(recipes_read(Path::new(VENDOR_PATH))?);
-    if let Some(name) = options.names.iter().find(|name| !archives.keys().any(|(archive, _)| archive == *name)) {
-        return Err(Failures::one("xtask", STEP, format!("no `{VENDOR_PATH}/*/{SOURCE_FILE}` builds `{name}`")));
+    let mut hashes = hashes_read()?;
+    if options.save && options.names.is_empty() {
+        hashes.retain(|key, _| archives.contains_key(key));
     }
-    let asked = |archive: &String| options.names.is_empty() || options.names.contains(archive);
-    for ((archive, target), recipes) in archives.iter().filter(|((archive, _), _)| asked(archive)) {
-        let place = format!("{archive} {target}:");
-        match archive_make(recipes, &tools, &options, &mut hashes, &output) {
-            Ok(line) => stdout_write(STEP, &format!("{STEP} {place} {line}\n"))?,
-            Err(message) => failures.push(STEP, place, message),
-        }
-    }
-    if failures.lines.is_empty() {
-        for (archive, target) in archives.keys().filter(|(archive, _)| asked(archive)) {
-            if let Err(message) = symbols_check(&archives, archive, target, &tools, &output) {
-                failures.push(STEP, format!("{archive} {target}:"), message);
+    let mut failures = names_compare(&archives, &hashes, options.save);
+    if options.pins {
+        for recipe in archives.values().flatten() {
+            if let Err(message) = trees_check(recipe) {
+                failures.push(STEP, format!("{} {}:", recipe.name, recipe.target), message);
             }
         }
+        return failures.into_result();
+    }
+    let mut asked = BTreeSet::new();
+    for name in &options.names {
+        let keys: Vec<&Key> = archives.keys().filter(|(archive, _)| archive == name).collect();
+        if keys.is_empty() {
+            return Err(Failures::one("xtask", STEP, format!("no `{VENDOR_PATH}/*/{SOURCE_FILE}` builds `{name}`")));
+        }
+        for key in keys {
+            asked.extend(linked_list(&archives, key).map_err(|message| Failures::one(STEP, name, message))?);
+        }
+    }
+    let tools = Tools::find()?;
+    let output = std::path::absolute(target_directory().join(STEP))
+        .map_err(|error| Failures::one(STEP, target_directory().display(), error))?;
+    let _lock = output_lock(&output).map_err(|message| Failures::one(STEP, output.display(), message))?;
+    let mut made: BTreeMap<&Key, Result<Made, String>> = BTreeMap::new();
+    for key in archives.keys().filter(|key| options.names.is_empty() || asked.contains(*key)) {
+        made.insert(key, archive_make(&archives, key, &tools, &options, hashes.get(key), &output));
+    }
+    // Every archive is checked where it was made before any takes its place.
+    let checked: Vec<(&Key, Result<(), String>)> =
+        made.keys().map(|key| (*key, symbols_check(&archives, key, &made, &tools))).collect();
+    for (key, checked) in checked {
+        let place = format!("{} {}:", key.0, key.1);
+        let installed = output.join(&key.1).join(&key.0);
+        let result = match (made.remove(key), checked) {
+            (Some(Ok(made)), Ok(())) => archive_install(&made, &installed).map(|()| made),
+            (Some(Err(message)), _) | (_, Err(message)) => Err(message),
+            (None, Ok(())) => continue,
+        };
+        match result {
+            Ok(made) => {
+                stdout_write(STEP, &format!("{STEP} {place} {}\n", made.line))?;
+                hashes.insert(key.clone(), made.hash);
+            }
+            Err(message) => {
+                failures.push(STEP, &place, message);
+                if let Err(message) = directory_remove(&installed) {
+                    failures.push(STEP, &place, message);
+                }
+            }
+        }
+    }
+    if options.names.is_empty()
+        && let Err(message) = strays_remove(&archives, &output)
+    {
+        failures.push(STEP, output.display(), message);
     }
     if options.save {
         fs::write(HASHES_PATH, hashes_text(&hashes)).map_err(|error| Failures::one(STEP, HASHES_PATH, error))?;
@@ -161,15 +211,45 @@ pub fn archives_run(arguments: &[String]) -> Result<(), Failures> {
     failures.into_result()
 }
 
+/// The hashes name exactly what the `SOURCE`s build; one that `--save` is about to record may be missing.
+fn names_compare(archives: &Archives, hashes: &Hashes, save: bool) -> Failures {
+    let mut failures = Failures::default();
+    for (name, target) in hashes.keys().filter(|key| !archives.contains_key(*key)) {
+        failures.push(STEP, HASHES_PATH, format!("names `{name}` for {target}, which no `{SOURCE_FILE}` builds"));
+    }
+    for (name, target) in archives.keys().filter(|key| !save && !hashes.contains_key(*key)) {
+        failures.push(STEP, HASHES_PATH, format!("records no hash of `{name}` for {target}; --save records it"));
+    }
+    failures
+}
+
 // ----------------------------------------------------------------------------------------------------------- recipes
 
 /// The sets of each archive for each target, in the order of their directories.
-fn archives_group(recipes: Vec<Recipe>) -> BTreeMap<(String, String), Vec<Recipe>> {
-    let mut archives: BTreeMap<(String, String), Vec<Recipe>> = BTreeMap::new();
+fn archives_group(recipes: Vec<Recipe>) -> Archives {
+    let mut archives = Archives::new();
     for recipe in recipes {
         archives.entry((recipe.archive.clone(), recipe.target.clone())).or_default().push(recipe);
     }
     archives
+}
+
+/// The archive and every one it links, which always stand in one program with it.
+fn linked_list(archives: &Archives, key: &Key) -> Result<Vec<Key>, String> {
+    let mut linked = vec![key.clone()];
+    let mut next = 0;
+    while let Some(key) = linked.get(next).cloned() {
+        let recipes =
+            archives.get(&key).ok_or_else(|| format!("links `{}`, which no `{SOURCE_FILE}` builds", key.0))?;
+        for needed in recipes.iter().flat_map(|recipe| &recipe.archives) {
+            let needed = (needed.clone(), key.1.clone());
+            if !linked.contains(&needed) {
+                linked.push(needed);
+            }
+        }
+        next += 1;
+    }
+    Ok(linked)
 }
 
 /// Every library's recipes, one per target, by library and target. A vendored set without `[targets]`, headers alone,
@@ -270,7 +350,7 @@ fn rows_of<'table>(
 
 // ------------------------------------------------------------------------------------------------------------ hashes
 
-type Hashes = BTreeMap<String, BTreeMap<String, String>>;
+type Hashes = BTreeMap<Key, String>;
 
 fn hashes_read() -> Result<Hashes, Failures> {
     if !Path::new(HASHES_PATH).exists() {
@@ -283,7 +363,7 @@ fn hashes_read() -> Result<Hashes, Failures> {
             rows.as_table().ok_or_else(|| Failures::one(STEP, HASHES_PATH, format!("`{target}` is no table")))?;
         for name in rows.keys() {
             let hash = text_of(rows, name).map_err(|message| Failures::one(STEP, HASHES_PATH, message))?;
-            hashes.entry(target.clone()).or_default().insert(name.clone(), hash);
+            hashes.insert((name.clone(), target.clone()), hash);
         }
     }
     Ok(hashes)
@@ -293,9 +373,10 @@ fn hashes_text(hashes: &Hashes) -> String {
     let mut text =
         "# The xxh3-128 of every shipped archive per target, R-404, written by `cargo xtask archives --save`.\n"
             .to_owned();
-    for (target, rows) in hashes {
+    let targets: BTreeSet<&String> = hashes.keys().map(|(_, target)| target).collect();
+    for target in targets {
         let _ = write!(text, "\n[{target}]\n");
-        for (name, hash) in rows {
+        for ((name, _), hash) in hashes.iter().filter(|((_, built), _)| built == target) {
             let _ = writeln!(text, "{name} = \"{hash}\"");
         }
     }
@@ -304,85 +385,140 @@ fn hashes_text(hashes: &Hashes) -> String {
 
 // ------------------------------------------------------------------------------------------------------------- build
 
-/// Makes one library's archive under `output` and says what it did, or why it could not.
-fn archive_make(
-    recipes: &[Recipe],
-    tools: &Tools,
-    options: &Options,
-    hashes: &mut Hashes,
-    output: &Path,
-) -> Result<String, String> {
-    recipes.iter().try_for_each(trees_check)?;
-    let Recipe { archive, target, .. } = &recipes[0];
-    let directory = output.join(target).join(archive);
-    let archive_path = directory.join(format!("lib{archive}.a"));
-    let inputs_path = directory.join("inputs");
-    let inputs = inputs_hash(recipes, tools)?;
-    let recorded = hashes.get(target).and_then(|rows| rows.get(archive)).cloned();
-    if !options.check
-        && fs::read_to_string(&inputs_path).is_ok_and(|built| built == inputs)
-        && fs::read(&archive_path).is_ok_and(|bytes| Some(hash_text(&bytes)) == recorded)
-    {
-        return Ok("is built".to_owned());
-    }
-    let built = archive_build(recipes, tools, &output.join(BUILD_DIRECTORIES[0]))?;
-    if options.check && archive_build(recipes, tools, &output.join(BUILD_DIRECTORIES[1]))?.archive != built.archive {
-        return Err("two builds differ, so the compile reads something its inputs do not state".to_owned());
-    }
-    let hash = hash_text(&built.archive);
-    if options.save {
-        hashes.entry(target.clone()).or_default().insert(archive.clone(), hash.clone());
-    } else if recorded.as_ref() != Some(&hash) {
-        let recorded = recorded.as_deref().unwrap_or("no hash");
-        return Err(format!("hashes to {hash} and {HASHES_PATH} records {recorded}, R-404; --save records it"));
-    }
-    file_write(&archive_path, &built.archive)?;
-    file_write(&directory.join("link"), built.link.as_bytes())?;
-    file_write(&directory.join("licences.txt"), built.notices.as_bytes())?;
-    // Last, so a build that stopped half way is no build.
-    file_write(&inputs_path, inputs.as_bytes())?;
-    Ok(format!("{} bytes, {hash}", built.archive.len()))
+/// Two runs over one output would build in one directory; the second waits for the first.
+fn output_lock(output: &Path) -> Result<fs::File, String> {
+    let path = output.join(LOCK_FILE);
+    file_write(&path, b"")?;
+    let lock = fs::File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    lock.lock().map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(lock)
 }
 
-/// An archive and those it links always stand in one program, so no two of them may define one symbol, R-403.
-fn symbols_check(
-    archives: &BTreeMap<(String, String), Vec<Recipe>>,
-    archive: &str,
-    target: &str,
+/// Makes one library's archive, or finds it standing where `nya` links it, whole and of its inputs and its recorded
+/// hash; says why it could not.
+fn archive_make(
+    archives: &Archives,
+    key: &Key,
     tools: &Tools,
+    options: &Options,
+    recorded: Option<&String>,
     output: &Path,
-) -> Result<(), String> {
-    let mut linked = vec![archive.to_owned()];
-    let mut next = 0;
-    while let Some(name) = linked.get(next).cloned() {
-        let recipes = archives.get(&(name.clone(), target.to_owned()));
-        let recipes = recipes.ok_or_else(|| format!("links `{name}`, which no `{SOURCE_FILE}` builds"))?;
-        for needed in recipes.iter().flat_map(|recipe| &recipe.archives) {
-            if !linked.contains(needed) {
-                linked.push(needed.clone());
-            }
-        }
-        next += 1;
+) -> Result<Made, String> {
+    let recipes = &archives[key];
+    let directories = build_directories(recipes)?;
+    for directory in directories.values() {
+        let mut sets = archives.iter().filter(|((_, target), _)| *target == key.1).flat_map(|(_, sets)| sets);
+        let set = sets.find(|set| set.directory == *directory);
+        trees_check(set.ok_or_else(|| format!("{} pins no tree for {}", directory.display(), key.1))?)?;
     }
-    let mut owners: BTreeMap<String, &str> = BTreeMap::new();
-    for name in &linked {
-        let mut list = Command::new(tools.archiver.with_file_name("llvm-nm"));
-        list.args(["--defined-only", "--extern-only", "--no-weak", "--format=just-symbols"]);
-        let path = output.join(target).join(name).join(format!("lib{name}.a"));
-        for symbol in symbols_parse(&command_run(list.arg(path).env_clear())?) {
-            if let Some(owner) = owners.insert(symbol.to_owned(), name)
-                && owner != name
-            {
-                return Err(format!("`{owner}` and `{name}` both define `{symbol}` and are always linked together"));
+    let file = format!("lib{}.a", key.0);
+    let files = [
+        ("link", link_text(recipes)),
+        ("licences.txt", notices_text(recipes)?),
+        ("inputs", inputs_hash(&directories, tools)?),
+    ];
+    let installed = output.join(&key.1).join(&key.0);
+    if !options.check
+        && files.iter().all(|(name, text)| fs::read_to_string(installed.join(name)).is_ok_and(|found| found == *text))
+        && let Ok(bytes) = fs::read(installed.join(&file))
+        && recorded == Some(&hash_text(&bytes))
+    {
+        return Ok(Made { directory: installed, hash: hash_text(&bytes), line: "is built".to_owned() });
+    }
+    let built = archive_build(recipes, tools, &output.join(BUILD_DIRECTORIES[0]))?;
+    if options.check && archive_build(recipes, tools, &output.join(BUILD_DIRECTORIES[1]))? != built {
+        return Err("two builds differ, so the compile reads something its inputs do not state".to_owned());
+    }
+    let hash = hash_text(&built);
+    if !options.save && recorded != Some(&hash) {
+        let recorded = recorded.map_or("no hash", String::as_str);
+        return Err(format!("hashes to {hash} and {HASHES_PATH} records {recorded}, R-404; --save records it"));
+    }
+    let directory = output.join(MADE_DIRECTORY).join(&key.1).join(&key.0);
+    directory_remove(&directory)?;
+    file_write(&directory.join(file), &built)?;
+    for (name, text) in files {
+        file_write(&directory.join(name), text.as_bytes())?;
+    }
+    Ok(Made { directory, line: format!("{} bytes, {hash}", built.len()), hash })
+}
+
+/// Moves a made archive to where `nya` links it, whole.
+fn archive_install(made: &Made, installed: &Path) -> Result<(), String> {
+    if made.directory == installed {
+        return Ok(());
+    }
+    directory_remove(installed)?;
+    let parent = installed.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    fs::rename(&made.directory, installed).map_err(|error| format!("{}: {error}", installed.display()))
+}
+
+/// A library whose `SOURCE` is gone is shipped no more.
+fn strays_remove(archives: &Archives, output: &Path) -> Result<(), String> {
+    let targets: BTreeSet<&String> = archives.keys().map(|(_, target)| target).collect();
+    for target in targets {
+        let directory = output.join(target);
+        for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !archives.contains_key(&(name, target.clone())) {
+                directory_remove(&entry.path())?;
             }
         }
     }
     Ok(())
 }
 
-/// The symbols of `llvm-nm`'s list, without the line that names each member, `<member>:`, and the empty ones.
-fn symbols_parse(list: &str) -> impl Iterator<Item = &str> {
-    list.lines().filter(|line| !line.is_empty() && !line.ends_with(':'))
+/// An archive and those it links always stand in one program, so no two objects of them may define one symbol, R-403.
+fn symbols_check(
+    archives: &Archives,
+    key: &Key,
+    made: &BTreeMap<&Key, Result<Made, String>>,
+    tools: &Tools,
+) -> Result<(), String> {
+    let mut lists = Vec::new();
+    for linked in linked_list(archives, key)? {
+        let name = linked.0.clone();
+        let Some(Ok(made)) = made.get(&linked) else { return Err(format!("links `{name}`, which is not built")) };
+        let mut list = Command::new(tools.archiver.with_file_name("llvm-nm"));
+        list.args(["--defined-only", "--extern-only", "--no-weak", "--format=just-symbols"]);
+        let list = command_run(list.arg(made.directory.join(format!("lib{name}.a"))).env_clear())?;
+        lists.push((name, list));
+    }
+    symbols_compare(&lists)
+}
+
+/// Each symbol of the archives' lists, `(<archive>, <list>)`, has one object that defines it.
+fn symbols_compare(lists: &[(String, String)]) -> Result<(), String> {
+    let mut owners: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    for (archive, list) in lists {
+        for (object, symbol) in symbols_parse(list) {
+            match owners.insert(symbol, (archive, object)) {
+                Some((owner, first)) if owner == archive => {
+                    return Err(format!("`{first}` and `{object}` of `{archive}` both define `{symbol}`"));
+                }
+                Some((owner, _)) => {
+                    return Err(format!(
+                        "`{owner}` and `{archive}` both define `{symbol}` and are always linked together"
+                    ));
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each symbol of `llvm-nm`'s list with the object that defines it, which a line `<object>:` names before them.
+fn symbols_parse(list: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut object = "";
+    list.lines().filter(|line| !line.is_empty()).filter_map(move |line| match line.strip_suffix(':') {
+        Some(name) => {
+            object = name;
+            None
+        }
+        None => Some((object, line)),
+    })
 }
 
 /// Upstream's directories and files are the commit's, by git's own hashes of the index, and hold no change the index
@@ -411,11 +547,11 @@ fn trees_check(recipe: &Recipe) -> Result<(), String> {
     Ok(())
 }
 
-/// Everything the bytes depend on: the directories of the library and of what it includes, the flags of this file, and the tools, whose store paths
-/// hold their hashes.
-fn inputs_hash(recipes: &[Recipe], tools: &Tools) -> Result<String, String> {
+/// Everything the bytes depend on: the directories of the library and of what it includes, the flags of this file, and
+/// the tools, whose store paths hold their hashes.
+fn inputs_hash(directories: &BTreeMap<String, PathBuf>, tools: &Tools) -> Result<String, String> {
     let mut files = Vec::new();
-    for directory in build_directories(recipes)?.values() {
+    for directory in directories.values() {
         files_list(directory, &mut files)?;
     }
     files.sort();
@@ -451,7 +587,7 @@ fn build_directories(recipes: &[Recipe]) -> Result<BTreeMap<String, PathBuf>, St
     Ok(directories)
 }
 
-fn archive_build(recipes: &[Recipe], tools: &Tools, directory: &Path) -> Result<Built, String> {
+fn archive_build(recipes: &[Recipe], tools: &Tools, directory: &Path) -> Result<Vec<u8>, String> {
     directory_remove(directory)?;
     let tree = directory.join("tree");
     for (name, from) in build_directories(recipes)? {
@@ -494,9 +630,8 @@ fn archive_build(recipes: &[Recipe], tools: &Tools, directory: &Path) -> Result<
     archive.arg("rcsD").arg(&archive_path).args(&names);
     command_run(archive.env_clear().current_dir(&objects))?;
     let bytes = fs::read(&archive_path).map_err(|error| format!("{}: {error}", archive_path.display()))?;
-    let built = Built { archive: bytes, link: link_text(recipes), notices: notices_text(recipes)? };
     directory_remove(directory)?;
-    Ok(built)
+    Ok(bytes)
 }
 
 /// The compile's arguments but the source and the object. The headers' prefix is mapped away, so a file name in a
@@ -728,15 +863,58 @@ mod tests {
     }
 
     #[test]
-    fn symbols_parse_reads_the_names_alone() {
-        let symbols: Vec<&str> = symbols_parse("\nbox.o:\nbox_open\nbox_shut\n\nlid.o:\nlid\n").collect();
-        assert_eq!(symbols, ["box_open", "box_shut", "lid"]);
+    fn symbols_compare_names_who_defines_one_twice() {
+        let compare = |lists: &[(&str, &str)]| {
+            let lists: Vec<_> = lists.iter().map(|(name, list)| ((*name).to_owned(), (*list).to_owned())).collect();
+            symbols_compare(&lists)
+        };
+        let boxes = "\nbox.o:\nbox_open\nbox_shut\n\nlid.o:\nlid\n";
+        assert_eq!(compare(&[("box", boxes), ("lz4", "\nlz4.o:\nlz4\n")]), Ok(()));
+        let between = "`box` and `lz4` both define `lid` and are always linked together";
+        assert_eq!(compare(&[("box", boxes), ("lz4", "\nlz4.o:\nlid\n")]), Err(between.to_owned()));
+        let inside = "`box.o` and `lid.o` of `box` both define `lid`";
+        assert_eq!(compare(&[("box", "\nbox.o:\nlid\n\nlid.o:\nlid\n")]), Err(inside.to_owned()));
+    }
+
+    #[test]
+    fn linked_list_follows_what_an_archive_links() {
+        let mut archives = archives_group(vec![recipe(Path::new("vendor/box"))]);
+        let key = |name: &str| (name.to_owned(), "x86_64-linux-glibc".to_owned());
+        assert_eq!(linked_list(&archives, &key("box")), Err("links `lz4`, which no `SOURCE` builds".to_owned()));
+        archives.insert(key("lz4"), Vec::new());
+        assert_eq!(linked_list(&archives, &key("box")), Ok(vec![key("box"), key("lz4")]));
+    }
+
+    #[test]
+    fn names_compare_wants_a_hash_for_each_archive_and_no_other() {
+        let archives = archives_group(vec![recipe(Path::new("vendor/box"))]);
+        let key = |name: &str| (name.to_owned(), "x86_64-linux-glibc".to_owned());
+        let mut hashes = Hashes::from([(key("gone"), "00".to_owned())]);
+        assert_eq!(names_compare(&archives, &hashes, false).lines.len(), 2, "one unknown, one missing");
+        assert_eq!(names_compare(&archives, &hashes, true).lines.len(), 1, "--save records the missing one");
+        hashes = Hashes::from([(key("box"), "00".to_owned())]);
+        assert!(names_compare(&archives, &hashes, false).lines.is_empty());
+    }
+
+    #[test]
+    fn an_archive_takes_its_place_whole_and_one_without_a_source_leaves() {
+        let directory = fixture("install");
+        let made = Made { directory: directory.join("made"), hash: String::new(), line: String::new() };
+        file_write(&made.directory.join("libbox.a"), b"new").expect("the made archive writes");
+        let installed = directory.join("x86_64-linux-glibc/box");
+        file_write(&installed.join("left"), b"old").expect("the old archive writes");
+        file_write(&directory.join("x86_64-linux-glibc/gone/libgone.a"), b"old").expect("a stray writes");
+        archive_install(&made, &installed).expect("the archive moves");
+        strays_remove(&archives_group(vec![recipe(Path::new("vendor/box"))]), &directory).expect("the stray goes");
+        assert!(installed.join("libbox.a").exists() && !installed.join("left").exists());
+        assert!(!directory.join("x86_64-linux-glibc/gone").exists());
+        directory_remove(&directory).expect("the fixture goes");
     }
 
     #[test]
     fn hashes_text_is_read_back() {
         let mut hashes = Hashes::new();
-        hashes.entry("x86_64-linux-glibc".to_owned()).or_default().insert("box".to_owned(), "00ff".to_owned());
+        hashes.insert(("box".to_owned(), "x86_64-linux-glibc".to_owned()), "00ff".to_owned());
         let table: toml::Table = hashes_text(&hashes).parse().expect("the text is TOML");
         assert_eq!(table["x86_64-linux-glibc"]["box"].as_str(), Some("00ff"));
     }
