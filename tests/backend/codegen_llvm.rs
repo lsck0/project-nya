@@ -908,6 +908,28 @@ fn float_conversions_module() -> (Module, Vec<(String, Class, Class)>) {
     (module, conversions)
 }
 
+/// `Convert` from an integer to a float writes a check exactly where the float does not hold every value of the integer,
+/// each conversion alone in a module, so that no other row's trap stands in for a missing one.
+#[test]
+fn a_conversion_checks_exactly_the_integers_its_float_does_not_hold() {
+    let floats = [(Class::F16, 11), (Class::F32, 24), (Class::F64, 53)];
+    for &source in Class::INTEGERS {
+        for (target, exact_bits) in floats {
+            let mut rows = RowsModule { symbols: Symbols::default(), functions: Vec::new() };
+            rows.function("convert", &[Type::class(source)], Type::class(target), |builder, _| {
+                builder.unary(Opcode::Convert, Type::class(target), builder.parameter(0))
+            });
+            let module =
+                Module { name: "one".to_owned(), symbols: rows.symbols, functions: rows.functions, entry: None };
+            let row = format!("{} to {}", source.name(), target.name());
+            let object = module_generate(&Arc::new(module), &options_with_text());
+            let text = object.unwrap_or_else(|error| panic!("{row}: {error}")).text.expect("text was asked");
+            let magnitude_bits = source.bits() - u32::from(source.is_signed());
+            assert_eq!(text.contains("call void @llvm.trap()"), magnitude_bits > exact_bits, "{row}\n{text}");
+        }
+    }
+}
+
 /// What of one LLVM instruction FastISel does not select on every target: a 128-bit intrinsic, an `f16`, an atomic, the
 /// value of the loop LLVM may write for one, `%newloaded`, among them, a fused multiply-add and a call that replaces
 /// its frame. `is_unselected` adds the vectors, the conversions, `wasm64`'s `f64` compare and, off `x86_64`, the

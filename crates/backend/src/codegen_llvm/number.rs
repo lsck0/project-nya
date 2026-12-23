@@ -30,7 +30,12 @@ fn float_bits(class: Class, value: f64) -> u128 {
 
 /// Two to the bits an integer's magnitude has: one past its maximum.
 fn integer_limit(class: Class) -> f64 {
-    2f64.powi((class.bits() - u32::from(class.is_signed())) as i32)
+    2f64.powi(magnitude_bits(class) as i32)
+}
+
+/// The bits of an integer's magnitude: its width without the sign.
+fn magnitude_bits(class: Class) -> u32 {
+    class.bits() - u32::from(class.is_signed())
 }
 
 /// A conversion row between numbers of as many lanes, R-042; an LLVM type on the way may have wider lanes than any
@@ -55,7 +60,10 @@ pub(super) fn conversion_write(
             // An `f16` goes through `f32`, which holds every integer up to 2^24 and so every one an `f16` does.
             let wide = if target == Class::F16 { Class::F32 } else { target };
             let float = writer.integer_to_float(value, source.is_signed(), wide.bits())?;
-            if opcode == Opcode::Convert && source.bits() - u32::from(source.is_signed()) > precision(wide) {
+            if magnitude_bits(source) <= precision(target) {
+                return writer.float_resize(float, target.bits());
+            }
+            if opcode == Opcode::Convert && magnitude_bits(source) > precision(wide) {
                 let limit = float_bits(wide, integer_limit(source));
                 let limit = writer.splat_constant(source_type.with_lane(Lane::Float(wide.bits())), limit)?;
                 let past = writer.float_compare(FloatCompare::GreaterOrEqual, float, limit)?;
@@ -132,9 +140,8 @@ fn integer_saturate(
     [source, target]: [Class; 2],
 ) -> Result<ValueId, NativeError> {
     let (target_minimum, target_maximum) = integer_range(target);
-    let magnitude = |class: Class| class.bits() - u32::from(class.is_signed());
     let mut result = writer.integer_resize(value, target.bits(), source.is_signed())?;
-    if magnitude(source) > magnitude(target) {
+    if magnitude_bits(source) > magnitude_bits(target) {
         let greater = if source.is_signed() { Predicate::GreaterSigned } else { Predicate::GreaterUnsigned };
         let limit = writer.splat_constant(source_type, target_maximum)?;
         let above = writer.compare(greater, value, limit)?;
