@@ -361,7 +361,8 @@ tests = [{ test = "tests/frontend/check.rs::r049_struct_literal_names_every_fiel
 [R-050]
 tests = [
     { test = "tests/frontend/check.rs::r050_a_body_returns_only_through_return", phase = "P1a" },
-    { test = "tests/backend/lower.rs::r050_function_constants_return_only_through_return", phase = "P1a" },
+    { test = "tests/backend/lower.rs::r050_named_functions_at_file_scope_and_in_a_body_return_only_through_return", phase = "P1a" },
+    { test = "tests/backend/lower.rs::r050_function_constants_return_only_through_return", phase = "P3" },
 ]
 
 [R-051]
@@ -627,6 +628,7 @@ tests = [
 
 [R-102]
 tests = [
+    { test = "tests/frontend/check.rs::r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand", phase = "P1a" },
     { test = "tests/frontend/check.rs::r102_literal_takes_its_type_from_where_it_stands", phase = "P3" },
     { test = "tests/frontend/check.rs::r102_run_time_value_converts_into_a_distinct_type_only_in_its_module", phase = "P3" },
     { test = "tests/frontend/check.rs::r102_literal_without_expected_type_is_an_error_with_a_fix", phase = "P3" },
@@ -731,6 +733,7 @@ tests = [
 
 [R-118]
 tests = [
+    { test = "tests/frontend/check.rs::r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand", phase = "P1a" },
     { test = "tests/frontend/check.rs::r118_positional_literal_builds_arrays_slices_and_vectors_only", phase = "P3" },
     { test = "tests/frontend/check.rs::r118_union_values_are_variants_and_payload_variants_are_functions", phase = "P3" },
 ]
@@ -1732,7 +1735,10 @@ tests = [
 tests = [{ test = "tests/backend/lower.rs::r325_emitted_modules_carry_no_attribute_off_the_closed_list", phase = "P3" }]
 
 [R-326]
-tests = [{ test = "tests/backend/lower.rs::r326_evaluation_order_golden", phase = "P1a" }]
+tests = [
+    { test = "tests/backend/lower.rs::r326_core_evaluation_order_golden", phase = "P1a" },
+    { test = "tests/backend/lower.rs::r326_evaluation_order_golden", phase = "P3" },
+]
 
 [R-327]
 tests = [

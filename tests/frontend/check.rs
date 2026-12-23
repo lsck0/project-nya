@@ -5914,6 +5914,79 @@ const speed := fn(velocity: Velocity) -> u32 {
 };
 ";
 
+/// P1a's literals: named fields where a type is expected and after `T`, and variants with and without a payload.
+const LITERAL_DECLARATIONS: &str = "scope main;
+
+const Point := struct {
+    x: u32;
+    y: u32;
+};
+
+const Segment := struct {
+    start: Point;
+    end: Point;
+};
+
+const Sample := union {
+    idle;
+    counted: u32;
+    located: Point;
+};
+
+const sum := fn(point: Point) -> u32 {
+    return point.x + point.y;
+};
+
+const describe := fn(sample: Sample) {};
+";
+
+#[test]
+fn r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand() {
+    let placed = format!(
+        "{LITERAL_DECLARATIONS}
+const origin := fn() -> Point {{
+    return .{{ x = 0, y = 0 }};
+}};
+
+const idle := fn() -> Sample {{
+    return .idle;
+}};
+
+const drift := fn(x: u32) -> u32 {{
+    let mut point: Point = .{{ x = x, y = 2 }};
+    point = .{{ y = x, x = 1 }};
+    let segment: Segment = .{{ start = .{{ x = 1, y = 2 }}, end = point }};
+    let typed := Point.{{ x = 3, y = x }};
+    let mut sample: Sample = .idle;
+    sample = .counted(25);
+    describe(.idle);
+    describe(.counted(x));
+    describe(.located(.{{ x = 1, y = 2 }}));
+    return (sum(.{{ x = 4, y = 5 }}) + Point.{{ x = 6, y = 7 }}.x) + (sum(typed) + segment.end.y);
+}};
+"
+    );
+    source_checks_clean(
+        &placed,
+        "a declared type, an assignment, a field, a parameter, a payload, a return type and `T.{ ... }`",
+    );
+    for (statement, what) in [
+        ("let wrong: Point = .{ x = 1, y = 2, z = 3 };", "a declared type has no field z"),
+        ("let wrong := sum(.{ x = 1, y = 2, z = 3 });", "a parameter's type has no field z"),
+        ("let wrong := Point.{ x = 1, y = 2, z = 3 };", "the type written before the literal has no field z"),
+        ("let wrong: Point = .{ x = 1 };", "a literal names every field without a default, R-049"),
+        ("let wrong := Point.{ x = 1 };", "`T.{ ... }` names every field without a default, R-049"),
+        ("let wrong: Point = .{ x = 1, y = true };", "a field takes its own type"),
+        ("let wrong: Sample = .missing;", "the expected union has no variant missing"),
+        ("let wrong: Sample = .counted;", "a variant with a payload is not a value without it"),
+        ("let wrong: Sample = .idle(3);", "a variant without a payload takes none"),
+        ("let wrong: Sample = .counted(true);", "a payload takes the variant's type"),
+    ] {
+        let source = format!("{LITERAL_DECLARATIONS}\nconst drift := fn() {{\n    {statement}\n}};\n");
+        source_one_error_at(&source, "let wrong", what);
+    }
+}
+
 #[test]
 fn r102_literal_takes_its_type_from_where_it_stands() {
     let placed = format!(

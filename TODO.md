@@ -523,12 +523,6 @@ declaration's name is a `NameId` of the database's interner.
   Recommended: (a), since R-210 makes the case what a reader tells a type from a value by, which a lint left off
   would not keep; its gate test lands with the answer.
 
-- When `f32` and `f64` enter `std/core`. R-262 closes whole at P1a, and its gate test
-  `r262_decimal_floats_round_into_float_types_and_the_rest_are_exact_or_name_the_nearest` checks float literals into
-  `f32` and `f64` through `nya check`, but no phase says when the float types are declared and R-042's float semantics
-  are P3. Options: (a) P1a's checker gets `f32` and `f64` for literal checking only, float code generation at P3; (b)
-  R-262 split, its float clauses at P3 and that test retagged P3. Recommended: (a), checking a literal needs no float
-  code generation.
 - What R-262's "100,000 in magnitude" bounds: the written decimal exponent or the binary exponent of the exact
   rational. Options: (a) the written exponent, as a reader sees it; (b) the binary exponent, as the checker stores it.
   Recommended: (a). No gate test depends on it: P1a's uses 1e30000 within and 1e100001 past either reading.

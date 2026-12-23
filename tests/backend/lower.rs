@@ -75,6 +75,101 @@ fn assert_traps(run: &ProgramRun, source: &[u8], kind: &str, needle: &str, opera
 }
 
 #[test]
+fn r050_named_functions_at_file_scope_and_in_a_body_return_only_through_return() {
+    let source = "scope main;
+
+const parity := fn(value: u64) -> u64 {
+    return switch (value % 2) == 0 {
+        case true { 0 }
+        case false { 1 }
+    };
+};
+
+const main := fn() {
+    const double := fn(input: u64) -> u64 {
+        return input * 2;
+    };
+    decimal_put(double(21));
+    byte_put(32);
+    decimal_put(parity(7));
+    byte_put(32);
+    decimal_put(parity(8));
+    byte_put(10);
+};
+";
+    let (code, output) = program_run("r050_named_functions", source);
+    assert_eq!(code, 0, "the program builds and runs: {output:?}");
+    assert_eq!(
+        output, "42 1 0\n",
+        "a function named in a body and one whose `return` takes a `switch` give their values"
+    );
+}
+
+#[test]
+fn r326_core_evaluation_order_golden() {
+    let source = "scope main;
+
+const Cell := struct {
+    value: u64;
+};
+
+const Point := struct {
+    x: u64;
+    y: u64;
+};
+
+@c_import const calloc: fn(count: u64, size: u64) -> *mut Cell;
+
+const mark := fn(order: u64) -> u64 {
+    decimal_put(order);
+    byte_put(32);
+    return order;
+};
+
+const pair := fn(first: u64, second: u64) -> u64 {
+    return first + second;
+};
+
+const cell_at := fn(cell: *mut Cell, order: u64) -> *mut Cell {
+    let marked := mark(order);
+    return cell;
+};
+
+const main := fn() {
+    let sum := pair(mark(1), mark(2));
+    let total := mark(3) + mark(4);
+    let cell := calloc(1, 8);
+    cell_at(cell, 5).value = mark(6);
+    let point: Point = .{ y = mark(7), x = mark(8) };
+    let nested := pair(mark(9), pair(mark(10), mark(11)));
+    let height := Point.{ y = mark(12), x = mark(13) }.y;
+    byte_put(10);
+    decimal_put(sum);
+    byte_put(32);
+    decimal_put(total);
+    byte_put(32);
+    decimal_put(cell.value);
+    byte_put(32);
+    decimal_put(point.x);
+    byte_put(32);
+    decimal_put(point.y);
+    byte_put(32);
+    decimal_put(nested);
+    byte_put(32);
+    decimal_put(height);
+    byte_put(10);
+};
+";
+    let (code, output) = program_run("r326_core_evaluation_order", source);
+    assert_eq!(code, 0, "the program builds and runs: {output:?}");
+    assert_eq!(
+        output, "1 2 3 4 5 6 7 8 9 10 11 12 13 \n3 7 6 8 7 30 12\n",
+        "arguments, operands, a place before its value and a literal's fields, its type expected or written, evaluate left to right as \
+         written"
+    );
+}
+
+#[test]
 fn r050_function_constants_return_only_through_return() {
     let source = "scope main;
 
