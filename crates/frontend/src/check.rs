@@ -731,8 +731,8 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return type_body_build(db, declaration);
     }
-    let is_computed =
-        matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
+    let is_computed = signature.function().is_none()
+        && matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
     if is_computed && queries::needs_too_long(db, declaration) {
         let diagnostics = scopes::needs_diagnostics(db, declaration);
         return if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) };

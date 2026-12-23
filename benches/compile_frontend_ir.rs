@@ -35,6 +35,7 @@ fn input_prepare(name: &str) -> inputs::Measured {
 #[bench::precedence_table(args = ("precedence_table"), setup = input_prepare)]
 #[bench::check(args = ("check"), setup = input_prepare)]
 #[bench::check_literal(args = ("check_literal"), setup = input_prepare)]
+#[bench::names(args = ("names"), setup = input_prepare)]
 fn input(measured: inputs::Measured) -> inputs::Kept {
     measured()
 }

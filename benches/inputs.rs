@@ -78,12 +78,13 @@ pub const INPUTS: &[Input] = &[
         name: "check",
         run: check,
         prepare: None,
-        items: lines_count(HELLO)
-            + lines_count(CHECK_SCOPES)
-            + lines_count(CHECK_SHAPES)
-            + lines_count(STD_CORE)
-            + lines_count(STD_IO)
-            + lines_count(STD_META),
+        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
+    },
+    Input {
+        name: "names",
+        run: names,
+        prepare: None,
+        items: lines_count(NAMES_ROOT) + lines_count(NAMES_SHAPES) + NAMES_RING,
     },
     Input { name: "check_literal", run: check_literal, prepare: None, items: LITERAL_FIELD_COUNT },
 ];
@@ -774,13 +775,6 @@ const STD_CORE: &[u8] = include_bytes!("../std/core.nl");
 const STD_IO: &[u8] = include_bytes!("../std/io.nl");
 const STD_META: &[u8] = include_bytes!("../std/meta.nl");
 
-/// The check's root: hello and a directory under names of their own, and a constant of a body.
-const CHECK_ROOT: &str = "/project/scopes.nl";
-const CHECK_SCOPES: &[u8] =
-    b"scope scopes;\n\nconst hello := scope \"main\";\nconst .{ shapes = .{ area } } := scope \"parts\";\n\n\
-    const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n";
-const CHECK_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
-
 /// `files`, the first the root, and the checkout's `std/` loaded on `platform`, the simulated file system.
 fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8])]) -> frontend::loader::Loaded {
     let std =
@@ -794,48 +788,61 @@ fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8
     frontend::loader::load(platform, executor, layout, black_box(Path::new(files[0].0)))
 }
 
-/// Checks hello and a file naming it over the checkout's `std/` on the simulated file system: every declaration's
-/// signature and body, the prelude's hundreds of operators among them, then lowers each of the program's functions to
-/// nya IR as `nya check` does, through `function_code`, and once more into one module per file as `nya build` does.
+/// Checks hello over the checkout's `std/` on the simulated file system: every declaration's signature and body, the
+/// prelude's hundreds of operators among them, then lowers each of hello's functions to nya IR as `nya check` does,
+/// through `function_code`, and once more into one module per file as `nya build` does.
 pub fn check() {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let executor = ThreadExecutor::new(1);
-    let files = [(CHECK_ROOT, CHECK_SCOPES), (LOAD_ROOT, HELLO), ("/project/parts/shapes.nl", CHECK_SHAPES)];
-    let mut loaded = std_load(&platform, &executor, &files);
+    let mut loaded = std_load(&platform, &executor, &[(LOAD_ROOT, HELLO)]);
     loaded.database.code_hasher_install(lower::function_hash);
     let database = &loaded.database;
     for &file in database.files() {
-        assert!(database.file_check_diagnostics(file).is_empty(), "the program and std/ check clean");
+        assert!(database.file_check_diagnostics(file).is_empty(), "hello and std/ check clean");
     }
     database.check_count();
-    assert_eq!(database.functions_lower(), 4, "`main`, `io.print_line`, `twice` and `area` lower");
+    assert_eq!(database.functions_lower(), 2, "hello's `main` and `io.print_line` lower");
     for &file in database.files() {
-        let declarations = database.declarations(file).into_iter();
-        let inputs: Vec<_> = declarations.filter_map(|declaration| database.function_input(declaration)).collect();
+        let declarations = database.file_summary(file).declarations.clone();
+        let inputs: Vec<_> =
+            declarations.iter().filter_map(|&declaration| database.function_input(declaration)).collect();
         if !inputs.is_empty() {
             black_box(lower::module_lower(&database.scope_path(file), &inputs, None));
         }
     }
     black_box(loaded);
-    check_ring(&platform, &executor);
 }
 
-/// The constants of the check's cycle, more than `frontend::check::NEEDS_MAX`, so the search for it is measured.
-const CHECK_RING: usize = 300;
+// -------------------------------------------------------------------------------------------------------------- names
 
-/// Checks a program whose constants form one cycle, R-198: one search finds it, however long it is.
-fn check_ring(platform: &Platform, executor: &ThreadExecutor) {
-    let mut source = String::from("scope ring;\n\n");
-    for index in 0..CHECK_RING {
-        source.push_str(&format!("const c{index}: u32 = c{};\n", (index + 1) % CHECK_RING));
+const NAMES_ROOT: &[u8] = b"scope scopes;\n\nconst ring := scope \"ring\";\n\
+    const .{ shapes = .{ area } } := scope \"parts\";\n\n\
+    const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n";
+const NAMES_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
+/// The constants of the cycle, more than `frontend::check::NEEDS_MAX`, so the one search for it is measured.
+const NAMES_RING: u64 = 300;
+
+/// Checks what names cost apart from `std/`'s declarations: a file beside a directory's scope, a pattern's aliases, a
+/// body's constant and a file whose constants form one cycle, R-198, its one error.
+pub fn names() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let mut ring = String::from("scope ring;\n\n");
+    for index in 0..NAMES_RING {
+        ring.push_str(&format!("const c{index}: u32 = c{};\n", (index + 1) % NAMES_RING));
     }
-    let root = Path::new("/project/ring.nl");
-    assert!(platform.files.write(root, source.as_bytes()).is_ok(), "the simulated file system takes the cycle");
-    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
-    let loaded = frontend::loader::load(platform, executor, layout, black_box(root));
+    let files = [
+        ("/project/scopes.nl", NAMES_ROOT),
+        ("/project/ring.nl", ring.as_bytes()),
+        ("/project/parts/shapes.nl", NAMES_SHAPES),
+    ];
+    let loaded = std_load(&platform, &ThreadExecutor::new(1), &files);
     let database = &loaded.database;
     let errors: usize = database.files().iter().map(|&file| database.file_check_diagnostics(file).len()).sum();
-    assert_eq!(errors, 1, "a cycle is one error");
+    assert_eq!(errors, 1, "the cycle is the one error");
+    for declaration in database.declarations(loaded.files[0].file) {
+        black_box(database.function_input(declaration));
+    }
+    database.check_count();
     black_box(loaded);
 }
 

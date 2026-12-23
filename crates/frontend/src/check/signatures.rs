@@ -794,7 +794,8 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     if let (Some(primitive), Some(_), None) = (marks.primitive, function_type, value) {
         return Signature { kind: SignatureKind::Primitive(primitive), item: None, diagnostics: reader.diagnostics };
     }
-    let is_alias = declaration_kind(db, declaration) == Some(DeclarationKind::Alias);
+    let is_alias = value.is_some_and(|value| reader.view.kind(value) != NodeKind::Function)
+        && declaration_kind(db, declaration) == Some(DeclarationKind::Alias);
     let named_value = value.and_then(|value| path_names(&reader.view, value));
     let kind = match (function_type, value.map(|value| (value, reader.view.kind(value)))) {
         _ if is_alias => reader.alias_read(declaration, node),

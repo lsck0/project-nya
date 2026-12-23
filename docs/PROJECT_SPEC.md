@@ -6483,3 +6483,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   or a form is a chain of operands, as `case`'s is, so `let -1 := value` reads. The bound of `limit iterations` gives
   its type to each value of a block or `switch` that stands there, R-061. Rejected: the check in the fuzz target alone
   (no other test would meet it), and a count of drops at each place that drops one (a new place would forget it).
+  program, run only when some declaration cannot be computed. Names have a row of their own,
+  `[stage.names]`, its budget its first count, 56 807 198 instructions over a directory's scope, aliases, a body's
+  constant and a cycle of 300 constants, so the `check` row keeps its input and its budget.
