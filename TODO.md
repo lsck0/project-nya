@@ -197,6 +197,10 @@ error nodes and where the grammar still reads `5. and` as a member.
   of 21,716 jumps go to a block nothing else enters, 4,882 of them to the next one; 1,643 of 3,044 `phi`s have one
   value; a comparison is widened to its byte and compared with zero again before the branch that reads it; an index of
   zero still writes a `getelementptr`; and each checked operation adds a block for its trap, which C does not have.
+- Before a mode runs LLVM's passes, after the dump of `-compiler_dump llvm_passes`: tests of `nya`'s own output for a
+  function whose IR differs after them and for one missing on a side (`; none`, null), which `-O0` reaches neither of;
+  and inkwell 0.11.0's `run_passes`, which wraps the string of `LLVMGetErrorMessage` in an `LLVMString`, freed by
+  `LLVMDisposeMessage` and not `LLVMDisposeErrorMessage`, where the pipeline fails.
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
   `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
   change.
