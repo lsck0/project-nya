@@ -225,7 +225,7 @@ pub enum NativePlant {
 #[cfg(feature = "backend")]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Evaluation {
-    /// The macro use as written, `io.print_line`, or the constant evaluated, `TOTAL`.
+    /// The macro use as written, `io.println`, or the constant evaluated, `TOTAL`.
     pub name: String,
     /// The steps the interpreter charged to the evaluation's one step counter.
     pub interpreted_steps: u64,

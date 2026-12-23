@@ -1243,9 +1243,9 @@ fn r043_integer_widens_to_a_float_only_where_every_value_converts_exactly() {
 const CONVERT_HELPERS: &str = r#"
 const report := fn(holds: b8, text: String) {
     if holds {
-        io.print_line(text);
+        io.println(text);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -1544,10 +1544,10 @@ const main := fn() {
     let narrow: u32 = count();
     let wide: u64 = count();
     if narrow == 1 {
-        io.print_line("the u32 overload");
+        io.println("the u32 overload");
     }
     if wide == 2 {
-        io.print_line("the u64 overload");
+        io.println("the u64 overload");
     }
 };
 "#;

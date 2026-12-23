@@ -30,10 +30,10 @@ const LONG_AGO: &str = "@1000000000";
 
 /// Hello as `nya format` writes it, four spaces, R-004.
 const HELLO_FORMATTED: &str =
-    "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.print_line(\"hello, world\");\n};\n";
+    "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.println(\"hello, world\");\n};\n";
 /// Hello with its body unindented, which format on save indents.
 const HELLO_UNFORMATTED: &str =
-    "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\nio.print_line(\"hello, world\");\n};\n";
+    "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\nio.println(\"hello, world\");\n};\n";
 /// A program that waits ten minutes, so `nya watch` has a live program to patch.
 const WAITING: &str = "scope main;\n\n@c_import(.{ library = \"c\" })\nconst sleep: fn(seconds: u32) -> u32;\n\n\
                        const main := fn() {\n    sleep(600);\n};\n";

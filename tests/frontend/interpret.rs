@@ -357,9 +357,9 @@ const Walk := struct {
 
 const report := fn(passed: b8, name: String) {
     if passed {
-        io.print_line(name);
+        io.println(name);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -560,7 +560,7 @@ const PRINT_SOURCE: &[u8] = b"scope main;
 const io := scope \"std/io\";
 
 const greet := fn() -> u64 {
-    io.print_line(\"hello at compile time\");
+    io.println(\"hello at compile time\");
     return 1;
 };
 
@@ -589,7 +589,7 @@ fn r077_compile_time_call_reaching_platform_module_is_error_naming_call_path() {
     assert_eq!((code, diagnostics.len()), (1, 1), "a constant printing through std/io: {diagnostics:?}");
     assert_eq!(primary_position(&diagnostics[0]), (Some(10), Some(22)), "the error is at the compile time call");
     let text = diagnostic_text(&diagnostics[0]);
-    for name in ["greet", "print_line"] {
+    for name in ["greet", "println"] {
         assert!(text.contains(name), "the error names `{name}` on the call path: {text}");
     }
 }
@@ -641,16 +641,16 @@ const record_cells := fn(cells: u8[RECORD_SIZE]) -> u8[{cells}] {{
 const main := fn() {{
     let stride := meta.address(&RECORDS[1]) - meta.address(&RECORDS[0]);
     if stride == RECORD_SIZE {{
-        io.print_line(\"layout agrees\");
+        io.println(\"layout agrees\");
     }}
     if sine_bits(0.5) == SINE_BITS {{
-        io.print_line(\"sine agrees\");
+        io.println(\"sine agrees\");
     }}
     if FUSED_BITS == {FUSED_BITS:#x} and fused_bits(1.000244140625, 1.000244140625, -1.00048828125) == FUSED_BITS {{
-        io.print_line(\"fused once\");
+        io.println(\"fused once\");
     }}
     if SUBNORMAL_BITS == {SUBNORMAL_BITS:#x} and half_bits(1.17549435e-38) == SUBNORMAL_BITS {{
-        io.print_line(\"subnormal kept\");
+        io.println(\"subnormal kept\");
     }}
 }};
 "
@@ -838,7 +838,7 @@ const WARM_SUM := sum_below(HOT_SUM - 499999499990);
 
 const main := fn() {
     if HOT_SUM == 499999500000 and WARM_SUM == 45 {
-        io.print_line(\"sums equal\");
+        io.println(\"sums equal\");
     }
 };
 ";
@@ -906,7 +906,7 @@ const square_total := squares_sum(4);
 
 const main := fn() {
     let pair := Pair.{ first = 2, second = 3 };
-    io.print_line(f\"{pair.first + pair.second} {square_total}\");
+    io.println(f\"{pair.first + pair.second} {square_total}\");
 };
 ";
     let outcome = run_source("r074_derive", source, &[]);
@@ -932,7 +932,7 @@ const main := fn() {
     let mut numbers := Numbers.create(context.allocator);
     _ = numbers.push(bound);
     _ = numbers.push(extra.bound);
-    io.print_line(f\"{numbers.items.count} {numbers.items[0]} {numbers.items[1]} {bound}\");
+    io.println(f\"{numbers.items.count} {numbers.items[0]} {numbers.items[1]} {bound}\");
 };
 ";
     let outcome = run_source("r074_instance_and_scope", source, &[]);
@@ -962,7 +962,7 @@ const Wrapped := wrapper_make(u32);
 const main := fn() {
     let made: Wrapped = .{ value = 1 };
     let leaked: Inner = .{ value = 2 };
-    io.print_line(f\"{made.value + leaked.value}\");
+    io.println(f\"{made.value + leaked.value}\");
 };
 ";
     let outcome = check_source(source);
@@ -981,14 +981,14 @@ fn r078_compile_time_code_writing_output_is_an_error_at_the_constant() {
 const io := scope \"std/io\";
 
 const greet := fn() -> u32 {
-    io.print_line(\"compile time\");
+    io.println(\"compile time\");
     return 1;
 };
 
 const greeted := greet();
 
 const main := fn() {
-    io.print_line(f\"{greeted}\");
+    io.println(f\"{greeted}\");
 };
 ";
     let outcome = check_source(source);
@@ -1009,7 +1009,7 @@ const .{ file, io, meta } := scope \"std\";
 const settings := file.read_all(\"settings.txt\", meta.arena());
 
 const main := fn() {
-    io.print_line(\"started\");
+    io.println(\"started\");
 };
 ";
     let platform = crate::check::platform_with_std(Seed(0));
@@ -1033,7 +1033,7 @@ const io := scope \"std/io\";
 const started := context.clock.now();
 
 const main := fn() {
-    io.print_line(f\"{started}\");
+    io.println(f\"{started}\");
 };
 ";
     let outcome = check_source(source);
@@ -1055,7 +1055,7 @@ const key_draw := fn() -> u8 {
 const key := key_draw();
 
 const main := fn() {
-    io.print_line(f\"{key}\");
+    io.println(f\"{key}\");
 };
 ";
     let outcome = check_source(source);
@@ -1121,7 +1121,7 @@ fn r079_a_build_reading_build_metadata_reproduces_bit_for_bit_under_another_cloc
 const .{ build, io } := scope \"std\";
 
 const main := fn() {
-    io.print_line(f\"{build.metadata:?}\");
+    io.println(f\"{build.metadata:?}\");
 };
 ";
     let directory = case_write(&Platform::real(), "r079_metadata", &[("main.nl", source)]);

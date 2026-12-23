@@ -568,9 +568,9 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
     - Functions, R-219: a braceless function literal as a struct literal's field initializer. Recommended: allowed, the
       body ending at the `}` closing the literal, the misplaced-literal error at the literal's `fn`:
     ```nya
-    let options := Options.{ on_line = fn(line: String) io.print_line(line) };
+    let options := Options.{ on_line = fn(line: String) io.println(line) };
     ```
-    Alternatives: a field initializer takes only a braced body, `on_line = fn(line: String) { io.print_line(line); }`;
+    Alternatives: a field initializer takes only a braced body, `on_line = fn(line: String) { io.println(line); }`;
     or the braceless form only as a call's last argument.
     - Arrays, slices and loops, R-278: `..` alone and the open ranges outside an index. Recommended: separate types,
     `RangeFrom(T)`, `RangeTo(T)` and `RangeFull`, whose `(_[_])` overloads read the container's count; outside
@@ -604,7 +604,7 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
       `nya fmt`, `0XFF` read as `0xff`, `1E-9` as `1e-9`, which needs the token rule to take a sign after `E`; or
       uppercase prefixes accepted and `E` an error.
     - Expressions and literals, R-281: a lone `}` in an f-string. Recommended: text; only `{` opens a hole and `{{`
-      writes `{`: `io.print_line(f"a}b {x}");` prints `a}b 7`. Alternatives: `}}` writes `}` and a lone `}` is an error
+      writes `{`: `io.println(f"a}b {x}");` prints `a}b 7`. Alternatives: `}}` writes `}` and a lone `}` is an error
       at its byte, `f"{{{x}}}"` printing `{7}` (the porting-support gap below); or both `}` and `}}` write `}`.
     - Operators, R-270, R-269: a declared group on a mixfix operator with a trailing hole. Recommended: `@precedence`
     allowed there; after the fold a hole whose loosest operator is of a group not
@@ -686,8 +686,8 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
     - Porting support, R-281, R-195: the closing brace of an f-string. Recommended: `}}` writes `}` and a lone `}`
       outside a hole is an error at its byte, as Rust and Python, shared by every std literal:
     ```nya
-    io.print_line(f"{{{x}}}");    // x = 7 prints {7}
-    io.print_line(f"a}b");        // error at the `}`
+    io.println(f"{{{x}}}");    // x = 7 prints {7}
+    io.println(f"a}b");        // error at the `}`
     ```
     Alternatives: a lone `}` is text and `}}` writes `}}` (the R-281 gap above); or `}` and `}}` both write `}`.
 - What enforces the names' case of R-210: types in `PascalCase`, other constants `snake_case` or `SCREAMING_CASE`.
@@ -1322,6 +1322,10 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   should cover it. Until then R-200 stays as it is.
 
 ## Last stop
+
+2026-12-23: renamed `io.print_line` to `io.println` and the specs' `io.error_line` to `io.eprintln`, and added
+`io.print` to `std/io.nl`, the designer's answer, PROJECT_SPEC, Decisions, 2026-12-23; `io.eprint` and `io.eprintln`
+come at P8 with the rest of R-317.
 
 2026-12-23: gave nya IR's opcodes and their intrinsics one naming system with the precedence groups, the designer's
 answer, PROJECT_SPEC, Decisions, 2026-12-23: `subtract`, `bit_and`, `shift_left`, `equal`, `compare_less` and their

@@ -216,11 +216,11 @@ const SECOND := file.embed(\"data.txt\");
 
 const main := fn() {
     if FIRST.count == 5 and SECOND.count == 5 {
-        io.print_line(\"first bytes\");
+        io.println(\"first bytes\");
     } else if FIRST.count == 7 and SECOND.count == 7 {
-        io.print_line(\"changed bytes\");
+        io.println(\"changed bytes\");
     } else {
-        io.print_line(\"mixed bytes\");
+        io.println(\"mixed bytes\");
     }
 };
 ";

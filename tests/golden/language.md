@@ -63,7 +63,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -85,7 +85,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -109,7 +109,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("greetings");
+    io.println("greetings");
 };
 ```
 ```expected
@@ -157,7 +157,7 @@ const io := scope "std/io";
 scope main;
 
 const main := fn() {
-    io.print_line("late scope line");
+    io.println("late scope line");
 };
 ```
 ```expected
@@ -265,7 +265,7 @@ const double_of_two := fn() {
 };
 
 const main := fn() {
-    io.print_line(f"{checks.double(21)}");
+    io.println(f"{checks.double(21)}");
 };
 ```
 ```nya path=lib/checks.nl
@@ -302,7 +302,7 @@ const double_of_two := fn() {
 };
 
 const main := fn() {
-    io.print_line(f"{checks.double(21)}");
+    io.println(f"{checks.double(21)}");
 };
 ```
 ```nya path=lib/checks.nl
@@ -344,7 +344,7 @@ const SQUARES_TO_TEN := sum_of_squares(10);
 
 const main := fn() {
     let count: u64 = 10;
-    io.print_line(f"{SQUARES_TO_TEN} {sum_of_squares(count)}");
+    io.println(f"{SQUARES_TO_TEN} {sum_of_squares(count)}");
 };
 ```
 ```expected
@@ -451,7 +451,7 @@ const (twice {_}) := fn($body: meta.Code) -> meta.Code {
 
 const main := fn() {
     twice {
-        io.print_line("nya");
+        io.println("nya");
     }
 };
 ```
@@ -486,10 +486,10 @@ const (repeat _ {_}) := fn(count: u32, $body: meta.Code) -> meta.Code {
 const main := fn() {
     let empty: u32 = 0;
     repeat 2 {
-        io.print_line("tick");
+        io.println("tick");
     }
     repeat empty {
-        io.print_line("never");
+        io.println("never");
     }
 };
 ```
@@ -515,7 +515,7 @@ const meta := scope "std/meta";
 
 const expect := fn(condition: meta.Expression) {
     if not meta.value(b8, condition) {
-        io.print_line(f"expected: {meta.source(condition)}");
+        io.println(f"expected: {meta.source(condition)}");
     }
 };
 
@@ -555,7 +555,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("built by build.nl");
+    io.println("built by build.nl");
 };
 ```
 ```expected
@@ -593,7 +593,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("watched by build.nl");
+    io.println("watched by build.nl");
 };
 ```
 ```expected
@@ -631,7 +631,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("subscribed");
+    io.println("subscribed");
 };
 ```
 ```expected
@@ -673,7 +673,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("game");
+    io.println("game");
 };
 ```
 ```expected
@@ -695,7 +695,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let arguments := context.environment.arguments;
-    io.print_line(f"{arguments.count} arguments");
+    io.println(f"{arguments.count} arguments");
 };
 ```
 ```expected
@@ -718,7 +718,7 @@ const io := scope "std/io";
 const testing := scope "std/test";
 
 const main := fn() {
-    io.print_line(f"{context.environment.arguments.count} arguments");
+    io.println(f"{context.environment.arguments.count} arguments");
 };
 
 #test
@@ -756,7 +756,7 @@ const main := fn() {
     click();
     click();
     click();
-    io.print_line(f"clicks: {context.state.clicks}");
+    io.println(f"clicks: {context.state.clicks}");
 };
 ```
 ```expected
@@ -876,7 +876,7 @@ const main := fn() {
             return width * height;
         };
     };
-    io.print_line(f"floor: {geometry.area(4, 3)}");
+    io.println(f"floor: {geometry.area(4, 3)}");
 };
 ```
 ```expected
@@ -904,7 +904,7 @@ const main := fn() {
         };
     };
     let floor := geometry.area(4, 3);
-    io.print_line(f"floor: {floor}");
+    io.println(f"floor: {floor}");
 };
 ```
 ```expected
@@ -933,7 +933,7 @@ const main := fn() {
         };
     };
     const .{ area, perimeter = fence } := geometry;
-    io.print_line(f"area {area(4, 3)} fence {fence(4, 3)}");
+    io.println(f"area {area(4, 3)} fence {fence(4, 3)}");
 };
 ```
 ```expected
@@ -965,7 +965,7 @@ const main := fn() {
         pub const GREEN: u32 = 0x00FF00;
         pub const BLUE: u32 = 0x0000FF;
     };
-    io.print_line(f"{declaration_count(palette)} declarations");
+    io.println(f"{declaration_count(palette)} declarations");
 };
 ```
 ```expected
@@ -993,8 +993,8 @@ const lift := fn(M: fn(T: type) -> type, A: type) -> type {
 const main := fn() {
     let bound: lift(Option, u32) = 3;
     switch bound {
-        case .some(value) { io.print_line(f"some {value}"); }
-        case .none { io.print_line("none"); }
+        case .some(value) { io.println(f"some {value}"); }
+        case .none { io.println("none"); }
     }
 };
 ```
@@ -1025,7 +1025,7 @@ const apply_twice := fn(value: u32, function: fn(u32) -> u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{apply_twice(5, increment)}");
+    io.println(f"{apply_twice(5, increment)}");
 };
 ```
 ```expected
@@ -1054,7 +1054,7 @@ const main := fn() {
     let left: u32 = 2;
     let right: u32 = 3;
     let sum := (_ + _)(left, right);
-    io.print_line(f"{sum} {combine(4, 5, (_ * _))}");
+    io.println(f"{sum} {combine(4, 5, (_ * _))}");
 };
 ```
 ```expected
@@ -1077,7 +1077,7 @@ const io := scope "std/io";
 const figures := scope "lib/shapes";
 
 const main := fn() {
-    io.print_line(figures.greeting());
+    io.println(figures.greeting());
 };
 ```
 ```nya path=lib/shapes.nl
@@ -1107,7 +1107,7 @@ const io := scope "std/io";
 const shapes := scope "lib/shapes";
 
 const main := fn() {
-    io.print_line(shapes.secret());
+    io.println(shapes.secret());
 };
 ```
 ```nya path=lib/shapes.nl
@@ -1124,7 +1124,7 @@ pub const greeting := fn() -> String {
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:7:26
+- error main.nl:7:23
 ```
 
 ### Scope parameters set by a literal
@@ -1140,7 +1140,7 @@ const wide := scope "lib/pool"(.{ workers_max = 32 });
 const narrow := scope "lib/pool"(.{});
 
 const main := fn() {
-    io.print_line(f"{wide.capacity()} {narrow.capacity()}");
+    io.println(f"{wide.capacity()} {narrow.capacity()}");
 };
 ```
 ```nya path=lib/pool.nl
@@ -1170,7 +1170,7 @@ const io := scope "std/io";
 const pool := scope "lib/pool"(.{ workers_max = 0 });
 
 const main := fn() {
-    io.print_line(f"{pool.capacity()}");
+    io.println(f"{pool.capacity()}");
 };
 ```
 ```nya path=lib/pool.nl
@@ -1201,7 +1201,7 @@ const second := scope "lib/pool"(.{ workers_max = 4 });
 const main := fn() {
     let built := first.Pool.{};
     let pool: second.Pool = built;
-    io.print_line(f"{pool.workers}");
+    io.println(f"{pool.workers}");
 };
 ```
 ```nya path=lib/pool.nl
@@ -1234,7 +1234,7 @@ const second := scope "lib/pool"(.{ workers_max = 5 });
 const main := fn() {
     let built := first.Pool.{};
     let pool: second.Pool = built;
-    io.print_line(f"{pool.workers}");
+    io.println(f"{pool.workers}");
 };
 ```
 ```nya path=lib/pool.nl
@@ -1289,8 +1289,8 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
 
 const report := fn(checked: Validated(u32)) {
     switch checked {
-        case .valid(total) { io.print_line(f"sum {total}"); }
-        case .invalid(reason) { io.print_line(f"invalid: {reason}"); }
+        case .valid(total) { io.println(f"sum {total}"); }
+        case .invalid(reason) { io.println(f"invalid: {reason}"); }
     }
 };
 
@@ -1330,7 +1330,7 @@ const doubled := fn(key: u32) -> ?u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{doubled(1).or(0)} {doubled(5).or(0)}");
+    io.println(f"{doubled(1).or(0)} {doubled(5).or(0)}");
 };
 ```
 ```expected
@@ -1393,8 +1393,8 @@ const total := fn(key: u32) -> Result(u32, union { missing; }) {
 
 const report := fn(key: u32) {
     switch total(key) {
-        case .value(sum) { io.print_line(f"total {sum}"); }
-        case .error(_) { io.print_line("missing"); }
+        case .value(sum) { io.println(f"total {sum}"); }
+        case .error(_) { io.println("missing"); }
     }
 };
 
@@ -1443,7 +1443,7 @@ const main := fn() {
     let cake: Price = .{ cents = 400 };
     let mut total := coffee * 2;
     total += 3 * cake;
-    io.print_line(f"total {total.cents} cents");
+    io.println(f"total {total.cents} cents");
 };
 ```
 ```expected
@@ -1476,7 +1476,7 @@ const MASK := bin"11111111";
 
 const main := fn() {
     let flags := bin"1011";
-    io.print_line(f"{flags} {MASK}");
+    io.println(f"{flags} {MASK}");
 };
 ```
 ```expected
@@ -1505,12 +1505,12 @@ const Command := struct {
 
 #Command.{ name = "greet", summary = "say hello" }
 const command_greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 
 #Command.{ name = "part", summary = "say goodbye" }
 const command_part := fn() {
-    io.print_line("goodbye");
+    io.println("goodbye");
 };
 
 const COMMANDS := meta.tagged(Command);
@@ -1528,7 +1528,7 @@ const command_run := fn(name: String) -> b8 {
 const main := fn() {
     _ = command_run("part");
     if not command_run("dance") {
-        io.print_line("no command dance");
+        io.println("no command dance");
     }
 };
 ```
@@ -1555,7 +1555,7 @@ const Cents := distinct u32;
 
 const main := fn() {
     let price := Cents.(250) + Cents.(100);
-    io.print_line(f"{u32.(price)} cents");
+    io.println(f"{u32.(price)} cents");
 };
 ```
 ```expected
@@ -1624,7 +1624,7 @@ requires T: Weighted
 
 const main := fn() {
     let crates: Crate[3] = .{ .{ kilograms = 12 }, .{ kilograms = 40 }, .{ kilograms = 7 } };
-    io.print_line(f"heaviest {heaviest(crates[..])}");
+    io.println(f"heaviest {heaviest(crates[..])}");
 };
 ```
 ```expected
@@ -1704,10 +1704,10 @@ const main := fn() {
     let mut rat: Entity = .{ name = "rat", health = 12 };
     rat.damage(5);
     Entity.damage(&mut rat, 4);
-    io.print_line(f"{rat.name} {rat.health}");
+    io.println(f"{rat.name} {rat.health}");
     rat.damage(30);
     if not rat.is_alive() {
-        io.print_line(f"{rat.name} is gone");
+        io.println(f"{rat.name} is gone");
     }
 };
 ```
@@ -1758,7 +1758,7 @@ const main := fn() {
     };
     crowd[..].damage(5);
     crowd[0].damage(10);
-    io.print_line(f"{crowd[0].health} {crowd[1].health} {crowd[2].health}");
+    io.println(f"{crowd[0].health} {crowd[1].health} {crowd[2].health}");
 };
 ```
 ```expected
@@ -1804,9 +1804,9 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    defer io.print_line("first deferred, runs last");
-    defer io.print_line("second deferred, runs first");
-    io.print_line("body");
+    defer io.println("first deferred, runs last");
+    defer io.println("second deferred, runs first");
+    io.println("body");
 };
 ```
 ```expected
@@ -1830,7 +1830,7 @@ scope main;
 const io := scope "std/io";
 
 const open_door := fn(turns: u32) -> String {
-    defer io.print_line("door handle released");
+    defer io.println("door handle released");
     if turns == 0 {
         return "locked";
     }
@@ -1838,8 +1838,8 @@ const open_door := fn(turns: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(open_door(0));
-    io.print_line(open_door(1));
+    io.println(open_door(0));
+    io.println(open_door(1));
 };
 ```
 ```expected
@@ -1864,8 +1864,8 @@ scope main;
 const io := scope "std/io";
 
 const reserve := fn(seats: u32) -> Result(u32, union { full; }) {
-    io.print_line("seat held");
-    defer(.error) io.print_line("seat released");
+    io.println("seat held");
+    defer(.error) io.println("seat released");
     if seats > 4 {
         return .error(.full);
     }
@@ -2019,9 +2019,9 @@ const main := fn() {
     let default_rat := spawn(.{});
     let bat := spawn("bat");
     let boss := spawn(.{ name = "ogre", health = 200 });
-    io.print_line(f"{default_rat.name} {default_rat.health}");
-    io.print_line(f"{bat.name} {bat.health}");
-    io.print_line(f"{boss.name} {boss.health}");
+    io.println(f"{default_rat.name} {default_rat.health}");
+    io.println(f"{bat.name} {bat.health}");
+    io.println(f"{boss.name} {boss.health}");
 };
 ```
 ```expected
@@ -2055,7 +2055,7 @@ const answer := fn() -> String {
 const main := fn() {
     let number: u32 = answer();
     let words: String = answer();
-    io.print_line(f"{number} {words}");
+    io.println(f"{number} {words}");
 };
 ```
 ```expected
@@ -2156,8 +2156,8 @@ const show := fn(value: u64) -> String {
 const main := fn() {
     let wide: u64 = 7;
     let narrow: u32 = 7;
-    io.print_line(show(wide));
-    io.print_line(show(narrow));
+    io.println(show(wide));
+    io.println(show(narrow));
 };
 ```
 ```expected
@@ -2189,13 +2189,13 @@ const show := fn(value: u64) -> String {
 
 const main := fn() {
     let small: u8 = 7;
-    io.print_line(show(small));
+    io.println(show(small));
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:15:19
+- error main.nl:15:16
 ```
 
 ### A default evaluated at the call site
@@ -2221,9 +2221,9 @@ const Entity.heal := fn(entity: *mut Entity, amount: u32 = HEALTH_MAX - entity.h
 const main := fn() {
     let mut hero: Entity = .{ health = 40 };
     hero.heal(5);
-    io.print_line(f"{hero.health}");
+    io.println(f"{hero.health}");
     hero.heal();
-    io.print_line(f"{hero.health}");
+    io.println(f"{hero.health}");
 };
 ```
 ```expected
@@ -2246,12 +2246,12 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn(name: String) {
-    io.print_line(name);
+    io.println(name);
 };
 
 const greet := fn(name: String, times: u32 = 1) {
     for _ in 0..times {
-        io.print_line(name);
+        io.println(name);
     }
 };
 
@@ -2306,7 +2306,7 @@ requires count > 0
 
 const main := fn() {
     let count: u64 = 0;
-    io.print_line(f"average {average(90, count)}");
+    io.println(f"average {average(90, count)}");
 };
 ```
 ```expected
@@ -2332,14 +2332,14 @@ requires count > 0
 
 const main := fn() {
     let count: u64 = 0;
-    io.print_line(f"average {average(90, count)}");
+    io.println(f"average {average(90, count)}");
 };
 ```
 ```expected
 exit: 101
 stdout:
 stderr:
-| trap: predicate at main.nl:13:30
+| trap: predicate at main.nl:13:27
 | ...
 diagnostics:
 ```
@@ -2362,7 +2362,7 @@ requires count > 0
 
 const main := fn() {
     let count: u64 = 3;
-    io.print_line(f"average {average(90, count)}");
+    io.println(f"average {average(90, count)}");
 };
 ```
 ```expected
@@ -2465,7 +2465,7 @@ requires low <= high and low <= clamped and clamped <= high
 };
 
 const main := fn() {
-    io.print_line(f"{clamp(5, 0, 10)} {clamp(50, 0, 10)} {clamp(-7, 0, 10)}");
+    io.println(f"{clamp(5, 0, 10)} {clamp(50, 0, 10)} {clamp(-7, 0, 10)}");
 };
 ```
 ```expected
@@ -2496,8 +2496,8 @@ requires low <= high and low <= clamped and clamped <= high
 };
 
 const main := fn() {
-    io.print_line(f"{clamp(5, 0, 10)}");
-    io.print_line(f"{clamp(50, 0, 10)}");
+    io.println(f"{clamp(5, 0, 10)}");
+    io.println(f"{clamp(50, 0, 10)}");
 };
 ```
 ```expected
@@ -2607,9 +2607,9 @@ const load := fn(slot: u32) -> Result(u32, union { save_missing: SaveMissing; })
 
 const main := fn() -> Result(void, union { save_missing: SaveMissing; }) {
     let level := load(1)!;
-    io.print_line(f"level {level}");
+    io.println(f"level {level}");
     let lost := load(7)!;
-    io.print_line(f"level {lost}");
+    io.println(f"level {lost}");
 };
 ```
 ```expected
@@ -2639,9 +2639,9 @@ const verify := fn(checksum: u32) -> Result(void, union { corrupt; }) {
 };
 
 const main := fn() -> Result(void, union { corrupt; }) {
-    io.print_line("verifying");
+    io.println("verifying");
     verify(7)!;
-    io.print_line("verified");
+    io.println("verified");
 };
 ```
 ```expected
@@ -2667,8 +2667,8 @@ const error := scope "std/error";
 const process := scope "std/process";
 
 const main := fn() -> Result(process.Exit, error.Error) {
-    defer io.print_line("cleanup ran");
-    io.print_line("leaving with 3");
+    defer io.println("cleanup ran");
+    io.println("leaving with 3");
     return process.Exit.(3);
 };
 ```
@@ -2782,7 +2782,7 @@ scope main;
 const io := scope "std/io";
 
 const log_line := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 
 const check_slot := fn(slot: u32) -> Result(void, union { out_of_range; }) {
@@ -2794,8 +2794,8 @@ const check_slot := fn(slot: u32) -> Result(void, union { out_of_range; }) {
 
 const report := fn(slot: u32) {
     switch check_slot(slot) {
-        case .value(_) { io.print_line("success"); }
-        case .error(_) { io.print_line("failure"); }
+        case .value(_) { io.println("success"); }
+        case .error(_) { io.println("failure"); }
     }
 };
 
@@ -2873,8 +2873,8 @@ const Direction.label := fn(direction: Direction) -> String {
 
 const main := fn() {
     let heading: Direction = .west;
-    io.print_line(heading.turn_right().label());
-    io.print_line(heading.turn_right().turn_right().label());
+    io.println(heading.turn_right().label());
+    io.println(heading.turn_right().turn_right().label());
 };
 ```
 ```expected
@@ -2928,9 +2928,9 @@ const describe := fn(parent: ?*Node) -> String {
 
 const main := fn() {
     let trunk: Node = .{ label = "trunk" };
-    io.print_line(describe(&trunk));
-    io.print_line(describe(.none));
-    io.print_line(describe(meta.zero(?*Node)));
+    io.println(describe(&trunk));
+    io.println(describe(.none));
+    io.println(describe(meta.zero(?*Node)));
 };
 ```
 ```expected
@@ -2955,8 +2955,8 @@ const io := scope "std/io";
 
 const describe := fn(bound: ?u32) {
     switch bound {
-        case .some(value) { io.print_line(f"some {value}"); }
-        case .none { io.print_line("none"); }
+        case .some(value) { io.println(f"some {value}"); }
+        case .none { io.println("none"); }
     }
 };
 
@@ -3013,7 +3013,7 @@ const inventory := scope "lib/inventory";
 const main := fn() {
     let mut sword: inventory.Item = .{ name = "sword", weight = 3 };
     sword.weight += 2;
-    io.print_line(f"{sword.name} {sword.weight}");
+    io.println(f"{sword.name} {sword.weight}");
 };
 ```
 ```nya path=lib/inventory.nl
@@ -3129,7 +3129,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -3150,7 +3150,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -3169,7 +3169,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -3232,7 +3232,7 @@ const Pack.add := fn(pack: *mut Pack, name: String, weight: u32) -> Result(void,
 
 const main := fn() {
     let mut pack: Pack = .{};
-    defer io.print_line(f"packed {pack.count} items, {pack.load} kg");
+    defer io.println(f"packed {pack.count} items, {pack.load} kg");
     let haul: Item[3] = .{
         .{ name = "rope", weight = 4 },
         .{ name = "anvil", weight = 30 },
@@ -3240,8 +3240,8 @@ const main := fn() {
     };
     for item in haul[..] {
         switch pack.add(item) {
-            case .value(_) { io.print_line(f"took {item.name}"); }
-            case .error(.too_heavy(weight)) { io.print_line(f"left {item.name} ({weight} kg)"); }
+            case .value(_) { io.println(f"took {item.name}"); }
+            case .error(.too_heavy(weight)) { io.println(f"left {item.name} ({weight} kg)"); }
         }
     }
     _ = pack.add("map", 1);
@@ -3293,7 +3293,7 @@ const main := fn() -> Result(void, union { bad_number: BadNumber; }) {
     for argument in context.environment.arguments {
         sum += number_parse(argument)!;
     }
-    io.print_line(f"sum {sum}");
+    io.println(f"sum {sum}");
 };
 ```
 ```expected
@@ -3339,7 +3339,7 @@ const main := fn() -> Result(void, union { bad_number: BadNumber; }) {
     for argument in context.environment.arguments {
         sum += number_parse(argument)!;
     }
-    io.print_line(f"sum {sum}");
+    io.println(f"sum {sum}");
 };
 ```
 ```expected
@@ -3368,7 +3368,7 @@ const bit := fn($text: String) -> u32 {
 
 const main := fn() {
     let value := bit"2";
-    io.print_line(f"{value}");
+    io.println(f"{value}");
 };
 ```
 ```expected
@@ -3428,7 +3428,7 @@ const Settings := struct {
 const settings_default := meta.scope_make(meta.fields(Settings) |> iter.map(fn(field) (field.name, field.default)));
 
 const main := fn() {
-    io.print_line(f"{settings_default.width}x{settings_default.height}");
+    io.println(f"{settings_default.width}x{settings_default.height}");
 };
 ```
 ```expected
@@ -3464,7 +3464,7 @@ const Bullets := meta.soa(Bullet);
 
 const main := fn() {
     let ranged: RangedSettings = .{ volume = 3 };
-    io.print_line(f"{ranged.volume}");
+    io.println(f"{ranged.volume}");
 };
 ```
 ```expected
@@ -3532,7 +3532,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("scope line first");
+    io.println("scope line first");
 };
 ```
 ```expected
@@ -3557,7 +3557,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("documented");
+    io.println("documented");
 };
 ```
 ```expected
@@ -3577,7 +3577,7 @@ A file with no scope line is the error coded N0001.
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("no scope line");
+    io.println("no scope line");
 };
 ```
 ```expected
@@ -3599,7 +3599,7 @@ The missing line is reported where the first declaration stands, below the comme
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("no scope line");
+    io.println("no scope line");
 };
 ```
 ```expected
@@ -3622,7 +3622,7 @@ const io := scope "std/io";
 const util := scope "util";
 
 const main := fn() {
-    io.print_line(util.label());
+    io.println(util.label());
 };
 ```
 ```nya path=util.nl
@@ -3648,7 +3648,7 @@ const io := scope "std/io";
 scope main;
 
 const main := fn() {
-    io.print_line("late scope line");
+    io.println("late scope line");
 };
 ```
 ```expected
@@ -3671,7 +3671,7 @@ const io := scope "std/io";
 const config := scope "config";
 
 const main := fn() {
-    io.print_line(config.name());
+    io.println(config.name());
 };
 ```
 ```nya path=config.nl
@@ -3708,7 +3708,7 @@ const Window := struct {
 const WINDOW := serde.nc_parse(Window, file.embed("window.nc"), meta.arena())!;
 
 const main := fn() {
-    io.print_line(f"{WINDOW.width}x{WINDOW.height}");
+    io.println(f"{WINDOW.width}x{WINDOW.height}");
 };
 ```
 ```nc path=window.nc
@@ -3736,7 +3736,7 @@ const io := scope "std/io";
 const text_tools := scope "lib/text_tools";
 
 const main := fn() {
-    io.print_line(text_tools.banner());
+    io.println(text_tools.banner());
 };
 ```
 ```nya path=lib/text_tools.nl
@@ -3766,7 +3766,7 @@ const io := scope "std/io";
 const util := scope "util";
 
 const main := fn() {
-    io.print_line(util.label());
+    io.println(util.label());
 };
 ```
 ```nya path=util.nl
@@ -3796,7 +3796,7 @@ const io := scope "std/io";
 const util := scope "util";
 
 const main := fn() {
-    io.print_line(util.label());
+    io.println(util.label());
 };
 ```
 ```nya path=util.nl
@@ -3838,7 +3838,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("game");
+    io.println("game");
 };
 ```
 ```expected
@@ -3881,7 +3881,7 @@ const console := scope "std/io";
 const greetings := scope "lib/hello";
 
 const main := fn() {
-    console.print_line(greetings.text());
+    console.println(greetings.text());
 };
 ```
 ```nya path=lib/hello.nl
@@ -3911,8 +3911,8 @@ const io := scope "std/io";
 const output := scope "std/io";
 
 const main := fn() {
-    io.print_line("first");
-    output.print_line("second");
+    io.println("first");
+    output.println("second");
 };
 ```
 ```expected
@@ -3942,7 +3942,7 @@ const main := fn() {
     };
     const .{ area } := geometry;
     let floor := area(4, 2.5);
-    io.print_line(f"floor: {floor}");
+    io.println(f"floor: {floor}");
 };
 ```
 ```expected
@@ -3969,8 +3969,8 @@ const units := scope {
 };
 
 const main := fn() {
-    io.print_line(f"{units.METERS_PER_KILOMETER} m per km");
-    io.print_line(f"{units.SECONDS_PER_MINUTE} s per min");
+    io.println(f"{units.METERS_PER_KILOMETER} m per km");
+    io.println(f"{units.SECONDS_PER_MINUTE} s per min");
 };
 ```
 ```expected
@@ -4003,7 +4003,7 @@ const units := scope {
 };
 
 const main := fn() {
-    io.print_line(units.name());
+    io.println(units.name());
 };
 ```
 ```expected
@@ -4034,8 +4034,8 @@ const greetings := scope {
 };
 
 const main := fn() {
-    io.print_line(greetings.open());
-    io.print_line(greetings.secret());
+    io.println(greetings.open());
+    io.println(greetings.secret());
 };
 ```
 ```expected
@@ -4043,7 +4043,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:16:29
+- error main.nl:16:26
 ```
 
 ### Scope parameters set by the importer
@@ -4058,7 +4058,7 @@ const io := scope "std/io";
 const pool := scope "pool"(.{ workers_max = 32 });
 
 const main := fn() {
-    io.print_line(f"workers: {pool.worker_count()}");
+    io.println(f"workers: {pool.worker_count()}");
 };
 ```
 ```nya path=pool.nl
@@ -4088,7 +4088,7 @@ const io := scope "std/io";
 const pool := scope "pool"(.{});
 
 const main := fn() {
-    io.print_line(f"workers: {pool.worker_count()}");
+    io.println(f"workers: {pool.worker_count()}");
 };
 ```
 ```nya path=pool.nl
@@ -4118,7 +4118,7 @@ const io := scope "std/io";
 const grid := scope "grid"(.{ height = 10 });
 
 const main := fn() {
-    io.print_line(f"cells: {grid.cell_count()}");
+    io.println(f"cells: {grid.cell_count()}");
 };
 ```
 ```nya path=grid.nl
@@ -4148,7 +4148,7 @@ const io := scope "std/io";
 const buffer := scope "buffer"(.{ slots = 32 });
 
 const main := fn() {
-    io.print_line(f"capacity: {buffer.CAPACITY}");
+    io.println(f"capacity: {buffer.CAPACITY}");
 };
 ```
 ```nya path=buffer.nl
@@ -4176,7 +4176,7 @@ const io := scope "std/io";
 const pool := scope "pool"(.{ workers_max = 0 });
 
 const main := fn() {
-    io.print_line("unreachable");
+    io.println("unreachable");
     let count := pool.worker_count();
 };
 ```
@@ -4207,7 +4207,7 @@ const io := scope "std/io";
 const grid := scope "grid"(.{ width = 1, height = 64 });
 
 const main := fn() {
-    io.print_line(f"cells: {grid.cell_count()}");
+    io.println(f"cells: {grid.cell_count()}");
 };
 ```
 ```nya path=grid.nl
@@ -4237,7 +4237,7 @@ const io := scope "std/io";
 const grid := scope "grid"(.{ height = 65 });
 
 const main := fn() {
-    io.print_line("unreachable");
+    io.println("unreachable");
     let cells := grid.cell_count();
 };
 ```
@@ -4268,7 +4268,7 @@ const io := scope "std/io";
 const grid := scope "grid"(.{});
 
 const main := fn() {
-    io.print_line(f"cells: {grid.cell_count()}");
+    io.println(f"cells: {grid.cell_count()}");
 };
 ```
 ```nya path=grid.nl
@@ -4298,7 +4298,7 @@ const io := scope "std/io";
 const ring := scope "ring"(.{});
 
 const main := fn() {
-    io.print_line("unreachable");
+    io.println("unreachable");
     let size := ring.size();
 };
 ```
@@ -4329,7 +4329,7 @@ const io := scope "std/io";
 const pool := scope "pool"(.{ worker_max = 3 });
 
 const main := fn() {
-    io.print_line("unreachable");
+    io.println("unreachable");
     let count := pool.worker_count();
 };
 ```
@@ -4360,7 +4360,7 @@ const io := scope "std/io";
 const pool := scope "pool"(.{ workers_max = "many" });
 
 const main := fn() {
-    io.print_line("unreachable");
+    io.println("unreachable");
     let count := pool.worker_count();
 };
 ```
@@ -4394,7 +4394,7 @@ const second := scope "counter"(.{ start = 5 });
 const main := fn() {
     let made := first.make();
     let value := second.read(made);
-    io.print_line(f"value: {value}");
+    io.println(f"value: {value}");
 };
 ```
 ```nya path=counter.nl
@@ -4435,7 +4435,7 @@ const second := scope "counter"(.{ start = 0 });
 const main := fn() {
     let made := first.make();
     let value := second.read(made);
-    io.print_line(f"value: {value}");
+    io.println(f"value: {value}");
 };
 ```
 ```nya path=counter.nl
@@ -4476,7 +4476,7 @@ const second := scope "counter"(.{ start = 6 });
 const main := fn() {
     let made := first.make();
     let value := second.read(made);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```nya path=counter.nl
@@ -4519,7 +4519,7 @@ const declaration_count := fn($s: scope) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{declaration_count(palette)} colours");
+    io.println(f"{declaration_count(palette)} colours");
 };
 ```
 ```nya path=palette.nl
@@ -4558,8 +4558,8 @@ const meta := scope "std/meta";
 const palette := scope "palette";
 
 const main := fn() {
-    io.print_line(f"{meta.declarations(palette).count} outside");
-    io.print_line(f"{palette.own_count()} inside");
+    io.println(f"{meta.declarations(palette).count} outside");
+    io.println(f"{palette.own_count()} inside");
 };
 ```
 ```nya path=palette.nl
@@ -4605,7 +4605,7 @@ const config := scope "config"(.{ level = 2 });
 const report := scope "report";
 
 const main := fn() {
-    io.print_line(f"main sees level {config.current()}");
+    io.println(f"main sees level {config.current()}");
     report.show();
 };
 ```
@@ -4616,7 +4616,7 @@ const io := scope "std/io";
 const config := scope "config"(.{ level = 2 });
 
 pub const show := fn() {
-    io.print_line(f"report sees level {config.current()}");
+    io.println(f"report sees level {config.current()}");
 };
 ```
 ```nya path=config.nl
@@ -4649,7 +4649,7 @@ const config := scope "config"(.{});
 const same_config := scope "config"(.{ level = 1 });
 
 const main := fn() {
-    io.print_line(f"{config.current()} and {same_config.current()}");
+    io.println(f"{config.current()} and {same_config.current()}");
 };
 ```
 ```nya path=config.nl
@@ -4681,7 +4681,7 @@ const config := scope "config"(.{ level = 2 });
 const other_config := scope "config"(.{ level = 3 });
 
 const main := fn() {
-    io.print_line("unreachable");
+    io.println("unreachable");
     let first_level := config.current();
     let second_level := other_config.current();
 };
@@ -4714,7 +4714,7 @@ const io := scope "std/io";
 const strings := scope "lib/strings";
 
 const main := fn() {
-    io.print_line(strings.greeting());
+    io.println(strings.greeting());
 };
 ```
 ```nya path=lib/strings.nl
@@ -4744,7 +4744,7 @@ const io := scope "std/io";
 const strings := scope "lib/strings.nl";
 
 const main := fn() {
-    io.print_line(strings.greeting());
+    io.println(strings.greeting());
 };
 ```
 ```nya path=lib/strings.nl
@@ -4774,7 +4774,7 @@ const io := scope "std/io";
 const missing := scope "lib/nowhere";
 
 const main := fn() {
-    io.print_line(missing.greeting());
+    io.println(missing.greeting());
 };
 ```
 ```expected
@@ -4797,7 +4797,7 @@ const io := scope "std/io";
 const outer := scope "lib/outer";
 
 const main := fn() {
-    io.print_line(outer.describe());
+    io.println(outer.describe());
 };
 ```
 ```nya path=lib/outer.nl
@@ -4839,10 +4839,10 @@ const lpt10 := scope "lpt10";
 const console := scope "console";
 
 const main := fn() {
-    io.print_line(level_1.name());
-    io.print_line(com0.name());
-    io.print_line(lpt10.name());
-    io.print_line(console.name());
+    io.println(level_1.name());
+    io.println(com0.name());
+    io.println(lpt10.name());
+    io.println(console.name());
 };
 ```
 ```nya path=game_data/level_1.nl
@@ -4896,7 +4896,7 @@ const io := scope "std/io";
 const level_1 := scope "game-data/level_1";
 
 const main := fn() {
-    io.print_line(level_1.name());
+    io.println(level_1.name());
 };
 ```
 ```nya path=game-data/level_1.nl
@@ -4926,7 +4926,7 @@ const io := scope "std/io";
 const notes := scope "notes.old";
 
 const main := fn() {
-    io.print_line(notes.name());
+    io.println(notes.name());
 };
 ```
 ```nya path=notes.old.nl
@@ -4956,7 +4956,7 @@ const io := scope "std/io";
 const util := scope "Util";
 
 const main := fn() {
-    io.print_line(util.name());
+    io.println(util.name());
 };
 ```
 ```nya path=Util.nl
@@ -4986,7 +4986,7 @@ const io := scope "std/io";
 const level := scope "Assets/level";
 
 const main := fn() {
-    io.print_line(level.name());
+    io.println(level.name());
 };
 ```
 ```nya path=Assets/level.nl
@@ -5016,7 +5016,7 @@ const io := scope "std/io";
 const notes := scope "my+notes";
 
 const main := fn() {
-    io.print_line(notes.name());
+    io.println(notes.name());
 };
 ```
 ```nya path=my+notes.nl
@@ -5046,7 +5046,7 @@ const io := scope "std/io";
 const con := scope "con";
 
 const main := fn() {
-    io.print_line(con.name());
+    io.println(con.name());
 };
 ```
 ```nya path=con.nl
@@ -5078,9 +5078,9 @@ const prn := scope "prn";
 const nul := scope "nul";
 
 const main := fn() {
-    io.print_line(aux.name());
-    io.print_line(prn.name());
-    io.print_line(nul.name());
+    io.println(aux.name());
+    io.println(prn.name());
+    io.println(nul.name());
 };
 ```
 ```nya path=aux.nl
@@ -5129,10 +5129,10 @@ const lpt1 := scope "lpt1";
 const lpt9 := scope "lpt9";
 
 const main := fn() {
-    io.print_line(com1.name());
-    io.print_line(com9.name());
-    io.print_line(lpt1.name());
-    io.print_line(lpt9.name());
+    io.println(com1.name());
+    io.println(com9.name());
+    io.println(lpt1.name());
+    io.println(lpt9.name());
 };
 ```
 ```nya path=com1.nl
@@ -5186,7 +5186,7 @@ const io := scope "std/io";
 const long := scope "a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_moend";
 
 const main := fn() {
-    io.print_line(long.name());
+    io.println(long.name());
 };
 ```
 ```nya path=a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_moend.nl
@@ -5216,7 +5216,7 @@ const io := scope "std/io";
 const long := scope "a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_modend";
 
 const main := fn() {
-    io.print_line(long.name());
+    io.println(long.name());
 };
 ```
 ```nya path=a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_module_name_that_is_long_on_purpose_a_modend.nl
@@ -5247,7 +5247,7 @@ const clib := scope "clib";
 
 const main := fn() {
     let length := clib.c_string_length("hello");
-    io.print_line(f"length: {length}");
+    io.println(f"length: {length}");
 };
 ```
 ```nya path=clib.ni
@@ -5305,8 +5305,8 @@ const c_string_length: fn(bytes: *u8) -> u64;
 const main := fn() {
     let empty := c_string_length("");
     let short := c_string_length("nya");
-    io.print_line(f"length: {empty}");
-    io.print_line(f"length: {short}");
+    io.println(f"length: {empty}");
+    io.println(f"length: {short}");
 };
 ```
 ```expected
@@ -5359,7 +5359,7 @@ const io := scope "std/io";
 const clock := scope "clock";
 
 const main := fn() {
-    io.print_line(clock.name());
+    io.println(clock.name());
 };
 ```
 ```nya path=clock.nl
@@ -5394,7 +5394,7 @@ const io := scope "std/io";
 const greeter := scope "greeter";
 
 const main := fn() {
-    io.print_line(greeter.greet());
+    io.println(greeter.greet());
 };
 ```
 ```nya path=greeter.ni
@@ -5425,7 +5425,7 @@ const clib := scope "clib";
 
 const main := fn() {
     let length := clib.c_string_length("hello");
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```nya path=clib.ni
@@ -5452,7 +5452,7 @@ const PATH := "std/io";
 const io := scope PATH;
 
 const main := fn() {
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -5475,8 +5475,8 @@ const io := scope "std/io";
 const shapes := scope "shapes";
 
 const main := fn() {
-    io.print_line(shapes.circle.name());
-    io.print_line(shapes.square.name());
+    io.println(shapes.circle.name());
+    io.println(shapes.square.name());
 };
 ```
 ```nya path=shapes/circle.nl
@@ -5514,8 +5514,8 @@ const io := scope "std/io";
 const shapes := scope "shapes";
 
 const main := fn() {
-    io.print_line(shapes.flat.circle.name());
-    io.print_line(shapes.solid.cube.name());
+    io.println(shapes.flat.circle.name());
+    io.println(shapes.solid.cube.name());
 };
 ```
 ```nya path=shapes/flat/circle.nl
@@ -5553,8 +5553,8 @@ const io := scope "std/io";
 const shapes := scope "shapes";
 
 const main := fn() {
-    io.print_line(shapes.family());
-    io.print_line(shapes.circle.name());
+    io.println(shapes.family());
+    io.println(shapes.circle.name());
 };
 ```
 ```nya path=shapes/index.nl
@@ -5601,7 +5601,7 @@ const io := scope "std/io";
 const shapes := scope "shapes";
 
 const main := fn() {
-    io.print_line(shapes.square.name());
+    io.println(shapes.square.name());
 };
 ```
 ```nya path=shapes/index.nl
@@ -5623,7 +5623,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:7:26
+- error main.nl:7:23
 ```
 
 ### File and subdirectory under one name
@@ -5638,7 +5638,7 @@ const io := scope "std/io";
 const shapes := scope "shapes";
 
 const main := fn() {
-    io.print_line(shapes.square.name());
+    io.println(shapes.square.name());
 };
 ```
 ```nya path=shapes/round.nl
@@ -5681,7 +5681,7 @@ scope main;
 const std := scope "std";
 
 const main := fn() {
-    std.io.print_line("through std");
+    std.io.println("through std");
 };
 ```
 ```expected
@@ -5704,7 +5704,7 @@ const .{ io, meta } := scope "std";
 const palette := scope "palette";
 
 const main := fn() {
-    io.print_line(f"{meta.declarations(palette).count} colours");
+    io.println(f"{meta.declarations(palette).count} colours");
 };
 ```
 ```nya path=palette.nl
@@ -5728,13 +5728,13 @@ diagnostics:
 
 ### Symbol renamed by a scope pattern
 
-`.{ print_line = say }` binds `print_line` under the name `say`.
+`.{ println = say }` binds `println` under the name `say`.
 
 <!-- case: s02_scope_pattern_rename | requires: R-021, R-212 | phase: P6 | kind: run -->
 ```nya path=main.nl
 scope main;
 
-const .{ print_line = say } := scope "std/io";
+const .{ println = say } := scope "std/io";
 
 const main := fn() {
     say("renamed");
@@ -5750,16 +5750,16 @@ diagnostics:
 
 ### Nested scope pattern
 
-`.{ io = .{ print_line } }` reaches through a directory into a file's symbols.
+`.{ io = .{ println } }` reaches through a directory into a file's symbols.
 
 <!-- case: s02_scope_pattern_nested | requires: R-021, R-212 | phase: P6 | kind: run -->
 ```nya path=main.nl
 scope main;
 
-const .{ io = .{ print_line } } := scope "std";
+const .{ io = .{ println } } := scope "std";
 
 const main := fn() {
-    print_line("nested pattern");
+    println("nested pattern");
 };
 ```
 ```expected
@@ -5782,8 +5782,8 @@ const .{ io } := scope "std";
 const .{ circle, square = box } := scope "shapes";
 
 const main := fn() {
-    io.print_line(circle.name());
-    io.print_line(box.name());
+    io.println(circle.name());
+    io.println(box.name());
 };
 ```
 ```nya path=shapes/circle.nl
@@ -5817,10 +5817,10 @@ A pattern naming a declaration the scope does not hold is an error at the name.
 ```nya path=main.nl
 scope main;
 
-const .{ print_lines } := scope "std/io";
+const .{ printlns } := scope "std/io";
 
 const main := fn() {
-    print_lines("unreachable");
+    printlns("unreachable");
 };
 ```
 ```expected
@@ -5843,7 +5843,7 @@ const .{ io } := scope "std";
 const .{ secret } := scope "vault";
 
 const main := fn() {
-    io.print_line(secret());
+    io.println(secret());
 };
 ```
 ```nya path=vault.nl
@@ -5873,10 +5873,10 @@ A scope pattern names a subset and takes no `..`, so no form brings every name.
 ```nya path=main.nl
 scope main;
 
-const .{ print_line, .. } := scope "std/io";
+const .{ println, .. } := scope "std/io";
 
 const main := fn() {
-    print_line("unreachable");
+    println("unreachable");
 };
 ```
 ```expected
@@ -5884,7 +5884,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:3:22
+- error main.nl:3:19
 ```
 
 ### One name bound from two scopes
@@ -5900,7 +5900,7 @@ const .{ label } := scope "first";
 const .{ label } := scope "second";
 
 const main := fn() {
-    io.print_line(label());
+    io.println(label());
 };
 ```
 ```nya path=first.nl
@@ -5950,8 +5950,8 @@ const io := scope "std/io";
 const app := scope "main";
 
 pub const greet := fn() {
-    io.print_line("hello");
-    io.print_line(app.punctuation());
+    io.println("hello");
+    io.println(app.punctuation());
 };
 ```
 ```expected
@@ -5980,7 +5980,7 @@ pub const Task := struct {
 
 const main := fn() {
     let task := tasks.first();
-    io.print_line(task.title);
+    io.println(task.title);
 };
 ```
 ```nya path=tasks.nl
@@ -6024,7 +6024,7 @@ const LIMIT: u32 = LIMIT + 1;
 
 const main := fn() {
     if LIMIT > 3 {
-        io.print_line("big");
+        io.println("big");
     }
 };
 ```
@@ -6069,7 +6069,7 @@ const io := scope "std/io";
 const util := scope "util";
 
 const main := fn() {
-    io.print_line("util is never used");
+    io.println("util is never used");
 };
 ```
 ```nya path=util.nl
@@ -6100,7 +6100,7 @@ const meta := scope "std/meta";
 const output := scope "std/io";
 
 const main := fn() {
-    io.print_line("only io is used");
+    io.println("only io is used");
 };
 ```
 ```expected
@@ -6123,7 +6123,7 @@ scope main;
 const .{ io, math } := scope "std";
 
 const main := fn() {
-    io.print_line("only io is used");
+    io.println("only io is used");
 };
 ```
 ```expected
@@ -6146,7 +6146,7 @@ const io := scope "std/io";
 const util := scope "util";
 
 const main := fn() {
-    io.print_line(util.label());
+    io.println(util.label());
 };
 ```
 ```nya path=util.nl
@@ -6208,7 +6208,7 @@ const ops := scope "ops";
 
 const main := fn() {
     let total: u32 = 3 <+> 4;
-    io.print_line(f"total: {total}");
+    io.println(f"total: {total}");
 };
 ```
 ```nya path=ops.nl
@@ -6240,7 +6240,7 @@ const doubling := scope "doubling";
 
 const main := fn() {
     let base: u32 = 21;
-    io.print_line(f"doubled: {base.doubled()}");
+    io.println(f"doubled: {base.doubled()}");
 };
 ```
 ```nya path=doubling.nl
@@ -6278,7 +6278,7 @@ pub const Fahrenheit := struct {
 };
 
 const show := fn(temperature: Celsius) {
-    io.print_line(f"{temperature.degrees} C");
+    io.println(f"{temperature.degrees} C");
 };
 
 const main := fn() {
@@ -6322,7 +6322,7 @@ const (_ <&> _) := fn(left: u32, right: u32) -> u32 {
 
 const main := fn() {
     let joined: u32 = 1 + 2 <&> 3;
-    io.print_line(f"joined: {joined}");
+    io.println(f"joined: {joined}");
 };
 ```
 ```nya path=groups.nl
@@ -6355,11 +6355,11 @@ const io := scope "std/io";
 const main := fn() {
     let name: String = "prelude";
     let order: Order = .greater;
-    io.print_line(name);
+    io.println(name);
     switch order {
-        case .less { io.print_line("less"); }
-        case .equal { io.print_line("equal"); }
-        case .greater { io.print_line("greater"); }
+        case .less { io.println("less"); }
+        case .equal { io.println("equal"); }
+        case .greater { io.println("greater"); }
     }
 };
 ```
@@ -6385,7 +6385,7 @@ const io := scope "std/io";
 const main := fn() {
     let missing: ?u32 = .none;
     let present: ?u32 = 7;
-    io.print_line(f"{missing.or(3)} {present.or(3)}");
+    io.println(f"{missing.or(3)} {present.or(3)}");
 };
 ```
 ```expected
@@ -6545,7 +6545,7 @@ const io := scope "std/io";
 const greet := scope "greet";
 
 const main := fn() {
-    io.print_line(greet.hello());
+    io.println(greet.hello());
 };
 ```
 ```nya path=greet.nl
@@ -6579,7 +6579,7 @@ const io := scope "std/io";
 const greet := scope "greet";
 
 const main := fn() {
-    io.print_line(greet.secret());
+    io.println(greet.secret());
 };
 ```
 ```nya path=greet.nl
@@ -6598,7 +6598,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:7:25
+- error main.nl:7:22
 ```
 
 ### Private constant across files
@@ -6643,9 +6643,9 @@ const main := fn() {
     let rope: inventory.Item = .{ name = "rope", weight = 12 };
     let anvil: inventory.Item = .{ name = "anvil", weight = 90 };
     let crate: inventory.Item = .{ name = "crate", weight = 40 };
-    io.print_line(f"{rope.name} fits: {rope.fits()}");
-    io.print_line(f"{anvil.name} fits: {anvil.fits()}");
-    io.print_line(f"{crate.name} fits: {crate.fits()}");
+    io.println(f"{rope.name} fits: {rope.fits()}");
+    io.println(f"{anvil.name} fits: {anvil.fits()}");
+    io.println(f"{crate.name} fits: {crate.fits()}");
 };
 ```
 ```nya path=inventory.nl
@@ -6726,7 +6726,7 @@ const goods := scope "goods";
 
 const main := fn() {
     let rope := goods.make("rope", 3);
-    io.print_line(rope.name);
+    io.println(rope.name);
 };
 ```
 ```nya path=goods.nl
@@ -6762,9 +6762,9 @@ const goods := scope "goods";
 
 const main := fn() {
     let mut rope := goods.make("rope", 3);
-    io.print_line(rope.name);
+    io.println(rope.name);
     rope.name = "cord";
-    io.print_line(rope.name);
+    io.println(rope.name);
 };
 ```
 ```nya path=goods.nl
@@ -6802,7 +6802,7 @@ const goods := scope "goods";
 const main := fn() {
     let mut rope := goods.make("rope", 3);
     goods.rename(&mut rope, "twine");
-    io.print_line(rope.name);
+    io.println(rope.name);
 };
 ```
 ```nya path=goods.nl
@@ -6843,7 +6843,7 @@ const goods := scope "goods";
 const main := fn() {
     let rope := goods.make("rope", 3);
     rope.name = "cord";
-    io.print_line(rope.name);
+    io.println(rope.name);
 };
 ```
 ```nya path=goods.nl
@@ -6925,8 +6925,8 @@ const describe := fn(name: String) -> String {
 
 const main := fn() {
     let count: u32 = 3;
-    io.print_line(describe(count));
-    io.print_line(describe("rope"));
+    io.println(describe(count));
+    io.println(describe("rope"));
 };
 ```
 ```expected
@@ -6963,7 +6963,7 @@ const origin := fn() -> Transform {
 
 const main := fn() {
     let start: Transform = origin();
-    io.print_line("placed at the origin");
+    io.println("placed at the origin");
 };
 ```
 ```expected
@@ -7022,9 +7022,9 @@ const limits := scope "game/limits"(.{ carry_max = 50 });
 const main := fn() {
     let sword := items.sword();
     let shield := items.shield();
-    io.print_line(f"{sword.name}: {limits.carries(&sword)}");
-    io.print_line(f"{shield.name}: {limits.carries(&shield)}");
-    io.print_line(f"limit: {limits.CARRY_MAX}");
+    io.println(f"{sword.name}: {limits.carries(&sword)}");
+    io.println(f"{shield.name}: {limits.carries(&shield)}");
+    io.println(f"limit: {limits.CARRY_MAX}");
 };
 ```
 ```nya path=game/items.nl
@@ -7081,8 +7081,8 @@ pub const Command := struct {
 };
 
 pub const announce := fn(command: Command) {
-    io.print_line(command.name);
-    io.print_line(command.summary);
+    io.println(command.name);
+    io.println(command.summary);
 };
 
 const main := fn() {
@@ -7130,7 +7130,7 @@ const io := scope "std/io";
 const clock := scope "clock";
 
 const main := fn() {
-    io.print_line(clock.name());
+    io.println(clock.name());
 };
 ```
 ```nya path=clock.nl
@@ -7166,7 +7166,7 @@ const io := scope "std/io";
 const shapes := scope "shapes";
 
 const main := fn() {
-    io.print_line(shapes.a.name());
+    io.println(shapes.a.name());
 };
 ```
 ```nya path=shapes/a.nl
@@ -7202,7 +7202,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("never built");
+    io.println("never built");
 };
 ```
 ```nya path=con.backup.nl
@@ -7228,7 +7228,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("never built");
+    io.println("never built");
 };
 ```
 ```nya path=Notes.nl
@@ -7258,7 +7258,7 @@ const io := scope "std/io";
 const pool := scope "pool";
 
 const main := fn() {
-    io.print_line("unreachable");
+    io.println("unreachable");
     let count := pool.worker_count();
 };
 ```
@@ -7294,7 +7294,7 @@ const double_of_two := fn() {
 };
 
 const main := fn() {
-    io.print_line("main");
+    io.println("main");
 };
 ```
 ```nya path=lib/checks.nl
@@ -7335,7 +7335,7 @@ const Dog.name := fn(dog: *Dog) -> String {
 
 const main := fn() {
     let rex: Dog = .{ call = "rex" };
-    io.print_line(rex.greeting());
+    io.println(rex.greeting());
 };
 ```
 ```nya path=shapes.nl
@@ -7375,7 +7375,7 @@ const (_ <&> _) := fn(left: u32, right: u32) -> u32 {
 
 const main := fn() {
     let joined: u32 = 1 + 2 <&> 3;
-    io.print_line(f"joined: {joined}");
+    io.println(f"joined: {joined}");
 };
 ```
 ```nya path=groups.nl
@@ -7407,7 +7407,7 @@ const io := scope "std/io";
 const geometry := scope "github.com/someone/geometry@0123456789abcdef0123456789abcdef01234567/area";
 
 const main := fn() {
-    io.print_line(f"{geometry.square(3)}");
+    io.println(f"{geometry.square(3)}");
 };
 ```
 ```nya path=area.nl remote=github.com/someone/geometry@0123456789abcdef0123456789abcdef01234567
@@ -7434,7 +7434,7 @@ const io := scope "std/io";
 const geometry := scope "github.com/someone/geometry@v1.0.0/area";
 
 const main := fn() {
-    io.print_line(f"{geometry.square(3)}");
+    io.println(f"{geometry.square(3)}");
 };
 ```
 ```nya path=area.nl remote=github.com/someone/geometry@v1.0.0
@@ -7583,7 +7583,7 @@ const Signal := union {
 };
 
 const main := fn() {
-    io.print_line("declared");
+    io.println("declared");
 };
 ```
 ```expected
@@ -7609,7 +7609,7 @@ const geometry := scope {
 };
 
 const main := fn() {
-    io.print_line(geometry.NAME);
+    io.println(geometry.NAME);
 };
 ```
 ```expected
@@ -7661,7 +7661,7 @@ const io := scope "std/io";
 const FRAME_COUNT := 60
 
 const main := fn() {
-    io.print_line("frames");
+    io.println("frames");
 };
 ```
 ```expected
@@ -7688,7 +7688,7 @@ const Point := struct {
 }
 
 const main := fn() {
-    io.print_line("points");
+    io.println("points");
 };
 ```
 ```expected
@@ -7713,7 +7713,7 @@ const Signal := union {
 }
 
 const main := fn() {
-    io.print_line("signals");
+    io.println("signals");
 };
 ```
 ```expected
@@ -7735,7 +7735,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("no semicolon");
+    io.println("no semicolon");
 }
 ```
 ```expected
@@ -7760,7 +7760,7 @@ const Point := struct {
 };
 
 const main := fn() {
-    io.print_line("fields");
+    io.println("fields");
 };
 ```
 ```expected
@@ -7781,7 +7781,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let greeting := "hello"
-    io.print_line(greeting);
+    io.println(greeting);
 };
 ```
 ```expected
@@ -7801,8 +7801,8 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("first")
-    io.print_line("second");
+    io.println("first")
+    io.println("second");
 };
 ```
 ```expected
@@ -7810,7 +7810,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:6:27
+- error main.nl:6:24
 ```
 
 ### A let whose value is a capture block still needs its semicolon
@@ -7827,7 +7827,7 @@ const main := fn() {
     let base: u32 = 2;
     let doubled := [base] { base * 2 }
     if doubled == 4 {
-        io.print_line("four");
+        io.println("four");
     }
 };
 ```
@@ -7860,7 +7860,7 @@ const Direction.flip := fn(direction: Direction) -> Direction {
 };
 
 const main := fn() {
-    io.print_line("flipped");
+    io.println("flipped");
 };
 ```
 ```expected
@@ -7890,26 +7890,26 @@ const main := fn() {
     let signal: Signal = .moved;
     switch signal {
         case .idle {
-            io.print_line("idle");
+            io.println("idle");
         }
         case .moved {
-            io.print_line("moved");
+            io.println("moved");
         }
     }
     loop limit none {
-        io.print_line("loop");
+        io.println("loop");
         break;
     }
     block:setup {
-        io.print_line("setup");
+        io.println("setup");
     }
     {
-        io.print_line("bare");
+        io.println("bare");
     }
     [signal] {
-        io.print_line("captured");
+        io.println("captured");
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -7941,19 +7941,19 @@ const main := fn() {
         count += 1;
     }
     if count == 3 {
-        io.print_line("three");
+        io.println("three");
     }
     if count > 5 {
-        io.print_line("many");
+        io.println("many");
     } else if count > 2 {
-        io.print_line("some");
+        io.println("some");
     } else {
-        io.print_line("few");
+        io.println("few");
     }
     for _ in 0..2 {
-        io.print_line("step");
+        io.println("step");
     }
-    io.print_line("end");
+    io.println("end");
 };
 ```
 ```expected
@@ -7984,7 +7984,7 @@ const main := fn() {
         total += weight;
     }
     if total == 6 {
-        io.print_line("six");
+        io.println("six");
     }
 };
 ```
@@ -8008,16 +8008,16 @@ const io := scope "std/io";
 
 const (announced _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
     return quote {
-        io.print_line($label);
+        io.println($label);
         $body;
     };
 };
 
 const main := fn() {
     announced "start" {
-        io.print_line("body");
+        io.println("body");
     }
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -8154,7 +8154,7 @@ const main := fn() {
     let plain := apply(5, fn(value: u32) -> u32 {
         return value * 3;
     });
-    io.print_line(f"{shifted} {plain}");
+    io.println(f"{shifted} {plain}");
 };
 ```
 ```expected
@@ -8191,7 +8191,7 @@ const main := fn() {
     let mut stack: Stack(u32, 4) = .{};
     stack.push(7);
     stack.push(9);
-    io.print_line(f"{stack.count} {stack.items[1]} {stack.capacity}");
+    io.println(f"{stack.count} {stack.items[1]} {stack.capacity}");
 };
 ```
 ```expected
@@ -8229,7 +8229,7 @@ const main := fn() {
     let tile: Shape(u32) = .square(4);
     let coin_area := area(coin);
     let tile_area := area(tile);
-    io.print_line(f"{coin_area} {tile_area}");
+    io.println(f"{coin_area} {tile_area}");
 };
 ```
 ```expected
@@ -8259,10 +8259,10 @@ const level_of := fn(level: Percent(0, 100)) -> u32 {
 const main := fn() {
     let volume: Percent(0, 100) = 75;
     if level_of(volume) == 75 {
-        io.print_line("volume 75");
+        io.println("volume 75");
     }
     if level_of(100) == 100 {
-        io.print_line("volume at maximum");
+        io.println("volume at maximum");
     }
 };
 ```
@@ -8294,10 +8294,10 @@ const level_of := fn(level: Percent(0, 100)) -> u32 {
 const main := fn() {
     let volume: Percent(0, 100) = 75;
     if level_of(volume) == 75 {
-        io.print_line("volume 75");
+        io.println("volume 75");
     }
     if level_of(101) == 101 {
-        io.print_line("volume at maximum");
+        io.println("volume at maximum");
     }
 };
 ```
@@ -8326,8 +8326,8 @@ const main := fn() {
     for index in 0..fixed.count {
         fixed[index] += 1;
     }
-    io.print_line(f"{fixed[0]} {fixed[2]} {fixed[4]}");
-    io.print_line(f"{PRIMES.count} {PRIMES[3]}");
+    io.println(f"{fixed[0]} {fixed[2]} {fixed[4]}");
+    io.println(f"{PRIMES.count} {PRIMES[3]}");
 };
 ```
 ```expected
@@ -8364,7 +8364,7 @@ const main := fn() {
             }
         }
     }
-    io.print_line(f"{GRID.count} rows of {GRID[0].count}, {walls} walls");
+    io.println(f"{GRID.count} rows of {GRID[0].count}, {walls} walls");
 };
 ```
 ```expected
@@ -8408,7 +8408,7 @@ const main := fn() {
     let values: u32[3] = .{ 1, 2, 3 };
     let first := values[0];
     let sum := [first, values] { first + values[2] };
-    io.print_line(f"{sum}");
+    io.println(f"{sum}");
 };
 ```
 ```expected
@@ -8432,7 +8432,7 @@ const io := scope "std/io";
 const main := fn() {
     let values: u32[3] = .{ 1, 2, 3 };
     values[0] = 4;
-    io.print_line("written");
+    io.println("written");
 };
 ```
 ```expected
@@ -8459,7 +8459,7 @@ const Pair := struct<T> {
 };
 
 const main := fn() {
-    io.print_line("pairs");
+    io.println("pairs");
 };
 ```
 ```expected
@@ -8482,10 +8482,10 @@ const main := fn() {
     let low: u32 = 2;
     let high: u32 = 9;
     if low < high {
-        io.print_line("ordered");
+        io.println("ordered");
     }
     if high > low {
-        io.print_line("still ordered");
+        io.println("still ordered");
     }
 };
 ```
@@ -8509,8 +8509,8 @@ scope main;
 const io := scope "std/io";
 
 const save := fn(fail: b8) -> Result(void, union { refused; }) {
-    defer(.error) io.print_line("rolled back");
-    defer(.success) io.print_line("committed");
+    defer(.error) io.println("rolled back");
+    defer(.success) io.println("committed");
     if fail {
         return .error(.refused);
     }
@@ -8549,7 +8549,7 @@ const main := fn() {
         }
         total * 2
     };
-    io.print_line(f"{total} {doubled}");
+    io.println(f"{total} {doubled}");
 };
 ```
 ```expected
@@ -8586,10 +8586,10 @@ const main := fn() {
         }
         total * 2
     };
-    io.print_line(f"{total} {doubled}");
+    io.println(f"{total} {doubled}");
     let mut moved_total: u64 = 0;
     let moved := doubled_total(items, &mut moved_total);
-    io.print_line(f"{moved_total} {moved}");
+    io.println(f"{moved_total} {moved}");
 };
 ```
 ```expected
@@ -8615,7 +8615,7 @@ const main := fn() {
     const OFFSET: u32 = 4;
     let base: u32 = 5;
     let scaled := [base] { base * SCALE + OFFSET };
-    io.print_line(f"{scaled}");
+    io.println(f"{scaled}");
 };
 ```
 ```expected
@@ -8643,7 +8643,7 @@ const main := fn() {
     let doubled := [] {
         LIMIT * 2
     };
-    io.print_line(f"{doubled + spare}");
+    io.println(f"{doubled + spare}");
 };
 ```
 ```expected
@@ -8669,7 +8669,7 @@ const main := fn() {
     let doubled := [] {
         spare * 2
     };
-    io.print_line(f"{doubled}");
+    io.println(f"{doubled}");
 };
 ```
 ```expected
@@ -8693,7 +8693,7 @@ const main := fn() {
     let bonus: u32 = 3;
     let total := [base] { base + bonus };
     if total == 5 {
-        io.print_line("five");
+        io.println("five");
     }
 };
 ```
@@ -8721,7 +8721,7 @@ const main := fn() {
         total += 1;
     }
     if total == 0 {
-        io.print_line("zero");
+        io.println("zero");
     }
 };
 ```
@@ -8755,8 +8755,8 @@ const first_over := fn(values: u32[4], threshold: u32) -> u32 {
 const main := fn() {
     let found := first_over(.{ 3, 8, 12, 20 }, 10);
     let missing := first_over(.{ 1, 2, 3, 4 }, 10);
-    io.print_line(f"{found}");
-    io.print_line(f"{missing}");
+    io.println(f"{found}");
+    io.println(f"{missing}");
 };
 ```
 ```expected
@@ -8792,7 +8792,7 @@ const main := fn() {
             kept += reading;
         }
     }
-    io.print_line(f"kept {kept} after {seen} readings");
+    io.println(f"kept {kept} after {seen} readings");
 };
 ```
 ```expected
@@ -8816,13 +8816,13 @@ const doubled_first := fn(value: ?u32) -> ?u32 {
         let present := value?;
         present * 2
     };
-    io.print_line("doubled");
+    io.println("doubled");
     return result;
 };
 
 const main := fn() {
-    io.print_line(f"{doubled_first(.some(4)).or(100)}");
-    io.print_line(f"{doubled_first(.none).or(100)}");
+    io.println(f"{doubled_first(.some(4)).or(100)}");
+    io.println(f"{doubled_first(.none).or(100)}");
 };
 ```
 ```expected
@@ -8857,14 +8857,14 @@ const quarter := fn(value: u32) -> Result(u32, union { odd; }) {
         let half := halve(value)!;
         halve(half)!
     };
-    io.print_line(f"quartered {value}");
+    io.println(f"quartered {value}");
     return .value(result);
 };
 
 const main := fn() {
     let whole := quarter(12).or(100);
     let broken := quarter(6).or(100);
-    io.print_line(f"{whole} {broken}");
+    io.println(f"{whole} {broken}");
 };
 ```
 ```expected
@@ -8893,7 +8893,7 @@ const main := fn() {
         hits += bonus;
     }
     let total := { hits + bonus };
-    io.print_line(f"{hits} {total}");
+    io.println(f"{hits} {total}");
 };
 ```
 ```expected
@@ -8936,7 +8936,7 @@ const main := fn() {
                 continue;
             }
             low += 1;
-            io.print_line(f"restock {item.name}");
+            io.println(f"restock {item.name}");
         }
     }
     let first_empty: String = block:search {
@@ -8947,7 +8947,7 @@ const main := fn() {
         }
         "none"
     };
-    io.print_line(f"{low} low, first empty: {first_empty}");
+    io.println(f"{low} low, first empty: {first_empty}");
 };
 ```
 ```expected
@@ -8972,7 +8972,7 @@ const main := fn() {
     let word := block:pick {
         "plain"
     };
-    io.print_line(word);
+    io.println(word);
 };
 ```
 ```expected
@@ -9010,8 +9010,8 @@ const describe := fn(choice: Choice) -> String {
 };
 
 const main := fn() {
-    io.print_line(describe(.early));
-    io.print_line(describe(.late));
+    io.println(describe(.early));
+    io.println(describe(.late));
 };
 ```
 ```expected
@@ -9040,16 +9040,16 @@ const Mode := union {
 
 const run_checks := fn(mode: Mode) {
     block:checks {
-        io.print_line("check one");
+        io.println("check one");
         switch mode {
             case .quick {
                 break checks;
             }
             case .full {}
         }
-        io.print_line("check two");
+        io.println("check two");
     }
-    io.print_line("checks done");
+    io.println("checks done");
 };
 
 const main := fn() {
@@ -9093,11 +9093,11 @@ const main := fn() {
                 case false { break rows; }
             }
         }
-        io.print_line("row 2 ends its inner loop alone");
+        io.println("row 2 ends its inner loop alone");
     }
     switch row == 3 {
-        case true { io.print_line("left at row 3"); }
-        case false { io.print_line("left elsewhere"); }
+        case true { io.println("left at row 3"); }
+        case false { io.println("left elsewhere"); }
     }
 };
 ```
@@ -9159,7 +9159,7 @@ const first_even := fn(bound: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{first_even(9)}");
+    io.println(f"{first_even(9)}");
 };
 ```
 ```expected
@@ -9210,12 +9210,12 @@ const settle := fn(skip: b8) {
         if skip {
             break check;
         }
-        io.print_line("checked");
+        io.println("checked");
         .{}
     };
     _ = waited;
     _ = checked;
-    io.print_line("settled");
+    io.println("settled");
 };
 
 const main := fn() {
@@ -9245,12 +9245,12 @@ const main := fn() {
     block:session {
         loop limit none {
             {
-                io.print_line("polling");
+                io.println("polling");
                 break session;
             }
         }
     }
-    io.print_line("closed");
+    io.println("closed");
 };
 ```
 ```expected
@@ -9299,8 +9299,8 @@ const wall_position := fn(grid: u8[3][4]) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"wall at {wall_position(GRID)}");
-    io.print_line(f"wall at {wall_position(OPEN)}");
+    io.println(f"wall at {wall_position(GRID)}");
+    io.println(f"wall at {wall_position(OPEN)}");
 };
 ```
 ```expected
@@ -9334,7 +9334,7 @@ const level := fn(fail: b8) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{level(true)} {level(false)}");
+    io.println(f"{level(true)} {level(false)}");
 };
 ```
 ```expected
@@ -9365,7 +9365,7 @@ const main := fn() {
             n += 1;
         }
     };
-    io.print_line(f"{first_square_over}");
+    io.println(f"{first_square_over}");
 };
 ```
 ```expected
@@ -9395,11 +9395,11 @@ const main := fn() {
             if attempt(round) {
                 break connect round;
             }
-            io.print_line(f"round {round} failed");
+            io.println(f"round {round} failed");
             round += 1;
         }
     };
-    io.print_line(f"connected after {rounds}");
+    io.println(f"connected after {rounds}");
 };
 ```
 ```expected
@@ -9437,7 +9437,7 @@ const main := fn() {
         }
         stopped += weight;
     }
-    io.print_line(f"{skipped} {stopped}");
+    io.println(f"{skipped} {stopped}");
 };
 ```
 ```expected
@@ -9458,7 +9458,7 @@ const io := scope "std/io";
 
 const main := fn() {
     block:once {
-        io.print_line("inside");
+        io.println("inside");
         continue once;
     }
 };
@@ -9487,7 +9487,7 @@ const main := fn() {
             break outer;
         };
         leave();
-        io.print_line("after");
+        io.println("after");
     }
 };
 ```
@@ -9511,7 +9511,7 @@ const main := fn() {
     for:outer _ in 0..4 {
         break outer 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -9534,7 +9534,7 @@ const main := fn() {
     for row in 0..3 {
         break row 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -9557,7 +9557,7 @@ const io := scope "std/io";
 
 const main := fn() {
     block:once {
-        io.print_line("inside");
+        io.println("inside");
     };
 };
 ```
@@ -9583,9 +9583,9 @@ const sim := scope "std/sim";
 const main := fn() {
     let mut simulated := sim.platform(.{ seed = 7 });
     with context.files = &mut simulated.files {
-        io.print_line("inside");
+        io.println("inside");
     }
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -9612,7 +9612,7 @@ const main := fn() {
     [mut total] {
         total += 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -9641,9 +9641,9 @@ const main := fn() {
                 break search;
             }
         }
-        io.print_line("not reached");
+        io.println("not reached");
     }
-    io.print_line("left");
+    io.println("left");
 };
 ```
 ```expected
@@ -9706,7 +9706,7 @@ const total_of := fn(pair: Pair) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"total {total_of(.{ left = 2, right = 3 })}");
+    io.println(f"total {total_of(.{ left = 2, right = 3 })}");
 };
 ```
 ```expected
@@ -9746,7 +9746,7 @@ const main := fn() {
     assert (f - 32766) == 1;
     assert (g - 2147483646) == 1;
     assert (h - 9223372036854775806) == 1;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -9776,7 +9776,7 @@ const main := fn() {
     assert b + 32767 == -1;
     assert c + 2147483647 == -1;
     assert d + 9223372036854775807 == -1;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -9804,7 +9804,7 @@ const main := fn() {
     assert bottom + 170141183460469231731687303715884105727 == -1;
     let wide: u128 = 18446744073709551615;
     assert wide + 1 == 18446744073709551616;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -9877,7 +9877,7 @@ const main := fn() {
     assert open != forced;
     assert open == true;
     assert forced == false;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -9999,7 +9999,7 @@ const main := fn() {
     assert less == math.lanes_less(a, b);
     let all_less := math.lanes_less(a, a + 10);
     assert math.all(all_less);
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10087,7 +10087,7 @@ const main := fn() {
     assert same_key(open, true);
     assert not same_key(tile.solid, other.solid);
     assert same_key(Direction.east, Direction.east);
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10112,7 +10112,7 @@ const main := fn() {
     let ratio: f32 = 0.75;
     let scale: f64 = 2.5;
     let sum := ratio + ratio;
-    io.print_line(f"{ratio} {sum} {scale * 4} {scale / 2}");
+    io.println(f"{ratio} {sum} {scale * 4} {scale / 2}");
 };
 ```
 ```expected
@@ -10137,7 +10137,7 @@ const main := fn() {
     let narrow: f32 = 0.5;
     let wide: f64 = narrow;
     let joined := narrow + wide;
-    io.print_line(f"{wide} {joined}");
+    io.println(f"{wide} {joined}");
 };
 ```
 ```expected
@@ -10235,7 +10235,7 @@ const main := fn() {
     let small: s8 = -3;
     let small_wide: s64 = small;
     assert small_wide == -3;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10323,12 +10323,12 @@ const main := fn() {
     let big: u32 = 4000000000;
     let negative: s64 = -1;
     if big < negative {
-        io.print_line("less");
+        io.println("less");
     } else {
-        io.print_line("greater");
+        io.println("greater");
     }
     if negative < big {
-        io.print_line("joined as s64");
+        io.println("joined as s64");
     }
 };
 ```
@@ -10380,7 +10380,7 @@ const main := fn() {
     let double: f64 = count;
     let byte: u8 = 7;
     let half: f32 = 0.5;
-    io.print_line(f"{single} {double} {byte * half}");
+    io.println(f"{single} {double} {byte * half}");
 };
 ```
 ```expected
@@ -10431,7 +10431,7 @@ const main := fn() {
     let total := tiles * width;
     let count: u32 = 6;
     let precise: f64 = 0.25;
-    io.print_line(f"{total} {count * precise}");
+    io.println(f"{total} {count * precise}");
 };
 ```
 ```expected
@@ -10504,7 +10504,7 @@ const main := fn() {
     let a: u32 = 100000;
     let b: u32 = 100000;
     let total: u64 = a * b;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -10532,7 +10532,7 @@ const main := fn() {
     let wide: u64 = a;
     let total := wide * b;
     assert total == 10000000000;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10581,7 +10581,7 @@ const main := fn() {
     let count := 3;
     let wide: s64 = count;
     assert wide == 3;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10610,7 +10610,7 @@ const main := fn() {
     let width: u32 = 70000;
     let height: u16 = 70;
     assert area(width, height) == 4900000;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10638,21 +10638,21 @@ const main := fn() {
     let negative: s32 = -1;
     if let .some(byte) := convert.checked(u8, edge) {
         assert byte == 255;
-        io.print_line("255 fits u8");
+        io.println("255 fits u8");
     }
     if let .some(_) := convert.checked(u8, past) {
-        io.print_line("256 fits u8");
+        io.println("256 fits u8");
     } else {
-        io.print_line("256 does not fit u8");
+        io.println("256 does not fit u8");
     }
     if let .some(_) := convert.checked(u32, negative) {
-        io.print_line("-1 fits u32");
+        io.println("-1 fits u32");
     } else {
-        io.print_line("-1 does not fit u32");
+        io.println("-1 does not fit u32");
     }
     if let .some(value) := convert.checked(s8, negative) {
         assert value == -1;
-        io.print_line("-1 fits s8");
+        io.println("-1 fits s8");
     }
 };
 ```
@@ -10679,9 +10679,9 @@ const .{ convert, io } := scope "std";
 
 const report := fn(fits: b8) {
     if fits {
-        io.print_line("some");
+        io.println("some");
     } else {
-        io.print_line("none");
+        io.println("none");
     }
 };
 
@@ -10743,10 +10743,10 @@ const main := fn() {
     let fits: u64 = 255;
     let byte := convert.exact(u8, fits);
     assert byte == 255;
-    io.print_line("255 converted");
+    io.println("255 converted");
     let too_big: u64 = 256;
     let lost := convert.exact(u8, too_big);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -10777,7 +10777,7 @@ const main := fn() {
     assert convert.truncate(s8, pattern) == -56;
     let wide: u64 = 4294967301;
     assert convert.truncate(u32, wide) == 5;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10804,7 +10804,7 @@ const main := fn() {
     let negative: f64 = -2.7;
     assert convert.truncate(s32, positive) == 2;
     assert convert.truncate(s32, negative) == -2;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10836,7 +10836,7 @@ const main := fn() {
     assert convert.round_nearest(f32, odd) == 16777216.0;
     let next_odd: u32 = 16777219;
     assert convert.round_nearest(f32, next_odd) == 16777220.0;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10861,9 +10861,9 @@ const io := scope "std/io";
 const main := fn() {
     let zero: f64 = 0.0;
     let nan := zero / zero;
-    io.print_line("before");
+    io.println("before");
     let value := convert.truncate(s32, nan);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -10890,9 +10890,9 @@ const io := scope "std/io";
 const main := fn() {
     let zero: f64 = 0.0;
     let infinity := 1.0 / zero;
-    io.print_line("before");
+    io.println("before");
     let value := convert.round_nearest(s32, infinity);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -10918,9 +10918,9 @@ const io := scope "std/io";
 
 const main := fn() {
     let big: f64 = 300.0;
-    io.print_line("before");
+    io.println("before");
     let value := convert.truncate(u8, big);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -10958,7 +10958,7 @@ const main := fn() {
     assert convert.saturate(s8, -infinity) == -128;
     assert convert.saturate(s32, fraction) == 2;
     assert convert.saturate(s32, -fraction) == -2;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -10989,9 +10989,9 @@ const main := fn() {
     let readings: f64[7] = .{ 0.125, 0.375, 0.5, 1.0, 2.0, 3.0, -0.25 };
     for reading in readings[..] {
         if let .some(value) := percent(reading) {
-            io.print_line(f"{value}%");
+            io.println(f"{value}%");
         } else {
-            io.print_line("out of range");
+            io.println("out of range");
         }
     }
 };
@@ -11023,7 +11023,7 @@ const io := scope "std/io";
 const main := fn() {
     let health: u8 = 250;
     let healed := health + 10;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -11048,7 +11048,7 @@ const io := scope "std/io";
 const main := fn() {
     let count: u32 = 0;
     let less := count - 1;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -11073,7 +11073,7 @@ const io := scope "std/io";
 const main := fn() {
     let top: s8 = 127;
     let next := top + 1;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -11098,7 +11098,7 @@ const io := scope "std/io";
 const main := fn() {
     let big: s32 = 65536;
     let square := big * big;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -11123,9 +11123,9 @@ const io := scope "std/io";
 const main := fn() {
     let mut health: u8 = 240;
     health += 10;
-    io.print_line("healed once");
+    io.println("healed once");
     health += 10;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -11161,7 +11161,7 @@ const main := fn() {
     assert bottom -% 1 == 127;
     let word: u32 = 4294967295;
     assert word *% 2 == 4294967294;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11195,9 +11195,9 @@ const main := fn() {
     let short := fnv1a("a");
     let word := fnv1a("foobar");
     let empty := fnv1a("");
-    io.print_line(f"{short}");
-    io.print_line(f"{word}");
-    io.print_line(f"{empty}");
+    io.println(f"{short}");
+    io.println(f"{word}");
+    io.println(f"{empty}");
 };
 ```
 ```expected
@@ -11225,26 +11225,26 @@ const main := fn() {
     let b: u8 = 100;
     switch math.add_checked(a, b) {
         case .value(sum) {
-            io.print_line(f"sum {sum}");
+            io.println(f"sum {sum}");
         }
         case .error(.overflow) {
-            io.print_line("add overflows");
+            io.println("add overflows");
         }
     }
     switch math.sub_checked(a, b) {
         case .value(difference) {
-            io.print_line(f"difference {difference}");
+            io.println(f"difference {difference}");
         }
         case .error(.overflow) {
-            io.print_line("sub overflows");
+            io.println("sub overflows");
         }
     }
     switch math.sub_checked(b, a) {
         case .value(difference) {
-            io.print_line(f"difference {difference}");
+            io.println(f"difference {difference}");
         }
         case .error(.overflow) {
-            io.print_line("sub overflows");
+            io.println("sub overflows");
         }
     }
 };
@@ -11276,10 +11276,10 @@ const area := fn(width: u32, height: u32) -> Result(u32, union { overflow; }) {
 const report := fn(width: u32, height: u32) {
     switch area(width, height) {
         case .value(value) {
-            io.print_line(f"area {value}");
+            io.println(f"area {value}");
         }
         case .error(.overflow) {
-            io.print_line("too large");
+            io.println("too large");
         }
     }
 };
@@ -11341,7 +11341,7 @@ const io := scope "std/io";
 const main := fn() {
     let health: u8x4 = .{ 250, 1, 2, 255 };
     let healed := health + 10;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -11373,7 +11373,7 @@ const main := fn() {
     let products := factors *% scales;
     let expected_products: u8x2 = .{ 0, 44 };
     assert products == expected_products;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11425,7 +11425,7 @@ const main := fn() {
     let half: u8 = HALF;
     assert total == 300;
     assert half == 3;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11456,7 +11456,7 @@ const main := fn() {
     assert unfused == 0.0;
     assert fused > 0.0;
     assert fused == 5.5511151231257827e-17;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11489,7 +11489,7 @@ const main := fn() {
     let tiny: f64 = 5e-324;
     assert tiny > 0.0;
     assert tiny / 2.0 == 0.0;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11525,7 +11525,7 @@ const main := fn() {
     assert math.is_nan(wide_nan);
     assert convert.bits(wide_nan) == 0x7ff8000000000000;
     assert convert.bits(-wide_nan) == 0x7ff8000000000000;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11553,7 +11553,7 @@ const main := fn() {
     assert negative == zero;
     assert convert.bits(negative) == 0x8000000000000000;
     assert convert.bits(zero) == 0;
-    io.print_line(f"{negative} {zero}");
+    io.println(f"{negative} {zero}");
 };
 ```
 ```expected
@@ -11579,7 +11579,7 @@ const main := fn() {
     let up := 1.0 / zero;
     let down := -1.0 / zero;
     let nan := zero / zero;
-    io.print_line(f"{up} {down} {nan}");
+    io.println(f"{up} {down} {nan}");
 };
 ```
 ```expected
@@ -11618,7 +11618,7 @@ const main := fn() {
     let single: f32 = 1.0;
     assert single ~= 1.0000001;
     assert not (single ~= 1.00001);
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11704,7 +11704,7 @@ const main := fn() {
     assert meta.size_of(Switches) == 4;
     assert meta.size_of(b1[64]) == 8;
     assert meta.size_of(b1[128]) == 16;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11744,18 +11744,18 @@ const main := fn() {
     let mut tile: Tile = .{ visible = true, solid = false, selected = false, height = 3 };
     select(&mut tile);
     if tile.selected {
-        io.print_line("selected");
+        io.println("selected");
     }
     if walkable(&tile) {
-        io.print_line("walkable");
+        io.println("walkable");
     }
     tile.solid = true;
     if not walkable(&tile) {
-        io.print_line("blocked");
+        io.println("blocked");
     }
     let shown: b8 = tile.visible;
     if shown {
-        io.print_line("shown");
+        io.println("shown");
     }
 };
 ```
@@ -11794,7 +11794,7 @@ const main := fn() {
     assert seen[3];
     assert seen[6];
     assert not seen[0];
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11872,7 +11872,7 @@ const Tile := struct {
 const main := fn() {
     let flag: b8 = true;
     let tile: Tile = .{ solid = flag, height = 0 };
-    io.print_line(f"{tile.solid} {tile.height}");
+    io.println(f"{tile.solid} {tile.height}");
 };
 ```
 ```expected
@@ -11913,7 +11913,7 @@ const main := fn() {
     assert meta.size_of(f64x2x2) == 32;
     assert meta.size_of(f64x3x3) == 96;
     assert meta.size_of(f64x4x4) == 128;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -11943,7 +11943,7 @@ const main := fn() {
     for i in 12..16 {
         assert bytes[i] == 0;
     }
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12024,7 +12024,7 @@ const main := fn() {
     let point: f32x4 = .{ velocity.xyz, 1 };
     let expected_point: f32x4 = .{ 3, 4, 0, 1 };
     assert point == expected_point;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12055,7 +12055,7 @@ const main := fn() {
     position.zx = .{ 5, 6 };
     let expected_second: f32x3 = .{ 6, 9, 5 };
     assert position == expected_second;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12154,7 +12154,7 @@ const main := fn() {
     let last: s64 = 15;
     lanes[last] = 0;
     assert lanes[15] == 0;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12179,7 +12179,7 @@ const main := fn() {
     let v: f32x4 = .{ 1, 2, 3, 4 };
     let i: u32 = 4;
     let lane := v[i];
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -12265,7 +12265,7 @@ const main := fn() {
     let s: s32x4 = .{ -7, 7, -8, 9 };
     let expected_signed: s32x4 = .{ -14, 14, -16, 18 };
     assert s * 2 == expected_signed;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12345,7 +12345,7 @@ const main := fn() {
     assert math.div_truncate(s, two) == expected_truncated;
     let expected_floored: s32x4 = .{ -4, 3, -4, 4 };
     assert math.div_floor(s, two) == expected_floored;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12370,7 +12370,7 @@ const main := fn() {
     let x: u32x4 = .{ 1, 2, 3, 4 };
     let counts: u32x4 = .{ 1, 2, 32, 3 };
     let shifted := x << counts;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -12396,7 +12396,7 @@ const main := fn() {
     let x: u32x4 = .{ 8, 8, 8, 8 };
     let divisors: u32x4 = .{ 1, 2, 0, 4 };
     let quotient := x / divisors;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -12453,7 +12453,7 @@ const main := fn() {
     assert point * m == expected_row;
     m[1][1] += 2;
     assert m[1][1] == 3;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12491,7 +12491,7 @@ const main := fn() {
     let expected_column: f32x2 = .{ 3, 4 };
     assert column == expected_column;
     assert b[1][0] == 3;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12539,7 +12539,7 @@ const main := fn() {
     let b: f32x2x2 = .{ 1, 2, 3, 4 };
     let i: u32 = 2;
     let column := b[i];
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -12570,7 +12570,7 @@ const main := fn() {
     assert math.sum(counts) == 10;
     let point: f32x4 = .{ 7, 8, 9, 1 };
     assert math.identity(f32x4x4) * point == point;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12615,7 +12615,7 @@ const main := fn() {
     for particle in particles[..] {
         let p := particle.position;
         let v := particle.velocity;
-        io.print_line(f"{p.x} {p.y} {p.z} {v.y}");
+        io.println(f"{p.x} {p.y} {p.z} {v.y}");
     }
 };
 ```
@@ -12643,7 +12643,7 @@ const main := fn() {
     total = total + 5;
     total = total + 1;
     assert total == 6;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12765,7 +12765,7 @@ const main := fn() {
     let writer := &mut clicks;
     assert read_twice(writer) == 10;
     assert read_twice(&clicks) == 10;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12852,7 +12852,7 @@ const main := fn() {
     assert double_all(scores[..]) == 20;
     assert total(scores[..]) == 20;
     assert total(scores[1..3]) == 10;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -12977,7 +12977,7 @@ const main := fn() {
     *target = *target + 5;
     assert player.health == 15;
     assert player.armor == 2;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13017,7 +13017,7 @@ const main := fn() {
     move_into(high, low);
     assert values[2] == 3;
     assert values[3] == 4;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13046,9 +13046,9 @@ const move_into := fn(target: Slice(*mut u32), source: Slice(*mut u32)) {
 
 const main := fn() {
     let mut values: u32[4] = .{ 1, 2, 3, 4 };
-    io.print_line("before");
+    io.println("before");
     move_into(values[0..3], values[2..4]);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -13083,9 +13083,9 @@ const main := fn() {
     swap(&mut a, &mut b);
     assert a == 2;
     assert b == 1;
-    io.print_line("swapped");
+    io.println("swapped");
     swap(&mut a, &mut a);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -13117,9 +13117,9 @@ const main := fn() {
     let other: u64 = 7;
     add_into(&mut sum, &other);
     assert sum == 12;
-    io.print_line("added");
+    io.println("added");
     add_into(&mut sum, &sum);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -13149,7 +13149,7 @@ const sum_pair := fn(left: *u32, right: *u32) -> u32 {
 const main := fn() {
     let x: u32 = 21;
     assert sum_pair(&x, &x) == 42;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13189,7 +13189,7 @@ const main := fn() {
     let holder: Holder = .{ target = &mut counter };
     bump_both(&mut counter, &holder);
     assert counter.value == 2;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13279,7 +13279,7 @@ const main := fn() {
         }
     }
     assert best == 18;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13310,7 +13310,7 @@ const main := fn() {
     assert square(reader) == 49;
     let writer := &mut n;
     assert square(writer) == 49;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13345,7 +13345,7 @@ const main := fn() {
     let mut n: u32 = 21;
     assert twice(&n) == 42;
     assert first_of(&mut n) == 21;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13396,7 +13396,7 @@ const main := fn() {
     assert &a == &b;
     assert not meta.same(&a, &b);
     assert meta.same(&a, &a);
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13424,7 +13424,7 @@ const main := fn() {
     assert meta.address_order(&values[3], &values[1]) == .greater;
     assert meta.address_order(&values[2], &values[2]) == .equal;
     assert meta.address(&values[1]) - meta.address(&values[0]) == 4;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13454,7 +13454,7 @@ const main := fn() {
     assert first == again;
     assert first != .equal;
     assert meta.address(&a) != meta.address(&b);
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13585,13 +13585,13 @@ const main := fn() {
     assert meta.size_of(Direction) == 1;
     if let .some(direction) := Direction.from_value(2) {
         if direction == .south {
-            io.print_line("2 is south");
+            io.println("2 is south");
         }
     }
     if let .some(_) := Direction.from_value(4) {
-        io.print_line("4 is a direction");
+        io.println("4 is a direction");
     } else {
-        io.print_line("4 names no direction");
+        io.println("4 names no direction");
     }
 };
 ```
@@ -13636,7 +13636,7 @@ const main := fn() {
     assert meta.enum_value(Layer.ground) == 0;
     assert meta.enum_value(Layer.sky) == 5;
     assert meta.size_of(Motion) == 2;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13679,7 +13679,7 @@ const main := fn() {
     assert meta.size_of(Medium) == 2;
     assert meta.size_of(Large) == 4;
     assert meta.enum_value(Large.last) == 70000;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13711,7 +13711,7 @@ const main := fn() {
     assert meta.enum_value(Tilt.down) == -1;
     assert meta.enum_value(Tilt.level) == 0;
     assert meta.enum_value(Tilt.up) == 1;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -13802,10 +13802,10 @@ const describe := fn(opcode: Opcode) -> String {
 };
 
 const main := fn() {
-    io.print_line(describe(.halt));
+    io.println(describe(.halt));
     if let .some(opcode) := Opcode.from_value(77) {
         assert meta.enum_value(opcode) == 77;
-        io.print_line(describe(opcode));
+        io.println(describe(opcode));
     }
 };
 ```
@@ -13895,7 +13895,7 @@ const name_of := fn(direction: Direction) -> String {
 const main := fn() {
     assert DIRECTION_COUNT == 4;
     for direction in meta.values(Direction) {
-        io.print_line(name_of(direction));
+        io.println(name_of(direction));
     }
 };
 ```
@@ -13967,19 +13967,19 @@ const Priority.compare := fn(left: *Priority, right: *Priority) -> Order {
 
 const main := fn() {
     if Priority.low < Priority.high {
-        io.print_line("low before high");
+        io.println("low before high");
     } else {
-        io.print_line("high before low");
+        io.println("high before low");
     }
     if Priority.high < Priority.medium {
-        io.print_line("high before medium");
+        io.println("high before medium");
     } else {
-        io.print_line("medium before high");
+        io.println("medium before high");
     }
     if Priority.medium < Priority.medium {
-        io.print_line("medium before medium");
+        io.println("medium before medium");
     } else {
-        io.print_line("medium not before itself");
+        io.println("medium not before itself");
     }
 };
 ```
@@ -14039,7 +14039,7 @@ const main := fn() {
         .point
     };
     for shape in shapes[..] {
-        io.print_line(shape.kind_name());
+        io.println(shape.kind_name());
     }
 };
 ```
@@ -14081,7 +14081,7 @@ const main := fn() {
     let stopped: Signal = .stopped;
     assert meta.enum_value(meta.variant(stopped)) == 2;
     assert meta.values(meta.Variant(Signal)).count == 3;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14118,20 +14118,20 @@ const parse_digit := fn(byte: u8) -> Result(u8, union { not_a_digit; }) {
 
 const main := fn() {
     switch halve(8) {
-        case .some(half) { assert half == 4; io.print_line("8 halves"); }
-        case .none { io.print_line("8 is odd"); }
+        case .some(half) { assert half == 4; io.println("8 halves"); }
+        case .none { io.println("8 is odd"); }
     }
     switch halve(7) {
-        case .some(_) { io.print_line("7 halves"); }
-        case .none { io.print_line("7 is odd"); }
+        case .some(_) { io.println("7 halves"); }
+        case .none { io.println("7 is odd"); }
     }
     switch parse_digit(55) {
-        case .value(digit) { assert digit == 7; io.print_line("digit"); }
-        case .error(.not_a_digit) { io.print_line("not a digit"); }
+        case .value(digit) { assert digit == 7; io.println("digit"); }
+        case .error(.not_a_digit) { io.println("not a digit"); }
     }
     switch parse_digit(65) {
-        case .value(_) { io.print_line("digit"); }
-        case .error(.not_a_digit) { io.print_line("not a digit"); }
+        case .value(_) { io.println("digit"); }
+        case .error(.not_a_digit) { io.println("not a digit"); }
     }
 };
 ```
@@ -14199,9 +14199,9 @@ const main := fn() {
     let big: Either(u32, String) = .left(42);
     let small: Either(u32, String) = .left(3);
     let named: Either(u32, String) = .right("a name");
-    io.print_line(describe(big));
-    io.print_line(describe(small));
-    io.print_line(describe(named));
+    io.println(describe(big));
+    io.println(describe(small));
+    io.println(describe(named));
 };
 ```
 ```expected
@@ -14236,7 +14236,7 @@ const main := fn() {
             assert again == 7;
         }
     }
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14270,7 +14270,7 @@ const main := fn() {
     switch finish() {
         case .done(count) {
             assert count == 3;
-            io.print_line("done");
+            io.println("done");
         }
     }
 };
@@ -14347,7 +14347,7 @@ const main := fn() {
     assert unwrap_or(never_fails(), 0) == 4;
     assert unwrap_or(may_fail(true), 9) == 2;
     assert unwrap_or(may_fail(false), 9) == 9;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14393,7 +14393,7 @@ const main := fn() {
     let negated: Expr = .negate(&product);
     let value := evaluate(&product);
     let negative := evaluate(&negated);
-    io.print_line(f"{value} {negative}");
+    io.println(f"{value} {negative}");
 };
 ```
 ```expected
@@ -14435,7 +14435,7 @@ const main := fn() {
     let first: Node = .{ value = 1, next = &middle };
     assert total(&first) == 6;
     assert total(&last) == 3;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14501,7 +14501,7 @@ const main := fn() {
     let pair := bounds(scores[3..5]);
     assert pair.0 == 4;
     assert pair.1 == 5;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14534,7 +14534,7 @@ const main := fn() {
     let a: (u32, u8) = (1, 2);
     let b: (u32, u8) = (1, 3);
     assert a != b;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14585,7 +14585,7 @@ const main := fn() {
     let size := grid_size();
     assert size.width == 3;
     assert size.height == 4;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14623,7 +14623,7 @@ const main := fn() {
     assert area(size) == 2;
     size = grid_size();
     assert area(size) == 12;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14681,7 +14681,7 @@ const width_of := fn(size: *struct { width: u32 = 1; }) -> u32 {
 const main := fn() {
     let size := cell_size();
     assert width_of(&size) == 1;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14739,7 +14739,7 @@ const main := fn() {
     let wide: struct { width: u64; height: u8; } = cell_size();
     assert wide.width == 3;
     assert area(cell_size()) == 12;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14826,9 +14826,9 @@ const load := fn(found: b8) -> Result(u32, union { missing; denied; }) {
 
 const report := fn(result: Result(u32, union { denied; missing; })) {
     switch result {
-        case .value(_) { io.print_line("loaded"); }
-        case .error(.missing) { io.print_line("missing"); }
-        case .error(.denied) { io.print_line("denied"); }
+        case .value(_) { io.println("loaded"); }
+        case .error(.missing) { io.println("missing"); }
+        case .error(.denied) { io.println("denied"); }
     }
 };
 
@@ -14881,7 +14881,7 @@ const main := fn() {
     assert structural(origin());
     assert meta.is_structural((u32, u8));
     assert not meta.is_structural(Point);
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -14949,7 +14949,7 @@ const main := fn() {
         return;
     };
     assert direct == passed;
-    io.print_line("equal");
+    io.println("equal");
 };
 ```
 ```expected
@@ -14982,13 +14982,13 @@ const score_grade := fn(score: u8) -> String {
 };
 
 const main := fn() {
-    io.print_line(score_grade(0));
-    io.print_line(score_grade(1));
-    io.print_line(score_grade(4));
-    io.print_line(score_grade(5));
-    io.print_line(score_grade(10));
-    io.print_line(score_grade(11));
-    io.print_line(score_grade(255));
+    io.println(score_grade(0));
+    io.println(score_grade(1));
+    io.println(score_grade(4));
+    io.println(score_grade(5));
+    io.println(score_grade(10));
+    io.println(score_grade(11));
+    io.println(score_grade(255));
 };
 ```
 ```expected
@@ -15038,14 +15038,14 @@ const command_of := fn(word: String) -> u8 {
 
 const main := fn() {
     for character in "aZ7 !" {
-        io.print_line(classify(character));
+        io.println(classify(character));
     }
     assert command_of("north") == 1;
     assert command_of("south") == 2;
     assert command_of("quit") == 9;
     assert command_of("North") == 0;
     assert command_of("") == 0;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -15120,14 +15120,14 @@ const sign_name := fn(value: f32) -> String {
 const main := fn() {
     let center: Point = .{ x = 0, y = 0 };
     let corner: Point = .{ x = 3, y = 4 };
-    io.print_line(describe(center));
-    io.print_line(describe(corner));
+    io.println(describe(center));
+    io.println(describe(corner));
     let negative_zero: f32 = -0.0;
     let small: f32 = -0.5;
     let large: f32 = 2.0;
-    io.print_line(sign_name(negative_zero));
-    io.print_line(sign_name(small));
-    io.print_line(sign_name(large));
+    io.println(sign_name(negative_zero));
+    io.println(sign_name(small));
+    io.println(sign_name(large));
 };
 ```
 ```expected
@@ -15205,10 +15205,10 @@ const main := fn() {
     let rat: Entity = .{ name = "rat", health = 5, armor = 0 };
     let hero: Entity = .{ name = "hero", health = 200, armor = 5 };
     let guard: Entity = .{ name = "guard", health = 50, armor = 3 };
-    io.print_line(status(ghost));
-    io.print_line(status(rat));
-    io.print_line(status(hero));
-    io.print_line(status(guard));
+    io.println(status(ghost));
+    io.println(status(rat));
+    io.println(status(hero));
+    io.println(status(guard));
 };
 ```
 ```expected
@@ -15283,7 +15283,7 @@ const main := fn() {
     assert raw(warm) == 21;
     assert raw(cold) == 250;
     assert raw(none) == 0;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -15401,10 +15401,10 @@ const place := fn(x: s32, y: s32) -> String {
 };
 
 const main := fn() {
-    io.print_line(place(0, 0));
-    io.print_line(place(0, 7));
-    io.print_line(place(-3, 0));
-    io.print_line(place(2, 2));
+    io.println(place(0, 0));
+    io.println(place(0, 7));
+    io.println(place(-3, 0));
+    io.println(place(2, 2));
 };
 ```
 ```expected
@@ -15440,13 +15440,13 @@ const first_even := fn(values: Slice(*u32)) -> ?u32 {
 
 const report := fn(values: Slice(*u32)) {
     let .some(even) := first_even(values) else {
-        io.print_line("no even value");
+        io.println("no even value");
         return;
     };
     if even == 8 {
-        io.print_line("even value 8");
+        io.println("even value 8");
     } else {
-        io.print_line("another even value");
+        io.println("another even value");
     }
 };
 
@@ -15462,7 +15462,7 @@ const main := fn() {
     let odds: u32[2] = .{ 1, 3 };
     if let .some(even) := first_even(values[..]) {
         assert even == 8;
-        io.print_line("found");
+        io.println("found");
     }
     report(values[..]);
     report(odds[..]);
@@ -15473,7 +15473,7 @@ const main := fn() {
         current = next_down(value);
     }
     assert steps == 4;
-    io.print_line("counted down");
+    io.println("counted down");
 };
 ```
 ```expected
@@ -15510,7 +15510,7 @@ const main := fn() {
     }
     assert total == 10;
     assert skipped == 2;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -15543,7 +15543,7 @@ const main := fn() {
     assert not (shape is .point);
     let maybe: ?u32 = .none;
     assert maybe is .none;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -15588,7 +15588,7 @@ const io := scope "std/io";
 const main := fn() {
     let maybe: ?u32 = .none;
     let .some(value) := maybe else {
-        io.print_line("missing");
+        io.println("missing");
     };
 };
 ```
@@ -15628,8 +15628,8 @@ const main := fn() {
         case _ {}
     }
     switch wheel {
-        case .circle(.{ radius }) if radius == 4.0 { io.print_line("radius 4"); }
-        case _ { io.print_line("other"); }
+        case .circle(.{ radius }) if radius == 4.0 { io.println("radius 4"); }
+        case _ { io.println("other"); }
     }
 };
 ```
@@ -15668,9 +15668,9 @@ const main := fn() {
     let one: Expr = .number(1);
     let minus: Expr = .negate(&one);
     let plus: Expr = .negate(&minus);
-    io.print_line(describe(&one));
-    io.print_line(describe(&minus));
-    io.print_line(describe(&plus));
+    io.println(describe(&one));
+    io.println(describe(&minus));
+    io.println(describe(&plus));
 };
 ```
 ```expected
@@ -15704,7 +15704,7 @@ const main := fn() {
     let values: u32[4] = .{ 1, 2, 3, 4 };
     assert sum_all(values[..]) == 10;
     assert sum_all(values[4..]) == 0;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -15734,10 +15734,10 @@ const classify := fn(value: s32) -> String {
 };
 
 const main := fn() {
-    io.print_line(classify(9));
-    io.print_line(classify(10));
-    io.print_line(classify(19));
-    io.print_line(classify(20));
+    io.println(classify(9));
+    io.println(classify(10));
+    io.println(classify(19));
+    io.println(classify(20));
 };
 ```
 ```expected
@@ -15774,7 +15774,7 @@ const main := fn() {
     const .{ area = surface, perimeter } := geometry;
     assert surface(3, 4) == 12;
     assert perimeter(3, 4) == 14;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -15804,7 +15804,7 @@ const geometry := scope {
 const main := fn() {
     const .{ area, .. } := geometry;
     if area(3, 4) == 12 {
-        io.print_line("12");
+        io.println("12");
     }
 };
 ```
@@ -16002,8 +16002,8 @@ const label := fn(open: b8) -> String {
 };
 
 const main := fn() {
-    io.print_line(label(true));
-    io.print_line(label(false));
+    io.println(label(true));
+    io.println(label(false));
 };
 ```
 ```expected
@@ -16088,8 +16088,8 @@ const size_name := fn(count: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(size_name(7));
-    io.print_line(size_name(3));
+    io.println(size_name(7));
+    io.println(size_name(3));
 };
 ```
 ```expected
@@ -16166,10 +16166,10 @@ const main := fn() {
     let web: Service = .{ name = "web", port = 8080 };
     let ssh: Service = .{ name = "ssh", port = 22 };
     let socket: Service = .{ name = "socket", port = .none };
-    io.print_line(describe(web));
-    io.print_line(describe(ssh));
-    io.print_line(describe(socket));
-    io.print_line(describe(.none));
+    io.println(describe(web));
+    io.println(describe(ssh));
+    io.println(describe(socket));
+    io.println(describe(.none));
 };
 ```
 ```expected
@@ -16201,20 +16201,20 @@ const Service := struct {
 const main := fn() {
     let found: ?u16 = 8080;
     if let .some(port) := found and port > 1024 {
-        io.print_line("unprivileged");
+        io.println("unprivileged");
     } else {
-        io.print_line("privileged or missing");
+        io.println("privileged or missing");
     }
     let low: ?u16 = 80;
     if let .some(port) := low and port > 1024 {
-        io.print_line("unprivileged");
+        io.println("unprivileged");
     } else {
-        io.print_line("privileged or missing");
+        io.println("privileged or missing");
     }
     let web: Service = .{ name = "web", port = 8080 };
     let config: ?Service = web;
     if let .some(service) := config and let .some(port) := service.port and port == 8080 {
-        io.print_line(service.name);
+        io.println(service.name);
     }
 };
 ```
@@ -16242,11 +16242,11 @@ const main := fn() {
     let ready: b8 = true;
     let open: b8 = true;
     if let true := (ready and open) {
-        io.print_line("both");
+        io.println("both");
     }
     let closed: b8 = false;
     if let false := (ready and closed) {
-        io.print_line("not both");
+        io.println("not both");
     }
 };
 ```
@@ -16273,7 +16273,7 @@ const iter := scope "std/iter";
 const main := fn() {
     let values: u32[3] = .{ 3, 5, 8 };
     if let .some(first) := values[..] |> iter.first() and first == 3 {
-        io.print_line("starts with 3");
+        io.println("starts with 3");
     }
 };
 ```
@@ -16363,10 +16363,10 @@ const stock_value := fn(items: Slice(*Item)) -> Result(u64, union { overflow; })
 const report := fn(items: Slice(*Item)) {
     switch stock_value(items) {
         case .value(total) {
-            io.print_line(f"stock value: {total}");
+            io.println(f"stock value: {total}");
         }
         case .error(.overflow) {
-            io.print_line("stock value overflows");
+            io.println("stock value overflows");
         }
     }
 };
@@ -16380,7 +16380,7 @@ const main := fn() {
     report(items[..]);
     for item in items[..] {
         let label := item.rarity.label();
-        io.print_line(f"{item.name}: {label} x{item.count}");
+        io.println(f"{item.name}: {label} x{item.count}");
     }
     let greedy: Item[1] = .{
         .{ name = "sun", rarity = .legendary, count = 1, price = 4000000000 }
@@ -16449,17 +16449,17 @@ const main := fn() {
     tiles[5].solid = true;
     tiles[6].lit = true;
     let start: (s32, s32) = (1, 0);
-    io.print_line(step_target(tiles[..], start, (0, 1)));
-    io.print_line(step_target(tiles[..], start, (1, 1)));
-    io.print_line(step_target(tiles[..], start, (1, 0)));
-    io.print_line(step_target(tiles[..], start, (0, -1)));
+    io.println(step_target(tiles[..], start, (0, 1)));
+    io.println(step_target(tiles[..], start, (1, 1)));
+    io.println(step_target(tiles[..], start, (1, 0)));
+    io.println(step_target(tiles[..], start, (0, -1)));
     let mut solid_count: u32 = 0;
     for tile in tiles[..] {
         if tile.solid {
             solid_count += 1;
         }
     }
-    io.print_line(f"solid tiles: {solid_count}");
+    io.println(f"solid tiles: {solid_count}");
 };
 ```
 ```expected
@@ -16490,7 +16490,7 @@ const Tile := struct {
 
 const main := fn() {
     assert meta.size_of(Tile) == 2;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -16516,7 +16516,7 @@ const main := fn() {
     assert not math.close(far, 0.0);
     let single: f32 = 1.0;
     assert math.close(single, 1.0000001);
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -16540,7 +16540,7 @@ const main := fn() {
     let c: f64 = 1.0;
     assert math.mul_add_fast(a, b, c) == 7.0;
     assert math.fma(a, b, c) == 7.0;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -16568,7 +16568,7 @@ const main := fn() {
         y = 2,
     };
     if point.x + point.y == 3 {
-        io.print_line("3");
+        io.println("3");
     }
 };
 ```
@@ -16592,7 +16592,7 @@ const .{ io, math } := scope "std";
 
 const main := fn() {
     let values: u8[3] = .{ 200, 100, 1 };
-    io.print_line(f"{math.sum_wrap(values[..])}");
+    io.println(f"{math.sum_wrap(values[..])}");
 };
 ```
 ```expected
@@ -16618,7 +16618,7 @@ const main := fn() {
     flags[3] = true;
     flags[5] = true;
     let view: bits.BitSlice = flags[2..6];
-    io.print_line(f"{view[0]} {view[1]} {view[3]}");
+    io.println(f"{view[0]} {view[1]} {view[3]}");
 };
 ```
 ```expected
@@ -16640,9 +16640,9 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const main := fn() {
-    io.print_line(f"{meta.type_info(f32x8).size} {meta.type_info(f32x8).alignment}");
-    io.print_line(f"{meta.type_info(f32x3).size} {meta.type_info(f32x3).alignment}");
-    io.print_line(f"{meta.type_info(f32x3x3).size} {meta.type_info(f32x3x3).alignment}");
+    io.println(f"{meta.type_info(f32x8).size} {meta.type_info(f32x8).alignment}");
+    io.println(f"{meta.type_info(f32x3).size} {meta.type_info(f32x3).alignment}");
+    io.println(f"{meta.type_info(f32x3x3).size} {meta.type_info(f32x3x3).alignment}");
 };
 ```
 ```expected
@@ -16680,7 +16680,7 @@ const main := fn() -> Result(void, error.Error) {
     let copy := meta.clone_deep(head, &mut second)!;
     first.reset();
     if let .some(next) := copy.next {
-        io.print_line(f"{copy.value} {next.value}");
+        io.println(f"{copy.value} {next.value}");
     }
 };
 ```
@@ -16736,8 +16736,8 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
 
 const show := fn(checked: Validated(u32)) {
     switch checked {
-        case .valid(total) { io.print_line(f"sum {total}"); }
-        case .invalid(reason) { io.print_line(f"invalid: {reason}"); }
+        case .valid(total) { io.println(f"sum {total}"); }
+        case .invalid(reason) { io.println(f"invalid: {reason}"); }
     }
 };
 
@@ -16809,9 +16809,9 @@ const ticket := fn(age: ?u32) -> Outcome(u32) {
 
 const show := fn(outcome: Outcome(u32)) {
     switch outcome {
-        case .done(price) { io.print_line(f"price {price}"); }
-        case .skipped { io.print_line("skipped"); }
-        case .refused(reason) { io.print_line(f"refused: {reason}"); }
+        case .done(price) { io.println(f"price {price}"); }
+        case .skipped { io.println("skipped"); }
+        case .refused(reason) { io.println(f"refused: {reason}"); }
     }
 };
 
@@ -16864,7 +16864,7 @@ const doubled_age := fn(age: u32) -> ?u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{doubled_age(20).or(0)}");
+    io.println(f"{doubled_age(20).or(0)}");
 };
 ```
 ```expected
@@ -16891,7 +16891,7 @@ const main := fn() {
         count = count + 1;
         last = value;
     }
-    io.print_line(f"{count} {last}");
+    io.println(f"{count} {last}");
 };
 ```
 ```expected
@@ -16922,7 +16922,7 @@ const main := fn() {
     for _ in nothing {
         visits = visits + 1;
     }
-    io.print_line(f"{total} {visits}");
+    io.println(f"{total} {visits}");
 };
 ```
 ```expected
@@ -16948,7 +16948,7 @@ const main := fn() {
     for _ in letters {
         count = count + 1;
     }
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 ```
 ```expected
@@ -16974,7 +16974,7 @@ const main := fn() {
     for value in values[1..3] {
         total = total + value;
     }
-    io.print_line(f"{total}");
+    io.println(f"{total}");
 };
 ```
 ```expected
@@ -16999,9 +16999,9 @@ const main := fn() {
     let high: u32 = 17;
     let low: u32 = 3;
     let middle: u32 = 7;
-    io.print_line(f"{math.clamp(high, 5..=10)}");
-    io.print_line(f"{math.clamp(low, 5..=10)}");
-    io.print_line(f"{math.clamp(middle, 5..=10)}");
+    io.println(f"{math.clamp(high, 5..=10)}");
+    io.println(f"{math.clamp(low, 5..=10)}");
+    io.println(f"{math.clamp(middle, 5..=10)}");
 };
 ```
 ```expected
@@ -17040,9 +17040,9 @@ const Countdown.next := fn(state: *mut Countdown) -> ?u32 {
 const main := fn() {
     let launch: Countdown = .{ remaining = 3 };
     for tick in launch {
-        io.print_line(f"{tick}");
+        io.println(f"{tick}");
     }
-    io.print_line("liftoff");
+    io.println("liftoff");
 };
 ```
 ```expected
@@ -17077,7 +17077,7 @@ const main := fn() {
     let start: u32 = 5;
     let chained := start |> double() |> add(3);
     let bare := start |> double;
-    io.print_line(f"{chained} {bare}");
+    io.println(f"{chained} {bare}");
 };
 ```
 ```expected
@@ -17099,8 +17099,8 @@ const io := scope "std/io";
 
 const describe := fn(value: ?u32) {
     switch value {
-        case .some(number) { io.print_line(f"some {number}"); }
-        case .none { io.print_line("none"); }
+        case .some(number) { io.println(f"some {number}"); }
+        case .none { io.println("none"); }
     }
 };
 
@@ -17137,9 +17137,9 @@ const door_of := fn(room: u32) -> ?u32 {
 
 const show := fn(door: ?u32) {
     if let .some(number) := door {
-        io.print_line(f"door {number}");
+        io.println(f"door {number}");
     } else {
-        io.print_line("no door");
+        io.println("no door");
     }
 };
 
@@ -17173,8 +17173,8 @@ const main := fn() {
     let long: Option(u32) = short;
     let back: ?u32 = long;
     switch back {
-        case .some(number) { io.print_line(f"same {number}"); }
-        case .none { io.print_line("lost"); }
+        case .some(number) { io.println(f"same {number}"); }
+        case .none { io.println("lost"); }
     }
 };
 ```
@@ -17198,14 +17198,14 @@ const meta := scope "std/meta";
 
 const main := fn() {
     if meta.size_of(?*u32) == meta.size_of(*u32) {
-        io.print_line("pointer option has no tag");
+        io.println("pointer option has no tag");
     } else {
-        io.print_line("pointer option has a tag");
+        io.println("pointer option has a tag");
     }
     if meta.size_of(?u32) > meta.size_of(u32) {
-        io.print_line("integer option has a tag");
+        io.println("integer option has a tag");
     } else {
-        io.print_line("integer option has no tag");
+        io.println("integer option has no tag");
     }
 };
 ```
@@ -17231,9 +17231,9 @@ const main := fn() {
     let present: ?u32 = 12;
     let absent: ?u32 = .none;
     let zero: ?u32 = 0;
-    io.print_line(f"{present.or(5)}");
-    io.print_line(f"{absent.or(5)}");
-    io.print_line(f"{zero.or(5)}");
+    io.println(f"{present.or(5)}");
+    io.println(f"{absent.or(5)}");
+    io.println(f"{zero.or(5)}");
 };
 ```
 ```expected
@@ -17263,8 +17263,8 @@ const halve := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 };
 
 const main := fn() {
-    io.print_line(f"{halve(10).or(0)}");
-    io.print_line(f"{halve(7).or(0)}");
+    io.println(f"{halve(10).or(0)}");
+    io.println(f"{halve(7).or(0)}");
 };
 ```
 ```expected
@@ -17287,15 +17287,15 @@ const io := scope "std/io";
 
 const port_or_zero := fn(port: ?u32) -> u32 {
     let .some(value) := port else {
-        io.print_line("no port given");
+        io.println("no port given");
         return 0;
     };
     return value;
 };
 
 const main := fn() {
-    io.print_line(f"{port_or_zero(8080)}");
-    io.print_line(f"{port_or_zero(.none)}");
+    io.println(f"{port_or_zero(8080)}");
+    io.println(f"{port_or_zero(.none)}");
 };
 ```
 ```expected
@@ -17320,7 +17320,7 @@ const io := scope "std/io";
 const main := fn() {
     let absent: ?u32 = .none;
     let value := absent.or_else(5);
-    io.print_line(f"{value}");
+    io.println(f"{value}");
 };
 ```
 ```expected
@@ -17348,7 +17348,7 @@ const port_or_stop := fn(port: ?u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{port_or_stop(80)}");
+    io.println(f"{port_or_stop(80)}");
 };
 ```
 ```expected
@@ -17376,7 +17376,7 @@ const pick := fn(port: ?u32, seed: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{pick(.none, 4)}");
+    io.println(f"{pick(.none, 4)}");
 };
 ```
 ```expected
@@ -17400,7 +17400,7 @@ const pick := fn(port: ?u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{pick(.none)}");
+    io.println(f"{pick(.none)}");
 };
 ```
 ```expected
@@ -17424,7 +17424,7 @@ const pick := fn(port: ?u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{pick(.none)}");
+    io.println(f"{pick(.none)}");
 };
 ```
 ```expected
@@ -17457,9 +17457,9 @@ const main := fn() {
     let lives := first_digit("7 lives").or(0);
     let nothing := first_digit("").or(0);
     let letter := first_digit("x").or(0);
-    io.print_line(f"{lives}");
-    io.print_line(f"{nothing}");
-    io.print_line(f"{letter}");
+    io.println(f"{lives}");
+    io.println(f"{nothing}");
+    io.println(f"{letter}");
 };
 ```
 ```expected
@@ -17482,7 +17482,7 @@ scope main;
 const io := scope "std/io";
 
 const room_of := fn(guest: u32) -> ?u32 {
-    io.print_line(f"room of {guest}");
+    io.println(f"room of {guest}");
     if guest == 0 {
         return .none;
     }
@@ -17490,7 +17490,7 @@ const room_of := fn(guest: u32) -> ?u32 {
 };
 
 const key_of := fn(room: u32) -> ?u32 {
-    io.print_line(f"key of {room}");
+    io.println(f"key of {room}");
     if room > 150 {
         return .none;
     }
@@ -17504,9 +17504,9 @@ const key_for_guest := fn(guest: u32) -> ?u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{key_for_guest(3).or(0)}");
-    io.print_line(f"{key_for_guest(0).or(0)}");
-    io.print_line(f"{key_for_guest(60).or(0)}");
+    io.println(f"{key_for_guest(3).or(0)}");
+    io.println(f"{key_for_guest(0).or(0)}");
+    io.println(f"{key_for_guest(60).or(0)}");
 };
 ```
 ```expected
@@ -17547,8 +17547,8 @@ const bump := fn(start: u32) -> ?u32 {
 
 const show := fn(result: ?u32) {
     switch result {
-        case .some(value) { io.print_line(f"{value}"); }
-        case .none { io.print_line("none"); }
+        case .some(value) { io.println(f"{value}"); }
+        case .none { io.println("none"); }
     }
 };
 
@@ -17581,13 +17581,13 @@ const total_of := fn(first: ?u32, second: ?u32) -> ?u32 {
     let sum := [first, second] {
         first? + second?
     };
-    io.print_line("summed");
+    io.println("summed");
     return sum;
 };
 
 const main := fn() {
-    io.print_line(f"{total_of(2, 3).or(0)}");
-    io.print_line(f"{total_of(2, .none).or(0)}");
+    io.println(f"{total_of(2, 3).or(0)}");
+    io.println(f"{total_of(2, .none).or(0)}");
 };
 ```
 ```expected
@@ -17622,9 +17622,9 @@ const quarter := fn(value: u32) -> ?u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{quarter(20).or(99)}");
-    io.print_line(f"{quarter(10).or(99)}");
-    io.print_line(f"{quarter(7).or(99)}");
+    io.println(f"{quarter(20).or(99)}");
+    io.println(f"{quarter(10).or(99)}");
+    io.println(f"{quarter(7).or(99)}");
 };
 ```
 ```expected
@@ -17660,8 +17660,8 @@ const port_required := fn(name: String) -> Result(u32, union { missing; }) {
 
 const show := fn(name: String) {
     switch port_required(name) {
-        case .value(port) { io.print_line(f"{name} {port}"); }
-        case .error(.missing) { io.print_line(f"{name} missing"); }
+        case .value(port) { io.println(f"{name} {port}"); }
+        case .error(.missing) { io.println(f"{name} missing"); }
     }
 };
 
@@ -17693,7 +17693,7 @@ const pick := fn(value: ?u32) -> Result(u32, union { missing; }) {
 };
 
 const main := fn() {
-    io.print_line(f"{pick(3).or(0)}");
+    io.println(f"{pick(3).or(0)}");
 };
 ```
 ```expected
@@ -17714,7 +17714,7 @@ const io := scope "std/io";
 
 const print_doubled := fn(value: ?u32) {
     let doubled := value? * 2;
-    io.print_line(f"{doubled}");
+    io.println(f"{doubled}");
 };
 
 const main := fn() {
@@ -17760,8 +17760,8 @@ const door_lookup := fn(room: u32) -> Lookup(u32) {
 
 const show := fn(lookup: Lookup(u32)) {
     switch lookup {
-        case .found(door) { io.print_line(f"found {door}"); }
-        case .missing { io.print_line("missing"); }
+        case .found(door) { io.println(f"found {door}"); }
+        case .missing { io.println("missing"); }
     }
 };
 
@@ -17811,9 +17811,9 @@ const number_parse := fn(digits: String) -> Result(u32, union { empty; not_a_dig
 
 const report := fn(digits: String) {
     switch number_parse(digits) {
-        case .value(number) { io.print_line(f"value {number}"); }
-        case .error(.empty) { io.print_line("empty"); }
-        case .error(.not_a_digit(byte)) { io.print_line(f"not a digit {byte}"); }
+        case .value(number) { io.println(f"value {number}"); }
+        case .error(.empty) { io.println("empty"); }
+        case .error(.not_a_digit(byte)) { io.println(f"not a digit {byte}"); }
     }
 };
 
@@ -17869,7 +17869,7 @@ const number_parse := fn(digits: String) -> Result(u32, union { empty; not_a_dig
 
 const main := fn() {
     let parsed := number_parse("4294967296").or(0);
-    io.print_line(f"{parsed}");
+    io.println(f"{parsed}");
 };
 ```
 ```expected
@@ -17901,8 +17901,8 @@ const take := fn(bag: *mut Bag) -> Result(void, union { empty; }) {
 
 const try_take := fn(bag: *mut Bag) {
     switch take(bag) {
-        case .value(_) { io.print_line("took one"); }
-        case .error(.empty) { io.print_line("bag empty"); }
+        case .value(_) { io.println("took one"); }
+        case .error(.empty) { io.println("bag empty"); }
     }
 };
 
@@ -17938,14 +17938,14 @@ const halve := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 };
 
 const halve_logged := fn(value: u32) -> Result(u32, union { odd: u32; }) {
-    io.print_line(f"halving {value}");
+    io.println(f"halving {value}");
     return halve(value);
 };
 
 const main := fn() {
     switch halve_logged(9) {
-        case .value(half) { io.print_line(f"half {half}"); }
-        case .error(.odd(odd)) { io.print_line(f"odd {odd}"); }
+        case .value(half) { io.println(f"half {half}"); }
+        case .error(.odd(odd)) { io.println(f"odd {odd}"); }
     }
 };
 ```
@@ -17971,7 +17971,7 @@ const save := fn(slot: u32) -> Result(void, union { full; }) {
     if slot > 3 {
         return .error(.full);
     }
-    io.print_line("saved");
+    io.println("saved");
 };
 
 const main := fn() {
@@ -17998,13 +17998,13 @@ const save := fn(slot: u32) -> Result(void, union { full; }) {
     if slot > 3 {
         return .error(.full);
     }
-    io.print_line("saved");
+    io.println("saved");
 };
 
 const main := fn() {
     _ = save(1);
     _ = save(9);
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -18059,9 +18059,9 @@ const area_of := fn(width: String, height: String) -> Result(u32, union { empty;
 
 const show := fn(width: String, height: String) {
     switch area_of(width, height) {
-        case .value(area) { io.print_line(f"area {area}"); }
-        case .error(.empty) { io.print_line("empty"); }
-        case .error(.not_a_digit(byte)) { io.print_line(f"not a digit {byte}"); }
+        case .value(area) { io.println(f"area {area}"); }
+        case .error(.empty) { io.println("empty"); }
+        case .error(.not_a_digit(byte)) { io.println(f"not a digit {byte}"); }
     }
 };
 
@@ -18098,16 +18098,16 @@ const halve := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 };
 
 const load := fn(value: u32) -> Result(u32, union { odd: u32; }) {
-    defer io.print_line("load done");
+    defer io.println("load done");
     let half := halve(value)!;
-    io.print_line("halved");
+    io.println("halved");
     return half;
 };
 
 const show := fn(value: u32) {
     switch load(value) {
-        case .value(half) { io.print_line(f"got {half}"); }
-        case .error(.odd(odd)) { io.print_line(f"failed on {odd}"); }
+        case .value(half) { io.println(f"got {half}"); }
+        case .error(.odd(odd)) { io.println(f"failed on {odd}"); }
     }
 };
 
@@ -18145,7 +18145,7 @@ const halve := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 };
 
 const load := fn(value: u32) -> Result(u32, union { odd: u32; }) {
-    defer io.print_line(f"{halve(value)!}");
+    defer io.println(f"{halve(value)!}");
     return value;
 };
 
@@ -18156,7 +18156,7 @@ const main := fn() {
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:13:40
+- error main.nl:13:37
 ```
 
 ### Bang on a Result that cannot fail
@@ -18175,7 +18175,7 @@ const always := fn(value: u32) -> Result(u32, noreturn) {
 
 const main := fn() {
     let next := always(4)!;
-    io.print_line(f"{next}");
+    io.println(f"{next}");
 };
 ```
 ```expected
@@ -18208,7 +18208,7 @@ const quarter := fn(value: u32) -> Result(u32, u32) {
 };
 
 const main := fn() {
-    io.print_line(f"{quarter(8).or(0)}");
+    io.println(f"{quarter(8).or(0)}");
 };
 ```
 ```expected
@@ -18237,7 +18237,7 @@ const halve := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 const PORT_HALF := halve(8080)!;
 
 const main := fn() {
-    io.print_line(f"{PORT_HALF}");
+    io.println(f"{PORT_HALF}");
 };
 ```
 ```expected
@@ -18267,7 +18267,7 @@ const halve := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 const PORT_HALF := halve(8081)!;
 
 const main := fn() {
-    io.print_line(f"{PORT_HALF}");
+    io.println(f"{PORT_HALF}");
 };
 ```
 ```expected
@@ -18298,9 +18298,9 @@ const classify := fn(flag: u32) -> Result(u32, union { beta; alpha; }) {
 
 const show := fn(result: Result(u32, union { alpha; beta; })) {
     switch result {
-        case .value(flag) { io.print_line(f"flag {flag}"); }
-        case .error(.alpha) { io.print_line("alpha"); }
-        case .error(.beta) { io.print_line("beta"); }
+        case .value(flag) { io.println(f"flag {flag}"); }
+        case .error(.alpha) { io.println("alpha"); }
+        case .error(.beta) { io.println("beta"); }
     }
 };
 
@@ -18349,9 +18349,9 @@ const bytes_total := fn(first: String, second: String) -> Result(u32, union { em
 
 const show := fn(first: String, second: String) {
     switch bytes_total(first, second) {
-        case .value(total) { io.print_line(f"total {total}"); }
-        case .error(.empty) { io.print_line("empty"); }
-        case .error(.too_large) { io.print_line("too large"); }
+        case .value(total) { io.println(f"total {total}"); }
+        case .error(.empty) { io.println("empty"); }
+        case .error(.too_large) { io.println("too large"); }
     }
 };
 
@@ -18396,7 +18396,7 @@ const enter := fn(code: u32) -> Result(u32, union { locked; }) {
 };
 
 const main := fn() {
-    io.print_line(f"{enter(5).or(0)}");
+    io.println(f"{enter(5).or(0)}");
 };
 ```
 ```expected
@@ -18435,8 +18435,8 @@ const enter := fn(code: u32) -> Result(u32, union { locked; }) {
 
 const show := fn(code: u32) {
     switch enter(code) {
-        case .value(door) { io.print_line(f"door {door}"); }
-        case .error(.locked) { io.print_line("locked"); }
+        case .value(door) { io.println(f"door {door}"); }
+        case .error(.locked) { io.println("locked"); }
     }
 };
 
@@ -18477,8 +18477,8 @@ const open_door := fn(code: u32) -> Result(u32, union { locked; jammed; }) {
 
 const main := fn() {
     switch open_door(3) {
-        case .value(door) { io.print_line(f"door {door}"); }
-        case .error(.locked) { io.print_line("locked"); }
+        case .value(door) { io.println(f"door {door}"); }
+        case .error(.locked) { io.println("locked"); }
     }
 };
 ```
@@ -18506,7 +18506,7 @@ const describe := fn(failure: union { locked; jammed; }) -> String {
 };
 
 const main := fn() {
-    io.print_line(describe(.jammed));
+    io.println(describe(.jammed));
 };
 ```
 ```expected
@@ -18539,11 +18539,11 @@ const open_door := fn(code: u32) -> Result(u32, union { locked; jammed; }) {
 
 const show := fn(code: u32) {
     switch open_door(code) {
-        case .value(door) { io.print_line(f"door {door}"); }
+        case .value(door) { io.println(f"door {door}"); }
         case .error(failure) {
             switch failure {
-                case .locked { io.print_line("failed: locked"); }
-                case .jammed { io.print_line("failed: jammed"); }
+                case .locked { io.println("failed: locked"); }
+                case .jammed { io.println("failed: jammed"); }
             }
         }
     }
@@ -18586,9 +18586,9 @@ const shelf_take := fn(slot: u32) -> Result(u32, _) {
 
 const show := fn(slot: u32) {
     switch shelf_take(slot) {
-        case .value(item) { io.print_line(f"item {item}"); }
-        case .error(.empty_slot) { io.print_line("empty slot"); }
-        case .error(.out_of_reach) { io.print_line("out of reach"); }
+        case .value(item) { io.println(f"item {item}"); }
+        case .error(.empty_slot) { io.println("empty slot"); }
+        case .error(.out_of_reach) { io.println("out of reach"); }
     }
 };
 
@@ -18634,9 +18634,9 @@ const pair_take := fn(first: u32, second: u32) -> Result(u32, union { empty_slot
 
 const show := fn(first: u32, second: u32) {
     switch pair_take(first, second) {
-        case .value(total) { io.print_line(f"total {total}"); }
-        case .error(.empty_slot) { io.print_line("empty slot"); }
-        case .error(.too_heavy) { io.print_line("too heavy"); }
+        case .value(total) { io.println(f"total {total}"); }
+        case .error(.empty_slot) { io.println("empty slot"); }
+        case .error(.too_heavy) { io.println("too heavy"); }
     }
 };
 
@@ -18673,7 +18673,7 @@ pub const shelf_take := fn(slot: u32) -> Result(u32, _) {
 };
 
 const main := fn() {
-    io.print_line(f"{shelf_take(4).or(0)}");
+    io.println(f"{shelf_take(4).or(0)}");
 };
 ```
 ```expected
@@ -18698,7 +18698,7 @@ const Attempt := struct {
 
 const main := fn() {
     let attempt: Attempt = .{ outcome = 3 };
-    io.print_line(f"{attempt.outcome.or(0)}");
+    io.println(f"{attempt.outcome.or(0)}");
 };
 ```
 ```expected
@@ -18726,7 +18726,7 @@ const shelf_take := fn(slot: u32) -> Result(u32, union { empty_slot; }) {
 
 const main := fn() {
     let take: fn(u32) -> Result(u32, _) = shelf_take;
-    io.print_line(f"{take(4).or(0)}");
+    io.println(f"{take(4).or(0)}");
 };
 ```
 ```expected
@@ -18762,8 +18762,8 @@ const fetch_reported := fn(shelf: u32) -> Result(u32, error.Error) {
 
 const show := fn(shelf: u32) {
     switch fetch_reported(shelf) {
-        case .value(item) { io.print_line(f"item {item}"); }
-        case .error(_) { io.print_line("failed"); }
+        case .value(item) { io.println(f"item {item}"); }
+        case .error(_) { io.println("failed"); }
     }
 };
 
@@ -18808,7 +18808,7 @@ const fetch_listed := fn(shelf: u32) -> Result(u32, union { box_missing; out_of_
 };
 
 const main := fn() {
-    io.print_line(f"{fetch_listed(3).or(0)}");
+    io.println(f"{fetch_listed(3).or(0)}");
 };
 ```
 ```expected
@@ -18837,8 +18837,8 @@ const box_open := fn(shelf: u32) -> Result(u32, error.Error) {
 
 const show := fn(shelf: u32) {
     switch box_open(shelf) {
-        case .value(content) { io.print_line(f"content {content}"); }
-        case .error(_) { io.print_line("no box"); }
+        case .value(content) { io.println(f"content {content}"); }
+        case .error(_) { io.println("no box"); }
     }
 };
 
@@ -18875,8 +18875,8 @@ const box_open := fn(shelf: u32) -> Result(u32, error.Error) {
 
 const main := fn() {
     switch box_open(0) {
-        case .value(content) { io.print_line(f"content {content}"); }
-        case .error(failure) { io.print_line(f"{failure.message}"); }
+        case .value(content) { io.println(f"content {content}"); }
+        case .error(failure) { io.println(f"{failure.message}"); }
     }
 };
 ```
@@ -18915,8 +18915,8 @@ const open_reported := fn(code: u32) -> Result(u32, error.Error) {
 
 const show := fn(code: u32) {
     switch open_reported(code) {
-        case .value(door) { io.print_line(f"door {door}"); }
-        case .error(_) { io.print_line("reported"); }
+        case .value(door) { io.println(f"door {door}"); }
+        case .error(_) { io.println("reported"); }
     }
 };
 
@@ -18956,7 +18956,7 @@ const enter := fn(shelf: u32) -> Result(u32, union { box_missing; }) {
 };
 
 const main := fn() {
-    io.print_line(f"{enter(2).or(0)}");
+    io.println(f"{enter(2).or(0)}");
 };
 ```
 ```expected
@@ -18976,7 +18976,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() -> Result(void, union { missing; }) {
-    io.print_line("looking");
+    io.println("looking");
     return .error(.missing);
 };
 ```
@@ -19101,7 +19101,7 @@ const halve := fn(value: u32) -> Result(u32, union { odd: u32; }) {
 
 const main := fn() -> Result(void, union { odd: u32; }) {
     let half := halve(12)!;
-    io.print_line(f"half {half}");
+    io.println(f"half {half}");
 };
 ```
 ```expected
@@ -19123,7 +19123,7 @@ const io := scope "std/io";
 const process := scope "std/process";
 
 const main := fn() -> Result(process.Exit, union { missing; }) {
-    defer io.print_line("cleaned up");
+    defer io.println("cleaned up");
     return process.Exit.(3);
 };
 ```
@@ -19219,9 +19219,9 @@ const action_of := fn(light: Light) -> String {
 };
 
 const main := fn() {
-    io.print_line(action_of(.green));
-    io.print_line(action_of(.red));
-    io.print_line(action_of(.amber));
+    io.println(action_of(.green));
+    io.println(action_of(.red));
+    io.println(action_of(.amber));
 };
 ```
 ```expected
@@ -19262,8 +19262,8 @@ const verdict := fn(light: Light) -> String {
 };
 
 const main := fn() {
-    io.print_line(verdict(.red));
-    io.print_line(verdict(.green));
+    io.println(verdict(.red));
+    io.println(verdict(.green));
 };
 ```
 ```expected
@@ -19289,7 +19289,7 @@ const main := fn() {
         continue decided;
         "pass"
     };
-    io.print_line(word);
+    io.println(word);
 };
 ```
 ```expected
@@ -19310,7 +19310,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let loop := 3;
-    io.print_line("unreached");
+    io.println("unreached");
 };
 ```
 ```expected
@@ -19338,9 +19338,9 @@ const main := fn() {
         }
     }
     if count == 3 {
-        io.print_line("three");
+        io.println("three");
     } else {
-        io.print_line("other");
+        io.println("other");
     }
 };
 ```
@@ -19362,19 +19362,19 @@ scope main;
 const io := scope "std/io";
 
 const noisy := fn() -> b8 {
-    io.print_line("evaluated");
+    io.println("evaluated");
     return true;
 };
 
 const main := fn() {
     if false and noisy() {
-        io.print_line("both");
+        io.println("both");
     }
     if true or noisy() {
-        io.print_line("either");
+        io.println("either");
     }
     if true and noisy() {
-        io.print_line("both true");
+        io.println("both true");
     }
 };
 ```
@@ -19402,7 +19402,7 @@ const main := fn() {
     for:outer _ in span {
         break outer 3;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -19422,9 +19422,9 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    defer io.print_line("third");
-    defer io.print_line("second");
-    io.print_line("first");
+    defer io.println("third");
+    defer io.println("second");
+    io.println("first");
 };
 ```
 ```expected
@@ -19453,7 +19453,7 @@ const main := fn() {
         total = total + step;
         total * 2
     };
-    io.print_line(f"{total} {doubled}");
+    io.println(f"{total} {doubled}");
 };
 ```
 ```expected
@@ -19478,7 +19478,7 @@ const main := fn() {
     while runs < 3 limit iterations 3 {
         runs = runs + 1;
     }
-    io.print_line(f"{runs}");
+    io.println(f"{runs}");
 };
 ```
 ```expected
@@ -19593,15 +19593,15 @@ const order_name := fn(order: Order) -> String {
 };
 
 const main := fn() {
-    io.print_line(order_name(compare_numbers(2, 9)));
-    io.print_line(order_name(compare_numbers(9, 9)));
+    io.println(order_name(compare_numbers(2, 9)));
+    io.println(order_name(compare_numbers(9, 9)));
     switch step(4) {
-        case .proceed(next) { io.print_line(f"proceed {next}"); }
-        case .stop(reason) { io.print_line(f"stop {reason}"); }
+        case .proceed(next) { io.println(f"proceed {next}"); }
+        case .stop(reason) { io.println(f"stop {reason}"); }
     }
     switch step(40) {
-        case .proceed(next) { io.print_line(f"proceed {next}"); }
-        case .stop(reason) { io.print_line(f"stop {reason}"); }
+        case .proceed(next) { io.println(f"proceed {next}"); }
+        case .stop(reason) { io.println(f"stop {reason}"); }
     }
 };
 ```
@@ -19629,7 +19629,7 @@ const Result := struct { score: u32; };
 
 const main := fn() {
     let best: Result = .{ score = 3 };
-    io.print_line(f"{best.score}");
+    io.println(f"{best.score}");
 };
 ```
 ```expected
@@ -19658,7 +19658,7 @@ const main := fn() {
     let price: Money = .{ cents = 250 };
     let tax: Money = .{ cents = 50 };
     let total := price + tax;
-    io.print_line(f"{total.cents}");
+    io.println(f"{total.cents}");
 };
 ```
 ```expected
@@ -19808,7 +19808,7 @@ const parse := fn(digits: String) -> u32 ! union { empty; } {
 };
 
 const main := fn() {
-    io.print_line(f"{parse("1").or(0)}");
+    io.println(f"{parse("1").or(0)}");
 };
 ```
 ```expected
@@ -19825,7 +19825,7 @@ const io := scope "std/io";
 
 const main := fn() {
     for letter in 'a'..'e' {
-        io.print_line(f"{letter}");
+        io.println(f"{letter}");
     }
 };
 ```
@@ -19846,7 +19846,7 @@ const main := fn() {
     let low: f32 = 0.0;
     let high: f32 = 2.0;
     let part := values[low..high];
-    io.print_line(f"{part.count}");
+    io.println(f"{part.count}");
 };
 ```
 ```expected
@@ -19867,7 +19867,7 @@ const main := fn() {
     let high: u32 = 12;
     let roll := random.within(low..=high);
     if roll >= low and roll <= high {
-        io.print_line("in range");
+        io.println("in range");
     }
 };
 ```
@@ -19930,8 +19930,8 @@ const total := fn(key: u32) -> Checked(u32) {
 
 const show := fn(checked: Checked(u32)) {
     switch checked {
-        case .valid(value) { io.print_line(f"valid {value}"); }
-        case .invalid(reason) { io.print_line(f"invalid: {reason}"); }
+        case .valid(value) { io.println(f"valid {value}"); }
+        case .invalid(reason) { io.println(f"invalid: {reason}"); }
     }
 };
 
@@ -19966,7 +19966,7 @@ const reading := fn(text: String) -> Result(u32, _) {
 };
 
 const main := fn() {
-    io.print_line(f"{reading("7").or(0)}");
+    io.println(f"{reading("7").or(0)}");
 };
 ```
 ```expected
@@ -19994,7 +19994,7 @@ limit depth 16
 };
 
 const main := fn() {
-    io.print_line(f"{countdown(3).or(0)}");
+    io.println(f"{countdown(3).or(0)}");
 };
 ```
 ```expected
@@ -20012,8 +20012,8 @@ const io := scope "std/io";
 const main := fn() {
     let held: ?Result(u32, _) = .none;
     switch held {
-        case .some(_) { io.print_line("held"); }
-        case .none { io.print_line("empty"); }
+        case .some(_) { io.println("held"); }
+        case .none { io.println("empty"); }
     }
 };
 ```
@@ -20058,7 +20058,7 @@ requires T: Weighted
 
 const main := fn() {
     let party: Entity[3] = .{ .{ health = 10 }, .{ health = 25 }, .{ health = 7 } };
-    io.print_line(f"total weight: {total_weight(party[..])}");
+    io.println(f"total weight: {total_weight(party[..])}");
 };
 ```
 ```expected
@@ -20106,7 +20106,7 @@ requires T: Weighted
 const main := fn() {
     let crate: Crate = .{ mass = 12 };
     let barrel: Barrel = .{ liters = 50, empty_mass = 8 };
-    io.print_line(f"crate {weight_of(&crate)}, barrel {weight_of(&barrel)}");
+    io.println(f"crate {weight_of(&crate)}, barrel {weight_of(&barrel)}");
 };
 ```
 ```expected
@@ -20218,7 +20218,7 @@ requires T: Weighted
 
 const main := fn() {
     let pebble: Pebble = .{ grams = 21 };
-    io.print_line(f"{weight_of(&pebble)}");
+    io.println(f"{weight_of(&pebble)}");
 };
 ```
 ```expected
@@ -20307,7 +20307,7 @@ const main := fn() {
     let mut gauge: Gauge = .{ reading = 7 };
     let from_tank := drain_one(&mut tank);
     let from_gauge := drain_one(&mut gauge);
-    io.print_line(f"{from_tank} {tank.level} {from_gauge} {gauge.reading}");
+    io.println(f"{from_tank} {tank.level} {from_gauge} {gauge.reading}");
 };
 ```
 ```expected
@@ -20346,7 +20346,7 @@ requires T: Slot
 
 const main := fn() {
     let mut register: Register = .{ value = 9 };
-    io.print_line(f"{read_cell(&mut register)}");
+    io.println(f"{read_cell(&mut register)}");
 };
 ```
 ```expected
@@ -20422,7 +20422,7 @@ const City := struct {
 const greet := fn(item: *$T)
 requires T: Named
 {
-    io.print_line(f"hello, {item.name}");
+    io.println(f"hello, {item.name}");
 };
 
 const main := fn() {
@@ -20462,7 +20462,7 @@ const Robot := struct {
 const greet := fn(item: *$T)
 requires T: Named
 {
-    io.print_line(f"hello, {item.name}");
+    io.println(f"hello, {item.name}");
 };
 
 const main := fn() {
@@ -20537,7 +20537,7 @@ const Balloon.is_heavy := fn(balloon: *Balloon) -> b8 {
 const main := fn() {
     let anvil: Anvil = .{ kilos = 50 };
     let balloon: Balloon = .{ grams = 900 };
-    io.print_line(f"anvil {anvil.is_heavy()}, balloon {balloon.is_heavy()}");
+    io.println(f"anvil {anvil.is_heavy()}, balloon {balloon.is_heavy()}");
 };
 ```
 ```expected
@@ -20594,9 +20594,9 @@ const main := fn() {
     let small: Anvil = .{ kilos = 4 };
     let big: Anvil = .{ kilos = 40 };
     let balloon: Balloon = .{ grams = 900 };
-    io.print_line(label(&small));
-    io.print_line(label(&big));
-    io.print_line(label(&balloon));
+    io.println(label(&small));
+    io.println(label(&big));
+    io.println(label(&balloon));
 };
 ```
 ```expected
@@ -20643,8 +20643,8 @@ const Parcel.tag := fn(parcel: *Parcel) -> u8 {
 
 const main := fn() {
     let parcel: Parcel = .{ number = 4 };
-    io.print_line(parcel.label());
-    io.print_line(parcel.label());
+    io.println(parcel.label());
+    io.println(parcel.label());
 };
 ```
 ```expected
@@ -20653,8 +20653,8 @@ stdout:
 stderr:
 diagnostics:
 - note
-- error main.nl:29:19
-- error main.nl:30:19
+- error main.nl:29:16
+- error main.nl:30:16
 ```
 
 ### The member's own attachment settles two defaults
@@ -20694,7 +20694,7 @@ const Parcel.label := fn(parcel: *Parcel) -> String {
 
 const main := fn() {
     let parcel: Parcel = .{ number = 4 };
-    io.print_line(parcel.label());
+    io.println(parcel.label());
 };
 ```
 ```expected
@@ -20739,7 +20739,7 @@ const Parcel.tag := fn(parcel: *Parcel) -> u8 {
 
 const main := fn() {
     let parcel: Parcel = .{ number = 4 };
-    io.print_line(f"{parcel.id()}");
+    io.println(f"{parcel.id()}");
 };
 ```
 ```expected
@@ -20770,7 +20770,7 @@ const Bag := struct(T: type) {
 const main := fn() {
     let box: Box = .{ side = 3 };
     let bag: Bag(u32) = .{ only = 5 };
-    io.print_line(f"{box:?} {bag:?}");
+    io.println(f"{box:?} {bag:?}");
 };
 ```
 ```expected
@@ -20793,7 +20793,7 @@ const Money := distinct s64;
 
 const main := fn() {
     let price := Money.(7);
-    io.print_line(f"{price} {price:?}");
+    io.println(f"{price} {price:?}");
 };
 ```
 ```expected
@@ -20850,8 +20850,8 @@ requires T: Tagged
 
 const main := fn() {
     let parcel: Parcel = .{ number = 4 };
-    io.print_line(numbered_label(&parcel));
-    io.print_line(tagged_label(&parcel));
+    io.println(numbered_label(&parcel));
+    io.println(tagged_label(&parcel));
 };
 ```
 ```expected
@@ -20980,9 +20980,9 @@ const describe := fn(item: *$T)
 requires T: Cargo
 {
     if item.is_heavy() {
-        io.print_line(f"heavy, {item.weight()} to {item.destination()}");
+        io.println(f"heavy, {item.weight()} to {item.destination()}");
     } else {
-        io.print_line(f"light, {item.weight()} to {item.destination()}");
+        io.println(f"light, {item.weight()} to {item.destination()}");
     }
 };
 
@@ -21083,7 +21083,7 @@ requires T: Cargo
 
 const main := fn() {
     let crate: Crate = .{ mass = 12, city = "lyon" };
-    io.print_line(f"{ship(&crate)}");
+    io.println(f"{ship(&crate)}");
 };
 ```
 ```expected
@@ -21124,7 +21124,7 @@ requires C: Container
 
 const main := fn() {
     let shelf: Shelf = .{ books = .{ 7, 8, 9 } };
-    io.print_line(f"{peek(&shelf)}");
+    io.println(f"{peek(&shelf)}");
 };
 ```
 ```expected
@@ -21166,7 +21166,7 @@ requires C: Container
 const main := fn() {
     let words: Bag(String) = .{ only = "nya" };
     let numbers: Bag(u16) = .{ only = 512 };
-    io.print_line(f"{peek(&words)} {peek(&numbers)}");
+    io.println(f"{peek(&words)} {peek(&numbers)}");
 };
 ```
 ```expected
@@ -21266,7 +21266,7 @@ const Lamp.is_on := fn(lamp: *Lamp) -> b8 {
 
 const main := fn() {
     let lamp: Lamp = .{ lit = true };
-    io.print_line(f"on {lamp.is_on()}, off {lamp.is_off()}");
+    io.println(f"on {lamp.is_on()}, off {lamp.is_off()}");
 };
 ```
 ```expected
@@ -21305,7 +21305,7 @@ requires T: Ordered
 const main := fn() {
     let readings: u32[4] = .{ 7, 42, 3, 19 };
     let lows: s8[3] = .{ -5, -1, -9 };
-    io.print_line(f"{maximum(readings[..]).or(0)} {maximum(lows[..]).or(0)}");
+    io.println(f"{maximum(readings[..]).or(0)} {maximum(lows[..]).or(0)}");
 };
 ```
 ```expected
@@ -21344,7 +21344,7 @@ requires T: Ordered
 const main := fn() {
     let readings: u32[4] = .{ 7, 42, 3, 19 };
     if maximum(readings[0..0]) is .none {
-        io.print_line("empty");
+        io.println("empty");
     }
 };
 ```
@@ -21377,9 +21377,9 @@ const order_name := fn(order: Order) -> String {
 const main := fn() {
     let small: u32 = 3;
     let big: u32 = 5;
-    io.print_line(order_name(small.compare(&big)));
-    io.print_line(order_name(big.compare(&big)));
-    io.print_line(order_name(big.compare(&small)));
+    io.println(order_name(small.compare(&big)));
+    io.println(order_name(big.compare(&big)));
+    io.println(order_name(big.compare(&small)));
 };
 ```
 ```expected
@@ -21418,8 +21418,8 @@ const Version.compare := fn(left: *Version, right: *Version) -> Order {
 const main := fn() {
     let old: Version = .{ major = 1, minor = 9 };
     let new: Version = .{ major = 2, minor = 0 };
-    io.print_line(f"{old < new} {old <= new} {old > new} {old >= new}");
-    io.print_line(f"{new < new} {new <= new} {new > new} {new >= new}");
+    io.println(f"{old < new} {old <= new} {old > new} {old >= new}");
+    io.println(f"{new < new} {new <= new} {new > new} {new >= new}");
 };
 ```
 ```expected
@@ -21479,7 +21479,7 @@ const main := fn() {
     let .some(latest) := maximum(releases[..]) else {
         return;
     };
-    io.print_line(f"latest {latest.major}.{latest.minor}");
+    io.println(f"latest {latest.major}.{latest.minor}");
 };
 ```
 ```expected
@@ -21510,7 +21510,7 @@ const main := fn() {
     let a: Point = .{ x = 1, y = 5 };
     let b: Point = .{ x = 2, y = 0 };
     let c: Point = .{ x = 1, y = 3 };
-    io.print_line(f"{a < b} {a < c} {c < a} {a >= a}");
+    io.println(f"{a < b} {a < c} {c < a} {a >= a}");
 };
 ```
 ```expected
@@ -21563,7 +21563,7 @@ const main := fn() {
     let b: f32 = 2.5;
     let negative: f32 = -0.0;
     let positive: f32 = 0.0;
-    io.print_line(f"{a < b} {b <= a} {negative == positive} {negative < positive}");
+    io.println(f"{a < b} {b <= a} {negative == positive} {negative < positive}");
 };
 ```
 ```expected
@@ -21640,12 +21640,12 @@ requires T: Ordered
 const main := fn() {
     let negative := Total.(-0.0);
     let positive := Total.(0.0);
-    io.print_line(f"{negative == positive} {positive == positive}");
+    io.println(f"{negative == positive} {positive == positive}");
     let samples: Total[3] = .{ 1.5, -2.0, 0.25 };
     let .some(best) := maximum(samples[..]) else {
         return;
     };
-    io.print_line(f"{f32.(best)}");
+    io.println(f"{f32.(best)}");
 };
 ```
 ```expected
@@ -21674,8 +21674,8 @@ const main := fn() {
     let positive := Total.(0.0);
     let ieee_negative: f32 = -0.0;
     let ieee_positive: f32 = 0.0;
-    io.print_line(f"{negative < positive} {ieee_negative < ieee_positive}");
-    io.print_line(f"{positive >= negative} {negative <= negative}");
+    io.println(f"{negative < positive} {ieee_negative < ieee_positive}");
+    io.println(f"{positive >= negative} {negative <= negative}");
 };
 ```
 ```expected
@@ -21707,7 +21707,7 @@ const main := fn() {
     let full: u8 = 255;
     let partial: u32 = 7;
     let top: s16 = 32767;
-    io.print_line(f"{at_limit(full)} {at_limit(partial)} {at_limit(top)}");
+    io.println(f"{at_limit(full)} {at_limit(partial)} {at_limit(top)}");
 };
 ```
 ```expected
@@ -21762,7 +21762,7 @@ requires T: Integer
 const main := fn() {
     let odd: s32 = -7;
     let even: u64 = 10;
-    io.print_line(f"{half(odd)} {half(even)}");
+    io.println(f"{half(odd)} {half(even)}");
 };
 ```
 ```expected
@@ -21792,7 +21792,7 @@ requires T: Unsigned
 const main := fn() {
     let a: u8 = 9;
     let b: u64 = 100;
-    io.print_line(f"{split(a)} {split(b)}");
+    io.println(f"{split(a)} {split(b)}");
 };
 ```
 ```expected
@@ -21822,7 +21822,7 @@ requires T: Signed
 const main := fn() {
     let a: s32 = 5;
     let b: s8 = -100;
-    io.print_line(f"{negate(a)} {negate(b)}");
+    io.println(f"{negate(a)} {negate(b)}");
 };
 ```
 ```expected
@@ -21884,7 +21884,7 @@ const main := fn() {
     let more: f32x4 = .{ 0.5, 0.5, 0.5, 0.5 };
     let less: f32x4 = .{ 1, 1, 1, 1 };
     let moved := net(up, more, less);
-    io.print_line(f"{net(gain, extra, loss)} {moved.x} {moved.w}");
+    io.println(f"{net(gain, extra, loss)} {moved.x} {moved.w}");
 };
 ```
 ```expected
@@ -21949,7 +21949,7 @@ requires T: Numeric
 const main := fn() {
     let counts: u16[3] = .{ 100, 200, 300 };
     let weights: f32[2] = .{ 1.5, 2.25 };
-    io.print_line(f"{sum(counts[..])} {sum(weights[..])}");
+    io.println(f"{sum(counts[..])} {sum(weights[..])}");
 };
 ```
 ```expected
@@ -22003,7 +22003,7 @@ requires T: Float
 const main := fn() {
     let a: f64 = 5;
     let b: f32 = 0.5;
-    io.print_line(f"{half(a)} {half(b)}");
+    io.println(f"{half(a)} {half(b)}");
 };
 ```
 ```expected
@@ -22071,7 +22071,7 @@ requires T: Numeric
 
 const main := fn() {
     let purses: Coins[3] = .{ 5, 10, 20 };
-    io.print_line(f"{u32.(sum(purses[..]))}");
+    io.println(f"{u32.(sum(purses[..]))}");
 };
 ```
 ```expected
@@ -22259,7 +22259,7 @@ requires T: Weighted
 
 const main := fn() {
     let loads: u32[3] = .{ 5, 10, 20 };
-    io.print_line(f"{total_weight(loads[..])}");
+    io.println(f"{total_weight(loads[..])}");
 };
 ```
 ```expected
@@ -22333,7 +22333,7 @@ const Kilos.weight := fn(kilos: *Kilos) -> u32 {
 
 const main := fn() {
     let loads: Kilos[3] = .{ 5, 10, 20 };
-    io.print_line(f"{shapes.total_weight(loads[..])}");
+    io.println(f"{shapes.total_weight(loads[..])}");
 };
 ```
 ```nya path=lib/shapes.nl
@@ -22392,7 +22392,7 @@ requires T: Weighted
 
 const main := fn() {
     let velocity: Velocity = .{ 3, 4, 0 };
-    io.print_line(f"{weight_of(&velocity)}");
+    io.println(f"{weight_of(&velocity)}");
 };
 ```
 ```expected
@@ -22423,7 +22423,7 @@ const main := fn() {
     let a: Cell = .{ row = 1, column = 2, blocked = false };
     let b: Cell = .{ row = 1, column = 2, blocked = false };
     let c: Cell = .{ row = 1, column = 2, blocked = true };
-    io.print_line(f"{a == b} {a == c} {a != c}");
+    io.println(f"{a == b} {a == c} {a != c}");
 };
 ```
 ```expected
@@ -22461,7 +22461,7 @@ const main := fn() {
     let path: u8[3] = .{ 1, 2, 3 };
     let copy: u8[3] = .{ 1, 2, 3 };
     let reversed: u8[3] = .{ 3, 2, 1 };
-    io.print_line(f"{first == same} {first == other} {path == copy} {path == reversed}");
+    io.println(f"{first == same} {first == other} {path == copy} {path == reversed}");
 };
 ```
 ```expected
@@ -22495,7 +22495,7 @@ const main := fn() {
     let d: Shape = .circle(4);
     let bare: Shape = .point;
     let other: Shape = .point;
-    io.print_line(f"{a == b} {a == c} {a == d} {bare == other} {a != bare}");
+    io.println(f"{a == b} {a == c} {a == d} {bare == other} {a != bare}");
 };
 ```
 ```expected
@@ -22527,7 +22527,7 @@ const main := fn() {
     let heading: Direction = .east;
     let wanted: Direction = .east;
     let back: Direction = .west;
-    io.print_line(f"{heading == wanted} {heading == back}");
+    io.println(f"{heading == wanted} {heading == back}");
 };
 ```
 ```expected
@@ -22552,7 +22552,7 @@ const main := fn() {
     let a: (u32, u32) = (1, 2);
     let b: (u32, u32) = (1, 2);
     let c: (u32, u32) = (2, 1);
-    io.print_line(f"{a == b} {a == c}");
+    io.println(f"{a == b} {a == c}");
 };
 ```
 ```expected
@@ -22730,7 +22730,7 @@ const main := fn() {
     let morning: Account = .{ number = 77, visits = 1 };
     let evening: Account = .{ number = 77, visits = 9 };
     let other: Account = .{ number = 78, visits = 1 };
-    io.print_line(f"{morning == evening} {morning == other} {morning != other}");
+    io.println(f"{morning == evening} {morning == other} {morning != other}");
 };
 ```
 ```expected
@@ -22763,7 +22763,7 @@ const Account.(_ == _) := fn(left: *Account, right: *Account) -> b8 {
 const main := fn() {
     let morning: Account = .{ number = 77, visits = 1 };
     let evening: Account = .{ number = 77, visits = 9 };
-    io.print_line(f"{morning == evening}");
+    io.println(f"{morning == evening}");
 };
 ```
 ```expected
@@ -22795,11 +22795,11 @@ const main := fn() {
     let morning: Tally = .{ hits = types.Sum(u32).(raw_hits), misses = types.Sum(u32).(1) };
     let evening: Tally = .{ hits = types.Sum(u32).(4), misses = types.Sum(u32).(2) };
     let day := morning <> evening;
-    io.print_line(f"hits {u32.(day.hits)}, misses {u32.(day.misses)}");
+    io.println(f"hits {u32.(day.hits)}, misses {u32.(day.misses)}");
     let none := Tally.empty();
-    io.print_line(f"empty {u32.(none.hits)} {u32.(none.misses)}");
+    io.println(f"empty {u32.(none.hits)} {u32.(none.misses)}");
     let same := morning <> Tally.empty();
-    io.print_line(f"identity {u32.(same.hits)} {u32.(same.misses)}");
+    io.println(f"identity {u32.(same.hits)} {u32.(same.misses)}");
 };
 ```
 ```expected
@@ -22919,7 +22919,7 @@ const Cell := struct {
 
 const main := fn() {
     let cell: Cell = .{ row = 1, column = 2 };
-    io.print_line(f"{cell:?}");
+    io.println(f"{cell:?}");
 };
 ```
 ```expected
@@ -22949,7 +22949,7 @@ const Tile := struct {
 
 const main := fn() {
     let tile: Tile = .{ kind = .wall, row = 3 };
-    io.print_line(f"{tile:?}");
+    io.println(f"{tile:?}");
 };
 ```
 ```expected
@@ -23019,7 +23019,7 @@ requires M: Mappable
 const main := fn() {
     let start: Boxed(u32) = .{ item = 41 };
     let next := bump(start);
-    io.print_line(f"{next.item}");
+    io.println(f"{next.item}");
 };
 ```
 ```expected
@@ -23060,7 +23060,7 @@ requires M: Mappable
 const main := fn() {
     let start: Labeled(u32, String) = .{ item = 9, label = "lives" };
     let next := bump(start);
-    io.print_line(f"{next.item} {next.label}");
+    io.println(f"{next.item} {next.label}");
 };
 ```
 ```expected
@@ -23099,7 +23099,7 @@ requires M: Mappable
 
 const main := fn() {
     let start: Boxed(u32) = .{ item = 14 };
-    io.print_line(f"{bump(start).item}");
+    io.println(f"{bump(start).item}");
 };
 ```
 ```expected
@@ -23173,7 +23173,7 @@ requires M: types.Functor
 const main := fn() {
     let good := tripled(halve_even(80));
     let bad := tripled(halve_even(7));
-    io.print_line(f"{good.or(0)} {bad.or(0)}");
+    io.println(f"{good.or(0)} {bad.or(0)}");
 };
 ```
 ```expected
@@ -23205,7 +23205,7 @@ const apply := fn(value: u32, $transform: fn(item: u32) -> u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{apply(21, twice)}");
+    io.println(f"{apply(21, twice)}");
 };
 ```
 ```expected
@@ -23240,10 +23240,10 @@ const main := fn() {
     let seven: Result(u8, DigitError) = digit(55);
     let letter: Result(u8, DigitError) = digit(65);
     switch letter {
-        case .value(value) { io.print_line(f"digit {value}"); }
-        case .error(.not_a_digit(byte)) { io.print_line(f"not a digit: {byte}"); }
+        case .value(value) { io.println(f"digit {value}"); }
+        case .error(.not_a_digit(byte)) { io.println(f"not a digit: {byte}"); }
     }
-    io.print_line(f"{seven.or(0)}");
+    io.println(f"{seven.or(0)}");
 };
 ```
 ```expected
@@ -23271,7 +23271,7 @@ const main := fn() {
     let corners: Quad(u32) = .{ 1, 2, 3, 4 };
     let plain: u32[4] = corners;
     if plain[3] == 4 {
-        io.print_line("4");
+        io.println("4");
     }
 };
 ```
@@ -23365,7 +23365,7 @@ const main := fn() {
     let port := u16.parse("8080").or(0);
     let offset := s32.parse("-42").or(0);
     let largest := u8.parse("255").or(0);
-    io.print_line(f"{port} {offset} {largest}");
+    io.println(f"{port} {offset} {largest}");
 };
 ```
 ```expected
@@ -23388,10 +23388,10 @@ const io := scope "std/io";
 
 const report := fn(text: String) {
     switch u16.parse(text) {
-        case .value(value) { io.print_line(f"value {value}"); }
-        case .error(.empty) { io.print_line("empty"); }
-        case .error(.invalid(offset)) { io.print_line(f"invalid at {offset}"); }
-        case .error(.overflow) { io.print_line("overflow"); }
+        case .value(value) { io.println(f"value {value}"); }
+        case .error(.empty) { io.println("empty"); }
+        case .error(.invalid(offset)) { io.println(f"invalid at {offset}"); }
+        case .error(.overflow) { io.println("overflow"); }
     }
 };
 
@@ -23429,9 +23429,9 @@ const main := fn() {
     let strict := u32.parse("1_000");
     let relaxed := u32.parse_with("1_000", .{ radix = .auto, underscores = true }).or(0);
     if strict is .error(.invalid(1)) {
-        io.print_line("strict: invalid at 1");
+        io.println("strict: invalid at 1");
     }
-    io.print_line(f"relaxed: {relaxed}");
+    io.println(f"relaxed: {relaxed}");
 };
 ```
 ```expected
@@ -23458,7 +23458,7 @@ const Port := distinct u16;
 const main := fn() {
     let parsed: Result(Port, union { empty; invalid: u64; overflow; }) = Port.parse("443");
     let port := parsed.or(Port.(80));
-    io.print_line(f"{u16.(port)}");
+    io.println(f"{u16.(port)}");
 };
 ```
 ```expected
@@ -23485,10 +23485,10 @@ const main := fn() {
     let good := Score.parse("7");
     let bad := Score.parse("11");
     if good is .value(_) {
-        io.print_line("7 accepted");
+        io.println("7 accepted");
     }
     if bad is .error(.predicate) {
-        io.print_line("11 rejected by the clause");
+        io.println("11 rejected by the clause");
     }
 };
 ```
@@ -23529,7 +23529,7 @@ const Toggle.parse := fn(text: String) -> Result(Toggle, union { unknown; }) {
 const main := fn() {
     let lights := Toggle.parse("on").or(.off);
     let fan := Toggle.parse("maybe").or(.off);
-    io.print_line(f"{lights:?} {fan:?}");
+    io.println(f"{lights:?} {fan:?}");
 };
 ```
 ```expected
@@ -23555,7 +23555,7 @@ const Meters := distinct f32;
 const main := fn() {
     let distance := Meters.(100) + Meters.(0.5);
     if distance == Meters.(100.5) {
-        io.print_line("100.5 meters");
+        io.println("100.5 meters");
     }
 };
 ```
@@ -23589,7 +23589,7 @@ const main := fn() {
     let distance := Meters.(100) + Meters.(0.5);
     let speed := distance.per(Seconds.(9.58));
     if speed > MetersPerSecond.(10) and speed < MetersPerSecond.(11) {
-        io.print_line("between 10 and 11 meters per second");
+        io.println("between 10 and 11 meters per second");
     }
 };
 ```
@@ -23791,10 +23791,10 @@ const NodeIndex.none := NodeIndex.(u32.maximum);
 const main := fn() {
     let top: Count = Count.maximum;
     if u32.(top) == 4294967295 {
-        io.print_line("count maximum");
+        io.println("count maximum");
     }
     if u32.(NodeIndex.none) == u32.maximum {
-        io.print_line("node none");
+        io.println("node none");
     }
 };
 ```
@@ -23835,7 +23835,7 @@ const main := fn() {
     let capped: Points = Points.(90).capped(Points.(50));
     let kept: Points = Points.(7).capped(Points.(50));
     if u32.(doubled) == 42 and u32.(capped) == 50 and u32.(kept) == 7 {
-        io.print_line("42 50 7");
+        io.println("42 50 7");
     }
 };
 ```
@@ -23870,7 +23870,7 @@ const main := fn() {
     let halved: Points = Points.(8).halved().or(Points.(0));
     let odd: Points = Points.(9).halved().or(Points.(0));
     if u32.(halved) == 4 and u32.(odd) == 0 {
-        io.print_line("4 0");
+        io.println("4 0");
     }
 };
 ```
@@ -23898,7 +23898,7 @@ const main := fn() {
     let name := Name.("nya");
     let bytes: Slice(*u8) = name.bytes();
     if bytes.count == 3 and bytes[0] == 110 {
-        io.print_line("three bytes, first n");
+        io.println("three bytes, first n");
     }
 };
 ```
@@ -23959,7 +23959,7 @@ const main := fn() {
     let full := Capped.(200) + Capped.(100);
     let small := Capped.(2) + Capped.(3);
     if u8.(full) == 255 and u8.(small) == 5 {
-        io.print_line("255 5");
+        io.println("255 5");
     }
 };
 ```
@@ -23991,12 +23991,12 @@ const Enemy := distinct Player;
 const main := fn() {
     let mut enemy := Enemy.{ health = 3, armor = 5 };
     if enemy.health == 3 and enemy.armor == 5 {
-        io.print_line("3 5");
+        io.println("3 5");
     }
     enemy.health = 7;
     let player: Player = Player.(enemy);
     if player.health == 7 and player.armor == 5 {
-        io.print_line("7 5");
+        io.println("7 5");
     }
 };
 ```
@@ -24030,7 +24030,7 @@ const main := fn() {
     let enemy := Enemy.{ health = 3 };
     let full: Enemy = .{};
     if enemy.health == 3 and enemy.armor == 5 and full.health == 100 {
-        io.print_line("3 5 100");
+        io.println("3 5 100");
     }
 };
 ```
@@ -24065,7 +24065,7 @@ const main := fn() {
         case .{ health, armor = 0 } { health }
         case .{ health, armor } { health + armor }
     };
-    io.print_line(f"{left} {enemy:?}");
+    io.println(f"{left} {enemy:?}");
 };
 ```
 ```expected
@@ -24123,7 +24123,7 @@ const main := fn() {
     let doubled := total * 2;
     let squared := total * total;
     if s64.(total) == 350 and s64.(doubled) == 700 and s64.(squared) == 122500 {
-        io.print_line("350 700 122500");
+        io.println("350 700 122500");
     }
 };
 ```
@@ -24278,7 +24278,7 @@ const main := fn() {
     let raw: u32 = 7;
     let length := units.meters_from(raw) + 3;
     if u32.(length) == 10 {
-        io.print_line("10 meters");
+        io.println("10 meters");
     }
 };
 ```
@@ -24314,7 +24314,7 @@ const main := fn() {
     let raw: u32 = 41;
     let count := tally.Count.(raw) + tally.Count.(1);
     if u32.(count) == 42 {
-        io.print_line("42");
+        io.println("42");
     }
 };
 ```
@@ -24346,7 +24346,7 @@ const main := fn() {
     let raw: u8 = 42;
     let percent := grades.Percent.(raw);
     if u8.(percent) == 42 {
-        io.print_line("42 percent");
+        io.println("42 percent");
     }
 };
 ```
@@ -24410,7 +24410,7 @@ const main := fn() {
     let cents: s64 = 500;
     let coins := money.from_cents(Yen, cents);
     if s64.(coins) == 500 {
-        io.print_line("500");
+        io.println("500");
     }
 };
 ```
@@ -24455,7 +24455,7 @@ const u64.(_) := fn(length: Yards) -> u64 {
 const main := fn() {
     let field := Yards.(units.Feet.(300));
     if u64.(field) == 100 {
-        io.print_line("100 yards");
+        io.println("100 yards");
     }
 };
 ```
@@ -24563,7 +24563,7 @@ const main := fn() {
     let doubled := u64.(count) * 2;
     let signed := s64.(count);
     if doubled == 8000000000 and signed == 4000000000 {
-        io.print_line("widened");
+        io.println("widened");
     }
 };
 ```
@@ -24615,7 +24615,7 @@ const main := fn() {
     let small := convert.checked(u8, fits).or(0);
     let none := convert.checked(u8, too_big).or(0);
     if small == 200 and none == 0 {
-        io.print_line("200 0");
+        io.println("200 0");
     }
 };
 ```
@@ -24648,7 +24648,7 @@ const main := fn() {
             case .error(_) { rejected += 1; }
         }
     }
-    io.print_line(f"balance {money.cents(balance)}, rejected {rejected}");
+    io.println(f"balance {money.cents(balance)}, rejected {rejected}");
 };
 ```
 ```nya path=lib/money.nl
@@ -24728,7 +24728,7 @@ const main := fn() {
             ties += 1;
         }
     }
-    io.print_line(f"winner {winner.score} in {winner.seconds}s, {ties} with that result");
+    io.println(f"winner {winner.score} in {winner.seconds}s, {ties} with that result");
 };
 ```
 ```expected
@@ -24759,7 +24759,7 @@ const main := fn() {
     let negative := ordered(-0.0);
     let positive := ordered(0.0);
     let again := ordered(0.0);
-    io.print_line(f"{negative == positive} {positive == again}");
+    io.println(f"{negative == positive} {positive == again}");
 };
 ```
 ```expected
@@ -24805,7 +24805,7 @@ requires T: Weighted
 
 const main := fn() {
     let load: Crate[2] = .{ .{ mass = 30 }, .{ mass = 12 } };
-    io.print_line(f"total weight: {total_weight(load[..])}");
+    io.println(f"total weight: {total_weight(load[..])}");
 };
 ```
 ```expected
@@ -24849,7 +24849,7 @@ requires T: geo.Shaped + Named
 const main := fn() {
     let box := geo.box_make(3);
     let tile: Tile = .{ width = 4 };
-    io.print_line(f"{label(&box)} {label(&tile)}");
+    io.println(f"{label(&box)} {label(&tile)}");
 };
 ```
 ```nya path=lib/geo.nl
@@ -24927,7 +24927,7 @@ const main := fn() {
     let seven: Outcome = .count(7);
     let missing: Outcome = .missing;
     let failed: Outcome = .failed;
-    io.print_line(f"{good == seven} {absent == missing} {broken == failed}");
+    io.println(f"{good == seven} {absent == missing} {broken == failed}");
 };
 ```
 ```expected
@@ -24955,7 +24955,7 @@ const Door := struct {
 
 const main := fn() {
     let door: Door = .{ open = true, floor = 2 };
-    io.print_line(f"{door:?}");
+    io.println(f"{door:?}");
 };
 ```
 ```expected
@@ -25020,7 +25020,7 @@ const flags_make := fn(level: u8) -> Flags {
 const main := fn() {
     let built: Flags = .{ visible = true, solid = false, level = 3, weight = 70 };
     let made := flags_make(3);
-    io.print_line(f"{built == made} {hash.of(built) == hash.of(made)}");
+    io.println(f"{built == made} {hash.of(built) == hash.of(made)}");
 };
 ```
 ```expected
@@ -25127,7 +25127,7 @@ requires M: Mappable
 const main := fn() {
     let start: Tally(3, u32) = .{ item = 41 };
     let next := bump(start);
-    io.print_line(f"{next.item}");
+    io.println(f"{next.item}");
 };
 ```
 ```expected
@@ -25152,7 +25152,7 @@ const main := fn() {
     let port: ?u16 = .some(8080);
     let next := port.map(fn(value) value + 1);
     if let .some(value) := next {
-        io.print_line(f"{value}");
+        io.println(f"{value}");
     }
 };
 ```
@@ -25176,7 +25176,7 @@ const .{ convert, io } := scope "std";
 
 const main := fn() -> Result(void, convert.ParseError) {
     let (first, rest) := u16.parse_prefix("42,7")!;
-    io.print_line(f"{first} [{rest}]");
+    io.println(f"{first} [{rest}]");
 };
 ```
 ```expected
@@ -25206,12 +25206,12 @@ const main := fn() {
     let binary := u16.parse_with("0b101", .{ radix = .auto }).or(0);
     let decimal := u16.parse_with("17", .{ radix = .auto }).or(0);
     if plus is .error(.invalid(0)) {
-        io.print_line("plus: invalid at 0");
+        io.println("plus: invalid at 0");
     }
     if unsigned_minus is .error(.invalid(0)) {
-        io.print_line("unsigned minus: invalid at 0");
+        io.println("unsigned minus: invalid at 0");
     }
-    io.print_line(f"{minus} {hex} {octal} {binary} {decimal}");
+    io.println(f"{minus} {hex} {octal} {binary} {decimal}");
 };
 ```
 ```expected
@@ -25241,7 +25241,7 @@ const Settings := struct {
 
 const main := fn() {
     let settings := Settings.default();
-    io.print_line(f"{settings.volume} {settings.muted}");
+    io.println(f"{settings.volume} {settings.muted}");
 };
 ```
 ```expected
@@ -25277,9 +25277,9 @@ const main := fn() {
     let tank := tank_make(10, 4);
     let full := tank_make(10, 10);
     let empty := tank_make(0, 0);
-    io.print_line(f"{tank.level}/{tank.capacity}");
-    io.print_line(f"{full.level}/{full.capacity}");
-    io.print_line(f"{empty.level}/{empty.capacity}");
+    io.println(f"{tank.level}/{tank.capacity}");
+    io.println(f"{full.level}/{full.capacity}");
+    io.println(f"{empty.level}/{empty.capacity}");
 };
 ```
 ```expected
@@ -25311,9 +25311,9 @@ const tank_make := fn(capacity: u32, level: u32) -> Tank {
 
 const main := fn() {
     let tank := tank_make(5, 5);
-    io.print_line(f"built {tank.level}/{tank.capacity}");
+    io.println(f"built {tank.level}/{tank.capacity}");
     let over := tank_make(5, 6);
-    io.print_line(f"built {over.level}/{over.capacity}");
+    io.println(f"built {over.level}/{over.capacity}");
 };
 ```
 ```expected
@@ -25346,9 +25346,9 @@ const valve_make := fn(open: b8, flow: u32) -> Valve {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let shut := valve_make(false, 5);
-    io.print_line(f"built {shut.flow}");
+    io.println(f"built {shut.flow}");
 };
 ```
 ```expected
@@ -25381,11 +25381,11 @@ const tank_make := fn(capacity: u32, level: u32) -> Tank {
 const main := fn() {
     let mut tank := tank_make(10, 4);
     tank.level += 3;
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
     tank.level += 3;
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
     tank.level += 5;
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
 };
 ```
 ```expected
@@ -25424,7 +25424,7 @@ const main := fn() {
         tank.capacity = 4;
         tank.level = 2;
     }
-    io.print_line(f"{tank.level}/{tank.capacity}");
+    io.println(f"{tank.level}/{tank.capacity}");
 };
 ```
 ```expected
@@ -25458,9 +25458,9 @@ const main := fn() {
     let mut tank := tank_make(10, 8);
     {
         tank.capacity = 4;
-        io.print_line("inside");
+        io.println("inside");
     }
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -25497,9 +25497,9 @@ const tank_make := fn(capacity: u32, level: u32) -> Tank {
 const main := fn() {
     let mut tank := tank_make(10, 4);
     tank.fill(3);
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
     tank.fill(20);
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
 };
 ```
 ```expected
@@ -25535,7 +25535,7 @@ const lower_raise := fn(gauge: *mut Gauge) {
 const main := fn() {
     let mut gauge: Gauge = .{ low = 1, high = 2 };
     lower_raise(&mut gauge);
-    io.print_line(f"{gauge.low} {gauge.high}");
+    io.println(f"{gauge.low} {gauge.high}");
 };
 ```
 ```expected
@@ -25569,7 +25569,7 @@ const main := fn() {
     let mut tank := tank_make(10, 4);
     add(&mut tank.level, 2);
     add(&mut tank.capacity, 5);
-    io.print_line(f"{tank.level}/{tank.capacity}");
+    io.println(f"{tank.level}/{tank.capacity}");
 };
 ```
 ```expected
@@ -25604,9 +25604,9 @@ const tank_make := fn(capacity: u32, level: u32) -> Tank {
 const main := fn() {
     let mut tank := tank_make(10, 4);
     add(&mut tank.level, 2);
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
     add(&mut tank.level, 9);
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
 };
 ```
 ```expected
@@ -25636,7 +25636,7 @@ const main := fn() {
     let mut tank: Tank = .{ capacity = 10 };
     let level := &mut tank.level;
     *level += 20;
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
 };
 ```
 ```expected
@@ -25664,7 +25664,7 @@ const main := fn() {
     let refills := &mut tank.refills;
     *refills += 1;
     *refills += 1;
-    io.print_line(f"refills {tank.refills}");
+    io.println(f"refills {tank.refills}");
 };
 ```
 ```expected
@@ -25717,7 +25717,7 @@ const Tank := struct {
 const SPARE_TANK: Tank = .{ capacity = 2, level = 3 };
 
 const main := fn() {
-    io.print_line(f"spare {SPARE_TANK.level}");
+    io.println(f"spare {SPARE_TANK.level}");
 };
 ```
 ```expected
@@ -25751,7 +25751,7 @@ const main := fn() {
     stack.push(4);
     stack.push(5);
     stack.push(6);
-    io.print_line(f"{stack.count} {stack.items[0]} {stack.items[1]} {stack.items[2]}");
+    io.println(f"{stack.count} {stack.items[0]} {stack.items[1]} {stack.items[2]}");
 };
 ```
 ```expected
@@ -25786,9 +25786,9 @@ const main := fn() {
     let mut stack: Stack(u32, 2) = .{};
     stack.push(1);
     stack.push(2);
-    io.print_line(f"count {stack.count}");
+    io.println(f"count {stack.count}");
     stack.push(3);
-    io.print_line(f"count {stack.count}");
+    io.println(f"count {stack.count}");
 };
 ```
 ```expected
@@ -25818,7 +25818,7 @@ const Stack := struct(T: type, capacity: u64) {
 
 const main := fn() {
     let stack: Stack(u32, 0) = .{};
-    io.print_line(f"count {stack.count}");
+    io.println(f"count {stack.count}");
 };
 ```
 ```expected
@@ -25848,13 +25848,13 @@ requires capacity >= 2 and stack.count >= 2
 
 const main := fn() {
     let stack: Stack(u32, 1) = .{};
-    io.print_line(f"{second_top(&stack)}");
+    io.println(f"{second_top(&stack)}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:18:22
+- error main.nl:18:19
 ```
 
 ### The compile time entry passes and the run time entry still runs
@@ -25888,10 +25888,10 @@ const main := fn() {
     stack.push(10);
     stack.push(20);
     stack.push(30);
-    io.print_line(f"second {second_top(&stack)}");
+    io.println(f"second {second_top(&stack)}");
     let mut lone: Stack(u32, 4) = .{};
     lone.push(7);
-    io.print_line(f"second {second_top(&lone)}");
+    io.println(f"second {second_top(&lone)}");
 };
 ```
 ```expected
@@ -25899,7 +25899,7 @@ exit: 101
 stdout:
 | second 20
 stderr:
-| trap: predicate at main.nl:31:29
+| trap: predicate at main.nl:31:26
 | ...
 diagnostics:
 ```
@@ -25915,8 +25915,8 @@ const job := scope "lib/job"(.{ workers_max = 32 });
 const job_default := scope "lib/job"(.{});
 
 const main := fn() {
-    io.print_line(f"workers {job.workers()}");
-    io.print_line(f"default {job_default.workers()}");
+    io.println(f"workers {job.workers()}");
+    io.println(f"default {job_default.workers()}");
 };
 ```
 ```nya path=lib/job.nl
@@ -25948,7 +25948,7 @@ const job_wide := scope "lib/job"(.{ workers_max = 16 });
 const job_none := scope "lib/job"(.{ workers_max = 0 });
 
 const main := fn() {
-    io.print_line(f"{job_wide.workers()} {job_none.workers()}");
+    io.println(f"{job_wide.workers()} {job_none.workers()}");
 };
 ```
 ```nya path=lib/job.nl
@@ -25974,7 +25974,7 @@ const io := scope "std/io";
 const queue := scope "lib/queue"(.{ workers_max = 4, depth = 2 });
 
 const main := fn() {
-    io.print_line(f"depth {queue.depth_get()}");
+    io.println(f"depth {queue.depth_get()}");
 };
 ```
 ```nya path=lib/queue.nl
@@ -26000,7 +26000,7 @@ const io := scope "std/io";
 const queue := scope "lib/queue"(.{ workers_max = 4 });
 
 const main := fn() {
-    io.print_line(f"depth {queue.depth_get()}");
+    io.println(f"depth {queue.depth_get()}");
 };
 ```
 ```nya path=lib/queue.nl
@@ -26029,20 +26029,20 @@ scope main;
 const io := scope "std/io";
 
 const noisy := fn(value: u32) -> u32 {
-    io.print_line(f"argument {value}");
+    io.println(f"argument {value}");
     return value;
 };
 
 const halve := fn(value: u32) -> u32
 requires value % 2 == 0
 {
-    io.print_line("body");
+    io.println("body");
     return value / 2;
 };
 
 const main := fn() {
-    io.print_line(f"half {halve(noisy(4))}");
-    io.print_line(f"half {halve(noisy(5))}");
+    io.println(f"half {halve(noisy(4))}");
+    io.println(f"half {halve(noisy(5))}");
 };
 ```
 ```expected
@@ -26053,7 +26053,7 @@ stdout:
 | half 2
 | argument 5
 stderr:
-| trap: predicate at main.nl:19:27
+| trap: predicate at main.nl:19:24
 | ...
 diagnostics:
 ```
@@ -26075,9 +26075,9 @@ requires count < bound
 };
 
 const main := fn() {
-    io.print_line(f"room {batch(3)}");
-    io.print_line(f"room {batch(3, 7)}");
-    io.print_line(f"room {batch(0)}");
+    io.println(f"room {batch(3)}");
+    io.println(f"room {batch(3, 7)}");
+    io.println(f"room {batch(0)}");
 };
 ```
 ```expected
@@ -26086,7 +26086,7 @@ stdout:
 | room 3
 | room 4
 stderr:
-| trap: predicate at main.nl:14:27
+| trap: predicate at main.nl:14:24
 | ...
 diagnostics:
 ```
@@ -26187,7 +26187,7 @@ requires low > 0 or high > 0
 };
 
 const main := fn() {
-    io.print_line(f"{pick(1, 2)}");
+    io.println(f"{pick(1, 2)}");
 };
 ```
 ```expected
@@ -26211,7 +26211,7 @@ const Tank := struct {
 
 const main := fn() {
     let tank: Tank = .{ capacity = 1 };
-    io.print_line(f"{tank.level}");
+    io.println(f"{tank.level}");
 };
 ```
 ```expected
@@ -26246,7 +26246,7 @@ requires counter.touch()
 const main := fn() {
     let mut counter: Counter = .{};
     record(&mut counter);
-    io.print_line(f"hits {counter.hits}");
+    io.println(f"hits {counter.hits}");
 };
 ```
 ```expected
@@ -26275,7 +26275,7 @@ const Counter.touch := fn(counter: *mut Counter) -> b8 {
 const main := fn() {
     let mut counter: Counter = .{};
     assert counter.touch();
-    io.print_line(f"hits {counter.hits}");
+    io.println(f"hits {counter.hits}");
 };
 ```
 ```expected
@@ -26307,7 +26307,7 @@ const counted := fn(value: u32) -> b8 {
 const spend := fn(value: u32)
 requires counted(value)
 {
-    io.print_line(f"spend {value}");
+    io.println(f"spend {value}");
 };
 
 const main := fn() {
@@ -26340,7 +26340,7 @@ const counted := fn(value: u32) -> b8 {
 
 const main := fn() {
     assert counted(3);
-    io.print_line(f"checks {context.state.checks}");
+    io.println(f"checks {context.state.checks}");
 };
 ```
 ```expected
@@ -26369,7 +26369,7 @@ const main := fn() {
     let mut health: u32 = 50;
     damage(&mut health, 20);
     damage(&mut health, 30);
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -26393,11 +26393,11 @@ const HEALTH_MAX: u32 = 100;
 const main := fn() {
     let mut health: u32 = HEALTH_MAX requires health <= HEALTH_MAX;
     health -= 30;
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
     health += 30;
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
     health = 0;
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -26423,9 +26423,9 @@ const HEALTH_MAX: u32 = 100;
 const main := fn() {
     let mut health: u32 = HEALTH_MAX requires health <= HEALTH_MAX;
     health -= 30;
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
     health += 31;
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -26455,9 +26455,9 @@ const reading := fn(base: u32) -> u32 {
 const main := fn() {
     let mut health: u32 = HEALTH_MAX requires health <= HEALTH_MAX;
     health = reading(98);
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
     health = reading(HEALTH_MAX);
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -26487,9 +26487,9 @@ const heal := fn(health: *mut u32, amount: u32) {
 const main := fn() {
     let mut health: u32 = 60 requires health <= HEALTH_MAX;
     heal(&mut health, 40);
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
     heal(&mut health, 1);
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -26516,7 +26516,7 @@ const main := fn() {
     let mut health: u32 = HEALTH_MAX requires health <= HEALTH_MAX;
     let target := &mut health;
     *target += 5;
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -26537,7 +26537,7 @@ const main := fn() {
     let mut health: u32 = 100;
     let target := &mut health;
     *target += 5;
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -26567,9 +26567,9 @@ const score_make := fn(raw: u8) -> Score {
 const main := fn() {
     let low := score_make(0);
     let top := score_make(10);
-    io.print_line(f"{u8.(low)} {u8.(top)}");
+    io.println(f"{u8.(low)} {u8.(top)}");
     let over := score_make(11);
-    io.print_line(f"{u8.(over)}");
+    io.println(f"{u8.(over)}");
 };
 ```
 ```expected
@@ -26596,7 +26596,7 @@ const Score := distinct u8 requires value <= SCORE_MAX;
 
 const main := fn() {
     let bad: Score = 11;
-    io.print_line(f"{u8.(bad)}");
+    io.println(f"{u8.(bad)}");
 };
 ```
 ```expected
@@ -26619,7 +26619,7 @@ const Score := distinct u8 requires value <= SCORE_MAX;
 
 const main := fn() {
     let bad := Score.(12);
-    io.print_line(f"{u8.(bad)}");
+    io.println(f"{u8.(bad)}");
 };
 ```
 ```expected
@@ -26646,9 +26646,9 @@ const score_read := fn(raw: u8) -> ?Score {
 
 const report := fn(raw: u8) {
     if let .some(score) := score_read(raw) {
-        io.print_line(f"score {u8.(score)}");
+        io.println(f"score {u8.(score)}");
     } else {
-        io.print_line(f"rejected {raw}");
+        io.println(f"rejected {raw}");
     }
 };
 
@@ -26682,10 +26682,10 @@ const Score := distinct u8 requires value <= 10;
 
 const main := fn() {
     if Score.parse("11") is .error(.predicate) {
-        io.print_line("11 rejected");
+        io.println("11 rejected");
     }
     if Score.parse("9") is .value(_) {
-        io.print_line("9 accepted");
+        io.println("9 accepted");
     }
 };
 ```
@@ -26714,9 +26714,9 @@ const score_make := fn(raw: u8) -> Score {
 
 const main := fn() {
     let sum := score_make(4) + score_make(6);
-    io.print_line(f"sum {u8.(sum)}");
+    io.println(f"sum {u8.(sum)}");
     let over := score_make(7) + score_make(6);
-    io.print_line(f"sum {u8.(over)}");
+    io.println(f"sum {u8.(over)}");
 };
 ```
 ```expected
@@ -26742,7 +26742,7 @@ const SHELF_MAX: u32 = 100;
 const shelf_fill := fn(total: u32)
 requires total <= SHELF_MAX
 {
-    io.print_line(f"shelf {total}");
+    io.println(f"shelf {total}");
 };
 
 const total_report := fn(stock: u32, incoming: u32) {
@@ -26751,10 +26751,10 @@ const total_report := fn(stock: u32, incoming: u32) {
             if total <= SHELF_MAX {
                 shelf_fill(total);
             } else {
-                io.print_line(f"over {total}");
+                io.println(f"over {total}");
             }
         }
-        case .error(_) { io.print_line("too many"); }
+        case .error(_) { io.println("too many"); }
     }
 };
 
@@ -26795,9 +26795,9 @@ const visits_count := fn(rounds: u32) -> u32 {
 const main := fn() {
     let visits := visits_count(3);
     assert visits == 3;
-    io.print_line(f"visits {visits}");
+    io.println(f"visits {visits}");
     assert visits == 4;
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -26822,7 +26822,7 @@ const FRAME_BUDGET_MS: u32 = 0;
 
 const main := fn() {
     assert FRAME_BUDGET_MS > 0;
-    io.print_line("budget");
+    io.println("budget");
 };
 ```
 ```expected
@@ -26866,13 +26866,13 @@ requires value % 2 == 0 and half * 2 == value
 const main := fn() {
     let mut fuel: u32 = 10 requires fuel <= LIMIT;
     fuel += 200;
-    io.print_line(f"fuel {fuel}");
+    io.println(f"fuel {fuel}");
     let mut tank: Tank = .{ capacity = fuel };
     tank.level = fuel + 1;
-    io.print_line(f"tank {tank.level}/{tank.capacity}");
-    io.print_line(f"half {halve(fuel - 203)}");
+    io.println(f"tank {tank.level}/{tank.capacity}");
+    io.println(f"half {halve(fuel - 203)}");
     assert fuel < LIMIT;
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -26906,10 +26906,10 @@ const io := scope "std/io";
 const LIMIT: u32 = 100;
 
 const main := fn() {
-    io.print_line("start");
+    io.println("start");
     let mut fuel: u32 = 10 requires fuel <= LIMIT;
     fuel += 200;
-    io.print_line(f"fuel {fuel}");
+    io.println(f"fuel {fuel}");
 };
 ```
 ```expected
@@ -26948,7 +26948,7 @@ requires value % 2 == 0
 };
 
 const main := fn() {
-    io.print_line(f"{halve(8)}");
+    io.println(f"{halve(8)}");
 };
 
 #test
@@ -26984,9 +26984,9 @@ const Score := distinct u8 requires value <= 10;
 const main := fn() {
     let mut raw: u8 = 5;
     raw += 6;
-    io.print_line(f"raw {raw}");
+    io.println(f"raw {raw}");
     let score := Score.(raw);
-    io.print_line(f"score {u8.(score)}");
+    io.println(f"score {u8.(score)}");
 };
 ```
 ```expected
@@ -27021,8 +27021,8 @@ const bump := fn(value: u8) -> u8 {
 };
 
 const main := fn() {
-    io.print_line(f"{bump(240)}");
-    io.print_line(f"{bump(250)}");
+    io.println(f"{bump(240)}");
+    io.println(f"{bump(250)}");
 };
 ```
 ```expected
@@ -27071,9 +27071,9 @@ requires value <= 1000
 };
 
 const main := fn() {
-    io.print_line(f"hot {hot.scale(5000)}");
-    io.print_line(f"main {scale(500)}");
-    io.print_line(f"main {scale(5000)}");
+    io.println(f"hot {hot.scale(5000)}");
+    io.println(f"main {scale(500)}");
+    io.println(f"main {scale(5000)}");
 };
 ```
 ```expected
@@ -27083,7 +27083,7 @@ stdout:
 | hot 10000
 | main 1000
 stderr:
-| trap: predicate at src/main.nl:15:27
+| trap: predicate at src/main.nl:15:24
 | ...
 ```
 
@@ -27111,7 +27111,7 @@ const Stack := struct(T: type, capacity: u64) {
 
 const main := fn() {
     let stack: Stack(u32, 0) = .{};
-    io.print_line(f"count {stack.count}");
+    io.println(f"count {stack.count}");
 };
 ```
 ```expected
@@ -27149,9 +27149,9 @@ const Gauge.attach := fn(gauge: *mut Gauge, tank: *mut Tank) {
 const main := fn() {
     let mut tank: Tank = .{ capacity = 10 };
     let mut gauge: Gauge = .{};
-    io.print_line("attaching");
+    io.println("attaching");
     gauge.attach(&mut tank);
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
 };
 ```
 ```expected
@@ -27190,7 +27190,7 @@ const main := fn() {
     let mut tank: Tank = .{ capacity = 10 };
     let mut gauge: Gauge = .{};
     gauge.attach(&mut tank);
-    io.print_line(f"level {tank.level}");
+    io.println(f"level {tank.level}");
 };
 ```
 ```expected
@@ -27360,10 +27360,10 @@ requires low <= high and low <= clamped and clamped <= high
 };
 
 const main := fn() {
-    io.print_line(f"{clamp(15, 0, 10)}");
-    io.print_line(f"{clamp(-5, 0, 10)}");
-    io.print_line(f"{clamp(5, 0, 10)}");
-    io.print_line(f"{clamp(3, 3, 3)}");
+    io.println(f"{clamp(15, 0, 10)}");
+    io.println(f"{clamp(-5, 0, 10)}");
+    io.println(f"{clamp(5, 0, 10)}");
+    io.println(f"{clamp(3, 3, 3)}");
 };
 ```
 ```expected
@@ -27390,13 +27390,13 @@ const .{ io, math } := scope "std";
 const clamp := fn(value: s32, low: s32, high: s32) -> clamped: s32
 requires low <= high and low <= clamped and clamped <= high
 {
-    io.print_line("clamping");
+    io.println("clamping");
     return math.max(low, math.min(value, high));
 };
 
 const main := fn() {
-    io.print_line(f"{clamp(1, 0, 2)}");
-    io.print_line(f"{clamp(1, 5, 2)}");
+    io.println(f"{clamp(1, 0, 2)}");
+    io.println(f"{clamp(1, 5, 2)}");
 };
 ```
 ```expected
@@ -27405,7 +27405,7 @@ stdout:
 | clamping
 | 1
 stderr:
-| trap: predicate at main.nl:14:22
+| trap: predicate at main.nl:14:19
 | ...
 diagnostics:
 ```
@@ -27427,9 +27427,9 @@ requires low <= high and low <= clamped and clamped <= high
 };
 
 const main := fn() {
-    io.print_line(f"{clamp(15, 0, 10)}");
-    io.print_line(f"{clamp(4, 0, 10)}");
-    io.print_line(f"{clamp(-5, 0, 10)}");
+    io.println(f"{clamp(15, 0, 10)}");
+    io.println(f"{clamp(4, 0, 10)}");
+    io.println(f"{clamp(-5, 0, 10)}");
 };
 ```
 ```expected
@@ -27481,14 +27481,14 @@ const io := scope "std/io";
 const percent := fn(part: u32, whole: u32) -> share: u32
 requires whole > 0 and share <= 100
 {
-    defer io.print_line("percent done");
+    defer io.println("percent done");
     return part * 100 / whole;
 };
 
 const main := fn() {
-    io.print_line(f"share {percent(1, 4)}");
-    io.print_line(f"share {percent(4, 4)}");
-    io.print_line(f"share {percent(5, 4)}");
+    io.println(f"share {percent(1, 4)}");
+    io.println(f"share {percent(4, 4)}");
+    io.println(f"share {percent(5, 4)}");
 };
 ```
 ```expected
@@ -27524,9 +27524,9 @@ requires size >= 0
 };
 
 const main := fn() {
-    io.print_line(f"{magnitude(5)}");
-    io.print_line(f"{magnitude(0)}");
-    io.print_line(f"{magnitude(-3)}");
+    io.println(f"{magnitude(5)}");
+    io.println(f"{magnitude(0)}");
+    io.println(f"{magnitude(-3)}");
 };
 ```
 ```expected
@@ -27558,12 +27558,12 @@ requires divisor > 0 and quotient * divisor + remainder == dividend and remainde
 
 const main := fn() {
     let (quotient, remainder) := divide(17, 5);
-    io.print_line(f"{quotient} {remainder}");
+    io.println(f"{quotient} {remainder}");
     let pair: (u64, u64) = divide(6, 3);
     let (whole, rest) := pair;
-    io.print_line(f"{whole} {rest}");
+    io.println(f"{whole} {rest}");
     let (zero, small) := divide(3, 7);
-    io.print_line(f"{zero} {small}");
+    io.println(f"{zero} {small}");
 };
 ```
 ```expected
@@ -27617,9 +27617,9 @@ requires divisor > 0 and quotient * divisor + remainder == dividend and remainde
 
 const main := fn() {
     let (quotient, remainder) := divide(4, 2);
-    io.print_line(f"{quotient} {remainder}");
+    io.println(f"{quotient} {remainder}");
     let (other, rest) := divide(17, 5);
-    io.print_line(f"{other} {rest}");
+    io.println(f"{other} {rest}");
 };
 ```
 ```expected
@@ -27653,8 +27653,8 @@ requires port >= 1024
 
 const report := fn(wanted: u16) {
     switch port_pick(wanted) {
-        case .value(port) { io.print_line(f"port {port}"); }
-        case .error(_) { io.print_line(f"reserved {wanted}"); }
+        case .value(port) { io.println(f"port {port}"); }
+        case .error(_) { io.println(f"reserved {wanted}"); }
     }
 };
 
@@ -27695,8 +27695,8 @@ requires port >= 1024
 
 const report := fn(wanted: u16) {
     switch port_pick(wanted) {
-        case .value(port) { io.print_line(f"port {port}"); }
-        case .error(_) { io.print_line(f"reserved {wanted}"); }
+        case .value(port) { io.println(f"port {port}"); }
+        case .error(_) { io.println(f"reserved {wanted}"); }
     }
 };
 
@@ -27742,9 +27742,9 @@ requires index < values.count
 
 const report := fn(values: Slice(*u32), wanted: u32) {
     if let .some(index) := index_of(values, wanted) {
-        io.print_line(f"{wanted} at {index}");
+        io.println(f"{wanted} at {index}");
     } else {
-        io.print_line(f"{wanted} missing");
+        io.println(f"{wanted} missing");
     }
 };
 
@@ -27791,7 +27791,7 @@ const main := fn() {
     let mut counter: Counter = .{};
     let first := counter.bump();
     let second := counter.bump();
-    io.print_line(f"{first} {second} {counter.hits}");
+    io.println(f"{first} {second} {counter.hits}");
 };
 ```
 ```expected
@@ -27851,7 +27851,7 @@ requires value > 0
 };
 
 const main := fn() {
-    io.print_line(f"{double(2)}");
+    io.println(f"{double(2)}");
 };
 ```
 ```expected
@@ -27875,7 +27875,7 @@ requires result == value * 2
 };
 
 const main := fn() {
-    io.print_line(f"{double(2)}");
+    io.println(f"{double(2)}");
 };
 ```
 ```expected
@@ -27899,7 +27899,7 @@ requires root <= value
 };
 
 const main := fn() {
-    io.print_line(f"{root_guess(9)}");
+    io.println(f"{root_guess(9)}");
 };
 ```
 ```expected
@@ -27924,7 +27924,7 @@ requires root <= value
 };
 
 const main := fn() {
-    io.print_line(f"{root_guess(9)}");
+    io.println(f"{root_guess(9)}");
 };
 ```
 ```expected
@@ -27948,7 +27948,7 @@ requires root <= value
 };
 
 const main := fn() {
-    io.print_line(f"{root_guess(9)}");
+    io.println(f"{root_guess(9)}");
 };
 ```
 ```expected
@@ -27972,7 +27972,7 @@ ensures doubled == value * 2
 };
 
 const main := fn() {
-    io.print_line(f"{double(2)}");
+    io.println(f"{double(2)}");
 };
 ```
 ```expected
@@ -28005,7 +28005,7 @@ requires low <= high and low <= clamped and clamped <= high
 };
 
 const main := fn() {
-    io.print_line(f"{clamp(-5, 0, 10)}");
+    io.println(f"{clamp(-5, 0, 10)}");
 };
 ```
 ```expected
@@ -28085,7 +28085,7 @@ requires root * root <= value and (root + 1) * (root + 1) > value
 };
 
 const main := fn() {
-    io.print_line(f"{root_floor(0)} {root_floor(1)} {root_floor(15)} {root_floor(16)} {root_floor(99)}");
+    io.println(f"{root_floor(0)} {root_floor(1)} {root_floor(15)} {root_floor(16)} {root_floor(99)}");
 };
 ```
 ```expected
@@ -28127,11 +28127,11 @@ requires amount <= account.balance and left == account.balance
 
 const main := fn() {
     let mut account: Account = .{ bound = 500 };
-    io.print_line(f"balance {account.deposit(200)}");
-    io.print_line(f"balance {account.withdraw(50)}");
-    io.print_line(f"balance {account.deposit(350)}");
-    io.print_line(f"balance {account.withdraw(500)}");
-    io.print_line(f"balance {account.deposit(501)}");
+    io.println(f"balance {account.deposit(200)}");
+    io.println(f"balance {account.withdraw(50)}");
+    io.println(f"balance {account.deposit(350)}");
+    io.println(f"balance {account.withdraw(500)}");
+    io.println(f"balance {account.deposit(501)}");
 };
 ```
 ```expected
@@ -28142,7 +28142,7 @@ stdout:
 | balance 500
 | balance 0
 stderr:
-| trap: predicate at main.nl:30:30
+| trap: predicate at main.nl:30:27
 | ...
 diagnostics:
 ```
@@ -28179,7 +28179,7 @@ const main := fn() {
     ring.write(2);
     ring.write(3);
     ring.write(4);
-    io.print_line(f"{ring.slots[0]} {ring.slots[1]} {ring.slots[2]} cursor {ring.cursor}");
+    io.println(f"{ring.slots[0]} {ring.slots[1]} {ring.slots[2]} cursor {ring.cursor}");
 };
 ```
 ```expected
@@ -28213,11 +28213,11 @@ const heal := fn(health: *mut u32, amount: u32) {
 const main := fn() {
     let mut health: u32 = HEALTH_MAX requires health <= HEALTH_MAX;
     damage(&mut health, 30);
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
     heal(&mut health, 20);
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
     heal(&mut health, 20);
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -28258,9 +28258,9 @@ requires stack.count < capacity
 const pickup := fn(bag: *mut Stack(ItemId, 2), raw: u16) {
     if let .some(id) := convert.checked(ItemId, raw) {
         bag.push(id);
-        io.print_line(f"picked {raw}");
+        io.println(f"picked {raw}");
     } else {
-        io.print_line(f"unknown item {raw}");
+        io.println(f"unknown item {raw}");
     }
 };
 
@@ -28269,7 +28269,7 @@ const main := fn() {
     pickup(&mut bag, 17);
     pickup(&mut bag, 1000);
     pickup(&mut bag, 999);
-    io.print_line(f"bag {bag.count}");
+    io.println(f"bag {bag.count}");
     pickup(&mut bag, 5);
 };
 ```
@@ -28303,10 +28303,10 @@ const health_start := fn() -> u32 {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let mut health: u32 = health_start() requires health <= HEALTH_MAX;
     health -= 30;
-    io.print_line(f"health {health}");
+    io.println(f"health {health}");
 };
 ```
 ```expected
@@ -28373,13 +28373,13 @@ const main := fn() -> Result(void, error.Error) {
         })!;
     })!;
 
-    tally.locked(fn(total) { io.print_line(f"tally: {*total}"); });
+    tally.locked(fn(total) { io.println(f"tally: {*total}"); });
     let mut sum: u64 = 0;
     for value in squares[..] {
         sum += value;
     }
-    io.print_line(f"sum: {sum}");
-    io.print_line(f"last: {squares[63]}");
+    io.println(f"sum: {sum}");
+    io.println(f"last: {squares[63]}");
 };
 ```
 ```expected
@@ -28404,7 +28404,7 @@ const main := fn() -> Result(void, error.Error) {
     let answer := thread.Mutex.create(u64, 41)!;
     defer answer.destroy();
     answer.locked(fn(value) { *value += 1; });
-    answer.locked(fn(value) { io.print_line(f"answer: {*value}"); });
+    answer.locked(fn(value) { io.println(f"answer: {*value}"); });
 };
 ```
 ```expected
@@ -28429,8 +28429,8 @@ const main := fn() -> Result(void, error.Error) {
     let alias := tally;
     alias.locked(fn(total) { *total += 5; });
     tally.locked(fn(total) { *total += 2; });
-    alias.locked(fn(total) { io.print_line(f"through alias: {*total}"); });
-    tally.locked(fn(total) { io.print_line(f"through tally: {*total}"); });
+    alias.locked(fn(total) { io.println(f"through alias: {*total}"); });
+    tally.locked(fn(total) { io.println(f"through tally: {*total}"); });
 };
 ```
 ```expected
@@ -28460,7 +28460,7 @@ const main := fn() -> Result(void, error.Error) {
     tally_add(tally, 1);
     tally_add(tally, 2);
     tally_add(tally, 3);
-    tally.locked(fn(total) { io.print_line(f"total: {*total}"); });
+    tally.locked(fn(total) { io.println(f"total: {*total}"); });
 };
 ```
 ```expected
@@ -28484,7 +28484,7 @@ const main := fn() -> Result(void, error.Error) {
     defer level.destroy();
     let mut seen: u64 = 0;
     level.locked(fn[mut seen](value) { seen = *value; });
-    io.print_line(f"seen: {seen}");
+    io.println(f"seen: {seen}");
 };
 ```
 ```expected
@@ -28519,7 +28519,7 @@ const main := fn() -> Result(void, error.Error) {
             })!;
         }
     })!;
-    tally.locked(fn(total) { io.print_line(f"count: {*total}"); });
+    tally.locked(fn(total) { io.println(f"count: {*total}"); });
 };
 ```
 ```expected
@@ -28541,14 +28541,14 @@ const .{ io, slice } := scope "std";
 const main := fn() {
     let mut values: u32[8] = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
     let (none_before, all_after) := slice.split_at_mut(values[..], 0);
-    io.print_line(f"at 0: {none_before.count} {all_after.count}");
+    io.println(f"at 0: {none_before.count} {all_after.count}");
     let (all_before, none_after) := slice.split_at_mut(values[..], 8);
-    io.print_line(f"at 8: {all_before.count} {none_after.count}");
+    io.println(f"at 8: {all_before.count} {none_after.count}");
     let (low, high) := slice.split_at_mut(values[..], 3);
-    io.print_line(f"at 3: {low.count} {high.count} {low[2]} {high[0]}");
+    io.println(f"at 3: {low.count} {high.count} {low[2]} {high[0]}");
     low[0] = 10;
     high[0] = 40;
-    io.print_line(f"array: {values[0]} {values[3]}");
+    io.println(f"array: {values[0]} {values[3]}");
 };
 ```
 ```expected
@@ -28599,8 +28599,8 @@ const main := fn() -> Result(void, error.Error) {
     for cell in cells[..] {
         sum += cell;
     }
-    io.print_line(f"ends: {cells[0]} {cells[16]} {cells[32]} {cells[63]}");
-    io.print_line(f"sum: {sum}");
+    io.println(f"ends: {cells[0]} {cells[16]} {cells[32]} {cells[63]}");
+    io.println(f"sum: {sum}");
 };
 ```
 ```expected
@@ -28644,7 +28644,7 @@ const main := fn() -> Result(void, error.Error) {
             half_sum(high, tally);
         })!;
     })!;
-    tally.locked(fn(total) { io.print_line(f"sum: {*total}"); });
+    tally.locked(fn(total) { io.println(f"sum: {*total}"); });
 };
 ```
 ```expected
@@ -28729,7 +28729,7 @@ const main := fn() -> Result(void, error.Error) {
     if let .some(pointer) := kept {
         *pointer += 1;
     }
-    tally.locked(fn(total) { io.print_line(f"total: {*total}"); });
+    tally.locked(fn(total) { io.println(f"total: {*total}"); });
 };
 ```
 ```expected
@@ -28940,7 +28940,7 @@ const main := fn() -> Result(void, error.Error) {
             count_up(shared);
         })!;
     })!;
-    io.print_line(f"count: {counter.load(.sequential)}");
+    io.println(f"count: {counter.load(.sequential)}");
 };
 ```
 ```expected
@@ -28983,7 +28983,7 @@ const main := fn() -> Result(void, error.Error) {
             multiples_count(high, shared);
         })!;
     })!;
-    io.print_line(f"multiples of 3: {counter.load(.acquire)}");
+    io.println(f"multiples of 3: {counter.load(.acquire)}");
 };
 ```
 ```expected
@@ -29004,16 +29004,16 @@ const .{ atomic, io } := scope "std";
 
 const main := fn() {
     let counter: atomic.Atomic(u32) = .{};
-    io.print_line(f"zero: {counter.load(.relaxed)}");
+    io.println(f"zero: {counter.load(.relaxed)}");
     counter.store(10, .release);
     counter.add(5, .relaxed);
     counter.subtract(3, .acquire);
     counter.or(1, .acquire_release);
     counter.and(9, .sequential);
     counter.xor(15, .relaxed);
-    io.print_line(f"counter: {counter.load(.acquire)}");
+    io.println(f"counter: {counter.load(.acquire)}");
     counter.exchange(7, .acquire_release);
-    io.print_line(f"exchanged: {counter.load(.sequential)}");
+    io.println(f"exchanged: {counter.load(.sequential)}");
 };
 ```
 ```expected
@@ -29038,7 +29038,7 @@ const .{ atomic, io } := scope "std";
 
 const main := fn() {
     let counter: atomic.Atomic(u32) = .{};
-    io.print_line(f"{counter.load(.release)}");
+    io.println(f"{counter.load(.release)}");
 };
 ```
 ```expected
@@ -29046,7 +29046,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:7:35 `load` takes `.relaxed`, `.acquire` or `.sequential`
+- error main.nl:7:32 `load` takes `.relaxed`, `.acquire` or `.sequential`
 ```
 
 ### A store with an acquire ordering is a compile error
@@ -29086,9 +29086,9 @@ const main := fn() {
     let level: atomic.Atomic(u8) = .{};
     level.store(250, .relaxed);
     level.add(10, .relaxed);
-    io.print_line(f"{level.load(.relaxed)}");
+    io.println(f"{level.load(.relaxed)}");
     level.subtract(5, .relaxed);
-    io.print_line(f"{level.load(.relaxed)}");
+    io.println(f"{level.load(.relaxed)}");
 };
 ```
 ```expected
@@ -29112,15 +29112,15 @@ const main := fn() {
     let small: atomic.Atomic(u8) = .{};
     small.store(200, .relaxed);
     small.add(55, .relaxed);
-    io.print_line(f"u8: {small.load(.relaxed)}");
+    io.println(f"u8: {small.load(.relaxed)}");
 
     let signed: atomic.Atomic(s32) = .{};
     signed.subtract(5, .sequential);
-    io.print_line(f"s32: {signed.load(.sequential)}");
+    io.println(f"s32: {signed.load(.sequential)}");
 
     let wide: atomic.Atomic(u64) = .{};
     wide.store(u64.maximum, .release);
-    io.print_line(f"u64: {wide.load(.acquire)}");
+    io.println(f"u64: {wide.load(.acquire)}");
 };
 ```
 ```expected
@@ -29146,7 +29146,7 @@ const main := fn() {
     atomic.fence(.release);
     atomic.fence(.acquire_release);
     atomic.fence(.sequential);
-    io.print_line("fenced");
+    io.println("fenced");
 };
 ```
 ```expected
@@ -29340,7 +29340,7 @@ const .{ atomic, io } := scope "std";
 
 const main := fn() {
     atomic.fence(.relaxed);
-    io.print_line("fenced");
+    io.println("fenced");
 };
 ```
 ```expected
@@ -29390,7 +29390,7 @@ const main := fn() {
     counter.store(4, .relaxed);
     let before := counter.add(3, .relaxed);
     let swapped := counter.exchange(10, .acquire_release);
-    io.print_line(f"{before} {swapped} {counter.load(.sequential)}");
+    io.println(f"{before} {swapped} {counter.load(.sequential)}");
 };
 ```
 ```expected
@@ -29414,10 +29414,10 @@ const main := fn() {
     let stored := counter.compare_exchange(0, 5, .acquire_release);
     let refused := counter.compare_exchange(0, 9, .acquire_release);
     if stored is .ok(0) {
-        io.print_line("stored over 0");
+        io.println("stored over 0");
     }
     if refused is .error(5) {
-        io.print_line("refused, holding 5");
+        io.println("refused, holding 5");
     }
 };
 ```
@@ -29445,9 +29445,9 @@ const main := fn() -> Result(void, error.Error) {
     channel.send(2)!;
     channel.close();
     while let .some(value) := channel.receive() {
-        io.print_line(f"got {value}");
+        io.println(f"got {value}");
     }
-    io.print_line("drained");
+    io.println("drained");
 };
 ```
 ```expected
@@ -29500,7 +29500,7 @@ const .{ error, io, thread } := scope "std";
 const main := fn() -> Result(void, error.Error) {
     let total: u64 = 42;
     _ = thread.start(.{ name = "printer", context = context.for_thread(.{}) }, fn[total]() {
-        io.print_line(f"total: {total}");
+        io.println(f"total: {total}");
     })!;
 };
 ```
@@ -29564,7 +29564,7 @@ const cycles_read := fn() -> u64 {
 
 const main := fn() {
     let start := cycles_read();
-    io.print_line(f"start: {start}");
+    io.println(f"start: {start}");
 };
 ```
 ```expected
@@ -29600,7 +29600,7 @@ const counter_read := fn(counter: u64) -> u64 {
 
 const main := fn() {
     let events := counter_read(0);
-    io.print_line(f"events: {events}");
+    io.println(f"events: {events}");
 };
 ```
 ```expected
@@ -29636,7 +29636,7 @@ const stamp_read := fn() -> (u64, u32) {
 
 const main := fn() {
     let (ticks, processor) := stamp_read();
-    io.print_line(f"ticks: {ticks} on {processor}");
+    io.println(f"ticks: {ticks} on {processor}");
 };
 ```
 ```expected
@@ -29666,7 +29666,7 @@ const virtual_ticks := fn() -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"ticks: {virtual_ticks()}");
+    io.println(f"ticks: {virtual_ticks()}");
 };
 ```
 ```expected
@@ -29702,9 +29702,9 @@ const add := fn(left: u64, right: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"sum: {add(40, 2)}");
-    io.print_line(f"sum: {add(0, 0)}");
-    io.print_line(f"sum: {add(18446744073709551614, 1)}");
+    io.println(f"sum: {add(40, 2)}");
+    io.println(f"sum: {add(0, 0)}");
+    io.println(f"sum: {add(18446744073709551614, 1)}");
 };
 ```
 ```expected
@@ -29743,8 +29743,8 @@ const spread := fn(base: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"spread: {spread(5)}");
-    io.print_line(f"spread: {spread(0)}");
+    io.println(f"spread: {spread(5)}");
+    io.println(f"spread: {spread(0)}");
 };
 ```
 ```expected
@@ -29783,9 +29783,9 @@ const sum_and_difference := fn(left: u64, right: u64) -> (u64, u64) {
 
 const main := fn() {
     let (sum, difference) := sum_and_difference(10, 3);
-    io.print_line(f"sum: {sum}, difference: {difference}");
+    io.println(f"sum: {sum}, difference: {difference}");
     let (same_sum, same_difference) := sum_and_difference(5, 5);
-    io.print_line(f"sum: {same_sum}, difference: {same_difference}");
+    io.println(f"sum: {same_sum}, difference: {same_difference}");
 };
 ```
 ```expected
@@ -29822,8 +29822,8 @@ const main := fn() {
             (left + right, left - right)
         }
     };
-    io.print_line(f"first: {pair.0}");
-    io.print_line(f"second: {pair.1}");
+    io.println(f"first: {pair.0}");
+    io.println(f"second: {pair.1}");
 };
 ```
 ```expected
@@ -29865,7 +29865,7 @@ const main := fn() {
     for index in u64.(0)..4 {
         total += double(index);
     }
-    io.print_line(f"total: {total}");
+    io.println(f"total: {total}");
 };
 ```
 ```expected
@@ -29895,8 +29895,8 @@ const rotate_right := fn(value: u64, amount: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"rotated: {rotate_right(0x0123456789ABCDEF, 8)}");
-    io.print_line(f"rotated: {rotate_right(1, 1)}");
+    io.println(f"rotated: {rotate_right(0x0123456789ABCDEF, 8)}");
+    io.println(f"rotated: {rotate_right(1, 1)}");
 };
 ```
 ```expected
@@ -29947,12 +29947,12 @@ const multiply_high_portable := fn(left: u64, right: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"high: {multiply_high(3, 5)}");
-    io.print_line(f"high: {multiply_high(18446744073709551615, 2)}");
-    io.print_line(f"high: {multiply_high(4294967296, 4294967296)}");
-    io.print_line(f"high: {multiply_high(9223372036854775808, 6)}");
-    io.print_line(f"high: {multiply_high(18446744073709551615, 18446744073709551615)}");
-    io.print_line(f"high: {multiply_high(0, 18446744073709551615)}");
+    io.println(f"high: {multiply_high(3, 5)}");
+    io.println(f"high: {multiply_high(18446744073709551615, 2)}");
+    io.println(f"high: {multiply_high(4294967296, 4294967296)}");
+    io.println(f"high: {multiply_high(9223372036854775808, 6)}");
+    io.println(f"high: {multiply_high(18446744073709551615, 18446744073709551615)}");
+    io.println(f"high: {multiply_high(0, 18446744073709551615)}");
 };
 ```
 ```expected
@@ -29998,10 +29998,10 @@ const main := fn() {
     let mut slot: u64 = 0;
     slot = 7;
     publish_fence();
-    io.print_line(f"published: {slot}");
+    io.println(f"published: {slot}");
     slot += 1;
     publish_fence();
-    io.print_line(f"published: {slot}");
+    io.println(f"published: {slot}");
 };
 ```
 ```expected
@@ -30032,7 +30032,7 @@ const ticks_low := fn() -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"low: {ticks_low()}");
+    io.println(f"low: {ticks_low()}");
 };
 ```
 ```expected
@@ -30071,7 +30071,7 @@ requires counter < COUNTER_COUNT
 };
 
 const main := fn() {
-    io.print_line(f"events: {counter_read(3)}");
+    io.println(f"events: {counter_read(3)}");
 };
 ```
 ```expected
@@ -30105,7 +30105,7 @@ requires count > 0
 
 const main := fn() {
     cache_line_clean("line", 4);
-    io.print_line("cleaned");
+    io.println("cleaned");
 };
 ```
 ```expected
@@ -30138,7 +30138,7 @@ const vector_lanes := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"lanes: {vector_lanes(16)}");
+    io.println(f"lanes: {vector_lanes(16)}");
 };
 ```
 ```expected
@@ -30171,7 +30171,7 @@ const vector_lanes := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"lanes: {vector_lanes(16)}");
+    io.println(f"lanes: {vector_lanes(16)}");
 };
 ```
 ```expected
@@ -30201,7 +30201,7 @@ const ticks_low := fn() -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"low: {ticks_low()}");
+    io.println(f"low: {ticks_low()}");
 };
 ```
 ```expected
@@ -30235,7 +30235,7 @@ const add := fn(left: u64, right: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"sum: {add(1, 2)}");
+    io.println(f"sum: {add(1, 2)}");
 };
 ```
 ```expected
@@ -30269,7 +30269,7 @@ const add := fn(left: u64, right: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"sum: {add(1, 2)}");
+    io.println(f"sum: {add(1, 2)}");
 };
 ```
 ```expected
@@ -30299,7 +30299,7 @@ const virtual_ticks := fn() -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"ticks: {virtual_ticks()}");
+    io.println(f"ticks: {virtual_ticks()}");
 };
 ```
 ```expected
@@ -30333,7 +30333,7 @@ const add := fn(left: u64, right: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"sum: {add(1, 2)}");
+    io.println(f"sum: {add(1, 2)}");
 };
 ```
 ```expected
@@ -30369,7 +30369,7 @@ const counter_read := fn(counter: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"events: {counter_read(0)}");
+    io.println(f"events: {counter_read(0)}");
 };
 ```
 ```expected
@@ -30399,7 +30399,7 @@ const virtual_ticks := fn() -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"ticks: {virtual_ticks()}");
+    io.println(f"ticks: {virtual_ticks()}");
 };
 ```
 ```expected
@@ -30435,7 +30435,7 @@ const publish_fence := fn() {
 
 const main := fn() {
     publish_fence();
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -30463,7 +30463,7 @@ const fence := fn() {
 
 const main := fn() {
     fence();
-    io.print_line("fenced");
+    io.println("fenced");
 };
 ```
 ```expected
@@ -30499,7 +30499,7 @@ const answer := fn() -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"answer: {answer()}");
+    io.println(f"answer: {answer()}");
 };
 ```
 ```expected
@@ -30527,7 +30527,7 @@ const fence := fn() {
 
 const main := fn() {
     fence();
-    io.print_line("fenced");
+    io.println("fenced");
 };
 ```
 ```expected
@@ -30561,7 +30561,7 @@ const ones_doubled := fn(value: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{ones_doubled(11)}");
+    io.println(f"{ones_doubled(11)}");
 };
 ```
 ```expected
@@ -30596,12 +30596,12 @@ const main := fn() {
     visits = visits + total;
     let frames: u64 = FRAME_COUNT_MAX;
     switch visits == 7 {
-        case true { io.print_line("visits: 7"); }
-        case false { io.print_line("visits: wrong"); }
+        case true { io.println("visits: 7"); }
+        case false { io.println("visits: wrong"); }
     }
     switch frames == 1000 {
-        case true { io.print_line("frames: 1000"); }
-        case false { io.print_line("frames: wrong"); }
+        case true { io.println("frames: 1000"); }
+        case false { io.println("frames: wrong"); }
     }
 };
 ```
@@ -30631,8 +30631,8 @@ const main := fn() {
     visits = visits + step;
     visits = visits * step;
     switch visits == 18 {
-        case true { io.print_line("visits: 18"); }
-        case false { io.print_line("visits: wrong"); }
+        case true { io.println("visits: 18"); }
+        case false { io.println("visits: wrong"); }
     }
 };
 ```
@@ -30669,9 +30669,9 @@ const variables_tour := fn() {
     };
     const .{ area } := geometry;
     let floor := area(4, 2.5);
-    io.print_line(f"visits: {visits} of {QUEUE_COUNT_MAX:>4}");
-    io.print_line(f"floor: {floor}");
-    io.print_line(f"budget: {FRAME_BUDGET_MS}");
+    io.println(f"visits: {visits} of {QUEUE_COUNT_MAX:>4}");
+    io.println(f"floor: {floor}");
+    io.println(f"budget: {FRAME_BUDGET_MS}");
 };
 
 const main := fn() {
@@ -30708,8 +30708,8 @@ const main := fn() {
     };
     let result := double(add_base(5));
     switch result == 30 {
-        case true { io.print_line("result: 30"); }
-        case false { io.print_line("result: wrong"); }
+        case true { io.println("result: 30"); }
+        case false { io.println("result: wrong"); }
     }
 };
 ```
@@ -30741,8 +30741,8 @@ const shifted := fn(value: u32) -> u32 {
 
 const main := fn() {
     switch shifted(2) == 103 {
-        case true { io.print_line("shifted: 103"); }
-        case false { io.print_line("shifted: wrong"); }
+        case true { io.println("shifted: 103"); }
+        case false { io.println("shifted: wrong"); }
     }
 };
 ```
@@ -30765,7 +30765,7 @@ scope main;
 const say := scope "std/io";
 
 const main := fn() {
-    say.print_line("renamed import");
+    say.println("renamed import");
 };
 ```
 ```expected
@@ -30788,8 +30788,8 @@ const io := scope "std/io";
 
 const main := fn() {
     switch triple(LATER) == 21 {
-        case true { io.print_line("triple: 21"); }
-        case false { io.print_line("triple: wrong"); }
+        case true { io.println("triple: 21"); }
+        case false { io.println("triple: wrong"); }
     }
 };
 
@@ -30826,8 +30826,8 @@ const triple := fn(value: u32) -> u32 {
 const main := fn() {
     const EIGHTEEN: u32 = triple(6);
     switch NINE + EIGHTEEN == 27 {
-        case true { io.print_line("constants: 27"); }
-        case false { io.print_line("constants: wrong"); }
+        case true { io.println("constants: 27"); }
+        case false { io.println("constants: wrong"); }
     }
 };
 ```
@@ -30857,12 +30857,12 @@ const Counter := struct {
 const main := fn() {
     let counter: Counter = .{};
     switch counter.clicks == 0 {
-        case true { io.print_line("clicks: 0"); }
-        case false { io.print_line("clicks: wrong"); }
+        case true { io.println("clicks: 0"); }
+        case false { io.println("clicks: wrong"); }
     }
     switch counter.bound == 8 {
-        case true { io.print_line("bound: 8"); }
-        case false { io.print_line("bound: wrong"); }
+        case true { io.println("bound: 8"); }
+        case false { io.println("bound: wrong"); }
     }
 };
 ```
@@ -30897,12 +30897,12 @@ const main := fn() {
     let hero: Entity = .{ health = 3 };
     let ghost: Entity = .{ health = 0 };
     switch hero.alive() {
-        case true { io.print_line("hero: alive"); }
-        case false { io.print_line("hero: gone"); }
+        case true { io.println("hero: alive"); }
+        case false { io.println("hero: gone"); }
     }
     switch ghost.alive() {
-        case true { io.print_line("ghost: alive"); }
-        case false { io.print_line("ghost: gone"); }
+        case true { io.println("ghost: alive"); }
+        case false { io.println("ghost: gone"); }
     }
 };
 ```
@@ -30940,16 +30940,16 @@ const main := fn() {
     let sensor: Sensor = .{ identifier = 7, active = true };
     let retry_count: u8 = RETRY_COUNT_MAX;
     switch sensor_identifier(&sensor) == 7 {
-        case true { io.print_line("sensor: 7"); }
-        case false { io.print_line("sensor: wrong"); }
+        case true { io.println("sensor: 7"); }
+        case false { io.println("sensor: wrong"); }
     }
     switch sensor.active {
-        case true { io.print_line("active"); }
-        case false { io.print_line("inactive"); }
+        case true { io.println("active"); }
+        case false { io.println("inactive"); }
     }
     switch retry_count == 5 {
-        case true { io.print_line("retries: 5"); }
-        case false { io.print_line("retries: wrong"); }
+        case true { io.println("retries: 5"); }
+        case false { io.println("retries: wrong"); }
     }
 };
 ```
@@ -30977,7 +30977,7 @@ const main := fn() {
     let count: u32 = 3;
     count = 4;
     switch count == 4 {
-        case true { io.print_line("four"); }
+        case true { io.println("four"); }
         case false {}
     }
 };
@@ -31007,7 +31007,7 @@ const reset := fn(value: u32) -> u32 {
 
 const main := fn() {
     switch reset(9) == 0 {
-        case true { io.print_line("reset"); }
+        case true { io.println("reset"); }
         case false {}
     }
 };
@@ -31034,7 +31034,7 @@ const main := fn() {
     let mut frames := 0;
     frames = frames + 1;
     switch frames == 1 {
-        case true { io.print_line("one frame"); }
+        case true { io.println("one frame"); }
         case false {}
     }
 };
@@ -31062,7 +31062,7 @@ const START := 0;
 const main := fn() {
     let mut frames := START;
     frames = frames + 1;
-    io.print_line(f"{frames}");
+    io.println(f"{frames}");
 };
 ```
 ```expected
@@ -31089,7 +31089,7 @@ const player_state := struct {
 
 const main := fn() {
     let state: player_state = .{ health = 3 };
-    io.print_line(f"{state.health}");
+    io.println(f"{state.health}");
 };
 ```
 ```expected
@@ -31114,7 +31114,7 @@ const main := fn() {
     let mut total := 2 + 3;
     total = total * 2;
     switch total == 10 {
-        case true { io.print_line("ten"); }
+        case true { io.println("ten"); }
         case false {}
     }
 };
@@ -31141,7 +31141,7 @@ const main := fn() {
     let mut offset := -1;
     offset = offset - 1;
     switch offset == -2 {
-        case true { io.print_line("minus two"); }
+        case true { io.println("minus two"); }
         case false {}
     }
 };
@@ -31175,17 +31175,17 @@ const main := fn() {
     let mut ticks: u64 = 0;
     ticks = ticks + 3;
     switch position == 6 {
-        case true { io.print_line("position: 6"); }
-        case false { io.print_line("position: wrong"); }
+        case true { io.println("position: 6"); }
+        case false { io.println("position: wrong"); }
     }
     switch next == 7 {
-        case true { io.print_line("next: 7"); }
-        case false { io.print_line("next: wrong"); }
+        case true { io.println("next: 7"); }
+        case false { io.println("next: wrong"); }
     }
     let sum := frames + ticks;
     switch sum == 5 {
-        case true { io.print_line("frames and ticks: 5"); }
-        case false { io.print_line("frames and ticks: wrong"); }
+        case true { io.println("frames and ticks: 5"); }
+        case false { io.println("frames and ticks: wrong"); }
     }
 };
 ```
@@ -31213,8 +31213,8 @@ const main := fn() {
     let offset := -1;
     let expected: s32 = -1;
     switch offset == expected {
-        case true { io.print_line("offset: s32 -1"); }
-        case false { io.print_line("offset: wrong"); }
+        case true { io.println("offset: s32 -1"); }
+        case false { io.println("offset: wrong"); }
     }
 };
 ```
@@ -31240,8 +31240,8 @@ const BYTE_MAX: u8 = 255;
 
 const main := fn() {
     switch BYTE_MAX == u8.maximum {
-        case true { io.print_line("byte max: 255"); }
-        case false { io.print_line("byte max: wrong"); }
+        case true { io.println("byte max: 255"); }
+        case false { io.println("byte max: wrong"); }
     }
 };
 ```
@@ -31267,7 +31267,7 @@ const BYTE_LIMIT: u8 = 256;
 
 const main := fn() {
     switch BYTE_LIMIT == 0 {
-        case true { io.print_line("zero"); }
+        case true { io.println("zero"); }
         case false {}
     }
 };
@@ -31293,7 +31293,7 @@ const io := scope "std/io";
 let counter: u32 = 0;
 
 const main := fn() {
-    io.print_line("no globals");
+    io.println("no globals");
 };
 ```
 ```expected
@@ -31317,7 +31317,7 @@ const io := scope "std/io";
 let mut frames: u64 = 0;
 
 const main := fn() {
-    io.print_line("no globals");
+    io.println("no globals");
 };
 ```
 ```expected
@@ -31344,7 +31344,7 @@ const main := fn() {
         return value + base;
     };
     switch add_base(1) == 11 {
-        case true { io.print_line("eleven"); }
+        case true { io.println("eleven"); }
         case false {}
     }
 };
@@ -31372,15 +31372,15 @@ const describe := fn(count: u32) {
         case true {
             let count: u32 = 7;
             switch count == 7 {
-                case true { io.print_line("inner: 7"); }
-                case false { io.print_line("inner: wrong"); }
+                case true { io.println("inner: 7"); }
+                case false { io.println("inner: wrong"); }
             }
         }
         case false {}
     }
     switch count == 0 {
-        case true { io.print_line("outer: 0"); }
-        case false { io.print_line("outer: wrong"); }
+        case true { io.println("outer: 0"); }
+        case false { io.println("outer: wrong"); }
     }
 };
 
@@ -31417,22 +31417,22 @@ const main := fn() {
                     let mut level: u32 = 3;
                     level = level + 1;
                     switch level == 4 {
-                        case true { io.print_line("deepest: 4"); }
-                        case false { io.print_line("deepest: wrong"); }
+                        case true { io.println("deepest: 4"); }
+                        case false { io.println("deepest: wrong"); }
                     }
                 }
                 case false {}
             }
             switch level == 2 {
-                case true { io.print_line("middle: 2"); }
-                case false { io.print_line("middle: wrong"); }
+                case true { io.println("middle: 2"); }
+                case false { io.println("middle: wrong"); }
             }
         }
         case false {}
     }
     switch level == 1 {
-        case true { io.print_line("outer: 1"); }
-        case false { io.print_line("outer: wrong"); }
+        case true { io.println("outer: 1"); }
+        case false { io.println("outer: wrong"); }
     }
 };
 ```
@@ -31465,15 +31465,15 @@ const describe := fn(count: u32, tally: Tally) {
     switch tally {
         case .count(count) {
             switch count == 9 {
-                case true { io.print_line("inner: 9"); }
-                case false { io.print_line("inner: wrong"); }
+                case true { io.println("inner: 9"); }
+                case false { io.println("inner: wrong"); }
             }
         }
         case .empty {}
     }
     switch count == 2 {
-        case true { io.print_line("outer: 2"); }
-        case false { io.print_line("outer: wrong"); }
+        case true { io.println("outer: 2"); }
+        case false { io.println("outer: wrong"); }
     }
 };
 
@@ -31511,7 +31511,7 @@ const main := fn() {
     switch tally {
         case .count(count) {
             switch count == 4 {
-                case true { io.print_line("four"); }
+                case true { io.println("four"); }
                 case false {}
             }
         }
@@ -31544,7 +31544,7 @@ const main := fn() {
         case true {
             let total: u32 = 5;
             switch total == 5 {
-                case true { io.print_line("five"); }
+                case true { io.println("five"); }
                 case false {}
             }
         }
@@ -31582,7 +31582,7 @@ const main := fn() {
     }
     frames = frames + 1;
     switch frames == 1 {
-        case true { io.print_line("one"); }
+        case true { io.println("one"); }
         case false {}
     }
 };
@@ -31609,7 +31609,7 @@ const main := fn() {
     let speed: u32 = 1;
     let speed: u32 = 2;
     switch speed == 2 {
-        case true { io.print_line("two"); }
+        case true { io.println("two"); }
         case false {}
     }
 };
@@ -31637,7 +31637,7 @@ const LIMIT: u32 = 3;
 const main := fn() {
     let LIMIT: u32 = 4;
     switch LIMIT == 4 {
-        case true { io.print_line("four"); }
+        case true { io.println("four"); }
         case false {}
     }
 };
@@ -31666,7 +31666,7 @@ const main := fn() {
         case true {
             let STEP: u32 = 5;
             switch STEP == 5 {
-                case true { io.print_line("five"); }
+                case true { io.println("five"); }
                 case false {}
             }
         }
@@ -31693,7 +31693,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("shadow");
+    io.println("shadow");
     let io: u32 = 1;
     switch io == 1 {
         case true {}
@@ -31726,7 +31726,7 @@ const area := fn(width: u32, height: u32) -> u32 {
 const main := fn() {
     let area: u32 = 12;
     switch area == 12 {
-        case true { io.print_line("twelve"); }
+        case true { io.println("twelve"); }
         case false {}
     }
 };
@@ -31754,7 +31754,7 @@ const SPEED: u32 = 4;
 
 const main := fn() {
     switch SPEED == 4 {
-        case true { io.print_line("four"); }
+        case true { io.println("four"); }
         case false {}
     }
 };
@@ -31779,15 +31779,15 @@ const io := scope "std/io";
 
 const describe := fn(value: u32) {
     switch value == 0 {
-        case true { io.print_line("number: zero"); }
-        case false { io.print_line("number: some"); }
+        case true { io.println("number: zero"); }
+        case false { io.println("number: some"); }
     }
 };
 
 const describe := fn(value: b8) {
     switch value {
-        case true { io.print_line("flag: set"); }
-        case false { io.print_line("flag: clear"); }
+        case true { io.println("flag: set"); }
+        case false { io.println("flag: clear"); }
     }
 };
 
@@ -31828,7 +31828,7 @@ const speed := fn(value: u32) -> u32 {
 
 const main := fn() {
     switch speed(1) == 1 {
-        case true { io.print_line("one"); }
+        case true { io.println("one"); }
         case false {}
     }
 };
@@ -31859,7 +31859,7 @@ const scale: u32 = 3;
 
 const main := fn() {
     switch scale(1) == 2 {
-        case true { io.print_line("two"); }
+        case true { io.println("two"); }
         case false {}
     }
 };
@@ -31885,7 +31885,7 @@ const io := scope "std/io";
 const _ := 3;
 
 const main := fn() {
-    io.print_line("untagged");
+    io.println("untagged");
 };
 ```
 ```expected
@@ -31911,7 +31911,7 @@ const Option := struct {
 };
 
 const main := fn() {
-    io.print_line("prelude");
+    io.println("prelude");
 };
 ```
 ```expected
@@ -31935,7 +31935,7 @@ const io := scope "std/io";
 const main := fn() {
     let tag: u32 = 1;
     switch tag == 1 {
-        case true { io.print_line("one"); }
+        case true { io.println("one"); }
         case false {}
     }
 };
@@ -31974,8 +31974,8 @@ const main := fn() {
         }
         frames += 1;
     }
-    io.print_line(f"frames: {frames}");
-    io.print_line(f"elapsed: {elapsed_ms(frames)} ms of {FRAME_BUDGET_MS} each");
+    io.println(f"frames: {frames}");
+    io.println(f"elapsed: {elapsed_ms(frames)} ms of {FRAME_BUDGET_MS} each");
 };
 ```
 ```expected
@@ -32012,8 +32012,8 @@ const Entity.is_alive := fn(entity: *Entity) -> b8 {
 const main := fn() {
     let hero: Entity = .{ health = 3 };
     let ghost: Entity = .{ health = 0 };
-    io.print_line(f"hero alive: {hero.is_alive()}");
-    io.print_line(f"ghost alive: {ghost.is_alive()}");
+    io.println(f"hero alive: {hero.is_alive()}");
+    io.println(f"ghost alive: {ghost.is_alive()}");
 };
 ```
 ```expected
@@ -32039,7 +32039,7 @@ const helper: fn(value: u32) -> u32;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"helper: {helper(20)}");
+    io.println(f"helper: {helper(20)}");
 };
 
 const helper := fn(value: u32) -> u32 {
@@ -32068,7 +32068,7 @@ const main: fn();
 const io := scope "std/io";
 
 const greet := fn(times: u32 = 2) {
-    io.print_line(f"times: {times}");
+    io.println(f"times: {times}");
 };
 
 const main := fn() {
@@ -32110,7 +32110,7 @@ const scale := fn(value: s64) -> s64 {
 const main := fn() {
     let small: u32 = 4;
     let signed: s64 = -5;
-    io.print_line(f"{scale(small)} {scale(signed)}");
+    io.println(f"{scale(small)} {scale(signed)}");
 };
 ```
 ```expected
@@ -32144,7 +32144,7 @@ const scale := fn(value: s64) -> s64 {
 const main := fn() {
     let small: u32 = 4;
     let signed: s64 = -5;
-    io.print_line(f"{scale(small)} {scale(signed)}");
+    io.println(f"{scale(small)} {scale(signed)}");
 };
 ```
 ```expected
@@ -32166,7 +32166,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"{answer()}");
+    io.println(f"{answer()}");
 };
 
 const answer: fn() -> u32;
@@ -32196,7 +32196,7 @@ const missing: fn() -> u32;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("never called");
+    io.println("never called");
 };
 ```
 ```expected
@@ -32220,7 +32220,7 @@ const Entity: type;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("no entity");
+    io.println("no entity");
 };
 ```
 ```expected
@@ -32246,7 +32246,7 @@ const main := fn() {
     const helper := fn() -> u32 {
         return 1;
     };
-    io.print_line(f"{helper()}");
+    io.println(f"{helper()}");
 };
 ```
 ```expected
@@ -32271,7 +32271,7 @@ const Weighted.weight: fn(item: *Self) -> u32;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("shape declared");
+    io.println("shape declared");
 };
 ```
 ```expected
@@ -32299,7 +32299,7 @@ const Crate := struct {
 };
 
 const main := fn() {
-    io.print_line("no weight");
+    io.println("no weight");
 };
 ```
 ```expected
@@ -32323,8 +32323,8 @@ const io := scope "std/io";
 const main := fn() {
     let written := write(1, "c import\n", 9);
     switch written == 9 {
-        case true { io.print_line("written: 9"); }
-        case false { io.print_line("written: wrong"); }
+        case true { io.println("written: 9"); }
+        case false { io.println("written: wrong"); }
     }
 };
 
@@ -32360,8 +32360,8 @@ const main := fn() {
     let z: u32 = 5;
     let sum := ((((_scratch + value_2) + a1b2c3) + __) + z) + LAYER_2D;
     switch sum == 17 {
-        case true { io.print_line("sum: 17"); }
-        case false { io.print_line("sum: wrong"); }
+        case true { io.println("sum: 17"); }
+        case false { io.println("sum: wrong"); }
     }
 };
 ```
@@ -32391,7 +32391,7 @@ const GREETING := "documented";
 /// prints the greeting.
 const main := fn() {
     // a /* inside */ line comment opens nothing
-    io.print_line(GREETING); // a trailing comment
+    io.println(GREETING); // a trailing comment
     //
 };
 ```
@@ -32415,7 +32415,7 @@ const io := scope "std/io";
 
 const main := fn() {
     /* not a comment */
-    io.print_line("block");
+    io.println("block");
 };
 ```
 ```expected
@@ -32438,7 +32438,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let größe: u32 = 1;
-    io.print_line("one");
+    io.println("one");
 };
 ```
 ```expected
@@ -32471,8 +32471,8 @@ const main := fn() {
         index = index + 1;
     }
     switch index + calls == 4 {
-        case true { io.print_line("index: 4"); }
-        case false { io.print_line("index: wrong"); }
+        case true { io.println("index: 4"); }
+        case false { io.println("index: wrong"); }
     }
 };
 ```
@@ -32496,7 +32496,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let loop: u32 = 1;
-    io.print_line("loop");
+    io.println("loop");
 };
 ```
 ```expected
@@ -32519,7 +32519,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let limit: u64 = 8;
-    io.print_line("limit");
+    io.println("limit");
 };
 ```
 ```expected
@@ -32543,7 +32543,7 @@ const io := scope "std/io";
 const block: u32 = 3;
 
 const main := fn() {
-    io.print_line("block");
+    io.println("block");
 };
 ```
 ```expected
@@ -32569,7 +32569,7 @@ const check := fn(requires: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line("requires");
+    io.println("requires");
 };
 ```
 ```expected
@@ -32592,7 +32592,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let if: u32 = 1;
-    io.print_line("if");
+    io.println("if");
 };
 ```
 ```expected
@@ -32617,7 +32617,7 @@ const with: u32 = 1;
 
 const main := fn() {
     let true: b8 = false;
-    io.print_line("words");
+    io.println("words");
 };
 ```
 ```expected
@@ -32646,7 +32646,7 @@ const doubled := fn(count: u32) -> u32 {
 
 const main := fn() {
     switch doubled(3) == 7 {
-        case true { io.print_line("seven"); }
+        case true { io.println("seven"); }
         case false {}
     }
 };
@@ -32676,8 +32676,8 @@ const main := fn() {
     };
     count = twice(5);
     switch count == 10 {
-        case true { io.print_line("count: 10"); }
-        case false { io.print_line("count: wrong"); }
+        case true { io.println("count: 10"); }
+        case false { io.println("count: wrong"); }
     }
 };
 ```
@@ -32706,12 +32706,12 @@ const Command := struct {
 
 #Command.{ name = "first" }
 const _ := fn() {
-    io.print_line("first");
+    io.println("first");
 };
 
 #Command.{ name = "second" }
 const _ := fn() {
-    io.print_line("second");
+    io.println("second");
 };
 
 const COMMANDS := meta.tagged(Command);
@@ -32745,7 +32745,7 @@ const io := scope "std/io";
 const main: fn();
 
 const main := fn() {
-    io.print_line("late header");
+    io.println("late header");
 };
 ```
 ```expected
@@ -32775,7 +32775,7 @@ const scale := fn(value: s64) -> s64 {
 const main := fn() {
     let signed: s64 = -5;
     switch scale(signed) == -15 {
-        case true { io.print_line("minus fifteen"); }
+        case true { io.println("minus fifteen"); }
         case false {}
     }
 };
@@ -32803,7 +32803,7 @@ const io := scope "std/io";
 
 const greet := fn(times: u32 = 2) {
     switch times == 2 {
-        case true { io.print_line("twice"); }
+        case true { io.println("twice"); }
         case false {}
     }
 };
@@ -32851,7 +32851,7 @@ limit depth 8
 };
 
 const main := fn() {
-    io.print_line(f"{halve(8)} {countdown(3)}");
+    io.println(f"{halve(8)} {countdown(3)}");
 };
 ```
 ```expected
@@ -32876,7 +32876,7 @@ const io := scope "std/io";
 const error := scope "std/error";
 
 const main := fn() -> Result(void, error.Error) {
-    io.print_line("header main");
+    io.println("header main");
 };
 ```
 ```expected
@@ -32901,7 +32901,7 @@ const main := fn() {
     let count: u32 = 3;
     const COPY: u32 = count;
     switch COPY == 3 {
-        case true { io.print_line("three"); }
+        case true { io.println("three"); }
         case false {}
     }
 };
@@ -32950,8 +32950,8 @@ const direction_name := fn(direction: Direction) -> String {
 };
 
 const main := fn() {
-    io.print_line(direction_name(turn_right(.north)));
-    io.print_line(direction_name(turn_right(turn_right(.south))));
+    io.println(direction_name(turn_right(.north)));
+    io.println(direction_name(turn_right(turn_right(.south))));
 };
 ```
 ```expected
@@ -32995,8 +32995,8 @@ const main := fn() {
             case .west { .east }
         };
     };
-    io.print_line(direction_name(opposite(.east)));
-    io.print_line(direction_name(opposite(opposite(.north))));
+    io.println(direction_name(opposite(.east)));
+    io.println(direction_name(opposite(opposite(.north))));
 };
 ```
 ```expected
@@ -33016,8 +33016,8 @@ scope main;
 const io := scope "std/io";
 
 const banner := fn(title: String) {
-    io.print_line("====");
-    io.print_line(title);
+    io.println("====");
+    io.println(title);
 };
 
 const main := fn() {
@@ -33052,10 +33052,10 @@ const count_check := fn(count: u32) -> Result(void, union { too_many; }) {
 const report := fn(count: u32) {
     switch count_check(count) {
         case .value(_) {
-            io.print_line("accepted");
+            io.println("accepted");
         }
         case .error(.too_many) {
-            io.print_line("too many");
+            io.println("too many");
         }
     }
 };
@@ -33112,7 +33112,7 @@ const sign_name := fn(value: s32) -> String {
 };
 
 const main := fn() {
-    io.print_line(sign_name(-3));
+    io.println(sign_name(-3));
 };
 ```
 ```expected
@@ -33144,7 +33144,7 @@ const digit_value := fn(byte: u8) -> u8 {
 };
 
 const main := fn() {
-    io.print_line(f"{digit_value(55)}");
+    io.println(f"{digit_value(55)}");
 };
 ```
 ```expected
@@ -33169,7 +33169,7 @@ const double := fn(value: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{double(21)}");
+    io.println(f"{double(21)}");
 };
 ```
 ```expected
@@ -33198,7 +33198,7 @@ requires total >= count
 };
 
 const main := fn() {
-    io.print_line(f"{sum_to(10)} {sum_to(0)}");
+    io.println(f"{sum_to(10)} {sum_to(0)}");
 };
 ```
 ```expected
@@ -33225,7 +33225,7 @@ const sum_to := fn(count: u64) -> total: u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{sum_to(10)}");
+    io.println(f"{sum_to(10)}");
 };
 ```
 ```expected
@@ -33247,9 +33247,9 @@ const io := scope "std/io";
 const main := fn() {
     let crates: u32 = 5;
     let label := if crates > 3 { "many crates" } else { "few crates" };
-    io.print_line(label);
+    io.println(label);
     let spares: u32 = 1;
-    io.print_line(if spares > 3 { "many spares" } else { "few spares" });
+    io.println(if spares > 3 { "many spares" } else { "few spares" });
 };
 ```
 ```expected
@@ -33280,11 +33280,11 @@ const score_grade := fn(score: u8) -> String {
 };
 
 const main := fn() {
-    io.print_line(score_grade(0));
-    io.print_line(score_grade(4));
-    io.print_line(score_grade(5));
-    io.print_line(score_grade(100));
-    io.print_line(score_grade(200));
+    io.println(score_grade(0));
+    io.println(score_grade(4));
+    io.println(score_grade(5));
+    io.println(score_grade(100));
+    io.println(score_grade(200));
 };
 ```
 ```expected
@@ -33322,10 +33322,10 @@ const display_name := fn(action: InputAction) -> String {
 };
 
 const main := fn() {
-    io.print_line(display_name(.jump));
-    io.print_line(display_name(.fire));
-    io.print_line(display_name(.crouch));
-    io.print_line(display_name(.pause));
+    io.println(display_name(.jump));
+    io.println(display_name(.fire));
+    io.println(display_name(.crouch));
+    io.println(display_name(.pause));
 };
 ```
 ```expected
@@ -33357,10 +33357,10 @@ const weather := fn(celsius: s32) -> String {
 };
 
 const main := fn() {
-    io.print_line(weather(-5));
-    io.print_line(weather(0));
-    io.print_line(weather(19));
-    io.print_line(weather(20));
+    io.println(weather(-5));
+    io.println(weather(0));
+    io.println(weather(19));
+    io.println(weather(20));
 };
 ```
 ```expected
@@ -33392,9 +33392,9 @@ const first_present := fn(primary: ?u32, backup: ?u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(first_present(1, 2));
-    io.print_line(first_present(.none, 2));
-    io.print_line(first_present(.none, .none));
+    io.println(first_present(1, 2));
+    io.println(first_present(.none, 2));
+    io.println(first_present(.none, .none));
 };
 ```
 ```expected
@@ -33417,12 +33417,12 @@ const io := scope "std/io";
 const main := fn() {
     let fuel: u32 = 2;
     if fuel < 3 {
-        io.print_line("low fuel");
+        io.println("low fuel");
     }
     if fuel > 10 {
-        io.print_line("full tank");
+        io.println("full tank");
     }
-    io.print_line("checked");
+    io.println("checked");
 };
 ```
 ```expected
@@ -33444,7 +33444,7 @@ const io := scope "std/io";
 const main := fn() {
     let fuel: u32 = 2;
     let label := if fuel < 3 { "low" };
-    io.print_line(label);
+    io.println(label);
 };
 ```
 ```expected
@@ -33466,7 +33466,7 @@ const io := scope "std/io";
 const main := fn() {
     let fuel: u32 = 2;
     let label := if fuel < 3 { "low"; } else { "high" };
-    io.print_line(label);
+    io.println(label);
 };
 ```
 ```expected
@@ -33488,7 +33488,7 @@ const io := scope "std/io";
 const main := fn() {
     let fuel: u32 = 2;
     let label := if fuel < 3 { "low" } else if fuel < 8 { "half" };
-    io.print_line(label);
+    io.println(label);
 };
 ```
 ```expected
@@ -33510,7 +33510,7 @@ const io := scope "std/io";
 const main := fn() {
     let fuel: u32 = 2;
     let level: u32 = if fuel < 3 { 1 } else 2;
-    io.print_line(f"{level}");
+    io.println(f"{level}");
 };
 ```
 ```expected
@@ -33543,7 +33543,7 @@ const light_action := fn(light: Light) -> String {
 };
 
 const main := fn() {
-    io.print_line(light_action(.green));
+    io.println(light_action(.green));
 };
 ```
 ```expected
@@ -33567,7 +33567,7 @@ const yes_no := fn(answer: b8) -> String {
 };
 
 const main := fn() {
-    io.print_line(yes_no(true));
+    io.println(yes_no(true));
 };
 ```
 ```expected
@@ -33593,7 +33593,7 @@ const always_ten := fn() -> Result(u32, noreturn) {
 const main := fn() {
     switch always_ten() {
         case .value(count) {
-            io.print_line(f"{count}");
+            io.println(f"{count}");
         }
     }
 };
@@ -33627,7 +33627,7 @@ const reply_value := fn(reply: Reply) -> u32 {
 
 const main := fn() {
     let reply: Reply = .ready(3);
-    io.print_line(f"{reply_value(reply)}");
+    io.println(f"{reply_value(reply)}");
 };
 ```
 ```expected
@@ -33657,7 +33657,7 @@ const reply_value := fn(reply: Reply) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{reply_value(.ready(4))}");
+    io.println(f"{reply_value(.ready(4))}");
 };
 ```
 ```expected
@@ -33687,7 +33687,7 @@ const reply_value := fn(reply: Reply) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{reply_value(.ready(4))}");
+    io.println(f"{reply_value(.ready(4))}");
 };
 ```
 ```expected
@@ -33720,7 +33720,7 @@ const port_of := fn(service: u32) -> u16 {
 };
 
 const main := fn() {
-    io.print_line(f"{port_of(1)} {port_of(2)}");
+    io.println(f"{port_of(1)} {port_of(2)}");
 };
 ```
 ```expected
@@ -33751,8 +33751,8 @@ const port_of := fn(service: u32) -> u16 {
 };
 
 const main := fn() {
-    io.print_line(f"{port_of(1)}");
-    io.print_line(f"{port_of(9)}");
+    io.println(f"{port_of(1)}");
+    io.println(f"{port_of(9)}");
 };
 ```
 ```expected
@@ -33787,7 +33787,7 @@ const parts_divide := fn(total: u32, parts: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{parts_divide(12, 4)}");
+    io.println(f"{parts_divide(12, 4)}");
 };
 ```
 ```expected
@@ -33815,7 +33815,7 @@ const port_next := fn(service: u32) -> u16 {
 };
 
 const main := fn() {
-    io.print_line(f"{port_next(1)} {port_next(2)} {port_next(7)}");
+    io.println(f"{port_next(1)} {port_next(2)} {port_next(7)}");
 };
 ```
 ```expected
@@ -33848,8 +33848,8 @@ const main := fn() {
         let kept: u32 = if *reading > 9 { break; } else { *reading };
         before += kept;
     }
-    io.print_line(f"halves {halves}");
-    io.print_line(f"before {before}");
+    io.println(f"halves {halves}");
+    io.println(f"before {before}");
 };
 ```
 ```expected
@@ -33889,7 +33889,7 @@ const port_of := fn(service: u32) -> u16 {
 };
 
 const main := fn() {
-    io.print_line(f"{port_of(1)} {port_of(2)}");
+    io.println(f"{port_of(1)} {port_of(2)}");
 };
 ```
 ```expected
@@ -33911,14 +33911,14 @@ const reserve := fn(count: u32) -> Result(u32, union { full; }) {
     if count > 8 {
         return .error(.full);
     }
-    io.print_line(f"reserved {count}");
+    io.println(f"reserved {count}");
     return count;
 };
 
 const main := fn() {
     _ = reserve(3);
     _ = reserve(9);
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -33941,7 +33941,7 @@ const reserve := fn(count: u32) -> Result(u32, union { full; }) {
     if count > 8 {
         return .error(.full);
     }
-    io.print_line(f"reserved {count}");
+    io.println(f"reserved {count}");
     return count;
 };
 
@@ -33996,7 +33996,7 @@ const checksum := fn(value: u32) -> u32 {
 const main := fn() {
     _ = checksum(4);
     let sum := checksum(2);
-    io.print_line(f"{sum}");
+    io.println(f"{sum}");
 };
 ```
 ```expected
@@ -34023,7 +34023,7 @@ const main := fn() {
     let mut count: u32 = 0;
     tally(&mut count);
     tally(&mut count);
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 ```
 ```expected
@@ -34095,7 +34095,7 @@ const second_of := fn(_: u32, second: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{second_of(1, 2)}");
+    io.println(f"{second_of(1, 2)}");
 };
 ```
 ```expected
@@ -34118,7 +34118,7 @@ const first_of := fn(_: u32, second: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{first_of(1, 2)}");
+    io.println(f"{first_of(1, 2)}");
 };
 ```
 ```expected
@@ -34146,23 +34146,23 @@ const Command := struct {
 
 #Command.{ name = "start", help = "start the engine" }
 const _ := fn() {
-    io.print_line("starting");
+    io.println("starting");
 };
 
 #Command.{ name = "stop", help = "stop the engine" }
 const _ := fn() {
-    io.print_line("stopping");
+    io.println("stopping");
 };
 
 #Command.{ name = "status" }
 const _ := fn() {
-    io.print_line("running");
+    io.println("running");
 };
 
 const COMMANDS := meta.tagged(Command);
 
 const main := fn() {
-    io.print_line(f"{COMMANDS.count} commands");
+    io.println(f"{COMMANDS.count} commands");
 };
 ```
 ```expected
@@ -34188,12 +34188,12 @@ const Command := struct {
 
 #Command.{ name = "start", help = "engine control" }
 const _ := fn() {
-    io.print_line("starting");
+    io.println("starting");
 };
 
 #Command.{ name = "stop", help = "engine control" }
 const _ := fn() {
-    io.print_line("stopping");
+    io.println("stopping");
 };
 
 const main := fn() {};
@@ -34221,12 +34221,12 @@ const Command := struct {
 
 #Command.{ name = "stop", help = "stop the engine" }
 const _ := fn() {
-    io.print_line("stopping");
+    io.println("stopping");
 };
 
 #Command.{ name = "stop", help = "stop the engine" }
 const _ := fn() {
-    io.print_line("halting");
+    io.println("halting");
 };
 
 const main := fn() {};
@@ -34255,12 +34255,12 @@ const Command := struct {
 
 #Command.{ name = "stop", help = "stop the engine" }
 const _ := fn() {
-    io.print_line("stopping");
+    io.println("stopping");
 };
 
 #Command.{ name = "stop", help = "halt everything" }
 const _ := fn() {
-    io.print_line("halting");
+    io.println("halting");
 };
 
 const main := fn() {};
@@ -34309,7 +34309,7 @@ const restock := fn(inventory: *mut Inventory, amount: u32) -> u32 {
 
 const main := fn() {
     let mut inventory: Inventory = .{ count = 1 };
-    io.print_line(f"{restock(&mut inventory, 4)}");
+    io.println(f"{restock(&mut inventory, 4)}");
 };
 ```
 ```expected
@@ -34335,8 +34335,8 @@ const describe := fn(level: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(describe(0));
-    io.print_line(describe(0));
+    io.println(describe(0));
+    io.println(describe(0));
 };
 ```
 ```expected
@@ -34363,8 +34363,8 @@ const describe := fn(level: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(describe(0));
-    io.print_line(describe(2));
+    io.println(describe(0));
+    io.println(describe(2));
 };
 ```
 ```expected
@@ -34390,7 +34390,7 @@ const bonus_for := fn(level: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{bonus_for(3)}");
+    io.println(f"{bonus_for(3)}");
 };
 ```
 ```expected
@@ -34416,7 +34416,7 @@ const describe := fn(level: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(describe(0));
+    io.println(describe(0));
 };
 ```
 ```expected
@@ -34444,7 +34444,7 @@ const describe := fn(level: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(describe(0));
+    io.println(describe(0));
 };
 ```
 ```expected
@@ -34469,9 +34469,9 @@ const state_name := fn(state: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(state_name(0));
-    io.print_line(state_name(1));
-    io.print_line(state_name(7));
+    io.println(state_name(0));
+    io.println(state_name(1));
+    io.println(state_name(7));
 };
 ```
 ```expected
@@ -34501,7 +34501,7 @@ const state_name := fn(state: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(state_name(1));
+    io.println(state_name(1));
 };
 ```
 ```expected
@@ -34527,8 +34527,8 @@ const export_format := fn(format: u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(export_format(0));
-    io.print_line(export_format(1));
+    io.println(export_format(0));
+    io.println(export_format(1));
 };
 ```
 ```expected
@@ -34566,9 +34566,9 @@ const Arena.take := fn(arena: *mut Arena, bytes: u64) -> u64 {
 
 const main := fn() {
     let mut arena: Arena = .{ capacity = 16 };
-    io.print_line(f"{arena.take(8)}");
-    io.print_line(f"{arena.take(8)}");
-    io.print_line(f"{arena.take(1)}");
+    io.println(f"{arena.take(8)}");
+    io.println(f"{arena.take(8)}");
+    io.println(f"{arena.take(1)}");
 };
 ```
 ```expected
@@ -34590,9 +34590,9 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn(name: String, greeting: String = "hello", closing: String = "bye") {
-    io.print_line(greeting);
-    io.print_line(name);
-    io.print_line(closing);
+    io.println(greeting);
+    io.println(name);
+    io.println(closing);
 };
 
 const main := fn() {
@@ -34637,11 +34637,11 @@ const Entity.heal := fn(entity: *mut Entity, amount: u32 = HEALTH_MAX - entity.h
 const main := fn() {
     let mut hero: Entity = .{ health = 30 };
     hero.heal(5);
-    io.print_line(f"{hero.health}");
+    io.println(f"{hero.health}");
     hero.heal();
-    io.print_line(f"{hero.health}");
+    io.println(f"{hero.health}");
     hero.heal();
-    io.print_line(f"{hero.health}");
+    io.println(f"{hero.health}");
 };
 ```
 ```expected
@@ -34676,7 +34676,7 @@ const main := fn() {
     let second := stamp(&mut counter);
     let chosen := stamp(&mut counter, 9);
     let third := stamp(&mut counter);
-    io.print_line(f"{first} {second} {chosen} {third} {counter}");
+    io.println(f"{first} {second} {chosen} {third} {counter}");
 };
 ```
 ```expected
@@ -34698,7 +34698,7 @@ const limits := scope "lib/limits";
 const CAP: u32 = 99;
 
 const main := fn() {
-    io.print_line(f"{limits.clamp_count(50)} {limits.clamp_count(50, CAP)} {limits.clamp_count(4)}");
+    io.println(f"{limits.clamp_count(50)} {limits.clamp_count(50, CAP)} {limits.clamp_count(4)}");
 };
 ```
 ```nya path=lib/limits.nl
@@ -34729,7 +34729,7 @@ scope main;
 const io := scope "std/io";
 
 const pad := fn(width: u32 = 8, text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 
 const main := fn() {
@@ -34753,8 +34753,8 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn(name: String, greeting: String = "hello") {
-    io.print_line(greeting);
-    io.print_line(name);
+    io.println(greeting);
+    io.println(name);
 };
 
 const main := fn() {
@@ -34786,7 +34786,7 @@ const apply := fn($step: fn(value: u32, factor: u32) -> u32, value: u32) -> u32 
 };
 
 const main := fn() {
-    io.print_line(f"{apply(scale, 5)} {scale(5)}");
+    io.println(f"{apply(scale, 5)} {scale(5)}");
 };
 ```
 ```expected
@@ -34813,7 +34813,7 @@ const apply := fn($step: fn(value: u32, factor: u32) -> u32, value: u32) -> u32 
 };
 
 const main := fn() {
-    io.print_line(f"{apply(scale, 5)}");
+    io.println(f"{apply(scale, 5)}");
 };
 ```
 ```expected
@@ -34834,7 +34834,7 @@ const io := scope "std/io";
 const meta := scope "std/meta";
 
 const warn := fn(message: String, site: meta.Location = meta.caller()) {
-    io.print_line(f"line {site.line}: {message}");
+    io.println(f"line {site.line}: {message}");
 };
 
 const fuel_check := fn(fuel: u32, site: meta.Location = meta.caller()) {
@@ -34870,7 +34870,7 @@ const meta := scope "std/meta";
 
 const main := fn() {
     let site := meta.caller();
-    io.print_line(f"{site.line}");
+    io.println(f"{site.line}");
 };
 ```
 ```expected
@@ -34891,7 +34891,7 @@ const io := scope "std/io";
 const meta := scope "std/meta";
 
 const warn := fn(message: String, line: u32 = meta.caller().line) {
-    io.print_line(f"line {line}: {message}");
+    io.println(f"line {line}: {message}");
 };
 
 const main := fn() {
@@ -34916,7 +34916,7 @@ const io := scope "std/io";
 const meta := scope "std/meta";
 
 const note := fn(value: u32, site: meta.Location = meta.caller()) -> u32 {
-    io.print_line(f"line {site.line}: {value}");
+    io.println(f"line {site.line}: {value}");
     return value;
 };
 
@@ -34924,7 +34924,7 @@ const main := fn() {
     let fuel: u32 = 4;
     let kept := fuel
         |> note();
-    io.print_line(f"kept {kept}");
+    io.println(f"kept {kept}");
 };
 ```
 ```expected
@@ -34950,13 +34950,13 @@ const Price := struct {
 
 const Price.(_ + _) := fn(left: Price, right: Price, site: meta.Location = meta.caller()) -> Price {
     if site.line == 25 {
-        io.print_line("added at line 25");
+        io.println("added at line 25");
     } else if site.line == 26 {
-        io.print_line("added at line 26");
+        io.println("added at line 26");
     } else if site.line == 27 {
-        io.print_line("added at line 27");
+        io.println("added at line 27");
     } else {
-        io.print_line("added elsewhere");
+        io.println("added elsewhere");
     }
     return .{ cents = left.cents + right.cents };
 };
@@ -34967,7 +34967,7 @@ const main := fn() {
         + first;
     let again := (_ + _)(total, first);
     if again.cents == 450 {
-        io.print_line("450 cents");
+        io.println("450 cents");
     }
 };
 ```
@@ -34995,11 +34995,11 @@ const Price := struct {
 
 const Price.(_ + _) := fn(left: Price, right: Price, site: meta.Location = meta.caller()) -> Price {
     if site.line == 22 {
-        io.print_line("added at line 22");
+        io.println("added at line 22");
     } else if site.line == 27 {
-        io.print_line("added at line 27");
+        io.println("added at line 27");
     } else {
-        io.print_line("added elsewhere");
+        io.println("added elsewhere");
     }
     return .{ cents = left.cents + right.cents };
 };
@@ -35012,7 +35012,7 @@ const main := fn() {
     let first: Price = .{ cents = 150 };
     let total := price_add(first, first);
     if total.cents == 300 {
-        io.print_line("300 cents");
+        io.println("300 cents");
     }
 };
 ```
@@ -35042,7 +35042,7 @@ const Validated.(_!) := fn(checked: Validated($T), site: meta.Location = meta.ca
     return switch checked {
         case .valid(value) { .proceed(value) }
         case .invalid(reason) {
-            io.print_line(f"stopped at line {site.line}");
+            io.println(f"stopped at line {site.line}");
             .stop(reason)
         }
     };
@@ -35068,10 +35068,10 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
 const report := fn(checked: Validated(u32)) {
     switch checked {
         case .valid(total) {
-            io.print_line(f"sum {total}");
+            io.println(f"sum {total}");
         }
         case .invalid(reason) {
-            io.print_line(reason);
+            io.println(reason);
         }
     }
 };
@@ -35103,7 +35103,7 @@ const io := scope "std/io";
 const meta := scope "std/meta";
 
 const log_values := fn(values: ..$Values, site: meta.Location = meta.caller()) {
-    io.print_line(f"line {site.line}");
+    io.println(f"line {site.line}");
 };
 
 const main := fn() {
@@ -35134,7 +35134,7 @@ const WindowOptions := struct {
 };
 
 const window_describe := fn(options: WindowOptions) {
-    io.print_line(f"{options.title} {options.width}x{options.height}");
+    io.println(f"{options.title} {options.width}x{options.height}");
 };
 
 const main := fn() {
@@ -35161,8 +35161,8 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn(name: String, greeting: String = "hello") {
-    io.print_line(greeting);
-    io.print_line(name);
+    io.println(greeting);
+    io.println(name);
 };
 
 const main := fn() {
@@ -35203,7 +35203,7 @@ const main := fn() {
     scores.push(20);
     let mut small: Stack(u8, 2) = .{};
     small.push(7);
-    io.print_line(f"{scores.count} {scores.items[1]} {small.count} {small.items[0]}");
+    io.println(f"{scores.count} {scores.items[1]} {small.count} {small.items[0]}");
 };
 ```
 ```expected
@@ -35236,7 +35236,7 @@ requires T: Ordered and values.count > 0
 const main := fn() {
     let readings: u32[4] = .{ 3, 9, 4, 1 };
     let levels: u8[3] = .{ 2, 1, 5 };
-    io.print_line(f"{largest(readings[..])} {largest(levels[..])}");
+    io.println(f"{largest(readings[..])} {largest(levels[..])}");
 };
 ```
 ```expected
@@ -35256,7 +35256,7 @@ const io := scope "std/io";
 
 const repeat_line := fn(text: String, $count: u64) {
     for _ in 0..count {
-        io.print_line(text);
+        io.println(text);
     }
 };
 
@@ -35286,7 +35286,7 @@ const io := scope "std/io";
 
 const repeat_line := fn(text: String, $count: u64) {
     for _ in 0..count {
-        io.print_line(text);
+        io.println(text);
     }
 };
 
@@ -35322,7 +35322,7 @@ const main := fn() {
     let point: Pair(u32) = .{ first = 3, second = 4 };
     let flags: Pair(u8) = .{ first = 1, second = 0 };
     let copy: Pair(u32) = point;
-    io.print_line(f"{point.first + point.second} {flags.first} {copy.second}");
+    io.println(f"{point.first + point.second} {flags.first} {copy.second}");
 };
 ```
 ```expected
@@ -35348,7 +35348,7 @@ const Boxed := fn($T: type) -> type {
 
 const main := fn() {
     let boxed: Boxed(u32) = .{ value = 3 };
-    io.print_line(f"{boxed.value}");
+    io.println(f"{boxed.value}");
 };
 ```
 ```expected
@@ -35375,10 +35375,10 @@ const main := fn() {
     let missing: ?u32 = nothing();
     switch missing {
         case .some(value) {
-            io.print_line(f"{value}");
+            io.println(f"{value}");
         }
         case .none {
-            io.print_line("nothing");
+            io.println("nothing");
         }
     }
 };
@@ -35411,7 +35411,7 @@ const measure_value := fn(measure: Measure(u32)) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{measure_value(.exact(5))} {measure_value(.unknown)}");
+    io.println(f"{measure_value(.exact(5))} {measure_value(.unknown)}");
 };
 ```
 ```expected
@@ -35437,10 +35437,10 @@ const main := fn() {
     let lives: Lift(Option, u32) = 3;
     switch lives {
         case .some(count) {
-            io.print_line(f"{count} lives");
+            io.println(f"{count} lives");
         }
         case .none {
-            io.print_line("no lives");
+            io.println("no lives");
         }
     }
 };
@@ -35468,7 +35468,7 @@ const Ring := struct(T: type, n: u64) {
 const main := fn() {
     let ring: Ring(u32, 4) = .{};
     let single: Ring(u8, 1) = .{};
-    io.print_line(f"{ring.head} {single.head}");
+    io.println(f"{ring.head} {single.head}");
 };
 ```
 ```expected
@@ -35493,7 +35493,7 @@ const Ring := struct(T: type, n: u64) {
 
 const main := fn() {
     let ring: Ring(u32, 0) = .{};
-    io.print_line(f"{ring.head}");
+    io.println(f"{ring.head}");
 };
 ```
 ```expected
@@ -35519,7 +35519,7 @@ const Ring := struct(T: type, n: u64) {
 
 const main := fn() {
     let ring: Ring(f32, 4) = .{};
-    io.print_line(f"{ring.head}");
+    io.println(f"{ring.head}");
 };
 ```
 ```expected
@@ -35544,7 +35544,7 @@ const Percent := Bounded(0, 100);
 const main := fn() {
     let half := Percent.(50);
     let full := Percent.(100);
-    io.print_line(f"{u32.(half)} {u32.(full)}");
+    io.println(f"{u32.(half)} {u32.(full)}");
 };
 ```
 ```expected
@@ -35567,7 +35567,7 @@ const Percent := Bounded(0, 100);
 
 const main := fn() {
     let over := Percent.(142);
-    io.print_line(f"{u32.(over)}");
+    io.println(f"{u32.(over)}");
 };
 ```
 ```expected
@@ -35605,7 +35605,7 @@ const texture_bind := fn(id: Id(Texture)) -> u32 {
 const main := fn() {
     let texture: Id(Texture) = .{ index = 3 };
     let mesh: Id(Mesh) = .{ index = 3 };
-    io.print_line(f"{texture_bind(texture)} {mesh.index}");
+    io.println(f"{texture_bind(texture)} {mesh.index}");
 };
 ```
 ```expected
@@ -35641,7 +35641,7 @@ const texture_bind := fn(id: Id(Texture)) -> u32 {
 
 const main := fn() {
     let mesh: Id(Mesh) = .{ index = 3 };
-    io.print_line(f"{texture_bind(mesh)}");
+    io.println(f"{texture_bind(mesh)}");
 };
 ```
 ```expected
@@ -35649,7 +35649,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:23:35
+- error main.nl:23:32
 ```
 
 ### Phantom currency on a distinct type
@@ -35665,7 +35665,7 @@ const Euro := struct {};
 
 const main := fn() {
     let total := Money(Euro).(250) + Money(Euro).(100);
-    io.print_line(f"{s64.(total)}");
+    io.println(f"{s64.(total)}");
 };
 ```
 ```expected
@@ -35690,7 +35690,7 @@ const Dollar := struct {};
 const main := fn() {
     let euros := Money(Euro).(250);
     let wallet: Money(Dollar) = euros;
-    io.print_line(f"{s64.(wallet)}");
+    io.println(f"{s64.(wallet)}");
 };
 ```
 ```expected
@@ -35725,7 +35725,7 @@ const main := fn() {
     let above := count_matching(readings[..], fn[threshold](value: u32) -> b8 {
         return value > threshold;
     });
-    io.print_line(f"{above} above {threshold}");
+    io.println(f"{above} above {threshold}");
 };
 ```
 ```expected
@@ -35759,7 +35759,7 @@ const main := fn() {
             largest = value;
         }
     });
-    io.print_line(f"{total} {largest}");
+    io.println(f"{total} {largest}");
 };
 ```
 ```expected
@@ -35790,7 +35790,7 @@ const main := fn() {
     each(readings[..], fn[offset, mut total](value: u32) {
         total += value + offset;
     });
-    io.print_line(f"{total}");
+    io.println(f"{total}");
 };
 ```
 ```expected
@@ -35824,7 +35824,7 @@ const main := fn() {
     let above := count_matching(readings[..], fn(value: u32) -> b8 {
         return value > threshold;
     });
-    io.print_line(f"{above}");
+    io.println(f"{above}");
 };
 ```
 ```expected
@@ -35855,7 +35855,7 @@ const main := fn() {
     each(readings[..], fn[total](value: u32) {
         total += value;
     });
-    io.print_line(f"{total}");
+    io.println(f"{total}");
 };
 ```
 ```expected
@@ -35879,7 +35879,7 @@ const main := fn() {
     let keep := fn[threshold](value: u32) -> b8 {
         return value > threshold;
     };
-    io.print_line("built");
+    io.println("built");
 };
 ```
 ```expected
@@ -35904,7 +35904,7 @@ const main := fn() {
         return value > threshold;
     };
     if above(7) {
-        io.print_line("above");
+        io.println("above");
     }
 };
 ```
@@ -35936,8 +35936,8 @@ const count_matching := fn(values: Slice(*u32), $keep: fn(value: u32) -> b8) -> 
 
 const main := fn() {
     let readings: u32[5] = .{ 3, 9, 4, 12, 7 };
-    io.print_line(f"{count_matching(readings[..], fn(value) value > 4)}");
-    io.print_line(f"{count_matching(readings[..], fn(value) value % 2 == 0)}");
+    io.println(f"{count_matching(readings[..], fn(value) value > 4)}");
+    io.println(f"{count_matching(readings[..], fn(value) value % 2 == 0)}");
 };
 ```
 ```expected
@@ -35969,7 +35969,7 @@ const count_matching := fn(values: Slice(*u32), $keep: fn(value: u32) -> b8) -> 
 const main := fn() {
     let readings: u32[5] = .{ 3, 9, 4, 12, 7 };
     let threshold: u32 = 8;
-    io.print_line(f"{count_matching(readings[..], fn[threshold](value) value > threshold)}");
+    io.println(f"{count_matching(readings[..], fn[threshold](value) value > threshold)}");
 };
 ```
 ```expected
@@ -36001,9 +36001,9 @@ const count_matching := fn(values: Slice(*u32), $keep: fn(value: u32) -> b8) -> 
 
 const main := fn() {
     let readings: u32[5] = .{ 3, 9, 4, 12, 7 };
-    io.print_line(f"{count_matching(readings[..], is_even)}");
+    io.println(f"{count_matching(readings[..], is_even)}");
     if is_even(10) {
-        io.print_line("10 is even");
+        io.println("10 is even");
     }
 };
 ```
@@ -36039,7 +36039,7 @@ const main := fn() {
         let doubled := value * 2;
         return doubled > 10;
     });
-    io.print_line(f"{doubled_above}");
+    io.println(f"{doubled_above}");
 };
 ```
 ```expected
@@ -36069,7 +36069,7 @@ const count_matching := fn(values: Slice(*u32), $keep: fn(value: u32) -> b8) -> 
 
 const main := fn() {
     let readings: u32[2] = .{ 3, 9 };
-    io.print_line(f"{count_matching(readings[..], fn(value) -> b8 value > 4)}");
+    io.println(f"{count_matching(readings[..], fn(value) -> b8 value > 4)}");
 };
 ```
 ```expected
@@ -36077,7 +36077,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:17:67
+- error main.nl:17:64
 ```
 
 ### Literal whose types its place cannot give
@@ -36090,7 +36090,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let next := fn(value) value + 1;
-    io.print_line("built");
+    io.println("built");
 };
 ```
 ```expected
@@ -36112,7 +36112,7 @@ const io := scope "std/io";
 const main := fn() {
     let port: ?u32 = 8080;
     let next := port >>- fn(value) Option.pure(value + 1);
-    io.print_line(f"{next.or(0)}");
+    io.println(f"{next.or(0)}");
 };
 ```
 ```expected
@@ -36134,7 +36134,7 @@ const io := scope "std/io";
 const main := fn() {
     let port: ?u32 = 8080;
     let next := port >>- (fn(value) Option.pure(value + 1));
-    io.print_line(f"{next.or(0)}");
+    io.println(f"{next.or(0)}");
 };
 ```
 ```expected
@@ -36157,7 +36157,7 @@ const main := fn() {
     let next := port >>- fn(value) {
         return Option.pure(value + 1);
     };
-    io.print_line(f"{next.or(0)}");
+    io.println(f"{next.or(0)}");
 };
 ```
 ```expected
@@ -36189,7 +36189,7 @@ const apply := fn(value: u32, $step: fn(value: u32) -> u32) -> u32 {
 
 const main := fn() {
     let readings: u32[3] = .{ 1, 2, 3 };
-    io.print_line(f"{apply(readings[..], fn(value) value * 10)} {apply(7, fn(value) value + 1)}");
+    io.println(f"{apply(readings[..], fn(value) value * 10)} {apply(7, fn(value) value + 1)}");
 };
 ```
 ```expected
@@ -36240,7 +36240,7 @@ const main := fn() {
             case _ {}
         }
     });
-    io.print_line(f"clicks {clicks}, last {last}");
+    io.println(f"clicks {clicks}, last {last}");
 };
 ```
 ```expected
@@ -36282,7 +36282,7 @@ const main := fn() {
     let four: Expr = .number(4);
     let sum: Expr = .add(.{ left = &two, right = &three });
     let product: Expr = .multiply(.{ left = &sum, right = &four });
-    io.print_line(f"{product.evaluate()}");
+    io.println(f"{product.evaluate()}");
 };
 ```
 ```expected
@@ -36312,8 +36312,8 @@ limit depth 4
 };
 
 const main := fn() {
-    io.print_line(f"{countdown(2)}");
-    io.print_line(f"{countdown(10)}");
+    io.println(f"{countdown(2)}");
+    io.println(f"{countdown(10)}");
 };
 ```
 ```expected
@@ -36341,7 +36341,7 @@ const factorial := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{factorial(5)}");
+    io.println(f"{factorial(5)}");
 };
 ```
 ```expected
@@ -36370,7 +36370,7 @@ limit none
 };
 
 const main := fn() {
-    io.print_line(f"{factorial(5)}");
+    io.println(f"{factorial(5)}");
 };
 ```
 ```expected
@@ -36406,7 +36406,7 @@ const main := fn() {
     let third: List(u32) = .{ value = 3, next = .none };
     let second: List(u32) = .{ value = 2, next = &third };
     let first: List(u32) = .{ value = 1, next = &second };
-    io.print_line(f"{list_sum(&first)}");
+    io.println(f"{list_sum(&first)}");
 };
 ```
 ```expected
@@ -36427,10 +36427,10 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 limit iterations 3 {
-        io.print_line("tick");
+        io.println("tick");
         remaining -= 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -36462,7 +36462,7 @@ const main := fn() {
         odd += 1;
     }
     if odd == 3 {
-        io.print_line("three odd");
+        io.println("three odd");
     }
 };
 ```
@@ -36490,7 +36490,7 @@ const main := fn() {
         }
     }
     if count == 5 {
-        io.print_line("reached five");
+        io.println("reached five");
     }
 };
 ```
@@ -36512,12 +36512,12 @@ const io := scope "std/io";
 const setup := fn()
 limit calls 1
 {
-    io.print_line("setup");
+    io.println("setup");
 };
 
 const main := fn() {
     setup();
-    io.print_line("running");
+    io.println("running");
 };
 ```
 ```expected
@@ -36547,7 +36547,7 @@ limit depth 128 and calls 1000
 };
 
 const main := fn() {
-    io.print_line(f"{walk_down(10)} {walk_down(100)}");
+    io.println(f"{walk_down(10)} {walk_down(100)}");
 };
 ```
 ```expected
@@ -36570,7 +36570,7 @@ const main := fn() {
     while remaining > 0 {
         remaining -= 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -36597,7 +36597,7 @@ const main := fn() {
             break;
         }
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -36621,7 +36621,7 @@ const main := fn() {
     while remaining > 0 limit none {
         remaining -= 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -36647,7 +36647,7 @@ const triangle := fn(count: u64, total: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{triangle(1000000, 0)}");
+    io.println(f"{triangle(1000000, 0)}");
 };
 ```
 ```expected
@@ -36681,10 +36681,10 @@ const is_odd := fn(count: u64) -> b8 {
 
 const main := fn() {
     if is_odd(1000001) {
-        io.print_line("odd");
+        io.println("odd");
     }
     if is_even(1000000) {
-        io.print_line("even");
+        io.println("even");
     }
 };
 ```
@@ -36717,7 +36717,7 @@ const tally_run := fn(tally: Tally) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{tally_run(.{ remaining = 100000, total = 0 })}");
+    io.println(f"{tally_run(.{ remaining = 100000, total = 0 })}");
 };
 ```
 ```expected
@@ -36745,7 +36745,7 @@ const triangle := fn(count: u64, total: u64) -> u64 {
 const TRIANGLE := triangle(100000, 0);
 
 const main := fn() {
-    io.print_line(f"{TRIANGLE}");
+    io.println(f"{TRIANGLE}");
 };
 ```
 ```expected
@@ -36771,7 +36771,7 @@ const triangle := fn(count: u64, total: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{triangle(1000000, 0)}");
+    io.println(f"{triangle(1000000, 0)}");
 };
 ```
 ```expected
@@ -36790,7 +36790,7 @@ scope main;
 const io := scope "std/io";
 
 const count_down := fn(count: u64) -> u64 {
-    defer io.print_line("leaving");
+    defer io.println("leaving");
     if count == 0 {
         return 0;
     }
@@ -36798,7 +36798,7 @@ const count_down := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{count_down(3)}");
+    io.println(f"{count_down(3)}");
 };
 ```
 ```expected
@@ -36822,7 +36822,7 @@ const total_of := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line("built");
+    io.println("built");
     total_of(3);
 };
 ```
@@ -36892,7 +36892,7 @@ scope main;
 const io := scope "std/io";
 
 const count_down := fn(count: u64) -> u64 {
-    defer io.print_line("leaving");
+    defer io.println("leaving");
     if count == 0 {
         return 0;
     }
@@ -36932,7 +36932,7 @@ const digit_sum := fn(count: u64) -> u64 {
 
 const main := fn() {
     if digit_sum(1234) == 10 {
-        io.print_line("ten");
+        io.println("ten");
     }
 };
 ```
@@ -37017,7 +37017,7 @@ const total := fn(values: Slice(*u32), sum: u32) -> u32 {
 
 const main := fn() {
     let values: u32[4] = .{ 1, 2, 3, 4 };
-    io.print_line(f"{total(values[..], 0)}");
+    io.println(f"{total(values[..], 0)}");
 };
 ```
 ```expected
@@ -37225,10 +37225,10 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    defer io.print_line("first");
-    defer io.print_line("second");
-    defer io.print_line("third");
-    io.print_line("body");
+    defer io.println("first");
+    defer io.println("second");
+    defer io.println("third");
+    io.println("body");
 };
 ```
 ```expected
@@ -37251,9 +37251,9 @@ const io := scope "std/io";
 
 const main := fn() {
     let mut stage: u32 = 1;
-    defer io.print_line(f"stage {stage}");
+    defer io.println(f"stage {stage}");
     stage = 2;
-    io.print_line("working");
+    io.println("working");
 };
 ```
 ```expected
@@ -37274,16 +37274,16 @@ const io := scope "std/io";
 
 const main := fn() {
     for index in 0..4 {
-        defer io.print_line(f"end {index}");
+        defer io.println(f"end {index}");
         if index == 1 {
             continue;
         }
         if index == 3 {
             break;
         }
-        io.print_line(f"work {index}");
+        io.println(f"work {index}");
     }
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -37308,11 +37308,11 @@ scope main;
 const io := scope "std/io";
 
 const slot_find := fn(wanted: u32) -> u32 {
-    defer io.print_line("search done");
+    defer io.println("search done");
     if wanted < 4 {
         return wanted;
     }
-    io.print_line("searching far");
+    io.println("searching far");
     return 4;
 };
 
@@ -37320,7 +37320,7 @@ const main := fn() {
     let near := slot_find(2);
     let far := slot_find(9);
     if near == 2 and far == 4 {
-        io.print_line("slots ok");
+        io.println("slots ok");
     }
 };
 ```
@@ -37344,13 +37344,13 @@ const io := scope "std/io";
 
 const reading_take := fn() -> u32 {
     let mut reading: u32 = 1;
-    defer io.print_line(f"reading was {reading}");
+    defer io.println(f"reading was {reading}");
     defer reading = 5;
     return reading;
 };
 
 const main := fn() {
-    io.print_line(f"returned {reading_take()}");
+    io.println(f"returned {reading_take()}");
 };
 ```
 ```expected
@@ -37371,10 +37371,10 @@ const io := scope "std/io";
 
 const main := fn() {
     {
-        defer io.print_line("inner end");
-        io.print_line("inner");
+        defer io.println("inner end");
+        io.println("inner");
     }
-    io.print_line("outer");
+    io.println("outer");
 };
 ```
 ```expected
@@ -37395,9 +37395,9 @@ scope main;
 const io := scope "std/io";
 
 const reserve := fn(fail: b8) -> Result(u32, union { busy; }) {
-    io.print_line("reserve");
-    defer(.error) io.print_line("rollback");
-    defer(.success) io.print_line("commit");
+    io.println("reserve");
+    defer(.error) io.println("rollback");
+    defer(.success) io.println("commit");
     if fail {
         return .error(.busy);
     }
@@ -37428,9 +37428,9 @@ scope main;
 const io := scope "std/io";
 
 const reserve := fn(fail: b8) -> Result(u32, union { busy; }) {
-    io.print_line("reserve");
-    defer(.error) io.print_line("rollback");
-    defer(.success) io.print_line("commit");
+    io.println("reserve");
+    defer(.error) io.println("rollback");
+    defer(.success) io.println("commit");
     if fail {
         return .error(.busy);
     }
@@ -37439,7 +37439,7 @@ const reserve := fn(fail: b8) -> Result(u32, union { busy; }) {
 
 const reserve_pair := fn(fail_second: b8) -> Result(u32, union { busy; }) {
     let first := reserve(false)!;
-    defer(.error) io.print_line("release first");
+    defer(.error) io.println("release first");
     let second := reserve(fail_second)!;
     return first + second;
 };
@@ -37447,10 +37447,10 @@ const reserve_pair := fn(fail_second: b8) -> Result(u32, union { busy; }) {
 const pair_report := fn(fail_second: b8) {
     switch reserve_pair(fail_second) {
         case .value(total) {
-            io.print_line(f"pair {total}");
+            io.println(f"pair {total}");
         }
         case .error(_) {
-            io.print_line("pair failed");
+            io.println("pair failed");
         }
     }
 };
@@ -37486,7 +37486,7 @@ scope main;
 const io := scope "std/io";
 
 const first_even := fn(values: Slice(*u32)) -> ?u32 {
-    defer(.error) io.print_line("no even value");
+    defer(.error) io.println("no even value");
     for value in values {
         if *value % 2 == 0 {
             return *value;
@@ -37498,8 +37498,8 @@ const first_even := fn(values: Slice(*u32)) -> ?u32 {
 const main := fn() {
     let mixed: u32[3] = .{ 3, 8, 5 };
     let odd: u32[2] = .{ 1, 7 };
-    io.print_line(f"{first_even(mixed[..]).or(0)}");
-    io.print_line(f"{first_even(odd[..]).or(0)}");
+    io.println(f"{first_even(mixed[..]).or(0)}");
+    io.println(f"{first_even(odd[..]).or(0)}");
 };
 ```
 ```expected
@@ -37520,8 +37520,8 @@ scope main;
 const io := scope "std/io";
 
 const budget_step := fn(remaining: u32) -> Branch(u32, String) {
-    defer(.error) io.print_line("stopped");
-    defer(.success) io.print_line("proceeded");
+    defer(.error) io.println("stopped");
+    defer(.success) io.println("proceeded");
     if remaining == 0 {
         return .stop("empty");
     }
@@ -37556,11 +37556,11 @@ const Counters := struct {
 
 const frames_print := fn() {
     if context.counters.frames == 7 {
-        io.print_line("frames 7");
+        io.println("frames 7");
     } else if context.counters.frames == 3 {
-        io.print_line("frames 3");
+        io.println("frames 3");
     } else {
-        io.print_line("frames other");
+        io.println("frames other");
     }
 };
 
@@ -37570,7 +37570,7 @@ const main := fn() {
     with context.counters = outer {
         with context.counters = inner {
             defer frames_print();
-            io.print_line("inside");
+            io.println("inside");
         }
         frames_print();
     }
@@ -37594,18 +37594,18 @@ scope main;
 const io := scope "std/io";
 
 const scale := fn(value: u32) -> u32 {
-    defer(.error) io.print_line("failed");
+    defer(.error) io.println("failed");
     return value * 2;
 };
 
 const banner := fn() {
-    defer(.success) io.print_line("shown");
-    io.print_line("banner");
+    defer(.success) io.println("shown");
+    io.println("banner");
 };
 
 const main := fn() {
     banner();
-    io.print_line(f"{scale(2)}");
+    io.println(f"{scale(2)}");
 };
 ```
 ```expected
@@ -37748,20 +37748,20 @@ const Journal := struct {
 };
 
 const Journal.flush := fn(journal: *mut Journal) -> Result(void, union { disk_full; }) {
-    io.print_line(f"flushed {journal.lines}");
+    io.println(f"flushed {journal.lines}");
     journal.lines = 0;
 };
 
 const report_write := fn(journal: *mut Journal) {
     defer _ = journal.flush();
     journal.lines += 2;
-    io.print_line("written");
+    io.println("written");
 };
 
 const main := fn() {
     let mut journal: Journal = .{ lines = 0 };
     report_write(&mut journal);
-    io.print_line(f"{journal.lines}");
+    io.println(f"{journal.lines}");
 };
 ```
 ```expected
@@ -37782,11 +37782,11 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    defer io.print_line("cleanup");
-    io.print_line("start");
+    defer io.println("cleanup");
+    io.println("start");
     let parts: u32 = 0;
     assert parts > 0;
-    io.print_line("unreached");
+    io.println("unreached");
 };
 ```
 ```expected
@@ -37808,9 +37808,9 @@ const io := scope "std/io";
 
 const main := fn() {
     let parts: u32 = 0;
-    defer io.print_line("first registered");
+    defer io.println("first registered");
     defer assert parts > 0;
-    io.print_line("body");
+    io.println("body");
 };
 ```
 ```expected
@@ -37845,7 +37845,7 @@ const Shelf.stock := fn(shelf: *mut Shelf($capacity), amount: u32 = 1) -> Result
 };
 
 const restock_all := fn(shelf: *mut Shelf($capacity), amounts: Slice(*u32)) -> Result(u64, union { full; }) {
-    defer(.error) io.print_line("restock stopped");
+    defer(.error) io.println("restock stopped");
     let mut last: u64 = 0;
     for amount in amounts {
         last = shelf.stock(*amount)!;
@@ -37859,13 +37859,13 @@ const main := fn() {
     let amounts: u32[3] = .{ 5, 6, 7 };
     switch restock_all(&mut shelf, amounts[..]) {
         case .value(slot) {
-            io.print_line(f"last slot {slot}");
+            io.println(f"last slot {slot}");
         }
         case .error(.full) {
-            io.print_line(f"full at {shelf.used}");
+            io.println(f"full at {shelf.used}");
         }
     }
-    io.print_line(f"first count {shelf.counts[0]}");
+    io.println(f"first count {shelf.counts[0]}");
 };
 ```
 ```expected
@@ -37899,7 +37899,7 @@ const reading_from_kelvin := fn(value: Kelvin, site: meta.Location = meta.caller
 };
 
 const report := fn(reading: Reading) {
-    io.print_line(f"{reading.celsius} from line {reading.site.line}");
+    io.println(f"{reading.celsius} from line {reading.site.line}");
 };
 
 const main := fn() {
@@ -37927,7 +37927,7 @@ const io := scope "std/io";
 const meta := scope "std/meta";
 
 const warn := fn(message: String, site: meta.Location = meta.caller()) {
-    io.print_line(f"line {site.line}: {message}");
+    io.println(f"line {site.line}: {message}");
 };
 
 const warn_twice := fn(message: meta.Expression) -> meta.Code {
@@ -38001,7 +38001,7 @@ const pong := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{ping(4)}");
+    io.println(f"{ping(4)}");
 };
 ```
 ```expected
@@ -38047,7 +38047,7 @@ const meta := scope "std/meta";
 const main := fn() {
     let nothing: noreturn[0] = .{};
     let view: Slice(*noreturn) = nothing[..];
-    io.print_line(f"{meta.size_of(noreturn)} {meta.type_info(noreturn).size} {view.count}");
+    io.println(f"{meta.size_of(noreturn)} {meta.type_info(noreturn).size} {view.count}");
 };
 ```
 ```expected
@@ -38072,7 +38072,7 @@ const io := scope "std/io";
 const main := fn() {
     let fixed: u32[5] = .{ 5, 3, 9, 1, 7 };
     if fixed.count == 5 {
-        io.print_line("fixed holds 5");
+        io.println("fixed holds 5");
     }
 };
 ```
@@ -38107,10 +38107,10 @@ const main := fn() {
         fixed[index] += 1;
     }
     if values_sum(fixed[..]) == 30 {
-        io.print_line("all: 30");
+        io.println("all: 30");
     }
     if values_sum(fixed[1..4]) == 16 {
-        io.print_line("middle: 16");
+        io.println("middle: 16");
     }
 };
 ```
@@ -38144,10 +38144,10 @@ const values_sum := fn(values: Slice(*u32)) -> u32 {
 
 const main := fn() {
     if PRIMES.count == 5 {
-        io.print_line("5 primes");
+        io.println("5 primes");
     }
     if values_sum(PRIMES[..]) == 28 {
-        io.print_line("sum 28");
+        io.println("sum 28");
     }
 };
 ```
@@ -38196,16 +38196,16 @@ const GRID: u8[3][4] = .{
 
 const main := fn() {
     if GRID.count == 3 {
-        io.print_line("3 rows");
+        io.println("3 rows");
     }
     if GRID[0].count == 4 {
-        io.print_line("4 columns");
+        io.println("4 columns");
     }
     if GRID[1][1] == 35 {
-        io.print_line("wall at row 1, column 1");
+        io.println("wall at row 1, column 1");
     }
     if GRID[1][2] == 46 {
-        io.print_line("floor at row 1, column 2");
+        io.println("floor at row 1, column 2");
     }
 };
 ```
@@ -38237,13 +38237,13 @@ const main := fn() {
         .{ 10, 11, 12 },
     };
     if tiles.count == 4 {
-        io.print_line("4 rows");
+        io.println("4 rows");
     }
     if tiles[0].count == 3 {
-        io.print_line("3 columns");
+        io.println("3 columns");
     }
     if tiles[3][2] == 12 {
-        io.print_line("last tile 12");
+        io.println("last tile 12");
     }
 };
 ```
@@ -38274,10 +38274,10 @@ const main := fn() {
     };
     grid[2][3] = 35;
     if grid[2][3] == 35 {
-        io.print_line("wall placed");
+        io.println("wall placed");
     }
     if grid[0][0] == 46 {
-        io.print_line("corner untouched");
+        io.println("corner untouched");
     }
 };
 ```
@@ -38324,10 +38324,10 @@ const main := fn() {
     let mut cube: u8[2][2][2][2] = .{};
     cube[1][1][1][1] = 9;
     if cube[1][1][1][1] == 9 {
-        io.print_line("deepest cell 9");
+        io.println("deepest cell 9");
     }
     if cube[1][1][1].count == 2 {
-        io.print_line("innermost count 2");
+        io.println("innermost count 2");
     }
 };
 ```
@@ -38382,10 +38382,10 @@ const main := fn() {
         walked += 1;
     }
     if nothing.count == 0 {
-        io.print_line("count 0");
+        io.println("count 0");
     }
     if walked == 0 {
-        io.print_line("walked 0");
+        io.println("walked 0");
     }
 };
 ```
@@ -38425,13 +38425,13 @@ const main := fn() {
     let mut fixed: u32[5] = .{ 5, 3, 9, 1, 7 };
     double_all(fixed[1..3]);
     if fixed[1] == 6 {
-        io.print_line("second doubled to 6");
+        io.println("second doubled to 6");
     }
     if fixed[3] == 1 {
-        io.print_line("fourth stays 1");
+        io.println("fourth stays 1");
     }
     if values_sum(fixed[..]) == 37 {
-        io.print_line("sum 37");
+        io.println("sum 37");
     }
 };
 ```
@@ -38508,7 +38508,7 @@ const main := fn() {
     let offset: s32 = -1;
     let value := fixed[offset];
     if value == 0 {
-        io.print_line("zero");
+        io.println("zero");
     }
 };
 ```
@@ -38535,7 +38535,7 @@ const main := fn() {
     let offset: s8 = -128;
     let value := fixed[offset];
     if value == 0 {
-        io.print_line("zero");
+        io.println("zero");
     }
 };
 ```
@@ -38562,7 +38562,7 @@ const main := fn() {
     let at: u64 = 18446744073709551615;
     let value := fixed[at];
     if value == 0 {
-        io.print_line("zero");
+        io.println("zero");
     }
 };
 ```
@@ -38587,7 +38587,7 @@ const io := scope "std/io";
 const main := fn() {
     let empty: u32[0] = .{};
     if empty.count == 0 {
-        io.print_line("empty holds 0");
+        io.println("empty holds 0");
     }
 };
 ```
@@ -38613,7 +38613,7 @@ const main := fn() {
     let at: u64 = 0;
     let value := empty[at];
     if value == 0 {
-        io.print_line("zero");
+        io.println("zero");
     }
 };
 ```
@@ -38641,7 +38641,7 @@ const main := fn() {
     let at: u64 = 2;
     let value := middle[at];
     if value == 0 {
-        io.print_line("zero");
+        io.println("zero");
     }
 };
 ```
@@ -38667,16 +38667,16 @@ const main := fn() {
     let values: u32[3] = .{ 4, 5, 6 };
     let whole: *u32[3] = &values;
     if whole.count == 3 {
-        io.print_line("pointer to 3 values");
+        io.println("pointer to 3 values");
     }
     if whole[2] == 6 {
-        io.print_line("third through the pointer: 6");
+        io.println("third through the pointer: 6");
     }
     let first: u32 = 1;
     let second: u32 = 2;
     let pointers: (*u32)[2] = .{ &first, &second };
     if *pointers[1] == 2 {
-        io.print_line("second pointer reads 2");
+        io.println("second pointer reads 2");
     }
 };
 ```
@@ -38709,10 +38709,10 @@ const values_sum := fn(values: Slice(*u32)) -> u32 {
 
 const main := fn() {
     if values_sum(.{ 1, 2, 3 }) == 6 {
-        io.print_line("literal sum 6");
+        io.println("literal sum 6");
     }
     if values_sum(.{}) == 0 {
-        io.print_line("empty literal sum 0");
+        io.println("empty literal sum 0");
     }
 };
 ```
@@ -38777,7 +38777,7 @@ const main := fn() {
     let extra: u32 = 4;
     let values: u32[2] = .{ extra, 2 };
     if values_sum(values[..]) == 6 {
-        io.print_line("sum 6");
+        io.println("sum 6");
     }
 };
 ```
@@ -38809,10 +38809,10 @@ const main := fn() {
         }
     }
     if set == 2 {
-        io.print_line("2 bits set");
+        io.println("2 bits set");
     }
     if not seen[0] {
-        io.print_line("bit 0 clear");
+        io.println("bit 0 clear");
     }
 };
 ```
@@ -38884,28 +38884,28 @@ const list := scope "std/list";
 const main := fn() {
     let mut stack: list.Fixed(u32, 2) = .{};
     if stack.count == 0 {
-        io.print_line("starts empty");
+        io.println("starts empty");
     }
     if stack.push(4) is .error(_) {
-        io.print_line("first push failed");
+        io.println("first push failed");
     }
     if stack.push(5) is .error(_) {
-        io.print_line("second push failed");
+        io.println("second push failed");
     }
     if stack.push(6) is .error(.full) {
-        io.print_line("third push: full");
+        io.println("third push: full");
     }
     if stack.count == 2 {
-        io.print_line("holds 2");
+        io.println("holds 2");
     }
     if stack.pop().or(0) == 5 {
-        io.print_line("pop: 5");
+        io.println("pop: 5");
     }
     if stack.pop().or(0) == 4 {
-        io.print_line("pop: 4");
+        io.println("pop: 4");
     }
     if stack.pop() is .none {
-        io.print_line("pop: none");
+        io.println("pop: none");
     }
 };
 ```
@@ -38936,7 +38936,7 @@ const main := fn() {
     let mut fixed: list.Fixed(u32, 4) = .{};
     _ = fixed.push(1);
     _ = fixed.push(2);
-    io.print_line("walking");
+    io.println("walking");
     for value in &mut fixed {
         _ = fixed.pop();
     }
@@ -38966,14 +38966,14 @@ const main := fn() {
     let bound: u32 = 5;
     for value in 0..bound {
         if squares.push(value * value) is .error(_) {
-            io.print_line("out of memory");
+            io.println("out of memory");
         }
     }
     if squares.items.count == 5 {
-        io.print_line("5 squares");
+        io.println("5 squares");
     }
     if squares.items[4] == 16 {
-        io.print_line("last square 16");
+        io.println("last square 16");
     }
 };
 ```
@@ -38998,11 +38998,11 @@ const io := scope "std/io";
 const main := fn() {
     let mut maybe: ?u32[] = .none;
     if maybe is .none {
-        io.print_line("no list yet");
+        io.println("no list yet");
     }
     maybe = .some(.{});
     if maybe is .some(_) {
-        io.print_line("has a list");
+        io.println("has a list");
     }
 };
 ```
@@ -39029,10 +39029,10 @@ const main := fn() {
     let copy := values[1];
     values[1] = 20;
     if copy == 2 {
-        io.print_line("copy keeps 2");
+        io.println("copy keeps 2");
     }
     if values[1] == 20 {
-        io.print_line("element now 20");
+        io.println("element now 20");
     }
 };
 ```
@@ -39059,11 +39059,11 @@ const main := fn() {
     let slot := &mut values[2];
     *slot = 30;
     if values[2] == 30 {
-        io.print_line("written through the pointer: 30");
+        io.println("written through the pointer: 30");
     }
     let view := &values[0];
     if *view == 1 {
-        io.print_line("read through the pointer: 1");
+        io.println("read through the pointer: 1");
     }
 };
 ```
@@ -39191,16 +39191,16 @@ const main := fn() {
         total += values[index];
     }
     if total == 100 {
-        io.print_line("s32 indexes: 100");
+        io.println("s32 indexes: 100");
     }
     let small: u8 = 2;
     if values[small] == 30 {
-        io.print_line("u8 index: 30");
+        io.println("u8 index: 30");
     }
     let x: s32 = 1;
     let y: s32 = 1;
     if GRID[y][x] == 35 {
-        io.print_line("s32 coordinates find the wall");
+        io.println("s32 coordinates find the wall");
     }
 };
 ```
@@ -39285,10 +39285,10 @@ const main := fn() {
         last = value;
     }
     if seen == 256 {
-        io.print_line("256 values");
+        io.println("256 values");
     }
     if last == 255 {
-        io.print_line("last 255");
+        io.println("last 255");
     }
 };
 ```
@@ -39335,25 +39335,25 @@ const io := scope "std/io";
 const main := fn() {
     let values: u32[5] = .{ 5, 3, 9, 1, 7 };
     if values[..].count == 5 {
-        io.print_line("[..] holds 5");
+        io.println("[..] holds 5");
     }
     if values[1..].count == 4 {
-        io.print_line("[1..] holds 4");
+        io.println("[1..] holds 4");
     }
     if values[..3].count == 3 {
-        io.print_line("[..3] holds 3");
+        io.println("[..3] holds 3");
     }
     if values[1..3].count == 2 {
-        io.print_line("[1..3] holds 2");
+        io.println("[1..3] holds 2");
     }
     if values[1..3][0] == 3 {
-        io.print_line("[1..3][0] is 3");
+        io.println("[1..3][0] is 3");
     }
     if values[1..][1..].count == 3 {
-        io.print_line("[1..][1..] holds 3");
+        io.println("[1..][1..] holds 3");
     }
     if values[2..2].count == 0 {
-        io.print_line("[2..2] is empty");
+        io.println("[2..2] is empty");
     }
 };
 ```
@@ -39385,7 +39385,7 @@ const main := fn() {
     let start: u64 = 3;
     let view := values[start..1];
     if view.count == 0 {
-        io.print_line("empty");
+        io.println("empty");
     }
 };
 ```
@@ -39412,7 +39412,7 @@ const main := fn() {
     let end: u64 = 6;
     let view := values[2..end];
     if view.count == 4 {
-        io.print_line("four");
+        io.println("four");
     }
 };
 ```
@@ -39444,7 +39444,7 @@ const main := fn() {
         walked += 1;
     }
     if walked == 0 {
-        io.print_line("walked 0");
+        io.println("walked 0");
     }
 };
 ```
@@ -39503,7 +39503,7 @@ const main := fn() {
     let mut board: Board = .{ cells = .{ 0, 0, 0, 0 } };
     board[2] = 7;
     if board[2] == 7 {
-        io.print_line("tile 2 is 7");
+        io.println("tile 2 is 7");
     }
 };
 ```
@@ -39562,14 +39562,14 @@ const main := fn() {
         total += index;
     }
     if total == 45 {
-        io.print_line("0..10 sums to 45");
+        io.println("0..10 sums to 45");
     }
     let mut inclusive: u64 = 0;
     for index in 1..=count {
         inclusive += index;
     }
     if inclusive == 55 {
-        io.print_line("1..=10 sums to 55");
+        io.println("1..=10 sums to 55");
     }
 };
 ```
@@ -39600,7 +39600,7 @@ const main := fn() {
         }
     }
     if best == 9 {
-        io.print_line("best 9");
+        io.println("best 9");
     }
 };
 ```
@@ -39635,10 +39635,10 @@ const main := fn() {
         after += value;
     }
     if before == 25 {
-        io.print_line("before 25");
+        io.println("before 25");
     }
     if after == 50 {
-        io.print_line("after 50");
+        io.println("after 50");
     }
 };
 ```
@@ -39691,10 +39691,10 @@ const main := fn() {
         last = letter;
     }
     if letters == 26 {
-        io.print_line("26 letters");
+        io.println("26 letters");
     }
     if last == 'z' {
-        io.print_line("last z");
+        io.println("last z");
     }
 };
 ```
@@ -39749,10 +39749,10 @@ const main := fn() {
         }
     }
     if characters == 4 {
-        io.print_line("4 characters");
+        io.println("4 characters");
     }
     if bangs == 1 {
-        io.print_line("1 bang");
+        io.println("1 bang");
     }
 };
 ```
@@ -39780,7 +39780,7 @@ const main := fn() {
         count += 1;
     }
     if count == 3 {
-        io.print_line("ran 3 times");
+        io.println("ran 3 times");
     }
 };
 ```
@@ -39807,7 +39807,7 @@ const main := fn() {
         count += 1;
     }
     if count == 4 {
-        io.print_line("ran 4 times");
+        io.println("ran 4 times");
     }
 };
 ```
@@ -39838,7 +39838,7 @@ const main := fn() {
         }
     }
     if count == 10 {
-        io.print_line("done");
+        io.println("done");
     }
 };
 ```
@@ -39876,10 +39876,10 @@ const main := fn() {
         rows += 1;
     }
     if pairs == 9 {
-        io.print_line("9 pairs");
+        io.println("9 pairs");
     }
     if rows == 3 {
-        io.print_line("3 rows");
+        io.println("3 rows");
     }
 };
 ```
@@ -39912,7 +39912,7 @@ const main := fn() {
         }
     }
     if polls == 3 {
-        io.print_line("3 polls");
+        io.println("3 polls");
     }
 };
 ```
@@ -39950,7 +39950,7 @@ const main := fn() {
         open_rows += 1;
     }
     if open_rows == 2 {
-        io.print_line("2 open rows");
+        io.println("2 open rows");
     }
 };
 ```
@@ -39988,7 +39988,7 @@ const main := fn() {
         open_rows += 1;
     }
     if open_rows == 1 {
-        io.print_line("1 open row");
+        io.println("1 open row");
     }
 };
 ```
@@ -40020,7 +40020,7 @@ const main := fn() {
         }
     }
     if visited == 5 {
-        io.print_line("visited 5");
+        io.println("visited 5");
     }
 };
 ```
@@ -40052,7 +40052,7 @@ const main := fn() {
         handled += 1;
     }
     if handled == 2 {
-        io.print_line("handled 2");
+        io.println("handled 2");
     }
 };
 ```
@@ -40084,7 +40084,7 @@ const main := fn() {
         }
     }
     if skipped == 2 {
-        io.print_line("skipped 2");
+        io.println("skipped 2");
     }
 };
 ```
@@ -40116,7 +40116,7 @@ const main := fn() {
         }
     }
     if steps == 3 {
-        io.print_line("3 steps");
+        io.println("3 steps");
     }
 };
 ```
@@ -40240,7 +40240,7 @@ const main := fn() {
         if place == 0 {
             continue entries;
         }
-        io.print_line(f"{place}: {entity.name}");
+        io.println(f"{place}: {entity.name}");
     }
 };
 ```
@@ -40278,15 +40278,15 @@ const main := fn() {
     let mut party: Entity[] = .{};
     for entity in ROSTER[..] {
         if party.push(entity) is .error(_) {
-            io.print_line("out of memory");
+            io.println("out of memory");
         }
     }
     party.retain(fn(entity) entity.health >= 20);
     if party.items.count == 2 {
-        io.print_line("2 remain");
+        io.println("2 remain");
     }
     for entity in party.items {
-        io.print_line(entity.name);
+        io.println(entity.name);
     }
 };
 ```
@@ -40315,16 +40315,16 @@ const main := fn() {
     let end: u32 = 7;
     for value in 1..end {
         if numbers.push(value) is .error(.full) {
-            io.print_line("full");
+            io.println("full");
         }
     }
     numbers.retain(fn(value) value % 2 == 0);
     if numbers.count == 3 {
-        io.print_line("3 even numbers");
+        io.println("3 even numbers");
     }
     numbers.retain(fn(value) value > 100);
     if numbers.count == 0 {
-        io.print_line("none above 100");
+        io.println("none above 100");
     }
 };
 ```
@@ -40365,9 +40365,9 @@ const Countdown.next := fn(state: *mut Countdown) -> ?u32 {
 const main := fn() {
     let launch: Countdown = .{ left = 3 };
     for second in launch {
-        io.print_line(f"{second}");
+        io.println(f"{second}");
     }
-    io.print_line("liftoff");
+    io.println("liftoff");
 };
 ```
 ```expected
@@ -40409,11 +40409,11 @@ const Countdown.next := fn(state: *mut Countdown) -> ?u32 {
 const main := fn() {
     let launch: Countdown = .{ left = 2 };
     for second in launch {
-        io.print_line(f"for {second}");
+        io.println(f"for {second}");
     }
     let mut walk := launch.walk();
     while let .some(second) := walk.next() {
-        io.print_line(f"while let {second}");
+        io.println(f"while let {second}");
     }
 };
 ```
@@ -40480,10 +40480,10 @@ const ROOT: TreeNode = .{ value = 1, left = .some(&BRANCH_TWO), right = .some(&L
 const main := fn() {
     let mut total: u32 = 0;
     for node in ROOT {
-        io.print_line(f"node {node.value}");
+        io.println(f"node {node.value}");
         total += node.value;
     }
-    io.print_line(f"total {total}");
+    io.println(f"total {total}");
 };
 ```
 ```expected
@@ -40520,10 +40520,10 @@ const main := fn() {
         steps += 1;
     }
     if steps == 3 {
-        io.print_line("3 steps");
+        io.println("3 steps");
     }
     if total == 3 {
-        io.print_line("0 + 1 + 2 = 3");
+        io.println("0 + 1 + 2 = 3");
     }
 };
 ```
@@ -40595,7 +40595,7 @@ const Slice.wounded_health := fn(entities: Slice(*Entity), threshold: u32) -> u3
 
 const main := fn() {
     let wounded := ROSTER[..].wounded_health(20);
-    io.print_line(f"wounded: {wounded}");
+    io.println(f"wounded: {wounded}");
 };
 ```
 ```expected
@@ -40639,8 +40639,8 @@ const main := fn() {
             looped += entity.health;
         }
     }
-    io.print_line(f"piped: {piped}");
-    io.print_line(f"looped: {looped}");
+    io.println(f"piped: {piped}");
+    io.println(f"looped: {looped}");
 };
 ```
 ```expected
@@ -40675,7 +40675,7 @@ const ROSTER: Entity[_] = .{
 
 const main := fn() {
     for (place, entity) in ROSTER[..] |> iter.enumerate() {
-        io.print_line(f"{place}: {entity.name}");
+        io.println(f"{place}: {entity.name}");
     }
 };
 ```
@@ -40712,15 +40712,15 @@ const ROSTER: Entity[_] = .{
 
 const main := fn() {
     let healthy := ROSTER[..] |> iter.filter(fn(entity) entity.health > 10) |> iter.count();
-    io.print_line(f"healthy: {healthy}");
+    io.println(f"healthy: {healthy}");
     if ROSTER[..] |> iter.any(fn(entity) entity.health == 7) {
-        io.print_line("someone at 7");
+        io.println("someone at 7");
     }
     if ROSTER[..] |> iter.all(fn(entity) entity.health > 0) {
-        io.print_line("all alive");
+        io.println("all alive");
     }
     if not (ROSTER[..] |> iter.all(fn(entity) entity.health > 10)) {
-        io.print_line("not all above 10");
+        io.println("not all above 10");
     }
 };
 ```
@@ -40752,9 +40752,9 @@ const main := fn() {
     let product := start..end |> iter.product();
     let low := (start..end |> iter.min()).or(0);
     let high := (start..end |> iter.max()).or(0);
-    io.print_line(f"sum {total}, product {product}, min {low}, max {high}");
+    io.println(f"sum {total}, product {product}, min {low}, max {high}");
     let empty := (end..end |> iter.max()).or(0);
-    io.print_line(f"max of empty {empty}");
+    io.println(f"max of empty {empty}");
 };
 ```
 ```expected
@@ -40789,13 +40789,13 @@ const ROSTER: Entity[_] = .{
 
 const main := fn() {
     if let .some(weak) := ROSTER[..] |> iter.find(fn(entity) entity.health < 10) {
-        io.print_line(f"weakest: {weak.name}");
+        io.println(f"weakest: {weak.name}");
     }
     if let .some(at) := ROSTER[..] |> iter.position(fn(entity) entity.health == 40) {
-        io.print_line(f"strong at {at}");
+        io.println(f"strong at {at}");
     }
     if ROSTER[..] |> iter.find(fn(entity) entity.health > 100) is .none {
-        io.print_line("nobody above 100");
+        io.println("nobody above 100");
     }
 };
 ```
@@ -40822,13 +40822,13 @@ const iter := scope "std/iter";
 const main := fn() {
     let values: u32[5] = .{ 5, 3, 9, 1, 7 };
     let middle := 0..10 |> iter.skip(2) |> iter.take(3) |> iter.sum();
-    io.print_line(f"2 + 3 + 4 = {middle}");
+    io.println(f"2 + 3 + 4 = {middle}");
     let leading := values[..] |> iter.take_while(fn(value) value < 9) |> iter.count();
-    io.print_line(f"before the 9: {leading}");
+    io.println(f"before the 9: {leading}");
     let trailing := values[..] |> iter.skip_while(fn(value) value < 9) |> iter.count();
-    io.print_line(f"from the 9: {trailing}");
+    io.println(f"from the 9: {trailing}");
     let none := values[..] |> iter.take(0) |> iter.count();
-    io.print_line(f"take 0: {none}");
+    io.println(f"take 0: {none}");
 };
 ```
 ```expected
@@ -40855,15 +40855,15 @@ const iter := scope "std/iter";
 const main := fn() {
     let mut pulled: u32 = 0;
     let taken := 0..10 |> iter.map(fn[mut pulled](value: u32) -> u32 { pulled += 1; return value; }) |> iter.take(3) |> iter.sum();
-    io.print_line(f"sum {taken} pulled {pulled}");
+    io.println(f"sum {taken} pulled {pulled}");
     pulled = 0;
     let .some(found) := 0..10 |> iter.map(fn[mut pulled](value: u32) -> u32 { pulled += 1; return value; }) |> iter.find(fn(value) value == 4) else {
         return;
     };
-    io.print_line(f"found {found} pulled {pulled}");
+    io.println(f"found {found} pulled {pulled}");
     pulled = 0;
     let kept := 0..10 |> iter.map(fn[mut pulled](value: u32) -> u32 { pulled += 1; return value; }) |> iter.take_while(fn(value) value < 2) |> iter.count();
-    io.print_line(f"kept {kept} pulled {pulled}");
+    io.println(f"kept {kept} pulled {pulled}");
 };
 ```
 ```expected
@@ -40892,10 +40892,10 @@ const main := fn() {
     let more: u32[2] = .{ 10, 20 };
     for value in values[..] |> iter.reverse() {
         let shown: u32 = value;
-        io.print_line(f"{shown}");
+        io.println(f"{shown}");
     }
     let total := values[..] |> iter.chain(more[..]) |> iter.sum();
-    io.print_line(f"chained sum {total}");
+    io.println(f"chained sum {total}");
 };
 ```
 ```expected
@@ -40926,9 +40926,9 @@ const main := fn() {
         calls += 1;
         return value * 2;
     });
-    io.print_line(f"calls before: {calls}");
+    io.println(f"calls before: {calls}");
     let total := doubled |> iter.sum();
-    io.print_line(f"total {total}, calls after: {calls}");
+    io.println(f"total {total}, calls after: {calls}");
 };
 ```
 ```expected
@@ -40981,7 +40981,7 @@ const main := fn() {
     let value: Element = 7;
     let check: u32 = value;
     if check == 7 {
-        io.print_line("Item is u32");
+        io.println("Item is u32");
     }
 };
 ```
@@ -41013,7 +41013,7 @@ const scale := fn(value: u32, factor: u32) -> u32 {
 const main := fn() {
     let start: u32 = 5;
     let result := start |> add(3) |> scale(10) |> add(1);
-    io.print_line(f"result {result}");
+    io.println(f"result {result}");
 };
 ```
 ```expected
@@ -41037,7 +41037,7 @@ const util := scope "lib/util";
 const main := fn() {
     let start: u32 = 4;
     let result := start |> util.square |> util.add(1);
-    io.print_line(f"result {result}");
+    io.println(f"result {result}");
 };
 ```
 ```nya path=lib/util.nl
@@ -41073,7 +41073,7 @@ const main := fn() {
     let values: u32[4] = .{ 1, 2, 3, 4 };
     let bare := values[..] |> iter.count;
     let called := values[..] |> iter.count();
-    io.print_line(f"bare {bare}, called {called}");
+    io.println(f"bare {bare}, called {called}");
 };
 ```
 ```expected
@@ -41098,14 +41098,14 @@ const main := fn() {
     let values: u32[3] = .{ 4, 8, 6 };
     let nothing: Slice(*u32) = .{};
     if nothing |> iter.count() == 0 {
-        io.print_line("empty counts 0");
+        io.println("empty counts 0");
     }
     if values[..] |> iter.count() == 3 {
-        io.print_line("values count 3");
+        io.println("values count 3");
     }
     if let .some(best) := values[..] |> iter.max() {
         if best == 8 {
-            io.print_line("max 8");
+            io.println("max 8");
         }
     }
 };
@@ -41143,13 +41143,13 @@ const quarter := fn(value: u32) -> ?u32 {
 
 const main := fn() {
     if quarter(12).or(0) == 3 {
-        io.print_line("quarter of 12 is 3");
+        io.println("quarter of 12 is 3");
     }
     if quarter(6) is .none {
-        io.print_line("6 has no quarter");
+        io.println("6 has no quarter");
     }
     if quarter(5) is .none {
-        io.print_line("5 has no half");
+        io.println("5 has no half");
     }
 };
 ```
@@ -41186,10 +41186,10 @@ const ratio := fn(value: u32, first: u32, second: u32) -> ?u32 {
 
 const main := fn() {
     if ratio(100, 5, 4).or(0) == 5 {
-        io.print_line("100 / 5 / 4 = 5");
+        io.println("100 / 5 / 4 = 5");
     }
     if ratio(100, 0, 4) is .none {
-        io.print_line("stopped at the first zero");
+        io.println("stopped at the first zero");
     }
 };
 ```
@@ -41236,11 +41236,11 @@ const io := scope "std/io";
 
 const describe := fn(value: u32) {
     if value == 0 {
-        io.print_line("zero");
+        io.println("zero");
     } else if value < 10 {
-        io.print_line("small");
+        io.println("small");
     } else {
-        io.print_line("large");
+        io.println("large");
     }
 };
 
@@ -41277,22 +41277,22 @@ const touch := fn(calls: *mut u32) -> b8 {
 const main := fn() {
     let mut calls: u32 = 0;
     if false and touch(&mut calls) {
-        io.print_line("never");
+        io.println("never");
     }
     if true or touch(&mut calls) {
-        io.print_line("or took the left");
+        io.println("or took the left");
     }
     if calls == 0 {
-        io.print_line("right ran 0 times");
+        io.println("right ran 0 times");
     }
     if true and touch(&mut calls) {
-        io.print_line("and ran the right");
+        io.println("and ran the right");
     }
     if false or touch(&mut calls) {
-        io.print_line("or ran the right");
+        io.println("or ran the right");
     }
     if calls == 2 {
-        io.print_line("right ran 2 times");
+        io.println("right ran 2 times");
     }
 };
 ```
@@ -41329,7 +41329,7 @@ const main := fn() {
         count += 1;
     }
     if checks == 4 {
-        io.print_line("condition ran 4 times");
+        io.println("condition ran 4 times");
     }
 };
 ```
@@ -41364,7 +41364,7 @@ const main := fn() {
         total += step;
     }
     if total == 4 {
-        io.print_line("total 4");
+        io.println("total 4");
     }
 };
 ```
@@ -41393,7 +41393,7 @@ const Point := struct {
 
 const main := fn() {
     unroll for field in meta.fields(Point) {
-        io.print_line(field.name);
+        io.println(field.name);
     }
 };
 ```
@@ -41458,17 +41458,17 @@ const main := fn() {
     for item in INVENTORY[..] {
         value += item.stock * item.price;
     }
-    io.print_line(f"stock value {value}");
+    io.println(f"stock value {value}");
     let units := INVENTORY[..] |> iter.map(fn(item) item.stock) |> iter.sum();
-    io.print_line(f"units {units}");
+    io.println(f"units {units}");
     if let .some(empty) := INVENTORY[..] |> iter.find(fn(item) item.stock == 0) {
-        io.print_line(f"out of stock: {empty.name}");
+        io.println(f"out of stock: {empty.name}");
     }
     for:listing (place, item) in INVENTORY[..] |> iter.enumerate() {
         if item.stock < 10 {
             continue listing;
         }
-        io.print_line(f"{place} {item.name}");
+        io.println(f"{place} {item.name}");
     }
 };
 ```
@@ -41527,10 +41527,10 @@ const main := fn() {
         }
     }
     if floors == 7 {
-        io.print_line("7 floor tiles");
+        io.println("7 floor tiles");
     }
     if most == 3 {
-        io.print_line("most walls around a floor: 3");
+        io.println("most walls around a floor: 3");
     }
 };
 ```
@@ -41574,7 +41574,7 @@ const main := fn() {
     sort(values[..]);
     for value in values[..] {
         let shown: u32 = value;
-        io.print_line(f"{shown}");
+        io.println(f"{shown}");
     }
 };
 ```
@@ -41610,7 +41610,7 @@ const main := fn() -> Result(void, error.Error) {
     let first := slots[0];
     let second := slots[1];
     if first == 7 and second == 0 {
-        io.print_line("never");
+        io.println("never");
     }
 };
 ```
@@ -41649,7 +41649,7 @@ const main := fn() -> Result(void, error.Error) {
         }
     }
     if values.items.count == 65 {
-        io.print_line("65 values");
+        io.println("65 values");
     }
 };
 ```
@@ -41681,7 +41681,7 @@ const main := fn() {
         }
     }
     if set == 1 and not seen[0] {
-        io.print_line("only bit 5 set");
+        io.println("only bit 5 set");
     }
 };
 ```
@@ -41707,7 +41707,7 @@ const main := fn() {
     let fixed: u32[5] = .{ 5, 3, 9, 1, 7 };
     let middle := fixed[1..=3];
     if middle.count == 3 and middle[0] == 3 and middle[2] == 1 {
-        io.print_line("1..=3 holds 3");
+        io.println("1..=3 holds 3");
     }
 };
 ```
@@ -41739,9 +41739,9 @@ const main := fn() -> Result(void, error.Error) {
     defer tiny.destroy();
     let values: u64[4] = .{ 1, 2, 3, 4 };
     let kept := (values[..] |> iter.filter(fn(value) value > 1) |> iter.collect(&mut memory))!;
-    io.print_line(f"{kept.count}");
+    io.println(f"{kept.count}");
     if let .error(_) := values[..] |> iter.collect(&mut tiny) {
-        io.print_line("tiny is full");
+        io.println("tiny is full");
     }
 };
 ```
@@ -41774,7 +41774,7 @@ const (again _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
 
 const main := fn() {
     again "x" {
-        io.print_line("x");
+        io.println("x");
     }
 };
 ```
@@ -41799,7 +41799,7 @@ const .{ io, meta } := scope "std";
 const main := fn() {
     let mut seen: b1[8] = .{};
     seen[3] = true;
-    io.print_line(f"{meta.storage_bit(&seen.items, 3)} {meta.storage_bit(&seen.items, 2)}");
+    io.println(f"{meta.storage_bit(&seen.items, 3)} {meta.storage_bit(&seen.items, 2)}");
 };
 ```
 ```expected
@@ -41831,14 +41831,14 @@ const main := fn() {
     let windows := values[..] |> iter.windows(4) |> iter.count();
     let stepped := values[..] |> iter.step(2) |> iter.count();
     let total := values[..] |> iter.fold(u32.(0), fn(total, value) total + value);
-    io.print_line(f"{chunks} {windows} {stepped} {total}");
+    io.println(f"{chunks} {windows} {stepped} {total}");
     let empty: Slice(*u32) = .{};
     if (empty |> iter.reduce(fn(total, value) total + value)) is .none {
-        io.print_line("empty reduce");
+        io.println("empty reduce");
     }
     let racers: Racer[3] = .{ .{ name = "ada", lap = 7 }, .{ name = "bo", lap = 5 }, .{ name = "cy", lap = 5 } };
     if let .some(fastest) := racers[..] |> iter.min_by(fn(racer) racer.lap) {
-        io.print_line(fastest.name);
+        io.println(fastest.name);
     }
 };
 ```
@@ -41870,10 +41870,10 @@ const main := fn() -> Result(void, error.Error) {
     let ants := counts["ant"].or(0);
     let bees := counts["bee"].or(0);
     let dogs := counts["dog"].or(0);
-    io.print_line(f"{ants} {bees} {dogs}");
+    io.println(f"{ants} {bees} {dogs}");
     let groups := (words[..] |> iter.group(&mut memory, fn(word) word.count))!;
     for (length, members) in groups {
-        io.print_line(f"{*length}: {members.count}");
+        io.println(f"{*length}: {members.count}");
     }
 };
 ```
@@ -41915,7 +41915,7 @@ const main := fn() -> Result(void, error.Error) {
     for (_, _) in enemies {
         left += 1;
     }
-    io.print_line(f"{enemies.get(alive).health} {left}");
+    io.println(f"{enemies.get(alive).health} {left}");
 };
 ```
 ```expected
@@ -41946,7 +41946,7 @@ const main := fn() -> Result(void, error.Error) {
         }
     }
     let second := scores.insert(7)!;
-    io.print_line(f"{second.slot == first.slot} {second.generation > first.generation} {scores[second]}");
+    io.println(f"{second.slot == first.slot} {second.generation > first.generation} {scores[second]}");
 };
 ```
 ```expected
@@ -41989,7 +41989,7 @@ const CountdownWalk.next := fn(walk: *mut CountdownWalk) -> ?u32 {
 };
 
 const CountdownWalk.end := fn(walk: *mut CountdownWalk) {
-    io.print_line(f"end at {walk.left}");
+    io.println(f"end at {walk.left}");
 };
 
 const THREE: Countdown = .{ from = 3 };
@@ -42013,7 +42013,7 @@ const taken := fn(found: ?u32) -> ?u32 {
 
 const main := fn() {
     for step in THREE {
-        io.print_line(f"step {step}");
+        io.println(f"step {step}");
     }
     for step in THREE {
         if step == 2 {
@@ -42022,16 +42022,16 @@ const main := fn() {
     }
     for round in 0..2 {
         for _ in THREE {
-            defer io.print_line("body");
+            defer io.println("body");
             continue round;
         }
     }
     let even := first_even();
-    io.print_line(f"even {even}");
+    io.println(f"even {even}");
     if let .some(value) := taken(.none) {
-        io.print_line(f"taken {value}");
+        io.println(f"taken {value}");
     } else {
-        io.print_line("none taken");
+        io.println("none taken");
     }
 };
 ```
@@ -42075,7 +42075,7 @@ const triangle := fn(count: u64, total: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{triangle(1000000, 0)}");
+    io.println(f"{triangle(1000000, 0)}");
 };
 ```
 ```expected
@@ -42116,7 +42116,7 @@ const CountdownWalk.next := fn(walk: *mut CountdownWalk) -> ?u32 {
 };
 
 const CountdownWalk.end := fn(walk: *mut CountdownWalk) {
-    io.print_line(f"end at {walk.left}");
+    io.println(f"end at {walk.left}");
 };
 
 const THREE: Countdown = .{ from = 3 };
@@ -42132,7 +42132,7 @@ const total_of := fn(count: u32, total: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{total_of(3, 0)}");
+    io.println(f"{total_of(3, 0)}");
 };
 ```
 ```expected
@@ -42159,7 +42159,7 @@ const QUEUE_BYTES := QUEUE_COUNT_MAX * 16 + 8;
 const main := fn() {
     let small: u8 = QUEUE_COUNT_MAX;
     let wide: u64 = QUEUE_BYTES;
-    io.print_line(f"{small} {wide}");
+    io.println(f"{small} {wide}");
 };
 ```
 ```expected
@@ -42184,7 +42184,7 @@ const NEGATIVE_REMAINDER := -7 % 2;
 const EXACT_HALVES := 7 / 2.0;
 
 const main := fn() {
-    io.print_line(f"{SEVEN_HALVES} {NEGATIVE_HALVES} {REMAINDER} {NEGATIVE_REMAINDER} {EXACT_HALVES}");
+    io.println(f"{SEVEN_HALVES} {NEGATIVE_HALVES} {REMAINDER} {NEGATIVE_REMAINDER} {EXACT_HALVES}");
 };
 ```
 ```expected
@@ -42211,9 +42211,9 @@ const main := fn() {
     let left: f64 = 0.1;
     let right: f64 = 0.2;
     let runtime_sum := left + right;
-    io.print_line(f"{EXACT_SUM}");
-    io.print_line(f"{runtime_sum}");
-    io.print_line(f"{THIRD}");
+    io.println(f"{EXACT_SUM}");
+    io.println(f"{runtime_sum}");
+    io.println(f"{THIRD}");
 };
 ```
 ```expected
@@ -42242,7 +42242,7 @@ const SHIFTED_RIGHT := 1024 >> 3;
 
 const main := fn() {
     let byte: u8 = ALL_ONES & 0xFF;
-    io.print_line(f"{ALL_ONES} {LOW_BYTE} {UNION} {DIFFERENCE} {SHIFTED_LEFT} {SHIFTED_RIGHT} {byte}");
+    io.println(f"{ALL_ONES} {LOW_BYTE} {UNION} {DIFFERENCE} {SHIFTED_LEFT} {SHIFTED_RIGHT} {byte}");
 };
 ```
 ```expected
@@ -42268,7 +42268,7 @@ const NEITHER := not (LIMIT >= 100);
 
 const main := fn() {
     assert READY;
-    io.print_line(f"{READY} {EITHER} {NEITHER} {LIMIT != 64}");
+    io.println(f"{READY} {EITHER} {NEITHER} {LIMIT != 64}");
 };
 ```
 ```expected
@@ -42362,7 +42362,7 @@ const WIDE := 1 << 65000;
 const BACK := WIDE >> 64990;
 
 const main := fn() {
-    io.print_line(f"{BACK}");
+    io.println(f"{BACK}");
 };
 ```
 ```expected
@@ -42405,7 +42405,7 @@ const RATIO := LARGE / 1e29999;
 
 const main := fn() {
     let ratio: f64 = RATIO;
-    io.print_line(f"{ratio}");
+    io.println(f"{ratio}");
 };
 ```
 ```expected
@@ -42499,8 +42499,8 @@ const main := fn() {
     let zero: u8 = 0;
     let unsigned_max: u64 = 18446744073709551615;
     let signed_min: s64 = -9223372036854775808;
-    io.print_line(f"{low} {high} {byte_max} {zero}");
-    io.print_line(f"{unsigned_max} {signed_min}");
+    io.println(f"{low} {high} {byte_max} {zero}");
+    io.println(f"{unsigned_max} {signed_min}");
 };
 ```
 ```expected
@@ -42560,7 +42560,7 @@ const main := fn() {
     let offset_check: s32 = offset;
     let ratio_check: f64 = ratio;
     let letter_check: char = letter;
-    io.print_line(f"{offset_check} {ratio_check} {letter_check}");
+    io.println(f"{offset_check} {ratio_check} {letter_check}");
 };
 ```
 ```expected
@@ -42618,7 +42618,7 @@ const main := fn() {
         frames += 1;
         last = step;
     }
-    io.print_line(f"{frames} {last}");
+    io.println(f"{frames} {last}");
 };
 ```
 ```expected
@@ -42662,7 +42662,7 @@ const main := fn() {
     for value in u32.(0)..4 {
         total += value;
     }
-    io.print_line(f"{total}");
+    io.println(f"{total}");
 };
 ```
 ```expected
@@ -42685,7 +42685,7 @@ const TWO: u8 = 2.0;
 const HEX_BYTE: u8 = 0x1p7;
 
 const main := fn() {
-    io.print_line(f"{NS} {TWO} {HEX_BYTE}");
+    io.println(f"{NS} {TWO} {HEX_BYTE}");
 };
 ```
 ```expected
@@ -42759,7 +42759,7 @@ const math := scope "std/math";
 const main := fn() {
     let root := math.sqrt(2.0);
     let check: f64 = root;
-    io.print_line(f"{check}");
+    io.println(f"{check}");
 };
 ```
 ```expected
@@ -42784,7 +42784,7 @@ const main := fn() {
     let price := Money(Euro).(250);
     let doubled := price * 2;
     let raised: Money(Euro) = doubled + 100;
-    io.print_line(f"{s64.(raised)}");
+    io.println(f"{s64.(raised)}");
 };
 ```
 ```expected
@@ -42825,7 +42825,7 @@ const Celsius := distinct s32 requires value <= 60;
 const main := fn() {
     let room: Celsius = 21;
     let bound: Celsius = 60;
-    io.print_line(f"{s32.(room)} {s32.(bound)}");
+    io.println(f"{s32.(room)} {s32.(bound)}");
 };
 ```
 ```expected
@@ -42852,7 +42852,7 @@ const main := fn() {
     let wrapped := top +% 1;
     let plain := pick_second(1, 2);
     let plain_check: s32 = plain;
-    io.print_line(f"{wrapped} {plain_check}");
+    io.println(f"{wrapped} {plain_check}");
 };
 ```
 ```expected
@@ -42919,7 +42919,7 @@ requires T: Integer
 const main := fn() {
     let small := add_one(u8.(41));
     let wide := add_one(u64.(9));
-    io.print_line(f"{small} {wide}");
+    io.println(f"{small} {wide}");
 };
 ```
 ```expected
@@ -42948,15 +42948,15 @@ const MIXED := -0.0 + 0.0;
 const CANCELLED := 1.0 - 1.0;
 
 const main := fn() {
-    io.print_line(f"{NEGATIVE_ZERO}");
-    io.print_line(f"{FLIPPED_BACK}");
-    io.print_line(f"{PRODUCT}");
-    io.print_line(f"{SCALED}");
-    io.print_line(f"{QUOTIENT}");
-    io.print_line(f"{BOTH_NEGATIVE}");
-    io.print_line(f"{DIFFERENCE}");
-    io.print_line(f"{MIXED}");
-    io.print_line(f"{CANCELLED}");
+    io.println(f"{NEGATIVE_ZERO}");
+    io.println(f"{FLIPPED_BACK}");
+    io.println(f"{PRODUCT}");
+    io.println(f"{SCALED}");
+    io.println(f"{QUOTIENT}");
+    io.println(f"{BOTH_NEGATIVE}");
+    io.println(f"{DIFFERENCE}");
+    io.println(f"{MIXED}");
+    io.println(f"{CANCELLED}");
 };
 ```
 ```expected
@@ -42989,7 +42989,7 @@ const INTEGER_ZERO := -0;
 
 const main := fn() {
     let as_float: f64 = -0;
-    io.print_line(f"{EQUAL} {LESS} {AS_INTEGER} {INTEGER_ZERO} {as_float}");
+    io.println(f"{EQUAL} {LESS} {AS_INTEGER} {INTEGER_ZERO} {as_float}");
 };
 ```
 ```expected
@@ -43008,8 +43008,8 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"{1_000_000} {0xFF_FF} {0o755} {0b1010} {0} {0x0}");
-    io.print_line(f"{1.5} {1e9} {2.5e-3} {0x1.8p3} {0x1p-2}");
+    io.println(f"{1_000_000} {0xFF_FF} {0o755} {0b1010} {0} {0x0}");
+    io.println(f"{1.5} {1e9} {2.5e-3} {0x1.8p3} {0x1p-2}");
 };
 ```
 ```expected
@@ -43033,7 +43033,7 @@ const main := fn() {
     let rounded: f32 = 16777217.0;
     let exact: f32 = 16777216;
     let underflow: f32 = 1e-50;
-    io.print_line(f"{tenth} {rounded} {exact} {underflow}");
+    io.println(f"{tenth} {rounded} {exact} {underflow}");
 };
 ```
 ```expected
@@ -43288,7 +43288,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let value: u32 = 0x1e5;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
 };
 ```
 ```expected
@@ -43314,7 +43314,7 @@ const main := fn() {
     let pair := (1, (2, 3));
     let inner := pair.1.1;
     let first := pair.0;
-    io.print_line(f"{total} {inner} {first}");
+    io.println(f"{total} {inner} {first}");
 };
 ```
 ```expected
@@ -43354,7 +43354,7 @@ const main := fn() {
     let byte: u8 = 'a';
     let wide: u32 = '\u{1F600}';
     let typed: char = 'z';
-    io.print_line(f"{letter} {byte} {wide} {typed}");
+    io.println(f"{letter} {byte} {wide} {typed}");
 };
 ```
 ```expected
@@ -43381,7 +43381,7 @@ const main := fn() {
     let double_quote: u32 = '\"';
     let delete: u32 = '\x7F';
     let smile: u32 = '\u{1F600}';
-    io.print_line(f"{newline} {tab} {nul} {backslash} {apostrophe} {double_quote} {delete} {smile}");
+    io.println(f"{newline} {tab} {nul} {backslash} {apostrophe} {double_quote} {delete} {smile}");
 };
 ```
 ```expected
@@ -43507,7 +43507,7 @@ const DIGIT_SEVEN := '7' - '0';
 
 const main := fn() {
     let as_byte: u8 = 'a' + 1;
-    io.print_line(f"{NEXT} {SPAN} {DIGIT_SEVEN} {as_byte}");
+    io.println(f"{NEXT} {SPAN} {DIGIT_SEVEN} {as_byte}");
 };
 ```
 ```expected
@@ -43546,7 +43546,7 @@ const main := fn() {
     let flag_check: b8 = flag;
     let packed: b1 = false;
     let widened: b8 = packed;
-    io.print_line(f"{flag_check} {packed} {widened}");
+    io.println(f"{flag_check} {packed} {widened}");
 };
 ```
 ```expected
@@ -43575,7 +43575,7 @@ const main := fn() {
     let is_visible: b8 = true;
     let mut flags: Flags = .{ visible = false, solid = true };
     flags.visible = is_visible;
-    io.print_line(f"{flags.visible} {flags.solid}");
+    io.println(f"{flags.visible} {flags.solid}");
 };
 ```
 ```expected
@@ -43598,7 +43598,7 @@ const meta := scope "std/meta";
 const Marker := struct {};
 
 const greet := fn() {
-    io.print_line("hi");
+    io.println("hi");
 };
 
 const main := fn() {
@@ -43607,7 +43607,7 @@ const main := fn() {
     let marker: Marker = .{};
     assert meta.size_of(void) == 0;
     assert meta.size_of(Marker) == 0;
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -43690,7 +43690,7 @@ const main := fn() {
     let declared: Size = .{ width = 3, height = 4 };
     let frame: Frame = .{ inner = .{ width = 5, height = 2 }, border = 1 };
     let from_return := unit();
-    io.print_line(f"{area(declared)} {area(.{ width = 5, height = 6 })} {area(frame.inner)} {area(from_return)}");
+    io.println(f"{area(declared)} {area(.{ width = 5, height = 6 })} {area(frame.inner)} {area(from_return)}");
 };
 ```
 ```expected
@@ -43715,7 +43715,7 @@ const main := fn() {
     let height: u32 = 3;
     let size: Size = .{ width, height };
     let tall: Size = .{ width, height = 9 };
-    io.print_line(f"{size.width}x{size.height} {tall.width}x{tall.height}");
+    io.println(f"{size.width}x{size.height} {tall.width}x{tall.height}");
 };
 ```
 ```expected
@@ -43742,7 +43742,7 @@ const Point.sum := fn(point: *Point) -> s32 {
 const main := fn() {
     let total := Point.{ x = 3, y = 4 }.sum();
     let inferred := Point.{ x = -1, y = 10 };
-    io.print_line(f"{total} {inferred.sum()}");
+    io.println(f"{total} {inferred.sum()}");
 };
 ```
 ```expected
@@ -43815,7 +43815,7 @@ const opposite := fn(direction: Direction) -> Direction {
 const main := fn() {
     let heading: Direction = .north;
     let back := opposite(heading);
-    io.print_line(f"{heading:?} {back:?} {opposite(.east):?}");
+    io.println(f"{heading:?} {back:?} {opposite(.east):?}");
 };
 ```
 ```expected
@@ -43915,8 +43915,8 @@ const main := fn() {
     let grunt: Entity = .{ transform = .{ position = .{ 4, 0, 2 } }, name = "grunt" };
     let target := &mut player.health;
     *target -= 30;
-    io.print_line(f"{player.name}: {player.health}");
-    io.print_line(f"{grunt.name}: {grunt.health}");
+    io.println(f"{player.name}: {player.health}");
+    io.println(f"{grunt.name}: {grunt.health}");
 };
 ```
 ```expected
@@ -43974,10 +43974,10 @@ const main := fn() {
     let round: Shape = .circle(.{ radius = 2 });
     let box: Shape = .rectangle(.{ width = 3, height = 4 });
     let dot: Shape = .point;
-    io.print_line(round.name());
-    io.print_line(box.name());
-    io.print_line(dot.name());
-    io.print_line(Shape.circle(.{ radius = 1 }).name());
+    io.println(round.name());
+    io.println(box.name());
+    io.println(dot.name());
+    io.println(Shape.circle(.{ radius = 1 }).name());
 };
 ```
 ```expected
@@ -44017,11 +44017,11 @@ const describe := fn(shape: Shape) -> String {
 };
 
 const main := fn() {
-    io.print_line(describe(build(Shape.circle, 5)));
+    io.println(describe(build(Shape.circle, 5)));
     let empty := Option(u32).none;
     switch empty {
-        case .some(_) { io.print_line("some"); }
-        case .none { io.print_line("none"); }
+        case .some(_) { io.println("some"); }
+        case .none { io.println("none"); }
     }
 };
 ```
@@ -44095,8 +44095,8 @@ const Account := struct {
 const main := fn() {
     let account: Account = .{ owner = "ana", bound = 500 };
     let rich: Account = .{ bound = 0, owner = "bo", balance = 90 };
-    io.print_line(f"{account.owner} {account.balance} {account.bound}");
-    io.print_line(f"{rich.owner} {rich.balance} {rich.bound}");
+    io.println(f"{account.owner} {account.balance} {account.bound}");
+    io.println(f"{rich.owner} {rich.balance} {rich.bound}");
 };
 ```
 ```expected
@@ -44145,8 +44145,8 @@ const CONFIG := file.embed("config.nc");
 
 const main := fn() {
     switch text.from_utf8(CONFIG) {
-        case .value(content) { io.print_line(content); }
-        case .error(_) { io.print_line("not text"); }
+        case .value(content) { io.println(content); }
+        case .error(_) { io.println("not text"); }
     }
 };
 ```
@@ -44171,7 +44171,7 @@ const io := scope "std/io";
 const assets := scope "lib/assets";
 
 const main := fn() {
-    io.print_line(assets.greeting());
+    io.println(assets.greeting());
 };
 ```
 ```nya path=lib/assets.nl
@@ -44258,9 +44258,9 @@ const raw := fn($text: String) -> String {
 };
 
 const main := fn() {
-    io.print_line(raw"a\nb");
-    io.print_line(raw"say \"hi\"");
-    io.print_line(raw"{not a hole}");
+    io.println(raw"a\nb");
+    io.println(raw"say \"hi\"");
+    io.println(raw"{not a hole}");
 };
 ```
 ```expected
@@ -44288,7 +44288,7 @@ const WORD_LENGTH := length"four";
 
 const main := fn() {
     assert WORD_LENGTH == 4;
-    io.print_line(f"{WORD_LENGTH}");
+    io.println(f"{WORD_LENGTH}");
 };
 ```
 ```expected
@@ -44325,7 +44325,7 @@ const io := scope "std/io";
 const main := fn() {
     let visits: u32 = 3;
     let name := "{visits}";
-    io.print_line(f"hello {name}, visits {visits}");
+    io.println(f"hello {name}, visits {visits}");
 };
 ```
 ```expected
@@ -44345,7 +44345,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let count: u32 = 3;
-    io.print_line(f"set {{ {count} items");
+    io.println(f"set {{ {count} items");
 };
 ```
 ```expected
@@ -44377,7 +44377,7 @@ const main := fn() {
     for slot in slots {
         total += slot.hits;
     }
-    io.print_line(f"{total}");
+    io.println(f"{total}");
 };
 ```
 ```expected
@@ -44407,7 +44407,7 @@ const main := fn() {
     let primes: u32[4] = .{ 2, 3, 5, 7 };
     let constant_list: Slice(*u32) = .{ 1, 1, 2, 3, 5 };
     let empty: Slice(*u32) = .{};
-    io.print_line(f"{sum(primes[..])} {sum(constant_list)} {sum(empty)} {empty.count}");
+    io.println(f"{sum(primes[..])} {sum(constant_list)} {sum(empty)} {empty.count}");
 };
 ```
 ```expected
@@ -44449,10 +44449,10 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("tab:\tend");
-    io.print_line("quote: \" apostrophe: \' backslash: \\");
-    io.print_line("\u{41}\u{42}\u{43}");
-    io.print_line("two\nlines");
+    io.println("tab:\tend");
+    io.println("quote: \" apostrophe: \' backslash: \\");
+    io.println("\u{41}\u{42}\u{43}");
+    io.println("two\nlines");
 };
 ```
 ```expected
@@ -44556,7 +44556,7 @@ const main := fn() {
         characters += 1;
     }
     let empty := "";
-    io.print_line(f"{word.count} {characters} {empty.count} {word.bytes().count}");
+    io.println(f"{word.count} {characters} {empty.count} {word.bytes().count}");
 };
 ```
 ```expected
@@ -44578,8 +44578,8 @@ const main := fn() {
     let line := "hello world";
     let middle := line[2..5];
     let byte := line.bytes()[2];
-    io.print_line(middle);
-    io.print_line(f"{byte} {middle.count}");
+    io.println(middle);
+    io.println(f"{byte} {middle.count}");
 };
 ```
 ```expected
@@ -44603,10 +44603,10 @@ const prefix := fn(word: String, end: u64) -> String {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let word := "h\u{E9}llo";
-    io.print_line(prefix(word, 2));
-    io.print_line("after");
+    io.println(prefix(word, 2));
+    io.println("after");
 };
 ```
 ```expected
@@ -44648,8 +44648,8 @@ const text := scope "std/text";
 
 const report := fn(bytes: Slice(*u8)) {
     switch text.from_utf8(bytes) {
-        case .value(content) { io.print_line(f"valid: {content}"); }
-        case .error(.invalid_utf8(offset)) { io.print_line(f"invalid at {offset}"); }
+        case .value(content) { io.println(f"valid: {content}"); }
+        case .error(.invalid_utf8(offset)) { io.println(f"invalid at {offset}"); }
     }
 };
 
@@ -44688,8 +44688,8 @@ const text := scope "std/text";
 
 const main := fn() {
     switch text.from_c("from a pointer") {
-        case .value(content) { io.print_line(f"{content} {content.count}"); }
-        case .error(_) { io.print_line("invalid"); }
+        case .value(content) { io.println(f"{content} {content.count}"); }
+        case .error(_) { io.println("invalid"); }
     }
 };
 ```
@@ -44712,17 +44712,17 @@ const text := scope "std/text";
 const main := fn() {
     let haystack := "hello world";
     if let .some(index) := text.find(haystack, "o") {
-        io.print_line(f"o at {index}");
+        io.println(f"o at {index}");
     }
     if let .some(index) := text.find(haystack, "xyz") {
-        io.print_line(f"xyz at {index}");
+        io.println(f"xyz at {index}");
     } else {
-        io.print_line("xyz missing");
+        io.println("xyz missing");
     }
     let has_middle := text.contains(haystack, "lo w");
     let starts := text.starts_with(haystack, "hell");
     let ends := text.ends_with(haystack, "word");
-    io.print_line(f"{has_middle} {starts} {ends}");
+    io.println(f"{has_middle} {starts} {ends}");
 };
 ```
 ```expected
@@ -44746,12 +44746,12 @@ const text := scope "std/text";
 const main := fn() {
     let haystack := "Hello hello";
     if let .some(index) := text.find_with(haystack, "HELLO", .{ ignore_ascii_case = true, from = 1 }) {
-        io.print_line(f"found at {index}");
+        io.println(f"found at {index}");
     }
     if let .some(index) := text.find_with(haystack, "HELLO", .{ ignore_ascii_case = false, from = 0 }) {
-        io.print_line(f"exact at {index}");
+        io.println(f"exact at {index}");
     } else {
-        io.print_line("no exact match");
+        io.println("no exact match");
     }
 };
 ```
@@ -44774,21 +44774,21 @@ const text := scope "std/text";
 
 const main := fn() {
     if let .some(version) := text.strip_prefix("v1.2", "v") {
-        io.print_line(version);
+        io.println(version);
     }
     if let .some(stem) := text.strip_suffix("main.nl", ".nl") {
-        io.print_line(stem);
+        io.println(stem);
     }
     if let .some(rest) := text.strip_prefix("x1.2", "v") {
-        io.print_line(rest);
+        io.println(rest);
     } else {
-        io.print_line("no prefix");
+        io.println("no prefix");
     }
     if let .some((key, value)) := text.cut("width=800", '=') {
-        io.print_line(f"{key} is {value}");
+        io.println(f"{key} is {value}");
     }
     let trimmed := text.trim("  padded  ");
-    io.print_line(f"[{trimmed}]");
+    io.println(f"[{trimmed}]");
 };
 ```
 ```expected
@@ -44813,10 +44813,10 @@ const text := scope "std/text";
 
 const main := fn() {
     for part in text.split("std.text.split", '.') {
-        io.print_line(part);
+        io.println(part);
     }
     for line in text.lines("one\ntwo\nthree") {
-        io.print_line(f"line: {line}");
+        io.println(f"line: {line}");
     }
 };
 ```
@@ -44842,9 +44842,9 @@ const io := scope "std/io";
 
 const show := fn(value: u32) {
     if let .some(character) := char.from(value) {
-        io.print_line(f"{value}: {character.value()}");
+        io.println(f"{value}: {character.value()}");
     } else {
-        io.print_line(f"{value}: none");
+        io.println(f"{value}: none");
     }
 };
 
@@ -44879,7 +44879,7 @@ const io := scope "std/io";
 
 const main := fn() {
     for letter in 'a'..='e' {
-        io.print_line(f"{letter}");
+        io.println(f"{letter}");
     }
 };
 ```
@@ -44909,7 +44909,7 @@ const main := fn() {
         count += 1;
         last = character.value();
     }
-    io.print_line(f"{count} {last}");
+    io.println(f"{count} {last}");
 };
 ```
 ```expected
@@ -44966,7 +44966,7 @@ const main := fn() {
     assert meta.size_of(?char) == 4;
     let first := 'a';
     let second := 'b';
-    io.print_line(f"{first < second} {first == second} {second >= first}");
+    io.println(f"{first < second} {first == second} {second >= first}");
 };
 ```
 ```expected
@@ -44997,7 +44997,7 @@ const line_count := fn(content: String) -> u32 {
 const main := fn() {
     let content := "one\ntwo\nthree\n";
     let lines := line_count(content);
-    io.print_line(f"{lines}");
+    io.println(f"{lines}");
 };
 ```
 ```expected
@@ -45031,7 +45031,7 @@ const main := fn() {
             }
         }
     }
-    io.print_line(f"letters {letters} digits {digits} spaces {spaces}");
+    io.println(f"letters {letters} digits {digits} spaces {spaces}");
 };
 ```
 ```expected
@@ -45063,7 +45063,7 @@ const main := fn() {
     let remove := command_code("remove");
     let empty := command_code("");
     let unknown := command_code("added");
-    io.print_line(f"{add} {remove} {empty} {unknown}");
+    io.println(f"{add} {remove} {empty} {unknown}");
 };
 ```
 ```expected
@@ -45108,8 +45108,8 @@ const main := fn() {
     let packed: b1 = false;
     let letter: char = 'k';
     let name := "nya";
-    io.print_line(f"{count} {negative} {ratio} {whole} {negative_zero} {single}");
-    io.print_line(f"{flag} {packed} {letter} {name}");
+    io.println(f"{count} {negative} {ratio} {whole} {negative_zero} {single}");
+    io.println(f"{flag} {packed} {letter} {name}");
 };
 ```
 ```expected
@@ -45133,7 +45133,7 @@ const main := fn() {
     let positive := 1.0 / zero;
     let negative := -1.0 / zero;
     let not_a_number := zero / zero;
-    io.print_line(f"{positive} {negative} {not_a_number}");
+    io.println(f"{positive} {negative} {not_a_number}");
 };
 ```
 ```expected
@@ -45152,7 +45152,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"{u64.maximum} {s64.minimum} {u8.maximum} {s8.minimum}");
+    io.println(f"{u64.maximum} {s64.minimum} {u8.maximum} {s8.minimum}");
 };
 ```
 ```expected
@@ -45175,10 +45175,10 @@ const main := fn() {
     let name := "nya";
     let pi: f64 = 3.14159;
     let width: u32 = 6;
-    io.print_line(f"[{count:>4}] [{count:<4}] [{count:^6}]");
-    io.print_line(f"[{name:<6}] [{name:^7}] [{name:*^7}] [{name:->5}]");
-    io.print_line(f"[{count:0>8x}] [{count:x}] [{pi:.2}] [{pi:>8.3}]");
-    io.print_line(f"[{count:0>{width}}]");
+    io.println(f"[{count:>4}] [{count:<4}] [{count:^6}]");
+    io.println(f"[{name:<6}] [{name:^7}] [{name:*^7}] [{name:->5}]");
+    io.println(f"[{count:0>8x}] [{count:x}] [{pi:.2}] [{pi:>8.3}]");
+    io.println(f"[{count:0>{width}}]");
 };
 ```
 ```expected
@@ -45212,10 +45212,10 @@ const main := fn() {
     let newline := '\n';
     let heading: Direction = .west;
     let point: Point = .{ x = 1, y = -2 };
-    io.print_line(f"{label:?}");
-    io.print_line(f"{letter:?} {newline:?}");
-    io.print_line(f"{heading:?}");
-    io.print_line(f"{point:?}");
+    io.println(f"{label:?}");
+    io.println(f"{letter:?} {newline:?}");
+    io.println(f"{heading:?}");
+    io.println(f"{point:?}");
 };
 ```
 ```expected
@@ -45243,7 +45243,7 @@ const square := fn(value: u32) -> u32 {
 const main := fn() {
     let ready: b8 = true;
     let side: u32 = 9;
-    io.print_line(f"ready {if ready { 1 } else { 0 }}, area {square(side)}, next {side + 1}");
+    io.println(f"ready {if ready { 1 } else { 0 }}, area {square(side)}, next {side + 1}");
 };
 ```
 ```expected
@@ -45263,13 +45263,13 @@ const io := scope "std/io";
 
 const main := fn() {
     let name := "nya";
-    io.print_line(f"{name:x}");
+    io.println(f"{name:x}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:7:27
+- error main.nl:7:24
 ```
 
 ### Precision on an integer does not fit
@@ -45282,13 +45282,13 @@ const io := scope "std/io";
 
 const main := fn() {
     let count: u32 = 3;
-    io.print_line(f"{count:.2}");
+    io.println(f"{count:.2}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:7:28
+- error main.nl:7:25
 ```
 
 ### A hole naming nothing is an error at its byte
@@ -45300,13 +45300,13 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"value {missing}");
+    io.println(f"value {missing}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:6:28
+- error main.nl:6:25
 ```
 
 ### An f-string kept as a String value
@@ -45322,8 +45322,8 @@ const QUEUE_COUNT_MAX := 64;
 const main := fn() {
     let visits: u32 = 3;
     let message := f"visits: {visits} of {QUEUE_COUNT_MAX:>4}";
-    io.print_line(message);
-    io.print_line(f"{message.count}");
+    io.println(message);
+    io.println(f"{message.count}");
 };
 ```
 ```expected
@@ -45344,7 +45344,7 @@ const io := scope "std/io";
 
 const print_each := fn(values: ..$Values) {
     unroll for value in values {
-        io.print_line(f"{value}");
+        io.println(f"{value}");
     }
 };
 
@@ -45383,7 +45383,7 @@ const io := scope "std/io";
 const main := fn() {
     let word := "Hi!";
     for byte in word.bytes() {
-        io.print_line(f"{byte:0>2x}");
+        io.println(f"{byte:0>2x}");
     }
 };
 ```
@@ -45414,11 +45414,11 @@ const main := fn() {
             skipped += 1;
         } else {
             if let .some((key, value)) := text.cut(line, '=') {
-                io.print_line(f"{key:<8}|{value:>5}");
+                io.println(f"{key:<8}|{value:>5}");
             }
         }
     }
-    io.print_line(f"skipped {skipped}");
+    io.println(f"skipped {skipped}");
 };
 ```
 ```expected
@@ -45450,7 +45450,7 @@ const main := fn() {
             case _ { others += 1; }
         }
     }
-    io.print_line(f"articles: {articles} others: {others}");
+    io.println(f"articles: {articles} others: {others}");
 };
 ```
 ```expected
@@ -45473,12 +45473,12 @@ const main := fn() {
     let mut total: f64 = 0;
     let mut index: u32 = 0;
     for reading in readings {
-        io.print_line(f"{index}: {reading:>6.1}");
+        io.println(f"{index}: {reading:>6.1}");
         total += reading;
         index += 1;
     }
     let average := total / 3;
-    io.print_line(f"average {average:.2}");
+    io.println(f"average {average:.2}");
 };
 ```
 ```expected
@@ -45507,7 +45507,7 @@ const main := fn() {
     let third := &values[2];
     let copy: u32 = third;
     if values[1] == 10 and copy == 3 {
-        io.print_line("ok");
+        io.println("ok");
     }
 };
 ```
@@ -45540,7 +45540,7 @@ const main := fn() {
     let whole := &mut player;
     whole.armor = 7;
     if player.health == 115 and player.armor == 7 {
-        io.print_line("healed");
+        io.println("healed");
     }
 };
 ```
@@ -45565,7 +45565,7 @@ const main := fn() {
     let pointer := &ANSWER;
     let copy: u32 = pointer;
     if copy == 42 {
-        io.print_line("ok");
+        io.println("ok");
     }
 };
 ```
@@ -45680,8 +45680,8 @@ const getenv: fn(name: *u8) -> ?*u8;
 
 const main := fn() {
     switch getenv("NYA_GOLDEN_VARIABLE_THAT_IS_NEVER_SET") {
-        case .some(_) { io.print_line("set"); }
-        case .none { io.print_line("unset"); }
+        case .some(_) { io.println("set"); }
+        case .none { io.println("unset"); }
     }
 };
 ```
@@ -45782,10 +45782,10 @@ const Settings := struct {
 const main := fn() {
     let settings: Settings = .{};
     let maybe: ?Settings = .{};
-    io.print_line(f"{settings.volume} {settings.muted}");
+    io.println(f"{settings.volume} {settings.muted}");
     switch maybe {
-        case .some(inner) { io.print_line(f"some {inner.volume}"); }
-        case .none { io.print_line("none"); }
+        case .some(inner) { io.println(f"some {inner.volume}"); }
+        case .none { io.println("none"); }
     }
 };
 ```
@@ -45840,10 +45840,10 @@ const main := fn() {
     let zero_array := meta.zero(u32[3]);
     let zero_pointer := meta.zero(?*u32);
     let unit := meta.zero(void);
-    io.print_line(f"{zero_settings.volume} {zero_settings.muted} {zero_char.value()} {zero_float} {zero_flag} {zero_array[2]}");
+    io.println(f"{zero_settings.volume} {zero_settings.muted} {zero_char.value()} {zero_float} {zero_flag} {zero_array[2]}");
     switch zero_pointer {
-        case .some(_) { io.print_line("pointer"); }
-        case .none { io.print_line("none"); }
+        case .some(_) { io.println("pointer"); }
+        case .none { io.println("none"); }
     }
 };
 ```
@@ -46018,10 +46018,10 @@ const main := fn() {
     let values := meta.default(Slice(*u32));
     let count := meta.default(u32);
     let slots := meta.default(Settings[2]);
-    io.print_line(f"{settings.volume} {name.count} {values.count} {count} {slots[1].volume}");
+    io.println(f"{settings.volume} {name.count} {values.count} {count} {slots[1].volume}");
     switch bound {
-        case .some(_) { io.print_line("some"); }
-        case .none { io.print_line("none"); }
+        case .some(_) { io.println("some"); }
+        case .none { io.println("none"); }
     }
 };
 ```
@@ -46055,10 +46055,10 @@ const main := fn() {
     let names: Stack(String, 8) = .{};
     let options: Stack(SpawnOptions, 8) = .{};
     let limits: Stack(?u32, 8) = .{};
-    io.print_line(f"{names.items[7].count} {options.items[0].delay_ms} {names.count}");
+    io.println(f"{names.items[7].count} {options.items[0].delay_ms} {names.count}");
     switch limits.items[3] {
-        case .some(_) { io.print_line("some"); }
-        case .none { io.print_line("none"); }
+        case .some(_) { io.println("some"); }
+        case .none { io.println("none"); }
     }
 };
 ```
@@ -46120,12 +46120,12 @@ const main := fn() {
     let count: u32 = 5;
     let flag: b8 = true;
     let chosen: ?u32 = if flag { 4 } else { .none };
-    io.print_line(describe(bound));
-    io.print_line(describe(count));
-    io.print_line(describe(.none));
-    io.print_line(describe(chosen));
+    io.println(describe(bound));
+    io.println(describe(count));
+    io.println(describe(.none));
+    io.println(describe(chosen));
     if let .some(value) := offset(true) {
-        io.print_line(f"offset {value}");
+        io.println(f"offset {value}");
     }
 };
 ```
@@ -46179,9 +46179,9 @@ const first_space := fn(input: String) -> Result(?u64, ParseError) {
 
 const show := fn(result: Result(u64, ParseError)) {
     switch result {
-        case .value(count) { io.print_line(f"count {count}"); }
-        case .error(.empty) { io.print_line("empty"); }
-        case .error(.too_long(count)) { io.print_line(f"too long {count}"); }
+        case .value(count) { io.println(f"count {count}"); }
+        case .error(.empty) { io.println("empty"); }
+        case .error(.too_long(count)) { io.println(f"too long {count}"); }
     }
 };
 
@@ -46190,13 +46190,13 @@ const main := fn() {
     show(measured(""));
     show(measured("much too long"));
     switch checked("ok") {
-        case .value(_) { io.print_line("checked"); }
-        case .error(_) { io.print_line("rejected"); }
+        case .value(_) { io.println("checked"); }
+        case .error(_) { io.println("rejected"); }
     }
     switch first_space("a b") {
-        case .value(.some(position)) { io.print_line(f"space at {position}"); }
-        case .value(.none) { io.print_line("no space"); }
-        case .error(_) { io.print_line("error"); }
+        case .value(.some(position)) { io.println(f"space at {position}"); }
+        case .value(.none) { io.println("no space"); }
+        case .error(_) { io.println("error"); }
     }
 };
 ```
@@ -46260,8 +46260,8 @@ const name := fn(wide: Wide) -> String {
 const main := fn() {
     let short: u16 = 7;
     let long: u32 = 70000;
-    io.print_line(name(short));
-    io.print_line(name(long));
+    io.println(name(short));
+    io.println(name(long));
 };
 ```
 ```expected
@@ -46295,9 +46295,9 @@ const main := fn() {
     let word: Cell = "five";
     let flattened: OneOf(s64, OneOf(String, s64)) = count;
     let same: Cell = flattened;
-    io.print_line(describe(number));
-    io.print_line(describe(word));
-    io.print_line(describe(same));
+    io.println(describe(number));
+    io.println(describe(word));
+    io.println(describe(same));
 };
 ```
 ```expected
@@ -46380,7 +46380,7 @@ const present := fn(value: ?$T) -> b8 {
 const main := fn() {
     let maybe: ?u32 = .none;
     let plain: u32 = 4;
-    io.print_line(f"{present(maybe)} {present(plain)}");
+    io.println(f"{present(maybe)} {present(plain)}");
 };
 ```
 ```expected
@@ -46425,7 +46425,7 @@ const main := fn() {
     let big: u32 = 100000;
     let sum := small + big;
     let check: u32 = sum;
-    io.print_line(f"{check}");
+    io.println(f"{check}");
 };
 ```
 ```expected
@@ -46457,7 +46457,7 @@ const main := fn() {
     assert FRAME_BUDGET_MS > 0;
     let visits := count_visits(3);
     assert visits == 3;
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -46498,7 +46498,7 @@ const QUEUE_COUNT_MAX := 64;
 
 const main := fn() {
     meta.check(QUEUE_COUNT_MAX > 0, .assert, "queue needs room");
-    io.print_line("ok");
+    io.println("ok");
 };
 ```
 ```expected
@@ -46542,9 +46542,9 @@ const element := fn(values: Slice(*u32), index: u64) -> u32 {
 
 const main := fn() {
     let numbers: u32[4] = .{ 1, 2, 3, 4 };
-    io.print_line("before");
+    io.println("before");
     let value := element(numbers[..], 4);
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -46569,9 +46569,9 @@ const add := fn(left: u8, right: u8) -> u8 {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let sum := add(200, 100);
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -46600,7 +46600,7 @@ const subtract_wrapping := fn(left: u8, right: u8) -> u8 {
 };
 
 const main := fn() {
-    io.print_line(f"{add_wrapping(200, 100)} {subtract_wrapping(0, 1)}");
+    io.println(f"{add_wrapping(200, 100)} {subtract_wrapping(0, 1)}");
 };
 ```
 ```expected
@@ -46623,9 +46623,9 @@ const shift := fn(value: u32, amount: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let shifted := shift(1, 32);
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -46650,9 +46650,9 @@ const divide := fn(numerator: u32, denominator: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let quotient := divide(7, 0);
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -46677,9 +46677,9 @@ const negate := fn(value: s32) -> s32 {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let negated := negate(s32.minimum);
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -46703,7 +46703,7 @@ const process := scope "std/process";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(f"caught {trap.kind:?}");
+    io.println(f"caught {trap.kind:?}");
     process.exit(3);
 };
 
@@ -46713,9 +46713,9 @@ const element := fn(values: Slice(*u32), index: u64) -> u32 {
 
 const main := fn() {
     let numbers: u32[2] = .{ 1, 2 };
-    io.print_line("before");
+    io.println("before");
     let value := element(numbers[..], 2);
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -46764,7 +46764,7 @@ const meta := scope "std/meta";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) {
-    io.print_line("crashed");
+    io.println("crashed");
 };
 
 const main := fn() {};
@@ -46808,7 +46808,7 @@ scope main;
 const io := scope "std/io";
 
 const trace := fn(label: String, value: s32) -> s32 {
-    io.print_line(label);
+    io.println(label);
     return value;
 };
 
@@ -46838,7 +46838,7 @@ scope main;
 const io := scope "std/io";
 
 const trace := fn(label: String, value: s32) -> s32 {
-    io.print_line(label);
+    io.println(label);
     return value;
 };
 
@@ -46867,12 +46867,12 @@ scope main;
 const io := scope "std/io";
 
 const pick := fn() -> u64 {
-    io.print_line("pick");
+    io.println("pick");
     return 1;
 };
 
 const roll := fn() -> u32 {
-    io.print_line("roll");
+    io.println("roll");
     return 6;
 };
 
@@ -46880,7 +46880,7 @@ const main := fn() {
     let mut grid: u32[4] = .{ 0, 0, 0, 0 };
     grid[pick()] = roll();
     if grid[1] == 6 {
-        io.print_line("stored");
+        io.println("stored");
     }
 };
 ```
@@ -46902,12 +46902,12 @@ scope main;
 const io := scope "std/io";
 
 const pick := fn() -> u64 {
-    io.print_line("pick");
+    io.println("pick");
     return 2;
 };
 
 const roll := fn() -> u32 {
-    io.print_line("roll");
+    io.println("roll");
     return 5;
 };
 
@@ -46915,7 +46915,7 @@ const main := fn() {
     let mut counts: u32[4] = .{ 1, 1, 1, 1 };
     counts[pick()] += roll();
     if counts[2] == 6 {
-        io.print_line("added");
+        io.println("added");
     }
 };
 ```
@@ -46939,14 +46939,14 @@ const io := scope "std/io";
 const Point := struct { x: s32; y: s32; };
 
 const draw := fn(label: String, value: s32) -> s32 {
-    io.print_line(label);
+    io.println(label);
     return value;
 };
 
 const main := fn() {
     let point: Point = .{ y = draw("y", 2), x = draw("x", 1) };
     if point.x == 1 and point.y == 2 {
-        io.print_line("in order");
+        io.println("in order");
     }
 };
 ```
@@ -46989,19 +46989,19 @@ scope main;
 const io := scope "std/io";
 
 const loud := fn(label: String, value: b8) -> b8 {
-    io.print_line(label);
+    io.println(label);
     return value;
 };
 
 const main := fn() {
     if loud("left", false) and loud("right", true) {
-        io.print_line("both");
+        io.println("both");
     }
     if loud("first", true) or loud("second", true) {
-        io.print_line("either");
+        io.println("either");
     }
     if loud("again", true) and loud("needed", true) {
-        io.print_line("all");
+        io.println("all");
     }
 };
 ```
@@ -47026,19 +47026,19 @@ scope main;
 const io := scope "std/io";
 
 const trace := fn(label: String, value: s32) -> s32 {
-    io.print_line(label);
+    io.println(label);
     return value;
 };
 
 const compute := fn() -> s32 {
-    defer io.print_line("first defer");
-    defer io.print_line("second defer");
+    defer io.println("first defer");
+    defer io.println("second defer");
     return trace("value", 7);
 };
 
 const main := fn() {
     let result := compute();
-    io.print_line("returned");
+    io.println("returned");
 };
 ```
 ```expected
@@ -47060,12 +47060,12 @@ scope main;
 const io := scope "std/io";
 
 const trace := fn(label: String, value: s32) -> s32 {
-    io.print_line(label);
+    io.println(label);
     return value;
 };
 
 const fallback := fn() -> s32 {
-    io.print_line("default");
+    io.println("default");
     return 0;
 };
 
@@ -47094,7 +47094,7 @@ scope main;
 const io := scope "std/io";
 
 const trace := fn(label: String, value: s32) -> s32 {
-    io.print_line(label);
+    io.println(label);
     return value;
 };
 
@@ -47127,10 +47127,10 @@ const count_visits := fn() -> u32 {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let visits := count_visits();
     assert visits == 3;
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -47200,7 +47200,7 @@ const EVEN := -8 >> 2;
 const main := fn() {
     let odd: s32 = ODD;
     let even: s32 = EVEN;
-    io.print_line(f"{odd} {even}");
+    io.println(f"{odd} {even}");
 };
 ```
 ```expected
@@ -47220,13 +47220,13 @@ const io := scope "std/io";
 
 @precedence(.compare)
 const f32.(_ ~= _) := fn(left: f32, right: f32) -> b8 {
-    io.print_line("f32");
+    io.println("f32");
     return left == right;
 };
 
 const main := fn() {
     let close := 0.1 + 0.2 ~= 0.3;
-    io.print_line(f"{close}");
+    io.println(f"{close}");
 };
 ```
 ```expected
@@ -47266,7 +47266,7 @@ const s32.twice := fn(value: s32) -> s32 {
 
 const main := fn() {
     let doubled := 0xFF.twice();
-    io.print_line(f"{doubled}");
+    io.println(f"{doubled}");
 };
 ```
 ```expected
@@ -47294,7 +47294,7 @@ const base36 := fn($text: String) -> u64 {
 
 const main := fn() {
     let number := base36"ZZ";
-    io.print_line(f"{number}");
+    io.println(f"{number}");
 };
 ```
 ```expected
@@ -47323,7 +47323,7 @@ const main := fn() {
     let small: u32 = 1;
     let rounded: b8 = true;
     let kept := pick(.{ small, rounded }, .{ small, rounded }, true);
-    io.print_line(f"{kept.small} {kept.rounded}");
+    io.println(f"{kept.small} {kept.rounded}");
 };
 ```
 ```expected
@@ -47352,7 +47352,7 @@ const dangling := fn() -> String {
 
 const main := fn() {
     let name := dangling();
-    io.print_line(name);
+    io.println(name);
 };
 ```
 ```expected
@@ -47383,7 +47383,7 @@ const classify := fn(character: char) -> String {
 
 const main := fn() {
     for character in "aZ7 !" {
-        io.print_line(classify(character));
+        io.println(classify(character));
     }
 };
 ```
@@ -47408,7 +47408,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let value: u32 = 48879;
-    io.print_line(f"{value:x} {value:0>8x}");
+    io.println(f"{value:x} {value:0>8x}");
 };
 ```
 ```expected
@@ -47432,9 +47432,9 @@ const main := fn() {
     let n: u32 = 7;
     let m: u32 = 255;
     let s := "rat";
-    io.print_line(f"[{n:>4}] [{n:4}] [{s:4}]");
-    io.print_line(f"{m:x}");
-    io.print_line(f"[{s:^6}]");
+    io.println(f"[{n:>4}] [{n:4}] [{s:4}]");
+    io.println(f"{m:x}");
+    io.println(f"[{s:^6}]");
 };
 ```
 ```expected
@@ -47458,8 +47458,8 @@ const io := scope "std/io";
 const main := fn() {
     let large: f64 = 1e300;
     let small: f64 = 1e-300;
-    io.print_line(f"{large}");
-    io.print_line(f"{small}");
+    io.println(f"{large}");
+    io.println(f"{small}");
 };
 ```
 ```expected
@@ -47488,7 +47488,7 @@ const Direction := enum u8 {
 
 const main := fn() {
     let heading: Direction = .east;
-    io.print_line(f"{heading} {heading:?}");
+    io.println(f"{heading} {heading:?}");
 };
 ```
 ```expected
@@ -47510,7 +47510,7 @@ const io := scope "std/io";
 const main := fn() {
     let eighth: f64 = 0.125;
     let three_eighths: f64 = 0.375;
-    io.print_line(f"{eighth:.2} {three_eighths:.2}");
+    io.println(f"{eighth:.2} {three_eighths:.2}");
 };
 ```
 ```expected
@@ -47593,7 +47593,7 @@ const Shape := union {
 const main := fn() {
     let circles: Circle[3] = .{ .{ radius = 1 }, .{ radius = 2 }, .{ radius = 3 } };
     let count := circles[..] |> iter.map(Shape.circle) |> iter.count();
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 ```
 ```expected
@@ -47619,7 +47619,7 @@ const payload_size := fn(value: $M($A)) -> u64 {
 const main := fn() {
     let maybe: ?u16 = 7;
     let numbers: u32[4] = .{ 1, 2, 3, 4 };
-    io.print_line(f"{payload_size(maybe)} {payload_size(numbers)}");
+    io.println(f"{payload_size(maybe)} {payload_size(numbers)}");
 };
 ```
 ```expected
@@ -47669,7 +47669,7 @@ const visits := fn() -> u32 {
 
 const main := fn() {
     assert visits() == 3;
-    io.print_line("assert removed");
+    io.println("assert removed");
 };
 ```
 ```expected
@@ -47695,7 +47695,7 @@ const divide := fn(numerator: u32, denominator: u32) -> u32 {
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line("handler");
+    io.println("handler");
     let quotient := divide(1, 0);
     process.exit(3);
 };
@@ -47727,7 +47727,7 @@ const process := scope "std/process";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(f"{crash.is_sound(trap)}");
+    io.println(f"{crash.is_sound(trap)}");
     process.exit(3);
 };
 
@@ -47761,9 +47761,9 @@ const descend := fn(depth: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line("before");
+    io.println("before");
     let depth := descend(0);
-    io.print_line(f"{depth}");
+    io.println(f"{depth}");
 };
 ```
 ```expected
@@ -47786,10 +47786,10 @@ const .{ io, text } := scope "std";
 
 const main := fn() {
     for part in text.split("a..b", '.') {
-        io.print_line(f"[{part}]");
+        io.println(f"[{part}]");
     }
     for part in text.fields("  one   two ") {
-        io.print_line(f"<{part}>");
+        io.println(f"<{part}>");
     }
 };
 ```
@@ -47821,7 +47821,7 @@ const main := fn() -> Result(void, error.Error) {
     let parts: String[3] = .{ "ny", "a", "!" };
     let joined := text.join(&mut memory, parts[..])!;
     let kept := "kept".copy(&mut memory)!;
-    io.print_line(f"{joined} {kept}");
+    io.println(f"{joined} {kept}");
 };
 ```
 ```expected
@@ -47857,7 +47857,7 @@ const Point.format := fn(value: *Point, out: *mut io.Writer, _: text.Options) ->
 
 const main := fn() {
     let point: Point = .{ x = 3, y = -4 };
-    io.print_line(f"{point} {point:?}");
+    io.println(f"{point} {point:?}");
 };
 ```
 ```expected
@@ -47896,11 +47896,11 @@ const main := fn() {
     let mut rat: Entity = .{ health = 25 };
     rat.damage(10);
     if rat.is_alive() {
-        io.print_line("rat survives");
+        io.println("rat survives");
     }
     rat.damage(15);
     if not rat.is_alive() {
-        io.print_line("rat falls");
+        io.println("rat falls");
     }
 };
 ```
@@ -47936,7 +47936,7 @@ const main := fn() {
     Entity.damage(&mut rat, 10);
     rat.damage(5);
     if rat.health == 15 {
-        io.print_line("health 15");
+        io.println("health 15");
     }
 };
 ```
@@ -47970,10 +47970,10 @@ const Point.manhattan := fn(point: Point) -> s32 {
 const main := fn() {
     let corner: Point = .{ x = 3, y = 4 };
     if corner.manhattan() == 7 {
-        io.print_line("method 7");
+        io.println("method 7");
     }
     if Point.manhattan(corner) == 7 {
-        io.print_line("through type 7");
+        io.println("through type 7");
     }
 };
 ```
@@ -48007,7 +48007,7 @@ const Entity.is_alive := fn(entity: *Entity) -> b8 {
 const main := fn() {
     let guard: Entity = .{ health = 5 };
     if guard.is_alive() {
-        io.print_line("guard alive");
+        io.println("guard alive");
     }
 };
 ```
@@ -48079,7 +48079,7 @@ const main := fn() {
     let mut rat: Entity = .{ health = 10 };
     hit_twice(&mut rat);
     if rat.health == 4 {
-        io.print_line("health 4");
+        io.println("health 4");
     }
 };
 ```
@@ -48110,11 +48110,11 @@ const Celsius.from_fahrenheit := fn(fahrenheit: s32) -> Celsius {
 const main := fn() {
     let boiling := Celsius.from_fahrenheit(212);
     if boiling == Celsius.(100) {
-        io.print_line("boiling at 100");
+        io.println("boiling at 100");
     }
     let freezing := Celsius.from_fahrenheit(32);
     if freezing == Celsius.(0) {
-        io.print_line("freezing at 0");
+        io.println("freezing at 0");
     }
 };
 ```
@@ -48204,7 +48204,7 @@ const main := fn() {
     let mut rat: Entity = .{ health = 5 };
     heal(&mut rat, 5);
     if rat.health == 10 {
-        io.print_line("healed to 10");
+        io.println("healed to 10");
     }
 };
 ```
@@ -48238,7 +48238,7 @@ const score := fn(point: Point, weight: s32) -> s32 {
 const main := fn() {
     let corner: Point = .{ x = 3, y = 4 };
     if corner |> score(10) == 34 {
-        io.print_line("score 34");
+        io.println("score 34");
     }
 };
 ```
@@ -48262,34 +48262,34 @@ const io := scope "std/io";
 
 const main := fn() {
     if u8.maximum == 255 {
-        io.print_line("u8 maximum 255");
+        io.println("u8 maximum 255");
     }
     if u8.minimum == 0 {
-        io.print_line("u8 minimum 0");
+        io.println("u8 minimum 0");
     }
     if s8.minimum == -128 {
-        io.print_line("s8 minimum -128");
+        io.println("s8 minimum -128");
     }
     if s8.maximum == 127 {
-        io.print_line("s8 maximum 127");
+        io.println("s8 maximum 127");
     }
     if u32.maximum == 4294967295 {
-        io.print_line("u32 maximum 4294967295");
+        io.println("u32 maximum 4294967295");
     }
     if u64.maximum == 18446744073709551615 {
-        io.print_line("u64 maximum 18446744073709551615");
+        io.println("u64 maximum 18446744073709551615");
     }
     if s64.minimum == -9223372036854775808 {
-        io.print_line("s64 minimum -9223372036854775808");
+        io.println("s64 minimum -9223372036854775808");
     }
     if u16.bits == 16 {
-        io.print_line("u16 bits 16");
+        io.println("u16 bits 16");
     }
     if s64.bits == 64 {
-        io.print_line("s64 bits 64");
+        io.println("s64 bits 64");
     }
     if u64.zero == 0 and s32.one == 1 {
-        io.print_line("zero and one");
+        io.println("zero and one");
     }
 };
 ```
@@ -48322,16 +48322,16 @@ const io := scope "std/io";
 
 const main := fn() {
     if f64.infinity > f64.maximum {
-        io.print_line("infinity above maximum");
+        io.println("infinity above maximum");
     }
     if f32.zero == 0.0 and f32.one == 1.0 {
-        io.print_line("zero and one");
+        io.println("zero and one");
     }
     if f32.epsilon > 0.0 and f32.one + f32.epsilon > f32.one {
-        io.print_line("epsilon positive");
+        io.println("epsilon positive");
     }
     if f64.nan != f64.nan {
-        io.print_line("nan unequal");
+        io.println("nan unequal");
     }
 };
 ```
@@ -48368,13 +48368,13 @@ const parent_of := fn(node: u32) -> NodeIndex {
 
 const main := fn() {
     if parent_of(0) == NodeIndex.none {
-        io.print_line("root has none");
+        io.println("root has none");
     }
     if parent_of(3) == NodeIndex.(2) {
-        io.print_line("parent of 3 is 2");
+        io.println("parent of 3 is 2");
     }
     if parent_of(3) != NodeIndex.none {
-        io.print_line("3 has a parent");
+        io.println("3 has a parent");
     }
 };
 ```
@@ -48409,7 +48409,7 @@ const main := fn() {
     let cell: Grid.Cell = 9;
     let grid: Grid = .{ width = Grid.width_max };
     if grid.width == 64 and cell == 9 {
-        io.print_line("width 64, cell 9");
+        io.println("width 64, cell 9");
     }
 };
 ```
@@ -48445,9 +48445,9 @@ const main := fn() {
     let below: s32 = -4;
     let nothing: s32 = 0;
     let above: s32 = 9;
-    io.print_line(below.sign_name());
-    io.print_line(nothing.sign_name());
-    io.print_line(above.sign_name());
+    io.println(below.sign_name());
+    io.println(nothing.sign_name());
+    io.println(above.sign_name());
 };
 ```
 ```expected
@@ -48489,7 +48489,7 @@ const main := fn() {
     numbers.push(7);
     numbers.push(9);
     if numbers.count == 2 and numbers.top() == 9 {
-        io.print_line("two items, top 9");
+        io.println("two items, top 9");
     }
 };
 ```
@@ -48551,10 +48551,10 @@ const fresh := fn(health: u32) -> Entity {
 
 const main := fn() {
     if fresh(3).is_alive() {
-        io.print_line("fresh rat alive");
+        io.println("fresh rat alive");
     }
     if not fresh(0).is_alive() {
-        io.print_line("empty rat dead");
+        io.println("empty rat dead");
     }
 };
 ```
@@ -48618,8 +48618,8 @@ const b1.label := fn(flag: *b1) -> String {
 const main := fn() {
     let wall: Tile = .{ solid = true, height = 3 };
     let floor: Tile = .{ solid = false, height = 0 };
-    io.print_line(wall.solid.label());
-    io.print_line(floor.solid.label());
+    io.println(wall.solid.label());
+    io.println(floor.solid.label());
 };
 ```
 ```expected
@@ -48687,7 +48687,7 @@ const main := fn() {
     let mut party: Entity[3] = .{ .{ health = 30 }, .{ health = 5 }, .{ health = 12 } };
     party[..].damage(10);
     if party[0].health == 20 and party[1].health == 0 and party[2].health == 2 {
-        io.print_line("20 0 2");
+        io.println("20 0 2");
     }
 };
 ```
@@ -48761,7 +48761,7 @@ const main := fn() {
     rat.damage(4);
     party[..].damage(4);
     if rat.health == 5 and party[0].health == 5 and party[1].health == 0 {
-        io.print_line("5 5 0");
+        io.println("5 5 0");
     }
 };
 ```
@@ -48795,13 +48795,13 @@ const Bullets.harden := fn(bullets: *mut Bullets, amount: u32) {
 const main := fn() {
     let mut bullets: Bullets = .{};
     if bullets.position.push(1.5) is .error(_) {
-        io.print_line("out of memory");
+        io.println("out of memory");
     }
     if bullets.damage.push(10) is .error(_) {
-        io.print_line("out of memory");
+        io.println("out of memory");
     }
     bullets.harden(5);
-    io.print_line(f"{bullets.damage[0]} {bullets.position.items.count}");
+    io.println(f"{bullets.damage[0]} {bullets.position.items.count}");
 };
 ```
 ```expected
@@ -48826,7 +48826,7 @@ const geometry := scope "lib/geometry";
 const main := fn() {
     let step: geometry.Vector2 = .{ x = 3, y = 4 };
     if step.length_squared() == 25 {
-        io.print_line("length squared 25");
+        io.println("length squared 25");
     }
 };
 ```
@@ -48902,7 +48902,7 @@ const extra := scope "lib/extra";
 const main := fn() {
     let base: s32 = 21;
     if base.doubled() == 42 {
-        io.print_line("doubled 42");
+        io.println("doubled 42");
     }
 };
 ```
@@ -48934,7 +48934,7 @@ const extra := scope "lib/extra";
 
 const main := fn() {
     if extra.quadrupled(3) == 12 {
-        io.print_line("quadrupled 12");
+        io.println("quadrupled 12");
     }
 };
 ```
@@ -49045,7 +49045,7 @@ const south := scope "lib/south";
 
 const main := fn() {
     if north.twice(5) == 10 and south.twice(6) == 12 {
-        io.print_line("10 and 12");
+        io.println("10 and 12");
     }
 };
 ```
@@ -49164,7 +49164,7 @@ const Box.perimeter := fn(box: *Box) -> u32 {
 const main := fn() {
     let crate: Box = .{ width = 3, height = 5 };
     if crate.perimeter() == 16 and crate.area() == 15 {
-        io.print_line("perimeter 16, area 15");
+        io.println("perimeter 16, area 15");
     }
 };
 ```
@@ -49257,7 +49257,7 @@ const main := fn() {
     let crate: geometry.Box = .{ width = 3, height = 5 };
     let heavy := HeavyBox.(crate);
     if weights.weight_of(&heavy) == 30 {
-        io.print_line("weight 30");
+        io.println("weight 30");
     }
 };
 ```
@@ -49308,7 +49308,7 @@ const geometry := scope "lib/geometry";
 const main := fn() {
     let crate: geometry.Box = .{ width = 3, height = 5 };
     if weights.weight_of(&crate) == 15 {
-        io.print_line("weight 15");
+        io.println("weight 15");
     }
 };
 ```
@@ -49361,7 +49361,7 @@ const geometry := scope "lib/geometry";
 const main := fn() {
     let crate: geometry.Box = .{ width = 2, height = 4 };
     if weights.weight_of(&crate) == 8 {
-        io.print_line("weight 8");
+        io.println("weight 8");
     }
 };
 ```
@@ -49423,9 +49423,9 @@ const main := fn() {
     let count: u32 = 3;
     let flag: b8 = true;
     let name: String = "rat";
-    io.print_line(describe(count));
-    io.print_line(describe(flag));
-    io.print_line(describe(name));
+    io.println(describe(count));
+    io.println(describe(flag));
+    io.println(describe(name));
 };
 ```
 ```expected
@@ -49465,7 +49465,7 @@ const clamp_to := fn(value: u32, high: u32) -> u32 {
 const main := fn() {
     let reading: u32 = 250;
     if clamp_to(reading) == 100 and clamp_to(reading, 40) == 40 {
-        io.print_line("100 and 40");
+        io.println("100 and 40");
     }
 };
 ```
@@ -49509,11 +49509,11 @@ const main := fn() {
     let rat := spawn("rat");
     let boss := spawn(.{ name = "boss", health = 90 });
     let ghost := spawn(.{});
-    io.print_line(rat.name);
-    io.print_line(boss.name);
-    io.print_line(ghost.name);
+    io.println(rat.name);
+    io.println(boss.name);
+    io.println(ghost.name);
     if rat.health == 10 and boss.health == 90 and ghost.health == 10 {
-        io.print_line("10 90 10");
+        io.println("10 90 10");
     }
 };
 ```
@@ -49652,7 +49652,7 @@ const half := fn(value: String) -> String {
 const main := fn() {
     let result := half(5);
     if result == 2.5 {
-        io.print_line("half of 5 is 2.5");
+        io.println("half of 5 is 2.5");
     }
 };
 ```
@@ -49695,8 +49695,8 @@ const kind := fn(value: f64) -> String {
 };
 
 const main := fn() {
-    io.print_line(kind(7));
-    io.print_line(kind(2.0));
+    io.println(kind(7));
+    io.println(kind(2.0));
 };
 ```
 ```expected
@@ -49753,7 +49753,7 @@ const kind := fn(value: u16) -> String {
 };
 
 const main := fn() {
-    io.print_line(kind(300));
+    io.println(kind(300));
 };
 ```
 ```expected
@@ -49812,7 +49812,7 @@ const store := fn(value: u64) -> String {
 const main := fn() {
     let small: u8 = 4;
     let wide: u64 = small;
-    io.print_line(store(wide));
+    io.println(store(wide));
 };
 ```
 ```expected
@@ -49840,7 +49840,7 @@ const next := fn(value: u64) -> u64 {
 const main := fn() {
     let big: u32 = u32.maximum;
     if next(big) == 4294967296 {
-        io.print_line("4294967296");
+        io.println("4294967296");
     }
 };
 ```
@@ -49873,7 +49873,7 @@ const describe := fn(value: b8) -> String {
 const main := fn() {
     let label: fn(value: b8) -> String = describe;
     let flag: b8 = false;
-    io.print_line(label(flag));
+    io.println(label(flag));
 };
 ```
 ```expected
@@ -49928,7 +49928,7 @@ const main := fn() {
     let apply := square;
     let side: u32 = 9;
     if apply(side) == 81 {
-        io.print_line("81");
+        io.println("81");
     }
 };
 ```
@@ -49951,13 +49951,13 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn(name: String) {
-    io.print_line(name);
+    io.println(name);
 };
 
 const greet := fn(name: String, times: u32 = 2) {
     let mut left := times;
     while left > 0 {
-        io.print_line("hello");
+        io.println("hello");
         left -= 1;
     }
 };
@@ -49987,13 +49987,13 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn(name: String) {
-    io.print_line(name);
+    io.println(name);
 };
 
 const greet := fn(name: String, times: u32 = 2) {
     let mut left := times;
     while left > 0 {
-        io.print_line("hello");
+        io.println("hello");
         left -= 1;
     }
 };
@@ -50030,9 +50030,9 @@ const unit := fn() -> String {
 const main := fn() {
     let text: String = unit();
     let number: u32 = unit();
-    io.print_line(text);
+    io.println(text);
     if number == 1 {
-        io.print_line("number 1");
+        io.println("number 1");
     }
 };
 ```
@@ -50117,7 +50117,7 @@ const unit := fn() -> String {
 };
 
 const show := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 
 const main := fn() {
@@ -50161,8 +50161,8 @@ const entity_place := fn(transform: Transform) -> String {
 
 const main := fn() {
     let start: Transform = origin();
-    io.print_line(entity_place(start));
-    io.print_line(entity_place(origin()));
+    io.println(entity_place(start));
+    io.println(entity_place(origin()));
 };
 ```
 ```expected
@@ -50198,7 +50198,7 @@ requires T: Ordered
 
 const main := fn() {
     let flag: b8 = true;
-    io.print_line(strategy(&flag));
+    io.println(strategy(&flag));
 };
 ```
 ```expected
@@ -50293,7 +50293,7 @@ const share := fn(name: String) -> u32 {
 
 const main := fn() {
     if share(5) == 20 {
-        io.print_line("share 20");
+        io.println("share 20");
     }
 };
 ```
@@ -50375,8 +50375,8 @@ const text := scope "lib/text";
 const main := fn() {
     let count: u32 = 2;
     let flag: b8 = true;
-    io.print_line(text.describe(count));
-    io.print_line(text.describe(flag));
+    io.println(text.describe(count));
+    io.println(text.describe(flag));
 };
 ```
 ```nya path=lib/text.nl
@@ -50413,8 +50413,8 @@ const .{ describe } := scope "lib/text";
 const main := fn() {
     let count: u32 = 2;
     let flag: b8 = true;
-    io.print_line(describe(count));
-    io.print_line(describe(flag));
+    io.println(describe(count));
+    io.println(describe(flag));
 };
 ```
 ```nya path=lib/text.nl
@@ -50567,9 +50567,9 @@ const main := fn() {
     let count: u32 = 3;
     let total := each * count;
     if total == Price.(21) {
-        io.print_line("total 21");
+        io.println("total 21");
     }
-    io.print_line(each * "tagged");
+    io.println(each * "tagged");
 };
 ```
 ```expected
@@ -50637,13 +50637,13 @@ const describe := fn(weight: u32) -> String {
 const main := fn() {
     let mut bag := inventory.Bag.empty();
     let sword: u32 = 30;
-    io.print_line(describe(sword));
+    io.println(describe(sword));
     bag.add(sword);
-    io.print_line(describe(&bag));
+    io.println(describe(&bag));
     let anvil: u32 = 50;
-    io.print_line(describe(anvil));
+    io.println(describe(anvil));
     bag.add(10);
-    io.print_line(describe(&bag));
+    io.println(describe(&bag));
 };
 ```
 ```nya path=lib/inventory.nl
@@ -50689,12 +50689,12 @@ scope main;
 const io := scope "std/io";
 
 const root := fn(value: f32) -> f32 {
-    io.print_line("f32 root");
+    io.println("f32 root");
     return value / 2;
 };
 
 const root := fn(value: f64) -> f64 {
-    io.print_line("f64 root");
+    io.println("f64 root");
     return value / 2;
 };
 
@@ -50704,7 +50704,7 @@ const main := fn() {
     let alone := root(2.0);
     let picked: f32 = root(8.0);
     if scaled == 3.0 and alone == 1.0 and picked == 4.0 {
-        io.print_line("3 1 4");
+        io.println("3 1 4");
     }
 };
 ```
@@ -50764,7 +50764,7 @@ const main := fn() {
     let wide: u64 = big;
     let large := wide * big;
     if product == 12 and large == 4294967296 {
-        io.print_line("12 and 4294967296");
+        io.println("12 and 4294967296");
     }
 };
 ```
@@ -50792,7 +50792,7 @@ const main := fn() {
     let sum := total + count;
     let kept: u64 = sum;
     if kept == 4500000000 {
-        io.print_line("4500000000");
+        io.println("4500000000");
     }
 };
 ```
@@ -50818,7 +50818,7 @@ const main := fn() {
     let count: u32 = 5;
     let offset: s64 = -1;
     if offset < count {
-        io.print_line("offset below count");
+        io.println("offset below count");
     }
 };
 ```
@@ -50878,8 +50878,8 @@ const only := fn(value: ?u32) -> String {
 };
 
 const main := fn() {
-    io.print_line(pick(3));
-    io.print_line(only(3));
+    io.println(pick(3));
+    io.println(only(3));
 };
 ```
 ```expected
@@ -50918,7 +50918,7 @@ const step := fn(value: u64) -> String {
 };
 
 const show := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 
 const main := fn() {
@@ -50958,7 +50958,7 @@ const step := fn(value: u64) -> String {
 };
 
 const show := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 
 const main := fn() {
@@ -50994,7 +50994,7 @@ const main := fn() {
     let mut values: u32[3] = .{ 1, 2, 3 };
     fill(values[..], 0);
     if values[0] == 0 and values[1] == 0 and values[2] == 0 {
-        io.print_line("all zero");
+        io.println("all zero");
     }
 };
 ```
@@ -51051,7 +51051,7 @@ const access := fn(values: Slice(*mut u32)) -> String {
 
 const main := fn() {
     let mut values: u32[2] = .{ 4, 5 };
-    io.print_line(access(values[..]));
+    io.println(access(values[..]));
 };
 ```
 ```expected
@@ -51132,9 +51132,9 @@ const access := fn(values: Slice(*mut u32)) -> String {
 const main := fn() {
     let mut values: u32[2] = .{ 4, 5 };
     let view: Slice(*u32) = values[..];
-    io.print_line(access(view));
+    io.println(access(view));
     let edit: Slice(*mut u32) = values[..];
-    io.print_line(access(edit));
+    io.println(access(edit));
 };
 ```
 ```expected
@@ -51168,10 +51168,10 @@ const main := fn() {
     let count: u32 = 4;
     let next := apply(count, fn(number) number + 1);
     if next == 5 {
-        io.print_line("next 5");
+        io.println("next 5");
     }
     let name: String = "rat";
-    io.print_line(apply(name, fn(text) text));
+    io.println(apply(name, fn(text) text));
 };
 ```
 ```expected
@@ -51257,7 +51257,7 @@ const apply := fn(value: u32, step: fn(number: s32) -> u32) -> String {
 
 const main := fn() {
     let count: u32 = 4;
-    io.print_line(apply(count, fn(number: s32) -> u32 {
+    io.println(apply(count, fn(number: s32) -> u32 {
         return 7;
     }));
 };
@@ -51299,10 +51299,10 @@ const bump := fn(text: String) -> String {
 const main := fn() {
     let count: u32 = 4;
     if apply(count, bump) == 14 {
-        io.print_line("14");
+        io.println("14");
     }
     let name: String = "rat";
-    io.print_line(apply(name, bump));
+    io.println(apply(name, bump));
 };
 ```
 ```expected
@@ -51366,7 +51366,7 @@ const map_one := fn(value: $T, step: fn(item: T) -> T) -> T {
 const main := fn() {
     let count: u32 = 7;
     if map_one(count, fn(item) item * 3) == 21 {
-        io.print_line("21");
+        io.println("21");
     }
 };
 ```
@@ -51405,7 +51405,7 @@ const report := fn(temperature: Celsius) -> String {
 
 const main := fn() {
     let room := Kelvin.(300);
-    io.print_line(report(room));
+    io.println(report(room));
 };
 ```
 ```expected
@@ -51445,8 +51445,8 @@ const report := fn(temperature: Kelvin) -> String {
 const main := fn() {
     let room := Kelvin.(300);
     let cool := Celsius.(12);
-    io.print_line(report(room));
-    io.print_line(report(cool));
+    io.println(report(room));
+    io.println(report(cool));
 };
 ```
 ```expected
@@ -51516,7 +51516,7 @@ const report := fn(temperature: units.Celsius) -> String {
 };
 
 const main := fn() {
-    io.print_line(report(units.freezing_point()));
+    io.println(report(units.freezing_point()));
 };
 ```
 ```nya path=lib/units.nl
@@ -51682,7 +51682,7 @@ const main := fn() {
     let small: u8 = 200;
     let ratio: f32 = small;
     if total + count == 14 and twice(count) == 14 and signed == 7 and ratio == 200.0 {
-        io.print_line("all widened");
+        io.println("all widened");
     }
 };
 ```
@@ -51708,7 +51708,7 @@ const main := fn() {
     let flag: b1 = true;
     let wide_flag: b8 = flag;
     if wide_flag {
-        io.print_line("flag widened");
+        io.println("flag widened");
     }
 };
 ```
@@ -51734,7 +51734,7 @@ const main := fn() {
     let count: u16 = 65535;
     let wide: u32 = widen(count);
     if wide + 1 == 65536 {
-        io.print_line("65536");
+        io.println("65536");
     }
 };
 ```
@@ -51782,7 +51782,7 @@ const read := fn(value: *u32) -> u32 {
 const main := fn() {
     let mut slot: u32 = 9;
     if read(&mut slot) == 9 {
-        io.print_line("read 9");
+        io.println("read 9");
     }
 };
 ```
@@ -51831,7 +51831,7 @@ const main := fn() {
     let narrow: u32[2] = .{ 4000000000, 7 };
     let wide: u64[2] = narrow;
     if wide[0] + wide[1] == 4000000007 {
-        io.print_line("4000000007");
+        io.println("4000000007");
     }
 };
 ```
@@ -51858,7 +51858,7 @@ const main := fn() {
     let wide: ?u64 = small;
     if let .some(value) := wide {
         if value == 5 {
-            io.print_line("some 5");
+            io.println("some 5");
         }
     }
 };
@@ -52032,7 +52032,7 @@ const main := fn() {
     let narrow: Pair(u32) = .{ first = 4000000000, second = 4000000000 };
     let wide: Pair(u64) = narrow;
     if wide.first + wide.second == 8000000000 {
-        io.print_line("8000000000");
+        io.println("8000000000");
     }
 };
 ```
@@ -52120,7 +52120,7 @@ const next_port := fn(text: String) -> Result(u16, convert.ParseError) {
 const main := fn() {
     let good := next_port("8080").or(0);
     let bad := next_port("x").or(0);
-    io.print_line(f"{good} {bad}");
+    io.println(f"{good} {bad}");
 };
 ```
 ```expected
@@ -52351,7 +52351,7 @@ const types := scope "std/types";
 const main := fn() {
     let port: ?u32 = .none;
     let chosen := port <|> Option.pure(80);
-    io.print_line(f"{chosen.or(0)}");
+    io.println(f"{chosen.or(0)}");
 };
 ```
 ```expected
@@ -52388,7 +52388,7 @@ const main := fn() {
     let old: Version = .{ number = 1 };
     let recent: Version = .{ number = 2 };
     if earlier((_ < _), &old, &recent) {
-        io.print_line("old earlier");
+        io.println("old earlier");
     }
 };
 ```
@@ -52424,7 +52424,7 @@ const attempt := fn(fails: b8) -> Result(u32, union { full; out_of_memory; }) {
 };
 
 const main := fn() {
-    io.print_line(f"{attempt(false).or(0)} {attempt(true).or(7)}");
+    io.println(f"{attempt(false).or(0)} {attempt(true).or(7)}");
 };
 ```
 ```expected
@@ -52474,7 +52474,7 @@ const io := scope "std/io";
 const main := fn() {
     let lowest := f32.minimum;
     let highest := f32.maximum;
-    io.print_line(f"{lowest == -highest} {f64.minimum < 0.0} {s8.minimum} {u8.minimum}");
+    io.println(f"{lowest == -highest} {f64.minimum < 0.0} {s8.minimum} {u8.minimum}");
 };
 ```
 ```expected
@@ -52517,9 +52517,9 @@ const main := fn() {
     let price: Price = .{ cents = 250 };
     let mut total: Price = .{ cents = 0 };
     total += 3 * price;
-    io.print_line(f"{total.cents}");
+    io.println(f"{total.cents}");
     total = total + price * 2;
-    io.print_line(f"{total.cents}");
+    io.println(f"{total.cents}");
 };
 ```
 ```expected
@@ -52553,7 +52553,7 @@ const main := fn() {
     let coffee: Price = .{ cents = 320 };
     let cake: Price = .{ cents = 280 };
     let total := (_ + _)(coffee, cake);
-    io.print_line(f"{total.cents}");
+    io.println(f"{total.cents}");
 };
 ```
 ```expected
@@ -52584,7 +52584,7 @@ const pick := fn(left: u32, right: u32, better: fn(left: u32, right: u32) -> b8)
 const main := fn() {
     let larger := pick(3, 9, (_ > _));
     let smaller := pick(3, 9, (_ < _));
-    io.print_line(f"{larger} {smaller}");
+    io.println(f"{larger} {smaller}");
 };
 ```
 ```expected
@@ -52616,7 +52616,7 @@ const Price.(_ * _) := fn(count: s64, price: Price) -> Price {
 const main := fn() {
     let price: Price = .{ cents = 199 };
     let total := 4 * price;
-    io.print_line(f"{total.cents}");
+    io.println(f"{total.cents}");
 };
 ```
 ```expected
@@ -52648,7 +52648,7 @@ const Price.(-_) := fn(price: Price) -> Price {
 const main := fn() {
     let price: Price = .{ cents = 250 };
     let refund := -price;
-    io.print_line(f"{refund.cents}");
+    io.println(f"{refund.cents}");
 };
 ```
 ```expected
@@ -52684,7 +52684,7 @@ const Millimeters.(_) := fn(length: Inches) -> Millimeters {
 const main := fn() {
     let screen: Inches = .{ value = 10 };
     let metric := Millimeters.(screen);
-    io.print_line(f"{metric.value}");
+    io.println(f"{metric.value}");
 };
 ```
 ```expected
@@ -52719,7 +52719,7 @@ const main := fn() {
     let low := 1 in span;
     let inside := 5 in span;
     let edge := 6 in span;
-    io.print_line(f"{low} {inside} {edge}");
+    io.println(f"{low} {inside} {edge}");
 };
 ```
 ```expected
@@ -52782,7 +52782,7 @@ const contains := fn(value: s32, span: *Span) -> b8 {
 const main := fn() {
     let span: Span = .{ start = 2, end = 6 };
     if contains(5, &span) {
-        io.print_line("inside");
+        io.println("inside");
     }
 };
 ```
@@ -52822,7 +52822,7 @@ const main := fn() {
     let late := 17 in hours;
     let early := 'c' in letters;
     let after := 'q' in letters;
-    io.print_line(f"{open} {late} {early} {after}");
+    io.println(f"{open} {late} {early} {after}");
 };
 ```
 ```expected
@@ -52917,7 +52917,7 @@ const shop := scope "lib/shop";
 
 const main := fn() {
     let total := 3 * shop.basket();
-    io.print_line(f"{total.cents}");
+    io.println(f"{total.cents}");
 };
 ```
 ```nya path=lib/money.nl
@@ -53014,7 +53014,7 @@ const main := fn() {
     let ann: Badge = .{ number = 7, owner = "ann" };
     let bob: Badge = .{ number = 7, owner = "bob" };
     let cid: Badge = .{ number = 8, owner = "ann" };
-    io.print_line(f"{ann == bob} {ann != bob} {ann != cid}");
+    io.println(f"{ann == bob} {ann != bob} {ann != cid}");
 };
 ```
 ```expected
@@ -53051,7 +53051,7 @@ const main := fn() {
     let old: Version = .{ major = 1, minor = 4 };
     let new: Version = .{ major = 1, minor = 10 };
     let next: Version = .{ major = 2, minor = 0 };
-    io.print_line(f"{old < new} {new <= old} {next > new} {old >= old}");
+    io.println(f"{old < new} {new <= old} {next > new} {old >= old}");
 };
 ```
 ```expected
@@ -53098,7 +53098,7 @@ const main := fn() {
     let c: Price = .{ cents = 20 };
     let chained := a <+> b + c;
     let scaled := a <+> b * 2;
-    io.print_line(f"{chained.cents} {scaled.cents}");
+    io.println(f"{chained.cents} {scaled.cents}");
 };
 ```
 ```expected
@@ -53136,7 +53136,7 @@ const main := fn() {
     let box: Box = .{ value = 6 };
     let grown := box <$> 7;
     let kept := first(grown.value, 1);
-    io.print_line(f"{kept}");
+    io.println(f"{kept}");
 };
 ```
 ```expected
@@ -53348,7 +53348,7 @@ const main := fn() {
     let right := &mut first;
     let sum := left + right;
     let again := right + left;
-    io.print_line(f"{sum.cents} {again.cents}");
+    io.println(f"{sum.cents} {again.cents}");
 };
 ```
 ```expected
@@ -53373,7 +53373,7 @@ const main := fn() {
     let values: u32[3] = .{ 4, 3, 7 };
     let present: u32 = 3;
     let absent: u32 = 9;
-    io.print_line(f"{present in values[..]} {absent in values[..]} {present in values[0..0]}");
+    io.println(f"{present in values[..]} {absent in values[..]} {present in values[0..0]}");
 };
 ```
 ```expected
@@ -53403,7 +53403,7 @@ const main := fn() {
     let walls: Cell[2] = .{ .{ row = 1, column = 2 }, .{ row = 3, column = 0 } };
     let probe: Cell = .{ row = 3, column = 0 };
     let miss: Cell = .{ row = 0, column = 3 };
-    io.print_line(f"{probe in walls[..]} {miss in walls[..]}");
+    io.println(f"{probe in walls[..]} {miss in walls[..]}");
 };
 ```
 ```expected
@@ -53429,7 +53429,7 @@ const b := scope "lib/b";
 const main := fn() {
     let x: u32 = 1;
     let y := x <+> b.two();
-    io.print_line(f"{y}");
+    io.println(f"{y}");
 };
 ```
 ```nya path=lib/a.nl
@@ -53599,7 +53599,7 @@ const main := fn() {
     let above := count > floor;
     let ratio: f32 = 0.5;
     let scaled := wide * ratio;
-    io.print_line(f"{sum} {total} {above} {scaled}");
+    io.println(f"{sum} {total} {above} {scaled}");
 };
 ```
 ```expected
@@ -53652,7 +53652,7 @@ const area := fn(a: u32, b: u32) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{area(70000, 70000)}");
+    io.println(f"{area(70000, 70000)}");
 };
 ```
 ```expected
@@ -53707,7 +53707,7 @@ const main := fn() {
     let small: u8 = 200;
     let delta: s8 = -50;
     let moved := s16.(small) + delta;
-    io.print_line(f"{moved}");
+    io.println(f"{moved}");
 };
 ```
 ```expected
@@ -53756,7 +53756,7 @@ const main := fn() {
     let a: Cents = 250;
     let b: Cents = 125;
     let sum := a + b * 2;
-    io.print_line(f"{s64.(sum)}");
+    io.println(f"{s64.(sum)}");
 };
 ```
 ```expected
@@ -53874,7 +53874,7 @@ const main := fn() {
     board[.{ row = 1, column = 2 }] = .wall;
     let placed := board[.{ row = 1, column = 2 }];
     let corner := board[.{ row = 0, column = 0 }];
-    io.print_line(f"{placed:?} {corner:?} {placed == .wall}");
+    io.println(f"{placed:?} {corner:?} {placed == .wall}");
 };
 ```
 ```expected
@@ -53914,17 +53914,17 @@ const Board.(_[_]) := fn(board: *Board, cell: Cell) -> Tile {
 };
 
 const Board.(_[_] = _) := fn(board: *mut Board, cell: Cell, tile: Tile) {
-    io.print_line("store");
+    io.println("store");
     board.tiles[cell.row][cell.column] = tile;
 };
 
 const pick := fn() -> Cell {
-    io.print_line("pick");
+    io.println("pick");
     return .{ row = 1, column = 0 };
 };
 
 const roll := fn() -> Tile {
-    io.print_line("roll");
+    io.println("roll");
     return .wall;
 };
 
@@ -53932,7 +53932,7 @@ const main := fn() {
     let mut board: Board = .{ tiles = .{ .{ .floor, .floor }, .{ .floor, .floor } } };
     board[pick()] = roll();
     if board[.{ row = 1, column = 0 }] == .wall {
-        io.print_line("wall placed");
+        io.println("wall placed");
     }
 };
 ```
@@ -53965,7 +53965,7 @@ const main := fn() {
     };
     grid[1][2] = 7;
     grid[2][3] += 5;
-    io.print_line(f"{grid[1][2]} {grid[2][3]} {grid[0][0]}");
+    io.println(f"{grid[1][2]} {grid[2][3]} {grid[0][0]}");
 };
 ```
 ```expected
@@ -54111,7 +54111,7 @@ const mix := scope "mix";
 const main := fn() {
     let mut counts: map.Map(String, u32) = .{};
     mix.tally(&mut counts, "drum");
-    io.print_line("tallied");
+    io.println("tallied");
 };
 ```
 ```nya path=src/mix.nl
@@ -54155,7 +54155,7 @@ const main := fn() {
     let other_name := name == "nyan";
     let length: Meters = 12;
     let other: Meters = 12;
-    io.print_line(f"{count == 3} {heading == .north} {open != false} {same_name} {other_name} {length == other}");
+    io.println(f"{count == 3} {heading == .north} {open != false} {same_name} {other_name} {length == other}");
 };
 ```
 ```expected
@@ -54182,7 +54182,7 @@ const main := fn() {
     let zed := "z";
     let accented := "\u{e9}";
     let empty := "";
-    io.print_line(f"{apple < apricot} {zed < accented} {empty < apple} {apple >= apple}");
+    io.println(f"{apple < apricot} {zed < accented} {empty < apple} {apple >= apple}");
 };
 ```
 ```expected
@@ -54207,7 +54207,7 @@ const main := fn() {
     let a: u32x4 = .{ 1, 2, 3, 4 };
     let b: u32x4 = .{ 1, 2, 3, 4 };
     let c: u32x4 = .{ 1, 2, 3, 5 };
-    io.print_line(f"{a == b} {a == c} {a != c}");
+    io.println(f"{a == b} {a == c} {a != c}");
 };
 ```
 ```expected
@@ -54240,7 +54240,7 @@ const main := fn() {
     let first: u8[3] = .{ 1, 2, 3 };
     let second: u8[3] = .{ 1, 2, 3 };
     let third: u8[3] = .{ 3, 2, 1 };
-    io.print_line(f"{a == b} {a == c} {first == second} {first != third}");
+    io.println(f"{a == b} {a == c} {first == second} {first != third}");
 };
 ```
 ```expected
@@ -54315,7 +54315,7 @@ const main := fn() {
     let b: u32 = 5;
     let first := &a;
     let second := &b;
-    io.print_line(f"{first == second} {meta.same(first, second)} {meta.same(first, first)}");
+    io.println(f"{first == second} {meta.same(first, second)} {meta.same(first, first)}");
 };
 ```
 ```expected
@@ -54368,10 +54368,10 @@ const main := fn() {
     let missing: ?*u32 = .none;
     let found: ?*u32 = &value;
     if missing is .none {
-        io.print_line("missing is none");
+        io.println("missing is none");
     }
     if not (found is .none) {
-        io.print_line("found is some");
+        io.println("found is some");
     }
 };
 ```
@@ -54398,7 +54398,7 @@ const main := fn() {
     let zero: f64 = 0.0;
     let nan := zero / zero;
     let negative_zero := -zero;
-    io.print_line(f"{nan == nan} {nan != nan} {nan < 1.0} {zero == negative_zero} {negative_zero < zero} {1.5 <= 1.5}");
+    io.println(f"{nan == nan} {nan != nan} {nan < 1.0} {zero == negative_zero} {negative_zero < zero} {1.5 <= 1.5}");
 };
 ```
 ```expected
@@ -54459,7 +54459,7 @@ const main := fn() {
     let a: Sample = .{ value = tenth + fifth };
     let b: Sample = .{ value = 0.3 };
     let c: Sample = .{ value = 2.0 };
-    io.print_line(f"{a == b} {a == c} {a != c}");
+    io.println(f"{a == b} {a == c} {a != c}");
 };
 ```
 ```expected
@@ -54514,10 +54514,10 @@ const io := scope "std/io";
 const main := fn() {
     let a: u32 = 17;
     let b: u32 = 5;
-    io.print_line(f"{a + b} {a - b} {a * b} {a / b} {a % b}");
+    io.println(f"{a + b} {a - b} {a * b} {a / b} {a % b}");
     let x: u8 = 12;
     let y: u8 = 10;
-    io.print_line(f"{x & y} {x | y} {x ^ y} {~x} {x << 2} {x >> 2}");
+    io.println(f"{x & y} {x | y} {x ^ y} {~x} {x << 2} {x >> 2}");
 };
 ```
 ```expected
@@ -54546,7 +54546,7 @@ const main := fn() {
     let peak: s8 = 127;
     let one: u8 = 1;
     let seventeen: u8 = 17;
-    io.print_line(f"{small +% 250} {three -% 5} {sixteen *% 17} {peak +% 1} {one +% sixteen *% seventeen}");
+    io.println(f"{small +% 250} {three -% 5} {sixteen *% 17} {peak +% 1} {one +% sixteen *% seventeen}");
 };
 ```
 ```expected
@@ -54619,7 +54619,7 @@ const D := -7 % 2;
 const E := ~0;
 
 const main := fn() {
-    io.print_line(f"{A} {B} {C} {D} {E}");
+    io.println(f"{A} {B} {C} {D} {E}");
 };
 ```
 ```expected
@@ -54667,12 +54667,12 @@ const math := scope "std/math";
 const main := fn() {
     let offset: s32 = -7;
     let seven: s32 = 7;
-    io.print_line(f"truncate {math.div_truncate(offset, 2)} {math.rem_truncate(offset, 2)}");
-    io.print_line(f"floor {math.div_floor(offset, 2)} {math.rem_floor(offset, 2)}");
-    io.print_line(f"euclid {math.div_euclid(offset, 2)} {math.rem_euclid(offset, 2)}");
-    io.print_line(f"ceil {math.div_ceil(offset, 2)}");
-    io.print_line(f"negative divisor {math.div_truncate(seven, -2)} {math.rem_truncate(seven, -2)} {math.div_floor(seven, -2)} {math.rem_floor(seven, -2)} {math.div_euclid(seven, -2)} {math.rem_euclid(seven, -2)}");
-    io.print_line(f"slot {math.rem_euclid(offset, 3)}");
+    io.println(f"truncate {math.div_truncate(offset, 2)} {math.rem_truncate(offset, 2)}");
+    io.println(f"floor {math.div_floor(offset, 2)} {math.rem_floor(offset, 2)}");
+    io.println(f"euclid {math.div_euclid(offset, 2)} {math.rem_euclid(offset, 2)}");
+    io.println(f"ceil {math.div_ceil(offset, 2)}");
+    io.println(f"negative divisor {math.div_truncate(seven, -2)} {math.rem_truncate(seven, -2)} {math.div_floor(seven, -2)} {math.rem_floor(seven, -2)} {math.div_euclid(seven, -2)} {math.rem_euclid(seven, -2)}");
+    io.println(f"slot {math.rem_euclid(offset, 3)}");
 };
 ```
 ```expected
@@ -54701,7 +54701,7 @@ const math := scope "std/math";
 
 const main := fn() {
     let minimum := s64.minimum;
-    io.print_line(f"{math.rem_truncate(minimum, -1)} {math.rem_floor(minimum, -1)} {math.rem_euclid(minimum, -1)}");
+    io.println(f"{math.rem_truncate(minimum, -1)} {math.rem_floor(minimum, -1)} {math.rem_euclid(minimum, -1)}");
 };
 ```
 ```expected
@@ -54775,7 +54775,7 @@ const io := scope "std/io";
 const main := fn() {
     let zero: f64 = 0.0;
     let seven: f64 = 7.0;
-    io.print_line(f"{1.0 / zero} {-1.0 / zero} {zero / zero} {seven / 2.0}");
+    io.println(f"{1.0 / zero} {-1.0 / zero} {zero / zero} {seven / 2.0}");
 };
 ```
 ```expected
@@ -54827,7 +54827,7 @@ const main := fn() {
     let mask: u64 = 1 << far;
     let byte: u8 = 129;
     let step: u8 = 1;
-    io.print_line(f"{back} {eight} {mask} {byte << step} {byte >> 7}");
+    io.println(f"{back} {eight} {mask} {byte << step} {byte >> 7}");
 };
 ```
 ```expected
@@ -54961,7 +54961,7 @@ const math := scope "std/math";
 
 const main := fn() {
     let s: s32 = -8;
-    io.print_line(f"{math.bits(s)} {math.bits(s) & 3} {math.shift_right_arithmetic(s, 1)}");
+    io.println(f"{math.bits(s)} {math.bits(s) & 3} {math.shift_right_arithmetic(s, 1)}");
 };
 ```
 ```expected
@@ -54985,25 +54985,25 @@ const io := scope "std/io";
 const main := fn() {
     let mut value: u32 = 100;
     value += 5;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value -= 3;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value *= 2;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value /= 4;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value %= 7;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value |= 12;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value &= 6;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value ^= 3;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value <<= 4;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
     value >>= 2;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
 };
 ```
 ```expected
@@ -55034,19 +55034,19 @@ scope main;
 const io := scope "std/io";
 
 const slot := fn() -> u64 {
-    io.print_line("place");
+    io.println("place");
     return 1;
 };
 
 const bump := fn() -> u32 {
-    io.print_line("value");
+    io.println("value");
     return 5;
 };
 
 const main := fn() {
     let mut values: u32[3] = .{ 10, 20, 30 };
     values[slot()] += bump();
-    io.print_line(f"{values[0]} {values[1]} {values[2]}");
+    io.println(f"{values[0]} {values[1]} {values[2]}");
 };
 ```
 ```expected
@@ -55096,7 +55096,7 @@ const main := fn() {
     let only_write := both & ~read;
     let flipped := both ^ write;
     let inverse := ~both;
-    io.print_line(f"{both.bits} {only_write.bits} {flipped.bits} {inverse.bits}");
+    io.println(f"{both.bits} {only_write.bits} {flipped.bits} {inverse.bits}");
 };
 ```
 ```expected
@@ -55129,7 +55129,7 @@ const main := fn() {
     let total: u32 = 4;
     let raised := total <+= 9;
     let kept := total <+= 2;
-    io.print_line(f"{total} {raised} {kept}");
+    io.println(f"{total} {raised} {kept}");
 };
 ```
 ```expected
@@ -55155,7 +55155,7 @@ const main := fn() {
     let factor: f32 = 2.0;
     let after := v * factor;
     let before := factor * v;
-    io.print_line(f"{after.x} {after.y} {before.x} {before.y} {after == before}");
+    io.println(f"{after.x} {after.y} {before.x} {before.y} {after == before}");
 };
 ```
 ```expected
@@ -55180,7 +55180,7 @@ const main := fn() {
     let zero: f64 = 0.0;
     let count: s32 = 5;
     let half: f32 = -3.5;
-    io.print_line(f"{-zero} {-count} {-half}");
+    io.println(f"{-zero} {-count} {-half}");
 };
 ```
 ```expected
@@ -55248,22 +55248,22 @@ scope main;
 const io := scope "std/io";
 
 const noisy := fn(value: b8) -> b8 {
-    io.print_line("evaluated");
+    io.println("evaluated");
     return value;
 };
 
 const main := fn() {
     if false and noisy(true) {
-        io.print_line("and taken");
+        io.println("and taken");
     }
     if true or noisy(false) {
-        io.print_line("or taken");
+        io.println("or taken");
     }
     if true and noisy(true) {
-        io.print_line("both");
+        io.println("both");
     }
     if not noisy(false) {
-        io.print_line("not");
+        io.println("not");
     }
 };
 ```
@@ -55342,10 +55342,10 @@ const main := fn() {
     let ready := (count > 0 and open) or forced;
     let strict := count > 0 and (open or forced);
     if ready {
-        io.print_line("ready");
+        io.println("ready");
     }
     if not strict {
-        io.print_line("not strict");
+        io.println("not strict");
     }
 };
 ```
@@ -55391,7 +55391,7 @@ const first_over := fn(bound: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{first_over(20)} {first_over(5000)}");
+    io.println(f"{first_over(20)} {first_over(5000)}");
 };
 ```
 ```expected
@@ -55428,7 +55428,7 @@ const main := fn() {
     repeat 3 {
         done += 1;
     }
-    io.print_line(f"{done}");
+    io.println(f"{done}");
 };
 ```
 ```expected
@@ -55461,13 +55461,13 @@ const (repeat _ {_}) := fn(count: u32, $body: meta.Code) -> meta.Code {
 };
 
 const next_count := fn() -> u32 {
-    io.print_line("count");
+    io.println("count");
     return 3;
 };
 
 const main := fn() {
     repeat next_count() {
-        io.print_line("tick");
+        io.println("tick");
     }
 };
 ```
@@ -55504,7 +55504,7 @@ const (_ <|| _) := fn(left: ?u32, $fallback: meta.Code) -> meta.Code {
 };
 
 const slow_default := fn() -> u32 {
-    io.print_line("fallback ran");
+    io.println("fallback ran");
     return 9;
 };
 
@@ -55513,7 +55513,7 @@ const main := fn() {
     let missing: ?u32 = .none;
     let first := found <|| slow_default();
     let second := missing <|| slow_default();
-    io.print_line(f"{first} {second}");
+    io.println(f"{first} {second}");
 };
 ```
 ```expected
@@ -55538,10 +55538,10 @@ const io := scope "std/io";
 const main := fn() {
     let open := true;
     if open {
-        defer io.print_line("arm done");
-        io.print_line("in arm");
+        defer io.println("arm done");
+        io.println("in arm");
     }
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -55575,7 +55575,7 @@ const halve := fn(input: ?u32, wanted: b8) -> ?u32 {
 const main := fn() {
     let some := halve(10, true);
     let none := halve(.none, true);
-    io.print_line(f"{some.or(0)} {none.or(99)}");
+    io.println(f"{some.or(0)} {none.or(99)}");
 };
 ```
 ```expected
@@ -55610,12 +55610,12 @@ const main := fn() {
     let found: ?u32 = 7;
     let missing: ?u32 = .none;
     unpack count from found {
-        io.print_line(f"found {count}");
+        io.println(f"found {count}");
     }
     unpack count from missing {
-        io.print_line(f"missing {count}");
+        io.println(f"missing {count}");
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -55668,7 +55668,7 @@ const main := fn() {
     for cell in grid {
         *cell = *cell * 10;
     }
-    io.print_line(f"{grid[0]} {grid[1]} {grid[2]} {grid[3]}");
+    io.println(f"{grid[0]} {grid[1]} {grid[2]} {grid[3]}");
 };
 ```
 ```expected
@@ -55698,17 +55698,17 @@ const Sheet := struct {
 };
 
 const Sheet.(_[_]) := fn(sheet: *Sheet, row: u32) -> Row {
-    io.print_line("row");
+    io.println("row");
     return sheet.rows[row];
 };
 
 const Row.(_[_]) := fn(row: Row, column: u32) -> u8 {
-    io.print_line("cell");
+    io.println("cell");
     return row.cells[column];
 };
 
 const Sheet.(_[_][_]) := fn(sheet: *Sheet, row: u32, column: u32) -> u8 {
-    io.print_line("pair");
+    io.println("pair");
     return sheet.rows[row].cells[column];
 };
 
@@ -55719,9 +55719,9 @@ const main := fn() {
         .{ cells = .{ 9, 10, 11, 12 } },
     } };
     let direct := sheet[1][2];
-    io.print_line(f"{direct}");
+    io.println(f"{direct}");
     let split := (sheet[1])[2];
-    io.print_line(f"{split}");
+    io.println(f"{split}");
 };
 ```
 ```expected
@@ -55753,7 +55753,7 @@ const main := fn() {
         .{ 8, 9, 10, 11 },
     };
     let rest := grid[1..][0];
-    io.print_line(f"{grid[2][3]} {rest[2]} {grid[1..].count}");
+    io.println(f"{grid[2][3]} {rest[2]} {grid[1..].count}");
 };
 ```
 ```expected
@@ -55905,7 +55905,7 @@ const main := fn() {
         .{ cells = .{ 5, 6, 7, 8 } },
         .{ cells = .{ 9, 10, 11, 12 } },
     } };
-    io.print_line(f"{sheet[2][0]}");
+    io.println(f"{sheet[2][0]}");
 };
 ```
 ```expected
@@ -56016,7 +56016,7 @@ const meta := scope "std/meta";
 
 const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
     return quote {
-        io.print_line("custom if");
+        io.println("custom if");
         switch $condition {
             case true { $then }
             case false { }
@@ -56026,7 +56026,7 @@ const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
 
 const main := fn() {
     if true {
-        io.print_line("yes");
+        io.println("yes");
     }
 };
 ```
@@ -56056,7 +56056,7 @@ const main := fn() {
         count += 1;
     }
     if count == bound {
-        io.print_line("counted to bound");
+        io.println("counted to bound");
     }
 };
 ```
@@ -56091,9 +56091,9 @@ const classify := fn(value: s32) -> String {
 };
 
 const main := fn() {
-    io.print_line(classify(-4));
-    io.print_line(classify(0));
-    io.print_line(classify(9));
+    io.println(classify(-4));
+    io.println(classify(0));
+    io.println(classify(9));
 };
 ```
 ```expected
@@ -56128,10 +56128,10 @@ const (_ in _) := fn(value: s32, span: *Span) -> b8 {
 const main := fn() {
     let span: Span = .{ start = 0, end = 10 };
     if (4 in span) {
-        io.print_line("inside");
+        io.println("inside");
     }
     if not (12 in span) {
-        io.print_line("outside");
+        io.println("outside");
     }
 };
 ```
@@ -56223,7 +56223,7 @@ const corners := fn(shape: Shape) -> u32 {
 
 const main := fn() {
     let shape: Shape = .square;
-    io.print_line(f"{corners(shape)} {corners(.circle)}");
+    io.println(f"{corners(shape)} {corners(.circle)}");
 };
 ```
 ```expected
@@ -56249,7 +56249,7 @@ const main := fn() {
     let values: u32[3] = .{ 7, 8, 9 };
     let total := values[0];
     if ready [total] {
-        io.print_line(f"{total}");
+        io.println(f"{total}");
     }
 };
 ```
@@ -56284,7 +56284,7 @@ const main := fn() {
     let z: u8 = 8;
     let bits := w | x & y ^ z;
     let mixed := a + b % c * c;
-    io.print_line(f"{shifted} {compared} {bits} {mixed}");
+    io.println(f"{shifted} {compared} {bits} {mixed}");
 };
 ```
 ```expected
@@ -56360,7 +56360,7 @@ const main := fn() {
     let a: u32 = 6;
     let m: u32 = 1;
     if (a & m) == 0 {
-        io.print_line("even");
+        io.println("even");
     }
 };
 ```
@@ -56389,7 +56389,7 @@ const main := fn() {
     let values: u32[6] = .{ 1, 2, 3, 4, 5, 6 };
     let length: u64 = 1;
     let rest := values[length + 2..];
-    io.print_line(f"{differ} {rest.count} {rest[0]}");
+    io.println(f"{differ} {rest.count} {rest[0]}");
 };
 ```
 ```expected
@@ -56463,7 +56463,7 @@ const main := fn() {
     let y: u8 = 15;
     let a: s32 = 3;
     let b: s32 = 4;
-    io.print_line(f"{~x & y} {-a * b}");
+    io.println(f"{~x & y} {-a * b}");
 };
 ```
 ```expected
@@ -56510,7 +56510,7 @@ const main := fn() {
     let b: Price = .{ cents = 100 };
     let c: Price = .{ cents = 150 };
     let best := a <+> b + c;
-    io.print_line(f"{best.cents}");
+    io.println(f"{best.cents}");
 };
 ```
 ```expected
@@ -56549,7 +56549,7 @@ const main := fn() {
     let tower := 2 ^^ 3 ^^ 2;
     let scaled := 2 * 3 ^^ 2;
     let grouped := (2 ^^ 3) ^^ 2;
-    io.print_line(f"{tower} {scaled} {grouped}");
+    io.println(f"{tower} {scaled} {grouped}");
 };
 ```
 ```expected
@@ -56617,7 +56617,7 @@ const main := fn() {
     let best := a <+> b;
     let three: u32 = 3;
     let raw := three <+> 2 * 4;
-    io.print_line(f"{best.points} {raw}");
+    io.println(f"{best.points} {raw}");
 };
 ```
 ```expected
@@ -56686,7 +56686,7 @@ const main := fn() {
     let c: u32 = 4;
     let wider := a + b <~> c * 2;
     let below := a <~> c < b;
-    io.print_line(f"{wider} {below}");
+    io.println(f"{wider} {below}");
 };
 ```
 ```nya path=lib/order.nl
@@ -56721,7 +56721,7 @@ const main := fn() {
     let values: u32[3] = .{ 4, 5, 6 };
     let empty := values[..] |> iter.count() == 0;
     let three := values[..] |> iter.count() == 3;
-    io.print_line(f"{empty} {three}");
+    io.println(f"{empty} {three}");
 };
 ```
 ```expected
@@ -56754,7 +56754,7 @@ const (_ :> _) := fn(value: s64, base: Celsius) -> Celsius {
 const main := fn() {
     let zero: Celsius = .{ degrees = 0 };
     let reading := 2 + 19 :> zero;
-    io.print_line(f"{reading.degrees}");
+    io.println(f"{reading.degrees}");
 };
 ```
 ```expected
@@ -56780,7 +56780,7 @@ const main := fn() {
     x = -1;
     let less := x-1;
     let back := x - -1;
-    io.print_line(f"{x} {less} {back}");
+    io.println(f"{x} {less} {back}");
 };
 ```
 ```expected
@@ -56828,7 +56828,7 @@ const main := fn() {
     let until := values[..3];
     let middle := values[1..3];
     let all := values[..];
-    io.print_line(f"{from.count} {until.count} {middle.count} {all.count} {middle[0]} {from[3]}");
+    io.println(f"{from.count} {until.count} {middle.count} {all.count} {middle[0]} {from[3]}");
 };
 ```
 ```expected
@@ -56877,7 +56877,7 @@ const byte_count := fn(input: ?String) -> ?u64 {
 const main := fn() {
     let word: ?String = "hello";
     let nothing: ?String = .none;
-    io.print_line(f"{byte_count(word).or(0)} {byte_count(nothing).or(0)}");
+    io.println(f"{byte_count(word).or(0)} {byte_count(nothing).or(0)}");
 };
 ```
 ```expected
@@ -56907,8 +56907,8 @@ const main := fn() {
     let width := pair.1 - pair.0;
     let missing: ?u32 = .none;
     let found: ?u32 = 6;
-    io.print_line(f"{pair.0} {pair.1} {width}");
-    io.print_line(f"{missing.or(pair.0)} {found.or(0)}");
+    io.println(f"{pair.0} {pair.1} {width}");
+    io.println(f"{missing.or(pair.0)} {found.or(0)}");
 };
 ```
 ```expected
@@ -56967,13 +56967,13 @@ const main := fn() {
     spent += bagel * 2;
     spent += -coffee;
     let left := budget - spent;
-    io.print_line(f"spent {spent.cents}");
-    io.print_line(f"left {left.cents}");
+    io.println(f"spent {spent.cents}");
+    io.println(f"left {left.cents}");
     if spent < budget and not (left < bagel) {
-        io.print_line("another bagel fits");
+        io.println("another bagel fits");
     }
     if coffee > bagel {
-        io.print_line("coffee costs more");
+        io.println("coffee costs more");
     }
 };
 ```
@@ -57038,7 +57038,7 @@ const main := fn() {
             }
         }
     }
-    io.print_line(f"walls: {walls}");
+    io.println(f"walls: {walls}");
 };
 ```
 ```expected
@@ -57076,8 +57076,8 @@ const heading := fn(degrees: s32) -> s32 {
 const main := fn() {
     let short := fnv1a("nya");
     let empty := fnv1a("");
-    io.print_line(f"{short} {empty}");
-    io.print_line(f"{heading(-90)} {heading(450)} {heading(360)} {heading(0)}");
+    io.println(f"{short} {empty}");
+    io.println(f"{heading(-90)} {heading(450)} {heading(360)} {heading(0)}");
 };
 ```
 ```expected
@@ -57148,9 +57148,9 @@ const .{ io, math } := scope "std";
 const main := fn() {
     let total: u32 = 10;
     let parts: u32 = 3;
-    io.print_line(f"{math.div_exact(total, 5)}");
+    io.println(f"{math.div_exact(total, 5)}");
     let third := math.div_exact(total, parts);
-    io.print_line(f"{third}");
+    io.println(f"{third}");
 };
 ```
 ```expected
@@ -57237,7 +57237,7 @@ const main := fn() {
     let d := .read in flipped;
     let e := .execute in inverse;
     let f := .read in inverse;
-    io.print_line(f"{a} {b} {c} {d} {e} {f}");
+    io.println(f"{a} {b} {c} {d} {e} {f}");
 };
 ```
 ```expected
@@ -57270,7 +57270,7 @@ const Permissions := sets.flags(Permission);
 const main := fn() {
     let granted: Permissions = .{ .write, .read };
     let none: Permissions = .{};
-    io.print_line(f"{granted} {granted:?} {none}");
+    io.println(f"{granted} {granted:?} {none}");
 };
 ```
 ```expected
@@ -57348,7 +57348,7 @@ const main := fn() {
     let negative: f64 = -0.0;
     let positive: f64 = 0.0;
     let order := f64.total_order(&negative, &positive);
-    io.print_line(f"{negative == positive} {order:?}");
+    io.println(f"{negative == positive} {order:?}");
 };
 ```
 ```expected
@@ -57375,12 +57375,12 @@ const main := fn() {
     for reading in readings {
         seen[reading] = .{};
     }
-    io.print_line(f"{seen.contains(1)} {seen.contains(4)}");
+    io.println(f"{seen.contains(1)} {seen.contains(4)}");
     for (key, _) in seen {
-        io.print_line(f"{*key}");
+        io.println(f"{*key}");
     }
     let removed := seen.remove(3);
-    io.print_line(f"{removed is .some(_)} {seen.contains(3)}");
+    io.println(f"{removed is .some(_)} {seen.contains(3)}");
 };
 ```
 ```expected
@@ -57408,10 +57408,10 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"{u128.maximum}");
-    io.print_line(f"{u128.minimum}");
-    io.print_line(f"{s128.maximum}");
-    io.print_line(f"{s128.minimum}");
+    io.println(f"{u128.maximum}");
+    io.println(f"{u128.minimum}");
+    io.println(f"{s128.maximum}");
+    io.println(f"{s128.minimum}");
 };
 ```
 ```expected
@@ -57441,8 +57441,8 @@ const square_wide := fn(value: u64) -> u128 {
 };
 
 const main := fn() {
-    io.print_line(f"{square_wide(u64.maximum)}");
-    io.print_line(f"{square_wide(3)}");
+    io.println(f"{square_wide(u64.maximum)}");
+    io.println(f"{square_wide(3)}");
 };
 ```
 ```expected
@@ -57469,7 +57469,7 @@ const next := fn(value: u128) -> u128 {
 };
 
 const main := fn() {
-    io.print_line(f"{next(u128.maximum)}");
+    io.println(f"{next(u128.maximum)}");
 };
 ```
 ```expected
@@ -57494,7 +57494,7 @@ const previous := fn(value: s128) -> s128 {
 };
 
 const main := fn() {
-    io.print_line(f"{previous(s128.minimum)}");
+    io.println(f"{previous(s128.minimum)}");
 };
 ```
 ```expected
@@ -57519,9 +57519,9 @@ const io := scope "std/io";
 const main := fn() {
     let top: u128 = u128.maximum;
     let low: s128 = s128.maximum;
-    io.print_line(f"{top +% 1}");
-    io.print_line(f"{top *% 2}");
-    io.print_line(f"{low +% 1}");
+    io.println(f"{top +% 1}");
+    io.println(f"{top *% 2}");
+    io.println(f"{low +% 1}");
 };
 ```
 ```expected
@@ -57548,10 +57548,10 @@ const main := fn() {
     let base: u128 = u64.maximum;
     let big := base + 6;
     let small: u128 = 300;
-    io.print_line(f"{convert.checked(u64, big).or(7)}");
-    io.print_line(f"{convert.checked(u64, small).or(7)}");
-    io.print_line(f"{convert.truncate(u64, big)}");
-    io.print_line(f"{convert.truncate(u8, small)}");
+    io.println(f"{convert.checked(u64, big).or(7)}");
+    io.println(f"{convert.checked(u64, small).or(7)}");
+    io.println(f"{convert.truncate(u64, big)}");
+    io.println(f"{convert.truncate(u8, small)}");
 };
 ```
 ```expected
@@ -57576,8 +57576,8 @@ const io := scope "std/io";
 const main := fn() {
     let count: u64 = 5;
     let offset: s128 = -3;
-    io.print_line(f"{count + offset}");
-    io.print_line(f"{count < offset}");
+    io.println(f"{count + offset}");
+    io.println(f"{count < offset}");
 };
 ```
 ```expected
@@ -57602,7 +57602,7 @@ const io := scope "std/io";
 const main := fn() {
     let unsigned_total: u128 = 10;
     let signed_total: s128 = 4;
-    io.print_line(f"{unsigned_total < signed_total}");
+    io.println(f"{unsigned_total < signed_total}");
 };
 ```
 ```expected
@@ -57610,7 +57610,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:8:22
+- error main.nl:8:19
 ```
 
 ### u128 does not widen to f64
@@ -57626,7 +57626,7 @@ const io := scope "std/io";
 const main := fn() {
     let cycles: u128 = 1000;
     let rate: f64 = 0.5;
-    io.print_line(f"{cycles * rate}");
+    io.println(f"{cycles * rate}");
 };
 ```
 ```expected
@@ -57634,7 +57634,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:8:22
+- error main.nl:8:19
 ```
 
 ### f16 has no arithmetic
@@ -57693,7 +57693,7 @@ const Texel := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(f16)} {meta.size_of(f16x4)} {meta.size_of(Texel)}");
+    io.println(f"{meta.size_of(f16)} {meta.size_of(f16x4)} {meta.size_of(Texel)}");
 };
 ```
 ```expected
@@ -57718,9 +57718,9 @@ const CacheLine := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(CacheLine)}");
-    io.print_line(f"{meta.size_of(CacheLine[3])}");
-    io.print_line(f"{meta.type_info(CacheLine).size}");
+    io.println(f"{meta.size_of(CacheLine)}");
+    io.println(f"{meta.size_of(CacheLine[3])}");
+    io.println(f"{meta.type_info(CacheLine).size}");
 };
 ```
 ```expected
@@ -57752,8 +57752,8 @@ const Tagged := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Counters)}");
-    io.print_line(f"{meta.size_of(Tagged)}");
+    io.println(f"{meta.size_of(Counters)}");
+    io.println(f"{meta.size_of(Tagged)}");
 };
 ```
 ```expected
@@ -57786,7 +57786,7 @@ const path_name := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(path_name());
+    io.println(path_name());
 };
 ```
 ```expected
@@ -57814,7 +57814,7 @@ const arch_name := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(arch_name());
+    io.println(arch_name());
 };
 ```
 ```expected
@@ -57843,7 +57843,7 @@ const arch_name := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(arch_name());
+    io.println(arch_name());
 };
 ```
 ```expected
@@ -57873,7 +57873,7 @@ const os_name := fn(os: build.Os) -> String {
 };
 
 const main := fn() {
-    io.print_line(os_name(build.target.os));
+    io.println(os_name(build.target.os));
 };
 ```
 ```expected
@@ -57893,7 +57893,7 @@ const .{ build, io } := scope "std";
 
 const main := fn() {
     let os: build.Os = .macos;
-    io.print_line(f"{os == build.target.os}");
+    io.println(f"{os == build.target.os}");
 };
 ```
 ```expected
@@ -57915,12 +57915,12 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"{char.from(0x41).or('?')}");
-    io.print_line(f"{char.from(0xD800).or('?')}");
-    io.print_line(f"{char.from(0xDFFF).or('?')}");
-    io.print_line(f"{char.from(0x110000).or('?')}");
-    io.print_line(f"{char.from(0x10FFFF).or('?').value()}");
-    io.print_line(f"{char.from(0xE000).or('?').value()}");
+    io.println(f"{char.from(0x41).or('?')}");
+    io.println(f"{char.from(0xD800).or('?')}");
+    io.println(f"{char.from(0xDFFF).or('?')}");
+    io.println(f"{char.from(0x110000).or('?')}");
+    io.println(f"{char.from(0x10FFFF).or('?').value()}");
+    io.println(f"{char.from(0xE000).or('?').value()}");
 };
 ```
 ```expected
@@ -57958,7 +57958,7 @@ const main := fn() {
     let bytes: u8[4] = .{ 0, 1, 7, 0 };
     if let .some(found) := status_find(&bytes, 1, 4) {
         let status: Status = found;
-        io.print_line(f"{status:?}");
+        io.println(f"{status:?}");
     }
 };
 ```
@@ -57990,7 +57990,7 @@ const main := fn() {
     let bytes: u8[4] = .{ 0, 1, 7, 0 };
     if let .some(found) := status_find(&bytes, 7, 4) {
         let status: Status = found;
-        io.print_line(f"{status:?}");
+        io.println(f"{status:?}");
     }
 };
 ```
@@ -58018,7 +58018,7 @@ const main := fn() {
     let bytes: u8[4] = .{ 0, 1, 2, 0 };
     if let .some(found) := flag_find(&bytes, 2, 4) {
         let second: b8 = found;
-        io.print_line(f"{second}");
+        io.println(f"{second}");
     }
 };
 ```
@@ -58057,8 +58057,8 @@ const Wide := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Header)} {meta.size_of(Compact)} {meta.size_of(Wide)}");
-    io.print_line(f"{meta.type_info(Header).size} {meta.type_info(Header).fields.count}");
+    io.println(f"{meta.size_of(Header)} {meta.size_of(Compact)} {meta.size_of(Wide)}");
+    io.println(f"{meta.type_info(Header).size} {meta.type_info(Header).fields.count}");
 };
 ```
 ```expected
@@ -58104,10 +58104,10 @@ const Split := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Tile)}");
-    io.print_line(f"{meta.size_of(Nine)}");
-    io.print_line(f"{meta.size_of(Counted)}");
-    io.print_line(f"{meta.size_of(Split)}");
+    io.println(f"{meta.size_of(Tile)}");
+    io.println(f"{meta.size_of(Nine)}");
+    io.println(f"{meta.size_of(Counted)}");
+    io.println(f"{meta.size_of(Split)}");
 };
 ```
 ```expected
@@ -58169,8 +58169,8 @@ const SixtyFive := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(SixtyFour)}");
-    io.print_line(f"{meta.size_of(SixtyFive)}");
+    io.println(f"{meta.size_of(SixtyFour)}");
+    io.println(f"{meta.size_of(SixtyFive)}");
 };
 ```
 ```expected
@@ -58210,11 +58210,11 @@ const Command := union {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Pair)}");
-    io.print_line(f"{meta.size_of(Nine)}");
-    io.print_line(f"{meta.size_of(Split)}");
-    io.print_line(f"{meta.size_of(Switches)}");
-    io.print_line(f"{meta.size_of(Command)}");
+    io.println(f"{meta.size_of(Pair)}");
+    io.println(f"{meta.size_of(Nine)}");
+    io.println(f"{meta.size_of(Split)}");
+    io.println(f"{meta.size_of(Switches)}");
+    io.println(f"{meta.size_of(Command)}");
 };
 ```
 ```expected
@@ -58255,8 +58255,8 @@ const Small := union {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Message)}");
-    io.print_line(f"{meta.size_of(Small)}");
+    io.println(f"{meta.size_of(Message)}");
+    io.println(f"{meta.size_of(Small)}");
 };
 ```
 ```expected
@@ -58279,10 +58279,10 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(*u32)} {meta.size_of(?*u32)}");
-    io.print_line(f"{meta.size_of(u32)} {meta.size_of(?u32)}");
-    io.print_line(f"{meta.size_of(char)} {meta.size_of(?char)}");
-    io.print_line(f"{meta.size_of(u8)} {meta.size_of(?u8)}");
+    io.println(f"{meta.size_of(*u32)} {meta.size_of(?*u32)}");
+    io.println(f"{meta.size_of(u32)} {meta.size_of(?u32)}");
+    io.println(f"{meta.size_of(char)} {meta.size_of(?char)}");
+    io.println(f"{meta.size_of(u8)} {meta.size_of(?u8)}");
 };
 ```
 ```expected
@@ -58314,11 +58314,11 @@ const slot_make := fn(raw: u32) -> SlotId {
 const main := fn() {
     let found: ?SlotId = slot_make(12);
     let missing: ?SlotId = .none;
-    io.print_line(f"{meta.size_of(SlotId)} {meta.size_of(?SlotId)}");
+    io.println(f"{meta.size_of(SlotId)} {meta.size_of(?SlotId)}");
     if let .some(slot) := found {
-        io.print_line(f"slot {slot}");
+        io.println(f"slot {slot}");
     }
-    io.print_line(f"{missing is .none}");
+    io.println(f"{missing is .none}");
 };
 ```
 ```expected
@@ -58346,7 +58346,7 @@ const Ticket := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Ticket)} {meta.size_of(?Ticket)}");
+    io.println(f"{meta.size_of(Ticket)} {meta.size_of(?Ticket)}");
 };
 ```
 ```expected
@@ -58375,7 +58375,7 @@ const slot_make := fn(raw: u32) -> SlotId {
 };
 
 const main := fn() {
-    io.print_line(f"{slot_make(0)}");
+    io.println(f"{slot_make(0)}");
 };
 ```
 ```expected
@@ -58409,7 +58409,7 @@ const Packed := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Natural)} {meta.size_of(Packed)}");
+    io.println(f"{meta.size_of(Natural)} {meta.size_of(Packed)}");
 };
 ```
 ```expected
@@ -58431,9 +58431,9 @@ const .{ io, meta } := scope "std";
 const main := fn() {
     let word: u32 = 0x04030201;
     let bytes := meta.bytes(&word);
-    io.print_line(f"{bytes.count}");
+    io.println(f"{bytes.count}");
     for byte in bytes {
-        io.print_line(f"{byte}");
+        io.println(f"{byte}");
     }
 };
 ```
@@ -58462,8 +58462,8 @@ const main := fn() {
     let raw := meta.bytes_mut(&mut words);
     raw[4] = 1;
     raw[13] = 1;
-    io.print_line(f"{raw.count}");
-    io.print_line(f"{words[0]} {words[1]} {words[2]} {words[3]}");
+    io.println(f"{raw.count}");
+    io.println(f"{words[0]} {words[1]} {words[2]} {words[3]}");
 };
 ```
 ```expected
@@ -58496,7 +58496,7 @@ const main := fn() {
     let vertex: Vertex = .{ position = .{ 0, 0, 0, 1 }, color = .{ 255, 0, 0, 255 } };
     let triangle: Vertex[3] = .{ vertex, vertex, vertex };
     let tint: f32x4 = .{ 1, 1, 1, 1 };
-    io.print_line(f"{meta.bytes(&vertex).count} {upload_size(&triangle)} {meta.bytes(&tint).count}");
+    io.println(f"{meta.bytes(&vertex).count} {upload_size(&triangle)} {meta.bytes(&tint).count}");
 };
 ```
 ```expected
@@ -58522,7 +58522,7 @@ const Header := struct {
 
 const main := fn() {
     let header: Header = .{ tag = 1, length = 9 };
-    io.print_line(f"{meta.bytes(&header).count}");
+    io.println(f"{meta.bytes(&header).count}");
 };
 ```
 ```expected
@@ -58530,7 +58530,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:12:22
+- error main.nl:12:19
 ```
 
 ### meta.bytes refuses a struct with a b8 field
@@ -58548,7 +58548,7 @@ const Toggle := struct {
 
 const main := fn() {
     let toggle: Toggle = .{ enabled = true, level = 3 };
-    io.print_line(f"{meta.bytes(&toggle).count}");
+    io.println(f"{meta.bytes(&toggle).count}");
 };
 ```
 ```expected
@@ -58556,7 +58556,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:12:22
+- error main.nl:12:19
 ```
 
 ### meta.bytes refuses a struct with an enum field
@@ -58579,7 +58579,7 @@ const Setting := struct {
 
 const main := fn() {
     let setting: Setting = .{ mode = .on, value = 3 };
-    io.print_line(f"{meta.bytes(&setting).count}");
+    io.println(f"{meta.bytes(&setting).count}");
 };
 ```
 ```expected
@@ -58587,7 +58587,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:17:22
+- error main.nl:17:19
 ```
 
 ### meta.bytes refuses a struct holding a pointer
@@ -58605,7 +58605,7 @@ const Link := struct {
 const main := fn() {
     let value: u64 = 3;
     let link: Link = .{ target = &value };
-    io.print_line(f"{meta.bytes(&link).count}");
+    io.println(f"{meta.bytes(&link).count}");
 };
 ```
 ```expected
@@ -58613,7 +58613,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:12:22
+- error main.nl:12:19
 ```
 
 ### meta.bytes refuses a char
@@ -58628,7 +58628,7 @@ const .{ io, meta } := scope "std";
 
 const main := fn() {
     let letter: char = 'a';
-    io.print_line(f"{meta.bytes(&letter).count}");
+    io.println(f"{meta.bytes(&letter).count}");
 };
 ```
 ```expected
@@ -58636,7 +58636,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:7:22
+- error main.nl:7:19
 ```
 
 ### meta.bytes_mut refuses a type declaring @niche
@@ -58653,7 +58653,7 @@ const SlotId := distinct u32;
 const main := fn() {
     let mut slot := SlotId.(5);
     let raw := meta.bytes_mut(&mut slot);
-    io.print_line(f"{raw.count}");
+    io.println(f"{raw.count}");
 };
 ```
 ```expected
@@ -58681,7 +58681,7 @@ const Version := struct {
 const main := fn() {
     let version: Version = .{ major = 1, minor = 2 };
     for byte in meta.bytes(&version) {
-        io.print_line(f"{byte}");
+        io.println(f"{byte}");
     }
 };
 ```
@@ -58717,9 +58717,9 @@ const main := fn() {
     raw[0] = 0x7A;
     raw[4] = 3;
     let letter := char.from(record.letter).or('?');
-    io.print_line(f"{letter} x{record.count}");
+    io.println(f"{letter} x{record.count}");
     record.letter = 0xD800;
-    io.print_line(f"{char.from(record.letter).or('?')}");
+    io.println(f"{char.from(record.letter).or('?')}");
 };
 ```
 ```expected
@@ -58754,8 +58754,8 @@ const Phase := enum u8 {
 const main := fn() {
     let format: SaveFormat = .binary;
     let phase: Phase = .idle;
-    io.print_line(f"{meta.enum_value(format)} {meta.enum_value(phase)}");
-    io.print_line(f"{format:?} {phase:?}");
+    io.println(f"{meta.enum_value(format)} {meta.enum_value(phase)}");
+    io.println(f"{format:?} {phase:?}");
 };
 ```
 ```expected
@@ -58832,7 +58832,7 @@ const main := fn() {
     let first := window_open();
     let second := window_open();
     let third := window_create();
-    io.print_line(f"{first} {second} {third}");
+    io.println(f"{first} {second} {third}");
 };
 ```
 ```expected
@@ -58858,7 +58858,7 @@ const window_open := fn() -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{window_open()}");
+    io.println(f"{window_open()}");
 };
 ```
 ```expected
@@ -58867,7 +58867,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- warning main.nl:11:22
+- warning main.nl:11:19
 ```
 
 ### a flags set is built from a literal and tested with in
@@ -58888,7 +58888,7 @@ const Permissions := flags(Permission);
 
 const main := fn() {
     let granted: Permissions = .{ .read, .write };
-    io.print_line(f"{.read in granted} {.write in granted} {.execute in granted}");
+    io.println(f"{.read in granted} {.write in granted} {.execute in granted}");
 };
 ```
 ```expected
@@ -58920,9 +58920,9 @@ const main := fn() {
     let widened := granted.with(.execute);
     let narrowed := widened.without(.read);
     let again := narrowed.with(.execute);
-    io.print_line(f"{granted.count()} {widened.count()} {narrowed.count()} {again.count()}");
-    io.print_line(f"{.execute in narrowed} {.read in narrowed}");
-    io.print_line(f"{granted.count()}");
+    io.println(f"{granted.count()} {widened.count()} {narrowed.count()} {again.count()}");
+    io.println(f"{.execute in narrowed} {.read in narrowed}");
+    io.println(f"{granted.count()}");
 };
 ```
 ```expected
@@ -58959,10 +58959,10 @@ const main := fn() {
     let shared := editor & reader;
     let changed := editor ^ reader;
     let denied := ~reader;
-    io.print_line(f"{joined.count()} {joined == Permissions.all}");
-    io.print_line(f"{shared == reader}");
-    io.print_line(f"{.write in changed} {.read in changed}");
-    io.print_line(f"{.read in denied} {.write in denied} {.execute in denied}");
+    io.println(f"{joined.count()} {joined == Permissions.all}");
+    io.println(f"{shared == reader}");
+    io.println(f"{.write in changed} {.read in changed}");
+    io.println(f"{.read in denied} {.write in denied} {.execute in denied}");
 };
 ```
 ```expected
@@ -58997,9 +58997,9 @@ const main := fn() {
     let writer: Permissions = .{ .write };
     let editor: Permissions = .{ .read, .write };
     let nothing: Permissions = .{};
-    io.print_line(f"{reader <= editor} {editor <= reader}");
-    io.print_line(f"{reader <= writer} {writer <= reader}");
-    io.print_line(f"{editor <= editor} {nothing <= reader} {editor <= Permissions.all}");
+    io.println(f"{reader <= editor} {editor <= reader}");
+    io.println(f"{reader <= writer} {writer <= reader}");
+    io.println(f"{editor <= editor} {nothing <= reader} {editor <= Permissions.all}");
 };
 ```
 ```expected
@@ -59033,10 +59033,10 @@ const Permissions := flags(Permission);
 const main := fn() {
     let granted: Permissions = .{ .execute, .read };
     for value in granted {
-        io.print_line(f"{value:?}");
+        io.println(f"{value:?}");
     }
     for value in Permissions.all {
-        io.print_line(f"all {value:?}");
+        io.println(f"all {value:?}");
     }
 };
 ```
@@ -59071,10 +59071,10 @@ const Permissions := flags(Permission);
 const main := fn() {
     let nothing: Permissions = .{};
     let zero := meta.zero(Permissions);
-    io.print_line(f"{nothing.count()} {zero.count()} {Permissions.all.count()}");
-    io.print_line(f"{nothing == zero} {.read in nothing}");
+    io.println(f"{nothing.count()} {zero.count()} {Permissions.all.count()}");
+    io.println(f"{nothing == zero} {.read in nothing}");
     for value in nothing {
-        io.print_line(f"{value:?}");
+        io.println(f"{value:?}");
     }
 };
 ```
@@ -59118,10 +59118,10 @@ const Lane := enum u8 {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(flags(Permission))}");
-    io.print_line(f"{meta.size_of(flags(Permission, u32))}");
-    io.print_line(f"{meta.size_of(flags(Weekday))}");
-    io.print_line(f"{meta.size_of(flags(Lane))}");
+    io.println(f"{meta.size_of(flags(Permission))}");
+    io.println(f"{meta.size_of(flags(Permission, u32))}");
+    io.println(f"{meta.size_of(flags(Weekday))}");
+    io.println(f"{meta.size_of(flags(Lane))}");
 };
 ```
 ```expected
@@ -59209,7 +59209,7 @@ const Permissions := flags(Permission);
 
 const main := fn() {
     let granted: Permissions = .{ .read, .delete };
-    io.print_line(f"{granted.count()}");
+    io.println(f"{granted.count()}");
 };
 ```
 ```expected
@@ -59240,7 +59240,7 @@ const main := fn() {
     let granted: Permissions = .{ .read };
     switch granted {
         case _ {
-            io.print_line("any");
+            io.println("any");
         }
     }
 };
@@ -59273,10 +59273,10 @@ const main := fn() {
     let first: Permissions = .{ .write, .read };
     let second: Permissions = .{ .read, .write };
     let third: Permissions = .{ .execute };
-    io.print_line(f"{first == second} {first == third}");
-    io.print_line(f"{hash.of(first) == hash.of(second)}");
-    io.print_line(f"{first}");
-    io.print_line(f"{third}");
+    io.println(f"{first == second} {first == third}");
+    io.println(f"{hash.of(first) == hash.of(second)}");
+    io.println(f"{first}");
+    io.println(f"{third}");
 };
 ```
 ```expected
@@ -59329,13 +59329,13 @@ const allowed := fn(role: Role, wanted: Permissions) -> b8 {
 const main := fn() {
     let save: Permissions = .{ .read, .write };
     let run: Permissions = .{ .execute };
-    io.print_line(f"guest save {allowed(.guest, save)}");
-    io.print_line(f"member save {allowed(.member, save)}");
-    io.print_line(f"member run {allowed(.member, run)}");
-    io.print_line(f"owner run {allowed(.owner, run)}");
+    io.println(f"guest save {allowed(.guest, save)}");
+    io.println(f"member save {allowed(.member, save)}");
+    io.println(f"member run {allowed(.member, run)}");
+    io.println(f"owner run {allowed(.owner, run)}");
     let missing := save & ~role_permissions(.guest);
     for value in missing {
-        io.print_line(f"guest lacks {value:?}");
+        io.println(f"guest lacks {value:?}");
     }
 };
 ```
@@ -59366,11 +59366,11 @@ const Entity := struct {
 
 const value_describe := fn(value: meta.Any) {
     if let .some(entity) := meta.cast(Entity, value) {
-        io.print_line(f"an entity with {entity.health} health");
+        io.println(f"an entity with {entity.health} health");
         return;
     }
     let info := value.type_info;
-    io.print_line(f"a {info.name} of {info.size} bytes and {info.fields.count} fields");
+    io.println(f"a {info.name} of {info.size} bytes and {info.fields.count} fields");
 };
 
 const main := fn() {
@@ -59403,10 +59403,10 @@ const .{ io, meta } := scope "std";
 const main := fn() {
     let count: u64 = 12;
     let any := meta.any(&count);
-    io.print_line(f"{meta.cast(u32, any) is .none}");
-    io.print_line(f"{meta.cast(s64, any) is .none}");
+    io.println(f"{meta.cast(u32, any) is .none}");
+    io.println(f"{meta.cast(s64, any) is .none}");
     if let .some(found) := meta.cast(u64, any) {
-        io.print_line(f"u64 {found}");
+        io.println(f"u64 {found}");
     }
 };
 ```
@@ -59436,9 +59436,9 @@ const Settings := struct {
 
 const main := fn() {
     let info := meta.type_info(Settings);
-    io.print_line(f"{info.size} bytes");
+    io.println(f"{info.size} bytes");
     for field in info.fields {
-        io.print_line(field.name);
+        io.println(field.name);
     }
 };
 ```
@@ -59469,7 +59469,7 @@ const Entity := struct {
 const ENTITY_INFO := meta.type_info(Entity);
 
 const main := fn() {
-    io.print_line(f"{ENTITY_INFO.size} {ENTITY_INFO.fields.count}");
+    io.println(f"{ENTITY_INFO.size} {ENTITY_INFO.fields.count}");
     assert ENTITY_INFO.size == meta.size_of(Entity);
 };
 ```
@@ -59498,7 +59498,7 @@ const Entity := struct {
 const main := fn() {
     let count: u32 = 30;
     if let .some(entity) := meta.cast(Entity, &count) {
-        io.print_line(f"{entity.health}");
+        io.println(f"{entity.health}");
     }
 };
 ```
@@ -59543,7 +59543,7 @@ const main := fn() {
     let score: u32 = 5;
     let values: meta.Any[3] = .{ meta.any(&player), meta.any(&door), meta.any(&score) };
     for value in values {
-        io.print_line(inspect(value));
+        io.println(inspect(value));
     }
 };
 ```
@@ -59582,7 +59582,7 @@ const main := fn() {
     let origin: u32 = visits.get_or_put(.{ x = 0, y = 0 }, 0);
     let east: u32 = visits.get_or_put(.{ x = 1, y = 0 }, 0);
     let north: u32 = visits.get_or_put(.{ x = 0, y = 1 }, 0);
-    io.print_line(f"origin {origin}, east {east}, north {north}");
+    io.println(f"origin {origin}, east {east}, north {north}");
 };
 ```
 ```expected
@@ -59611,7 +59611,7 @@ const main := fn() {
     let the: u32 = counts.get_or_put("the", 0);
     let cat: u32 = counts.get_or_put("cat", 0);
     let fish: u32 = counts.get_or_put("fish", 0);
-    io.print_line(f"the {the}, cat {cat}, fish {fish}");
+    io.println(f"the {the}, cat {cat}, fish {fish}");
 };
 ```
 ```expected
@@ -59643,9 +59643,9 @@ const main := fn() {
     let same_word := "abc";
     let pair := (3, "three");
     let same_pair := (3, "three");
-    io.print_line(f"{first == second} {hash.of(first) == hash.of(second)}");
-    io.print_line(f"{hash.of(word) == hash.of(same_word)}");
-    io.print_line(f"{pair == same_pair} {hash.of(pair) == hash.of(same_pair)}");
+    io.println(f"{first == second} {hash.of(first) == hash.of(second)}");
+    io.println(f"{hash.of(word) == hash.of(same_word)}");
+    io.println(f"{pair == same_pair} {hash.of(pair) == hash.of(same_pair)}");
 };
 ```
 ```expected
@@ -59679,8 +59679,8 @@ const main := fn() {
     let boxed: Shape = .square(3);
     let dot: Shape = .point;
     let other_dot: Shape = .point;
-    io.print_line(f"{small == same} {small == wider} {small == boxed}");
-    io.print_line(f"{dot == other_dot} {dot != small}");
+    io.println(f"{small == same} {small == wider} {small == boxed}");
+    io.println(f"{dot == other_dot} {dot != small}");
 };
 ```
 ```expected
@@ -59724,9 +59724,9 @@ const main := fn() {
     *logins.get_or_put(after, 0) += 1;
     *logins.get_or_put(other, 0) += 1;
     let seven: u32 = logins.get_or_put(before, 0);
-    io.print_line(f"{before == after} {before == other}");
-    io.print_line(f"{hash.of(before) == hash.of(after)}");
-    io.print_line(f"seven {seven}");
+    io.println(f"{before == after} {before == other}");
+    io.println(f"{hash.of(before) == hash.of(after)}");
+    io.println(f"seven {seven}");
 };
 ```
 ```expected
@@ -59754,7 +59754,7 @@ const Reading := struct {
 
 const main := fn() {
     let mut seen: map.Map(Reading, u32) = .{};
-    io.print_line("built");
+    io.println("built");
 };
 ```
 ```expected
@@ -59781,7 +59781,7 @@ const Reading := struct {
 const main := fn() {
     let first: Reading = .{ sensor = 1, celsius = 20.5 };
     let second: Reading = .{ sensor = 1, celsius = 20.5 };
-    io.print_line(f"{first == second}");
+    io.println(f"{first == second}");
 };
 ```
 ```expected
@@ -59789,7 +59789,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:13:22
+- error main.nl:13:19
 ```
 
 ### a struct holding a raw pointer is not hashable
@@ -59806,7 +59806,7 @@ const Node := struct {
 
 const main := fn() {
     let mut seen: map.Map(Node, u32) = .{};
-    io.print_line("built");
+    io.println("built");
 };
 ```
 ```expected
@@ -59834,8 +59834,8 @@ requires T: Equatable
 const main := fn() {
     let whole: u32 = 3;
     let ratio: f32 = 0.5;
-    io.print_line(f"{same(whole, whole)}");
-    io.print_line(f"{same(ratio, ratio)}");
+    io.println(f"{same(whole, whole)}");
+    io.println(f"{same(ratio, ratio)}");
 };
 ```
 ```expected
@@ -59843,7 +59843,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:15:22
+- error main.nl:15:19
 ```
 
 ### floats keep == as an operator outside the shape
@@ -59858,8 +59858,8 @@ const main := fn() {
     let tenth: f64 = 0.1;
     let fifth: f64 = 0.2;
     let half: f64 = 0.5;
-    io.print_line(f"{tenth + fifth == 0.3} {half == 0.5}");
-    io.print_line(f"{f64.nan == f64.nan} {f64.nan != f64.nan}");
+    io.println(f"{tenth + fifth == 0.3} {half == 0.5}");
+    io.println(f"{f64.nan == f64.nan} {f64.nan != f64.nan}");
 };
 ```
 ```expected
@@ -59896,14 +59896,14 @@ const score := fn(points: u32) {
 };
 
 const main := fn() {
-    io.print_line(f"{context.state.clicks} {context.state.best_score}");
+    io.println(f"{context.state.clicks} {context.state.best_score}");
     click();
     click();
     click();
     score(40);
     score(25);
     score(70);
-    io.print_line(f"{context.state.clicks} {context.state.best_score}");
+    io.println(f"{context.state.clicks} {context.state.best_score}");
 };
 ```
 ```expected
@@ -59939,13 +59939,13 @@ const frames_report := fn() -> u64 {
 const main := fn() {
     frame();
     frame();
-    io.print_line(f"before {frames_report()}");
+    io.println(f"before {frames_report()}");
     let replaced: Counters = .{ frames = 50 };
     with context.counters = replaced {
         frame();
-        io.print_line(f"inside {frames_report()}");
+        io.println(f"inside {frames_report()}");
     }
-    io.print_line(f"after {frames_report()}");
+    io.println(f"after {frames_report()}");
 };
 ```
 ```expected
@@ -59985,10 +59985,10 @@ const measured := fn(stop_early: b8) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{measured(true)}");
-    io.print_line(f"{context.counters.frames}");
-    io.print_line(f"{measured(false)}");
-    io.print_line(f"{context.counters.frames}");
+    io.println(f"{measured(true)}");
+    io.println(f"{context.counters.frames}");
+    io.println(f"{measured(false)}");
+    io.println(f"{context.counters.frames}");
 };
 ```
 ```expected
@@ -60020,11 +60020,11 @@ const main := fn() {
         return context.counters.frames;
     };
     let replaced: Counters = .{ frames = 9 };
-    io.print_line(f"{report()}");
+    io.println(f"{report()}");
     with context.counters = replaced {
-        io.print_line(f"{report()}");
+        io.println(f"{report()}");
     }
-    io.print_line(f"{report()}");
+    io.println(f"{report()}");
 };
 ```
 ```expected
@@ -60055,11 +60055,11 @@ const main := fn() {
     let inner: Counters = .{ frames = 2 };
     with context.counters = outer {
         with context.counters = inner {
-            io.print_line(f"inner {context.counters.frames}");
+            io.println(f"inner {context.counters.frames}");
         }
-        io.print_line(f"outer {context.counters.frames}");
+        io.println(f"outer {context.counters.frames}");
     }
-    io.print_line(f"default {context.counters.frames}");
+    io.println(f"default {context.counters.frames}");
 };
 ```
 ```expected
@@ -60084,9 +60084,9 @@ const io := scope "std/io";
 
 const main := fn() {
     let arguments := context.environment.arguments;
-    io.print_line(f"{arguments.count} arguments");
+    io.println(f"{arguments.count} arguments");
     for argument in arguments {
-        io.print_line(argument);
+        io.println(argument);
     }
 };
 ```
@@ -60112,7 +60112,7 @@ const Counters := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{context.counter.frames}");
+    io.println(f"{context.counter.frames}");
 };
 ```
 ```expected
@@ -60120,7 +60120,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:11:30
+- error main.nl:11:27
 ```
 
 ### C calls back into an @c_export function through qsort
@@ -60157,9 +60157,9 @@ const main := fn() {
     let mut values: u32[5] = .{ 42, 7, 19, 3, 7 };
     qsort(&mut values, 5, 4, compare_u32);
     for value in values {
-        io.print_line(f"{value}");
+        io.println(f"{value}");
     }
-    io.print_line(f"counted {context.state.comparisons > 0}");
+    io.println(f"counted {context.state.comparisons > 0}");
 };
 ```
 ```expected
@@ -60191,8 +60191,8 @@ const c_string_length: fn(bytes: *u8) -> u64;
 const main := fn() {
     let greeting_length := c_string_length("hello");
     let empty_length := c_string_length("");
-    io.print_line(f"{greeting_length}");
-    io.print_line(f"{empty_length}");
+    io.println(f"{greeting_length}");
+    io.println(f"{empty_length}");
 };
 ```
 ```expected
@@ -60219,7 +60219,7 @@ const abs: fn(value: c_int) -> c_int;
 const c_absolute: fn(value: c_int) -> c_int;
 
 const main := fn() {
-    io.print_line(f"{abs(-7)} {c_absolute(-12)} {c_absolute(3)}");
+    io.println(f"{abs(-7)} {c_absolute(-12)} {c_absolute(3)}");
 };
 ```
 ```expected
@@ -60243,9 +60243,9 @@ const getenv: fn(name: *u8) -> ?*u8;
 
 const main := fn() {
     if let .some(value) := getenv("NYA_GOLDEN_VARIABLE_NEVER_SET") {
-        io.print_line("set");
+        io.println("set");
     } else {
-        io.print_line("unset");
+        io.println("unset");
     }
 };
 ```
@@ -60272,7 +60272,7 @@ const c_string_length: fn(bytes: *u8) -> u64;
 
 const main := fn() {
     let greeting: String = "hello";
-    io.print_line(f"{c_string_length(greeting)}");
+    io.println(f"{c_string_length(greeting)}");
 };
 ```
 ```expected
@@ -60280,7 +60280,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:10:38
+- error main.nl:10:35
 ```
 
 ### a String literal's bytes pass through .bytes().start
@@ -60296,7 +60296,7 @@ const c_string_length: fn(bytes: *u8) -> u64;
 
 const main := fn() {
     let greeting: String = "hello, world";
-    io.print_line(f"{c_string_length(greeting.bytes().start)} {greeting.count}");
+    io.println(f"{c_string_length(greeting.bytes().start)} {greeting.count}");
 };
 ```
 ```expected
@@ -60321,7 +60321,7 @@ const abs: fn(value: s32) -> s32 = fn(value: s32) -> s32 {
 };
 
 const main := fn() {
-    io.print_line(f"{abs(-7)}");
+    io.println(f"{abs(-7)}");
 };
 ```
 ```expected
@@ -60365,7 +60365,7 @@ const io := scope "std/io";
 const measure := scope "measure";
 
 const main := fn() {
-    io.print_line(f"{measure.greeting_length()}");
+    io.println(f"{measure.greeting_length()}");
 };
 ```
 ```expected
@@ -60407,7 +60407,7 @@ const io := scope "std/io";
 const measure := scope "measure";
 
 const main := fn() {
-    io.print_line(f"{measure.greeting_length()}");
+    io.println(f"{measure.greeting_length()}");
 };
 ```
 ```expected
@@ -60439,7 +60439,7 @@ pub const version_get := fn() -> Version {
 
 const main := fn() {
     let version := version_get();
-    io.print_line(f"{version.major}.{version.minor}");
+    io.println(f"{version.major}.{version.minor}");
 };
 ```
 ```expected
@@ -60471,7 +60471,7 @@ const Header := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Body)} {meta.size_of(Header)}");
+    io.println(f"{meta.size_of(Body)} {meta.size_of(Header)}");
 };
 ```
 ```expected
@@ -60566,7 +60566,7 @@ const compare_u32 := fn(left: *u32, right: *u32) -> c_int {
 const main := fn() {
     let mut values: u32[3] = .{ 3, 1, 2 };
     qsort(&mut values, 3, 4, compare_u32);
-    io.print_line(f"{values[0]}");
+    io.println(f"{values[0]}");
 };
 ```
 ```expected
@@ -60599,7 +60599,7 @@ const compare_u64 := fn(left: *u64, right: *u64) -> c_int {
 const main := fn() {
     let mut values: u32[3] = .{ 3, 1, 2 };
     qsort(&mut values, 3, 4, compare_u64);
-    io.print_line(f"{values[0]}");
+    io.println(f"{values[0]}");
 };
 ```
 ```expected
@@ -60673,7 +60673,7 @@ const lanes_sum: fn(lanes: Lanes) -> f32;
 
 const main := fn() {
     let lanes: Lanes = .{ values = .{ 1, 2, 3, 4, 5, 6, 7, 8 } };
-    io.print_line(f"{lanes_sum(lanes)}");
+    io.println(f"{lanes_sum(lanes)}");
 };
 ```
 ```expected
@@ -60696,8 +60696,8 @@ const .{ io, meta } := scope "std";
 
 const main := fn() {
     let status: c_int = -5;
-    io.print_line(f"{meta.size_of(c_int)} {meta.size_of(c_char)}");
-    io.print_line(f"{status}");
+    io.println(f"{meta.size_of(c_int)} {meta.size_of(c_char)}");
+    io.println(f"{status}");
 };
 ```
 ```expected
@@ -60720,7 +60720,7 @@ const io := scope "std/io";
 const main := fn() {
     let status: c_int = 3;
     let value: s32 = status;
-    io.print_line(f"{value}");
+    io.println(f"{value}");
 };
 ```
 ```expected
@@ -60742,7 +60742,7 @@ const io := scope "std/io";
 const main := fn() {
     let width: s64 = 8;
     let native: c_long = width;
-    io.print_line(f"{native}");
+    io.println(f"{native}");
 };
 ```
 ```expected
@@ -60792,9 +60792,9 @@ const large := scope "pool"(.{ workers_max = 32, profiling = true });
 const sized := scope "pool"(.{ workers_max = 2 });
 
 const main := fn() {
-    io.print_line(f"{small.capacity()} {small.mode()}");
-    io.print_line(f"{large.capacity()} {large.mode()}");
-    io.print_line(f"{sized.capacity()} {sized.mode()}");
+    io.println(f"{small.capacity()} {small.mode()}");
+    io.println(f"{large.capacity()} {large.mode()}");
+    io.println(f"{sized.capacity()} {sized.mode()}");
 };
 ```
 ```expected
@@ -60835,7 +60835,7 @@ const io := scope "std/io";
 const empty := scope "pool"(.{ workers_max = 0 });
 
 const main := fn() {
-    io.print_line(f"{empty.capacity()}");
+    io.println(f"{empty.capacity()}");
 };
 ```
 ```expected
@@ -60874,7 +60874,7 @@ const io := scope "std/io";
 const pool := scope "pool"(.{ worker_count = 4 });
 
 const main := fn() {
-    io.print_line(f"{pool.capacity()}");
+    io.println(f"{pool.capacity()}");
 };
 ```
 ```expected
@@ -60925,7 +60925,7 @@ const entity := scope "entity"(.{ entities_max = 4096 });
 const render := scope "render";
 
 const main := fn() {
-    io.print_line(f"{entity.bound()} {render.batch_count()}");
+    io.println(f"{entity.bound()} {render.batch_count()}");
 };
 ```
 ```expected
@@ -60976,7 +60976,7 @@ const entity := scope "entity"(.{ entities_max = 4096 });
 const render := scope "render";
 
 const main := fn() {
-    io.print_line(f"{entity.bound()} {render.batch_count()}");
+    io.println(f"{entity.bound()} {render.batch_count()}");
 };
 ```
 ```expected
@@ -61034,7 +61034,7 @@ const physics := scope "world/physics";
 const probe := scope "world/tools/probe";
 
 const main := fn() {
-    io.print_line(f"{physics.step(2)} {probe.scaled_unit()}");
+    io.println(f"{physics.step(2)} {probe.scaled_unit()}");
 };
 ```
 ```expected
@@ -61073,7 +61073,7 @@ const io := scope "std/io";
 const fixed := scope "world/internal/fixed";
 
 const main := fn() {
-    io.print_line(f"{fixed.scale(2)}");
+    io.println(f"{fixed.scale(2)}");
 };
 ```
 ```expected
@@ -61122,7 +61122,7 @@ const io := scope "std/io";
 const view := scope "editor/view";
 
 const main := fn() {
-    io.print_line(f"{view.zoom()}");
+    io.println(f"{view.zoom()}");
 };
 ```
 ```expected
@@ -61161,7 +61161,7 @@ const io := scope "std/io";
 const limits := scope "internal/limits";
 
 const main := fn() {
-    io.print_line(f"{limits.players_max()} players");
+    io.println(f"{limits.players_max()} players");
 };
 ```
 ```expected
@@ -61185,9 +61185,9 @@ const main := fn() {
     let tenth: f32 = 0.1;
     let half := convert.exact(f16, wide);
     let rounded := convert.round_nearest(f16, tenth);
-    io.print_line(f"{convert.exact(f32, half)}");
-    io.print_line(f"{convert.checked(f16, tenth) is .none}");
-    io.print_line(f"{convert.exact(f32, rounded) == tenth}");
+    io.println(f"{convert.exact(f32, half)}");
+    io.println(f"{convert.checked(f16, tenth) is .none}");
+    io.println(f"{convert.exact(f32, rounded) == tenth}");
 };
 ```
 ```expected
@@ -61249,8 +61249,8 @@ const Entity := struct {
 };
 
 const main := fn() {
-    io.print_line(meta.type_info(Entity).name);
-    io.print_line(meta.type_info(u64).name);
+    io.println(meta.type_info(Entity).name);
+    io.println(meta.type_info(u64).name);
 };
 ```
 ```expected
@@ -61280,8 +61280,8 @@ const Permissions := flags(Permission);
 
 const main := fn() {
     let nothing: Permissions = .{};
-    io.print_line(f"{nothing}");
-    io.print_line(f"{Permissions.all}");
+    io.println(f"{nothing}");
+    io.println(f"{Permissions.all}");
 };
 ```
 ```expected
@@ -61312,8 +61312,8 @@ const Permissions := flags(Permission);
 const main := fn() {
     let reader: Permissions = .{ .read };
     let nothing: Permissions = .{};
-    io.print_line(f"{(~reader).count()} {~reader == Permissions.all ^ reader}");
-    io.print_line(f"{~nothing == Permissions.all} {(~Permissions.all).count()}");
+    io.println(f"{(~reader).count()} {~reader == Permissions.all ^ reader}");
+    io.println(f"{~nothing == Permissions.all} {(~Permissions.all).count()}");
 };
 ```
 ```expected
@@ -61344,7 +61344,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 ```
 ```expected
@@ -61367,7 +61367,7 @@ const main := fn() {
     let base: u128 = u64.maximum;
     let wide := base + 1;
     let narrow := convert.exact(u64, wide);
-    io.print_line(f"{narrow}");
+    io.println(f"{narrow}");
 };
 ```
 ```expected
@@ -61396,12 +61396,12 @@ const Header := struct {
 
 const main := fn() {
     let info := meta.type_info(Header);
-    io.print_line(f"{info.name} {info.size} {info.alignment}");
+    io.println(f"{info.name} {info.size} {info.alignment}");
     for field in info.fields {
-        io.print_line(f"{field.name} {field.offset} {field.type_info.size}");
+        io.println(f"{field.name} {field.offset} {field.type_info.size}");
     }
     if let .some(element) := meta.type_info(u16[4]).element {
-        io.print_line(f"element {element.name}");
+        io.println(f"element {element.name}");
     }
 };
 ```
@@ -61468,7 +61468,7 @@ const squares_make := fn($count: u64) -> u64[count] {
 };
 
 const main := fn() {
-    io.print_line(f"{SQUARES[0]} {SQUARES[3]} {SQUARES[5]}");
+    io.println(f"{SQUARES[0]} {SQUARES[3]} {SQUARES[5]}");
 };
 ```
 ```expected
@@ -61501,7 +61501,7 @@ const DIGITS_AT_COMPILE := digit_sum(98765);
 
 const main := fn() {
     let digits_at_run := digit_sum(98765);
-    io.print_line(f"{DIGITS_AT_COMPILE} {digits_at_run} {DIGITS_AT_COMPILE == digits_at_run}");
+    io.println(f"{DIGITS_AT_COMPILE} {digits_at_run} {DIGITS_AT_COMPILE == digits_at_run}");
 };
 ```
 ```expected
@@ -61536,7 +61536,7 @@ const DIGITS_OF_ZERO := digit_sum(0);
 const DIGITS_OF_MAXIMUM := digit_sum(18446744073709551615);
 
 const main := fn() {
-    io.print_line(f"{DIGITS_OF_ZERO} {DIGITS_OF_MAXIMUM}");
+    io.println(f"{DIGITS_OF_ZERO} {DIGITS_OF_MAXIMUM}");
 };
 ```
 ```expected
@@ -61587,7 +61587,7 @@ const main := fn() {
     for index in 0..PRIMES.count {
         total += PRIMES[index];
     }
-    io.print_line(f"{PRIMES.count} primes sum to {total}");
+    io.println(f"{PRIMES.count} primes sum to {total}");
 };
 ```
 ```expected
@@ -61628,8 +61628,8 @@ const PAIR_BYTES := meta.size_of(Pair(u16));
 
 const main := fn() {
     let pair: Pair(u32) = .{ first = 3, second = 4 };
-    io.print_line(f"{PAIR_SAME} {PAIR_DIFFERENT} {FLAG_SAME} {PAIR_BYTES}");
-    io.print_line(f"{pair.first + pair.second}");
+    io.println(f"{PAIR_SAME} {PAIR_DIFFERENT} {FLAG_SAME} {PAIR_BYTES}");
+    io.println(f"{pair.first + pair.second}");
 };
 ```
 ```expected
@@ -61659,7 +61659,7 @@ const Pair := fn(T: type) -> type {
 const main := fn() {
     const Point := Pair(f32);
     let origin: Point = .{ first = 0, second = 0.5 };
-    io.print_line(f"{origin.first} {origin.second}");
+    io.println(f"{origin.first} {origin.second}");
 };
 ```
 ```expected
@@ -61685,7 +61685,7 @@ const bytes_of := fn(T: type) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{bytes_of(u8)} {bytes_of(u64)} {bytes_of(u32[3])}");
+    io.println(f"{bytes_of(u8)} {bytes_of(u64)} {bytes_of(u32[3])}");
 };
 ```
 ```expected
@@ -61738,7 +61738,7 @@ const Mesh := struct {};
 const main := fn() {
     let texture: Id(Texture) = .{ index = 1 };
     let mesh: Id(Mesh) = texture;
-    io.print_line(f"{mesh.index}");
+    io.println(f"{mesh.index}");
 };
 ```
 ```expected
@@ -61765,7 +61765,7 @@ const Point := struct {
 
 const main := fn() {
     unroll for field in meta.fields(Point) {
-        io.print_line(field.name);
+        io.println(field.name);
     }
 };
 ```
@@ -61797,7 +61797,7 @@ const Record := struct {
 const describe := fn(value: *$T) {
     unroll for field in meta.fields(T) {
         let part := meta.field_get(*value, field);
-        io.print_line(f"{field.name} = {part}");
+        io.println(f"{field.name} = {part}");
     }
 };
 
@@ -61827,7 +61827,7 @@ const io := scope "std/io";
 
 const show_all := fn(values: ..$Values) {
     unroll for value in values {
-        io.print_line(f"{value}");
+        io.println(f"{value}");
     }
 };
 
@@ -61856,9 +61856,9 @@ const io := scope "std/io";
 
 const show_all := fn(values: ..$Values) {
     unroll for value in values {
-        io.print_line(f"{value}");
+        io.println(f"{value}");
     }
-    io.print_line("end");
+    io.println("end");
 };
 
 const main := fn() {
@@ -61897,9 +61897,9 @@ const main := fn() {
         if field.name == "d" {
             break;
         }
-        io.print_line(field.name);
+        io.println(field.name);
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -61949,7 +61949,7 @@ const Settings.clamp := fn(settings: *mut Settings) {
 const main := fn() {
     let mut settings: Settings = .{ volume = 1.5, scale = 0.25 };
     settings.clamp();
-    io.print_line(f"{settings.volume} {settings.scale} {settings.title}");
+    io.println(f"{settings.volume} {settings.scale} {settings.title}");
 };
 ```
 ```expected
@@ -61975,7 +61975,7 @@ const main := fn() {
     for index in u64.(0)..3 {
         total += LIMITS[index];
     }
-    io.print_line(f"{total}");
+    io.println(f"{total}");
 };
 ```
 ```expected
@@ -62004,7 +62004,7 @@ const total := fn(values: Slice(*u32)) -> u32 {
 
 const main := fn() {
     let numbers: u32[2] = .{ 1, 2 };
-    io.print_line(f"{total(numbers[..])}");
+    io.println(f"{total(numbers[..])}");
 };
 ```
 ```expected
@@ -62043,7 +62043,7 @@ const sum_fields := fn(value: *$T) -> u64 {
 const main := fn() {
     let totals: Totals = .{};
     let counter: Counter = .{};
-    io.print_line(f"{sum_fields(&totals)} {sum_fields(&counter)}");
+    io.println(f"{sum_fields(&totals)} {sum_fields(&counter)}");
 };
 ```
 ```expected
@@ -62077,7 +62077,7 @@ const sum_fields := fn(value: *$T) -> u64 {
 
 const main := fn() {
     let player: Player = .{};
-    io.print_line(f"{sum_fields(&player)}");
+    io.println(f"{sum_fields(&player)}");
 };
 ```
 ```expected
@@ -62138,7 +62138,7 @@ const process_id := fn() -> s32 {
 
 const main := fn() {
     if process_id() > 0 {
-        io.print_line("running");
+        io.println("running");
     }
 };
 ```
@@ -62159,14 +62159,14 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn() -> u32 {
-    io.print_line("hello from the compiler");
+    io.println("hello from the compiler");
     return 1;
 };
 
 const GREETED := greet();
 
 const main := fn() {
-    io.print_line(f"{GREETED}");
+    io.println(f"{GREETED}");
 };
 ```
 ```expected
@@ -62226,7 +62226,7 @@ const POINTER_BYTES := meta.size_of(*u8);
 const WORD_BYTES := meta.size_of(u64);
 
 const main := fn() {
-    io.print_line(f"{POINTER_BYTES} {WORD_BYTES} {POINTER_BYTES == meta.size_of(*u8)}");
+    io.println(f"{POINTER_BYTES} {WORD_BYTES} {POINTER_BYTES == meta.size_of(*u8)}");
 };
 ```
 ```expected
@@ -62249,7 +62249,7 @@ const ROOT := math.sqrt(2.0);
 
 const main := fn() {
     let root := math.sqrt(2.0);
-    io.print_line(f"{ROOT == root} {ROOT}");
+    io.println(f"{ROOT == root} {ROOT}");
 };
 ```
 ```expected
@@ -62329,7 +62329,7 @@ const add_bytes := fn(left: u8, right: u8) -> u8 {
 const TOTAL := add_bytes(200, 55);
 
 const main := fn() {
-    io.print_line(f"{TOTAL}");
+    io.println(f"{TOTAL}");
 };
 ```
 ```expected
@@ -62351,7 +62351,7 @@ const io := scope "std/io";
 const COUNT := 3 * 7;
 
 const main := fn() {
-    io.print_line(f"{COUNT}");
+    io.println(f"{COUNT}");
 };
 ```
 ```expected
@@ -62380,7 +62380,7 @@ const NEGATIVE_ZERO_SAME := Filter(-0.0) == Filter(-0.0);
 const SIGNED_ZERO_SAME := Filter(0.0) == Filter(-0.0);
 
 const main := fn() {
-    io.print_line(f"{ZERO_SAME} {NEGATIVE_ZERO_SAME} {SIGNED_ZERO_SAME}");
+    io.println(f"{ZERO_SAME} {NEGATIVE_ZERO_SAME} {SIGNED_ZERO_SAME}");
 };
 ```
 ```expected
@@ -62408,7 +62408,7 @@ const Filter := struct(cutoff: f32) {
 const NAN_SAME := Filter(f32.nan) == Filter(-f32.nan);
 
 const main := fn() {
-    io.print_line(f"{NAN_SAME}");
+    io.println(f"{NAN_SAME}");
 };
 ```
 ```expected
@@ -62441,7 +62441,7 @@ const SAME := Keys(keys_make(3)) == Keys(keys_make(3));
 const DIFFERENT := Keys(keys_make(3)) == Keys(keys_make(4));
 
 const main := fn() {
-    io.print_line(f"{SAME} {DIFFERENT}");
+    io.println(f"{SAME} {DIFFERENT}");
 };
 ```
 ```expected
@@ -62481,7 +62481,7 @@ const main := fn() {
     for index in u64.(0)..2 {
         let operation := OPERATIONS[index];
         let apply := operation.apply;
-        io.print_line(f"{operation.name} 7 = {apply(7)}");
+        io.println(f"{operation.name} 7 = {apply(7)}");
     }
 };
 ```
@@ -62513,7 +62513,7 @@ const ENTRY := Entry.{ kind = u32, bytes = meta.size_of(u32) };
 const ENTRY_BYTES := ENTRY.bytes;
 
 const main := fn() {
-    io.print_line(f"{ENTRY_BYTES}");
+    io.println(f"{ENTRY_BYTES}");
 };
 ```
 ```expected
@@ -62541,7 +62541,7 @@ const ENTRY := Entry.{ kind = u32, bytes = meta.size_of(u32) };
 
 const main := fn() {
     let entry := ENTRY;
-    io.print_line(f"{entry.bytes}");
+    io.println(f"{entry.bytes}");
 };
 ```
 ```expected
@@ -62567,7 +62567,7 @@ const SECOND: Slice(*u32) = meta.arena().copy(.{ 3, 4 });
 const SAME := meta.same(&FIRST[0], &SECOND[0]);
 
 const main := fn() {
-    io.print_line(f"{SAME}");
+    io.println(f"{SAME}");
 };
 ```
 ```expected
@@ -62593,7 +62593,7 @@ requires count > 0 and count <= 1024
 };
 
 const main := fn() {
-    io.print_line(f"{ring_capacity(16)} {ring_capacity(1)} {ring_capacity(1024)}");
+    io.println(f"{ring_capacity(16)} {ring_capacity(1)} {ring_capacity(1024)}");
 };
 ```
 ```expected
@@ -62667,7 +62667,7 @@ requires meta.require(meta.size_of(T) > 0, "a zero sized type has no bytes to co
 };
 
 const main := fn() {
-    io.print_line(f"{bytes_of(u32)}");
+    io.println(f"{bytes_of(u32)}");
 };
 ```
 ```expected
@@ -62715,7 +62715,7 @@ const io := scope "std/io";
 const main := fn() {
     let text: String = "nya";
     let first := text[0];
-    io.print_line(f"{first}");
+    io.println(f"{first}");
 };
 ```
 ```expected
@@ -62752,7 +62752,7 @@ requires T: Ordered
 const main := fn() {
     let scores: u32[4] = .{ 7, 42, 3, 19 };
     let empty: u32[0] = .{};
-    io.print_line(f"{maximum(scores[..]).or(0)} {maximum(empty[..]).or(0)}");
+    io.println(f"{maximum(scores[..]).or(0)} {maximum(empty[..]).or(0)}");
 };
 ```
 ```expected
@@ -62781,7 +62781,7 @@ requires T: Ordered + Hashable
 };
 
 const main := fn() {
-    io.print_line(f"{smaller(u16.(9), u16.(4))} {smaller(s8.(-3), s8.(2))}");
+    io.println(f"{smaller(u16.(9), u16.(4))} {smaller(s8.(-3), s8.(2))}");
 };
 ```
 ```expected
@@ -62888,7 +62888,7 @@ requires T: Weighted
 const main := fn() {
     let small: Crate = .{ mass = 3 };
     let large: Crate = .{ mass = 9 };
-    io.print_line(f"{heaviest(&small, &large)}");
+    io.println(f"{heaviest(&small, &large)}");
 };
 ```
 ```expected
@@ -62916,7 +62916,7 @@ requires T: Numeric
 const main := fn() {
     let count: u32 = zero();
     let ratio: f64 = zero();
-    io.print_line(f"{count} {ratio}");
+    io.println(f"{count} {ratio}");
 };
 ```
 ```expected
@@ -62978,8 +62978,8 @@ requires T: Formattable
 };
 
 const main := fn() {
-    io.print_line(describe(u8.(1)));
-    io.print_line(label(u8.(1)));
+    io.println(describe(u8.(1)));
+    io.println(label(u8.(1)));
 };
 ```
 ```expected
@@ -63004,7 +63004,7 @@ const twice := fn(value: $T) -> T {
 };
 
 const main := fn() {
-    io.print_line(f"{twice(u32.(21))} {twice(f32.(1.25))}");
+    io.println(f"{twice(u32.(21))} {twice(f32.(1.25))}");
 };
 ```
 ```expected
@@ -63055,7 +63055,7 @@ const smaller := fn(left: $T, right: T) -> T {
 };
 
 const main := fn() {
-    io.print_line(f"{smaller(4, u16.(9))}");
+    io.println(f"{smaller(4, u16.(9))}");
 };
 ```
 ```expected
@@ -63106,7 +63106,7 @@ const twice := fn(value: $T) -> T {
 };
 
 const main := fn() {
-    io.print_line(f"{twice(1_000_000_000)}");
+    io.println(f"{twice(1_000_000_000)}");
 };
 ```
 ```expected
@@ -63132,7 +63132,7 @@ const twice := fn(value: $T) -> T {
 };
 
 const main := fn() {
-    io.print_line(f"{twice(1_500_000_000)}");
+    io.println(f"{twice(1_500_000_000)}");
 };
 ```
 ```expected
@@ -63189,7 +63189,7 @@ const Total.combine := fn(left: Total($T), right: Total(T)) -> Total(T) {
 
 const main := fn() {
     let sum := Total(u32).(3).combine(Total(u32).(4));
-    io.print_line(f"{u32.(sum)}");
+    io.println(f"{u32.(sum)}");
 };
 ```
 ```expected
@@ -63253,8 +63253,8 @@ requires T: Unit
 const main := fn() {
     let distance := Meters.(3);
     let duration := Seconds.(3);
-    io.print_line(show(&distance));
-    io.print_line(show(&duration));
+    io.println(show(&distance));
+    io.println(show(&duration));
 };
 ```
 ```expected
@@ -63284,7 +63284,7 @@ const type_name := fn(value: *$T) -> String {
 const main := fn() {
     let distance := Meters.(3);
     let duration := Seconds.(3);
-    io.print_line(f"{type_name(&distance) == type_name(&duration)} {type_name(&distance) == type_name(&distance)}");
+    io.println(f"{type_name(&distance) == type_name(&duration)} {type_name(&distance) == type_name(&distance)}");
 };
 ```
 ```expected
@@ -63327,7 +63327,7 @@ const main := fn() {
     let wide: u64 = 18446744073709551615;
     let count: u32 = 2.0;
     let nanoseconds: u64 = 1e9;
-    io.print_line(f"{high} {low} {wide} {count} {nanoseconds}");
+    io.println(f"{high} {low} {wide} {count} {nanoseconds}");
 };
 ```
 ```expected
@@ -63399,7 +63399,7 @@ const main := fn() {
     let half: Fixed = 1.5;
     let quarter: Fixed = 0.25;
     let negative: Fixed = -2.0;
-    io.print_line(f"{half.raw} {quarter.raw} {negative.raw}");
+    io.println(f"{half.raw} {quarter.raw} {negative.raw}");
 };
 ```
 ```expected
@@ -63496,7 +63496,7 @@ const Digit.from_integer_literal := fn(value: meta.Integer) -> Result(Digit, lit
 const main := fn() {
     let lowest: Digit = 0;
     let highest: Digit = 9;
-    io.print_line(f"{lowest.value} {highest.value}");
+    io.println(f"{lowest.value} {highest.value}");
 };
 ```
 ```expected
@@ -63555,7 +63555,7 @@ requires T: Integer
 };
 
 const main := fn() {
-    io.print_line(f"{bump(u8.(254))} {bump(s64.(-1))}");
+    io.println(f"{bump(u8.(254))} {bump(s64.(-1))}");
 };
 ```
 ```expected
@@ -63607,8 +63607,8 @@ requires T: Integer
 };
 
 const main := fn() {
-    io.print_line(f"{bump(u16.(1))}");
-    io.print_line(f"{bump(u8.(1))}");
+    io.println(f"{bump(u16.(1))}");
+    io.println(f"{bump(u8.(1))}");
 };
 ```
 ```expected
@@ -63632,7 +63632,7 @@ const Percent := distinct u8 requires value <= 100;
 const main := fn() {
     let full: Percent = 100;
     let over: Percent = 150;
-    io.print_line(f"{u8.(full)} {u8.(over)}");
+    io.println(f"{u8.(full)} {u8.(over)}");
 };
 ```
 ```expected
@@ -63712,7 +63712,7 @@ const GRID_SAME := Grid(.{ width = 3, height = 4 }) == Grid(.{ width = 3, height
 const GRID_BYTES := meta.size_of(Grid(.{ width = 3, height = 4 }));
 
 const main := fn() {
-    io.print_line(f"{CHANNEL_SAME} {CHANNEL_DIFFERENT} {GRID_SAME} {GRID_BYTES}");
+    io.println(f"{CHANNEL_SAME} {CHANNEL_DIFFERENT} {GRID_SAME} {GRID_BYTES}");
 };
 ```
 ```expected
@@ -63797,7 +63797,7 @@ const best := fn(values: Slice(*u32), $ranking: Ranking) -> u32 {
 
 const main := fn() {
     let scores: u32[4] = .{ 7, 42, 3, 19 };
-    io.print_line(f"{best(scores[..], HIGHEST)} {best(scores[..], LOWEST)}");
+    io.println(f"{best(scores[..], HIGHEST)} {best(scores[..], LOWEST)}");
 };
 ```
 ```expected
@@ -63831,7 +63831,7 @@ const SAME_TABLE := Leaderboard(HIGHEST) == Leaderboard(HIGHEST);
 const OTHER_TABLE := Leaderboard(HIGHEST) == Leaderboard(LOWEST);
 
 const main := fn() {
-    io.print_line(f"{SAME_TABLE} {OTHER_TABLE}");
+    io.println(f"{SAME_TABLE} {OTHER_TABLE}");
 };
 ```
 ```expected
@@ -63853,7 +63853,7 @@ const .{ io, iter, types } := scope "std";
 const main := fn() {
     let scores: u32[4] = .{ 3, 5, 7, 9 };
     let total := types.fold_monoid(scores[..] |> iter.map(types.Sum(u32).(_)));
-    io.print_line(f"{u32.(total)}");
+    io.println(f"{u32.(total)}");
 };
 ```
 ```expected
@@ -63874,7 +63874,7 @@ const .{ io, types } := scope "std";
 
 const main := fn() {
     let total := types.Sum(u8).(200) <> types.Sum(u8).(100);
-    io.print_line(f"{u8.(total)}");
+    io.println(f"{u8.(total)}");
 };
 ```
 ```expected
@@ -63895,7 +63895,7 @@ const .{ io, types } := scope "std";
 
 const main := fn() {
     let product := types.Product(u32).(2) <> types.Product(u32).(3) + types.Product(u32).(4);
-    io.print_line(f"{u32.(product)}");
+    io.println(f"{u32.(product)}");
 };
 ```
 ```expected
@@ -63923,7 +63923,7 @@ const main := fn() {
     let first := Stats.{ count = types.Sum(u32).(3), best = types.Maximum(u32).(9) };
     let second := Stats.{ count = types.Sum(u32).(4), best = types.Maximum(u32).(5) };
     let merged := first <> second;
-    io.print_line(f"{u32.(merged.count)} {u32.(merged.best)}");
+    io.println(f"{u32.(merged.count)} {u32.(merged.best)}");
 };
 ```
 ```expected
@@ -63968,7 +63968,7 @@ const main := fn() {
     let next := port.map(fn(value) value + 1);
     let still_missing := missing.map(fn(value) value + 1);
     let total := types.Sum(u16).(next.or(0)) <> types.Sum(u16).(still_missing.or(0));
-    io.print_line(f"{next.or(0)} {still_missing.or(0)} {u16.(total)}");
+    io.println(f"{next.or(0)} {still_missing.or(0)} {u16.(total)}");
 };
 ```
 ```expected
@@ -63990,7 +63990,7 @@ const .{ io, types } := scope "std";
 const SAME := types.compose(Option, Array(_, 4))(u32) == ?u32[4];
 
 const main := fn() {
-    io.print_line(f"{SAME}");
+    io.println(f"{SAME}");
 };
 ```
 ```expected
@@ -64020,7 +64020,7 @@ const number_size := fn(number: u32) -> u64 {
 const main := fn() {
     let word: types.Either(String, u32) = .left("hello");
     let number: types.Either(String, u32) = .right(7);
-    io.print_line(f"{word.fold(text_size, number_size)} {number.fold(text_size, number_size)}");
+    io.println(f"{word.fold(text_size, number_size)} {number.fold(text_size, number_size)}");
 };
 ```
 ```expected
@@ -64064,7 +64064,7 @@ const PORT_DEFAULT: u16 = 8080;
 const main := fn() {
     let names: String[2] = .{ "web", "database" };
     for port in names[..] |> iter.map(types.constant(PORT_DEFAULT)) {
-        io.print_line(f"{port}");
+        io.println(f"{port}");
     }
 };
 ```
@@ -64095,12 +64095,12 @@ const Command := struct {
 
 #Command.{ name = "greet", summary = "say hello" }
 const command_greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 
 #Command.{ name = "count" }
 const command_count := fn() {
-    io.print_line("1 2 3");
+    io.println("1 2 3");
 };
 
 const COMMANDS := meta.tagged(Command);
@@ -64118,12 +64118,12 @@ const command_run := fn(name: String) -> b8 {
 
 const main := fn() {
     if command_run("count") {
-        io.print_line("ran count");
+        io.println("ran count");
     }
     if not command_run("missing") {
-        io.print_line("unknown command: missing");
+        io.println("unknown command: missing");
     }
-    io.print_line(f"{COMMAND_COUNT} commands");
+    io.println(f"{COMMAND_COUNT} commands");
 };
 ```
 ```expected
@@ -64185,14 +64185,14 @@ const LOUD := Volume.{ level = 11 };
 
 #LOUD
 const alarm := fn() {
-    io.print_line("beep");
+    io.println("beep");
 };
 
 const ALARM_LEVEL := meta.tagged(Volume)[0].tag.level;
 
 const main := fn() {
     alarm();
-    io.print_line(f"{ALARM_LEVEL}");
+    io.println(f"{ALARM_LEVEL}");
 };
 ```
 ```expected
@@ -64271,7 +64271,7 @@ const main := fn() {
             total += values[index];
         }
     }
-    io.print_line(f"{total}");
+    io.println(f"{total}");
 };
 ```
 ```expected
@@ -64307,7 +64307,7 @@ const squares := fn() -> u32[4] {
 
 const main := fn() {
     let table := squares();
-    io.print_line(f"{table[0]} {table[3]}");
+    io.println(f"{table[0]} {table[3]}");
 };
 ```
 ```expected
@@ -64353,7 +64353,7 @@ scope main;
 const io := scope "std/io";
 
 const log_value := fn(value: u32) {
-    io.print_line(f"{value}");
+    io.println(f"{value}");
 };
 
 #pure
@@ -64392,7 +64392,7 @@ const magnitude := fn(value: s32) -> s32 {
 };
 
 const main := fn() {
-    io.print_line(f"{magnitude(-5)} {magnitude(0)}");
+    io.println(f"{magnitude(-5)} {magnitude(0)}");
 };
 ```
 ```expected
@@ -64442,7 +64442,7 @@ const io := scope "std/io";
 const NOW := context.clock.now();
 
 const main := fn() {
-    io.print_line("never");
+    io.println("never");
 };
 ```
 ```expected
@@ -64492,7 +64492,7 @@ const ORDER := meta.address_order(&FIRST[0], &SECOND[0]);
 
 const main := fn() {
     if ORDER == .less {
-        io.print_line("less");
+        io.println("less");
     }
 };
 ```
@@ -64517,9 +64517,9 @@ const ORDER := meta.address_order(&VALUES[0], &VALUES[1]);
 
 const main := fn() {
     switch ORDER {
-        case .less { io.print_line("less"); }
-        case .equal { io.print_line("equal"); }
-        case .greater { io.print_line("greater"); }
+        case .less { io.println("less"); }
+        case .equal { io.println("equal"); }
+        case .greater { io.println("greater"); }
     }
 };
 ```
@@ -64543,7 +64543,7 @@ const VALUES: Slice(*u32) = meta.arena().copy(.{ 1, 2 });
 const ADDRESS := meta.address(&VALUES[0]);
 
 const main := fn() {
-    io.print_line(f"{ADDRESS}");
+    io.println(f"{ADDRESS}");
 };
 ```
 ```expected
@@ -64577,7 +64577,7 @@ const Chain := struct(N: u64) {
 
 const main := fn() {
     let chain: Chain(70) = .{ next = .none };
-    io.print_line("built");
+    io.println("built");
 };
 ```
 ```expected
@@ -64742,7 +64742,7 @@ const .{ io, types } := scope "std";
 
 const main := fn() {
     let total := types.CheckedSum(u8).(200) <> types.CheckedSum(u8).(100);
-    io.print_line(f"{u8.(total)}");
+    io.println(f"{u8.(total)}");
 };
 ```
 ```expected
@@ -64773,7 +64773,7 @@ const double := fn(value: u32) -> u32 {
 const OPERATION := Operation.{ name = "double", apply = double };
 
 const main := fn() {
-    io.print_line(f"{OPERATION.name} 7 = {OPERATION.apply(7)}");
+    io.println(f"{OPERATION.name} 7 = {OPERATION.apply(7)}");
 };
 ```
 ```expected
@@ -64803,7 +64803,7 @@ const seed_draw := fn() -> u8 {
 const SEED := seed_draw();
 
 const main := fn() {
-    io.print_line("never");
+    io.println("never");
 };
 ```
 ```expected
@@ -64833,7 +64833,7 @@ const status_read := fn() -> u32 {
 const STATUS := status_read();
 
 const main := fn() {
-    io.print_line(f"{STATUS}");
+    io.println(f"{STATUS}");
 };
 ```
 ```expected
@@ -64858,7 +64858,7 @@ const FIRST: u64 = build.metadata.seed;
 const SECOND: u64 = build.metadata.seed;
 
 const main := fn() {
-    io.print_line(f"{FIRST == SECOND}");
+    io.println(f"{FIRST == SECOND}");
 };
 ```
 ```expected
@@ -64885,8 +64885,8 @@ const WIDE := types.cardinality(u64[2]);
 const TEXT := types.cardinality(String);
 
 const main := fn() {
-    io.print_line(f"{PAIR is .finite(65536)} {MAYBE is .finite(257)}");
-    io.print_line(f"{WIDE is .finite(340282366920938463463374607431768211456)} {TEXT is .unbounded}");
+    io.println(f"{PAIR is .finite(65536)} {MAYBE is .finite(257)}");
+    io.println(f"{WIDE is .finite(340282366920938463463374607431768211456)} {TEXT is .unbounded}");
 };
 ```
 ```expected
@@ -64918,7 +64918,7 @@ const Settings := struct {
 
 const main := fn() {
     unroll for field in meta.fields(Settings) {
-        io.print_line(f"{field.name} = {field.default}");
+        io.println(f"{field.name} = {field.default}");
     }
 };
 ```
@@ -64960,9 +64960,9 @@ const Settings := struct {
 const main := fn() {
     unroll for field in meta.fields(Settings) {
         if let .some(range) := meta.tag_find(field, Bounds) {
-            io.print_line(f"{field.name}: {range.minimum} to {range.maximum}");
+            io.println(f"{field.name}: {range.minimum} to {range.maximum}");
         } else {
-            io.print_line(f"{field.name}: unbounded");
+            io.println(f"{field.name}: unbounded");
         }
     }
 };
@@ -65014,15 +65014,15 @@ const Settings.clamp := fn(settings: *mut Settings) {
 const main := fn() {
     let mut loud: Settings = .{ volume = 1.5, fullscreen = true, scale = 0.25 };
     loud.clamp();
-    io.print_line(f"{loud.volume} {loud.fullscreen} {loud.scale}");
+    io.println(f"{loud.volume} {loud.fullscreen} {loud.scale}");
 
     let mut quiet: Settings = .{ volume = -0.25, scale = 9 };
     Settings.clamp(&mut quiet);
-    io.print_line(f"{quiet.volume} {quiet.fullscreen} {quiet.scale}");
+    io.println(f"{quiet.volume} {quiet.fullscreen} {quiet.scale}");
 
     let mut inside: Settings = .{ volume = 0.5, scale = 1.5 };
     inside.clamp();
-    io.print_line(f"{inside.volume} {inside.fullscreen} {inside.scale}");
+    io.println(f"{inside.volume} {inside.fullscreen} {inside.scale}");
 };
 ```
 ```expected
@@ -65060,9 +65060,9 @@ const Window.reset := fn(window: *mut Window) {
 
 const main := fn() {
     let mut window: Window = .{ width = 640, height = 480, fullscreen = true, title = "game" };
-    io.print_line(f"{window.width}x{window.height} {window.fullscreen} {window.title}");
+    io.println(f"{window.width}x{window.height} {window.fullscreen} {window.title}");
     window.reset();
-    io.print_line(f"{window.width}x{window.height} {window.fullscreen} {window.title}");
+    io.println(f"{window.width}x{window.height} {window.fullscreen} {window.title}");
 };
 ```
 ```expected
@@ -65111,12 +65111,12 @@ const Ready := struct {
 };
 
 const main := fn() {
-    io.print_line(f"Pair {meta.size_of(Pair)}");
-    io.print_line(f"Header {meta.size_of(Header)}");
-    io.print_line(f"Small {meta.size_of(Small)}");
-    io.print_line(f"Wide {meta.size_of(Wide)}");
-    io.print_line(f"Ready {meta.size_of(Ready)}");
-    io.print_line(f"u8 {meta.size_of(u8)} u64 {meta.size_of(u64)}");
+    io.println(f"Pair {meta.size_of(Pair)}");
+    io.println(f"Header {meta.size_of(Header)}");
+    io.println(f"Small {meta.size_of(Small)}");
+    io.println(f"Wide {meta.size_of(Wide)}");
+    io.println(f"Ready {meta.size_of(Ready)}");
+    io.println(f"u8 {meta.size_of(u8)} u64 {meta.size_of(u64)}");
 };
 ```
 ```expected
@@ -65172,9 +65172,9 @@ const Flagged := struct {
 };
 
 const main := fn() {
-    io.print_line(f"Eight {meta.size_of(Eight)}");
-    io.print_line(f"Nine {meta.size_of(Nine)}");
-    io.print_line(f"Flagged {meta.size_of(Flagged)}");
+    io.println(f"Eight {meta.size_of(Eight)}");
+    io.println(f"Nine {meta.size_of(Nine)}");
+    io.println(f"Flagged {meta.size_of(Flagged)}");
 };
 ```
 ```expected
@@ -65263,9 +65263,9 @@ const Particle := struct {
 
 const main := fn() {
     let pair := meta.type_info(Pair);
-    io.print_line(f"{pair.size} bytes, {pair.fields.count} fields");
+    io.println(f"{pair.size} bytes, {pair.fields.count} fields");
     let particle := meta.type_info(Particle);
-    io.print_line(f"{particle.size} bytes, {particle.fields.count} fields");
+    io.println(f"{particle.size} bytes, {particle.fields.count} fields");
 };
 ```
 ```expected
@@ -65299,11 +65299,11 @@ const Header := struct {
 
 const describe := fn(value: meta.Any) {
     if let .some(pair) := meta.cast(Pair, value) {
-        io.print_line(f"a pair holding {pair.value}");
+        io.println(f"a pair holding {pair.value}");
         return;
     }
     let info := value.type_info;
-    io.print_line(f"{info.size} bytes and {info.fields.count} fields");
+    io.println(f"{info.size} bytes and {info.fields.count} fields");
 };
 
 const main := fn() {
@@ -65340,12 +65340,12 @@ const Command := struct {
 
 #Command.{ name = "greet", summary = "say hello" }
 const command_greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 
 #Command.{ name = "count" }
 const command_count := fn() {
-    io.print_line("one two three");
+    io.println("one two three");
 };
 
 const COMMANDS := meta.tagged(Command);
@@ -65361,11 +65361,11 @@ const command_run := fn(name: String) -> b8 {
 };
 
 const main := fn() {
-    io.print_line(f"{COMMANDS.count} commands");
+    io.println(f"{COMMANDS.count} commands");
     let counted := command_run("count");
     let greeted := command_run("greet");
     let danced := command_run("dance");
-    io.print_line(f"count {counted}, greet {greeted}, dance {danced}");
+    io.println(f"count {counted}, greet {greeted}, dance {danced}");
 };
 ```
 ```expected
@@ -65396,11 +65396,11 @@ const Migration := struct {
 const MIGRATIONS := meta.tagged(Migration);
 
 const main := fn() {
-    io.print_line(f"{MIGRATIONS.count} migrations");
+    io.println(f"{MIGRATIONS.count} migrations");
     unroll for migration in MIGRATIONS {
-        io.print_line(f"migration {migration.tag.version}");
+        io.println(f"migration {migration.tag.version}");
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -65426,12 +65426,12 @@ const extra := scope "lib/extra";
 
 #commands.Command.{ name = "start" }
 const command_start := fn() {
-    io.print_line("starting");
+    io.println("starting");
 };
 
 #commands.Command.{ name = "stop" }
 const command_stop := fn() {
-    io.print_line("stopping");
+    io.println("stopping");
 };
 
 const ALL := meta.tagged(commands.Command);
@@ -65439,7 +65439,7 @@ const OWN := meta.tagged_in(meta.module(), commands.Command);
 
 const main := fn() {
     extra.command_status();
-    io.print_line(f"{ALL.count} in the program, {OWN.count} in {meta.module().name}");
+    io.println(f"{ALL.count} in the program, {OWN.count} in {meta.module().name}");
 };
 ```
 ```nya path=lib/commands.nl
@@ -65458,7 +65458,7 @@ const commands := scope "lib/commands";
 
 #commands.Command.{ name = "status" }
 pub const command_status := fn() {
-    io.print_line("all running");
+    io.println("all running");
 };
 ```
 ```expected
@@ -65511,17 +65511,17 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const load := fn() {
-    io.print_line(f"enter {meta.module().name}.{meta.function().name}");
+    io.println(f"enter {meta.module().name}.{meta.function().name}");
 };
 
 const save := fn() {
-    io.print_line(f"enter {meta.module().name}.{meta.function().name}");
+    io.println(f"enter {meta.module().name}.{meta.function().name}");
 };
 
 const main := fn() {
     load();
     save();
-    io.print_line(f"enter {meta.module().name}.{meta.function().name}");
+    io.println(f"enter {meta.module().name}.{meta.function().name}");
 };
 ```
 ```expected
@@ -65548,7 +65548,7 @@ const main := fn() {
     const helper_name := fn() -> String {
         return meta.function().name;
     };
-    io.print_line(f"{meta.function().name} calls {helper_name()}");
+    io.println(f"{meta.function().name} calls {helper_name()}");
 };
 ```
 ```expected
@@ -65571,8 +65571,8 @@ const .{ io, meta } := scope "std";
 const helpers := scope "lib/util";
 
 const main := fn() {
-    io.print_line(f"{meta.module().name} imports {helpers.module_name()}");
-    io.print_line(f"{helpers.function_name()} runs in {helpers.module_name()}");
+    io.println(f"{meta.module().name} imports {helpers.module_name()}");
+    io.println(f"{helpers.function_name()} runs in {helpers.module_name()}");
 };
 ```
 ```nya path=lib/util.nl
@@ -65610,13 +65610,13 @@ const .{ io, meta } := scope "std";
 const main := fn() {
     const geometry := scope {
         pub const area := fn(width: f32, height: f32) -> f32 {
-            io.print_line(f"{meta.function().name} in {meta.module().name}");
+            io.println(f"{meta.function().name} in {meta.module().name}");
             return width * height;
         };
     };
     const .{ area } := geometry;
     let floor := area(4, 2.5);
-    io.print_line(f"floor: {floor}");
+    io.println(f"floor: {floor}");
 };
 ```
 ```expected
@@ -65640,12 +65640,12 @@ const .{ io, meta } := scope "std";
 
 const report := fn() {
     let same := meta.scope().name == meta.module().name;
-    io.print_line(f"{meta.scope().name} {same}");
+    io.println(f"{meta.scope().name} {same}");
 };
 
 const main := fn() {
     report();
-    io.print_line(meta.scope().name);
+    io.println(meta.scope().name);
 };
 ```
 ```expected
@@ -65878,7 +65878,7 @@ scope main;
 const .{ io } := scope "std";
 
 const main := fn() {
-    io.print_line("ran");
+    io.println("ran");
 };
 ```
 ```expected
@@ -65900,7 +65900,7 @@ scope main;
 const .{ io } := scope "std";
 
 const main := fn() -> Result(void, union { missing; }) {
-    io.print_line("all good");
+    io.println("all good");
 };
 ```
 ```expected
@@ -65922,8 +65922,8 @@ scope main;
 const .{ io, process } := scope "std";
 
 const main := fn() -> Result(process.Exit, union { missing; }) {
-    defer io.print_line("closing");
-    io.print_line("working");
+    defer io.println("closing");
+    io.println("working");
     return process.Exit.(3);
 };
 ```
@@ -65989,7 +65989,7 @@ scope main;
 const .{ io, process } := scope "std";
 
 const main := fn() -> noreturn {
-    io.print_line("leaving");
+    io.println("leaving");
     process.exit(7);
 };
 ```
@@ -66188,7 +66188,7 @@ const io := scope "std/io";
 const main := fn() {
     let ready := true;
     if ready {
-        io.print_line(greeting);
+        io.println(greeting);
     }
 };
 ```
@@ -66197,7 +66197,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:8:23
+- error main.nl:8:20
 ```
 
 ### An error in a while condition keeps the user's span
@@ -66260,7 +66260,7 @@ const io := scope "std/io";
 const main := fn() {
     let ready := true;
     if ready and loaded {
-        io.print_line("go");
+        io.println("go");
     }
 };
 ```
@@ -66317,8 +66317,8 @@ const Malformed := struct {
 const Malformed.exit_code: u8 = 65;
 
 const main := fn() -> Result(void, union { malformed: Malformed; }) {
-    defer io.print_line("closing");
-    io.print_line("reading");
+    defer io.println("closing");
+    io.println("reading");
     return .error(.malformed(.{ line = 3 }));
 };
 ```
@@ -66346,12 +66346,12 @@ const .{ io, meta } := scope "std";
 const main := fn() {
     const geometry := scope {
         pub const report := fn() {
-            io.print_line(f"{meta.scope().name} in {meta.module().name}");
+            io.println(f"{meta.scope().name} in {meta.module().name}");
         };
     };
     const .{ report } := geometry;
     report();
-    io.print_line(meta.scope().name);
+    io.println(meta.scope().name);
 };
 ```
 ```expected
@@ -66392,7 +66392,7 @@ const main := fn() {
     unroll for migration in MIGRATIONS {
         total += migration.tag.version;
     }
-    io.print_line(f"{MIGRATIONS.count} migrations, versions summing to {total}");
+    io.println(f"{MIGRATIONS.count} migrations, versions summing to {total}");
 };
 ```
 ```expected
@@ -66416,11 +66416,11 @@ const Settings := struct {
 };
 
 const Settings.clamp := fn(settings: *mut Settings) {
-    io.print_line(f"{meta.module().name}.{meta.function().name}");
+    io.println(f"{meta.module().name}.{meta.function().name}");
 };
 
 const largest := fn(values: Slice(*$T)) -> u64 {
-    io.print_line(meta.function().name);
+    io.println(meta.function().name);
     return values.count;
 };
 
@@ -66453,7 +66453,7 @@ const .{ io, meta } := scope "std";
 const NAME := meta.function().name;
 
 const main := fn() {
-    io.print_line(NAME);
+    io.println(NAME);
 };
 ```
 ```expected
@@ -66481,7 +66481,7 @@ const Header := struct {
 
 const main := fn() {
     unroll for field in meta.fields(Header) {
-        io.print_line(f"{field.name} {field.offset} {field.size} {field.padding_after}");
+        io.println(f"{field.name} {field.offset} {field.size} {field.padding_after}");
     }
 };
 ```
@@ -66509,7 +66509,7 @@ const .{ io, meta } := scope "std";
 const limits := meta.scope_make(.{ ("low", 3), ("high", 9) });
 
 const main := fn() {
-    io.print_line(f"{limits.low} {limits.high}");
+    io.println(f"{limits.low} {limits.high}");
 };
 ```
 ```expected
@@ -66538,7 +66538,7 @@ const Settings := struct {
 const settings_default := meta.scope_make(meta.fields(Settings) |> iter.map(fn(field) (field.name, field.default)));
 
 const main := fn() {
-    io.print_line(f"{settings_default.volume} {settings_default.fullscreen}");
+    io.println(f"{settings_default.volume} {settings_default.fullscreen}");
 };
 ```
 ```expected
@@ -66563,7 +66563,7 @@ const units := meta.scope_make(.{ ("Index", u32) });
 
 const main := fn() {
     let slot: units.Index = 7;
-    io.print_line(f"slot {slot}");
+    io.println(f"slot {slot}");
 };
 ```
 ```expected
@@ -66591,7 +66591,7 @@ const doubling := fn(value: u32) -> u32 {
 const helpers := meta.scope_make(.{ ("twice", doubling) });
 
 const main := fn() {
-    io.print_line(f"{helpers.twice(21)}");
+    io.println(f"{helpers.twice(21)}");
 };
 ```
 ```expected
@@ -66619,7 +66619,7 @@ const inner := scope {
 const outer := meta.scope_make(.{ ("inner", inner) });
 
 const main := fn() {
-    io.print_line(f"{outer.inner.answer}");
+    io.println(f"{outer.inner.answer}");
 };
 ```
 ```expected
@@ -66644,7 +66644,7 @@ const nothing := meta.scope_make(.{});
 const DECLARATION_COUNT := meta.declarations(nothing).count;
 
 const main := fn() {
-    io.print_line(f"{DECLARATION_COUNT} declarations");
+    io.println(f"{DECLARATION_COUNT} declarations");
 };
 ```
 ```expected
@@ -66689,7 +66689,7 @@ const io := scope "std/io";
 const version := scope "generated/version";
 
 const main := fn() {
-    io.print_line(f"version {version.number}");
+    io.println(f"version {version.number}");
 };
 ```
 ```expected
@@ -66717,7 +66717,7 @@ const Light := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Light)}");
+    io.println(f"{meta.size_of(Light)}");
 };
 ```
 ```expected
@@ -66744,7 +66744,7 @@ const Weights := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Weights)}");
+    io.println(f"{meta.size_of(Weights)}");
 };
 ```
 ```expected
@@ -66771,7 +66771,7 @@ const Weights := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(Weights)}");
+    io.println(f"{meta.size_of(Weights)}");
 };
 ```
 ```expected
@@ -66793,7 +66793,7 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const greet := fn() {
-    io.print_line("hi");
+    io.println("hi");
 };
 
 const GREET_BODY := meta.body(greet);
@@ -66821,7 +66821,7 @@ const .{ io, meta } := scope "std";
 const FILE_COUNT := meta.files().count;
 
 const main := fn() {
-    io.print_line(f"{FILE_COUNT}");
+    io.println(f"{FILE_COUNT}");
 };
 ```
 ```expected
@@ -66841,7 +66841,7 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const greet := fn() {
-    io.print_line("hi");
+    io.println("hi");
 };
 
 @check
@@ -66871,7 +66871,7 @@ const .{ io, meta } := scope "std";
 
 const expect := fn(condition: meta.Expression) {
     if not meta.value(b8, condition) {
-        io.print_line(meta.source(condition));
+        io.println(meta.source(condition));
     }
 };
 
@@ -66901,7 +66901,7 @@ const .{ io, meta } := scope "std";
 
 const expect := fn(condition: meta.Expression) {
     if not meta.value(b8, condition) {
-        io.print_line(meta.source(condition));
+        io.println(meta.source(condition));
     }
 };
 
@@ -66913,7 +66913,7 @@ const bump := fn(counter: *mut u32) -> u32 {
 const main := fn() {
     let mut calls: u32 = 0;
     expect(bump(&mut calls) == 1);
-    io.print_line(f"calls {calls}");
+    io.println(f"calls {calls}");
 };
 ```
 ```expected
@@ -66936,7 +66936,7 @@ const .{ io, meta } := scope "std";
 
 const expect := fn($condition: meta.Expression) {
     if not meta.value(b8, condition) {
-        io.print_line(meta.source(condition));
+        io.println(meta.source(condition));
     }
 };
 
@@ -66979,7 +66979,7 @@ requires count > 0 and count <= 8
 };
 
 const main := fn() {
-    io.print_line(f"{fill(4)}");
+    io.println(f"{fill(4)}");
 };
 ```
 ```expected
@@ -67019,7 +67019,7 @@ requires count > 0 and count <= 8
 };
 
 const main := fn() {
-    io.print_line(f"{fill(4)}");
+    io.println(f"{fill(4)}");
 };
 ```
 ```expected
@@ -67055,7 +67055,7 @@ const fill := fn(count: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{fill(4)}");
+    io.println(f"{fill(4)}");
 };
 ```
 ```expected
@@ -67081,10 +67081,10 @@ const (unless _ {_}) := fn(condition: b8, $body: meta.Code) -> meta.Code {
 const main := fn() {
     let ready: b8 = false;
     unless ready {
-        io.print_line("not ready yet");
+        io.println("not ready yet");
     }
     unless not ready {
-        io.print_line("never printed");
+        io.println("never printed");
     }
 };
 ```
@@ -67109,7 +67109,7 @@ const .{ io, meta } := scope "std";
 const numbered := fn($count: u32) -> meta.Code {
     let mut code := meta.Code.empty(.statements);
     for index in 1..count + 1 {
-        code.append(quote { io.print_line(f"line {$index}"); });
+        code.append(quote { io.println(f"line {$index}"); });
     }
     return quote { $code };
 };
@@ -67139,7 +67139,7 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const line_of := fn($text: String) -> meta.Code {
-    return quote { io.print_line($text); };
+    return quote { io.println($text); };
 };
 
 const framed := fn($title: String) -> meta.Code {
@@ -67179,11 +67179,11 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const shout := fn($text: String) -> meta.Code {
-    return quote { io.print_line($text); };
+    return quote { io.println($text); };
 };
 
 const shout := fn($number: u32) -> meta.Code {
-    return quote { io.print_line(f"{$number}"); };
+    return quote { io.println(f"{$number}"); };
 };
 
 const main := fn() {};
@@ -67214,7 +67214,7 @@ const (doubled _) := fn(value: u32) -> meta.Code {
 const main := fn() {
     let result: u32 = 5;
     let twice := doubled result;
-    io.print_line(f"{result} {twice}");
+    io.println(f"{result} {twice}");
 };
 ```
 ```expected
@@ -67242,7 +67242,7 @@ const main := fn() {
         steps += 1;
     }
     if walk == 7 and steps == 3 {
-        io.print_line("walk kept");
+        io.println("walk kept");
     }
 };
 ```
@@ -67274,7 +67274,7 @@ const main := fn() {
         seen += 1;
     }
     if seen == 2 {
-        io.print_line("stopped after 2");
+        io.println("stopped after 2");
     }
 };
 ```
@@ -67308,7 +67308,7 @@ const main := fn() {
             break;
         }
     }
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 ```
 ```expected
@@ -67363,7 +67363,7 @@ const main := fn() {
         }
     }
     if polls == 3 {
-        io.print_line("left outer at 3");
+        io.println("left outer at 3");
     }
 };
 ```
@@ -67387,11 +67387,11 @@ const io := scope "std/io";
 
 const main := fn() {
     for index in 0..3 {
-        defer io.print_line("cleanup");
+        defer io.println("cleanup");
         if index == 1 {
             break;
         }
-        io.print_line("work");
+        io.println("work");
     }
 };
 ```
@@ -67434,7 +67434,7 @@ const Countdown.next := fn(countdown: *mut Countdown) -> ?u32 {
 const main := fn() {
     let start: Countdown = .{ remaining = 3 };
     for value in start {
-        io.print_line(f"{value}");
+        io.println(f"{value}");
     }
 };
 ```
@@ -67460,7 +67460,7 @@ const .{ io, meta } := scope "std";
 
 const (twice _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
     return quote {
-        io.print_line($label);
+        io.println($label);
         $body;
         $body;
     };
@@ -67470,9 +67470,9 @@ const main := fn() {
     let mut count: u32 = 0;
     twice "pass" {
         count += 1;
-        io.print_line(f"run {count}");
+        io.println(f"run {count}");
     }
-    io.print_line(f"count {count}");
+    io.println(f"count {count}");
 };
 ```
 ```expected
@@ -67496,7 +67496,7 @@ const .{ io, meta } := scope "std";
 
 const (twice _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
     return quote {
-        io.print_line($label);
+        io.println($label);
         $body;
         $body;
     };
@@ -67507,7 +67507,7 @@ const main := fn() {
     twice "pass" {
         count += 1;
     }
-    io.print_line(f"count {count}");
+    io.println(f"count {count}");
 };
 ```
 ```expected
@@ -67528,11 +67528,11 @@ const .{ io, meta } := scope "std";
 
 const countdown := fn($remaining: u32) -> meta.Code {
     if remaining == 0 {
-        return quote { io.print_line("liftoff"); };
+        return quote { io.println("liftoff"); };
     }
     let next := remaining - 1;
     return quote {
-        io.print_line(f"{$next}");
+        io.println(f"{$next}");
         countdown($next);
     };
 };
@@ -67596,7 +67596,7 @@ const measure := fn() -> u64 {
 
 const noisy := fn() -> meta.Code {
     let length := measure();
-    return quote { io.print_line(f"{$length}"); };
+    return quote { io.println(f"{$length}"); };
 };
 
 const main := fn() {
@@ -67634,7 +67634,7 @@ const digits := fn($text: String) -> u64 {
 const PORT := digits"8080";
 
 const main := fn() {
-    io.print_line(f"port {PORT}");
+    io.println(f"port {PORT}");
 };
 ```
 ```expected
@@ -67670,7 +67670,7 @@ const digits := fn($text: String) -> u64 {
 const PORT := digits"80a0";
 
 const main := fn() {
-    io.print_line(f"port {PORT}");
+    io.println(f"port {PORT}");
 };
 ```
 ```expected
@@ -67704,7 +67704,7 @@ const digits := fn($text: String) -> u64 {
 const PORT := digits("8x");
 
 const main := fn() {
-    io.print_line(f"port {PORT}");
+    io.println(f"port {PORT}");
 };
 ```
 ```expected
@@ -67737,7 +67737,7 @@ const lower := fn($name: String) -> String {
 const NAME := lower"abcd";
 
 const main := fn() {
-    io.print_line(NAME);
+    io.println(NAME);
 };
 ```
 ```expected
@@ -67772,7 +67772,7 @@ const lower := fn($name: String) -> String {
 const NAME := lower"abCd";
 
 const main := fn() {
-    io.print_line(NAME);
+    io.println(NAME);
 };
 ```
 ```expected
@@ -67804,7 +67804,7 @@ const Command.check := fn(command: *Command, target: meta.Declaration) -> Slice(
 
 #Command.{ name = "quit" }
 const command_quit := fn() {
-    io.print_line("quit");
+    io.println("quit");
 };
 
 const main := fn() {
@@ -67842,7 +67842,7 @@ const Command.check := fn(command: *Command, target: meta.Declaration) -> Slice(
 
 #Command.{ name = "" }
 const command_blank := fn() {
-    io.print_line("blank");
+    io.println("blank");
 };
 
 const main := fn() {
@@ -67875,11 +67875,11 @@ scope legacy;
 const .{ io, iter, meta } := scope "std";
 
 pub const legacy_print := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 
 pub const modern_print := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 
 @check
@@ -67918,7 +67918,7 @@ scope legacy;
 const .{ io, iter, meta } := scope "std";
 
 pub const legacy_print := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 
 @check
@@ -67978,7 +67978,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("tool");
+    io.println("tool");
 };
 ```
 ```expected
@@ -68016,7 +68016,7 @@ scope legacy;
 const io := scope "std/io";
 
 pub const legacy_print := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 ```
 ```nya path=src/main.nl
@@ -68061,7 +68061,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("tool");
+    io.println("tool");
 };
 ```
 ```expected
@@ -68107,7 +68107,7 @@ const second := scope "src/second_part";
 const first := scope "src/first_part";
 
 const main := fn() {
-    io.print_line(f"{second.value + first.value}");
+    io.println(f"{second.value + first.value}");
 };
 ```
 ```nya path=src/second_part.nl
@@ -68177,16 +68177,16 @@ const systems := scope "src/systems";
 
 #systems.System.{ phase = "update" }
 const physics_step := fn() {
-    io.print_line("physics");
+    io.println("physics");
 };
 
 const helper := fn() {
-    io.print_line("helper");
+    io.println("helper");
 };
 
 #systems.System.{ phase = "render" }
 const draw := fn() {
-    io.print_line("draw");
+    io.println("draw");
 };
 
 const main := fn() {
@@ -68235,7 +68235,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("tool");
+    io.println("tool");
 };
 ```
 ```expected
@@ -68277,7 +68277,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("tool");
+    io.println("tool");
 };
 ```
 ```expected
@@ -68313,7 +68313,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("tool");
+    io.println("tool");
 };
 ```
 ```expected
@@ -68349,7 +68349,7 @@ const io := scope "std/io";
 const table := scope "generated/table";
 
 const main := fn() {
-    io.print_line(f"{table.value}");
+    io.println(f"{table.value}");
 };
 ```
 ```expected
@@ -68375,7 +68375,7 @@ const Text := struct {
 };
 
 const main := fn() {
-    io.print_line("lang");
+    io.println("lang");
 };
 ```
 ```expected
@@ -68397,7 +68397,7 @@ const io := scope "std/io";
 const main := fn() {
     let word: String = "nya";
     if word.count == 3 {
-        io.print_line("three bytes");
+        io.println("three bytes");
     }
 };
 ```
@@ -68423,7 +68423,7 @@ const io := scope "std/io";
 const add: fn(left: u32, right: u32) -> u32;
 
 const main := fn() {
-    io.print_line("intrinsic");
+    io.println("intrinsic");
 };
 ```
 ```expected
@@ -68446,7 +68446,7 @@ const main := fn() {
     let small: u8 = 10;
     let wrapped := small +% 250;
     if wrapped == 4 {
-        io.print_line("wrapped to 4");
+        io.println("wrapped to 4");
     }
 };
 ```
@@ -68473,7 +68473,7 @@ const WRAPPED := SMALL +% 100;
 
 const main := fn() {
     if WRAPPED == 44 {
-        io.print_line("wrapped to 44");
+        io.println("wrapped to 44");
     }
 };
 ```
@@ -68503,7 +68503,7 @@ const Point := struct {
 const FIELD_COUNT := meta.fields(Point).count;
 
 const main := fn() {
-    io.print_line(f"{FIELD_COUNT} fields");
+    io.println(f"{FIELD_COUNT} fields");
 };
 ```
 ```expected
@@ -68529,7 +68529,7 @@ const IMPORT_COUNT := meta.imports(helper).count;
 
 const main := fn() {
     helper.greet();
-    io.print_line(f"{IMPORT_COUNT} import");
+    io.println(f"{IMPORT_COUNT} import");
 };
 ```
 ```nya path=lib/helper.nl
@@ -68538,7 +68538,7 @@ scope helper;
 const io := scope "std/io";
 
 pub const greet := fn() {
-    io.print_line("hello from helper");
+    io.println("hello from helper");
 };
 ```
 ```expected
@@ -68577,7 +68577,7 @@ const Slice.damage := fn(entities: Slice(*mut Entity), amount: u32) {
 const main := fn() {
     let mut party: Entity[3] = .{ .{ health = 30 }, .{ health = 5 }, .{ health = 12 } };
     party[..].damage(10);
-    io.print_line(f"{party[0].health} {party[1].health} {party[2].health}");
+    io.println(f"{party[0].health} {party[1].health} {party[2].health}");
 };
 ```
 ```expected
@@ -68600,12 +68600,12 @@ const io := scope "std/io";
 
 #test
 const arithmetic_holds := fn() {
-    io.print_line("test ran");
+    io.println("test ran");
     assert 2 + 2 == 4;
 };
 
 const main := fn() {
-    io.print_line("main ran");
+    io.println("main ran");
 };
 ```
 ```expected
@@ -68628,12 +68628,12 @@ const io := scope "std/io";
 
 #test
 const arithmetic_holds := fn() {
-    io.print_line("test ran");
+    io.println("test ran");
     assert 2 + 2 == 4;
 };
 
 const main := fn() {
-    io.print_line("main ran");
+    io.println("main ran");
 };
 ```
 ```expected
@@ -68681,7 +68681,7 @@ const main := fn() {
     let only_write := both & write;
     let toggled := both ^ read;
     let inverted := ~both;
-    io.print_line(f"{both.bits} {only_write.bits} {toggled.bits} {inverted.bits}");
+    io.println(f"{both.bits} {only_write.bits} {toggled.bits} {inverted.bits}");
 };
 ```
 ```expected
@@ -68713,7 +68713,7 @@ const main := fn() {
     for value in zeros {
         zero_total += value;
     }
-    io.print_line(f"{total} {zero_total} {zeros.count}");
+    io.println(f"{total} {zero_total} {zeros.count}");
 };
 ```
 ```expected
@@ -68737,7 +68737,7 @@ const io := scope "std/io";
 const main := fn() {
     let view: Slice(*u32) = .{ 7, 8, 9 };
     let empty: Slice(*u32) = .{};
-    io.print_line(f"{view.count} {view[2]} {empty.count}");
+    io.println(f"{view.count} {view[2]} {empty.count}");
 };
 ```
 ```expected
@@ -68761,7 +68761,7 @@ const io := scope "std/io";
 const main := fn() {
     let first: u32 = 7;
     let view: Slice(*u32) = .{ first, 8 };
-    io.print_line(f"{view.count}");
+    io.println(f"{view.count}");
 };
 ```
 ```expected
@@ -68792,7 +68792,7 @@ const main := fn() {
     let granted: Permissions = .{ .read, .write };
     let all := granted | .{ .execute };
     if (.write in granted) and not (.execute in granted) {
-        io.print_line(f"granted {granted.count()} of {all.count()}");
+        io.println(f"granted {granted.count()} of {all.count()}");
     }
 };
 ```
@@ -68835,8 +68835,8 @@ const threads_tour := fn() -> Result(void, error.Error) {
             squares_fill(high, 32, tally);
         })!;
     })!;
-    tally.locked(fn(total) { io.print_line(f"filled {*total}"); });
-    io.print_line(f"last {squares[63]}");
+    tally.locked(fn(total) { io.println(f"filled {*total}"); });
+    io.println(f"last {squares[63]}");
 };
 
 const main := fn() {
@@ -68867,7 +68867,7 @@ const GREETING: String = "hello from a worker";
 const main := fn() {
     _ = thread.group(fn(workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "greeter", context = context.for_thread(.{}) }, fn() {
-            io.print_line(GREETING);
+            io.println(GREETING);
         })!;
     });
 };
@@ -68894,7 +68894,7 @@ const gauge := scope "lib/gauge";
 const main := fn() {
     let meter: gauge.Gauge = .{ level = 0 };
     meter.raise();
-    io.print_line(f"level {meter.level}");
+    io.println(f"level {meter.level}");
 };
 ```
 ```nya path=lib/gauge.nl
@@ -68931,7 +68931,7 @@ const gauge := scope "lib/gauge";
 const main := fn() {
     let meter: gauge.Gauge = .{ level = 0 };
     meter.raise();
-    io.print_line(f"level {meter.level}");
+    io.println(f"level {meter.level}");
 };
 ```
 ```nya path=lib/gauge.nl
@@ -68970,7 +68970,7 @@ const main := fn() {
     let meter: gauge.Gauge = .{ level = 0 };
     meter.raise();
     reset(&meter);
-    io.print_line(f"level {meter.level}");
+    io.println(f"level {meter.level}");
 };
 ```
 ```nya path=lib/gauge.nl
@@ -69065,7 +69065,7 @@ const .{ io, meta } := scope "std";
 const limits := meta.scope_make(.{ ("low", 3), ("low", 9) });
 
 const main := fn() {
-    io.print_line(f"{limits.low}");
+    io.println(f"{limits.low}");
 };
 ```
 ```expected
@@ -69104,7 +69104,7 @@ const io := scope "std/io";
 const helper := scope "src/helper";
 
 const main := fn() {
-    io.print_line(f"{helper.value}");
+    io.println(f"{helper.value}");
 };
 ```
 ```nya path=src/helper.nl
@@ -69136,7 +69136,7 @@ const Retired.check := fn(retired: *Retired, target: meta.Declaration) -> Slice(
 
 #Retired.{ note = "beep is retired" }
 const beep := fn() {
-    io.print_line("beep");
+    io.println("beep");
 };
 
 const main := fn() {
@@ -69158,7 +69158,7 @@ scope main;
 const .{ io, meta } := scope "std";
 
 const broken := fn($value: u32) -> meta.Code {
-    let line := quote { io.print_line("never"); };
+    let line := quote { io.println("never"); };
     return quote { switch $value { $line } };
 };
 
@@ -69200,7 +69200,7 @@ const .{ io, meta } := scope "std";
 
 const descend := fn($remaining: u32) -> meta.Code {
     if remaining == 0 {
-        return quote { io.print_line("bottom"); };
+        return quote { io.println("bottom"); };
     }
     let next := remaining - 1;
     return quote { descend($next); };
@@ -69226,7 +69226,7 @@ const .{ io, meta } := scope "std";
 
 const descend := fn($remaining: u32) -> meta.Code {
     if remaining == 0 {
-        return quote { io.print_line("bottom"); };
+        return quote { io.println("bottom"); };
     }
     let next := remaining - 1;
     return quote { descend($next); };
@@ -69272,7 +69272,7 @@ const io := scope "std/io";
 const version := scope "generated/version";
 
 const main := fn() {
-    io.print_line(f"version {version.number}");
+    io.println(f"version {version.number}");
 };
 ```
 ```expected
@@ -69313,7 +69313,7 @@ const io := scope "std/io";
 const version := scope "generated/version";
 
 const main := fn() {
-    io.print_line(f"version {version.number}");
+    io.println(f"version {version.number}");
 };
 ```
 ```expected
@@ -69359,7 +69359,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("tool");
+    io.println("tool");
 };
 ```
 ```expected
@@ -69391,7 +69391,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("tool");
+    io.println("tool");
 };
 ```
 ```expected
@@ -69408,7 +69408,7 @@ const .{ io, meta } := scope "std";
 
 const show := fn(condition: meta.Expression) {
     let tree := quote { $condition };
-    io.print_line(meta.source(condition));
+    io.println(meta.source(condition));
 };
 
 const main := fn() {
@@ -69435,9 +69435,9 @@ const fill_from := fn(target: Slice(*mut u32), source: Slice(*u32)) {
 
 const main := fn() {
     let mut values: u32[4] = .{ 1, 2, 3, 4 };
-    io.print_line("before");
+    io.println("before");
     fill_from(values[0..2], values[1..3]);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 ```
 ```expected
@@ -69467,7 +69467,7 @@ const digits := fn($text: String, $base: u64) -> u64 {
 const PORT := digits"80";
 
 const main := fn() {
-    io.print_line(f"{PORT}");
+    io.println(f"{PORT}");
 };
 ```
 ```expected
@@ -69497,7 +69497,7 @@ const Padded := meta.struct_make(meta.fields(Source), .{ offsets = OFFSETS[..], 
 
 const main := fn() {
     let point: Padded = .{ x = 1, y = 2 };
-    io.print_line(f"{meta.size_of(Padded)} {meta.type_info(Padded).alignment} {point.y}");
+    io.println(f"{meta.size_of(Padded)} {meta.type_info(Padded).alignment} {point.y}");
 };
 ```
 ```expected
@@ -69522,7 +69522,7 @@ const limits := meta.scope_make(.{ ("low", 3), ("Index", u32) });
 
 const main := fn() {
     let first: limits.Index = limits.low;
-    io.print_line(f"{first} {meta.size_of(limits.Index)}");
+    io.println(f"{first} {meta.size_of(limits.Index)}");
 };
 ```
 ```expected
@@ -69567,7 +69567,7 @@ const Tally.(.{ _ }) := fn(literal: meta.Literal) -> meta.Code {
 const main := fn() {
     let listed: Tally = .{ 1, 2, 3 };
     let fielded: Tally = .{ first = 1, second = 2 };
-    io.print_line(f"{listed.count} {listed.named} {fielded.count} {fielded.named}");
+    io.println(f"{listed.count} {listed.named} {fielded.count} {fielded.named}");
 };
 ```
 ```expected
@@ -69597,7 +69597,7 @@ const main := fn() {
     let flag := meta.zero(b8);
     let ratio := meta.zero(f32);
     let letter := meta.zero(char);
-    io.print_line(f"{count} {signed} {flag} {ratio} {letter.value()}");
+    io.println(f"{count} {signed} {flag} {ratio} {letter.value()}");
 };
 ```
 ```expected
@@ -69625,8 +69625,8 @@ const Counter := struct {
 const main := fn() {
     let zero := meta.zero(Counter);
     let fallback := meta.default(Counter);
-    io.print_line(f"{zero:?}");
-    io.print_line(f"{fallback:?}");
+    io.println(f"{zero:?}");
+    io.println(f"{fallback:?}");
 };
 ```
 ```expected
@@ -69656,7 +69656,7 @@ const Gauge := struct {
 
 const main := fn() {
     let fallback := meta.default(Gauge);
-    io.print_line(f"{fallback.level} {fallback.peak}");
+    io.println(f"{fallback.level} {fallback.peak}");
 };
 ```
 ```expected
@@ -69683,8 +69683,8 @@ const Counter := struct {
 const main := fn() {
     let zeros := meta.zero(Counter[3]);
     let defaults := meta.default(Counter[3]);
-    io.print_line(f"{zeros[0].clicks} {zeros[2].clicks}");
-    io.print_line(f"{defaults[0].clicks} {defaults[2].clicks}");
+    io.println(f"{zeros[0].clicks} {zeros[2].clicks}");
+    io.println(f"{defaults[0].clicks} {defaults[2].clicks}");
 };
 ```
 ```expected
@@ -69713,7 +69713,7 @@ const Mode := enum u8 {
 
 const main := fn() {
     let mode := meta.zero(Mode);
-    io.print_line(f"{mode:?}");
+    io.println(f"{mode:?}");
 };
 ```
 ```expected
@@ -69764,7 +69764,7 @@ const main := fn() {
     let target := meta.zero(?*u32);
     let absent := target is .none;
     let free := meta.size_of(?*u32) == meta.size_of(*u32);
-    io.print_line(f"{absent} {free}");
+    io.println(f"{absent} {free}");
 };
 ```
 ```expected
@@ -69794,7 +69794,7 @@ const Node := struct {
 const main := fn() {
     let node := meta.zero(Node);
     let unlinked := node.next is .none;
-    io.print_line(f"{unlinked} {node.value}");
+    io.println(f"{unlinked} {node.value}");
 };
 ```
 ```expected
@@ -69828,7 +69828,7 @@ const main := fn() {
     let walk: NodeWalk = .{};
     let first_empty := walk.pending[0] is .none;
     let last_empty := walk.pending[TREE_DEPTH_MAX - 1] is .none;
-    io.print_line(f"{first_empty} {last_empty} {walk.count}");
+    io.println(f"{first_empty} {last_empty} {walk.count}");
 };
 ```
 ```expected
@@ -69852,7 +69852,7 @@ const main := fn() {
     let bound := meta.default(?u32);
     let name := meta.default(String);
     let unset := bound is .none;
-    io.print_line(f"{unset} {name.count}");
+    io.println(f"{unset} {name.count}");
 };
 ```
 ```expected
@@ -70084,7 +70084,7 @@ const main := fn() {
     let slice_tagged := meta.size_of(?Slice(*u8)) > meta.size_of(Slice(*u8));
     let char_free := meta.size_of(?char) == 4;
     let pointer_free := meta.size_of(?*u8) == meta.size_of(*u8);
-    io.print_line(f"{string_tagged} {slice_tagged} {char_free} {pointer_free}");
+    io.println(f"{string_tagged} {slice_tagged} {char_free} {pointer_free}");
 };
 ```
 ```expected
@@ -70114,7 +70114,7 @@ const main := fn() {
     let empty := held is .none;
     held = .{ serial = 12 };
     let serial := if let .some(ticket) := held { ticket.serial } else { 0 };
-    io.print_line(f"{empty} {serial} {meta.size_of(?Ticket)}");
+    io.println(f"{empty} {serial} {meta.size_of(?Ticket)}");
 };
 ```
 ```expected
@@ -70150,7 +70150,7 @@ const main := fn() {
     let player_size := meta.size_of(handle.Handle(Player));
     let maybe_size := meta.size_of(?handle.Handle(Player));
     let item_size := meta.size_of(handle.Handle(Item));
-    io.print_line(f"{player_size} {maybe_size} {item_size}");
+    io.println(f"{player_size} {maybe_size} {item_size}");
 };
 ```
 ```expected
@@ -70217,7 +70217,7 @@ const Turret := struct {
 const main := fn() {
     let turret: Turret = .{};
     let idle := turret.target is .none;
-    io.print_line(f"{idle} {turret.cooldown} {meta.size_of(Turret)}");
+    io.println(f"{idle} {turret.cooldown} {meta.size_of(Turret)}");
 };
 ```
 ```expected
@@ -70245,10 +70245,10 @@ const Node := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(index.Index(Node))} {meta.size_of(?index.Index(Node))}");
-    io.print_line(f"{meta.size_of(index.Index(Node, u8))} {meta.size_of(?index.Index(Node, u8))}");
-    io.print_line(f"{meta.size_of(index.Index(Node, u16))} {meta.size_of(?index.Index(Node, u16))}");
-    io.print_line(f"{meta.size_of(index.Index(Node, u64))} {meta.size_of(?index.Index(Node, u64))}");
+    io.println(f"{meta.size_of(index.Index(Node))} {meta.size_of(?index.Index(Node))}");
+    io.println(f"{meta.size_of(index.Index(Node, u8))} {meta.size_of(?index.Index(Node, u8))}");
+    io.println(f"{meta.size_of(index.Index(Node, u16))} {meta.size_of(?index.Index(Node, u16))}");
+    io.println(f"{meta.size_of(index.Index(Node, u64))} {meta.size_of(?index.Index(Node, u64))}");
 };
 ```
 ```expected
@@ -70279,7 +70279,7 @@ const Blob := struct {
 const main := fn() {
     let narrow := meta.size_of(index.Relative(Blob));
     let wide := meta.size_of(index.Relative(Blob, s64));
-    io.print_line(f"{narrow} {wide}");
+    io.println(f"{narrow} {wide}");
 };
 ```
 ```expected
@@ -70341,7 +70341,7 @@ const main := fn() -> Result(void, error.Error) {
     let first := nodes.push(.{ weight = 3 })!;
     let second := nodes.push(.{ weight = 5 })!;
     nodes[second].weight = 8;
-    io.print_line(f"{nodes[first].weight} {nodes[second].weight} {nodes.items.count}");
+    io.println(f"{nodes[first].weight} {nodes[second].weight} {nodes.items.count}");
 };
 ```
 ```expected
@@ -70371,7 +70371,7 @@ const main := fn() -> Result(void, error.Error) {
     _ = scores.push(40)!;
     _ = scores.push(2)!;
     let position: s32 = 1;
-    io.print_line(f"{scores[0] + scores[position]}");
+    io.println(f"{scores[0] + scores[position]}");
 };
 ```
 ```expected
@@ -70415,7 +70415,7 @@ const main := fn() -> Result(void, error.Error) {
     for particle in run {
         total += particle.mass;
     }
-    io.print_line(f"{run.count} {total}");
+    io.println(f"{run.count} {total}");
 };
 ```
 ```expected
@@ -70491,7 +70491,7 @@ const main := fn() -> Result(void, error.Error) {
 
     let view := tiles.items;
     let backup: Tile[2] = .{ .{ height = 10 }, .{ height = 20 } };
-    io.print_line(f"{view[second].height} {backup[second].height}");
+    io.println(f"{view[second].height} {backup[second].height}");
 };
 ```
 ```expected
@@ -70534,7 +70534,7 @@ const main := fn() -> Result(void, error.Error) {
     let before := selection.picked is .none;
     selection.picked = archer;
     let health := if let .some(chosen) := selection.picked { units[chosen].health } else { 0 };
-    io.print_line(f"{before} {health}");
+    io.println(f"{before} {health}");
 };
 ```
 ```expected
@@ -70584,7 +70584,7 @@ const main := fn() -> Result(void, error.Error) {
     for edge in edges.items {
         path_cost += nodes[edge.to].cost;
     }
-    io.print_line(f"{edges.items.count} {path_cost}");
+    io.println(f"{edges.items.count} {path_cost}");
 };
 ```
 ```expected
@@ -70652,7 +70652,7 @@ const main := fn() -> Result(void, error.Error) {
 
     let mut scores := list.DynamicArray(u32).create(&mut memory);
     let best := scores.push(99)!;
-    io.print_line(f"{scores[best]}");
+    io.println(f"{scores[best]}");
 };
 ```
 ```expected
@@ -70660,7 +70660,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:14:29
+- error main.nl:14:26
 ```
 
 ### An index is no integer
@@ -70711,7 +70711,7 @@ const main := fn() -> Result(void, error.Error) {
     let one := empty.push(10);
     let two := one.push(20);
     let branch := one.push(30).push(40);
-    io.print_line(f"{empty.count} {one.count} {two.count} {branch.count}");
+    io.println(f"{empty.count} {one.count} {two.count} {branch.count}");
 };
 ```
 ```expected
@@ -70749,7 +70749,7 @@ const main := fn() -> Result(void, error.Error) {
         }
         value += 1;
     }
-    io.print_line(f"{snapshot.count} {version.count}");
+    io.println(f"{snapshot.count} {version.count}");
 };
 ```
 ```expected
@@ -70780,7 +70780,7 @@ const main := fn() -> Result(void, error.Error) {
     let shared := rest.prepend("b");
     let left := shared.prepend("a");
     let right := shared.prepend("z").prepend("y");
-    io.print_line(f"{empty.count} {rest.count} {left.count} {right.count}");
+    io.println(f"{empty.count} {rest.count} {left.count} {right.count}");
 };
 ```
 ```expected
@@ -70808,7 +70808,7 @@ const main := fn() -> Result(void, error.Error) {
 
     let scores := persistent.Map(String, u32).create(&mut memory);
     let seen := persistent.Set(u64).create(&mut memory);
-    io.print_line(f"{scores.count} {seen.count}");
+    io.println(f"{scores.count} {seen.count}");
 };
 ```
 ```expected
@@ -70924,7 +70924,7 @@ const main := fn() -> Result(void, error.Error) {
     let empty := persistent.Vector(u32).create(&mut memory);
     let two := pair_append(empty, 1, 2);
     let four := pair_append(two, 3, 4);
-    io.print_line(f"{empty.count} {two.count} {four.count}");
+    io.println(f"{empty.count} {two.count} {four.count}");
 };
 ```
 ```expected
@@ -70955,7 +70955,7 @@ const main := fn() -> Result(void, error.Error) {
     let version := persistent.Vector(u32).create(&mut memory).push(5).push(6).push(7);
     let mut builder := version.transient();
     let sealed := builder.persistent();
-    io.print_line(f"{version.count} {sealed.count}");
+    io.println(f"{version.count} {sealed.count}");
 };
 ```
 ```expected
@@ -70988,7 +70988,7 @@ const main := fn() -> Result(void, error.Error) {
     for number in numbers {
         total += *number;
     }
-    io.print_line(f"{numbers.count} {numbers[0]} {numbers[15]} {total}");
+    io.println(f"{numbers.count} {numbers[0]} {numbers[15]} {total}");
 };
 ```
 ```expected
@@ -71014,8 +71014,8 @@ const main := fn() -> Result(void, error.Error) {
     defer memory.destroy();
 
     switch memory.push_slice(u8, 16777216) {
-        case .value(_) { io.print_line("pushed"); }
-        case .error(.out_of_memory) { io.print_line("arena full"); }
+        case .value(_) { io.println("pushed"); }
+        case .error(.out_of_memory) { io.println("arena full"); }
     }
 };
 ```
@@ -71049,10 +71049,10 @@ const main := fn() -> Result(void, error.Error) {
     defer memory.destroy();
 
     let small := buffer_fill(&mut memory, 16)!;
-    io.print_line(f"{small}");
+    io.println(f"{small}");
     switch buffer_fill(&mut memory, 16777216) {
-        case .value(count) { io.print_line(f"{count}"); }
-        case .error(.out_of_memory) { io.print_line("propagated out_of_memory"); }
+        case .value(count) { io.println(f"{count}"); }
+        case .error(.out_of_memory) { io.println("propagated out_of_memory"); }
     }
 };
 ```
@@ -71079,9 +71079,9 @@ const main := fn() {
         case .value(created) {
             let mut memory := created;
             memory.destroy();
-            io.print_line("reserved");
+            io.println("reserved");
         }
-        case .error(.out_of_memory) { io.print_line("refused"); }
+        case .error(.out_of_memory) { io.println("refused"); }
     }
 };
 ```
@@ -71117,7 +71117,7 @@ const main := fn() -> Result(void, error.Error) {
         scratch[0] = 1;
         rounds += 1;
     }
-    io.print_line(f"{rounds} rounds");
+    io.println(f"{rounds} rounds");
 };
 ```
 ```expected
@@ -71150,9 +71150,9 @@ const main := fn() {
                 }
             }
             memory.destroy();
-            io.print_line(f"{rounds} rounds");
+            io.println(f"{rounds} rounds");
         }
-        case .error(.out_of_memory) { io.print_line("refused"); }
+        case .error(.out_of_memory) { io.println("refused"); }
     }
 };
 ```
@@ -71191,7 +71191,7 @@ const main := fn() -> Result(void, error.Error) {
         memory.reset();
         frame += 1;
     }
-    io.print_line(f"{frame} frames, last {last}");
+    io.println(f"{frame} frames, last {last}");
 };
 ```
 ```expected
@@ -71226,7 +71226,7 @@ const main := fn() -> Result(void, error.Error) {
         scratch[0] = kept[0];
         rounds += 1;
     }
-    io.print_line(f"{rounds} {kept[0]}");
+    io.println(f"{rounds} {kept[0]}");
 };
 ```
 ```expected
@@ -71291,9 +71291,9 @@ const main := fn() -> Result(void, error.Error) {
 
     let spawns := memory.push_slice(Spawn, 3)!;
     spawns[1].armor = 9;
-    io.print_line(f"{spawns[0]:?}");
-    io.print_line(f"{spawns[1]:?}");
-    io.print_line(f"{spawns[2]:?}");
+    io.println(f"{spawns[0]:?}");
+    io.println(f"{spawns[1]:?}");
+    io.println(f"{spawns[2]:?}");
 };
 ```
 ```expected
@@ -71323,7 +71323,7 @@ const main := fn() -> Result(void, error.Error) {
     let limits := memory.push_slice(?u32, 2)!;
     let names := memory.push_slice(String, 2)!;
     let unset := limits[0] is .none and limits[1] is .none;
-    io.print_line(f"{unset} {names[0].count} {names[1].count}");
+    io.println(f"{unset} {names[0].count} {names[1].count}");
 };
 ```
 ```expected
@@ -71356,7 +71356,7 @@ const main := fn() -> Result(void, error.Error) {
     defer memory.destroy();
 
     let samples := memory.push_slice(Sample, 2)!;
-    io.print_line(f"{samples[0].weight} {samples[0].reading} {samples[1].weight}");
+    io.println(f"{samples[0].weight} {samples[0].reading} {samples[1].weight}");
 };
 ```
 ```expected
@@ -71422,7 +71422,7 @@ const main := fn() -> Result(void, error.Error) {
             empty += 1;
         }
     }
-    io.print_line(f"{empty}");
+    io.println(f"{empty}");
 };
 ```
 ```expected
@@ -71455,7 +71455,7 @@ const main := fn() -> Result(void, error.Error) {
         squares[position] = position * position;
         position += 1;
     }
-    io.print_line(f"{squares[0]} {squares[1]} {squares[2]} {squares[3]}");
+    io.println(f"{squares[0]} {squares[1]} {squares[2]} {squares[3]}");
 };
 ```
 ```expected
@@ -71486,13 +71486,13 @@ const Socket.create := fn(handle: u32) -> Socket {
 
 #resource.Release
 const Socket.close := fn(socket: *mut Socket) {
-    io.print_line(f"socket {socket.handle} closed");
+    io.println(f"socket {socket.handle} closed");
 };
 
 const main := fn() {
     let mut socket := Socket.create(7);
     defer socket.close();
-    io.print_line(f"socket {socket.handle} open");
+    io.println(f"socket {socket.handle} open");
 };
 ```
 ```expected
@@ -71517,13 +71517,13 @@ const Transaction := struct {
 };
 
 const Transaction.begin := fn(id: u32) -> Transaction {
-    io.print_line(f"begin {id}");
+    io.println(f"begin {id}");
     return .{ id };
 };
 
 #resource.Release
 const Transaction.commit := fn(transaction: *mut Transaction) {
-    io.print_line(f"commit {transaction.id}");
+    io.println(f"commit {transaction.id}");
 };
 
 const main := fn() {
@@ -71559,7 +71559,7 @@ const thread := scope "std/thread";
 const main := fn() -> Result(void, error.Error) {
     let tally := thread.Mutex.create(u64, 0)!;
     defer tally.destroy();
-    io.print_line("locked state ready");
+    io.println("locked state ready");
 };
 ```
 ```expected
@@ -71685,7 +71685,7 @@ const main := fn() -> Result(void, error.Error) {
 
     let squares := memory.push_uninitialized(u32, 4)!;
     squares[0] = 7;
-    io.print_line(f"{squares[1]}");
+    io.println(f"{squares[1]}");
 };
 ```
 ```expected
@@ -71693,7 +71693,7 @@ command: nya run main.nl -mode debug
 exit: 101
 stdout:
 stderr:
-| trap: uninitialized at main.nl:13:29
+| trap: uninitialized at main.nl:13:26
 | ...
 diagnostics:
 ```
@@ -71754,7 +71754,7 @@ const main := fn() -> Result(void, error.Error) {
         version = version.push(value);
         value += 1;
     }
-    io.print_line(f"{version.count}");
+    io.println(f"{version.count}");
 };
 ```
 ```expected
@@ -71786,7 +71786,7 @@ const main := fn() -> Result(void, error.Error) {
     memory.reset();
     let second := memory.push_slice(u64, 4)!;
     second[0] = 2;
-    io.print_line(f"{first[0]}");
+    io.println(f"{first[0]}");
 };
 ```
 ```expected
@@ -71794,7 +71794,7 @@ command: nya run main.nl -mode debug
 exit: 101
 stdout:
 stderr:
-| trap: memory at main.nl:15:27
+| trap: memory at main.nl:15:24
 | ...
 diagnostics:
 ```
@@ -71815,9 +71815,9 @@ const main := fn() -> Result(void, error.Error) {
     let mut memory := arena.Arena.create(.{ capacity_bytes = 4096 })!;
     defer memory.destroy();
 
-    io.print_line("filling");
+    io.println("filling");
     let bytes := memory.push_slice(u8, 16777216)!;
-    io.print_line(f"{bytes.count}");
+    io.println(f"{bytes.count}");
 };
 ```
 ```expected
@@ -71896,9 +71896,9 @@ const main := fn() -> Result(void, error.Error) {
     let mut memory := arena.Arena.create(.{ capacity_bytes = 65536 })!;
     defer memory.destroy();
     let total := digits_write(&mut memory)!;
-    io.print_line(f"total: {total}");
+    io.println(f"total: {total}");
     let second := arena.scratch(context.temporary);
-    io.print_line(f"{second != context.temporary}");
+    io.println(f"{second != context.temporary}");
 };
 ```
 ```expected
@@ -71930,7 +71930,7 @@ const main := fn() -> Result(void, error.Error) {
     let mut players := handle.Pool(Player).create(.{ memory = &mut memory });
     let hero := players.insert(.{ health = 100 })!;
     players[hero].health -= 30;
-    io.print_line(f"health: {players[hero].health}");
+    io.println(f"health: {players[hero].health}");
     players.free(hero);
 };
 ```
@@ -71962,8 +71962,8 @@ const main := fn() -> Result(void, error.Error) {
     let mut players := handle.Pool(Player).create(.{ memory = &mut memory });
     let hero := players.insert(.{ health = 100 })!;
     players.free(hero);
-    io.print_line("freed");
-    io.print_line(f"health: {players[hero].health}");
+    io.println("freed");
+    io.println(f"health: {players[hero].health}");
 };
 ```
 ```expected
@@ -71991,7 +71991,7 @@ const main := fn() {
     let mut pair := meta.zero(Pair);
     pair.value = 7;
     pair.link.set(&pair.value);
-    io.print_line(f"{*pair.link.get()}");
+    io.println(f"{*pair.link.get()}");
 };
 ```
 ```expected
@@ -72020,9 +72020,9 @@ const Far := struct {
 
 const main := fn() {
     let mut far := meta.zero(Far);
-    io.print_line("before");
+    io.println("before");
     far.link.set(&far.value);
-    io.print_line("after");
+    io.println("after");
 };
 ```
 ```expected
@@ -72071,7 +72071,7 @@ const main := fn() -> Result(void, error.Error) {
     let mut memory := arena.Arena.create(.{ capacity_bytes = 65536, budget_bytes_per_reset = 4096 })!;
     defer memory.destroy();
     let bytes := memory.push_slice(u8, 1024)!;
-    io.print_line(f"pushed {bytes.count} within the budget");
+    io.println(f"pushed {bytes.count} within the budget");
 };
 ```
 ```expected
@@ -72105,7 +72105,7 @@ const main := fn() {
         spin_hint();
         calls += 1;
     }
-    io.print_line(f"spun {calls}");
+    io.println(f"spun {calls}");
 };
 ```
 ```expected
@@ -72160,7 +72160,7 @@ const main := fn() {
         spin_hint();
         calls += 1;
     }
-    io.print_line(f"spun {calls}");
+    io.println(f"spun {calls}");
 };
 ```
 ```expected
@@ -72193,7 +72193,7 @@ const main := fn() {
         spin_hint();
         calls += 1;
     }
-    io.print_line(f"spun {calls}");
+    io.println(f"spun {calls}");
 };
 ```
 ```expected
@@ -72231,7 +72231,7 @@ const resume_riscv64 := fn() {
 };
 
 const main := fn() {
-    io.print_line("checked");
+    io.println("checked");
 };
 ```
 ```expected
@@ -72257,7 +72257,7 @@ const halt_forever := fn() {
 };
 
 const main := fn() {
-    io.print_line("halting");
+    io.println("halting");
 };
 ```
 ```expected
@@ -72280,12 +72280,12 @@ const io := scope "std/io";
 
 @naked
 const switch_stack := fn() {
-    io.print_line("switching");
+    io.println("switching");
     asm(.x86_64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
-    io.print_line("main");
+    io.println("main");
 };
 ```
 ```expected
@@ -72313,7 +72313,7 @@ const timer_tick := fn() {
 };
 
 const main := fn() {
-    io.print_line("ready");
+    io.println("ready");
 };
 ```
 ```expected
@@ -72342,7 +72342,7 @@ const timer_tick := fn() {
 };
 
 const main := fn() {
-    io.print_line("ready");
+    io.println("ready");
 };
 ```
 ```expected
@@ -72370,7 +72370,7 @@ const machine_trap := fn() {
 };
 
 const main := fn() {
-    io.print_line("ready");
+    io.println("ready");
 };
 ```
 ```expected
@@ -72398,7 +72398,7 @@ const irq_entry := fn() {
 };
 
 const main := fn() {
-    io.print_line("ready");
+    io.println("ready");
 };
 ```
 ```expected
@@ -72427,7 +72427,7 @@ const timer_tick := fn() {
 };
 
 const main := fn() {
-    io.print_line("ready");
+    io.println("ready");
 };
 ```
 ```expected
@@ -72462,7 +72462,7 @@ const vector_irq := fn() {
 };
 
 const main := fn() {
-    io.print_line("vectors placed");
+    io.println("vectors placed");
 };
 ```
 ```expected
@@ -72489,7 +72489,7 @@ const spin_hint := fn() {
 };
 
 const main := fn() {
-    io.print_line("web");
+    io.println("web");
 };
 ```
 ```expected
@@ -72520,7 +72520,7 @@ const banner_area := fn(height: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"area: {banner_area(3)}");
+    io.println(f"area: {banner_area(3)}");
 };
 ```
 ```expected
@@ -72549,7 +72549,7 @@ const main := fn() {
     for value in GAMMA {
         total += value;
     }
-    io.print_line(f"gamma sum: {total}");
+    io.println(f"gamma sum: {total}");
 };
 ```
 ```expected
@@ -72574,7 +72574,7 @@ const io := scope "std/io";
 const LIMIT: u32 = 8;
 
 const main := fn() {
-    io.print_line(f"limit {LIMIT}");
+    io.println(f"limit {LIMIT}");
 };
 ```
 ```expected
@@ -72597,7 +72597,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("kernel");
+    io.println("kernel");
 };
 ```
 ```expected
@@ -72651,7 +72651,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("calc ready");
+    io.println("calc ready");
 };
 ```
 ```expected
@@ -72686,7 +72686,7 @@ const io := scope "std/io";
 const emit := scope "src/codegen/emit";
 
 const main := fn() {
-    io.print_line(f"calc ready, {emit.byte_count(3)} bytes");
+    io.println(f"calc ready, {emit.byte_count(3)} bytes");
 };
 ```
 ```nya path=src/codegen/emit.nl
@@ -72726,7 +72726,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("calc ready");
+    io.println("calc ready");
 };
 ```
 ```expected
@@ -72753,11 +72753,11 @@ const main := fn() {
     let divisor: u128 = 3;
     let prime: u128 = 1000000007;
     let scale: u128 = 100000000000000000000;
-    io.print_line(f"{numerator / divisor}");
-    io.print_line(f"{numerator % divisor}");
-    io.print_line(f"{numerator % prime}");
-    io.print_line(f"{numerator / scale}");
-    io.print_line(f"{numerator % scale}");
+    io.println(f"{numerator / divisor}");
+    io.println(f"{numerator % divisor}");
+    io.println(f"{numerator % prime}");
+    io.println(f"{numerator / scale}");
+    io.println(f"{numerator % scale}");
 };
 ```
 ```expected
@@ -72786,8 +72786,8 @@ const main := fn() {
     let numerator: u128 = 340282366920938463463374607431768211455;
     let divisor: u128 = 3;
     let prime: u128 = 1000000007;
-    io.print_line(f"{numerator / divisor}");
-    io.print_line(f"{numerator % prime}");
+    io.println(f"{numerator / divisor}");
+    io.println(f"{numerator % prime}");
 };
 ```
 ```expected
@@ -72814,8 +72814,8 @@ const main := fn() {
     let numerator: u128 = 340282366920938463463374607431768211455;
     let divisor: u128 = 3;
     let prime: u128 = 1000000007;
-    io.print_line(f"{numerator / divisor}");
-    io.print_line(f"{numerator % prime}");
+    io.println(f"{numerator / divisor}");
+    io.println(f"{numerator % prime}");
 };
 ```
 ```expected
@@ -72845,8 +72845,8 @@ const main := fn() {
         digit_sum += value % 10;
         value /= 10;
     }
-    io.print_line(f"digit sum: {digit_sum}");
-    io.print_line(f"left: {value}");
+    io.println(f"digit sum: {digit_sum}");
+    io.println(f"left: {value}");
 };
 ```
 ```expected
@@ -72873,7 +72873,7 @@ const main := fn() {
     divisor -= 7;
     let total: u128 = 1000;
     let share := total / divisor;
-    io.print_line(f"{share}");
+    io.println(f"{share}");
 };
 ```
 ```expected
@@ -72899,8 +72899,8 @@ const main := fn() {
     let ticks: u128 = 12345;
     let seconds := convert.round_nearest(f64, ticks);
     let back := convert.truncate(u128, 12345.75);
-    io.print_line(f"{seconds}");
-    io.print_line(f"{back}");
+    io.println(f"{seconds}");
+    io.println(f"{back}");
 };
 ```
 ```expected
@@ -72932,8 +72932,8 @@ const main := fn() {
     let mut second := first;
     second.pixels[0] = 99;
     second.generation = 2;
-    io.print_line(f"{first.pixels[0]} {first.pixels[63]} {first.generation}");
-    io.print_line(f"{second.pixels[0]} {second.pixels[63]} {second.generation}");
+    io.println(f"{first.pixels[0]} {first.pixels[63]} {first.generation}");
+    io.println(f"{second.pixels[0]} {second.pixels[63]} {second.generation}");
 };
 ```
 ```expected
@@ -72965,8 +72965,8 @@ const main := fn() {
     let mut second := first;
     second.pixels[0] = 99;
     second.generation = 2;
-    io.print_line(f"{first.pixels[0]} {first.pixels[63]} {first.generation}");
-    io.print_line(f"{second.pixels[0]} {second.pixels[63]} {second.generation}");
+    io.println(f"{first.pixels[0]} {first.pixels[63]} {first.generation}");
+    io.println(f"{second.pixels[0]} {second.pixels[63]} {second.generation}");
 };
 ```
 ```expected
@@ -72994,7 +72994,7 @@ const main := fn() {
         total += value;
     }
     squares[63] = 7;
-    io.print_line(f"{total} {squares[63]}");
+    io.println(f"{total} {squares[63]}");
 };
 ```
 ```expected
@@ -73023,7 +73023,7 @@ const spin_hint := fn() {
 };
 
 const main := fn() {
-    io.print_line("main");
+    io.println("main");
 };
 ```
 ```expected
@@ -73051,14 +73051,14 @@ const fill_huge := fn(seed: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{fill_huge(3)}");
+    io.println(f"{fill_huge(3)}");
 };
 ```
 ```expected
 exit: 101
 stdout:
 stderr:
-| trap: stack at main.nl:12:22
+| trap: stack at main.nl:12:19
 | ...
 diagnostics:
 ```
@@ -73205,7 +73205,7 @@ const main := fn() -> Result(void, error.Error) {
     jit.write(region, 0, .{ 0x48, 0x89, 0xf8, 0x48, 0x01, 0xc0, 0xc3 });
     let code := jit.seal(region)!;
     let double := jit.function(code, 0, fn(u64) -> u64);
-    io.print_line(f"{double(21)}");
+    io.println(f"{double(21)}");
 };
 ```
 ```expected
@@ -73262,7 +73262,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("not printed by a build");
+    io.println("not printed by a build");
 };
 ```
 ```expected
@@ -73280,7 +73280,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -73313,7 +73313,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -73458,7 +73458,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -73492,7 +73492,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -73587,9 +73587,9 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     if options.loud {
-        io.print_line("HELLO");
+        io.println("HELLO");
     }
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 ```
 ```expected
@@ -73617,9 +73617,9 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     if options.loud {
-        io.print_line("HELLO");
+        io.println("HELLO");
     }
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 ```
 ```expected
@@ -73650,7 +73650,7 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     log.info("dropped at the level error");
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 ```
 ```expected
@@ -73679,7 +73679,7 @@ const Options := struct {
 
 const main := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 ```
 ```expected
@@ -74291,7 +74291,7 @@ const countdown := fn(value: u64) -> u64 {
 
 const main := fn() {
     _ = countdown(3);
-    io.print_line("counted");
+    io.println("counted");
 };
 ```
 ```expected
@@ -74313,7 +74313,7 @@ scope hello;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -74332,7 +74332,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -74351,13 +74351,13 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn() {
-    io.print_line("second");
+    io.println("second");
 };
 
 const main := fn() {
-    io.print_line("first");
+    io.println("first");
     greet();
-    io.print_line("third");
+    io.println("third");
 };
 ```
 ```expected
@@ -74392,7 +74392,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -74410,7 +74410,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-  io.print_line("hello, world");
+  io.println("hello, world");
 };
 ```
 ```expected
@@ -74427,7 +74427,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-        io.print_line("hello, world");
+        io.println("hello, world");
 };
 ```
 ```expected
@@ -74444,7 +74444,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-  io.print_line("hello, world");
+  io.println("hello, world");
 };
 ```
 ```expected
@@ -74457,7 +74457,7 @@ path: main.nl
 | const io := scope "std/io";
 |
 | const main := fn() {
-|     io.print_line("hello, world");
+|     io.println("hello, world");
 | };
 ```
 
@@ -74472,7 +74472,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -74485,7 +74485,7 @@ path: main.nl
 | const io := scope "std/io";
 |
 | const main := fn() {
-|     io.print_line("hello, world");
+|     io.println("hello, world");
 | };
 ```
 
@@ -74523,7 +74523,7 @@ const io := scope "std/io";
 const main := fn() {
     let count: u64 = 2;
     if count == 2 {
-        io.print_line("two");
+        io.println("two");
     }
 };
 ```
@@ -74573,7 +74573,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    io.println("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 };
 ```
 ```expected
@@ -74590,7 +74590,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    io.println("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 };
 ```
 ```expected
@@ -74742,9 +74742,9 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 
-    io.print_line("again");
+    io.println("again");
 };
 ```
 ```expected
@@ -74765,7 +74765,7 @@ const io := scope "std/io";
 /// Prints the greeting.
 const main := fn() {
     // The one line.
-    io.print_line("hello, world"); // and nothing else
+    io.println("hello, world"); // and nothing else
 };
 ```
 ```expected
@@ -74818,7 +74818,7 @@ const io := scope "std/io";
 const main := fn() {
   let total: u64 = 1+2;
   _ = total;
-  io.print_line("hello, world");
+  io.println("hello, world");
 };
 ```
 ```expected
@@ -74955,7 +74955,7 @@ const io := scope "std/io";
 const process := scope "std/process";
 
 const main := fn() -> Result(process.Exit, union { failed; }) {
-    io.print_line("partial");
+    io.println("partial");
     return process.Exit.(3);
 };
 ```
@@ -75027,7 +75027,7 @@ exit: 1
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("never");
+    io.println("never");
 };
 ```
 ```expected
@@ -75123,7 +75123,7 @@ const Options := struct {
 
 const main := fn() {
     let options := cli.parse(Options);
-    io.print_line(options.name);
+    io.println(options.name);
 };
 ```
 ```expected
@@ -75149,7 +75149,7 @@ const Options := struct {
 
 const main := fn() {
     let options := cli.parse(Options);
-    io.print_line(options.name);
+    io.println(options.name);
 };
 ```
 ```expected
@@ -75168,7 +75168,7 @@ const io := scope "std/io";
 const process := scope "std/process";
 
 const main := fn() -> Result(process.Exit, union { failed; }) {
-    io.print_line("partial");
+    io.println("partial");
     return process.Exit.(3);
 };
 ```
@@ -75283,7 +75283,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() -> Result(void, union { missing; }) {
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -75605,7 +75605,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -75729,7 +75729,7 @@ scope main;
 const io := scope "std/io";
 
 const greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 
 const main := fn() {};
@@ -75788,7 +75788,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("game started");
+    io.println("game started");
 };
 ```
 ```expected
@@ -75818,7 +75818,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("game started");
+    io.println("game started");
 };
 ```
 ```expected
@@ -75873,7 +75873,7 @@ const rules := scope "src/simulation/rules";
 
 const main := fn() {
     if rules.damage(10, 3) == 7 {
-        io.print_line("rules hold");
+        io.println("rules hold");
     }
 };
 ```
@@ -76013,7 +76013,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("game started");
+    io.println("game started");
 };
 ```
 ```expected
@@ -76147,14 +76147,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76176,14 +76176,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76205,14 +76205,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76234,14 +76234,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76263,14 +76263,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76292,14 +76292,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76321,14 +76321,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76350,14 +76350,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76379,14 +76379,14 @@ const io := scope "std/io";
 
 const main := fn() {
     switch build.mode {
-        case .debug { io.print_line("debug"); }
-        case .dev { io.print_line("dev"); }
-        case .release { io.print_line("release"); }
-        case .test { io.print_line("test"); }
-        case .bench { io.print_line("bench"); }
-        case .fuzz { io.print_line("fuzz"); }
-        case .coverage { io.print_line("coverage"); }
-        case .profile { io.print_line("profile"); }
+        case .debug { io.println("debug"); }
+        case .dev { io.println("dev"); }
+        case .release { io.println("release"); }
+        case .test { io.println("test"); }
+        case .bench { io.println("bench"); }
+        case .fuzz { io.println("fuzz"); }
+        case .coverage { io.println("coverage"); }
+        case .profile { io.println("profile"); }
     }
 };
 ```
@@ -76406,7 +76406,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76457,7 +76457,7 @@ const squares_sum := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{squares_sum(4)}");
+    io.println(f"{squares_sum(4)}");
 };
 ```
 ```expected
@@ -76493,7 +76493,7 @@ const squares_sum := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{squares_sum(4)}");
+    io.println(f"{squares_sum(4)}");
 };
 ```
 ```expected
@@ -76524,7 +76524,7 @@ const squares_sum := fn(count: u64) -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f"{squares_sum(0)}");
+    io.println(f"{squares_sum(0)}");
 };
 ```
 ```expected
@@ -76562,7 +76562,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76579,7 +76579,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76596,7 +76596,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76613,7 +76613,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76630,7 +76630,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76647,7 +76647,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76664,7 +76664,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76681,7 +76681,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76937,7 +76937,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -76980,7 +76980,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77001,7 +77001,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77079,7 +77079,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77125,7 +77125,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77169,7 +77169,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77195,7 +77195,7 @@ const Options := struct {
 
 const main := fn() -> Result(void, union { usage: cli.Usage; }) {
     let options := cli.parse_from(Options, context.environment.arguments)!;
-    io.print_line(options.name);
+    io.println(options.name);
 };
 ```
 ```expected
@@ -77220,7 +77220,7 @@ const Options := struct {
 
 const main := fn() -> Result(void, union { usage: cli.Usage; }) {
     let options := cli.parse_from(Options, context.environment.arguments)!;
-    io.print_line(options.name);
+    io.println(options.name);
 };
 ```
 ```expected
@@ -77361,7 +77361,7 @@ const io := scope "std/io";
 const c_answer: fn() -> u64;
 
 const main := fn() {
-    io.print_line(f"answer: {c_answer()}");
+    io.println(f"answer: {c_answer()}");
 };
 ```
 ```expected
@@ -77385,7 +77385,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77404,7 +77404,7 @@ A file whose first token is not the scope line gets N0001 at that token.
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77426,7 +77426,7 @@ Comments may stand above the scope line, so N0001 points at the first token afte
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77450,7 +77450,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77518,7 +77518,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77667,7 +77667,7 @@ A scope used without its import line is an error at the use; the fix inserts the
 scope main;
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77689,7 +77689,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77711,7 +77711,7 @@ scope main;
 const io := scope "std/oi";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -77885,7 +77885,7 @@ const greet := fn() {
 };
 
 const farewell := fn() {
-    io.print_line(goodbye_text);
+    io.println(goodbye_text);
 };
 
 const main := fn() {
@@ -77899,7 +77899,7 @@ stdout:
 stderr:
 diagnostics:
 - error main.nl:6:8
-- error main.nl:10:19
+- error main.nl:10:16
 ```
 
 ### Three independent errors in one function
@@ -77976,7 +77976,7 @@ const main := fn() {
     let total := undefined_count + 1;
     let doubled := total * 2;
     let halved := doubled / 2;
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -78112,7 +78112,7 @@ N0001 does not stop the rest of the file from being checked.
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(greeting);
+    io.println(greeting);
 };
 ```
 ```expected
@@ -78121,7 +78121,7 @@ stdout:
 stderr:
 diagnostics:
 - error N0001 main.nl:1:1
-- error main.nl:4:19
+- error main.nl:4:16
 ```
 
 ### Inventory with independent mistakes
@@ -78148,14 +78148,14 @@ const fits := fn(item: *Item) -> b8 {
 };
 
 const report := fn(item: *Item) {
-    io.print_line(item.name);
+    io.println(item.name);
 };
 
 const main := fn() {
     let sword: Item = .{ name = "sword", weight = 12 };
     let ok := fits(&sword);
     reprot(&sword);
-    io.print_line(sowrd.name);
+    io.println(sowrd.name);
 };
 ```
 ```expected
@@ -78165,7 +78165,7 @@ stderr:
 diagnostics:
 - error main.nl:15:17
 - error main.nl:25:5
-- error main.nl:26:19
+- error main.nl:26:16
 ```
 
 ### Inventory after the fixes
@@ -78192,14 +78192,14 @@ const fits := fn(item: *Item) -> b8 {
 };
 
 const report := fn(item: *Item) {
-    io.print_line(item.name);
+    io.println(item.name);
 };
 
 const main := fn() {
     let sword: Item = .{ name = "sword", weight = 12 };
     let ok := fits(&sword);
     report(&sword);
-    io.print_line(sword.name);
+    io.println(sword.name);
 };
 ```
 ```expected
@@ -78239,7 +78239,7 @@ const Rock := struct {
 const announce := fn(item: *$T)
 requires T: Named
 {
-    io.print_line(item.name());
+    io.println(item.name());
 };
 
 const main := fn() {
@@ -78289,7 +78289,7 @@ const Rock.name := fn(rock: *Rock) -> String {
 const announce := fn(item: *$T)
 requires T: Named
 {
-    io.print_line(item.name());
+    io.println(item.name());
 };
 
 const main := fn() {
@@ -78332,7 +78332,7 @@ const Pebble := struct {
 const announce := fn(item: *$T)
 requires T: Named
 {
-    io.print_line(item.name());
+    io.println(item.name());
 };
 
 const main := fn() {
@@ -78382,8 +78382,8 @@ const Direction.display_name := fn(direction: Direction) -> String {
 
 const main := fn() {
     let start: Direction = .north;
-    io.print_line(start.turn_right().display_name());
-    io.print_line(start.turn_right().turn_right().display_name());
+    io.println(start.turn_right().display_name());
+    io.println(start.turn_right().turn_right().display_name());
 };
 ```
 ```expected
@@ -78410,7 +78410,7 @@ const sign_name := fn(value: s32) -> String {
 };
 
 const main := fn() {
-    io.print_line(sign_name(-4));
+    io.println(sign_name(-4));
 };
 ```
 ```expected
@@ -78436,8 +78436,8 @@ const sign_name := fn(value: s32) -> String {
 };
 
 const main := fn() {
-    io.print_line(sign_name(-4));
-    io.print_line(sign_name(0));
+    io.println(sign_name(-4));
+    io.println(sign_name(0));
 };
 ```
 ```expected
@@ -78487,7 +78487,7 @@ const io := scope "std/io";
 
 const main := fn() {
     for index in 0..3 {
-        io.print_line("tick");
+        io.println("tick");
     }
 };
 ```
@@ -78514,10 +78514,10 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -78545,7 +78545,7 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
 };
@@ -78593,7 +78593,7 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
 };
@@ -78620,7 +78620,7 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
 };
@@ -78647,10 +78647,10 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 limit iterations 3 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -78677,7 +78677,7 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 limit iterations 3 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
 };
@@ -78703,10 +78703,10 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 2;
     while remaining > 0 limit none {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -78733,7 +78733,7 @@ const main := fn() {
     let mut remaining: u32 = 1;
     // nya: allow unbounded_while
     while remaining > 0 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
 };
@@ -78760,7 +78760,7 @@ const io := scope "std/io";
 const main := fn() {
     let mut remaining: u32 = 2;
     while:retry remaining > 0 {
-        io.print_line("retry");
+        io.println("retry");
         remaining = remaining - 1;
     }
 };
@@ -78789,11 +78789,11 @@ const main := fn() {
     for round in 0..2 {
         let mut remaining: u32 = 2;
         while remaining > 0 {
-            io.print_line("tick");
+            io.println("tick");
             remaining = remaining - 1;
         }
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -78826,10 +78826,10 @@ const main := fn() {
             case true { break; }
             case false {}
         }
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -78860,10 +78860,10 @@ const main := fn() {
             case true { break; }
             case false {}
         }
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -78888,11 +78888,11 @@ const io := scope "std/io";
 
 @deprecated("use greet")
 const greet_old := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 const greet := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 const main := fn() {
@@ -78920,11 +78920,11 @@ const io := scope "std/io";
 
 @deprecated("use greet")
 const greet_old := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 const greet := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 const main := fn() {
@@ -78955,11 +78955,11 @@ const io := scope "std/io";
 
 @deprecated("use greet")
 const greet_old := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 const greet := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 const main := fn() {
@@ -78986,17 +78986,17 @@ const io := scope "std/io";
 
 @deprecated("use launch")
 const launch_old := fn() {
-    io.print_line("liftoff");
+    io.println("liftoff");
 };
 
 const launch := fn() {
-    io.print_line("liftoff");
+    io.println("liftoff");
 };
 
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
     launch_old();
@@ -79027,17 +79027,17 @@ const io := scope "std/io";
 
 @deprecated("use launch")
 const launch_old := fn() {
-    io.print_line("liftoff");
+    io.println("liftoff");
 };
 
 const launch := fn() {
-    io.print_line("liftoff");
+    io.println("liftoff");
 };
 
 const main := fn() {
     let mut remaining: u32 = 3;
     while remaining > 0 limit iterations 3 {
-        io.print_line("tick");
+        io.println("tick");
         remaining = remaining - 1;
     }
     launch();
@@ -79114,7 +79114,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    oi.print_line("hello, world");
+    oi.println("hello, world");
 };
 ```
 ```expected
@@ -79136,7 +79136,7 @@ scope main
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -79158,7 +79158,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -79181,7 +79181,7 @@ const greeting := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(greeting());
+    io.println(greeting());
 };
 ```
 ```expected
@@ -79205,7 +79205,7 @@ const greeting := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(greeting());
+    io.println(greeting());
 };
 ```
 ```expected
@@ -79229,7 +79229,7 @@ const greeting := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(greeting());
+    io.println(greeting());
 };
 ```
 ```expected
@@ -79257,8 +79257,8 @@ const reached := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(reached());
-    io.print_line(reached());
+    io.println(reached());
+    io.println(reached());
 };
 ```
 ```expected
@@ -79282,7 +79282,7 @@ const unused_step := fn() {
 };
 
 const main := fn() {
-    io.print_line("never printed");
+    io.println("never printed");
 };
 ```
 ```expected
@@ -79308,10 +79308,10 @@ const scaled := fn(value: u32, factor: u32 = 2) -> u32 {
 
 const main := fn() {
     if scaled(5) == 10 {
-        io.print_line("default factor");
+        io.println("default factor");
     }
     if scaled(5, 3) == 15 {
-        io.print_line("given factor");
+        io.println("given factor");
     }
 };
 ```
@@ -79338,10 +79338,10 @@ const scaled := fn(value: u32, factor: u32 = 2) -> u32 {
 const main := fn() {
     let scale: fn(value: u32, factor: u32) -> u32 = scaled;
     if scale(5, 4) == 20 {
-        io.print_line("through the value");
+        io.println("through the value");
     }
     if scaled(5) == 10 {
-        io.print_line("through the name");
+        io.println("through the name");
     }
 };
 ```
@@ -79375,9 +79375,9 @@ const french := fn() -> String {
 
 const main := fn() {
     let greeter: Greeter = .{ greet = english };
-    io.print_line(greeter.greet());
+    io.println(greeter.greet());
     let other: Greeter = .{ greet = french };
-    io.print_line(other.greet());
+    io.println(other.greet());
 };
 ```
 ```expected
@@ -79407,7 +79407,7 @@ const english := fn() -> String {
 const DEFAULT_GREETER: Greeter = .{ greet = english };
 
 const main := fn() {
-    io.print_line(DEFAULT_GREETER.greet());
+    io.println(DEFAULT_GREETER.greet());
 };
 ```
 ```expected
@@ -79450,8 +79450,8 @@ const MENU: MenuEntry[3] = .{
 
 const main := fn() {
     for entry in MENU {
-        io.print_line(entry.name);
-        io.print_line(entry.action());
+        io.println(entry.name);
+        io.println(entry.action());
     }
 };
 ```
@@ -79485,11 +79485,11 @@ const french := fn() -> String {
 
 const main := fn() {
     let mut pick: fn() -> String = english;
-    io.print_line(pick());
+    io.println(pick());
     pick = french;
-    io.print_line(pick());
+    io.println(pick());
     pick = english;
-    io.print_line(pick());
+    io.println(pick());
 };
 ```
 ```expected
@@ -79536,10 +79536,10 @@ const main := fn() {
     let largest: Ranking = .{ before = greater };
     let smallest: Ranking = .{ before = smaller };
     if best_of(values, largest) == 9 {
-        io.print_line("largest 9");
+        io.println("largest 9");
     }
     if best_of(values, smallest) == 1 {
-        io.print_line("smallest 1");
+        io.println("smallest 1");
     }
 };
 ```
@@ -79586,10 +79586,10 @@ const main := fn() {
     let largest: Ranking = .{ before = greater };
     let smallest: Ranking = .{ before = smaller };
     if best_of(values, largest) == 9 {
-        io.print_line("largest 9");
+        io.println("largest 9");
     }
     if best_of(values, smallest) == 1 {
-        io.print_line("smallest 1");
+        io.println("smallest 1");
     }
 };
 ```
@@ -79624,10 +79624,10 @@ const apply_twice := fn(step: fn(value: u32) -> u32, value: u32) -> u32 {
 
 const main := fn() {
     if apply_twice(double, 3) == 12 {
-        io.print_line("doubled twice");
+        io.println("doubled twice");
     }
     if apply_twice(increment, 3) == 5 {
-        io.print_line("incremented twice");
+        io.println("incremented twice");
     }
 };
 ```
@@ -79656,13 +79656,13 @@ const factorial := fn(n: u64) -> u64 {
 
 const main := fn() {
     if factorial(0) == 1 {
-        io.print_line("0! is 1");
+        io.println("0! is 1");
     }
     if factorial(5) == 120 {
-        io.print_line("5! is 120");
+        io.println("5! is 120");
     }
     if factorial(20) == 2432902008176640000 {
-        io.print_line("20! fits in u64");
+        io.println("20! fits in u64");
     }
 };
 ```
@@ -79690,10 +79690,10 @@ const frame_draw := fn() -> String {
 
 const main := fn() {
     for _ in 0..3 {
-        io.print_line(frame_draw());
+        io.println(frame_draw());
         hot.safe_point();
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -79717,7 +79717,7 @@ const hot := scope "std/hot";
 
 const main := fn() {
     for _ in 0..2 {
-        io.print_line("tick");
+        io.println("tick");
         hot.safe_point();
     }
 };
@@ -79747,7 +79747,7 @@ const main := fn() {
         hot.safe_point();
     }
     if frames == 1000 {
-        io.print_line("1000 frames");
+        io.println("1000 frames");
     }
 };
 ```
@@ -79769,10 +79769,10 @@ const hot := scope "std/hot";
 
 const main := fn() {
     for _ in 0..0 {
-        io.print_line("never");
+        io.println("never");
         hot.safe_point();
     }
-    io.print_line("no frames");
+    io.println("no frames");
 };
 ```
 ```expected
@@ -79809,7 +79809,7 @@ const main := fn() {
         hot.safe_point();
     }
     if context.state.frames == FRAMES_MAX {
-        io.print_line("10 frames");
+        io.println("10 frames");
     }
 };
 ```
@@ -79852,10 +79852,10 @@ const main := fn() {
         hot.safe_point();
     }
     if context.state.frames == 4 {
-        io.print_line("4 frames");
+        io.println("4 frames");
     }
     if context.state.position == 12 {
-        io.print_line("position 12");
+        io.println("position 12");
     }
 };
 ```
@@ -79887,7 +79887,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("game started");
+    io.println("game started");
 };
 ```
 ```expected
@@ -79908,10 +79908,10 @@ const hot := scope "std/hot";
 
 const main := fn() {
     for _ in 0..3 {
-        io.print_line("frame");
+        io.println("frame");
         hot.safe_point();
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -79947,10 +79947,10 @@ const frames_below_three := fn() {
 const main := fn() {
     for _ in 0..5 {
         context.state.frames += 1;
-        io.print_line("frame");
+        io.println("frame");
         hot.safe_point();
     }
-    io.print_line("not reached");
+    io.println("not reached");
 };
 ```
 ```expected
@@ -79988,7 +79988,7 @@ const main := fn() {
         context.state.frames += 1;
         hot.safe_point();
     }
-    io.print_line("8 frames");
+    io.println("8 frames");
 };
 ```
 ```expected
@@ -80019,12 +80019,12 @@ const main := fn() {
 };
 
 const run := fn() {
-    io.print_line("running");
+    io.println("running");
 };
 
 // Declared below its use: declarations have no order.
 const console_attach := fn() {
-    io.print_line("console attached");
+    io.println("console attached");
 };
 ```
 ```expected
@@ -80050,10 +80050,10 @@ const main := fn() {
         let zero: u32 = 0;
         let share: u32 = 100 / zero;
         if share > 0 {
-            io.print_line("web share");
+            io.println("web share");
         }
     } else {
-        io.print_line("native build");
+        io.println("native build");
     }
 };
 ```
@@ -80086,7 +80086,7 @@ const pointer_bits := fn() -> u32 {
 
 const main := fn() {
     let bits := pointer_bits();
-    io.print_line(f"pointers are {bits} bits");
+    io.println(f"pointers are {bits} bits");
 };
 ```
 ```expected
@@ -80108,7 +80108,7 @@ const build := scope "std/build";
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(log_sink());
+    io.println(log_sink());
 };
 
 const log_sink := fn() -> String {
@@ -80141,11 +80141,11 @@ const main := fn() {
     if build.target.os == .windows {
         console_atach();
     }
-    io.print_line("running");
+    io.println("running");
 };
 
 const console_attach := fn() {
-    io.print_line("console attached");
+    io.println("console attached");
 };
 ```
 ```expected
@@ -80170,9 +80170,9 @@ const io := scope "std/io";
 const main := fn() {
     if build.target.os == .none {
         let port: u32 = "serial";
-        io.print_line("bare metal");
+        io.println("bare metal");
     }
-    io.print_line("hosted");
+    io.println("hosted");
 };
 ```
 ```expected
@@ -80202,7 +80202,7 @@ const main := fn() {
 };
 
 const greet := fn(name: String) {
-    io.print_line(name);
+    io.println(name);
 };
 ```
 ```expected
@@ -80228,10 +80228,10 @@ const meta := scope "std/meta";
 const main := fn() {
     if build.target.os == .windows {
         if meta.size_of(c_long) != 4 {
-            io.print_line("unexpected c_long");
+            io.println("unexpected c_long");
         }
     }
-    io.print_line("checked");
+    io.println("checked");
 };
 ```
 ```expected
@@ -80261,10 +80261,10 @@ requires build.target.os == .windows
 const main := fn() {
     if build.target.os == .windows {
         if console_mode() == 1 {
-            io.print_line("ready");
+            io.println("ready");
         }
     } else {
-        io.print_line("ready");
+        io.println("ready");
     }
 };
 ```
@@ -80295,12 +80295,12 @@ const main := fn() {
     if build.target.arch == .wasm64 {
         let empty: Stack(u32, 0) = .{};
         if empty.count == 0 {
-            io.print_line("never built");
+            io.println("never built");
         }
     }
     let ready: Stack(u32, 4) = .{};
     if ready.count == 0 {
-        io.print_line("stack ready");
+        io.println("stack ready");
     }
 };
 ```
@@ -80330,7 +80330,7 @@ const checks_label := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(checks_label());
+    io.println(checks_label());
 };
 ```
 ```expected
@@ -80360,7 +80360,7 @@ const checks_label := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(checks_label());
+    io.println(checks_label());
 };
 ```
 ```expected
@@ -80390,7 +80390,7 @@ const checks_label := fn() -> String {
 };
 
 const main := fn() {
-    io.print_line(checks_label());
+    io.println(checks_label());
 };
 ```
 ```expected
@@ -80432,9 +80432,9 @@ const main := fn() {
     let start := cycles_read();
     let finish := cycles_read();
     if finish < start {
-        io.print_line("counter went back");
+        io.println("counter went back");
     }
-    io.print_line("measured");
+    io.println("measured");
 };
 ```
 ```expected
@@ -80459,7 +80459,7 @@ const main := fn() {
 };
 
 const greet := fn() {
-    io.print_line("declared below main");
+    io.println("declared below main");
 };
 ```
 ```expected
@@ -80482,7 +80482,7 @@ const io := scope "std/io";
 const main := fn() {
     let corner := corner_make();
     if corner.x + corner.y == 7 {
-        io.print_line("corner sums to 7");
+        io.println("corner sums to 7");
     }
 };
 
@@ -80514,13 +80514,13 @@ const io := scope "std/io";
 
 const main := fn() {
     if is_even(10) {
-        io.print_line("10 is even");
+        io.println("10 is even");
     }
     if is_odd(7) {
-        io.print_line("7 is odd");
+        io.println("7 is odd");
     }
     if is_even(0) {
-        io.print_line("0 is even");
+        io.println("0 is even");
     }
 };
 
@@ -80556,7 +80556,7 @@ An import is a constant like any other, so its line may stand at the end of the 
 scope main;
 
 const main := fn() {
-    io.print_line("imported below");
+    io.println("imported below");
 };
 
 const io := scope "std/io";
@@ -80583,7 +80583,7 @@ const BASE: u32 = 21;
 
 const main := fn() {
     if LIMIT == 42 {
-        io.print_line("limit is 42");
+        io.println("limit is 42");
     }
 };
 ```
@@ -80617,7 +80617,7 @@ const Box := struct {
 const main := fn() {
     let box: Box = .{ width = 2, height = 3, depth = 4 };
     if box.volume() == 24 {
-        io.print_line("volume 24");
+        io.println("volume 24");
     }
 };
 ```
@@ -80649,7 +80649,7 @@ const geometry := scope {
 
 const main := fn() {
     let area := geometry.square_area(5);
-    io.print_line(f"area {area}");
+    io.println(f"area {area}");
 };
 ```
 ```expected
@@ -80680,7 +80680,7 @@ const io := scope "std/io";
 const pong := scope "pong";
 
 pub const serve := fn(rallies: u32) {
-    io.print_line("ping");
+    io.println("ping");
     if rallies > 0 {
         pong.serve(rallies - 1);
     }
@@ -80693,7 +80693,7 @@ const io := scope "std/io";
 const ping := scope "ping";
 
 pub const serve := fn(rallies: u32) {
-    io.print_line("pong");
+    io.println("pong");
     if rallies > 0 {
         ping.serve(rallies - 1);
     }
@@ -80722,7 +80722,7 @@ const shapes := scope "shapes";
 
 const main := fn() {
     if shapes.unit_area() == 1 {
-        io.print_line("unit square has area 1");
+        io.println("unit square has area 1");
     }
 };
 ```
@@ -80776,7 +80776,7 @@ const second_value := fn(link: *Link) -> u32 {
 };
 
 const main := fn() {
-    io.print_line("links declared");
+    io.println("links declared");
 };
 ```
 ```expected
@@ -80809,7 +80809,7 @@ const age_gap := fn(child: *Child) -> u32 {
 };
 
 const main := fn() {
-    io.print_line("family declared");
+    io.println("family declared");
 };
 ```
 ```expected
@@ -80837,15 +80837,15 @@ const main := fn() {
     let head: Node = .{ value = 1, next = &rest };
     if let .some(next) := head.next {
         if next.value == 2 {
-            io.print_line("head links to 2");
+            io.println("head links to 2");
         }
     }
     if let .some(after) := rest.next {
         if after.value == 0 {
-            io.print_line("unexpected");
+            io.println("unexpected");
         }
     } else {
-        io.print_line("tail ends the list");
+        io.println("tail ends the list");
     }
 };
 ```
@@ -80879,7 +80879,7 @@ const greeting := fn() -> String {
 };
 
 const shout := fn(text: String) {
-    io.print_line(text);
+    io.println(text);
 };
 ```
 ```expected
@@ -80904,7 +80904,7 @@ const main := fn() {
     let purchase: Purchase = .{ count = 3, price = 7 };
     let total := purchase_total(&purchase);
     let unit := currency();
-    io.print_line(f"{total} {unit}");
+    io.println(f"{total} {unit}");
 };
 
 const purchase_total := fn(purchase: *Purchase) -> u32 {
@@ -81134,7 +81134,7 @@ const .{ io, meta } := scope "std";
 
 const main := fn() {
     let copy: Snapshot = .{ count = 7 };
-    io.print_line(f"{copy.count}");
+    io.println(f"{copy.count}");
 };
 
 const Snapshot := meta.struct_make(meta.fields(Counter));
@@ -81169,7 +81169,7 @@ requires build.target.os == .windows
 
 const main := fn() {
     if console_mode() == 1 {
-        io.print_line("ready");
+        io.println("ready");
     }
 };
 ```
@@ -81213,7 +81213,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("game started");
+    io.println("game started");
 };
 ```
 ```expected
@@ -81250,7 +81250,7 @@ const main := fn() {
         if let .some(bound) := meta.tag_find(field, Limit) {
             let count: u32 = meta.field_get(quiver, field);
             if count > bound.maximum {
-                io.print_line(f"{field.name} over {bound.maximum}");
+                io.println(f"{field.name} over {bound.maximum}");
             }
         }
     }
@@ -81293,8 +81293,8 @@ const main := fn() {
     scores.push(9);
     let mut offsets: Stack(s64, 2) = .{};
     offsets.push(-3);
-    io.print_line(f"{scores.count} {scores.items[0]} {scores.items[1]} {scores.items[2]}");
-    io.print_line(f"{offsets.count} {offsets.items[0]} {offsets.items[1]}");
+    io.println(f"{scores.count} {scores.items[0]} {scores.items[1]} {scores.items[2]}");
+    io.println(f"{offsets.count} {offsets.items[0]} {offsets.items[1]}");
 };
 ```
 ```expected
@@ -81323,7 +81323,7 @@ const Stack := struct(T: type, capacity: u64) {
 
 const main := fn() {
     let empty: Stack(u32, 0) = .{};
-    io.print_line(f"{empty.count}");
+    io.println(f"{empty.count}");
 };
 ```
 ```expected
@@ -81356,9 +81356,9 @@ const quarter := fn(value: u32) -> Result(u32, union { odd; }) {
 
 const report := fn(value: u32) {
     if let .value(result) := quarter(value) {
-        io.print_line(f"{value} quarters to {result}");
+        io.println(f"{value} quarters to {result}");
     } else {
-        io.print_line(f"{value} is not a multiple of 4");
+        io.println(f"{value} is not a multiple of 4");
     }
 };
 
@@ -81367,7 +81367,7 @@ const main := fn() {
     report(12);
     report(10);
     report(0);
-    io.print_line(f"{quarter(6).or(99)}");
+    io.println(f"{quarter(6).or(99)}");
 };
 ```
 ```expected
@@ -81401,7 +81401,7 @@ const halve := fn(value: u32) -> Result(u32, union { odd; }) {
 
 const main := fn() {
     let half := halve(8)!;
-    io.print_line(f"{half}");
+    io.println(f"{half}");
 };
 ```
 ```expected
@@ -81435,7 +81435,7 @@ const scaled := fn(value: u32) -> Result(u32, union { too_large; }) {
 };
 
 const main := fn() {
-    io.print_line(f"{scaled(8).or(0)}");
+    io.println(f"{scaled(8).or(0)}");
 };
 ```
 ```expected
@@ -81459,10 +81459,10 @@ const main := fn() {
     let b: s32 = 2;
     let c: s32 = 7;
     let d: s32 = -2;
-    io.print_line(f"{math.div_truncate(a, b)} {math.rem_truncate(a, b)}");
-    io.print_line(f"{math.div_truncate(c, d)} {math.rem_truncate(c, d)}");
-    io.print_line(f"{math.div_truncate(a, d)} {math.rem_truncate(a, d)}");
-    io.print_line(f"{math.div_truncate(c, b)} {math.rem_truncate(c, b)}");
+    io.println(f"{math.div_truncate(a, b)} {math.rem_truncate(a, b)}");
+    io.println(f"{math.div_truncate(c, d)} {math.rem_truncate(c, d)}");
+    io.println(f"{math.div_truncate(a, d)} {math.rem_truncate(a, d)}");
+    io.println(f"{math.div_truncate(c, b)} {math.rem_truncate(c, b)}");
 };
 ```
 ```expected
@@ -81490,10 +81490,10 @@ const main := fn() {
     let a: s32 = -7;
     let b: s32 = 2;
     let d: s32 = -2;
-    io.print_line(f"{math.div_truncate(a, b)} {math.div_floor(a, b)} {math.div_euclid(a, b)}");
-    io.print_line(f"{math.rem_truncate(a, b)} {math.rem_floor(a, b)} {math.rem_euclid(a, b)}");
-    io.print_line(f"{math.div_truncate(a, d)} {math.div_floor(a, d)} {math.div_euclid(a, d)}");
-    io.print_line(f"{math.rem_truncate(a, d)} {math.rem_floor(a, d)} {math.rem_euclid(a, d)}");
+    io.println(f"{math.div_truncate(a, b)} {math.div_floor(a, b)} {math.div_euclid(a, b)}");
+    io.println(f"{math.rem_truncate(a, b)} {math.rem_floor(a, b)} {math.rem_euclid(a, b)}");
+    io.println(f"{math.div_truncate(a, d)} {math.div_floor(a, d)} {math.div_euclid(a, d)}");
+    io.println(f"{math.rem_truncate(a, d)} {math.rem_floor(a, d)} {math.rem_euclid(a, d)}");
 };
 ```
 ```expected
@@ -81520,7 +81520,7 @@ const .{ io, math } := scope "std";
 const main := fn() {
     let low: s64 = s64.minimum;
     let minus_one: s64 = -1;
-    io.print_line(f"{math.rem_truncate(low, minus_one)} {math.rem_euclid(low, minus_one)} {math.rem_floor(low, minus_one)}");
+    io.println(f"{math.rem_truncate(low, minus_one)} {math.rem_euclid(low, minus_one)} {math.rem_floor(low, minus_one)}");
 };
 ```
 ```expected
@@ -81545,7 +81545,7 @@ const main := fn() {
     let a: s32 = -7;
     let b: s32 = 2;
     let quotient := a / b;
-    io.print_line(f"{quotient}");
+    io.println(f"{quotient}");
 };
 ```
 ```expected
@@ -81568,7 +81568,7 @@ const main := fn() {
     let a: s64 = -7;
     let b: s64 = 3;
     let remainder := a % b;
-    io.print_line(f"{remainder}");
+    io.println(f"{remainder}");
 };
 ```
 ```expected
@@ -81591,7 +81591,7 @@ const OFFSET: s32 = -7;
 const HALF := OFFSET / 2;
 
 const main := fn() {
-    io.print_line(f"{HALF}");
+    io.println(f"{HALF}");
 };
 ```
 ```expected
@@ -81613,7 +81613,7 @@ const .{ io } := scope "std";
 const main := fn() {
     let visits: u32 = 7;
     let lanes: u32 = 2;
-    io.print_line(f"{visits / lanes} {visits % lanes}");
+    io.println(f"{visits / lanes} {visits % lanes}");
 };
 ```
 ```expected
@@ -81638,10 +81638,10 @@ const main := fn() {
     let negative: s32 = -16;
     let positive: s32 = 16;
     let all_ones: s32 = -1;
-    io.print_line(f"{math.shift_right_arithmetic(negative, 2)}");
-    io.print_line(f"{math.shift_right_arithmetic(positive, 2)}");
-    io.print_line(f"{math.shift_right_arithmetic(all_ones, 31)}");
-    io.print_line(f"{math.shift_right_arithmetic(negative, 0)}");
+    io.println(f"{math.shift_right_arithmetic(negative, 2)}");
+    io.println(f"{math.shift_right_arithmetic(positive, 2)}");
+    io.println(f"{math.shift_right_arithmetic(all_ones, 31)}");
+    io.println(f"{math.shift_right_arithmetic(negative, 0)}");
 };
 ```
 ```expected
@@ -81668,7 +81668,7 @@ const .{ io } := scope "std";
 const main := fn() {
     let negative: s32 = -16;
     let shifted := negative >> 2;
-    io.print_line(f"{shifted}");
+    io.println(f"{shifted}");
 };
 ```
 ```expected
@@ -81700,8 +81700,8 @@ const tile_floor := fn(pixel: s32) -> s32 {
 const main := fn() {
     let left: s32 = -20;
     let right: s32 = 20;
-    io.print_line(f"{tile_truncate(left)} {tile_floor(left)}");
-    io.print_line(f"{tile_truncate(right)} {tile_floor(right)}");
+    io.println(f"{tile_truncate(left)} {tile_floor(left)}");
+    io.println(f"{tile_truncate(right)} {tile_floor(right)}");
 };
 ```
 ```expected
@@ -81727,11 +81727,11 @@ const main := fn() {
     let value: s32 = -8;
     let zero: s32 = 0;
     let bits := math.bits(value);
-    io.print_line(f"{bits}");
-    io.print_line(f"{bits & 0xF}");
-    io.print_line(f"{bits | 0x7}");
-    io.print_line(f"{bits ^ 0xFFFFFFFF}");
-    io.print_line(f"{~math.bits(zero)}");
+    io.println(f"{bits}");
+    io.println(f"{bits & 0xF}");
+    io.println(f"{bits | 0x7}");
+    io.println(f"{bits ^ 0xFFFFFFFF}");
+    io.println(f"{~math.bits(zero)}");
 };
 ```
 ```expected
@@ -81765,8 +81765,8 @@ const seed_mix := fn(seed: s32) -> u32 {
 const main := fn() {
     let seed: s32 = -2;
     let zero: s32 = 0;
-    io.print_line(f"{seed_mix(seed)}");
-    io.print_line(f"{seed_mix(zero)}");
+    io.println(f"{seed_mix(seed)}");
+    io.println(f"{seed_mix(zero)}");
 };
 ```
 ```expected
@@ -81791,7 +81791,7 @@ const .{ io } := scope "std";
 const main := fn() {
     let value: s32 = -8;
     let low := value & 1;
-    io.print_line(f"{low}");
+    io.println(f"{low}");
 };
 ```
 ```expected
@@ -81813,7 +81813,7 @@ const .{ io } := scope "std";
 const main := fn() {
     let value: s32 = 5;
     let inverted := ~value;
-    io.print_line(f"{inverted}");
+    io.println(f"{inverted}");
 };
 ```
 ```expected
@@ -81845,8 +81845,8 @@ const clamp_to := fn(value: u32, bound: u32, ceiling: u32 = bound * 2) -> u32 {
 
 const main := fn() {
     let five: u32 = 5;
-    io.print_line(f"{scale(five)} {scale(five, 3)}");
-    io.print_line(f"{clamp_to(50, 10)} {clamp_to(50, 10, 40)} {clamp_to(15, 10)}");
+    io.println(f"{scale(five)} {scale(five, 3)}");
+    io.println(f"{clamp_to(50, 10)} {clamp_to(50, 10, 40)} {clamp_to(15, 10)}");
 };
 ```
 ```expected
@@ -81873,7 +81873,7 @@ const scale := fn(factor: u32 = 2, value: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{scale(2, 5)}");
+    io.println(f"{scale(2, 5)}");
 };
 ```
 ```expected
@@ -81901,9 +81901,9 @@ const Counters := struct {
 const main := fn() {
     let mut counters: Counters = .{};
     counters.hits += 3;
-    io.print_line(f"{counters.hits} {counters.misses} {counters.budget}");
+    io.println(f"{counters.hits} {counters.misses} {counters.budget}");
     let tight: Counters = .{ budget = 8 };
-    io.print_line(f"{tight.hits} {tight.misses} {tight.budget}");
+    io.println(f"{tight.hits} {tight.misses} {tight.budget}");
 };
 ```
 ```expected
@@ -81934,8 +81934,8 @@ const Gauge := struct {
 const main := fn() {
     let zeroed := meta.zero(Gauge);
     let declared: Gauge = .{};
-    io.print_line(f"{zeroed.level} {zeroed.offset} {zeroed.lanes[0]} {zeroed.lanes[3]}");
-    io.print_line(f"{declared.level} {declared.offset} {declared.lanes[0]} {declared.lanes[3]}");
+    io.println(f"{zeroed.level} {zeroed.offset} {zeroed.lanes[0]} {zeroed.lanes[3]}");
+    io.println(f"{declared.level} {declared.offset} {declared.lanes[0]} {declared.lanes[3]}");
 };
 ```
 ```expected
@@ -81964,7 +81964,7 @@ const Link := struct {
 const main := fn() {
     let link := meta.zero(Link);
     let target: u32 = link.target;
-    io.print_line(f"{target}");
+    io.println(f"{target}");
 };
 ```
 ```expected
@@ -81985,7 +81985,7 @@ const .{ io, meta } := scope "std";
 
 const main := fn() {
     let slot := meta.zero(?u32);
-    io.print_line(f"{slot.or(7)}");
+    io.println(f"{slot.or(7)}");
 };
 ```
 ```expected
@@ -82010,13 +82010,13 @@ const main := fn() {
     let found: ?*u32 = &value;
     if let .some(pointer) := parent {
         let read: u32 = pointer;
-        io.print_line(f"parent {read}");
+        io.println(f"parent {read}");
     } else {
-        io.print_line("no parent");
+        io.println("no parent");
     }
     if let .some(pointer) := found {
         let read: u32 = pointer;
-        io.print_line(f"found {read}");
+        io.println(f"found {read}");
     }
 };
 ```
@@ -82045,7 +82045,7 @@ const main := fn() {
     let mut slots: u32[SLOTS_MAX] = .{};
     slots[1] = 9;
     slots[3] = 2;
-    io.print_line(f"{slots.count} {slots[0]} {slots[1]} {slots[2]} {slots[3]}");
+    io.println(f"{slots.count} {slots[0]} {slots[1]} {slots[2]} {slots[3]}");
 };
 ```
 ```expected
@@ -82079,9 +82079,9 @@ const main := fn() {
         calls += 1;
         return item;
     });
-    io.print_line(f"{doubled}");
-    io.print_line(f"{shifted}");
-    io.print_line(f"{same} {calls}");
+    io.println(f"{doubled}");
+    io.println(f"{shifted}");
+    io.println(f"{same} {calls}");
 };
 ```
 ```expected
@@ -82109,7 +82109,7 @@ const main := fn() {
     let shift := fn[offset](item: u32) -> u32 {
         return item + offset;
     };
-    io.print_line(f"{offset}");
+    io.println(f"{offset}");
 };
 ```
 ```expected
@@ -82154,12 +82154,12 @@ const effect_apply := fn(name: String, entity: *mut Entity) {
 const main := fn() {
     let mut player: Entity = .{ health = 50 };
     effect_apply("heal", &mut player);
-    io.print_line(f"{player.health}");
+    io.println(f"{player.health}");
     effect_apply("poison", &mut player);
-    io.print_line(f"{player.health}");
+    io.println(f"{player.health}");
     effect_apply("teleport", &mut player);
-    io.print_line(f"{player.health}");
-    io.print_line(f"{EFFECTS.count}");
+    io.println(f"{player.health}");
+    io.println(f"{EFFECTS.count}");
 };
 ```
 ```expected
@@ -82205,7 +82205,7 @@ const main := fn() {
         effect.function(&mut player);
     }
     heal(&mut player, 20);
-    io.print_line(f"{player.health}");
+    io.println(f"{player.health}");
 };
 ```
 ```expected
@@ -82239,7 +82239,7 @@ const EFFECTS: registry.Entry(fn(entity: *mut Entity))[_] = .{
 };
 
 const main := fn() {
-    io.print_line(f"{EFFECTS.count}");
+    io.println(f"{EFFECTS.count}");
 };
 ```
 ```expected
@@ -82275,12 +82275,12 @@ const Entity.damage := fn(entity: *mut Entity, amount: u32) {
 const main := fn() {
     let mut player: Entity = .{ health = 30 };
     player.damage(10);
-    io.print_line(f"{player.health}");
+    io.println(f"{player.health}");
     Entity.damage(&mut player, 25);
-    io.print_line(f"{player.health}");
+    io.println(f"{player.health}");
     let mut crowd: Entity[3] = .{ .{ health = 5 }, .{ health = 50 }, .{ health = 20 } };
     crowd[..].damage(15);
-    io.print_line(f"{crowd[0].health} {crowd[1].health} {crowd[2].health}");
+    io.println(f"{crowd[0].health} {crowd[1].health} {crowd[2].health}");
 };
 ```
 ```expected
@@ -82313,13 +82313,13 @@ const Entity.is_alive := fn(entity: *Entity) -> b8 {
 
 const main := fn() {
     let crowd: Entity[2] = .{ .{ health = 5 }, .{ health = 0 } };
-    io.print_line(f"{crowd[..].is_alive()}");
+    io.println(f"{crowd[..].is_alive()}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:15:32
+- error main.nl:15:29
 ```
 
 ### Overloaded C functions become overloads of one name
@@ -82348,7 +82348,7 @@ const main := fn() {
     let small: u32 = 1;
     let wide: u64 = 1;
     let word: String = "hello";
-    io.print_line(f"{size(small)} {size(wide)} {size(word)}");
+    io.println(f"{size(small)} {size(wide)} {size(word)}");
 };
 ```
 ```expected
@@ -82381,7 +82381,7 @@ const main := fn() {
     let side: u32 = 3;
     let width: u32 = 4;
     let height: u32 = 5;
-    io.print_line(f"{area(side)} {area(width, height)}");
+    io.println(f"{area(side)} {area(width, height)}");
 };
 ```
 ```expected
@@ -82411,7 +82411,7 @@ const area := fn(length: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line("two areas");
+    io.println("two areas");
 };
 ```
 ```expected
@@ -82440,13 +82440,13 @@ const size := fn(text: String) -> u64 {
 
 const main := fn() {
     let flag: b8 = true;
-    io.print_line(f"{size(flag)}");
+    io.println(f"{size(flag)}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:15:22
+- error main.nl:15:19
 ```
 
 ### A u8 fits neither a u32 nor a u64 overload
@@ -82469,13 +82469,13 @@ const size := fn(value: u64) -> u64 {
 
 const main := fn() {
     let byte: u8 = 1;
-    io.print_line(f"{size(byte)}");
+    io.println(f"{size(byte)}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:15:22
+- error main.nl:15:19
 ```
 
 ### Overloads differing only in a defaulted parameter
@@ -82498,7 +82498,7 @@ const weight := fn(value: u32, scale: u32 = 2) -> u32 {
 
 const main := fn() {
     let value: u32 = 7;
-    io.print_line(f"{weight(value, 3)}");
+    io.println(f"{weight(value, 3)}");
 };
 ```
 ```expected
@@ -82529,13 +82529,13 @@ const weight := fn(value: u32, scale: u32 = 2) -> u32 {
 
 const main := fn() {
     let value: u32 = 7;
-    io.print_line(f"{weight(value)}");
+    io.println(f"{weight(value)}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:15:22
+- error main.nl:15:19
 ```
 
 ### An annotation picks a return-type overload
@@ -82559,7 +82559,7 @@ const origin := fn() -> s64 {
 const main := fn() {
     let index: u32 = origin();
     let offset: s64 = origin();
-    io.print_line(f"{index} {offset}");
+    io.println(f"{index} {offset}");
 };
 ```
 ```expected
@@ -82590,7 +82590,7 @@ const origin := fn() -> s64 {
 
 const main := fn() {
     let start := origin();
-    io.print_line(f"{start}");
+    io.println(f"{start}");
 };
 ```
 ```expected
@@ -82618,9 +82618,9 @@ const WindowOptions := struct {
 
 const window_describe := fn(options: WindowOptions) {
     if options.vsync {
-        io.print_line(f"{options.title} {options.width}x{options.height} vsync");
+        io.println(f"{options.title} {options.width}x{options.height} vsync");
     } else {
-        io.print_line(f"{options.title} {options.width}x{options.height}");
+        io.println(f"{options.title} {options.width}x{options.height}");
     }
 };
 
@@ -82656,7 +82656,7 @@ const WindowOptions := struct {
 };
 
 const window_describe := fn(options: WindowOptions) {
-    io.print_line(f"{options.title} {options.width}");
+    io.println(f"{options.title} {options.width}");
 };
 
 const main := fn() {
@@ -82685,7 +82685,7 @@ const WindowOptions := struct {
 };
 
 const window_describe := fn(options: WindowOptions) {
-    io.print_line(f"{options.title} {options.width}");
+    io.println(f"{options.title} {options.width}");
 };
 
 const main := fn() {
@@ -82730,9 +82730,9 @@ const main := fn() {
     let rat := spawn("rat");
     let boss := spawn(.{ name = "boss", health = 900 });
     let nobody := spawn(.{});
-    io.print_line(f"{rat.name} {rat.health}");
-    io.print_line(f"{boss.name} {boss.health}");
-    io.print_line(f"{nobody.name} {nobody.health}");
+    io.println(f"{rat.name} {rat.health}");
+    io.println(f"{boss.name} {boss.health}");
+    io.println(f"{nobody.name} {nobody.health}");
 };
 ```
 ```expected
@@ -82745,11 +82745,11 @@ stderr:
 diagnostics:
 ```
 
-### nya_print and nya_format_concat become io.print_line over an f-string
+### nya_print and nya_format_concat become io.println over an f-string
 
 Each C format call ports to one `f"..."` whose holes take alignment, fill, width, a width hole, hex and the debug form.
 
-<!-- case: s26_port_print_line_f_string | requires: R-190, R-209, R-281 | phase: P11 | kind: run -->
+<!-- case: s26_port_println_f_string | requires: R-190, R-209, R-281 | phase: P11 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -82765,12 +82765,12 @@ const main := fn() {
     let mask: u32 = 4660;
     let speed: f32 = 2.0;
     let half: f64 = 0.5;
-    io.print_line(f"clicks: {clicks} of {total:*>4}");
-    io.print_line(f"{name} {offset} {ready}");
-    io.print_line(f"[{name:-<5}] [{name:=^7}] [{total:0>{width}}]");
-    io.print_line(f"{mask:x} {mask:0>8x}");
-    io.print_line(f"{speed} {half}");
-    io.print_line(f"{name:?}");
+    io.println(f"clicks: {clicks} of {total:*>4}");
+    io.println(f"{name} {offset} {ready}");
+    io.println(f"[{name:-<5}] [{name:=^7}] [{total:0>{width}}]");
+    io.println(f"{mask:x} {mask:0>8x}");
+    io.println(f"{speed} {half}");
+    io.println(f"{name:?}");
 };
 ```
 ```expected
@@ -82798,13 +82798,13 @@ const .{ io } := scope "std";
 
 const main := fn() {
     let name: String = "rat";
-    io.print_line(f"{name:x}");
+    io.println(f"{name:x}");
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:7:27
+- error main.nl:7:24
 ```
 
 ### A ported module combining the table's rows
@@ -82845,12 +82845,12 @@ const step := fn(body: *mut Body, steps: u32 = 1) {
 const main := fn() {
     let mut falling: Body = .{ position = 100 };
     step(&mut falling);
-    io.print_line(f"{falling.position} {falling.velocity}");
+    io.println(f"{falling.position} {falling.velocity}");
     step(&mut falling, 2);
-    io.print_line(f"{falling.position} {falling.velocity}");
+    io.println(f"{falling.position} {falling.velocity}");
     let mut rising: Body = .{ velocity = 30 };
     step(&mut rising, .{ gravity = -3, steps = 3 });
-    io.print_line(f"{rising.position} {rising.velocity}");
+    io.println(f"{rising.position} {rising.velocity}");
 };
 ```
 ```expected
@@ -82886,7 +82886,7 @@ const step := fn(body: *mut Body, gravity: s32 = -10) {
 const main := fn() {
     let mut falling: Body = .{ position = 100 };
     step(&mut falling);
-    io.print_line(f"{falling.position} {falling.velocity}");
+    io.println(f"{falling.position} {falling.velocity}");
 };
 ```
 ```expected
@@ -82918,7 +82918,7 @@ const step := fn(body: *mut Body, gravity: s32 = -10) {
 const main := fn() {
     let mut falling: Body = .{ position = 100 };
     step(&mut falling);
-    io.print_line(f"{falling.position} {falling.velocity}");
+    io.println(f"{falling.position} {falling.velocity}");
 };
 ```
 ```expected
@@ -82939,8 +82939,8 @@ const .{ io, math } := scope "std";
 const main := fn() {
     let negative: s32 = -16;
     let count: u32 = 32;
-    io.print_line(f"{math.shift_right_arithmetic(negative, 31)}");
-    io.print_line(f"{math.shift_right_arithmetic(negative, count)}");
+    io.println(f"{math.shift_right_arithmetic(negative, 31)}");
+    io.println(f"{math.shift_right_arithmetic(negative, count)}");
 };
 ```
 ```expected
@@ -82991,7 +82991,7 @@ const main := fn() {
         body.step();
     }
     if body.position == 12 {
-        io.print_line("position 12 after 4 steps");
+        io.println("position 12 after 4 steps");
     }
 };
 ```
@@ -83034,7 +83034,7 @@ const simulation := scope "simulation";
 
 const main := fn() {
     if simulation.step(1) == 2 {
-        io.print_line("stepped");
+        io.println("stepped");
     }
 };
 ```
@@ -83079,7 +83079,7 @@ const simulation := scope "simulation";
 
 const main := fn() {
     if simulation.save_size() == 0 {
-        io.print_line("no save");
+        io.println("no save");
     }
 };
 ```
@@ -83134,7 +83134,7 @@ const simulation := scope "simulation";
 
 const main := fn() {
     if simulation.world_size() == 0 {
-        io.print_line("empty world");
+        io.println("empty world");
     }
 };
 ```
@@ -83179,7 +83179,7 @@ const report := scope "report";
 
 const main := fn() {
     if report.saved_bytes() == 0 {
-        io.print_line("nothing saved");
+        io.println("nothing saved");
     }
 };
 ```
@@ -83214,7 +83214,7 @@ const io := scope "std/io";
 const engine := scope "github.com/someone/engine/physics";
 
 const main := fn() {
-    io.print_line(f"{engine.gravity()}");
+    io.println(f"{engine.gravity()}");
 };
 ```
 ```nya path=vendor/github.com/someone/engine/physics.nl
@@ -83268,7 +83268,7 @@ const report := scope "report";
 
 const main := fn() {
     if report.saved_bytes() == 0 {
-        io.print_line("nothing saved");
+        io.println("nothing saved");
     }
 };
 ```
@@ -83314,7 +83314,7 @@ const step := scope "src/simulation/step";
 
 const main := fn() {
     if step.replay_size() == 0 {
-        io.print_line("no replay");
+        io.println("no replay");
     }
 };
 ```
@@ -83371,7 +83371,7 @@ const rules := scope "src/simulation/rules";
 
 const main := fn() {
     if rules.damage(9, 4) == 5 and save.save_size() == 0 {
-        io.print_line("rules hold");
+        io.println("rules hold");
     }
 };
 ```
@@ -83401,7 +83401,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("granted");
+    io.println("granted");
 };
 ```
 ```expected
@@ -83437,7 +83437,7 @@ const cosine: fn(x: f64) -> f64;
 
 const main := fn() {
     if cosine(0.0) == 1.0 {
-        io.print_line("cosine of zero is one");
+        io.println("cosine of zero is one");
     }
 };
 ```
@@ -83461,10 +83461,10 @@ const .{ file, io } := scope "std";
 const main := fn() {
     _ = context.clock.now();
     switch file.read_all("s27_absent_directory/absent.txt", context.allocator) {
-        case .value(_) { io.print_line("found"); }
-        case .error(_) { io.print_line("absent"); }
+        case .value(_) { io.println("found"); }
+        case .error(_) { io.println("absent"); }
     }
-    io.print_line("every effect granted");
+    io.println("every effect granted");
 };
 ```
 ```expected
@@ -83511,7 +83511,7 @@ const main := fn() -> Result(void, file.Error) {
         save.write("hello")!;
         save.close();
         let bytes := file.read_all("save.txt", context.allocator)!;
-        io.print_line(f"read {bytes.count} bytes");
+        io.println(f"read {bytes.count} bytes");
     }
 };
 ```
@@ -83535,9 +83535,9 @@ const .{ file, io, sim } := scope "std";
 const main := fn() -> Result(void, file.Error) {
     let mut simulated := sim.platform(.{ seed = 2 });
     with context.files = &mut simulated.files {
-        io.print_line("loading");
+        io.println("loading");
         let bytes := file.read_all("missing.txt", context.allocator)!;
-        io.print_line(f"read {bytes.count} bytes");
+        io.println(f"read {bytes.count} bytes");
     }
 };
 ```
@@ -83564,11 +83564,11 @@ const main := fn() {
     let mut simulated := sim.platform(.{ seed = 3 });
     with context.files = &mut simulated.files {
         switch file.read_all("config.txt", context.allocator) {
-            case .value(bytes) { io.print_line(f"read {bytes.count} bytes"); }
+            case .value(bytes) { io.println(f"read {bytes.count} bytes"); }
             case .error(problem) {
                 switch problem {
-                    case .not_found(missing) { io.print_line(f"not found: {missing.path}"); }
-                    case .failed(_) { io.print_line("failed"); }
+                    case .not_found(missing) { io.println(f"not found: {missing.path}"); }
+                    case .failed(_) { io.println("failed"); }
                 }
             }
         }
@@ -83593,10 +83593,10 @@ scope main;
 const .{ file, io } := scope "std";
 
 const main := fn() -> Result(void, file.Error) {
-    io.print_line("opening");
+    io.println("opening");
     let mut opened := file.File.open("s27_absent_directory/absent.txt")!;
     defer opened.close();
-    io.print_line("opened");
+    io.println("opened");
 };
 ```
 ```expected
@@ -83622,7 +83622,7 @@ const CHUNK: String = "0123456789abcdef";
 
 const main := fn() -> Result(void, file.Error) {
     let .value(created) := arena.Arena.create(.{ capacity_bytes = 64 }) else {
-        io.print_line("no arena");
+        io.println("no arena");
         return .{};
     };
     let mut memory := created;
@@ -83634,11 +83634,11 @@ const main := fn() -> Result(void, file.Error) {
             big.write(CHUNK)!;
         }
         big.close();
-        io.print_line("written");
+        io.println("written");
         let mut opened := file.File.open("big.bin")!;
         defer opened.close();
         let bytes := opened.read_all(&mut memory)!;
-        io.print_line(f"read {bytes.count} bytes");
+        io.println(f"read {bytes.count} bytes");
     }
 };
 ```
@@ -83665,7 +83665,7 @@ const CHUNK: String = "0123456789abcdef";
 
 const main := fn() -> Result(void, file.Error) {
     let .value(created) := arena.Arena.create(.{ capacity_bytes = 64 }) else {
-        io.print_line("no arena");
+        io.println("no arena");
         return .{};
     };
     let mut memory := created;
@@ -83680,13 +83680,13 @@ const main := fn() -> Result(void, file.Error) {
         let mut opened := file.File.open("big.bin")!;
         defer opened.close();
         switch opened.read_all(&mut memory) {
-            case .value(bytes) { io.print_line(f"read {bytes.count} bytes"); }
+            case .value(bytes) { io.println(f"read {bytes.count} bytes"); }
             case .error(problem) {
                 switch problem {
-                    case .not_found(_) { io.print_line("not found"); }
+                    case .not_found(_) { io.println("not found"); }
                     case .failed(failure) {
                         if failure.operation == .read {
-                            io.print_line("failed while reading big.bin");
+                            io.println("failed while reading big.bin");
                         }
                     }
                 }
@@ -83719,11 +83719,11 @@ const main := fn() -> Result(void, file.Error) {
         note.write("only in memory")!;
         note.close();
         let inside := file.read_all("s27_simulated_only.txt", context.allocator)!;
-        io.print_line(f"simulated disk: {inside.count} bytes");
+        io.println(f"simulated disk: {inside.count} bytes");
     }
     switch file.read_all("s27_simulated_only.txt", context.allocator) {
-        case .value(_) { io.print_line("real disk: present"); }
-        case .error(_) { io.print_line("real disk: absent"); }
+        case .value(_) { io.println("real disk: present"); }
+        case .error(_) { io.println("real disk: absent"); }
     }
 };
 ```
@@ -83755,12 +83755,12 @@ const main := fn() -> Result(void, file.Error) {
     }
     with context.files = &mut first.files {
         let bytes := file.read_all("slot1.txt", context.allocator)!;
-        io.print_line(f"first: {bytes.count} bytes");
+        io.println(f"first: {bytes.count} bytes");
     }
     with context.files = &mut second.files {
         switch file.read_all("slot1.txt", context.allocator) {
-            case .value(_) { io.print_line("second: present"); }
-            case .error(_) { io.print_line("second: absent"); }
+            case .value(_) { io.println("second: present"); }
+            case .error(_) { io.println("second: absent"); }
         }
     }
 };
@@ -83798,7 +83798,7 @@ const main := fn() -> Result(void, file.Error) {
         original.close();
         copy("original.txt", "copy.txt")!;
         let copied := file.read_all("copy.txt", context.allocator)!;
-        io.print_line(f"copy holds {copied.count} bytes");
+        io.println(f"copy holds {copied.count} bytes");
     }
 };
 ```
@@ -83837,7 +83837,7 @@ const main := fn() -> Result(void, file.Error) {
             }
             total += count;
         }
-        io.print_line(f"total {total}");
+        io.println(f"total {total}");
     }
 };
 ```
@@ -83864,10 +83864,10 @@ const main := fn() {
         let first := context.clock.now();
         let second := context.clock.now();
         if (first - time.EPOCH).seconds() >= 0.0 {
-            io.print_line("first read at or after the start");
+            io.println("first read at or after the start");
         }
         if (second - first).seconds() >= 0.0 {
-            io.print_line("second read not before the first");
+            io.println("second read not before the first");
         }
     }
 };
@@ -83891,7 +83891,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"{context.environment.arguments.count} arguments");
+    io.println(f"{context.environment.arguments.count} arguments");
 };
 ```
 ```expected
@@ -83913,7 +83913,7 @@ const io := scope "std/io";
 
 const main := fn() {
     context.environment.arguments = .{};
-    io.print_line(f"{context.environment.arguments.count} arguments");
+    io.println(f"{context.environment.arguments.count} arguments");
 };
 ```
 ```expected
@@ -83988,12 +83988,12 @@ const OPERATIONS: registry.Entry(fn(value: u32) -> u32)[_] = .{
 const main := fn() {
     if let .some(entry) := OPERATIONS[..].find("double") {
         if entry.function(7) == 14 {
-            io.print_line("double 7 is 14");
+            io.println("double 7 is 14");
         }
     }
     if let .some(entry) := OPERATIONS[..].find("square") {
         if entry.function(7) == 49 {
-            io.print_line("square 7 is 49");
+            io.println("square 7 is 49");
         }
     }
 };
@@ -84026,16 +84026,16 @@ const OPERATIONS: registry.Entry(fn(value: u32) -> u32)[_] = .{
 
 const main := fn() {
     switch OPERATIONS[..].find("cube") {
-        case .some(_) { io.print_line("cube found"); }
-        case .none { io.print_line("cube unknown"); }
+        case .some(_) { io.println("cube found"); }
+        case .none { io.println("cube unknown"); }
     }
     switch OPERATIONS[..].find("") {
-        case .some(_) { io.print_line("empty name found"); }
-        case .none { io.print_line("empty name unknown"); }
+        case .some(_) { io.println("empty name found"); }
+        case .none { io.println("empty name unknown"); }
     }
     switch OPERATIONS[0..0].find("double") {
-        case .some(_) { io.print_line("found in no entries"); }
-        case .none { io.print_line("no entries, nothing found"); }
+        case .some(_) { io.println("found in no entries"); }
+        case .none { io.println("no entries, nothing found"); }
     }
 };
 ```
@@ -84065,7 +84065,7 @@ const double := fn(value: u32) -> u32 {
 const main := fn() {
     let entry: registry.Entry(fn(value: u32) -> u32) = .{ name = "double", function = double };
     if entry.name == "double" and entry.function(4) == 8 {
-        io.print_line("double 4 is 8");
+        io.println("double 4 is 8");
     }
 };
 ```
@@ -84117,10 +84117,10 @@ const main := fn() {
     let mut hero: Entity = .{};
     for name in SCRIPT {
         if not effect_apply(name, &mut hero) {
-            io.print_line(f"no effect {name}");
+            io.println(f"no effect {name}");
         }
     }
-    io.print_line(f"health {hero.health}");
+    io.println(f"health {hero.health}");
 };
 ```
 ```expected
@@ -84155,12 +84155,12 @@ const HALF: registry.Entry(fn(value: f32) -> f32)[_] = .{ .{ name = "scale", fun
 const main := fn() {
     if let .some(entry) := WHOLE[..].find("scale") {
         if entry.function(5) == 15 {
-            io.print_line("u32 scale 5 is 15");
+            io.println("u32 scale 5 is 15");
         }
     }
     if let .some(entry) := HALF[..].find("scale") {
         if entry.function(4.0) == 2.0 {
-            io.print_line("f32 scale 4 is 2");
+            io.println("f32 scale 4 is 2");
         }
     }
 };
@@ -84196,7 +84196,7 @@ const BYTES: registry.Entry(fn(value: u8) -> u8)[_] = .{ .{ name = "scale", func
 const main := fn() {
     if let .some(entry) := BYTES[..].find("scale") {
         if entry.function(5) == 15 {
-            io.print_line("u8 scale");
+            io.println("u8 scale");
         }
     }
 };
@@ -84227,11 +84227,11 @@ const BONUSES: registry.Entry(fn(value: u32, bonus: u32) -> u32)[_] = .{ .{ name
 
 const main := fn() {
     if add_bonus(5) == 15 {
-        io.print_line("direct call takes the default");
+        io.println("direct call takes the default");
     }
     if let .some(entry) := BONUSES[..].find("bonus") {
         if entry.function(5) == 15 {
-            io.print_line("entry call");
+            io.println("entry call");
         }
     }
 };
@@ -84262,11 +84262,11 @@ const BONUSES: registry.Entry(fn(value: u32, bonus: u32) -> u32)[_] = .{ .{ name
 
 const main := fn() {
     if add_bonus(5) == 15 {
-        io.print_line("direct call takes the default");
+        io.println("direct call takes the default");
     }
     if let .some(entry) := BONUSES[..].find("bonus") {
         if entry.function(5, 1) == 6 {
-            io.print_line("entry call passes both");
+            io.println("entry call passes both");
         }
     }
 };
@@ -84360,7 +84360,7 @@ const COUNTER_MODEL: sim.Model(Counter) = .{
 const main := fn() {
     let result := sim.run(COUNTER_MODEL, .{ seed = 11, step_count = 10, heal_steps = 0 });
     if result.failures > 0 {
-        io.print_line("failure counted");
+        io.println("failure counted");
     }
 };
 ```
@@ -84684,8 +84684,8 @@ const main := fn() {
     });
     with context.files = &mut simulated.files {
         switch file.read_all("save.txt", context.allocator) {
-            case .value(_) { io.print_line("read"); }
-            case .error(_) { io.print_line("no save"); }
+            case .value(_) { io.println("read"); }
+            case .error(_) { io.println("no save"); }
         }
     }
 };
@@ -84708,7 +84708,7 @@ const .{ io, sim } := scope "std";
 const main := fn() {
     let mut simulated := sim.platform(.{ seed = 22, faults = .{ .{ kind = .disk_full, weight = 1 } } });
     with context.files = &mut simulated.files {
-        io.print_line("simulated");
+        io.println("simulated");
     }
 };
 ```
@@ -85141,7 +85141,7 @@ const party_is_whole := fn() {
 
 const main := fn() {
     context.state.health += 10;
-    io.print_line(f"health {context.state.health}");
+    io.println(f"health {context.state.health}");
 };
 ```
 ```expected
@@ -85177,7 +85177,7 @@ const main := fn() {
         context.state.health += 10;
         hot.safe_point();
     }
-    io.print_line(f"health {context.state.health}");
+    io.println(f"health {context.state.health}");
 };
 ```
 ```expected
@@ -85214,9 +85214,9 @@ const main := fn() {
     for _ in 0..3 {
         context.state.health += 30;
         hot.safe_point();
-        io.print_line(f"health {context.state.health}");
+        io.println(f"health {context.state.health}");
     }
-    io.print_line("done");
+    io.println("done");
 };
 ```
 ```expected
@@ -85312,7 +85312,7 @@ const rules := scope "rules";
 
 const main := fn() {
     if rules.damage(9, 4) == 5 {
-        io.print_line("rules hold");
+        io.println("rules hold");
     }
 };
 ```
@@ -85356,7 +85356,7 @@ const maths := scope "maths";
 
 const main := fn() {
     if maths.unit() == 1.0 {
-        io.print_line("cosine of zero is one");
+        io.println("cosine of zero is one");
     }
 };
 ```
@@ -85400,7 +85400,7 @@ const loader := scope "loader";
 
 const main := fn() {
     if loader.stamp() == 1 {
-        io.print_line("stamped");
+        io.println("stamped");
     }
 };
 ```
@@ -85491,12 +85491,12 @@ const main := fn() -> Result(void, file.Error) {
     with context.files = &mut simulated.files {
         file.write("save.txt", "hello")!;
         let bytes := file.read_all("save.txt", context.allocator)!;
-        io.print_line(f"read {bytes.count} bytes");
+        io.println(f"read {bytes.count} bytes");
         let mut directory := file.Directory.open(".")!;
         for entry in directory.entries() {
             switch entry {
-                case .value(name) { io.print_line(name); }
-                case .error(bad) { io.print_line(f"{bad.bytes.count} bytes not UTF-8"); }
+                case .value(name) { io.println(name); }
+                case .error(bad) { io.println(f"{bad.bytes.count} bytes not UTF-8"); }
             }
         }
     }
@@ -85525,7 +85525,7 @@ const main := fn() -> Result(void, file.Error) {
     let mut simulated := sim.platform(.{ seed = 3, files = .{ .{ path = "level.txt", bytes = "abc" } } });
     with context.files = &mut simulated.files {
         let bytes := file.read_all("level.txt", context.allocator)!;
-        io.print_line(f"level holds {bytes.count} bytes");
+        io.println(f"level holds {bytes.count} bytes");
     }
 };
 ```
@@ -85709,7 +85709,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 ```expected
@@ -85914,7 +85914,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 #test
@@ -86159,7 +86159,7 @@ const io := scope "std/io";
 const testing := scope "std/test";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 #test
@@ -86644,7 +86644,7 @@ const io := scope "std/io";
 
 #test
 const cleanup_never_runs := fn() {
-    defer io.print_line("cleanup");
+    defer io.println("cleanup");
     let values: u32[2] = .{ 1, 2 };
     let index: u64 = 2;
     _ = values[index];
@@ -86723,7 +86723,7 @@ exit: 0
 
 ### A valid doc link checks
 
-`[io.print_line]` in a `///` comment resolves like a name.
+`[io.println]` in a `///` comment resolves like a name.
 
 <!-- case: s28_doc_link_resolves | requires: R-168 | phase: P7 | kind: check -->
 ```nya path=main.nl
@@ -86731,9 +86731,9 @@ scope main;
 
 const io := scope "std/io";
 
-/// Prints a greeting through [io.print_line].
+/// Prints a greeting through [io.println].
 const greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 ```
 ```expected
@@ -86751,7 +86751,7 @@ const io := scope "std/io";
 
 /// Prints a greeting.
 const greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 
 /// Greets twice through [greet].
@@ -86775,7 +86775,7 @@ const io := scope "std/io";
 
 /// Prints a greeting through [io.print_lin].
 const greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 ```
 ```expected
@@ -86794,7 +86794,7 @@ const io := scope "std/io";
 
 /// Greets loudly; see [greet_loudly].
 const greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 ```
 ```expected
@@ -87706,7 +87706,7 @@ const io := scope "std/io";
 const benchmark := scope "std/bench";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 #bench
@@ -87934,7 +87934,7 @@ diagnostics:
 
 ### testing.main's output is the exact bytes written
 
-`io.print_line` ends a line with `\n` on every target, so the output compares as one byte form.
+`io.println` ends a line with `\n` on every target, so the output compares as one byte form.
 
 <!-- case: s28_testing_main_output_exact_bytes | requires: R-009, R-320 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -87944,7 +87944,7 @@ const io := scope "std/io";
 const testing := scope "std/test";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 #test
@@ -87969,12 +87969,12 @@ const io := scope "std/io";
 const testing := scope "std/test";
 
 const greet := fn() {
-    io.print_line("hello");
+    io.println("hello");
 };
 
 const main := fn() {
     let result := testing.main(greet, .{});
-    io.print_line(f"{result.exit_code}");
+    io.println(f"{result.exit_code}");
 };
 ```
 ```expected
@@ -88049,7 +88049,7 @@ const .{ io, log } := scope "std";
 
 const main := fn() {
     log.info("greeted 3 users");
-    io.print_line("42");
+    io.println("42");
 };
 ```
 ```expected
@@ -88117,7 +88117,7 @@ const Celsius := distinct s16 requires value <= 60;
 
 const main := fn() {
     let t := Celsius.(200);
-    io.print_line(f"{s16.(t)}");
+    io.println(f"{s16.(t)}");
 };
 ```
 ```expected
@@ -88142,7 +88142,7 @@ const Celsius := distinct s16 requires value <= 60;
 
 const main := fn() {
     let t: Celsius = 200;
-    io.print_line(f"{s16.(t)}");
+    io.println(f"{s16.(t)}");
 };
 ```
 ```expected
@@ -88168,7 +88168,7 @@ const Celsius := distinct s16 requires value <= 60;
 const main := fn() {
     let warm: Celsius = 60;
     let hot: Celsius = 61;
-    io.print_line(f"{s16.(warm)} {s16.(hot)}");
+    io.println(f"{s16.(warm)} {s16.(hot)}");
 };
 ```
 ```expected
@@ -88195,7 +88195,7 @@ const BOILING := 100;
 
 const main := fn() {
     let t: Celsius = BOILING;
-    io.print_line(f"{s16.(t)}");
+    io.println(f"{s16.(t)}");
 };
 ```
 ```expected
@@ -88219,7 +88219,7 @@ const io := scope "std/io";
 const Celsius := distinct s16 requires value <= 60;
 
 const heater_set := fn(target: Celsius) {
-    io.print_line(f"target {s16.(target)}");
+    io.println(f"target {s16.(target)}");
 };
 
 const main := fn() {
@@ -88252,7 +88252,7 @@ const score_bonus := fn() -> Score {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(score_bonus())}");
+    io.println(f"{u8.(score_bonus())}");
 };
 ```
 ```expected
@@ -88277,7 +88277,7 @@ const Score := distinct u8 requires value <= 10;
 
 const main := fn() {
     let s := Score.(256);
-    io.print_line(f"{u8.(s)}");
+    io.println(f"{u8.(s)}");
 };
 ```
 ```expected
@@ -88337,9 +88337,9 @@ const score_make := fn(raw: u8) -> Score {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(score_make(0))}");
-    io.print_line(f"{u8.(score_make(7))}");
-    io.print_line(f"{u8.(score_make(10))}");
+    io.println(f"{u8.(score_make(0))}");
+    io.println(f"{u8.(score_make(7))}");
+    io.println(f"{u8.(score_make(10))}");
 };
 ```
 ```expected
@@ -88370,7 +88370,7 @@ const score_make := fn(raw: u8) -> Score {
 
 const main := fn() {
     let score := score_make(11);
-    io.print_line(f"{u8.(score)}");
+    io.println(f"{u8.(score)}");
 };
 ```
 ```expected
@@ -88400,7 +88400,7 @@ const score_make := fn(raw: u8) -> Score {
 
 const main := fn() {
     let score := score_make(255);
-    io.print_line(f"{u8.(score)}");
+    io.println(f"{u8.(score)}");
 };
 ```
 ```expected
@@ -88430,7 +88430,7 @@ const level_make := fn(raw: u8) -> Level {
 
 const main := fn() {
     let level := level_make(0);
-    io.print_line(f"{u8.(level)}");
+    io.println(f"{u8.(level)}");
 };
 ```
 ```expected
@@ -88468,7 +88468,7 @@ const score_make := fn(raw: u8) -> Score {
 
 const main := fn() {
     let score := score_make(12);
-    io.print_line(f"{u8.(score)}");
+    io.println(f"{u8.(score)}");
 };
 ```
 ```expected
@@ -88496,8 +88496,8 @@ const score_read := fn(raw: u8) -> ?Score {
 
 const report := fn(raw: u8) {
     switch score_read(raw) {
-        case .some(score) { io.print_line(f"{raw}: score {u8.(score)}"); }
-        case .none { io.print_line(f"{raw}: rejected"); }
+        case .some(score) { io.println(f"{raw}: score {u8.(score)}"); }
+        case .none { io.println(f"{raw}: rejected"); }
     }
 };
 
@@ -88536,10 +88536,10 @@ const score_or_zero := fn(raw: u32) -> u8 {
 };
 
 const main := fn() {
-    io.print_line(f"{score_or_zero(9)}");
-    io.print_line(f"{score_or_zero(42)}");
-    io.print_line(f"{score_or_zero(300)}");
-    io.print_line(f"{score_or_zero(70000)}");
+    io.println(f"{score_or_zero(9)}");
+    io.println(f"{score_or_zero(42)}");
+    io.println(f"{score_or_zero(300)}");
+    io.println(f"{score_or_zero(70000)}");
 };
 ```
 ```expected
@@ -88574,7 +88574,7 @@ const grade := fn(raws: u8[6]) {
             case .none { rejected = rejected + 1; }
         }
     }
-    io.print_line(f"total {total}, rejected {rejected}");
+    io.println(f"total {total}, rejected {rejected}");
 };
 
 const main := fn() {
@@ -88607,8 +88607,8 @@ const percent_add := fn(first: Percent, second: Percent) -> ?Percent {
 
 const show := fn(sum: ?Percent) {
     switch sum {
-        case .some(percent) { io.print_line(f"{u8.(percent)}%"); }
-        case .none { io.print_line("over 100%"); }
+        case .some(percent) { io.println(f"{u8.(percent)}%"); }
+        case .none { io.println("over 100%"); }
     }
 };
 
@@ -88646,7 +88646,7 @@ const score_make := fn(raw: u8) -> scores.Score {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(score_make(4))}");
+    io.println(f"{u8.(score_make(4))}");
 };
 ```
 ```nya path=lib/scores.nl
@@ -88678,7 +88678,7 @@ const score_make := fn(raw: u8) -> scores.Score {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(score_make(40))}");
+    io.println(f"{u8.(score_make(40))}");
 };
 ```
 ```nya path=lib/scores.nl
@@ -88711,7 +88711,7 @@ const points_make := fn(raw: u8) -> scores.Points {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(points_make(4))}");
+    io.println(f"{u8.(points_make(4))}");
 };
 ```
 ```nya path=lib/scores.nl
@@ -88744,8 +88744,8 @@ const points_make := fn(raw: u8) -> Points {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(points_make(200))}");
-    io.print_line(f"{u8.(Points.(255))}");
+    io.println(f"{u8.(points_make(200))}");
+    io.println(f"{u8.(Points.(255))}");
 };
 ```
 ```expected
@@ -88771,7 +88771,7 @@ const scores := scope "lib/scores";
 const main := fn() {
     let fine := scores.Score.(10);
     let bad := scores.Score.(11);
-    io.print_line(f"{u8.(fine)} {u8.(bad)}");
+    io.println(f"{u8.(fine)} {u8.(bad)}");
 };
 ```
 ```nya path=lib/scores.nl
@@ -88804,8 +88804,8 @@ const warm := fn(base: Celsius, extra: Celsius) -> Celsius {
 };
 
 const main := fn() {
-    io.print_line(f"{s16.(warm(30, 30))}");
-    io.print_line(f"{s16.(warm(-20, 5))}");
+    io.println(f"{s16.(warm(30, 30))}");
+    io.println(f"{s16.(warm(-20, 5))}");
 };
 ```
 ```expected
@@ -88834,7 +88834,7 @@ const warm := fn(base: Celsius, extra: Celsius) -> Celsius {
 };
 
 const main := fn() {
-    io.print_line(f"{s16.(warm(30, 31))}");
+    io.println(f"{s16.(warm(30, 31))}");
 };
 ```
 ```expected
@@ -88863,7 +88863,7 @@ const scaled := fn(percent: Percent, factor: Percent) -> Percent {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(scaled(10, 11))}");
+    io.println(f"{u8.(scaled(10, 11))}");
 };
 ```
 ```expected
@@ -88889,11 +88889,11 @@ const Score := distinct u8 requires value <= 10;
 
 const report := fn(text: String) {
     switch Score.parse(text) {
-        case .value(score) { io.print_line(f"{text}: score {u8.(score)}"); }
-        case .error(.predicate) { io.print_line(f"{text}: out of range"); }
-        case .error(.overflow) { io.print_line(f"{text}: too large"); }
-        case .error(.empty) { io.print_line("empty"); }
-        case .error(.invalid(offset)) { io.print_line(f"{text}: bad byte at {offset}"); }
+        case .value(score) { io.println(f"{text}: score {u8.(score)}"); }
+        case .error(.predicate) { io.println(f"{text}: out of range"); }
+        case .error(.overflow) { io.println(f"{text}: too large"); }
+        case .error(.empty) { io.println("empty"); }
+        case .error(.invalid(offset)) { io.println(f"{text}: bad byte at {offset}"); }
     }
 };
 
@@ -88941,9 +88941,9 @@ const main := fn() {
     let valid := score_or_five("3");
     let over := score_or_five("12");
     let unreadable := score_or_five("abc");
-    io.print_line(f"{valid}");
-    io.print_line(f"{over}");
-    io.print_line(f"{unreadable}");
+    io.println(f"{valid}");
+    io.println(f"{over}");
+    io.println(f"{unreadable}");
 };
 ```
 ```expected
@@ -88970,9 +88970,9 @@ const Celsius := distinct s16 requires value <= 60;
 
 const setting_read := fn(text: String) {
     switch Celsius.parse(text) {
-        case .value(target) { io.print_line(f"set {s16.(target)}"); }
-        case .error(.predicate) { io.print_line(f"refused {text}"); }
-        case .error(_) { io.print_line(f"unreadable {text}"); }
+        case .value(target) { io.println(f"set {s16.(target)}"); }
+        case .error(.predicate) { io.println(f"refused {text}"); }
+        case .error(_) { io.println(f"unreadable {text}"); }
     }
 };
 
@@ -89012,7 +89012,7 @@ const Score := distinct u8 requires value <= 10;
 
 const main := fn() {
     let empty := meta.zero(Score);
-    io.print_line(f"{u8.(empty)}");
+    io.println(f"{u8.(empty)}");
 };
 ```
 ```expected
@@ -89037,7 +89037,7 @@ const Level := distinct u8 requires value >= 1 and value <= 99;
 
 const main := fn() {
     let start := meta.zero(Level);
-    io.print_line(f"{u8.(start)}");
+    io.println(f"{u8.(start)}");
 };
 ```
 ```expected
@@ -89062,7 +89062,7 @@ const Level := distinct u8 requires value >= 1 and value <= 99;
 
 const main := fn() {
     let start := meta.default(Level);
-    io.print_line(f"{u8.(start)}");
+    io.println(f"{u8.(start)}");
 };
 ```
 ```expected
@@ -89092,7 +89092,7 @@ const Player := struct {
 
 const main := fn() {
     let player := meta.zero(Player);
-    io.print_line(f"{player.health} {u8.(player.level)}");
+    io.println(f"{player.health} {u8.(player.level)}");
 };
 ```
 ```expected
@@ -89122,7 +89122,7 @@ const Player := struct {
 
 const main := fn() {
     let player := meta.default(Player);
-    io.print_line(f"{player.health} {u8.(player.level)}");
+    io.println(f"{player.health} {u8.(player.level)}");
 };
 ```
 ```expected
@@ -89147,7 +89147,7 @@ const Score := distinct u8 requires value <= 10;
 
 const main := fn() {
     for score in Score.(0)..Score.(10) {
-        io.print_line(f"{u8.(score)}");
+        io.println(f"{u8.(score)}");
     }
 };
 ```
@@ -89174,7 +89174,7 @@ const Score := distinct u8 requires value <= 10;
 const scores_from := fn(first: u8) {
     for raw in first..11 {
         let score := Score.(raw);
-        io.print_line(f"{u8.(score)}");
+        io.println(f"{u8.(score)}");
     }
 };
 
@@ -89213,7 +89213,7 @@ const scores_total := fn(first: u8, last: u8) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{scores_total(9, 12)}");
+    io.println(f"{scores_total(9, 12)}");
 };
 ```
 ```expected
@@ -89244,7 +89244,7 @@ const byte_count := fn(text: String) -> u64 {
 
 const main := fn() {
     let count := byte_count("nya");
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 ```
 ```expected
@@ -89274,7 +89274,7 @@ const byte_count := fn(text: String) -> u64 {
 
 const main := fn() {
     let count := byte_count("");
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 ```
 ```expected
@@ -89330,8 +89330,8 @@ const span_width := fn(low: u8, high: u8) -> u8 {
 };
 
 const main := fn() {
-    io.print_line(f"{span_width(3, 9)}");
-    io.print_line(f"{span_width(5, 5)}");
+    io.println(f"{span_width(3, 9)}");
+    io.println(f"{span_width(5, 5)}");
 };
 ```
 ```expected
@@ -89367,7 +89367,7 @@ const span_width := fn(low: u8, high: u8) -> u8 {
 };
 
 const main := fn() {
-    io.print_line(f"{span_width(9, 3)}");
+    io.println(f"{span_width(9, 3)}");
 };
 ```
 ```expected
@@ -89403,9 +89403,9 @@ const span_make := fn(low: u8, high: u8) -> Span {
 const main := fn() {
     let mut span := span_make(3, 9);
     span.low = 9;
-    io.print_line(f"{span.low}");
+    io.println(f"{span.low}");
     span.low += 1;
-    io.print_line(f"{span.low}");
+    io.println(f"{span.low}");
 };
 ```
 ```expected
@@ -89437,7 +89437,7 @@ const small_make := fn(raw: u8) -> Small {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(small_make(4))} {value}");
+    io.println(f"{u8.(small_make(4))} {value}");
 };
 ```
 ```expected
@@ -89463,7 +89463,7 @@ const value := 1;
 const Small := distinct u8 requires value <= 5;
 
 const main := fn() {
-    io.print_line(f"{u8.(Small.(6))}");
+    io.println(f"{u8.(Small.(6))}");
 };
 ```
 ```expected
@@ -89471,7 +89471,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:10:33
+- error main.nl:10:30
 ```
 
 ### A clause joins with and, or only in parentheses
@@ -89491,7 +89491,7 @@ const bet_read := fn(raw: u8) -> u8 {
 };
 
 const main := fn() {
-    io.print_line(f"{bet_read(0)} {bet_read(5)} {bet_read(10)} {bet_read(50)} {bet_read(51)}");
+    io.println(f"{bet_read(0)} {bet_read(5)} {bet_read(10)} {bet_read(50)} {bet_read(51)}");
 };
 ```
 ```expected
@@ -89550,7 +89550,7 @@ const score_make := fn(raw: u8) -> Score {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(score_make(6))}");
+    io.println(f"{u8.(score_make(6))}");
 };
 ```
 ```expected
@@ -89589,7 +89589,7 @@ const score_make := fn(raw: u8) -> Score {
 };
 
 const main := fn() {
-    io.print_line(f"{u8.(score_make(11))}");
+    io.println(f"{u8.(score_make(11))}");
 };
 ```
 ```expected
@@ -89636,7 +89636,7 @@ const Score := distinct u8 requires value <= 10;
 
 const main := fn() {
     let top := Score.maximum;
-    io.print_line(f"{u8.(top)}");
+    io.println(f"{u8.(top)}");
 };
 ```
 ```expected
@@ -89672,7 +89672,7 @@ const first_of := fn(text: String) -> u8 {
 
 const main := fn() {
     let first := first_of("abc");
-    io.print_line(f"{first}");
+    io.println(f"{first}");
 };
 ```
 ```expected
@@ -89708,7 +89708,7 @@ const first_of := fn(text: String) -> u8 {
 
 const main := fn() {
     let first := first_of("cba");
-    io.print_line(f"{first}");
+    io.println(f"{first}");
 };
 ```
 ```expected
@@ -89731,8 +89731,8 @@ const Lower := distinct char requires value >= 'a' and value <= 'z';
 
 const show := fn(code: u32) {
     switch Lower.from(code) {
-        case .some(letter) { io.print_line(f"{code}: letter {char.(letter).value() - 97}"); }
-        case .none { io.print_line(f"{code}: rejected"); }
+        case .some(letter) { io.println(f"{code}: letter {char.(letter).value() - 97}"); }
+        case .none { io.println(f"{code}: rejected"); }
     }
 };
 
@@ -89767,7 +89767,7 @@ const Player := struct {
 
 const main := fn() {
     let player := meta.default(Player);
-    io.print_line(f"{player.health} {u8.(player.level)}");
+    io.println(f"{player.health} {u8.(player.level)}");
 };
 ```
 ```expected
@@ -89789,7 +89789,7 @@ const Score := distinct u8 requires value <= 10;
 const main := fn() {
     let raw: u8 = 11;
     let score := Score.(raw);
-    io.print_line(f"{u8.(score)}");
+    io.println(f"{u8.(score)}");
 };
 ```
 ```expected
@@ -89806,7 +89806,7 @@ diagnostics:
 
 ### A project check flags a print inside a rule
 
-A `@check` function in the program reports each call of `io.print_line` from `act` at the call's span.
+A `@check` function in the program reports each call of `io.println` from `act` at the call's span.
 
 <!-- case: s30_check_print_in_rule_flagged | requires: R-138, R-246 | phase: P7 | kind: error -->
 ```nya path=main.nl
@@ -89816,7 +89816,7 @@ const .{ io, iter, meta } := scope "std";
 
 @check
 const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
-    let found := checked.calls(io.print_line)
+    let found := checked.calls(io.println)
         |> iter.filter(fn(call) call.caller.name == "act")
         |> iter.map(fn(call) meta.Diagnostic.error(call.span, "rules log through `log`, never print"))
         |> iter.collect(meta.arena());
@@ -89824,7 +89824,7 @@ const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic)
 };
 
 const act := fn() {
-    io.print_line("acting");
+    io.println("acting");
 };
 
 const main := fn() {
@@ -89851,7 +89851,7 @@ const .{ io, iter, meta } := scope "std";
 
 @check
 const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
-    let found := checked.calls(io.print_line)
+    let found := checked.calls(io.println)
         |> iter.filter(fn(call) call.caller.name == "act")
         |> iter.map(fn(call) meta.Diagnostic.error(call.span, "rules log through `log`, never print"))
         |> iter.collect(meta.arena());
@@ -89859,8 +89859,8 @@ const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic)
 };
 
 const act := fn() {
-    io.print_line("first");
-    io.print_line("second");
+    io.println("first");
+    io.println("second");
 };
 
 const main := fn() {
@@ -89888,7 +89888,7 @@ const .{ io, iter, meta } := scope "std";
 
 @check
 const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
-    let found := checked.calls(io.print_line)
+    let found := checked.calls(io.println)
         |> iter.filter(fn(call) call.caller.name == "act")
         |> iter.map(fn(call) meta.Diagnostic.error(call.span, "rules log through `log`, never print"))
         |> iter.collect(meta.arena());
@@ -89900,7 +89900,7 @@ const act := fn(value: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"acted: {act(41)}");
+    io.println(f"acted: {act(41)}");
 };
 ```
 ```expected
@@ -89927,7 +89927,7 @@ const pack := fn(high: u64, low: u64) -> u64 {
 
 const main := fn() {
     let pair: u32[2] = .{ 7, 9 };
-    io.print_line(f"{pack(1, 2)} {pair[0] + pair[1]}");
+    io.println(f"{pack(1, 2)} {pair[0] + pair[1]}");
 };
 
 #test
@@ -89962,8 +89962,8 @@ const pack := fn(high: u64, low: u64) -> u64 {
 
 const main := fn() {
     let pair: u32[2] = .{ 7, 9 };
-    io.print_line(f"{pack(1, 2)}");
-    io.print_line(f"{pair[0] + pair[1]}");
+    io.println(f"{pack(1, 2)}");
+    io.println(f"{pair[0] + pair[1]}");
 };
 ```
 ```expected
@@ -89989,7 +89989,7 @@ const total := fn(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32
 };
 
 const main := fn() {
-    io.print_line(f"{total(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)}");
+    io.println(f"{total(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)}");
 };
 ```
 ```expected
@@ -90028,7 +90028,7 @@ const main := fn() {
     let values: u32[3] = .{ 1, 2, 3 };
     let bound: u32 = 5;
     if 2 in values[..] {
-        io.print_line(f"{point.x + point.y} {sum(values[..]) + bound}");
+        io.println(f"{point.x + point.y} {sum(values[..]) + bound}");
     }
 };
 ```
@@ -90054,7 +90054,7 @@ const main := fn() {
     let mut bag := inventory.Bag.create();
     bag.add();
     let size := bag.count;
-    io.print_line(f"{size}");
+    io.println(f"{size}");
 };
 ```
 ```nya path=lib/inventory.nl
@@ -90095,7 +90095,7 @@ const main := fn() {
     bag.add();
     bag.add();
     bag.add();
-    io.print_line(f"{bag.size()}");
+    io.println(f"{bag.size()}");
 };
 ```
 ```nya path=lib/inventory.nl
@@ -90139,7 +90139,7 @@ const inventory := scope "lib/inventory";
 const main := fn() {
     let bag := inventory.Bag.create();
     let size := bag.count;
-    io.print_line(f"{size}");
+    io.println(f"{size}");
 };
 ```
 ```nya path=lib/inventory.nl
@@ -90213,7 +90213,7 @@ const counter := scope "lib/counter";
 const main := fn() {
     let mut tally := counter.Tally.create(5);
     tally.bump();
-    io.print_line(f"{tally.read()}");
+    io.println(f"{tally.read()}");
 };
 ```
 ```nya path=lib/counter.nl
@@ -90270,8 +90270,8 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
 
 const report := fn(outcome: Result(void, union { full; })) {
     switch outcome {
-        case .error(.full) { io.print_line("refused: full"); }
-        case _ { io.print_line("accepted"); }
+        case .error(.full) { io.println("refused: full"); }
+        case _ { io.println("accepted"); }
     }
 };
 
@@ -90280,8 +90280,8 @@ const main := fn() {
     report(mailbox.push(10));
     report(mailbox.push(20));
     report(mailbox.push(30));
-    io.print_line(f"count {mailbox.count}");
-    io.print_line(f"{mailbox.items[0]} {mailbox.items[1]}");
+    io.println(f"count {mailbox.count}");
+    io.println(f"{mailbox.items[0]} {mailbox.items[1]}");
 };
 ```
 ```expected
@@ -90331,8 +90331,8 @@ const Mailbox.pop := fn(queue: *mut Mailbox($T, $capacity)) -> ?T {
 
 const report := fn(outcome: Result(void, union { full; })) {
     switch outcome {
-        case .error(.full) { io.print_line("refused"); }
-        case _ { io.print_line("accepted"); }
+        case .error(.full) { io.println("refused"); }
+        case _ { io.println("accepted"); }
     }
 };
 
@@ -90340,13 +90340,13 @@ const main := fn() {
     let mut mailbox: Mailbox(u32, 2) = .{};
     report(mailbox.push(1));
     report(mailbox.push(2));
-    io.print_line(f"{mailbox.pop().or(0)}");
+    io.println(f"{mailbox.pop().or(0)}");
     report(mailbox.push(3));
     report(mailbox.push(4));
-    io.print_line(f"{mailbox.pop().or(0)}");
-    io.print_line(f"{mailbox.pop().or(0)}");
-    io.print_line(f"{mailbox.pop().or(0)}");
-    io.print_line(f"head {mailbox.head} count {mailbox.count}");
+    io.println(f"{mailbox.pop().or(0)}");
+    io.println(f"{mailbox.pop().or(0)}");
+    io.println(f"{mailbox.pop().or(0)}");
+    io.println(f"head {mailbox.head} count {mailbox.count}");
 };
 ```
 ```expected
@@ -90390,8 +90390,8 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
 
 const report := fn(outcome: Result(void, union { full; })) {
     switch outcome {
-        case .error(.full) { io.print_line("refused"); }
-        case _ { io.print_line("accepted"); }
+        case .error(.full) { io.println("refused"); }
+        case _ { io.println("accepted"); }
     }
 };
 
@@ -90399,7 +90399,7 @@ const main := fn() {
     let mut mailbox: Mailbox(u32, 0) = .{};
     report(mailbox.push(1));
     report(mailbox.push(2));
-    io.print_line(f"count {mailbox.count}");
+    io.println(f"count {mailbox.count}");
 };
 ```
 ```expected
@@ -90456,9 +90456,9 @@ const main := fn() {
             case _ {}
         }
     }
-    io.print_line(f"refused {refused}");
+    io.println(f"refused {refused}");
     while let .some(request) := queue.pop() {
-        io.print_line(f"served {request}");
+        io.println(f"served {request}");
     }
 };
 ```
@@ -90474,18 +90474,18 @@ stderr:
 
 ### Standard output and standard error
 
-`io.print_line` writes a line to standard output and `io.error_line` the same to standard error.
+`io.println` writes a line to standard output and `io.eprintln` the same to standard error.
 
-<!-- case: s30_print_and_error_line | requires: R-317 | phase: P8 | kind: run -->
+<!-- case: s30_println_and_eprintln | requires: R-317 | phase: P8 | kind: run -->
 ```nya path=main.nl
 scope main;
 
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("to standard output");
-    io.error_line("to standard error");
-    io.print_line(f"{2 + 3} lines in all");
+    io.println("to standard output");
+    io.eprintln("to standard error");
+    io.println(f"{2 + 3} lines in all");
 };
 ```
 ```expected
@@ -90510,9 +90510,9 @@ const process := scope "std/process";
 
 const main := fn() {
     for index in 0..3 {
-        io.print_line(f"line {index}");
+        io.println(f"line {index}");
     }
-    io.error_line("closing");
+    io.eprintln("closing");
     process.exit(4);
 };
 ```
@@ -90526,11 +90526,11 @@ stderr:
 | closing
 ```
 
-### Format options through print_line
+### Format options through println
 
-`io.print_line` writes the holes of an `f"..."` with their width and fill options.
+`io.println` writes the holes of an `f"..."` with their width and fill options.
 
-<!-- case: s30_print_line_format_options | requires: R-317, R-209 | phase: P8 | kind: run -->
+<!-- case: s30_println_format_options | requires: R-317, R-209 | phase: P8 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -90542,9 +90542,9 @@ const main := fn() {
     for index in 0..count {
         total += index;
     }
-    io.print_line(f"sum {total}");
-    io.print_line(f"{total:>10}|");
-    io.print_line(f"{total:0>10}|");
+    io.println(f"sum {total}");
+    io.println(f"{total:>10}|");
+    io.println(f"{total:0>10}|");
 };
 ```
 ```expected
@@ -90568,12 +90568,12 @@ const io := scope "std/io";
 const time := scope "std/time";
 
 const main := fn() {
-    io.print_line(f"{time.nanoseconds(500000000).seconds()}");
-    io.print_line(f"{time.microseconds(2500000).seconds()}");
-    io.print_line(f"{time.milliseconds(250).seconds()}");
-    io.print_line(f"{time.seconds(3).seconds()}");
-    io.print_line(f"{time.minutes(2).seconds()}");
-    io.print_line(f"{time.hours(1).seconds()}");
+    io.println(f"{time.nanoseconds(500000000).seconds()}");
+    io.println(f"{time.microseconds(2500000).seconds()}");
+    io.println(f"{time.milliseconds(250).seconds()}");
+    io.println(f"{time.seconds(3).seconds()}");
+    io.println(f"{time.minutes(2).seconds()}");
+    io.println(f"{time.hours(1).seconds()}");
 };
 ```
 ```expected
@@ -90600,9 +90600,9 @@ const io := scope "std/io";
 const time := scope "std/time";
 
 const main := fn() {
-    io.print_line(f"{time.seconds(0).seconds()}");
-    io.print_line(f"{time.seconds(-2).seconds()}");
-    io.print_line(f"{time.milliseconds(-500).seconds()}");
+    io.println(f"{time.seconds(0).seconds()}");
+    io.println(f"{time.seconds(-2).seconds()}");
+    io.println(f"{time.milliseconds(-500).seconds()}");
 };
 ```
 ```expected
@@ -90626,7 +90626,7 @@ const io := scope "std/io";
 const time := scope "std/time";
 
 const main := fn() {
-    io.print_line(f"{time.hours(2562047).seconds()}");
+    io.println(f"{time.hours(2562047).seconds()}");
 };
 ```
 ```expected
@@ -90649,7 +90649,7 @@ const time := scope "std/time";
 
 const main := fn() {
     let gap := time.EPOCH - time.EPOCH;
-    io.print_line(f"{gap.seconds()}");
+    io.println(f"{gap.seconds()}");
 };
 ```
 ```expected
@@ -90673,11 +90673,11 @@ const time := scope "std/time";
 
 const main := fn() {
     let mut simulated := sim.clock(.{ start = time.EPOCH });
-    io.print_line(f"{(simulated.now() - time.EPOCH).seconds()}");
+    io.println(f"{(simulated.now() - time.EPOCH).seconds()}");
     simulated.advance(time.minutes(2));
-    io.print_line(f"{(simulated.now() - time.EPOCH).seconds()}");
+    io.println(f"{(simulated.now() - time.EPOCH).seconds()}");
     simulated.advance(time.milliseconds(500));
-    io.print_line(f"{(simulated.now() - time.EPOCH).seconds()}");
+    io.println(f"{(simulated.now() - time.EPOCH).seconds()}");
 };
 ```
 ```expected
@@ -90700,7 +90700,7 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line(f"{context.clock.elapsed().seconds() >= 0.0}");
+    io.println(f"{context.clock.elapsed().seconds() >= 0.0}");
 };
 ```
 ```expected
@@ -90724,8 +90724,8 @@ const random := scope "std/random";
 const main := fn() {
     let first := random.draw(7, 3);
     let again := random.draw(7, 3);
-    io.print_line(f"{first == again}");
-    io.print_line(f"{random.draw(0, 0) == random.draw(0, 0)}");
+    io.println(f"{first == again}");
+    io.println(f"{random.draw(0, 0) == random.draw(0, 0)}");
 };
 ```
 ```expected
@@ -90755,10 +90755,10 @@ const main := fn() {
     let fraction: f64 = -2.5;
     let signed_zero: f64 = -0.0;
     let lanes: s32x4 = .{ -1, 2, -3, 0 };
-    io.print_line(f"{math.abs(negative)} {math.abs(zero)} {math.abs(largest)} {math.abs(below)}");
-    io.print_line(f"{math.abs(fraction)} {math.abs(signed_zero)}");
+    io.println(f"{math.abs(negative)} {math.abs(zero)} {math.abs(largest)} {math.abs(below)}");
+    io.println(f"{math.abs(fraction)} {math.abs(signed_zero)}");
     let positive := math.abs(lanes);
-    io.print_line(f"{positive.x} {positive.y} {positive.z} {positive.w}");
+    io.println(f"{positive.x} {positive.y} {positive.z} {positive.w}");
 };
 ```
 ```expected
@@ -90787,12 +90787,12 @@ const main := fn() {
     let over: s32 = 15;
     let under: s32 = -3;
     let inside: s32 = 4;
-    io.print_line(f"{math.min(low, high)} {math.max(low, high)}");
-    io.print_line(f"{math.clamp(over, 0..=10)} {math.clamp(under, 0..=10)} {math.clamp(inside, 0..=10)}");
+    io.println(f"{math.min(low, high)} {math.max(low, high)}");
+    io.println(f"{math.clamp(over, 0..=10)} {math.clamp(under, 0..=10)} {math.clamp(inside, 0..=10)}");
     let ratio: f64 = 1.5;
-    io.print_line(f"{math.clamp(ratio, 0.0..=1.0)}");
+    io.println(f"{math.clamp(ratio, 0.0..=1.0)}");
     let edge: s32 = 10;
-    io.print_line(f"{math.clamp(edge, 0..=10)}");
+    io.println(f"{math.clamp(edge, 0..=10)}");
 };
 ```
 ```expected
@@ -90821,8 +90821,8 @@ const main := fn() {
     let b: s32x4 = .{ 4, 2, 6, 7 };
     let smaller := math.min(a, b);
     let larger := math.max(a, b);
-    io.print_line(f"{smaller.x} {smaller.y} {smaller.z} {smaller.w}");
-    io.print_line(f"{larger.x} {larger.y} {larger.z} {larger.w}");
+    io.println(f"{smaller.x} {smaller.y} {smaller.z} {smaller.w}");
+    io.println(f"{larger.x} {larger.y} {larger.z} {larger.w}");
 };
 ```
 ```expected
@@ -90848,9 +90848,9 @@ const main := fn() {
     let negative: f64 = -1.0;
     let nan := math.sqrt(negative);
     let one: f64 = 1.0;
-    io.print_line(f"{nan}");
-    io.print_line(f"{math.min(one, nan)} {math.min(nan, one)}");
-    io.print_line(f"{math.max(one, nan)} {math.max(nan, one)}");
+    io.println(f"{nan}");
+    io.println(f"{math.min(one, nan)} {math.min(nan, one)}");
+    io.println(f"{math.max(one, nan)} {math.max(nan, one)}");
 };
 ```
 ```expected
@@ -90878,12 +90878,12 @@ const main := fn() {
     let two_single: f32 = 2.0;
     let sixteen: f64 = 16.0;
     let zero: f64 = 0.0;
-    io.print_line(f"{math.sqrt(two)}");
-    io.print_line(f"{math.sqrt(two_single)}");
-    io.print_line(f"{math.sqrt(sixteen)} {math.sqrt(zero)}");
+    io.println(f"{math.sqrt(two)}");
+    io.println(f"{math.sqrt(two_single)}");
+    io.println(f"{math.sqrt(sixteen)} {math.sqrt(zero)}");
     let squares: f32x4 = .{ 1, 4, 9, 16 };
     let roots := math.sqrt(squares);
-    io.print_line(f"{roots.x} {roots.y} {roots.z} {roots.w}");
+    io.println(f"{roots.x} {roots.y} {roots.z} {roots.w}");
 };
 ```
 ```expected
@@ -90910,8 +90910,8 @@ const math := scope "std/math";
 const main := fn() {
     let zero: f64 = 0.0;
     let negative_zero: f32 = -0.0;
-    io.print_line(f"{math.sin(zero)} {math.cos(zero)} {math.tan(zero)}");
-    io.print_line(f"{math.sin(negative_zero)} {math.cos(negative_zero)} {math.tan(negative_zero)}");
+    io.println(f"{math.sin(zero)} {math.cos(zero)} {math.tan(zero)}");
+    io.println(f"{math.sin(negative_zero)} {math.cos(negative_zero)} {math.tan(negative_zero)}");
 };
 ```
 ```expected
@@ -90939,8 +90939,8 @@ const main := fn() {
     let pi_single: f32 = math.pi;
     let tau_double: f64 = math.tau;
     let tau_single: f32 = math.tau;
-    io.print_line(f"{pi_double} {pi_single}");
-    io.print_line(f"{tau_double} {tau_single}");
+    io.println(f"{pi_double} {pi_single}");
+    io.println(f"{tau_double} {tau_single}");
 };
 ```
 ```expected
@@ -90965,10 +90965,10 @@ const math := scope "std/math";
 const main := fn() {
     let counts: s32x4 = .{ 1, 2, 3, 4 };
     let weights: s32x4 = .{ 5, 6, 7, 8 };
-    io.print_line(f"{math.sum(counts)} {math.dot(counts, weights)}");
+    io.println(f"{math.sum(counts)} {math.dot(counts, weights)}");
     let a: f32x3 = .{ 1, 2, 3 };
     let b: f32x3 = .{ 4, 5, 6 };
-    io.print_line(f"{math.sum(a)} {math.dot(a, b)}");
+    io.println(f"{math.sum(a)} {math.dot(a, b)}");
 };
 ```
 ```expected
@@ -90993,13 +90993,13 @@ const math := scope "std/math";
 const main := fn() {
     let tall: f32x3 = .{ 0, 5, 0 };
     let unit := math.normalize(tall);
-    io.print_line(f"{unit.x} {unit.y} {unit.z}");
+    io.println(f"{unit.x} {unit.y} {unit.z}");
     let zero: f32x3 = .{ 0, 0, 0 };
     let up: f32x3 = .{ 0, 1, 0 };
     let chosen := math.normalize_or(zero, up);
-    io.print_line(f"{chosen.x} {chosen.y} {chosen.z}");
+    io.println(f"{chosen.x} {chosen.y} {chosen.z}");
     let kept := math.normalize_or(tall, up);
-    io.print_line(f"{kept.y}");
+    io.println(f"{kept.y}");
 };
 ```
 ```expected
@@ -91024,10 +91024,10 @@ const math := scope "std/math";
 
 const main := fn() {
     let m := math.identity(f32x4x4);
-    io.print_line(f"{m[0][0]} {m[1][1]} {m[2][2]} {m[3][3]}");
-    io.print_line(f"{m[1][0]} {m[0][1]} {m[3][2]}");
+    io.println(f"{m[0][0]} {m[1][1]} {m[2][2]} {m[3][3]}");
+    io.println(f"{m[1][0]} {m[0][1]} {m[3][2]}");
     let column := m[3];
-    io.print_line(f"{column.x} {column.y} {column.z} {column.w}");
+    io.println(f"{column.x} {column.y} {column.z} {column.w}");
 };
 ```
 ```expected
@@ -91055,13 +91055,13 @@ const main := fn() {
     let step: u8 = 10;
     let small: u8 = 3;
     let four: u8 = 4;
-    io.print_line(f"{math.add_saturate(near, step)} {math.add_saturate(small, four)}");
+    io.println(f"{math.add_saturate(near, step)} {math.add_saturate(small, four)}");
     let low: s8 = -100;
     let high: s8 = 100;
-    io.print_line(f"{math.add_saturate(low, low)} {math.add_saturate(high, high)} {math.add_saturate(low, high)}");
+    io.println(f"{math.add_saturate(low, low)} {math.add_saturate(high, high)} {math.add_saturate(low, high)}");
     let top: u64 = 18446744073709551615;
     let one: u64 = 1;
-    io.print_line(f"{math.add_saturate(top, one)}");
+    io.println(f"{math.add_saturate(top, one)}");
 };
 ```
 ```expected
@@ -91088,10 +91088,10 @@ const main := fn() {
     let word: u32 = 0x11223344;
     let half: u16 = 0x0102;
     let byte: u8 = 0x12;
-    io.print_line(f"{bits.swap_bytes(word):x}");
-    io.print_line(f"{bits.swap_bytes(half)}");
-    io.print_line(f"{bits.swap_bytes(byte)}");
-    io.print_line(f"{bits.swap_bytes(bits.swap_bytes(word)) == word}");
+    io.println(f"{bits.swap_bytes(word):x}");
+    io.println(f"{bits.swap_bytes(half)}");
+    io.println(f"{bits.swap_bytes(byte)}");
+    io.println(f"{bits.swap_bytes(bits.swap_bytes(word)) == word}");
 };
 ```
 ```expected
@@ -91122,10 +91122,10 @@ const main := fn() {
     let none_set: u16 = 0;
     let all_set: u64 = 18446744073709551615;
     let empty: u64 = 0;
-    io.print_line(f"{bits.count_ones(pattern)} {bits.leading_zeros(pattern)} {bits.trailing_zeros(pattern)}");
-    io.print_line(f"{bits.leading_zeros(one)} {bits.trailing_zeros(one)} {bits.trailing_zeros(eight)}");
-    io.print_line(f"{bits.count_ones(none_set)} {bits.leading_zeros(none_set)} {bits.trailing_zeros(none_set)}");
-    io.print_line(f"{bits.count_ones(all_set)} {bits.trailing_zeros(empty)}");
+    io.println(f"{bits.count_ones(pattern)} {bits.leading_zeros(pattern)} {bits.trailing_zeros(pattern)}");
+    io.println(f"{bits.leading_zeros(one)} {bits.trailing_zeros(one)} {bits.trailing_zeros(eight)}");
+    io.println(f"{bits.count_ones(none_set)} {bits.leading_zeros(none_set)} {bits.trailing_zeros(none_set)}");
+    io.println(f"{bits.count_ones(all_set)} {bits.trailing_zeros(empty)}");
 };
 ```
 ```expected
@@ -91154,9 +91154,9 @@ const main := fn() {
     let ones := bits.count_ones(lanes);
     let leading := bits.leading_zeros(lanes);
     let trailing := bits.trailing_zeros(lanes);
-    io.print_line(f"{ones.x} {ones.y} {ones.z} {ones.w}");
-    io.print_line(f"{leading.x} {leading.y} {leading.z} {leading.w}");
-    io.print_line(f"{trailing.x} {trailing.y} {trailing.z} {trailing.w}");
+    io.println(f"{ones.x} {ones.y} {ones.z} {ones.w}");
+    io.println(f"{leading.x} {leading.y} {leading.z} {leading.w}");
+    io.println(f"{trailing.x} {trailing.y} {trailing.z} {trailing.w}");
 };
 ```
 ```expected
@@ -91184,9 +91184,9 @@ const main := fn() {
     let minus_one: s8 = -1;
     let minimum: s32 = -2147483648;
     let two: s16 = 2;
-    io.print_line(f"{bits.count_ones(math.bits(minus_one))}");
-    io.print_line(f"{bits.trailing_zeros(math.bits(minimum))} {bits.count_ones(math.bits(minimum))}");
-    io.print_line(f"{bits.leading_zeros(math.bits(two))}");
+    io.println(f"{bits.count_ones(math.bits(minus_one))}");
+    io.println(f"{bits.trailing_zeros(math.bits(minimum))} {bits.count_ones(math.bits(minimum))}");
+    io.println(f"{bits.leading_zeros(math.bits(two))}");
 };
 ```
 ```expected
@@ -91211,15 +91211,15 @@ const slice := scope "std/slice";
 
 const main := fn() {
     let mut values: u32[6] = .{ 5, 3, 9, 1, 3, 7 };
-    io.print_line(f"{slice.is_sorted(values[..])}");
+    io.println(f"{slice.is_sorted(values[..])}");
     slice.sort(values[..]);
-    io.print_line(f"{slice.is_sorted(values[..])}");
+    io.println(f"{slice.is_sorted(values[..])}");
     for value in values {
-        io.print_line(f"{value}");
+        io.println(f"{value}");
     }
     let mut others: s64[4] = .{ 4, -2, 0, -9 };
     slice.sort_unstable(others[..]);
-    io.print_line(f"{others[0]} {others[1]} {others[2]} {others[3]}");
+    io.println(f"{others[0]} {others[1]} {others[2]} {others[3]}");
 };
 ```
 ```expected
@@ -91252,11 +91252,11 @@ const main := fn() {
     let mut single: u8[1] = .{ 42 };
     let mut repeats: u8[4] = .{ 2, 2, 2, 2 };
     let mut descending: u8[3] = .{ 3, 2, 1 };
-    io.print_line(f"{slice.is_sorted(single[..])} {slice.is_sorted(repeats[..])} {slice.is_sorted(descending[..])}");
+    io.println(f"{slice.is_sorted(single[..])} {slice.is_sorted(repeats[..])} {slice.is_sorted(descending[..])}");
     slice.sort(single[..]);
     slice.sort(repeats[..]);
     slice.sort(descending[..]);
-    io.print_line(f"{single[0]} {repeats[3]} {descending[0]} {descending[2]}");
+    io.println(f"{single[0]} {repeats[3]} {descending[0]} {descending[2]}");
 };
 ```
 ```expected
@@ -91283,9 +91283,9 @@ const main := fn() {
     let b: u32[3] = .{ 1, 2, 3 };
     let c: u32[3] = .{ 1, 2, 4 };
     let d: u32[2] = .{ 1, 2 };
-    io.print_line(f"{slice.equal(a[..], b[..])}");
-    io.print_line(f"{slice.equal(a[..], c[..])}");
-    io.print_line(f"{slice.equal(a[..], d[..])}");
+    io.println(f"{slice.equal(a[..], b[..])}");
+    io.println(f"{slice.equal(a[..], c[..])}");
+    io.println(f"{slice.equal(a[..], d[..])}");
 };
 ```
 ```expected
@@ -91311,11 +91311,11 @@ const slice := scope "std/slice";
 const main := fn() {
     let mut items: u32[7] = .{ 1, 2, 3, 4, 5, 6, 7 };
     for chunk in slice.chunks_mut(items[..], 3) {
-        io.print_line(f"chunk of {chunk.count}");
+        io.println(f"chunk of {chunk.count}");
         chunk[0] = 0;
     }
     for item in items {
-        io.print_line(f"{item}");
+        io.println(f"{item}");
     }
 };
 ```
@@ -91353,8 +91353,8 @@ const main := fn() {
         chunks += 1;
         chunk[1] = 9;
     }
-    io.print_line(f"{chunks}");
-    io.print_line(f"{items[0]} {items[1]} {items[4]} {items[5]}");
+    io.println(f"{chunks}");
+    io.println(f"{items[0]} {items[1]} {items[4]} {items[5]}");
 };
 ```
 ```expected
@@ -91378,9 +91378,9 @@ const io := scope "std/io";
 const main := fn() {
     let present: ?u32 = 4;
     let missing: ?u32 = .none;
-    io.print_line(f"{present.or(7)} {missing.or(7)}");
-    io.print_line(f"{present.map(fn(value) value * 10).or(0)}");
-    io.print_line(f"{missing.map(fn(value) value * 10).or(0)}");
+    io.println(f"{present.or(7)} {missing.or(7)}");
+    io.println(f"{present.map(fn(value) value * 10).or(0)}");
+    io.println(f"{missing.map(fn(value) value * 10).or(0)}");
 };
 ```
 ```expected
@@ -91409,8 +91409,8 @@ const doubled := fn(found: ?u32) -> Result(u32, union { missing; }) {
 
 const describe := fn(outcome: Result(u32, union { missing; })) {
     switch outcome {
-        case .value(value) { io.print_line(f"value {value}"); }
-        case .error(.missing) { io.print_line("missing"); }
+        case .value(value) { io.println(f"value {value}"); }
+        case .error(.missing) { io.println("missing"); }
     }
 };
 
@@ -91445,9 +91445,9 @@ const halve := fn(value: u32) -> Result(u32, union { odd; }) {
 };
 
 const main := fn() {
-    io.print_line(f"{halve(10).map(fn(half) half + 1).or(0)}");
-    io.print_line(f"{halve(7).map(fn(half) half + 1).or(0)}");
-    io.print_line(f"{halve(0).or(99)}");
+    io.println(f"{halve(10).map(fn(half) half + 1).or(0)}");
+    io.println(f"{halve(7).map(fn(half) half + 1).or(0)}");
+    io.println(f"{halve(0).or(99)}");
 };
 ```
 ```expected
@@ -91477,14 +91477,14 @@ const main := fn() {
     slice.sort(samples[..]);
     let median := samples[2];
     let worst := math.min(samples[4], 100);
-    io.print_line(f"median {median} ms");
-    io.print_line(f"worst {worst} ms, clamped");
-    io.print_line(f"best {samples[0]} ms");
+    io.println(f"median {median} ms");
+    io.println(f"worst {worst} ms, clamped");
+    io.println(f"best {samples[0]} ms");
     let mut total: s64 = 0;
     for sample in samples {
         total += math.clamp(sample, 0..=100);
     }
-    io.print_line(f"budget used {time.milliseconds(total).seconds()} s");
+    io.println(f"budget used {time.milliseconds(total).seconds()} s");
 };
 ```
 ```expected
@@ -91513,16 +91513,16 @@ const main := fn() {
     counter.store(5, .release);
     counter.add(3, .relaxed);
     counter.subtract(1, .acquire_release);
-    io.print_line(f"{counter.load(.acquire)}");
+    io.println(f"{counter.load(.acquire)}");
     counter.and(6, .relaxed);
-    io.print_line(f"{counter.load(.sequential)}");
+    io.println(f"{counter.load(.sequential)}");
     counter.or(9, .relaxed);
-    io.print_line(f"{counter.load(.relaxed)}");
+    io.println(f"{counter.load(.relaxed)}");
     counter.xor(5, .sequential);
-    io.print_line(f"{counter.load(.relaxed)}");
+    io.println(f"{counter.load(.relaxed)}");
     counter.exchange(42, .acquire_release);
     atomic.fence(.sequential);
-    io.print_line(f"{counter.load(.acquire)}");
+    io.println(f"{counter.load(.acquire)}");
 };
 ```
 ```expected
@@ -91558,7 +91558,7 @@ const main := fn() {
     stats.served.add(3, .relaxed);
     stats.balance.store(-5, .relaxed);
     stats.balance.add(2, .relaxed);
-    io.print_line(f"{stats.served.load(.relaxed)} {stats.balance.load(.relaxed)}");
+    io.println(f"{stats.served.load(.relaxed)} {stats.balance.load(.relaxed)}");
 };
 ```
 ```expected
@@ -91604,7 +91604,7 @@ const main := fn() {
             case _ {}
         }
     }
-    io.print_line(f"queued {queue.count}, refused {refusals.load(.relaxed)}");
+    io.println(f"queued {queue.count}, refused {refusals.load(.relaxed)}");
 };
 ```
 ```expected
@@ -91626,16 +91626,16 @@ const io := scope "std/io";
 
 #program.Startup
 const starting := fn() {
-    io.print_line("startup");
+    io.println("startup");
 };
 
 #program.Shutdown
 const stopping := fn() {
-    io.print_line("shutdown");
+    io.println("shutdown");
 };
 
 const main := fn() {
-    io.print_line("main");
+    io.println("main");
 };
 ```
 ```expected
@@ -91660,16 +91660,16 @@ const app := scope "lib/app";
 
 #program.Startup
 const main_start := fn() {
-    io.print_line("startup main");
+    io.println("startup main");
 };
 
 #program.Shutdown
 const main_stop := fn() {
-    io.print_line("shutdown main");
+    io.println("shutdown main");
 };
 
 const main := fn() {
-    io.print_line(f"main runs {app.name()}");
+    io.println(f"main runs {app.name()}");
 };
 ```
 ```nya path=lib/app.nl
@@ -91680,12 +91680,12 @@ const store := scope "lib/store";
 
 #program.Startup
 const app_start := fn() {
-    io.print_line("startup app");
+    io.println("startup app");
 };
 
 #program.Shutdown
 const app_stop := fn() {
-    io.print_line("shutdown app");
+    io.println("shutdown app");
 };
 
 pub const name := fn() -> String {
@@ -91699,12 +91699,12 @@ const io := scope "std/io";
 
 #program.Startup
 const store_start := fn() {
-    io.print_line("startup store");
+    io.println("startup store");
 };
 
 #program.Shutdown
 const store_stop := fn() {
-    io.print_line("shutdown store");
+    io.println("shutdown store");
 };
 
 pub const name := fn() -> String {
@@ -91738,16 +91738,16 @@ const alpha := scope "lib/alpha";
 
 #program.Startup
 const main_start := fn() {
-    io.print_line("startup main");
+    io.println("startup main");
 };
 
 #program.Shutdown
 const main_stop := fn() {
-    io.print_line("shutdown main");
+    io.println("shutdown main");
 };
 
 const main := fn() {
-    io.print_line(f"main {zeta.value() + alpha.value()}");
+    io.println(f"main {zeta.value() + alpha.value()}");
 };
 ```
 ```nya path=lib/zeta.nl
@@ -91757,12 +91757,12 @@ const io := scope "std/io";
 
 #program.Startup
 const zeta_start := fn() {
-    io.print_line("startup zeta");
+    io.println("startup zeta");
 };
 
 #program.Shutdown
 const zeta_stop := fn() {
-    io.print_line("shutdown zeta");
+    io.println("shutdown zeta");
 };
 
 pub const value := fn() -> u32 {
@@ -91776,12 +91776,12 @@ const io := scope "std/io";
 
 #program.Startup
 const alpha_start := fn() {
-    io.print_line("startup alpha");
+    io.println("startup alpha");
 };
 
 #program.Shutdown
 const alpha_stop := fn() {
-    io.print_line("shutdown alpha");
+    io.println("shutdown alpha");
 };
 
 pub const value := fn() -> u32 {
@@ -91814,7 +91814,7 @@ const alpha := scope "lib/alpha";
 const beta := scope "lib/beta";
 
 const main := fn() {
-    io.print_line(f"main {alpha.value()} {beta.value()}");
+    io.println(f"main {alpha.value()} {beta.value()}");
 };
 ```
 ```nya path=lib/alpha.nl
@@ -91825,12 +91825,12 @@ const beta := scope "lib/beta";
 
 #program.Startup
 const alpha_start := fn() {
-    io.print_line("startup alpha");
+    io.println("startup alpha");
 };
 
 #program.Shutdown
 const alpha_stop := fn() {
-    io.print_line("shutdown alpha");
+    io.println("shutdown alpha");
 };
 
 pub const value := fn() -> u32 {
@@ -91844,12 +91844,12 @@ const io := scope "std/io";
 
 #program.Startup
 const beta_start := fn() {
-    io.print_line("startup beta");
+    io.println("startup beta");
 };
 
 #program.Shutdown
 const beta_stop := fn() {
-    io.print_line("shutdown beta");
+    io.println("shutdown beta");
 };
 
 pub const value := fn() -> u32 {
@@ -91879,12 +91879,12 @@ const io := scope "std/io";
 
 #program.Shutdown
 const stopping := fn() {
-    io.print_line("shutdown");
+    io.println("shutdown");
 };
 
 const main := fn() {
-    defer io.print_line("deferred");
-    io.print_line("main");
+    defer io.println("deferred");
+    io.println("main");
 };
 ```
 ```expected
@@ -91909,22 +91909,22 @@ const process := scope "std/process";
 
 #program.Startup
 const starting := fn() {
-    io.print_line("startup");
+    io.println("startup");
 };
 
 #program.Shutdown
 const stopping := fn() {
-    io.print_line("shutdown");
+    io.println("shutdown");
 };
 
 const finish := fn(code: u8) -> noreturn {
-    defer io.print_line("inner defer");
+    defer io.println("inner defer");
     process.exit(code);
 };
 
 const main := fn() {
-    defer io.print_line("outer defer");
-    io.print_line("main");
+    defer io.println("outer defer");
+    io.println("main");
     finish(3);
 };
 ```
@@ -91950,7 +91950,7 @@ const process := scope "std/process";
 
 #program.Shutdown
 const stopping := fn() {
-    io.print_line("shutdown");
+    io.println("shutdown");
 };
 
 const main := fn() {
@@ -91977,11 +91977,11 @@ const process := scope "std/process";
 
 #program.Shutdown
 const stopping := fn() {
-    io.print_line("shutdown");
+    io.println("shutdown");
 };
 
 const main := fn() {
-    io.print_line("leaving early");
+    io.println("leaving early");
     process.exit(0);
 };
 ```
@@ -92009,12 +92009,12 @@ const add_one := fn(value: u8) -> u8 {
 
 #program.Shutdown
 const stopping := fn() {
-    io.print_line("shutdown");
+    io.println("shutdown");
 };
 
 const main := fn() {
     let top: u8 = 255;
-    io.print_line(f"{add_one(top)}");
+    io.println(f"{add_one(top)}");
 };
 ```
 ```expected
@@ -92043,7 +92043,7 @@ const add_one := fn(value: u8) -> u8 {
 
 #program.Shutdown
 const stopping := fn() {
-    io.print_line("shutdown");
+    io.println("shutdown");
 };
 
 @crash_handler
@@ -92053,7 +92053,7 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
 
 const main := fn() {
     let top: u8 = 255;
-    io.print_line(f"{add_one(top)}");
+    io.println(f"{add_one(top)}");
 };
 ```
 ```expected
@@ -92090,12 +92090,12 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
 
 #program.Startup
 const service_start := fn() {
-    io.print_line("service up");
+    io.println("service up");
 };
 
 #program.Shutdown
 const service_stop := fn() {
-    io.print_line("service down");
+    io.println("service down");
 };
 
 const main := fn() {
@@ -92105,10 +92105,10 @@ const main := fn() {
     for job in first..=last {
         switch jobs.push(job) {
             case .error(.full) {
-                io.print_line(f"{journal.tag()} job {job} refused");
+                io.println(f"{journal.tag()} job {job} refused");
                 process.exit(75);
             }
-            case _ { io.print_line(f"{journal.tag()} job {job} queued"); }
+            case _ { io.println(f"{journal.tag()} job {job} queued"); }
         }
     }
 };
@@ -92120,12 +92120,12 @@ const io := scope "std/io";
 
 #program.Startup
 const journal_open := fn() {
-    io.print_line("journal open");
+    io.println("journal open");
 };
 
 #program.Shutdown
 const journal_close := fn() {
-    io.print_line("journal closed");
+    io.println("journal closed");
 };
 
 pub const tag := fn() -> String {
@@ -92170,7 +92170,7 @@ const io := scope "std/io";
 const rules := scope "lib/rules";
 
 const act := fn() {
-    io.print_line("acting");
+    io.println("acting");
 };
 
 const main := fn() {
@@ -92184,7 +92184,7 @@ const .{ io, iter, meta } := scope "std";
 
 @check
 const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
-    let found := checked.calls(io.print_line)
+    let found := checked.calls(io.println)
         |> iter.filter(fn(call) call.caller.name == "act")
         |> iter.map(fn(call) meta.Diagnostic.error(call.span, "rules log through `log`, never print"))
         |> iter.collect(meta.arena());
@@ -92212,7 +92212,7 @@ const io := scope "std/io";
 const main := fn() {
     let mut values: u32[3] = .{ 3, 1, 2 };
     values[..].sort();
-    io.print_line(f"{values[0]}");
+    io.println(f"{values[0]}");
 };
 ```
 ```expected
@@ -92234,7 +92234,7 @@ const inventory := scope "lib/inventory";
 
 const main := fn() {
     let bag: inventory.Bag = .{ count = 0 };
-    io.print_line(f"{bag.size()}");
+    io.println(f"{bag.size()}");
 };
 ```
 ```nya path=lib/inventory.nl
@@ -92271,7 +92271,7 @@ const inventory := scope "lib/inventory";
 const main := fn() {
     let bag := inventory.Bag.create();
     let .{ count } := bag;
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 ```
 ```nya path=lib/inventory.nl
@@ -92316,7 +92316,7 @@ const main := fn() {
         }
         total += count;
     }
-    io.print_line(f"read {total}");
+    io.println(f"read {total}");
 };
 
 #test
@@ -92344,7 +92344,7 @@ const lowest := fn(value: s32) -> s32 {
 };
 
 const main := fn() {
-    io.print_line(f"{lowest(s32.minimum)}");
+    io.println(f"{lowest(s32.minimum)}");
 };
 ```
 ```expected
@@ -92382,7 +92382,7 @@ const main := fn() {
     let mut entries: Entry[4] = .{ .{ key = 2, label = 1 }, .{ key = 1, label = 2 }, .{ key = 2, label = 3 }, .{ key = 1, label = 4 } };
     slice.sort(entries[..]);
     for entry in entries[..] {
-        io.print_line(f"{entry.key} {entry.label}");
+        io.println(f"{entry.key} {entry.label}");
     }
 };
 ```
@@ -92406,7 +92406,7 @@ const .{ bits, io } := scope "std";
 
 const main := fn() {
     let value: s32 = -1;
-    io.print_line(f"{bits.count_ones(value)}");
+    io.println(f"{bits.count_ones(value)}");
 };
 ```
 ```expected
@@ -92428,7 +92428,7 @@ const .{ io, math } := scope "std";
 const main := fn() {
     let small: u32 = 1;
     let large: u64 = 2;
-    io.print_line(f"{math.min(small, large)}");
+    io.println(f"{math.min(small, large)}");
 };
 ```
 ```expected
@@ -92450,7 +92450,7 @@ const .{ atomic, io } := scope "std";
 const main := fn() {
     let level: atomic.Atomic(f32) = .{};
     level.store(1.5, .relaxed);
-    io.print_line(f"{level.load(.relaxed)}");
+    io.println(f"{level.load(.relaxed)}");
 };
 ```
 ```expected
@@ -92476,7 +92476,7 @@ const Stats := struct {
 const main := fn() {
     let mut stats: Stats = .{};
     stats.served = .{};
-    io.print_line(f"{stats.served.load(.relaxed)}");
+    io.println(f"{stats.served.load(.relaxed)}");
 };
 ```
 ```expected
@@ -92500,7 +92500,7 @@ const main := fn() {
     counter.store(5, .release);
     counter.add(3, .relaxed);
     counter.exchange(9, .acquire_release);
-    io.print_line(f"{counter.load(.acquire)}");
+    io.println(f"{counter.load(.acquire)}");
 };
 ```
 ```expected
@@ -92520,26 +92520,26 @@ const io := scope "std/io";
 
 #program.Startup
 const first_start := fn() {
-    io.print_line("first start");
+    io.println("first start");
 };
 
 #program.Startup
 const second_start := fn() {
-    io.print_line("second start");
+    io.println("second start");
 };
 
 #program.Shutdown
 const first_stop := fn() {
-    io.print_line("first stop");
+    io.println("first stop");
 };
 
 #program.Shutdown
 const second_stop := fn() {
-    io.print_line("second stop");
+    io.println("second stop");
 };
 
 const main := fn() {
-    io.print_line("main");
+    io.println("main");
 };
 ```
 ```expected
@@ -92571,7 +92571,7 @@ const main := fn() -> Result(void, error.Error) {
         let .some(text) := line else {
             break;
         };
-        io.print_line(f"[{text}]");
+        io.println(f"[{text}]");
     }
 };
 
@@ -92620,7 +92620,7 @@ const .{ error, io, process } := scope "std";
 
 const main := fn() -> Result(void, error.Error) {
     let result := process.run(.{ "echo", "hi" }, .{})!;
-    io.print_line(f"exit {result.exit_code}, output {result.output.count} bytes");
+    io.println(f"exit {result.exit_code}, output {result.output.count} bytes");
 };
 ```
 ```expected
@@ -92652,7 +92652,7 @@ const main := fn() {
     let unit := generator.unit(f64);
     let mut first := random.create(.{ seed = 9 });
     let mut second := random.create(.{ seed = 9 });
-    io.print_line(f"{in_range} {unit >= 0.0 and unit < 1.0} {first.next(u64) == second.next(u64)}");
+    io.println(f"{in_range} {unit >= 0.0 and unit < 1.0} {first.next(u64) == second.next(u64)}");
 };
 ```
 ```expected
@@ -92673,8 +92673,8 @@ const .{ io, slice } := scope "std";
 
 const report := fn(values: Slice(*u32), key: u32) {
     switch slice.search(values, key) {
-        case .value(found) { io.print_line(f"found {key} at {found}"); }
-        case .error(insertion) { io.print_line(f"insert {key} at {insertion}"); }
+        case .value(found) { io.println(f"found {key} at {found}"); }
+        case .error(insertion) { io.println(f"insert {key} at {insertion}"); }
     }
 };
 
@@ -92685,7 +92685,7 @@ const main := fn() {
     let .some((last, rest)) := slice.split_last(values[..]) else {
         return;
     };
-    io.print_line(f"last {*last}, {rest.count} before it");
+    io.println(f"last {*last}, {rest.count} before it");
 };
 ```
 ```expected
@@ -92710,15 +92710,15 @@ const .{ atomic, io } := scope "std";
 
 const attempt := fn(counter: *atomic.Atomic(u64), expected: u64, desired: u64) {
     switch counter.compare_exchange(expected, desired, .sequential) {
-        case .value(previous) { io.print_line(f"swapped from {previous}"); }
-        case .error(current) { io.print_line(f"held {current}"); }
+        case .value(previous) { io.println(f"swapped from {previous}"); }
+        case .error(current) { io.println(f"held {current}"); }
     }
 };
 
 const main := fn() {
     let counter: atomic.Atomic(u64) = .{};
     let old := counter.exchange(5, .sequential);
-    io.print_line(f"exchanged from {old}");
+    io.println(f"exchanged from {old}");
     attempt(&counter, 5, 9);
     attempt(&counter, 5, 1);
 };
@@ -92745,7 +92745,7 @@ const .{ atomic, io } := scope "std";
 
 const main := fn() {
     let slot: atomic.Atomic(?*u64) = .{};
-    io.print_line(f"{slot.load(.acquire) is .none}");
+    io.println(f"{slot.load(.acquire) is .none}");
 };
 ```
 ```expected
@@ -92816,8 +92816,8 @@ const main := fn() {
     let camera: Camera = .{ view_projection = .{ .{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 }, .{ 10, 20, 30, 1 } } };
     let vertex: Vertex = .{ position = .{ 1, 2, 3 }, normal = .{ 0, 0, 1 }, color = .{ 1, 0.5, 0.25, 1 } };
     let out := mesh_vertex(vertex, &camera);
-    io.print_line(f"{out.position.x} {out.position.y} {out.position.z} {out.position.w}");
-    io.print_line(f"{out.normal.z} {out.color.y} {out.color.z}");
+    io.println(f"{out.position.x} {out.position.y} {out.position.z} {out.position.w}");
+    io.println(f"{out.normal.z} {out.color.y} {out.color.z}");
 };
 ```
 ```expected
@@ -92867,7 +92867,7 @@ const main := fn() {
     };
     for corner in corners {
         let out := scaled_vertex(corner, &camera);
-        io.print_line(f"{out.position.x} {out.position.y} {out.position.z} {out.position.w}");
+        io.println(f"{out.position.x} {out.position.y} {out.position.z} {out.position.w}");
     }
 };
 ```
@@ -92905,8 +92905,8 @@ const plain_vertex := fn(vertex: Vertex) -> VertexOut {
 const PLAIN_VERTEX_SPIRV := gpu.spirv(plain_vertex);
 
 const main := fn() {
-    io.print_line(f"{PLAIN_VERTEX_SPIRV.count % 4 == 0}");
-    io.print_line(f"{PLAIN_VERTEX_SPIRV.count >= 20}");
+    io.println(f"{PLAIN_VERTEX_SPIRV.count % 4 == 0}");
+    io.println(f"{PLAIN_VERTEX_SPIRV.count >= 20}");
 };
 ```
 ```expected
@@ -92950,9 +92950,9 @@ const main := fn() {
     let away: FragmentIn = .{ position = .{ 0, 0, 0, 1 }, normal = .{ 0, 0, -1 }, color = .{ 1, 0.5, 0.25, 1 } };
     let lit := lit_fragment(facing);
     let dark := lit_fragment(away);
-    io.print_line(f"{lit.color.x} {lit.color.y} {lit.color.z} {lit.color.w}");
-    io.print_line(f"{dark.color.x} {dark.color.w}");
-    io.print_line(f"{LIT_FRAGMENT_SPIRV.count % 4 == 0}");
+    io.println(f"{lit.color.x} {lit.color.y} {lit.color.z} {lit.color.w}");
+    io.println(f"{dark.color.x} {dark.color.w}");
+    io.println(f"{LIT_FRAGMENT_SPIRV.count % 4 == 0}");
 };
 ```
 ```expected
@@ -93141,7 +93141,7 @@ const main := fn() {
     let levels: u32[5] = .{ 8, 6, 7, 1, 1001 };
     for level in levels {
         let out := regions_vertex(.{ level = level });
-        io.print_line(f"{level}: {out.level}");
+        io.println(f"{level}: {out.level}");
     }
 };
 ```
@@ -93185,7 +93185,7 @@ const main := fn() {
     let values: f32[4] = .{ 2.25, 16, 0, 1.5 };
     for value in values {
         let out := float_vertex(.{ value = value });
-        io.print_line(f"{out.root} {out.mixed}");
+        io.println(f"{out.root} {out.mixed}");
     }
 };
 ```
@@ -93331,8 +93331,8 @@ const doubled_vertex := fn(input: Input) -> Output {
 };
 
 const main := fn() {
-    io.print_line(f"{factorial(10)}");
-    io.print_line(f"{doubled_vertex(.{ level = 21 }).level}");
+    io.println(f"{factorial(10)}");
+    io.println(f"{doubled_vertex(.{ level = 21 }).level}");
 };
 ```
 ```expected
@@ -93488,7 +93488,7 @@ const tint_fragment := fn(input: FragmentIn, @gpu.uniform(0) tint: *Tint) -> Fra
 const main := fn() {
     let tint: Tint = .{ scale = .{ 0.5, 1, 2, 1 } };
     let out := tint_fragment(.{ color = .{ 1, 1, 1, 1 } }, &tint);
-    io.print_line(f"{out.color.x} {out.color.y} {out.color.z} {out.color.w}");
+    io.println(f"{out.color.x} {out.color.y} {out.color.z} {out.color.w}");
 };
 ```
 ```expected
@@ -93621,7 +93621,7 @@ const doubled_compute := fn(@gpu.invocation id: u32x3, @gpu.storage(0) values: S
 
 const trap_report := fn(bytes: Slice(*u8)) {
     if let .some(trap) := gpu.trap_read(doubled_compute, bytes) {
-        io.print_line(f"{trap.kind:?} at {trap.site.file}:{trap.site.line} in lane {trap.lane.x}");
+        io.println(f"{trap.kind:?} at {trap.site.file}:{trap.site.line} in lane {trap.lane.x}");
     }
 };
 
@@ -93953,7 +93953,7 @@ const LightHost := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(LightBlock)} {meta.size_of(LightBuffer)} {meta.size_of(LightHost)}");
+    io.println(f"{meta.size_of(LightBlock)} {meta.size_of(LightBuffer)} {meta.size_of(LightHost)}");
 };
 ```
 ```expected
@@ -93988,7 +93988,7 @@ const WeightsHost := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(WeightsBlock)} {meta.size_of(WeightsBuffer)} {meta.size_of(WeightsHost)}");
+    io.println(f"{meta.size_of(WeightsBlock)} {meta.size_of(WeightsBuffer)} {meta.size_of(WeightsHost)}");
 };
 ```
 ```expected
@@ -94026,7 +94026,7 @@ const PairHost := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(PairBlock)} {meta.size_of(PairBuffer)} {meta.size_of(PairHost)}");
+    io.println(f"{meta.size_of(PairBlock)} {meta.size_of(PairBuffer)} {meta.size_of(PairHost)}");
 };
 ```
 ```expected
@@ -94067,7 +94067,7 @@ const UvHost := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(UvBlock)} {meta.size_of(UvBuffer)} {meta.size_of(UvHost)}");
+    io.println(f"{meta.size_of(UvBlock)} {meta.size_of(UvBuffer)} {meta.size_of(UvHost)}");
 };
 ```
 ```expected
@@ -94111,7 +94111,7 @@ const SpotHost := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(SpotBlock)} {meta.size_of(SpotBuffer)} {meta.size_of(SpotHost)}");
+    io.println(f"{meta.size_of(SpotBlock)} {meta.size_of(SpotBuffer)} {meta.size_of(SpotHost)}");
 };
 ```
 ```expected
@@ -94152,7 +94152,7 @@ const CameraHost := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.size_of(CameraBlock)} {meta.size_of(CameraBuffer)} {meta.size_of(CameraHost)}");
+    io.println(f"{meta.size_of(CameraBlock)} {meta.size_of(CameraBuffer)} {meta.size_of(CameraHost)}");
 };
 ```
 ```expected
@@ -94184,8 +94184,8 @@ const WeightsBlock := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.type_info(LightBlock).size} {meta.type_info(LightBlock).fields.count}");
-    io.print_line(f"{meta.type_info(WeightsBlock).size}");
+    io.println(f"{meta.type_info(LightBlock).size} {meta.type_info(LightBlock).fields.count}");
+    io.println(f"{meta.type_info(WeightsBlock).size}");
 };
 ```
 ```expected
@@ -94231,10 +94231,10 @@ const diffuse_fragment := fn(input: FragmentIn, @gpu.uniform(0) light: *Light) -
 const main := fn() {
     let light: Light = .{ direction = .{ 0, 0, 1 }, intensity = 2, color = .{ 1, 0.5, 0.25, 1 } };
     let normals: f32x3[3] = .{ .{ 0, 0, 1 }, .{ 0, 0.5, 0.5 }, .{ 0, 0, -1 } };
-    io.print_line(f"light block: {meta.size_of(Light)} bytes");
+    io.println(f"light block: {meta.size_of(Light)} bytes");
     for normal in normals {
         let out := diffuse_fragment(.{ normal = normal }, &light);
-        io.print_line(f"{out.color.x} {out.color.y} {out.color.z} {out.color.w}");
+        io.println(f"{out.color.x} {out.color.y} {out.color.z} {out.color.w}");
     }
 };
 ```
@@ -94515,7 +94515,7 @@ const main := fn() {
     let fade: Fade = .{ amount = 0.25 };
     let between := flat_vertex(.{ position = .{ 1, 2, 3 }, color = .{ 4, 2, 1, 1 } });
     let out := fade_fragment(between, &fade);
-    io.print_line(f"{between.position.w} {out.color.x} {out.color.y} {out.color.z} {out.color.w}");
+    io.println(f"{between.position.w} {out.color.x} {out.color.y} {out.color.z} {out.color.w}");
 };
 ```
 ```expected
@@ -94626,7 +94626,7 @@ const arithmetic_vertex := fn(pair: Pair) -> Arithmetic {
 
 const show := fn(left: s32, right: s32) {
     let out := arithmetic_vertex(.{ left = left, right = right });
-    io.print_line(f"{out.sum} {out.difference} {out.quotient} {out.remainder}");
+    io.println(f"{out.sum} {out.difference} {out.quotient} {out.remainder}");
 };
 
 const main := fn() {
@@ -94678,7 +94678,7 @@ const main := fn() {
     let lefts: s32[4] = .{ 7, -5, 0, 2147483647 };
     for left in lefts {
         let out := division_vertex(.{ left = left, right = 0 });
-        io.print_line(f"{left} / 0 = {out.quotient} rem {out.remainder}");
+        io.println(f"{left} / 0 = {out.quotient} rem {out.remainder}");
     }
 };
 ```
@@ -94721,7 +94721,7 @@ const division_vertex := fn(pair: Pair) -> Division {
 
 const main := fn() {
     let out := division_vertex(.{ left = s32.minimum, right = -1 });
-    io.print_line(f"{out.quotient} {out.remainder} {out.sum}");
+    io.println(f"{out.quotient} {out.remainder} {out.sum}");
 };
 ```
 ```expected
@@ -94767,7 +94767,7 @@ const unsigned_vertex := fn(pair: Pair) -> UnsignedResults {
 
 const show := fn(left: u32, right: u32) {
     let out := unsigned_vertex(.{ left = left, right = right });
-    io.print_line(f"{out.product} {out.difference} {out.quotient} {out.remainder}");
+    io.println(f"{out.product} {out.difference} {out.quotient} {out.remainder}");
 };
 
 const main := fn() {
@@ -94820,9 +94820,9 @@ const BY_ZERO := arithmetic_vertex(.{ left = -9, right = 0 });
 
 const main := fn() {
     let at_run_time := arithmetic_vertex(.{ left = 2147483647, right = 1 });
-    io.print_line(f"{WRAPPED.sum} {WRAPPED.quotient}");
-    io.print_line(f"{BY_ZERO.sum} {BY_ZERO.quotient}");
-    io.print_line(f"{at_run_time.sum == WRAPPED.sum}");
+    io.println(f"{WRAPPED.sum} {WRAPPED.quotient}");
+    io.println(f"{BY_ZERO.sum} {BY_ZERO.quotient}");
+    io.println(f"{at_run_time.sum == WRAPPED.sum}");
 };
 ```
 ```expected
@@ -94865,7 +94865,7 @@ const host_sum := fn(left: s32, right: s32) -> s32 {
 
 const main := fn() {
     let wrapped := sum_vertex(.{ left = 2147483647, right = 1 }).sum;
-    io.print_line(f"{host_sum(wrapped, -1)}");
+    io.println(f"{host_sum(wrapped, -1)}");
 };
 ```
 ```expected
@@ -95102,8 +95102,8 @@ const weight_vertex := fn(input: Input) -> Output {
 };
 
 const main := fn() {
-    io.print_line(f"{weight_vertex(.{ shade = 3 }).weight}");
-    io.print_line(f"{weight_vertex(.{ shade = 4 }).weight}");
+    io.println(f"{weight_vertex(.{ shade = 3 }).weight}");
+    io.println(f"{weight_vertex(.{ shade = 4 }).weight}");
 };
 ```
 ```expected
@@ -95132,7 +95132,7 @@ const WeightsBlock := struct {
 };
 
 const main := fn() {
-    io.print_line(f"{meta.type_info(WeightsBlock).size}");
+    io.println(f"{meta.type_info(WeightsBlock).size}");
 };
 ```
 ```expected
@@ -95216,7 +95216,7 @@ const plain_vertex := fn(vertex: Vertex) -> VertexOut {
 const PLAIN_VERTEX_SPIRV := gpu.spirv(plain_vertex);
 
 const main := fn() {
-    io.print_line(f"{PLAIN_VERTEX_SPIRV[0]} {PLAIN_VERTEX_SPIRV[1]} {PLAIN_VERTEX_SPIRV[2]} {PLAIN_VERTEX_SPIRV[3]}");
+    io.println(f"{PLAIN_VERTEX_SPIRV[0]} {PLAIN_VERTEX_SPIRV[1]} {PLAIN_VERTEX_SPIRV[2]} {PLAIN_VERTEX_SPIRV[3]}");
 };
 ```
 ```expected
@@ -95306,7 +95306,7 @@ const main := fn() {
     while count < bound limit iterations 8 {
         count += 1;
     }
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 ```
 ```expected
@@ -95343,7 +95343,7 @@ const halve_vertex := fn(sample: Sample) -> Halved {
 const main := fn() {
     let smallest_normal: f32 = 1.17549435e-38;
     let half := halve_vertex(.{ value = smallest_normal }).half;
-    io.print_line(f"{half > 0} {half * 2 == smallest_normal}");
+    io.println(f"{half > 0} {half * 2 == smallest_normal}");
 };
 ```
 ```expected
@@ -95379,8 +95379,8 @@ const shift_vertex := fn(input: Input) -> Output {
 };
 
 const main := fn() {
-    io.print_line(f"{shift_vertex(.{ value = 1, count = 31 }).shifted}");
-    io.print_line(f"{shift_vertex(.{ value = 1, count = 32 }).shifted}");
+    io.println(f"{shift_vertex(.{ value = 1, count = 31 }).shifted}");
+    io.println(f"{shift_vertex(.{ value = 1, count = 32 }).shifted}");
 };
 ```
 ```expected
@@ -95410,7 +95410,7 @@ const Light := struct {
 
 const main := fn() {
     let info := meta.type_info(Light);
-    io.print_line(f"{info.fields[0].offset} {info.fields[1].offset} {info.size}");
+    io.println(f"{info.fields[0].offset} {info.fields[1].offset} {info.size}");
 };
 ```
 ```expected
@@ -95452,8 +95452,8 @@ const palette_fragment := fn(input: FragmentIn, @gpu.uniform(0) tint: *Tint, @gp
 const INFO := gpu.shader_info(palette_fragment);
 
 const main := fn() {
-    io.print_line(f"{INFO.uniform_buffer_count} {INFO.storage_buffer_count} {INFO.sampler_count} {INFO.storage_texture_count}");
-    io.print_line(f"{INFO.bindings.count}");
+    io.println(f"{INFO.uniform_buffer_count} {INFO.storage_buffer_count} {INFO.sampler_count} {INFO.storage_texture_count}");
+    io.println(f"{INFO.bindings.count}");
 };
 ```
 ```expected
@@ -95492,12 +95492,12 @@ const Command.check := fn(command: *Command, target: meta.Declaration) -> Slice(
 
 #Command.{ name = "hello", summary = "say hello" }
 const command_hello := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 #Command.{ name = "bye" }
 const command_bye := fn() {
-    io.print_line("goodbye");
+    io.println("goodbye");
 };
 
 const COMMANDS := meta.tagged(Command);
@@ -95514,13 +95514,13 @@ const command_run := fn(name: String) -> b8 {
 
 const main := fn() {
     if not command_run("hello") {
-        io.print_line("unknown command: hello");
+        io.println("unknown command: hello");
     }
     if not command_run("bye") {
-        io.print_line("unknown command: bye");
+        io.println("unknown command: bye");
     }
     if not command_run("help") {
-        io.print_line("unknown command: help");
+        io.println("unknown command: help");
     }
 };
 ```
@@ -95559,15 +95559,15 @@ const Command.check := fn(command: *Command, target: meta.Declaration) -> Slice(
 
 #Command.{ name = "quit", summary = "leave the program" }
 const command_quit := fn() {
-    io.print_line("quitting");
+    io.println("quitting");
 };
 
 const COMMANDS := meta.tagged(Command);
 
 const main := fn() {
     unroll for command in COMMANDS {
-        io.print_line(command.tag.name);
-        io.print_line(command.tag.summary);
+        io.println(command.tag.name);
+        io.println(command.tag.summary);
     }
 };
 ```
@@ -95701,7 +95701,7 @@ const tools := scope "lib/tools";
 
 #Command.{ name = "hello" }
 const command_hello := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 
 const EVERY_COMMAND := meta.tagged(Command);
@@ -95710,8 +95710,8 @@ const MAIN_COMMANDS := meta.tagged_in(meta.module(), Command);
 const main := fn() {
     tools.command_version();
     command_hello();
-    io.print_line(f"{EVERY_COMMAND.count} in the program");
-    io.print_line(f"{MAIN_COMMANDS.count} in main");
+    io.println(f"{EVERY_COMMAND.count} in the program");
+    io.println(f"{MAIN_COMMANDS.count} in main");
 };
 ```
 ```nya path=lib/command.nl
@@ -95731,7 +95731,7 @@ const .{ Command } := scope "lib/command";
 
 #Command.{ name = "version", summary = "print the version" }
 pub const command_version := fn() {
-    io.print_line("tools 1");
+    io.println("tools 1");
 };
 ```
 ```expected
@@ -95775,7 +95775,7 @@ const JOBS := meta.tagged(Job);
 const main := fn() {
     let count := JOBS.count;
     if count == 3 {
-        io.print_line("3 jobs scheduled");
+        io.println("3 jobs scheduled");
     }
     let mut shortest: u32 = 86400;
     unroll for job in JOBS {
@@ -95784,7 +95784,7 @@ const main := fn() {
         }
     }
     if shortest == 60 {
-        io.print_line("shortest period: 60 s");
+        io.println("shortest period: 60 s");
     }
 };
 ```
@@ -95866,10 +95866,10 @@ const main := fn() {
     let mut settings: Settings = .{ volume = 1.5 };
     Settings.clamp(&mut settings);
     if settings.volume == 1 {
-        io.print_line("volume clamped to 1");
+        io.println("volume clamped to 1");
     }
     if not settings.fullscreen {
-        io.print_line("fullscreen untouched");
+        io.println("fullscreen untouched");
     }
 };
 ```
@@ -95900,12 +95900,12 @@ const Command := struct {
 
 #Command.{ name = "version", summary = "a builtin" }
 const _ := fn() {
-    io.print_line("version 1");
+    io.println("version 1");
 };
 
 #Command.{ name = "license", summary = "a builtin" }
 const _ := fn() {
-    io.print_line("license: zlib");
+    io.println("license: zlib");
 };
 
 const COMMANDS := meta.tagged(Command);
@@ -95950,12 +95950,12 @@ const Command := struct {
 
 #Command.{ name = "version", summary = "first" }
 const _ := fn() {
-    io.print_line("one");
+    io.println("one");
 };
 
 #Command.{ name = "version", summary = "second" }
 const _ := fn() {
-    io.print_line("two");
+    io.println("two");
 };
 
 const main := fn() {};
@@ -95977,7 +95977,7 @@ scope main;
 const io := scope "std/io";
 
 const _ := fn() {
-    io.print_line("nobody calls me");
+    io.println("nobody calls me");
 };
 
 const main := fn() {};
@@ -96009,13 +96009,13 @@ const frame_end := fn() {
 
 const main := fn() {
     if context.counters.frames == 0 {
-        io.print_line("starts at 0");
+        io.println("starts at 0");
     }
     frame_end();
     frame_end();
     frame_end();
     if context.counters.frames == 3 {
-        io.print_line("3 frames");
+        io.println("3 frames");
     }
 };
 ```
@@ -96049,10 +96049,10 @@ const main := fn() {
     score.point_add();
     score.point_add();
     if context.counters.frames == 1 {
-        io.print_line("1 frame");
+        io.println("1 frame");
     }
     if context.score.points == 2 {
-        io.print_line("2 points");
+        io.println("2 points");
     }
 };
 ```
@@ -96106,10 +96106,10 @@ const TESTS := meta.tagged_in(meta.module(), testing.Test);
 
 const main := fn() {
     if TESTS.count == 2 {
-        io.print_line("2 tests");
+        io.println("2 tests");
     }
     if helper() == 7 {
-        io.print_line("helper is not a test");
+        io.println("helper is not a test");
     }
 };
 ```
@@ -96162,8 +96162,8 @@ const PostPublic := meta.struct_make(
 
 const main := fn() {
     let post: PostPublic = .{ title = "nya ships", votes = 42 };
-    io.print_line(f"{post.title}: {post.votes} votes");
-    io.print_line(f"{meta.fields(PostPublic).count} public fields of {meta.fields(Post).count}");
+    io.println(f"{post.title}: {post.votes} votes");
+    io.println(f"{meta.fields(PostPublic).count} public fields of {meta.fields(Post).count}");
 };
 ```
 ```expected
@@ -96236,9 +96236,9 @@ const RangedSettings := meta.struct_make(
 );
 
 const main := fn() {
-    io.print_line(f"{meta.fields(RangedSettings).count} ranged fields");
+    io.println(f"{meta.fields(RangedSettings).count} ranged fields");
     unroll for field in meta.fields(RangedSettings) {
-        io.print_line(field.name);
+        io.println(field.name);
     }
 };
 ```
@@ -96314,9 +96314,9 @@ const column_name := fn(field: meta.Field(Post)) -> String {
 };
 
 const main := fn() {
-    io.print_line(column_name(.votes));
-    io.print_line(column_name(.created));
-    io.print_line(f"{meta.values(meta.Field(Post)).count} columns");
+    io.println(column_name(.votes));
+    io.println(column_name(.created));
+    io.println(f"{meta.values(meta.Field(Post)).count} columns");
 };
 ```
 ```expected
@@ -96342,7 +96342,7 @@ const .{ io, meta } := scope "std";
 const Marker := struct {};
 
 const main := fn() {
-    io.print_line(f"{meta.values(meta.Field(Marker)).count} {meta.size_of(meta.Field(Marker))}");
+    io.println(f"{meta.values(meta.Field(Marker)).count} {meta.size_of(meta.Field(Marker))}");
 };
 ```
 ```expected
@@ -96379,9 +96379,9 @@ const describe := fn(key: SortKey) {
         direction = "descending";
     }
     if key.field == .votes {
-        io.print_line(f"by votes, {direction}");
+        io.println(f"by votes, {direction}");
     } else {
-        io.print_line(f"by title, {direction}");
+        io.println(f"by title, {direction}");
     }
 };
 
@@ -96422,13 +96422,13 @@ const column_name := fn(field: meta.Field(Post)) -> String {
 };
 
 const main := fn() {
-    io.print_line(column_name(.vots));
+    io.println(column_name(.vots));
 };
 ```
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:18:31
+- error main.nl:18:28
 ```
 
 ### A field of another type is not a field of this one
@@ -96491,7 +96491,7 @@ const column_name := fn(field: meta.Field(Post)) -> String {
 };
 
 const main := fn() {
-    io.print_line(column_name(.title));
+    io.println(column_name(.title));
 };
 ```
 ```expected
@@ -96564,9 +96564,9 @@ const WindowConfig := struct {
 const CONFIG := serde.nc_parse(WindowConfig, file.embed("window.nc"), meta.arena())!;
 
 const main := fn() {
-    io.print_line(f"{CONFIG.title}: {CONFIG.window_width}x{CONFIG.window_height}");
+    io.println(f"{CONFIG.title}: {CONFIG.window_width}x{CONFIG.window_height}");
     if CONFIG.vsync {
-        io.print_line("vsync on");
+        io.println("vsync on");
     }
 };
 ```
@@ -96605,7 +96605,7 @@ const Limits := struct {
 const LIMITS := serde.nc_parse(Limits, file.embed("limits.nc"), meta.arena())!;
 
 const main := fn() {
-    io.print_line(f"{LIMITS.players_max} players, {LIMITS.rounds} rounds");
+    io.println(f"{LIMITS.players_max} players, {LIMITS.rounds} rounds");
 };
 ```
 ```nc path=limits.nc
@@ -96649,10 +96649,10 @@ const DISPLAY := serde.nc_parse(Display, file.embed("display.nc"), meta.arena())
 
 const main := fn() {
     switch DISPLAY.mode {
-        case .windowed { io.print_line("windowed"); }
-        case .fullscreen { io.print_line("fullscreen"); }
+        case .windowed { io.println("windowed"); }
+        case .fullscreen { io.println("fullscreen"); }
     }
-    io.print_line(f"{DISPLAY.size.width} by {DISPLAY.size.height}");
+    io.println(f"{DISPLAY.size.width} by {DISPLAY.size.height}");
 };
 ```
 ```nc path=display.nc
@@ -96690,9 +96690,9 @@ const MonsterKind := struct {
 const MONSTERS := serde.nc_parse(Slice(*MonsterKind), file.embed("assets/monsters.nc"), meta.arena())!;
 
 const main := fn() {
-    io.print_line(f"{MONSTERS.count} monster kinds");
+    io.println(f"{MONSTERS.count} monster kinds");
     for monster in MONSTERS {
-        io.print_line(f"{monster.name} of the {monster.faction}: {monster.health} health, {monster.damage}");
+        io.println(f"{monster.name} of the {monster.faction}: {monster.health} health, {monster.damage}");
     }
 };
 ```
@@ -96731,7 +96731,7 @@ const PARSED := serde.nc_parse(WindowConfig, file.embed("window.nc"), meta.arena
 
 const main := fn() {
     if PARSED is .error(.missing_field(_)) {
-        io.print_line("rejected: a field is missing");
+        io.println("rejected: a field is missing");
     }
 };
 ```
@@ -96765,7 +96765,7 @@ const PARSED := serde.nc_parse(Audio, file.embed("audio.nc"), meta.arena());
 
 const main := fn() {
     if PARSED is .error(.missing_field(_)) {
-        io.print_line("rejected: muted is missing");
+        io.println("rejected: muted is missing");
     }
 };
 ```
@@ -96799,7 +96799,7 @@ const PARSED := serde.nc_parse(WindowConfig, file.embed("window.nc"), meta.arena
 
 const main := fn() {
     if PARSED is .error(.unknown_field(_)) {
-        io.print_line("rejected: an unknown field");
+        io.println("rejected: an unknown field");
     }
 };
 ```
@@ -96835,7 +96835,7 @@ const PARSED := serde.nc_parse(WindowConfig, file.embed("window.nc"), meta.arena
 
 const main := fn() {
     if PARSED is .error(.type_differs(_)) {
-        io.print_line("rejected: window_width is not a u64");
+        io.println("rejected: window_width is not a u64");
     }
 };
 ```
@@ -96869,7 +96869,7 @@ const WITH_SCOPE := serde.nc_parse(Window, file.embed("scoped.nc"), meta.arena()
 const COMPUTED := serde.nc_parse(Window, file.embed("computed.nc"), meta.arena())!;
 
 const main := fn() {
-    io.print_line(f"{WITH_SCOPE is .error(_)} {COMPUTED.width}");
+    io.println(f"{WITH_SCOPE is .error(_)} {COMPUTED.width}");
 };
 ```
 ```nc path=scoped.nc
@@ -96910,9 +96910,9 @@ const main := fn() {
     let options := cli.parse(Options);
     for _ in 0..options.count {
         if options.loud {
-            io.print_line(f"HELLO, {options.name}!");
+            io.println(f"HELLO, {options.name}!");
         } else {
-            io.print_line(f"hello, {options.name}");
+            io.println(f"hello, {options.name}");
         }
     }
 };
@@ -96949,9 +96949,9 @@ const main := fn() {
     let options := cli.parse(Options);
     for _ in 0..options.count {
         if options.loud {
-            io.print_line(f"HELLO, {options.name}!");
+            io.println(f"HELLO, {options.name}!");
         } else {
-            io.print_line(f"hello, {options.name}");
+            io.println(f"hello, {options.name}");
         }
     }
 };
@@ -96984,9 +96984,9 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     if options.loud {
-        io.print_line(f"HELLO, {options.name}!");
+        io.println(f"HELLO, {options.name}!");
     } else {
-        io.print_line(f"hello, {options.name}");
+        io.println(f"hello, {options.name}");
     }
 };
 ```
@@ -97018,15 +97018,15 @@ const Options := struct {
 
 const greeter := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 
 const main := fn() {
     let result := testing.main(greeter, .{ arguments = .{ "-name", "nya", "-loud" } });
-    io.print_line(f"exit {result.exit_code}");
-    io.print_line(f"{result.output.count} bytes on standard output");
+    io.println(f"exit {result.exit_code}");
+    io.println(f"{result.output.count} bytes on standard output");
     if result.error_output.count > 0 {
-        io.print_line("usage on standard error");
+        io.println("usage on standard error");
     }
 };
 ```
@@ -97060,15 +97060,15 @@ const Options := struct {
 
 const greeter := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 
 const main := fn() {
     let result := testing.main(greeter, .{ arguments = .{ "-count", "3" } });
-    io.print_line(f"exit {result.exit_code}");
-    io.print_line(f"{result.output.count} bytes on standard output");
+    io.println(f"exit {result.exit_code}");
+    io.println(f"{result.output.count} bytes on standard output");
     if result.error_output.count > 0 {
-        io.print_line("usage on standard error");
+        io.println("usage on standard error");
     }
 };
 ```
@@ -97100,15 +97100,15 @@ const Options := struct {
 
 const greeter := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 
 const main := fn() {
     let result := testing.main(greeter, .{ arguments = .{ "-nmae", "nya" } });
-    io.print_line(f"exit {result.exit_code}");
-    io.print_line(f"{result.output.count} bytes on standard output");
+    io.println(f"exit {result.exit_code}");
+    io.println(f"{result.output.count} bytes on standard output");
     if result.error_output.count > 0 {
-        io.print_line("usage on standard error");
+        io.println("usage on standard error");
     }
 };
 ```
@@ -97142,13 +97142,13 @@ const Options := struct {
 
 const greeter := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 
 const main := fn() {
     let result := testing.main(greeter, .{ arguments = .{ "-na", "nya" } });
-    io.print_line(f"exit {result.exit_code}");
-    io.print_line(f"{result.output.count} bytes on standard output");
+    io.println(f"exit {result.exit_code}");
+    io.println(f"{result.output.count} bytes on standard output");
 };
 ```
 ```expected
@@ -97180,7 +97180,7 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     for _ in 0..options.count {
-        io.print_line(f"hello, {options.name}");
+        io.println(f"hello, {options.name}");
     }
 };
 ```
@@ -97212,14 +97212,14 @@ const Options := struct {
 
 const greeter := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 
 const main := fn() {
     let checked := testing.main(greeter, .{ arguments = .{ "-/cuont", "5", "-name", "nya" } });
-    io.print_line(f"misspelt: exit {checked.exit_code}");
+    io.println(f"misspelt: exit {checked.exit_code}");
     let ignored := testing.main(greeter, .{ arguments = .{ "-/count", "5", "-name", "nya" } });
-    io.print_line(f"valid: exit {ignored.exit_code}");
+    io.println(f"valid: exit {ignored.exit_code}");
 };
 ```
 ```expected
@@ -97251,16 +97251,16 @@ const Options := struct {
 
 const greeter := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 
 const main := fn() {
     let result := testing.main(greeter, .{ arguments = .{ "-help" } });
-    io.print_line(f"exit {result.exit_code}");
+    io.println(f"exit {result.exit_code}");
     if result.output.count > 0 {
-        io.print_line("usage on standard output");
+        io.println("usage on standard output");
     }
-    io.print_line(f"{result.error_output.count} bytes on standard error");
+    io.println(f"{result.error_output.count} bytes on standard error");
 };
 ```
 ```expected
@@ -97294,7 +97294,7 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     for word in options.words {
-        io.print_line(f"{options.prefix} {word}");
+        io.println(f"{options.prefix} {word}");
     }
 };
 ```
@@ -97329,9 +97329,9 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     for word in options.words {
-        io.print_line(f"{options.prefix} {word}");
+        io.println(f"{options.prefix} {word}");
     }
-    io.print_line(f"{options.words.count} words");
+    io.println(f"{options.words.count} words");
 };
 ```
 ```expected
@@ -97362,9 +97362,9 @@ const Options := struct {
 
 const main := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"totalling {options.path}");
+    io.println(f"totalling {options.path}");
     if options.verbose {
-        io.print_line("verbose");
+        io.println("verbose");
     }
 };
 ```
@@ -97396,14 +97396,14 @@ const Options := struct {
 
 const totaller := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"totalling {options.path}");
+    io.println(f"totalling {options.path}");
 };
 
 const main := fn() {
     let missing := testing.main(totaller, .{ arguments = .{} });
-    io.print_line(f"no path: exit {missing.exit_code}");
+    io.println(f"no path: exit {missing.exit_code}");
     let given := testing.main(totaller, .{ arguments = .{ "numbers.txt" } });
-    io.print_line(f"a path: exit {given.exit_code}");
+    io.println(f"a path: exit {given.exit_code}");
 };
 ```
 ```expected
@@ -97432,9 +97432,9 @@ const Options := struct {
 
 const main := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"{options.label.count} labels");
+    io.println(f"{options.label.count} labels");
     for label in options.label {
-        io.print_line(label);
+        io.println(label);
     }
 };
 ```
@@ -97467,9 +97467,9 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     if cli.given(&options, .count) {
-        io.print_line(f"count given: {options.count}");
+        io.println(f"count given: {options.count}");
     } else {
-        io.print_line(f"count default: {options.count}");
+        io.println(f"count default: {options.count}");
     }
 };
 ```
@@ -97499,9 +97499,9 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     if cli.given(&options, .count) {
-        io.print_line(f"count given: {options.count}");
+        io.println(f"count given: {options.count}");
     } else {
-        io.print_line(f"count default: {options.count}");
+        io.println(f"count default: {options.count}");
     }
 };
 ```
@@ -97543,10 +97543,10 @@ const main := fn() {
             for value in add.values {
                 total += value;
             }
-            io.print_line(f"sum: {total}");
+            io.println(f"sum: {total}");
         }
         case .greet(greet) {
-            io.print_line(f"hello, {greet.name}");
+            io.println(f"hello, {greet.name}");
         }
     }
 };
@@ -97589,10 +97589,10 @@ const main := fn() {
             for value in add.values {
                 total += value;
             }
-            io.print_line(f"sum: {total}");
+            io.println(f"sum: {total}");
         }
         case .greet(greet) {
-            io.print_line(f"hello, {greet.name}");
+            io.println(f"hello, {greet.name}");
         }
     }
 };
@@ -97631,15 +97631,15 @@ const Action := union {
 const tool := fn() {
     let action := cli.parse(Action);
     switch action {
-        case .add(_) { io.print_line("add"); }
-        case .greet(_) { io.print_line("greet"); }
+        case .add(_) { io.println("add"); }
+        case .greet(_) { io.println("greet"); }
     }
 };
 
 const main := fn() {
     let result := testing.main(tool, .{ arguments = .{ "gret", "-name", "nya" } });
-    io.print_line(f"exit {result.exit_code}");
-    io.print_line(f"{result.output.count} bytes on standard output");
+    io.println(f"exit {result.exit_code}");
+    io.println(f"{result.output.count} bytes on standard output");
 };
 ```
 ```expected
@@ -97669,7 +97669,7 @@ const Options := struct {
 const main := fn() {
     let options := cli.parse(Options);
     if options.help {
-        io.print_line("help");
+        io.println("help");
     }
 };
 ```
@@ -97698,7 +97698,7 @@ const Options := struct {
 
 const main := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"{options.port}");
+    io.println(f"{options.port}");
 };
 ```
 ```expected
@@ -97724,7 +97724,7 @@ const Options := struct {
 
 const main := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 ```
 ```expected
@@ -97752,12 +97752,12 @@ const Options := struct {
 
 const main := fn() {
     switch cli.parse_from(Options, .{ "-name", "nya", "-count", "2" }) {
-        case .value(options) { io.print_line(f"{options.name} x{options.count}"); }
-        case .error(_) { io.print_line("usage error"); }
+        case .value(options) { io.println(f"{options.name} x{options.count}"); }
+        case .error(_) { io.println("usage error"); }
     }
     switch cli.parse_from(Options, .{ "-count", "2" }) {
-        case .value(options) { io.print_line(f"{options.name} x{options.count}"); }
-        case .error(.usage(_)) { io.print_line("usage error: no name"); }
+        case .value(options) { io.println(f"{options.name} x{options.count}"); }
+        case .error(.usage(_)) { io.println("usage error: no name"); }
     }
 };
 ```
@@ -97788,13 +97788,13 @@ const Options := struct {
 
 const greeter := fn() -> Result(void, union { usage: cli.Usage; }) {
     let options := cli.parse_from(Options, .{ "-nmae", "nya" })!;
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 
 const main := fn() {
     let result := testing.main(greeter, .{ arguments = .{} });
-    io.print_line(f"exit {result.exit_code}");
-    io.print_line(f"{result.output.count} bytes on standard output");
+    io.println(f"exit {result.exit_code}");
+    io.println(f"{result.output.count} bytes on standard output");
 };
 ```
 ```expected
@@ -97834,7 +97834,7 @@ const JOBS := meta.tagged(Job);
 
 const main := fn() {
     unroll for job in JOBS {
-        io.print_line(job.tag.name);
+        io.println(job.tag.name);
     }
 };
 ```
@@ -97866,16 +97866,16 @@ const Options := struct {
 
 const greeter := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"count {options.count}");
+    io.println(f"count {options.count}");
 };
 
 const main := fn() {
     let word := testing.main(greeter, .{ arguments = .{ "-count", "abc" } });
-    io.print_line(f"not a number: exit {word.exit_code}");
+    io.println(f"not a number: exit {word.exit_code}");
     let overflow := testing.main(greeter, .{ arguments = .{ "-count", "4294967296" } });
-    io.print_line(f"too large: exit {overflow.exit_code}");
+    io.println(f"too large: exit {overflow.exit_code}");
     let fits := testing.main(greeter, .{ arguments = .{ "-count", "4294967295" } });
-    io.print_line(f"fits: exit {fits.exit_code}");
+    io.println(f"fits: exit {fits.exit_code}");
 };
 ```
 ```expected
@@ -97908,15 +97908,15 @@ const Options := struct {
 const lister := fn() {
     let options := cli.parse(Options);
     for word in options.words {
-        io.print_line(word);
+        io.println(word);
     }
 };
 
 const main := fn() {
     let empty := testing.main(lister, .{ arguments = .{} });
-    io.print_line(f"no words: exit {empty.exit_code}");
+    io.println(f"no words: exit {empty.exit_code}");
     let given := testing.main(lister, .{ arguments = .{ "alpha" } });
-    io.print_line(f"one word: exit {given.exit_code}");
+    io.println(f"one word: exit {given.exit_code}");
 };
 ```
 ```expected
@@ -97947,8 +97947,8 @@ const main := fn() {
     let page := html"<p>{name}</p>";
     let items: String[2] = .{ "tea", "a<b" };
     let list := html.each(items[..], item_render);
-    io.print_line(f"{page}");
-    io.print_line(f"{list}");
+    io.println(f"{page}");
+    io.println(f"{list}");
 };
 ```
 ```expected
@@ -98004,7 +98004,7 @@ const QUIT := meta.declaration(command_quit);
 const QUIT_TAGS := meta.tags(*QUIT[0]);
 
 const main := fn() {
-    io.print_line(f"{QUIT.count} {QUIT_TAGS.count}");
+    io.println(f"{QUIT.count} {QUIT_TAGS.count}");
 };
 ```
 ```expected
@@ -98058,7 +98058,7 @@ const commands := meta.scope_make(.{ ("quit", command_quit) });
 const TAGGED := meta.tagged_in(commands, Command);
 
 const main := fn() {
-    io.print_line(f"{TAGGED.count} {TAGGED[0].tag.name}");
+    io.println(f"{TAGGED.count} {TAGGED[0].tag.name}");
 };
 ```
 ```expected
@@ -98084,7 +98084,7 @@ const tags := scope "tags";
 const EXPORTED := meta.tagged(tags.Exported);
 
 const main := fn() {
-    io.print_line(f"{EXPORTED.count} {EXPORTED[0].tag.symbol}");
+    io.println(f"{EXPORTED.count} {EXPORTED[0].tag.symbol}");
 };
 ```
 ```nya path=tags.nl
@@ -98136,7 +98136,7 @@ const main := fn() {
     let axis: Axis = .y;
     let coordinate: Coordinate = .x(3);
     let status: Status = .busy;
-    io.print_line(f"{direction == .south} {axis == .y} {coordinate is .x(3)} {status is .busy}");
+    io.println(f"{direction == .south} {axis == .y} {coordinate is .x(3)} {status is .busy}");
 };
 ```
 ```expected
@@ -98226,9 +98226,9 @@ const Point := struct {
 
 const main := fn() -> Result(void, error.Error) {
     let point := serde.json_parse(Point, "{\"x\": 3, \"y\": 4}", context.allocator)!;
-    io.print_line(f"{point.x} {point.y}");
+    io.println(f"{point.x} {point.y}");
     if serde.json_parse(Point, "{\"x\": 3, \"y\": 4, \"z\": 5}", context.allocator) is .error(.unknown_field(_)) {
-        io.print_line("rejected: an unknown field");
+        io.println("rejected: an unknown field");
     }
 };
 ```
@@ -98260,7 +98260,7 @@ const Options := struct {
 
 const main := fn() {
     let options := cli.parse(Options);
-    io.print_line(f"hello, {options.name}");
+    io.println(f"hello, {options.name}");
 };
 
 #test

@@ -32,8 +32,8 @@ fn an_aggregate_read_from_storage_is_returned_passed_and_bound() {
         const field := fn(named: Named) -> String {\n    return named.text;\n};\n\n\
         const field_of_slot := fn(named: Named) -> String {\n    let mut held := named;\n    \
         let text := held.text;\n    return slot(held.text);\n};\n\n\
-        const main := fn() {\n    io.print_line(slot(\"slot\"));\n    io.print_line(passed(\"passed\"));\n    \
-        io.print_line(bound(\"bound\"));\n};\n";
+        const main := fn() {\n    io.println(slot(\"slot\"));\n    io.println(passed(\"passed\"));\n    \
+        io.println(bound(\"bound\"));\n};\n";
     let module = program_module(&database_with(source), "lower_aggregate_reads");
     assert_eq!(module_verify(&module), Ok(()));
     let output = module_run(module);

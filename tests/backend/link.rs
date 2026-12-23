@@ -616,18 +616,18 @@ fn r197_a_dead_branch_and_an_unreached_function_cost_nothing_in_the_executable()
 const .{ build, io } := scope \"std\";
 
 const main := fn() {
-    io.print_line(\"live\");
+    io.println(\"live\");
     if build.target.os == .windows {
         console_attach();
     }
 };
 
 const console_attach := fn() {
-    io.print_line(\"attached a windows console\");
+    io.println(\"attached a windows console\");
 };
 
 const subsystem_unused := fn() {
-    io.print_line(\"a subsystem nothing calls\");
+    io.println(\"a subsystem nothing calls\");
 };
 ";
     let without = b"scope main;
@@ -635,7 +635,7 @@ const subsystem_unused := fn() {
 const .{ build, io } := scope \"std\";
 
 const main := fn() {
-    io.print_line(\"live\");
+    io.println(\"live\");
     // The other build's dead branch
     // stood on these
     // three lines.

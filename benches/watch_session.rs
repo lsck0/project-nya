@@ -39,10 +39,10 @@ const main := fn() {
         if current != printed {
             printed = current;
             if current == 1 {
-                io.print_line(\"generation 1\");
+                io.println(\"generation 1\");
             }
             if current == 2 {
-                io.print_line(\"generation 2\");
+                io.println(\"generation 2\");
                 break;
             }
         }

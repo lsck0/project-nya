@@ -667,10 +667,10 @@ const found_print := fn(found: ?*u8) {
     switch found {
         case .some(character) {
             if *character == 98 {
-                io.print_line(\"b\");
+                io.println(\"b\");
             }
         }
-        case .none { io.print_line(\"none\"); }
+        case .none { io.println(\"none\"); }
     }
 };
 
@@ -698,8 +698,8 @@ const dlsym: fn(handle: ?*u8, name: *u8) -> ?c_fn(value: s32) -> s32;
 
 const found_print := fn(found: ?c_fn(value: s32) -> s32) {
     switch found {
-        case .some(_) { io.print_line(\"some\"); }
-        case .none { io.print_line(\"none\"); }
+        case .some(_) { io.println(\"some\"); }
+        case .none { io.println(\"none\"); }
     }
 };
 
@@ -738,8 +738,8 @@ const COMPILED_WALK: Walk = meta.zero(Walk);
 
 const none_print := fn(target: ?*u32) {
     switch target {
-        case .some(_) { io.print_line(\"some\"); }
-        case .none { io.print_line(\"none\"); }
+        case .some(_) { io.println(\"some\"); }
+        case .none { io.println(\"none\"); }
     }
 };
 
@@ -789,13 +789,13 @@ const main := fn() {
     let before := order_code(meta.address_order(&first, &second));
     let again := order_code(meta.address_order(&first, &second));
     if before == again {
-        io.print_line(\"fixed\");
+        io.println(\"fixed\");
     }
     if before != 2 {
-        io.print_line(\"ordered\");
+        io.println(\"ordered\");
     }
     if meta.same(&first, &second) == false {
-        io.print_line(\"distinct\");
+        io.println(\"distinct\");
     }
 };
 ";
@@ -826,24 +826,24 @@ const Settings := struct {
 
 const limit_print := fn(bound: ?u32) {
     switch bound {
-        case .some(_) { io.print_line(\"some\"); }
-        case .none { io.print_line(\"none\"); }
+        case .some(_) { io.println(\"some\"); }
+        case .none { io.println(\"none\"); }
     }
 };
 
 const fill := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
     let settings := memory.push_slice(Settings, 2)!;
     if settings[1].volume == 7 {
-        io.print_line(\"volume 7\");
+        io.println(\"volume 7\");
     }
     if settings[1].muted {
-        io.print_line(\"muted\");
+        io.println(\"muted\");
     }
     let limits := memory.push_slice(?u32, 3)!;
     limit_print(limits[2]);
     let counts := memory.push_slice(u64, 4)!;
     if counts[3] == 0 {
-        io.print_line(\"zero\");
+        io.println(\"zero\");
     }
 };
 
@@ -853,11 +853,11 @@ const main := fn() {
             let mut memory := created;
             defer memory.destroy();
             switch fill(&mut memory) {
-                case .value(_) { io.print_line(\"filled\"); }
-                case .error(_) { io.print_line(\"out of memory\"); }
+                case .value(_) { io.println(\"filled\"); }
+                case .error(_) { io.println(\"out of memory\"); }
             }
         }
-        case .error(_) { io.print_line(\"no reservation\"); }
+        case .error(_) { io.println(\"no reservation\"); }
     }
 };
 ";
@@ -889,7 +889,7 @@ const PATTERN: u8[4] = .{ 0xaa, 0xaa, 0xaa, 0xaa };
 const compare := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
     let slots := memory.push_uninitialized(u8, 4)!;
     if memcmp(slots.start, &PATTERN[0], 4) == 0 {
-        io.print_line(\"0xaa\");
+        io.println(\"0xaa\");
     }
 };
 
@@ -899,11 +899,11 @@ const main := fn() {
             let mut memory := created;
             defer memory.destroy();
             switch compare(&mut memory) {
-                case .value(_) { io.print_line(\"compared\"); }
-                case .error(_) { io.print_line(\"out of memory\"); }
+                case .value(_) { io.println(\"compared\"); }
+                case .error(_) { io.println(\"out of memory\"); }
             }
         }
-        case .error(_) { io.print_line(\"no reservation\"); }
+        case .error(_) { io.println(\"no reservation\"); }
     }
 };
 ";
@@ -931,7 +931,7 @@ const main := fn() {
     let mut ready: b8 = false;
     let filled := memset(&mut ready, 2, 1);
     if *filled {
-        io.print_line(\"read\");
+        io.println(\"read\");
     }
 };
 ";
@@ -968,8 +968,8 @@ const main := fn() {
     let mut mode: Mode = .idle;
     let filled := memset(&mut mode, 7, 1);
     switch *filled {
-        case .idle { io.print_line(\"idle\"); }
-        case .running { io.print_line(\"running\"); }
+        case .idle { io.println(\"idle\"); }
+        case .running { io.println(\"running\"); }
     }
 };
 ";
@@ -992,8 +992,8 @@ const main := fn() {
     let mut shape: Shape = .circle(1);
     let filled := memset(&mut shape, 255, meta.size_of(Shape));
     switch *filled {
-        case .circle(_) { io.print_line(\"circle\"); }
-        case .square(_) { io.print_line(\"square\"); }
+        case .circle(_) { io.println(\"circle\"); }
+        case .square(_) { io.println(\"square\"); }
     }
 };
 ";
@@ -1012,7 +1012,7 @@ const main := fn() {
     let mut letter: char = 'a';
     let copied := memcpy(&mut letter, &SURROGATE, 4);
     if *copied == 'a' {
-        io.print_line(\"a\");
+        io.println(\"a\");
     }
 };
 ";
@@ -1035,7 +1035,7 @@ const main := fn() {
     let filled := memset(&mut slot, 0, 4);
     let read := *filled;
     if read.index == 3 {
-        io.print_line(\"3\");
+        io.println(\"3\");
     }
 };
 ";
@@ -1087,7 +1087,7 @@ const arena := scope \"std/arena\";
 const flag_read := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
     let flags := memory.push_uninitialized(b8, 1)!;
     if flags[0] {
-        io.print_line(\"set\");
+        io.println(\"set\");
     }
 };
 
@@ -1097,11 +1097,11 @@ const main := fn() {
             let mut memory := created;
             defer memory.destroy();
             switch flag_read(&mut memory) {
-                case .value(_) { io.print_line(\"read\"); }
-                case .error(_) { io.print_line(\"out of memory\"); }
+                case .value(_) { io.println(\"read\"); }
+                case .error(_) { io.println(\"out of memory\"); }
             }
         }
-        case .error(_) { io.print_line(\"no reservation\"); }
+        case .error(_) { io.println(\"no reservation\"); }
     }
 };
 ";
@@ -1144,7 +1144,7 @@ const element_step := fn(first: *u32, index: u64) -> u32 {
 const main := fn() {
     let items: u32[4] = .{ 1, 2, 3, 4 };
     if element_step(&items[0], 3) == 4 {
-        io.print_line(\"4\");
+        io.println(\"4\");
     }
 };
 ";
@@ -1176,11 +1176,11 @@ const main := fn() {
             let first: *u8 = &NAME[0];
             let copied := memcpy(slot, &first, 8);
             if c_pointer_read(copied) == 110 {
-                io.print_line(\"n\");
+                io.println(\"n\");
             }
             free(slot);
         }
-        case .none { io.print_line(\"none\"); }
+        case .none { io.println(\"none\"); }
     }
 };
 ";
@@ -1248,9 +1248,9 @@ const record := fn(digits: *mut u64, digit: u64) {
 
 const report := fn(passed: b8, name: String) {
     if passed {
-        io.print_line(name);
+        io.println(name);
     } else {
-        io.print_line(\"wrong\");
+        io.println(\"wrong\");
     }
 };
 
@@ -1364,8 +1364,8 @@ const increment := fn(value: u8) -> u8 {
 };
 
 const main := fn() {
-    defer io.print_line(\"deferred\");
-    io.print_line(\"body\");
+    defer io.println(\"deferred\");
+    io.println(\"body\");
     let next := increment(255);
 };
 ";
@@ -1384,9 +1384,9 @@ const overflow := fn(value: u8) {
 };
 
 const main := fn() {
-    defer io.print_line(\"earlier defer\");
+    defer io.println(\"earlier defer\");
     defer overflow(255);
-    io.print_line(\"body\");
+    io.println(\"body\");
 };
 ";
 
@@ -1415,9 +1415,9 @@ const Outcome.is_failure := fn(outcome: *Outcome) -> b8 {
 };
 
 const attempt := fn(fail: b8) -> Outcome {
-    defer(.error) io.print_line(\"error defer\");
-    defer(.success) io.print_line(\"success defer\");
-    defer io.print_line(\"plain defer\");
+    defer(.error) io.println(\"error defer\");
+    defer(.success) io.println(\"success defer\");
+    defer io.println(\"plain defer\");
     return .{ failed = fail };
 };
 
@@ -1448,9 +1448,9 @@ const Walk := struct {
 
 const report := fn(passed: b8, name: String) {
     if passed {
-        io.print_line(name);
+        io.println(name);
     } else {
-        io.print_line(\"wrong\");
+        io.println(\"wrong\");
     }
 };
 
@@ -1521,7 +1521,7 @@ const odd := fn(count: u64, steps: u64) -> u64 {
 
 const main := fn() {
     if even(COUNT, 0) == COUNT {
-        io.print_line(\"tail cycle\");
+        io.println(\"tail cycle\");
     }
 };
 ";
@@ -1551,9 +1551,9 @@ const twice := fn(value: u64) -> u64 {
 };
 
 const announce := fn(value: u64) {
-    defer io.print_line(\"announced\");
+    defer io.println(\"announced\");
     if twice(value) == 4 {
-        io.print_line(\"four\");
+        io.println(\"four\");
     }
 };
 
@@ -1650,11 +1650,11 @@ const main := fn() {
     let step: u8 = 55;
     let fits := add(base, step);
     assert fits == 255;
-    io.print_line(\"fits\");
+    io.println(\"fits\");
     let one: u8 = 1;
     let over := add(fits, one);
     assert over == 0;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -1671,11 +1671,11 @@ const main := fn() {
     let factor: s64 = -2;
     let fits := scale(big, factor);
     assert fits == -9223372036854775808;
-    io.print_line(\"fits\");
+    io.println(\"fits\");
     let flip: s64 = -1;
     let over := scale(fits, flip);
     assert over == fits;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -1715,13 +1715,13 @@ const main := fn() {
     let low: s32 = -2147483648;
     let lanes: u32x4 = .{ 2147483647, 2147483648, 1, 2 };
     assert wrapped(top, low, lanes);
-    io.print_line(\"wrapped\");
+    io.println(\"wrapped\");
     let fitting: u32x4 = .{ 1, 2, 3, 4 };
     assert doubled(fitting) == .{ 2, 4, 6, 8 };
-    io.print_line(\"doubled\");
+    io.println(\"doubled\");
     let over: u32x4 = .{ 1, 2147483648, 4294967295, 3 };
     assert doubled(over) == fitting;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -1753,9 +1753,9 @@ const main := fn() {
     assert checked_sum(small[..]) == 10;
     let large: u32[4] = .{ 4294967295, 2, 3, 4 };
     assert math.sum_wrap(large[..]) == 8;
-    io.print_line(\"wrapped\");
+    io.println(\"wrapped\");
     assert checked_sum(large[..]) == 8;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -1841,7 +1841,7 @@ const main := fn() {
     let nothing: f64 = 0.0;
     assert nothing ~= 5e-16;
     assert not (nothing ~= 2e-15);
-    io.print_line(\"floats agree\");
+    io.println(\"floats agree\");
 };
 ";
 
@@ -1931,7 +1931,7 @@ const main := fn() {
     let nothing: f64 = 0.0;
     assert not math.close(nothing, 1e-300, .{ absolute = 0.0, relative = 0.5 });
     assert math.close(nothing, 1e-300, .{ absolute = 1e-299, relative = 0.0 });
-    io.print_line(\"library agrees\");
+    io.println(\"library agrees\");
 };
 ";
 
@@ -1994,10 +1994,10 @@ const main := fn() {
     let signed_index: s32 = 2;
     let wide_index: u64 = 3;
     assert numerators[byte_index] == 9 and numerators[signed_index] == 10 and numerators[wide_index] == 31;
-    io.print_line(\"lanes agree\");
+    io.println(\"lanes agree\");
     let zero_lane: u32x4 = .{ 1, 0, 0, 3 };
     assert divided(ones, zero_lane) == ones;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -2028,10 +2028,10 @@ const main := fn() {
     let count: u8 = 4;
     assert numerators << count == .{ 112, 144, 160, 496 };
     assert (numerators >> count) == .{ 0, 0, 0, 1 };
-    io.print_line(\"shifts agree\");
+    io.println(\"shifts agree\");
     let too_far: u32x4 = .{ 1, 40, 32, 3 };
     assert shifted(ones, too_far) == ones;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -2081,10 +2081,10 @@ const main := fn() {
     assert zero_at(meta.bytes(&m), 12) and zero_at(meta.bytes(&m), 28) and zero_at(meta.bytes(&m), 44);
     let last: u64 = 3;
     assert lane(position, last) == 9;
-    io.print_line(\"fourth lanes zero\");
+    io.println(\"fourth lanes zero\");
     let past: u64 = 4;
     assert lane(position, past) == 9;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -2125,10 +2125,10 @@ const main := fn() {
     moved[1][0] = 9;
     assert moved[1] == .{ 9, 4 };
     assert moved != m;
-    io.print_line(\"matrices agree\");
+    io.println(\"matrices agree\");
     let past: u64 = 2;
     assert column(m, past) == v;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -2163,10 +2163,10 @@ const main := fn() {
     let tenth: f32 = 0.1;
     let half: f16 = convert.round_nearest(f16, tenth);
     assert convert.exact(f32, half) == 0.0999755859375;
-    io.print_line(\"fits\");
+    io.println(\"fits\");
     let over: u128 = 18446744073709551616;
     assert square(over) == 0;
-    io.print_line(\"not reached\");
+    io.println(\"not reached\");
 };
 ";
 
@@ -2188,7 +2188,7 @@ const process := scope \"std/process\";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(trap.message);
+    io.println(trap.message);
     process.exit(101);
 };
 ";
@@ -2245,10 +2245,10 @@ const report := fn(result: Result(u32, union { overflow; }), expected: u32) {
     switch result {
         case .value(value) {
             assert value == expected;
-            io.print_line(\"value\");
+            io.println(\"value\");
         }
         case .error(.overflow) {
-            io.print_line(\"overflow\");
+            io.println(\"overflow\");
         }
     }
 };
@@ -2299,7 +2299,7 @@ const main := fn() {
     assert blended(a, a, c) == .{ 1.5, 4.5, 9.5, 16.5 };
     let x: f64 = 3.0;
     assert fast(x, x, 1.0) == 10.0;
-    io.print_line(\"floats\");
+    io.println(\"floats\");
 };
 ";
 
@@ -2438,18 +2438,18 @@ const OPERATIONS: Slice(*registry.Entry(fn(value: u64) -> u64)) = .{
 const main := fn() {
     if let .some(entry) := OPERATIONS.find(\"square\") {
         if entry.function(7) == 49 {
-            io.print_line(\"square 49\");
+            io.println(\"square 49\");
         }
     }
     if let .some(entry) := OPERATIONS.find(\"double\") {
         if entry.function(7) == 14 {
-            io.print_line(\"double 14\");
+            io.println(\"double 14\");
         }
     }
     if let .some(_) := OPERATIONS.find(\"cube\") {
-        io.print_line(\"cube found\");
+        io.println(\"cube found\");
     } else {
-        io.print_line(\"cube missing\");
+        io.println(\"cube missing\");
     }
 };
 ";
@@ -3169,9 +3169,9 @@ const main := fn() {
     let values: s32[4] = .{ 1, 2, 3, 4 };
     let inside := at(values[..], 3);
     assert inside == 0;
-    io.print_line(\"inside\");
+    io.println(\"inside\");
     let past := at(values[..], 4);
-    io.print_line(\"after\");
+    io.println(\"after\");
 };
 ";
 
@@ -3705,9 +3705,9 @@ limit calls 1
 
 const main := fn() {
     let first := setup();
-    io.print_line("once");
+    io.println("once");
     let second := setup();
-    io.print_line("twice");
+    io.println("twice");
 };
 "#;
     let run = source_run("r067_limit_calls", source.as_bytes());
@@ -3727,7 +3727,7 @@ const meta := scope "std/meta";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(trap.message);
+    io.println(trap.message);
     exit(101);
 };
 
@@ -3742,9 +3742,9 @@ limit depth 3
 
 const main := fn() {
     let three := descend(abs(-2));
-    io.print_line("three live calls");
+    io.println("three live calls");
     let four := descend(abs(-3));
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#;
     let run = source_run("r067_limit_depth", source.as_bytes());
@@ -3765,7 +3765,7 @@ const meta := scope "std/meta";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(trap.message);
+    io.println(trap.message);
     exit(101);
 };
 
@@ -3782,9 +3782,9 @@ const rounds := fn(count: s32) -> s32 {
 
 const main := fn() {
     let three := rounds(abs(-3));
-    io.print_line("three rounds");
+    io.println("three rounds");
     let four := rounds(abs(-4));
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#;
 
@@ -3817,14 +3817,14 @@ const Score := distinct s32 requires value <= 10;
 
 const main := fn() {
     switch convert.checked(Score, abs(-11)) {
-        case .some(score) { io.print_line("some"); }
-        case .none { io.print_line("none"); }
+        case .some(score) { io.println("some"); }
+        case .none { io.println("none"); }
     }
     let six := Score.(abs(-6));
     let seven := Score.(abs(-7));
-    io.print_line("six and seven");
+    io.println("six and seven");
     let sum := six + seven;
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#;
     let run = source_run("r154_predicate", source.as_bytes());
@@ -3856,12 +3856,12 @@ const main := fn() {
     let four := Score.(Raw.(abs(-4)));
     let six := Score.(Raw.(abs(-6)));
     switch four.doubled() {
-        case .some(eight) { io.print_line("some"); }
-        case .none { io.print_line("none"); }
+        case .some(eight) { io.println("some"); }
+        case .none { io.println("none"); }
     }
     switch six.doubled() {
-        case .some(twelve) { io.print_line("some"); }
-        case .none { io.print_line("none"); }
+        case .some(twelve) { io.println("some"); }
+        case .none { io.println("none"); }
     }
 };
 "#;
@@ -3894,9 +3894,9 @@ const Score := distinct Raw requires value <= 10;
 
 const report := fn(doubled: Result(Score, union { negative; predicate; })) {
     switch doubled {
-        case .value(score) { io.print_line("value"); }
-        case .error(.negative) { io.print_line("negative"); }
-        case .error(.predicate) { io.print_line("predicate"); }
+        case .value(score) { io.println("value"); }
+        case .error(.negative) { io.println("negative"); }
+        case .error(.predicate) { io.println("predicate"); }
     }
 };
 
@@ -3939,11 +3939,11 @@ const main := fn() {
         stock.count = abs(-9);
         stock.count = abs(-2);
     }
-    io.print_line("the block kept the clause");
+    io.println("the block kept the clause");
     restock(&mut stock, abs(-1));
-    io.print_line("the call kept the clause");
+    io.println("the call kept the clause");
     restock(&mut stock, abs(-5));
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#;
     let run = source_run("r240_struct_clause", source.as_bytes());
@@ -3966,9 +3966,9 @@ const io := scope "std/io";
 const main := fn() {
     let mut health: s32 = 100 requires health <= 100;
     health = abs(-50);
-    io.print_line("fifty");
+    io.println("fifty");
     health = abs(-150);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#;
     let run = source_run("r240_variable_clause", source.as_bytes());
@@ -3992,9 +3992,9 @@ const Stock := struct {
 const main := fn() {
     let mut stock: Stock = .{ count = 1, capacity = 4 };
     stock.count = abs(-3);
-    io.print_line("three kept the clause");
+    io.println("three kept the clause");
     stock.count = abs(-9);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#;
     let run = source_run("r240_struct_statement", source.as_bytes());
@@ -4025,9 +4025,9 @@ requires total < 10
 
 const main := fn() {
     let six := doubled(abs(-3));
-    io.print_line("six");
+    io.println("six");
     let twelve := doubled(abs(-6));
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#,
             "six\n",
@@ -4049,9 +4049,9 @@ requires budget <= 10
 
 const main := fn() {
     let four := spend(1, abs(-5));
-    io.print_line("given budget");
+    io.println("given budget");
     let nineteen := spend(1);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#,
             "given budget\n",
@@ -4072,9 +4072,9 @@ const heal := fn(target: *mut s32, amount: s32) {
 const main := fn() {
     let mut health: s32 = 100 requires health <= 100;
     heal(&mut health, abs(-50));
-    io.print_line("fifty");
+    io.println("fifty");
     heal(&mut health, abs(-150));
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#,
             "fifty\n",
@@ -4100,7 +4100,7 @@ const meta := scope "std/meta";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(trap.message);
+    io.println(trap.message);
     exit(101);
 };
 
@@ -4112,9 +4112,9 @@ requires low <= high and high < 100
 
 const main := fn() {
     let fine := between(1, abs(-5));
-    io.print_line("entered");
+    io.println("entered");
     let broken := between(abs(-200), abs(-150));
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#;
     let run = source_run("r240_entry_order", source.as_bytes());
@@ -4143,7 +4143,7 @@ const meta := scope "std/meta";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(trap.message);
+    io.println(trap.message);
     exit(101);
 };
 
@@ -4155,9 +4155,9 @@ requires first + second < ceiling
 
 const main := fn() {
     let fine := bounded(abs(-1), abs(-2), 10);
-    io.print_line("entered");
+    io.println("entered");
     let broken := bounded(abs(-2000000000), abs(-2000000000), 10);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#;
 
@@ -4211,7 +4211,7 @@ const main := fn() {
     let mut health: s32 = 100 requires health <= 100;
     health = abs(-150);
     assert health <= 100;
-    io.print_line("past the clause and the assert");
+    io.println("past the clause and the assert");
 };
 "#,
         ),
@@ -4227,7 +4227,7 @@ const Score := distinct s32 requires value <= 10;
 
 const main := fn() {
     let score := Score.(abs(-11));
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#,
         ),
@@ -4242,10 +4242,10 @@ const hot := scope "src/hot";
 
 const main := fn() {
     hot.overfill(abs(-150));
-    io.print_line("the hot module kept no clause");
+    io.println("the hot module kept no clause");
     let mut health: s32 = 100 requires health <= 100;
     health = abs(-150);
-    io.print_line("unreachable");
+    io.println("unreachable");
 };
 "#,
         ),
@@ -4410,6 +4410,17 @@ fn hello_lowers_verifies_and_prints_hello() {
     let output = module_run(module);
     assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.stdout, HELLO_OUTPUT);
+}
+
+#[test]
+fn print_writes_its_text_with_no_newline_and_println_ends_the_line() {
+    let source = b"scope main;\n\nconst io := scope \"std/io\";\n\n\
+        const main := fn() {\n    io.print(\"a\");\n    io.print(\"b\");\n    io.println(\"c\");\n};\n";
+    let module = program_module(&database_with(source), "lower_print");
+    assert_eq!(module_verify(&module), Ok(()));
+    let output = module_run(module);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"abc\n");
 }
 
 /// A name of an import that does not parse is the error type without a diagnostic, so each function here checks clean.

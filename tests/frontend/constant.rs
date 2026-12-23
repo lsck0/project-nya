@@ -243,7 +243,7 @@ const main := fn() {
         mixed = mixed ^ LETTERS[index];
     }
     if LETTERS.count == 16 and mixed == 0x20 {
-        io.print_line(\"letters\");
+        io.println(\"letters\");
     }
 };
 ";
@@ -281,7 +281,7 @@ const marks_local := fn() -> u32 {
 
 const main := fn() {
     if marks_mixed(MARKS) == 4 and marks_local() == 3 {
-        io.print_line(\"marks\");
+        io.println(\"marks\");
     }
 };
 ";
@@ -467,7 +467,7 @@ const main := fn() {
         large = large ^ RECORDS[index].large;
     }
     if small == 0xff and large == 0x64606467 {
-        io.print_line(\"records\");
+        io.println(\"records\");
     }
 };
 ";
@@ -515,10 +515,10 @@ const main := fn() {{
 #[test]
 fn r290_type_handle_read_at_run_time_is_error_naming_field() {
     let platform = platform_with_std(Seed(0));
-    let compile_time = "    if KIND_SIZE == 4 {\n        io.print_line(\"four\");\n    }";
+    let compile_time = "    if KIND_SIZE == 4 {\n        io.println(\"four\");\n    }";
     let (_, code, diagnostics) = check_run(&platform, &shape_source(compile_time));
     assert_eq!((code, diagnostics.len()), (0, 0), "compile time code reads the type field: {diagnostics:?}");
-    let run_time = "    let shape: Shape = SHAPE;\n    if shape.width == 4 {\n        io.print_line(\"four\");\n    }";
+    let run_time = "    let shape: Shape = SHAPE;\n    if shape.width == 4 {\n        io.println(\"four\");\n    }";
     let (_, code, diagnostics) = check_run(&platform, &shape_source(run_time));
     assert_eq!((code, diagnostics.len()), (1, 1), "a run time function reads the type field: {diagnostics:?}");
     let text = diagnostic_text(&diagnostics[0]);

@@ -465,7 +465,7 @@ fn r140_unresolved_overload_lists_every_overload_with_its_type() {
 fn r140_unresolved_import_lists_the_scopes_closest_first() {
     let platform = platform_with_std(Seed(0));
     let source =
-        b"scope main;\n\nconst io := scope \"std/oi\";\n\nconst main := fn() {\n    io.print_line(\"hello\");\n};\n";
+        b"scope main;\n\nconst io := scope \"std/oi\";\n\nconst main := fn() {\n    io.println(\"hello\");\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!((code, diagnostics.len()), (1, 1), "the import alone, its names silent: {diagnostics:?}");
     assert_eq!(primary_of(&diagnostics[0])["text"], "\"std/oi\"", "the error is at the path");
@@ -607,7 +607,7 @@ fn r141_misspelt_name_gets_the_closest_name_as_a_certain_edit() {
 #[test]
 fn r141_unimported_scope_gets_its_import_as_a_certain_edit() {
     let platform = platform_with_std(Seed(0));
-    let source = b"scope main;\n\nconst main := fn() {\n    io.print_line(\"hello\");\n};\n";
+    let source = b"scope main;\n\nconst main := fn() {\n    io.println(\"hello\");\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!((code, diagnostics.len()), (1, 1), "one unresolved name: {diagnostics:?}");
     assert_eq!(primary_of(&diagnostics[0])["text"], "io");

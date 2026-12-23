@@ -307,14 +307,14 @@ fn verifier_rejects_a_call_unlike_its_definition() {
     assert!(rule_broken(&module).contains("callee's definition"));
 }
 
-/// Hello with its `main` rebuilt by `argument`, which makes the one value `main` passes to `io.print_line`.
+/// Hello with its `main` rebuilt by `argument`, which makes the one value `main` passes to `io.println`.
 fn hello_passing(argument: impl FnOnce(&mut FunctionBuilder) -> Value) -> Module {
     let mut module = hello_module();
     let main = module.functions[0].symbol;
-    let print_line = module.functions[1].symbol;
+    let println = module.functions[1].symbol;
     let mut builder = FunctionBuilder::new(main, &[], Type::VOID);
     let value = argument(&mut builder);
-    builder.call(print_line, Type::VOID, &[value]);
+    builder.call(println, Type::VOID, &[value]);
     builder.return_value(None);
     module.functions[0] = builder.finish();
     module
@@ -611,7 +611,7 @@ fn dump_has_one_item_per_instruction() {
     let items = module.items();
     let count: usize = module.functions.iter().map(|function| function.instructions.len()).sum();
     assert_eq!(items.len(), count);
-    assert!(items.iter().any(|item| item.line() == "hello.main call void io.print_line(%0)"), "{items:?}");
+    assert!(items.iter().any(|item| item.line() == "hello.main call void io.println(%0)"), "{items:?}");
     let fields = items[0].fields();
     assert_eq!(fields["function"], "hello.main");
     assert_eq!(fields["opcode"], "const");
@@ -620,8 +620,8 @@ fn dump_has_one_item_per_instruction() {
 #[test]
 fn verifier_rejects_a_c_function_sharing_a_nya_symbol_or_the_c_main() {
     let mut module = hello_module();
-    module.symbols.add(SymbolKind::CFunction, b"io.print_line");
-    assert!(rule_broken(&module).contains("share the symbol `io.print_line`"));
+    module.symbols.add(SymbolKind::CFunction, b"io.println");
+    assert!(rule_broken(&module).contains("share the symbol `io.println`"));
     let mut module = hello_module();
     module.symbols.add(SymbolKind::CFunction, b"main");
     assert!(rule_broken(&module).contains("`main`"));

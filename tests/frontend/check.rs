@@ -1099,7 +1099,7 @@ const counted := fn(counter: *Counter, extra: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(\"counted\");
+    io.println(\"counted\");
 };
 ";
 
@@ -1936,7 +1936,7 @@ fn r380_break_in_an_error_body_is_one_diagnostic() {
 #[test]
 fn r380_missing_import_names_are_one_diagnostic() {
     let platform = platform_with_std(Seed(0));
-    let source = b"scope main;\n\nconst absent := scope \"std/absent\";\n\nconst main := fn() {\n    absent.print_line(\"one\");\n    absent.print_error(\"two\");\n    absent.print_line(\"three\");\n};\n";
+    let source = b"scope main;\n\nconst absent := scope \"std/absent\";\n\nconst main := fn() {\n    absent.println(\"one\");\n    absent.print_error(\"two\");\n    absent.println(\"three\");\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!((code, diagnostics.len()), (1, 1), "the import, once, and its names silent: {diagnostics:?}");
     assert_eq!(primary_line_and_text(&diagnostics[0]).0, Some(3));
@@ -1945,7 +1945,7 @@ fn r380_missing_import_names_are_one_diagnostic() {
 #[test]
 fn r380_missing_path_imported_twice_is_reported_once() {
     let platform = platform_with_std(Seed(0));
-    let source = b"scope main;\n\nconst absent := scope \"std/absent\";\nconst missing := scope \"std/absent\";\n\nconst main := fn() {\n    absent.print_line(\"one\");\n    missing.print_line(\"two\");\n};\n";
+    let source = b"scope main;\n\nconst absent := scope \"std/absent\";\nconst missing := scope \"std/absent\";\n\nconst main := fn() {\n    absent.println(\"one\");\n    missing.println(\"two\");\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!((code, diagnostics.len()), (1, 1), "one path, one diagnostic: {diagnostics:?}");
     assert_eq!(primary_line_and_text(&diagnostics[0]).0, Some(3), "at the path's first import");
@@ -2364,9 +2364,9 @@ const location_here := fn(site: meta.Location = meta.caller()) -> meta.Location 
 
 const report := fn(holds: b8, text: String) {
     if holds {
-        io.print_line(text);
+        io.println(text);
     } else {
-        io.print_line("elsewhere");
+        io.println("elsewhere");
     }
 };
 
@@ -3487,7 +3487,7 @@ const label := fn() -> String {
 const main := fn() {
     let found: ?u16 = .some(8080);
     let picked := pick(found, .none);
-    io.print_line("picked");
+    io.println("picked");
 };
 "#;
 
@@ -3520,8 +3520,8 @@ fn r258_prelude_is_seen_without_import_and_only_std_core() {
     }
     let cases: &[(&str, &str, &str)] = &[
         (
-            "scope main;\n\nconst main := fn() {\n    io.print_line(\"picked\");\n};\n",
-            "io.print_line",
+            "scope main;\n\nconst main := fn() {\n    io.println(\"picked\");\n};\n",
+            "io.println",
             "the rest of std is imported",
         ),
         (
@@ -8432,10 +8432,10 @@ const main := fn() {
     let step: u32 = 3;
     let mut total: u32 = 0;
     each_compile_time(fn[step, mut total](item) { total += item * step; });
-    io.print_line(f\"{total}\");
+    io.println(f\"{total}\");
     each_run_time(fn[mut total](item) { total += item; });
-    io.print_line(f\"{total}\");
-    each_run_time(fn[step](item) { io.print_line(f\"{step + item}\"); });
+    io.println(f\"{total}\");
+    each_run_time(fn[step](item) { io.println(f\"{step + item}\"); });
 };
 ";
     let outcome = crate::run_source("r053_captures", source, &[]);
@@ -8513,8 +8513,8 @@ const main := fn() {
         }
         total * 2
     };
-    io.print_line(f\"{total} {doubled}\");
-    io.print_line(f\"{first_square_above(10)} {steps_before(3)} {odd_sum(6)}\");
+    io.println(f\"{total} {doubled}\");
+    io.println(f\"{first_square_above(10)} {steps_before(3)} {odd_sum(6)}\");
 };
 ";
     let outcome = crate::run_source("r066_capture_block", source, &[]);
@@ -8629,7 +8629,7 @@ const descending: Order = .{ less = fn(left, right) left > right };
 const main := fn() {
     let low: Ranked(ascending) = .{};
     let high: Ranked(descending) = .{};
-    io.print_line(f\"{low.pick(3, 5)} {high.pick(3, 5)}\");
+    io.println(f\"{low.pick(3, 5)} {high.pick(3, 5)}\");
 };
 ";
     let outcome = crate::run_source("r083_table", source, &[]);
@@ -8640,7 +8640,7 @@ const main := fn() {
 fn r197_a_dead_branch_is_checked_for_names_types_and_signatures() {
     let source = |condition: &str, statement: &str| {
         format!(
-            "scope main;\n\nconst .{{ build, io }} := scope \"std\";\n\nconst main := fn() {{\n    if {condition} {{\n        {statement}\n    }}\n    io.print_line(\"linux\");\n}};\n\nconst attach := fn(handle: u32) -> u32 {{\n    return handle;\n}};\n"
+            "scope main;\n\nconst .{{ build, io }} := scope \"std\";\n\nconst main := fn() {{\n    if {condition} {{\n        {statement}\n    }}\n    io.println(\"linux\");\n}};\n\nconst attach := fn(handle: u32) -> u32 {{\n    return handle;\n}};\n"
         )
     };
     let dead = ["build.target.os == .windows", "build.target.os == .android"];
@@ -8681,9 +8681,9 @@ const main := fn() {{
         let bytes := console_attach();
         let marker := doubled(Marker.{{}});
         let name: String = \"console\";
-        io.print_line(f\"{{bytes}} {{marker.id}} {{name:x}}\");
+        io.println(f\"{{bytes}} {{marker.id}} {{name:x}}\");
     }}
-    io.print_line(\"linux\");
+    io.println(\"linux\");
 }};
 "
         )
@@ -8724,9 +8724,9 @@ const console_share := share(0);
 
 const main := fn() {{
     if {condition} {{
-        io.print_line(f\"{{console_share}}\");
+        io.println(f\"{{console_share}}\");
     }}
-    io.print_line(\"linux\");
+    io.println(\"linux\");
 }};
 "
         )
@@ -8765,12 +8765,12 @@ const main := fn() {{
         }}
         case _ {{}}
     }}
-    io.print_line(\"linux\");
+    io.println(\"linux\");
 }};
 "
         )
     };
-    let attach = "io.print_line(f\"{console_attach()}\");";
+    let attach = "io.println(f\"{console_attach()}\");";
     let dead = crate::check_source(source("windows", attach).as_bytes());
     assert_eq!((dead.code, dead.error_lines()), (0, vec![]), "the Windows arm on Linux: {:?}", dead.errors());
     let mistyped = crate::check_source(source("windows", "let handle: u32 = \"console\";").as_bytes());
@@ -8816,7 +8816,7 @@ const Settings.clamp := fn(settings: *mut Settings) {{
 const main := fn() {{
     let mut settings := Settings.{{}};
     settings.clamp();
-    io.print_line(f\"{{settings.volume}} {{settings.name}}\");
+    io.println(f\"{{settings.volume}} {{settings.name}}\");
 }};
 "
         )
@@ -8853,7 +8853,7 @@ const tick := fn() {
 };
 
 const report := fn() {
-    io.print_line(f\"{context.counters.frames}\");
+    io.println(f\"{context.counters.frames}\");
 };
 
 const each := fn(visit: fn(item: u64)) {
@@ -8868,8 +8868,8 @@ const main := fn() {
     let offset: u64 = 1;
     with context.counters = .{ frames = 40 } {
         report();
-        each(fn[offset](item) { io.print_line(f\"{context.counters.frames + item + offset}\"); });
-        io.print_line(f\"{stored.counters.frames}\");
+        each(fn[offset](item) { io.println(f\"{context.counters.frames + item + offset}\"); });
+        io.println(f\"{stored.counters.frames}\");
     }
     report();
 };
@@ -8894,7 +8894,7 @@ const tick := fn() {
 };
 
 const report := fn() {
-    io.print_line(f\"{context.counters.frames}\");
+    io.println(f\"{context.counters.frames}\");
 };
 
 const quiet := fn(value: u64) -> u64 {
@@ -8932,8 +8932,8 @@ const io := scope \"std/io\";
 
 const main := fn() {
     let arguments := context.environment.arguments;
-    io.print_line(f\"{arguments.count}\");
-    io.print_line(arguments[1]);
+    io.println(f\"{arguments.count}\");
+    io.println(arguments[1]);
 };
 ";
     let outcome = crate::run_source("r200_environment", source, &["first", "second"]);
@@ -8948,11 +8948,11 @@ const io := scope \"std/io\";
 
 const main := fn() {
     let environment := context.environment;
-    io.print_line(environment.program);
-    io.print_line(environment.executable);
-    io.print_line(environment.working_directory);
+    io.println(environment.program);
+    io.println(environment.executable);
+    io.println(environment.working_directory);
     if environment.process_id != 0 {
-        io.print_line(\"a process\");
+        io.println(\"a process\");
     }
 };
 ";
@@ -9003,8 +9003,8 @@ const peek := fn() -> u64 {
 };
 
 const main := fn() {
-    io.print_line(f\"{peek()}\");
-    io.print_line(f\"{context.counters.frames}\");
+    io.println(f\"{peek()}\");
+    io.println(f\"{context.counters.frames}\");
 };
 ";
     let outcome = crate::run_source("r200_with_return", source, &[]);
@@ -9021,7 +9021,7 @@ const main := fn() {
     if build.target.os == .windows {
         let handle: u32 = \"console\";
     }
-    io.print_line(\"linux\");
+    io.println(\"linux\");
 };
 ";
     let platform = harness::sim::Platform::real();
@@ -9464,9 +9464,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -9545,9 +9545,9 @@ const io := scope "std/io";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -9749,9 +9749,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -9837,9 +9837,9 @@ const io := scope "std/io";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -9936,9 +9936,9 @@ const io := scope "std/io";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -10047,9 +10047,9 @@ const io := scope "std/io";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -10266,9 +10266,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -10403,9 +10403,9 @@ const io := scope "std/io";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -10482,9 +10482,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -10575,9 +10575,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -10680,9 +10680,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -10843,9 +10843,9 @@ const error := scope "std/error";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -10910,9 +10910,9 @@ const arena := scope "std/arena";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -11012,9 +11012,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -11193,9 +11193,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {
     if holds {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -11652,7 +11652,7 @@ fn r212_a_slice_is_never_taken_apart_by_a_pattern() {
 
 const SHAPE_PATTERNS: &str = r#"scope main;
 
-const .{ print_line = say } := scope "std/io";
+const .{ println = say } := scope "std/io";
 
 const Circle := struct {
     radius: f32;
@@ -11710,8 +11710,8 @@ fn r212_variant_struct_scope_and_tuple_patterns_bind_names() {
     assert_program_checks(SHAPE_PATTERNS, ".variant, .variant(pattern), .{ } over a struct and a scope, and (a, b)");
     let unnamed = variant(SHAPE_PATTERNS, "case .{ x = across, .. }", "case .{ x = across }");
     program_one_error_at(&unnamed, "case .{ x = across }", "a struct pattern without `..` names every field");
-    let rest = variant(SHAPE_PATTERNS, "const .{ print_line = say } :=", "const .{ print_line = say, .. } :=");
-    program_one_error_at(&rest, "print_line = say, ..", "a scope pattern takes no `..`");
+    let rest = variant(SHAPE_PATTERNS, "const .{ println = say } :=", "const .{ println = say, .. } :=");
+    program_one_error_at(&rest, "println = say, ..", "a scope pattern takes no `..`");
     let payload = variant(SHAPE_PATTERNS, "case .circle(.{ radius }) { radius }", "case .circle(whole) { whole }");
     program_one_error_at(
         &payload,
@@ -12899,13 +12899,13 @@ const describe := fn(found: ?u32) {
     switch found {
         case .some(value) {
             if value == 3 {
-                io.print_line("some 3");
+                io.println("some 3");
             } else {
-                io.print_line("some other");
+                io.println("some other");
             }
         }
         case .none {
-            io.print_line("none");
+            io.println("none");
         }
     }
 };
@@ -12956,15 +12956,15 @@ const OPTION_OR: &str = r#"scope main;
 const io := scope "std/io";
 
 const fallback := fn() -> u32 {
-    io.print_line("default evaluated");
+    io.println("default evaluated");
     return 9;
 };
 
 const report := fn(label: String, actual: u32, expected: u32) {
     if actual == expected {
-        io.print_line(label);
+        io.println(label);
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 
@@ -12998,7 +12998,7 @@ const OR_DEFAULT_CALL: &str = r#"scope main;
 const io := scope "std/io";
 
 const fallback := fn() -> u32 {
-    io.print_line("default evaluated");
+    io.println("default evaluated");
     return 9;
 };
 
@@ -13068,21 +13068,21 @@ const main := fn() {
     let absent := meta.zero(?*u32);
     switch absent {
         case .some(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
         case .none {
-            io.print_line("the zero of ?*u32 is none");
+            io.println("the zero of ?*u32 is none");
         }
     }
     if meta.size_of(?*u32) == meta.size_of(*u32) {
-        io.print_line("?*u32 carries no tag");
+        io.println("?*u32 carries no tag");
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
     if meta.size_of(?u32) > meta.size_of(u32) {
-        io.print_line("?u32 carries a tag");
+        io.println("?u32 carries a tag");
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 "#;
@@ -13204,37 +13204,37 @@ const main := fn() {
     switch first_of(pair) {
         case .some(first) {
             if first == 3 {
-                io.print_line("first 3");
+                io.println("first 3");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .none {
-            io.print_line("wrong");
+            io.println("wrong");
         }
     }
     switch first_of(.none) {
         case .some(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
         case .none {
-            io.print_line("none");
+            io.println("none");
         }
     }
     switch lookup(5) {
         case .found(_) {
-            io.print_line("found");
+            io.println("found");
         }
         case .absent {
-            io.print_line("wrong");
+            io.println("wrong");
         }
     }
     switch lookup(.none) {
         case .found(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
         case .absent {
-            io.print_line("absent");
+            io.println("absent");
         }
     }
 };
@@ -13328,19 +13328,19 @@ const describe := fn(result: Result(u64, Failure)) {
     switch result {
         case .value(count) {
             if count == 5 {
-                io.print_line("value 5");
+                io.println("value 5");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .error(.empty) {
-            io.print_line("error empty");
+            io.println("error empty");
         }
         case .error(.too_long(count)) {
             if count == 11 {
-                io.print_line("error too_long 11");
+                io.println("error too_long 11");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
     }
@@ -13349,10 +13349,10 @@ const describe := fn(result: Result(u64, Failure)) {
 const confirm := fn(result: Result(void, Failure)) {
     switch result {
         case .value(_) {
-            io.print_line("void value");
+            io.println("void value");
         }
         case .error(_) {
-            io.print_line("void error");
+            io.println("void error");
         }
     }
 };
@@ -13365,13 +13365,13 @@ const main := fn() {
     confirm(require_short("hello world"));
     switch widened("") {
         case .value(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
         case .error(.empty) {
-            io.print_line("widened empty");
+            io.println("widened empty");
         }
         case .error(.too_long(_)) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
     }
 };
@@ -13421,7 +13421,7 @@ const pair_of := fn(text: String) -> Result(Pair, union { empty; }) {
 
 const first_doubled := fn(text: String) -> Result(u64, union { empty; }) {
     let first := pair_of(text)!.first;
-    io.print_line("proceeded past the bang");
+    io.println("proceeded past the bang");
     return first * 2;
 };
 
@@ -13429,21 +13429,21 @@ const main := fn() {
     switch first_doubled("abc") {
         case .value(doubled) {
             if doubled == 6 {
-                io.print_line("value 6");
+                io.println("value 6");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .error(.empty) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
     }
     switch first_doubled("") {
         case .value(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
         case .error(.empty) {
-            io.print_line("stopped with empty");
+            io.println("stopped with empty");
         }
     }
 };
@@ -13475,21 +13475,21 @@ const main := fn() {
     switch length("abc") {
         case .some(count) {
             if count == 3 {
-                io.print_line("some 3");
+                io.println("some 3");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .none {
-            io.print_line("wrong");
+            io.println("wrong");
         }
     }
     switch length("") {
         case .some(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
         case .none {
-            io.print_line("none");
+            io.println("none");
         }
     }
 };
@@ -13549,32 +13549,32 @@ const outer := fn(count: u32) -> Result(u32, Fault) {
 const main := fn() {
     switch outer(0) {
         case .value(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
         case .error(.broken(trail)) {
             if trail.passes == 2 {
-                io.print_line("broken after 2 passes");
+                io.println("broken after 2 passes");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
             if trail.middle {
-                io.print_line("passed the bang in middle");
+                io.println("passed the bang in middle");
             }
             if trail.outer {
-                io.print_line("passed the bang in outer");
+                io.println("passed the bang in outer");
             }
         }
     }
     switch outer(1) {
         case .value(total) {
             if total == 3 {
-                io.print_line("value 3");
+                io.println("value 3");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .error(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
     }
 };
@@ -13659,9 +13659,9 @@ const SEVEN := digit(7)!;
 
 const main := fn() {
     if SEVEN == 7 {
-        io.print_line("seven");
+        io.println("seven");
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 "#;
@@ -13681,7 +13681,7 @@ const TWELVE := digit(12)!;
 
 const main := fn() {
     if TWELVE == 12 {
-        io.print_line("twelve");
+        io.println("twelve");
     }
 };
 "#;
@@ -13701,7 +13701,7 @@ const HALF := halve(3)?;
 
 const main := fn() {
     if HALF == 1 {
-        io.print_line("half");
+        io.println("half");
     }
 };
 "#;
@@ -14057,19 +14057,19 @@ const opened := fn(step: u32) -> Result(void, error.Error) {
 const report := fn(outcome: Result(void, error.Error)) {
     switch outcome {
         case .value(_) {
-            io.print_line("opened");
+            io.println("opened");
         }
         case .error(failure) {
-            io.print_line(failure.name);
+            io.println(failure.name);
             switch failure.exit_code {
                 case 1 {
-                    io.print_line("exit code 1");
+                    io.println("exit code 1");
                 }
                 case 65 {
-                    io.print_line("exit code 65");
+                    io.println("exit code 65");
                 }
                 case _ {
-                    io.print_line("wrong");
+                    io.println("wrong");
                 }
             }
         }
@@ -14085,10 +14085,10 @@ const main := fn() {
     report(opened(5));
     switch opened(3) {
         case .value(_) {
-            io.print_line("wrong");
+            io.println("wrong");
         }
         case .error(failure) {
-            io.print_line(failure.message);
+            io.println(failure.message);
         }
     }
 };
@@ -14148,13 +14148,13 @@ const report := fn(checked: Validated(u32)) {
     switch checked {
         case .valid(total) {
             if total == 70 {
-                io.print_line("valid 70");
+                io.println("valid 70");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .invalid(reason) {
-            io.print_line(reason);
+            io.println(reason);
         }
     }
 };
@@ -14196,16 +14196,16 @@ const report := fn(outcome: Outcome(u32)) {
     switch outcome {
         case .done(age) {
             if age == 30 {
-                io.print_line("done 30");
+                io.println("done 30");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .missing {
-            io.print_line("missing");
+            io.println("missing");
         }
         case .failed(reason) {
-            io.print_line(reason);
+            io.println(reason);
         }
     }
 };
@@ -14241,10 +14241,10 @@ const length := fn(text: String) -> Outcome(u64) {
 const main := fn() {
     switch length("abc") {
         case .done(_) {
-            io.print_line("done");
+            io.println("done");
         }
         case .failed(reason) {
-            io.print_line(reason);
+            io.println(reason);
         }
     }
 };
@@ -14340,13 +14340,13 @@ const report := fn(checked: ~s32) {
     switch checked {
         case .fine(value) {
             if value == 4 {
-                io.print_line("fine 4");
+                io.println("fine 4");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .rejected {
-            io.print_line("rejected");
+            io.println("rejected");
         }
     }
 };
@@ -14479,9 +14479,9 @@ const main := fn() {
     }
     let piped := total |> doubled |> added(1);
     if piped == 7 {
-        io.print_line("walked 2, 1, 0 and piped to 7");
+        io.println("walked 2, 1, 0 and piped to 7");
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
 };
 "#;
@@ -14863,10 +14863,10 @@ const Dog.greeting := fn(dog: *Dog) -> String {
 const main := fn() {
     let cat: Cat = .{ lives = 9 };
     let dog: Dog = .{ age = 3 };
-    io.print_line(cat.greeting());
-    io.print_line(dog.greeting());
-    io.print_line(greet(&cat));
-    io.print_line(greet(&dog));
+    io.println(cat.greeting());
+    io.println(dog.greeting());
+    io.println(greet(&cat));
+    io.println(greet(&dog));
 };
 "#;
     assert_eq!(
@@ -15174,10 +15174,10 @@ const main := fn() {
     let negative_zero: f32 = -0.0;
     let total_zero: Total = 0.0;
     let total_negative_zero: Total = -0.0;
-    io.print_line(verdict(negative_zero == zero));
-    io.print_line(verdict(f32.nan == f32.nan));
-    io.print_line(verdict(total_negative_zero == total_zero));
-    io.print_line(verdict(Total.nan == Total.nan));
+    io.println(verdict(negative_zero == zero));
+    io.println(verdict(f32.nan == f32.nan));
+    io.println(verdict(total_negative_zero == total_zero));
+    io.println(verdict(Total.nan == Total.nan));
 };
 ",
     ]
@@ -15688,7 +15688,7 @@ requires T: library.Titled and T: Captioned
 
 const main := fn() {
     let badge: library.Badge = .{ number = 7 };
-    io.print_line(titled(&badge));
+    io.println(titled(&badge));
 };
 "#;
     assert_eq!(
@@ -15796,10 +15796,10 @@ const main := fn() {
     let tagged_next := incremented(tagged);
     let crated_next := incremented(crated);
     let doubled := boxed.map(fn(item) item * 2);
-    io.print_line(verdict(boxed_next.item == 42));
-    io.print_line(verdict(tagged_next.item == 7 and tagged_next.tag == 9));
-    io.print_line(verdict(crated_next.item == 10));
-    io.print_line(verdict(doubled.item == 82));
+    io.println(verdict(boxed_next.item == 42));
+    io.println(verdict(tagged_next.item == 7 and tagged_next.tag == 9));
+    io.println(verdict(crated_next.item == 10));
+    io.println(verdict(doubled.item == 82));
 };
 ",
     ]
@@ -16123,33 +16123,33 @@ const main := fn() {
     let first: Cell = .{ row = 1, column = 2, open = true };
     let twin: Cell = .{ row = 1, column = 2, open = true };
     let other: Cell = .{ row = 1, column = 3, open = true };
-    io.print_line(verdict(first == twin));
-    io.print_line(verdict(first == other));
-    io.print_line(verdict(hash.of(first) == hash.of(twin)));
+    io.println(verdict(first == twin));
+    io.println(verdict(first == other));
+    io.println(verdict(hash.of(first) == hash.of(twin)));
     let pair: (u8, Suit) = (1, .hearts);
     let pair_twin: (u8, Suit) = (1, .hearts);
     let pair_other: (u8, Suit) = (1, .spades);
-    io.print_line(verdict(pair == pair_twin));
-    io.print_line(verdict(pair == pair_other));
-    io.print_line(verdict(hash.of(pair) == hash.of(pair_twin)));
+    io.println(verdict(pair == pair_twin));
+    io.println(verdict(pair == pair_other));
+    io.println(verdict(hash.of(pair) == hash.of(pair_twin)));
     let digits: u8[3] = .{ 1, 2, 3 };
     let digits_twin: u8[3] = .{ 1, 2, 3 };
     let digits_other: u8[3] = .{ 1, 2, 4 };
-    io.print_line(verdict(digits == digits_twin));
-    io.print_line(verdict(digits == digits_other));
-    io.print_line(verdict(hash.of(digits) == hash.of(digits_twin)));
+    io.println(verdict(digits == digits_twin));
+    io.println(verdict(digits == digits_other));
+    io.println(verdict(hash.of(digits) == hash.of(digits_twin)));
     let stepped: Move = .step(first);
     let stepped_twin: Move = .step(twin);
     let stepped_other: Move = .step(other);
     let jumped: Move = .jump(2);
     let stayed: Move = .stay;
-    io.print_line(verdict(stepped == stepped_twin));
-    io.print_line(verdict(stepped == stepped_other));
-    io.print_line(verdict(stepped == jumped));
-    io.print_line(verdict(stayed == Move.stay));
-    io.print_line(verdict(hash.of(stepped) == hash.of(stepped_twin)));
-    io.print_line(verdict(Suit.spades == Suit.spades));
-    io.print_line(verdict(Suit.spades == Suit.hearts));
+    io.println(verdict(stepped == stepped_twin));
+    io.println(verdict(stepped == stepped_other));
+    io.println(verdict(stepped == jumped));
+    io.println(verdict(stayed == Move.stay));
+    io.println(verdict(hash.of(stepped) == hash.of(stepped_twin)));
+    io.println(verdict(Suit.spades == Suit.spades));
+    io.println(verdict(Suit.spades == Suit.hearts));
 };
 ",
     ]
@@ -16229,11 +16229,11 @@ const main := fn() {
     let shelf: Shelf = .{ crate = crate, spare = 5 };
     let pair: (u64, Crate) = (1, crate);
     let sealed: Sealed = .{ count = 3, extra = 4 };
-    io.print_line(f"{total_weight(&crate)}");
-    io.print_line(f"{total_weight(&shelf)}");
-    io.print_line(f"{total_weight(&pair)}");
-    io.print_line(f"{total_weight(&sealed)}");
-    io.print_line(f"{crate.weight()}");
+    io.println(f"{total_weight(&crate)}");
+    io.println(f"{total_weight(&shelf)}");
+    io.println(f"{total_weight(&pair)}");
+    io.println(f"{total_weight(&sealed)}");
+    io.println(f"{crate.weight()}");
 };
 "#,
     ]
@@ -16401,26 +16401,26 @@ const main := fn() -> Result(void, error.Error) {
     switches.first = true;
     switches.second = false;
     switches.third = true;
-    io.print_line(verdict(hash.of(switches) == SWITCHES_HASH));
+    io.println(verdict(hash.of(switches) == SWITCHES_HASH));
     let mut padded: Padded = meta.zero(Padded);
     padded.small = 1;
     padded.large = 2;
-    io.print_line(verdict(hash.of(padded) == PADDED_HASH));
+    io.println(verdict(hash.of(padded) == PADDED_HASH));
     let built: Padded = .{ small = 1, large = 2 };
-    io.print_line(verdict(hash.of(built) == hash.of(padded)));
+    io.println(verdict(hash.of(built) == hash.of(padded)));
     let narrow: Switches = .{ first = true, second = false, third = false };
-    io.print_line(verdict(hash.of(narrow) == SWITCHES_HASH));
+    io.println(verdict(hash.of(narrow) == SWITCHES_HASH));
     let mut memory := arena.Arena.create(.{ capacity_bytes = 4096 })!;
     defer memory.destroy();
     let dirty_padded := memory.push_uninitialized(Padded, 1)!;
     dirty_padded[0].small = 1;
     dirty_padded[0].large = 2;
-    io.print_line(verdict(hash.of(dirty_padded[0]) == hash.of(padded)));
+    io.println(verdict(hash.of(dirty_padded[0]) == hash.of(padded)));
     let dirty_switches := memory.push_uninitialized(Switches, 1)!;
     dirty_switches[0].first = true;
     dirty_switches[0].second = false;
     dirty_switches[0].third = true;
-    io.print_line(verdict(hash.of(dirty_switches[0]) == hash.of(switches)));
+    io.println(verdict(hash.of(dirty_switches[0]) == hash.of(switches)));
 };
 ",
     ]
@@ -16467,11 +16467,11 @@ requires T: Defaultable
 
 const main := fn() {
     let cell: Cell = .{ row = 1, open = true };
-    io.print_line(shown(cell));
+    io.println(shown(cell));
     let settings := filled(Settings);
-    io.print_line(f"{settings.volume} {settings.muted}");
+    io.println(f"{settings.volume} {settings.muted}");
     let absent := filled(?u32);
-    io.print_line(f"{absent is .none}");
+    io.println(f"{absent is .none}");
 };
 "#;
     assert_eq!(
@@ -16611,12 +16611,12 @@ const ORIGIN_HASH := hash.of(Cell.{ row = 0, column = 0, open = false });
         r#"
 const main := fn() {
     let origin: Cell = .{ row = 0, column = 0, open = false };
-    io.print_line(verdict(hash.of(origin) == ORIGIN_HASH));
+    io.println(verdict(hash.of(origin) == ORIGIN_HASH));
     let first: Badge = .{ number = 7, issued = 1 };
     let renewed: Badge = .{ number = 7, issued = 2 };
-    io.print_line(verdict(first == renewed));
-    io.print_line(verdict(hash.of(first) == hash.of(renewed)));
-    io.print_line(f"{hash.of(origin)}");
+    io.println(verdict(first == renewed));
+    io.println(verdict(hash.of(first) == hash.of(renewed)));
+    io.println(f"{hash.of(origin)}");
 };
 "#,
     ]
@@ -16732,10 +16732,10 @@ const main := fn() {
     let yes: b8 = true;
     let also_yes: b8 = true;
     let no: b8 = false;
-    io.print_line(verdict(same(yes, also_yes)));
-    io.print_line(verdict(same(yes, no)));
-    io.print_line(verdict(same_hash(yes, also_yes)));
-    io.print_line(verdict(same_hash(no, false)));
+    io.println(verdict(same(yes, also_yes)));
+    io.println(verdict(same(yes, no)));
+    io.println(verdict(same_hash(yes, also_yes)));
+    io.println(verdict(same_hash(no, false)));
 };
 ",
     ]

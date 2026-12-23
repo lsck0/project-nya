@@ -27,17 +27,17 @@ pub fn string_constant(builder: &mut FunctionBuilder, layout: Type, text: Symbol
     builder.constant(layout, &bytes, &[(0, text)])
 }
 
-/// Hello as week 4's lowering gives it: `main` calls `io.print_line("hello, world")`, which writes the text and a
+/// Hello as week 4's lowering gives it: `main` calls `io.println("hello, world")`, which writes the text and a
 /// newline to descriptor 1 through `write`.
 pub fn hello_module() -> Module {
     let mut symbols = Symbols::default();
     let main = symbols.add(SymbolKind::Function, b"hello.main");
-    let print_line = symbols.add(SymbolKind::Function, b"io.print_line");
+    let println = symbols.add(SymbolKind::Function, b"io.println");
     let write = symbols.add(SymbolKind::CFunction, b"write");
     let text = symbols.add(SymbolKind::Text, b"hello, world");
     let newline = symbols.add(SymbolKind::Text, b"\n");
 
-    let mut builder = FunctionBuilder::new(print_line, &[Type::layout(0)], Type::VOID);
+    let mut builder = FunctionBuilder::new(println, &[Type::layout(0)], Type::VOID);
     let layout = string_layout(&mut builder);
     let line = builder.parameter(0);
     let start_place = builder.field(layout, line, 0);
@@ -51,16 +51,16 @@ pub fn hello_module() -> Module {
     let one = builder.integer(Class::U64, 1);
     builder.call_c(write_address, Type::class(Class::S64), &[descriptor, newline_start, one]);
     builder.return_value(None);
-    let print_line_function = builder.finish();
+    let println_function = builder.finish();
 
     let mut builder = FunctionBuilder::new(main, &[], Type::VOID);
     let layout = string_layout(&mut builder);
     let literal = string_constant(&mut builder, layout, text, 12);
-    builder.call(print_line, Type::VOID, &[literal]);
+    builder.call(println, Type::VOID, &[literal]);
     builder.return_value(None);
     let main_function = builder.finish();
 
-    Module { name: "hello".to_owned(), symbols, functions: vec![main_function, print_line_function], entry: Some(0) }
+    Module { name: "hello".to_owned(), symbols, functions: vec![main_function, println_function], entry: Some(0) }
 }
 
 /// The aggregates a generated function passes and reads: `String`, the tuple an `_overflow` row gives, and a union of a

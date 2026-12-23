@@ -753,9 +753,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {{
     if holds {{
-        io.print_line(label);
+        io.println(label);
     }} else {{
-        io.print_line("wrong");
+        io.println("wrong");
     }}
 }};
 
@@ -801,9 +801,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {{
     if holds {{
-        io.print_line(label);
+        io.println(label);
     }} else {{
-        io.print_line("wrong");
+        io.println("wrong");
     }}
 }};
 
@@ -863,9 +863,9 @@ const meta := scope "std/meta";
 
 const report := fn(holds: b8, label: String) {{
     if holds {{
-        io.print_line(label);
+        io.println(label);
     }} else {{
-        io.print_line("wrong");
+        io.println("wrong");
     }}
 }};
 

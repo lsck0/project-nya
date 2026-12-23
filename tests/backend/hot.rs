@@ -44,12 +44,12 @@ const io := scope \"std/io\";
 const main := fn() {{
     hot.safe_point();
     let mut current := poll();
-    io.print_line(\"started\");
+    io.println(\"started\");
     while current == 0 limit iterations 1000000000 {{
         hot.safe_point();
         current = poll();
     }}
-    io.print_line(\"patched\");
+    io.println(\"patched\");
 }};
 "
     )
@@ -402,10 +402,10 @@ const main := fn() {
         if current != printed {
             printed = current;
             if current == 1 {
-                io.print_line(\"generation 1\");
+                io.println(\"generation 1\");
             }
             if current == 2 {
-                io.print_line(\"generation 2\");
+                io.println(\"generation 2\");
                 break;
             }
         }

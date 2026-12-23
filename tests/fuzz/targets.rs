@@ -35,7 +35,7 @@ const RETURN_TYPE_FLIP_SEEDS: u64 = 1_000;
 const LEX_INPUTS: &[&[u8]] = &[
     b"",
     b"scope main;\n",
-    b"scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.print_line(\"hello, world\");\n};\n",
+    b"scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.println(\"hello, world\");\n};\n",
     b"\"unterminated",
     b"'a\nb",
     b"\xff\xfe\x80",

@@ -2775,9 +2775,9 @@ pub const AREA: u64 = square(7);
 
 pub const main := fn() {
     if AREA == 49 {
-        io.print_line(\"forty-nine\");
+        io.println(\"forty-nine\");
     } else {
-        io.print_line(\"another\");
+        io.println(\"another\");
     }
 };
 ";

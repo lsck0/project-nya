@@ -840,11 +840,11 @@ const io := scope \"std/io\";
 const tags := scope \"tags\";
 
 #tags.Command.{ name = \"start\" } pub const command_start := fn() {
-    io.print_line(\"start ran\");
+    io.println(\"start ran\");
 };
 
 #tags.Command.{ name = \"stop\" } #tags.Hidden.{} pub const command_stop := fn() {
-    io.print_line(\"stop ran\");
+    io.println(\"stop ran\");
 };
 ";
 const SOLO_PATH: &str = "/project/solo.nl";
@@ -854,7 +854,7 @@ const io := scope \"std/io\";
 const tags := scope \"tags\";
 
 #tags.Command.{ name = \"solo\" } pub const command_solo := fn() {
-    io.print_line(\"solo ran\");
+    io.println(\"solo ran\");
 };
 ";
 const TAGGED_MAIN: &str = "scope main;
@@ -866,7 +866,7 @@ const commands := scope \"commands\";
 const solo := scope \"solo\";
 
 #tags.Command.{ name = \"help\" } const command_help := fn() {
-    io.print_line(\"help ran\");
+    io.println(\"help ran\");
 };
 
 const COMMANDS := meta.tagged(tags.Command);
@@ -888,16 +888,16 @@ const command_run := fn(name: String) -> b8 {
 
 const main := fn() {
     if COMMANDS.count == 4 {
-        io.print_line(\"four commands\");
+        io.println(\"four commands\");
     }
     if IN_COMMANDS.count == 2 {
-        io.print_line(\"two in commands\");
+        io.println(\"two in commands\");
     }
     if IN_MADE.count == 1 {
-        io.print_line(\"one in made\");
+        io.println(\"one in made\");
     }
     if HIDDEN.count == 1 {
-        io.print_line(\"one hidden\");
+        io.println(\"one hidden\");
     }
     unroll for command in SOLO_COMMANDS {
         if command.tag.name == \"solo\" {
@@ -905,13 +905,13 @@ const main := fn() {
         }
     }
     if command_run(\"stop\") {
-        io.print_line(\"stop found\");
+        io.println(\"stop found\");
     }
     if not command_run(\"missing\") {
-        io.print_line(\"missing not found\");
+        io.println(\"missing not found\");
     }
     if command_run(\"help\") {
-        io.print_line(\"help found\");
+        io.println(\"help found\");
     }
 };
 ";
@@ -1085,12 +1085,12 @@ const Other := struct {
 const describe := fn(value: meta.Any) {
     if let .some(reading) := meta.cast(Reading, value) {
         if reading.level == 3 {
-            io.print_line(\"a reading at level 3\");
+            io.println(\"a reading at level 3\");
         }
         return;
     }
     if value.type_info.size == 1 and value.type_info.fields.count == 1 {
-        io.print_line(\"one byte in one field, no reading\");
+        io.println(\"one byte in one field, no reading\");
     }
 };
 
@@ -1101,17 +1101,17 @@ const main := fn() {
     describe(meta.any(&other));
     let info := meta.type_info(Reading);
     if info.size == 16 and info.fields.count == 2 {
-        io.print_line(\"16 bytes in 2 fields\");
+        io.println(\"16 bytes in 2 fields\");
     }
     if info.name == \"Reading\" and info.alignment == 8 and info.fields[1].offset == 8 {
-        io.print_line(\"Reading aligned to 8, total at 8\");
+        io.println(\"Reading aligned to 8, total at 8\");
     }
     if info.fields[0].tags.count == 1 and info.fields[1].tags.count == 0 {
-        io.print_line(\"one tag, on level\");
+        io.println(\"one tag, on level\");
     }
     let bytes := meta.type_info(u8[4]);
     if bytes.size == 4 and bytes.element.name == \"u8\" and bytes.element.size == 1 {
-        io.print_line(\"4 bytes of u8\");
+        io.println(\"4 bytes of u8\");
     }
 };
 ";
@@ -1259,17 +1259,17 @@ const io := scope \"std/io\";
 const meta := scope \"std/meta\";
 
 const expect := fn(condition: meta.Expression) -> b8 {
-    io.print_line(meta.source(condition));
+    io.println(meta.source(condition));
     return meta.value(b8, condition);
 };
 
 const main := fn() {
     let count: u32 = 3;
     if expect(count > 2) {
-        io.print_line(\"count above two\");
+        io.println(\"count above two\");
     }
     if not expect(count > 5) {
-        io.print_line(\"count at most five\");
+        io.println(\"count at most five\");
     }
 };
 ";

@@ -22,7 +22,7 @@ const STD_PATH: &str = "/toolchain/std";
 const STD_SOURCE_DIRECTORY: &str = "std";
 const MAIN_PATH: &str = "/project/main.nl";
 /// `std/tally` is imported twice, under two names, so a failing read of it is still one diagnostic.
-const MAIN: &[u8] = b"scope main;\n\nconst io := scope \"std/io\";\nconst tally := scope \"std/tally\";\nconst counting := scope \"std/tally\";\n\nconst main := fn() {\n    io.print_line(\"one\");\n    io.print_line(\"two\");\n    let total := tally.add(1, 2);\n    let doubled := counting.add(total, total);\n};\n";
+const MAIN: &[u8] = b"scope main;\n\nconst io := scope \"std/io\";\nconst tally := scope \"std/tally\";\nconst counting := scope \"std/tally\";\n\nconst main := fn() {\n    io.println(\"one\");\n    io.println(\"two\");\n    let total := tally.add(1, 2);\n    let doubled := counting.add(total, total);\n};\n";
 const TALLY_PATH: &str = "/toolchain/std/tally.nl";
 const IO_PATH: &str = "/toolchain/std/io.nl";
 /// The prelude, R-258, which every file reaches.

@@ -182,7 +182,7 @@ const variables_tour := fn() {
     };
     const .{ area } := geometry;
     let floor := area(4, 2.5);
-    io.print_line(f"floor: {floor}");
+    io.println(f"floor: {floor}");
 };
 ```
 
@@ -288,7 +288,7 @@ const main := fn() {
     let pool := job.Pool.create();
     defer pool.destroy();
     let lives := first_digit("7 lives").or(0);
-    io.print_line(f"{math.sqrt(2.0)}, {declaration_count} declarations, {lives} lives");
+    io.println(f"{math.sqrt(2.0)}, {declaration_count} declarations, {lives} lives");
 };
 ```
 
@@ -312,7 +312,7 @@ const main := fn() {
       handler that adds it runs. A constant binds it, `const io := scope "std/io";`, so the name in the importing file
       is that file's choice like any other constant's, R-238. `const .{ io, math, meta } := scope "std";` binds several
       of a scope's declarations at once, a directory's modules or a file's symbols, each under its own name or renamed,
-      `const .{ print_line = say } := scope "std/io";`, and nested, `const .{ io = .{ print_line } } := scope "std";`,
+      `const .{ println = say } := scope "std/io";`, and nested, `const .{ io = .{ println } } := scope "std";`,
       with the scope pattern of R-212, so a file's imports are one line.
 - [ ] **R-286** A path whose first segment holds a dot names a git repository on any host git clones from over HTTPS:
       GitHub, GitLab with its subgroups, Codeberg, a self-hosted forge. The repository is everything before an `@` that
@@ -2596,7 +2596,7 @@ const line_count := fn(content: String) -> u32 {
     return lines;
 };
 
-io.print_line(f"visits: {visits} of {QUEUE_COUNT_MAX:>4}");
+io.println(f"visits: {visits} of {QUEUE_COUNT_MAX:>4}");
 let line := text.join(memory, parts);
 ```
 
@@ -2645,46 +2645,47 @@ let line := text.join(memory, parts);
 - [ ] **R-112** There is no concatenation operator, since joining allocates. `text.join(memory, parts) -> Result(String,
       arena.OutOfMemory)` joins into an arena, failing as a push does, R-107, R-188.
 - [ ] **R-209** Formatting is one form, `f"..."`, R-281: a function that prints or logs takes a `String`,
-      `io.print_line(f"clicks: {clicks} of {total:>4}")`, and there is no format string followed by arguments. A hole's
+      `io.println(f"clicks: {clicks} of {total:>4}")`, and there is no format string followed by arguments. A hole's
       options are `[[fill]align][width][.precision][type]`, align `<`, `>` or `^`, type `x` or `?`, the debug form, so
       `{x:.2}`, `{x:>8}` and `{x:0>8x}` stand; a width may be a hole, `{x:0>{width}}`; a hole may hold an `if`
       expression. An option that does not fit its value's type is an error at its byte, R-245. The format options are a
-      library, part of `std/text`, not the language. `io.print_line` and `io.print_fields` are macros, as `std/log`'s
-      calls are, R-265: given an `f"..."` they write its holes into the stream's buffer, allocating nothing, and given
-      any other `String` they print it; only a `String` wanted elsewhere lands in `context.temporary`, R-281, so a
-      string kept past the frame or request is copied, `log.push(f"...".copy(allocator)!)`, and `arena.print` is the one
-      call that formats into memory the caller names. `io.print_fields(label, .{ ... })` prints one logfmt line, R-102:
-      the label, quoted where it holds an unprintable character, then ` key=value` per field in written order, each
-      value in its form with no options, a `String` quoted with R-106's escapes only when it holds a space, `=`, `"` or
-      an unprintable character, and any other value quoted only for such a character, so that nothing ends the line
-      early, steers the terminal or reads otherwise than it is, the unprintable characters being the control characters,
-      U+0000 to U+001F and U+007F to U+009F, the line and paragraph separators U+2028 and U+2029, and the direction
-      marks U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069, so `io.print_fields("label", .{ small,
-      rounded })` prints `label small=1 rounded=true`. Any value prints through reflection: `{x}` uses the attached
-      `format` where there is one, `{x:?}` always reflection, and a value tagged `#secret` prints `<redacted>` before
-      either, R-208; a type changes how it prints with one attached function, the shape `Formattable`'s `format:
-      fn(value: *Self, out: *mut io.Writer, options: text.Options) -> Result(void, error.Error)`, R-237, whose failure
-      is the writer's. A `format` writes its parts with `io.Writer.write(writer: *mut Self, part: String) ->
-      Result(void, error.Error)`, overloaded for a `char` and a `Slice(*u8)` as `text.Buffer.write` takes a `String` or
-      a `char`, so it calls `out.write(...)!` for each part. A variadic parameter, `..$Values`, keeps its values' own
-      types as a compile time tuple that `unroll for` walks, R-275, and passes on whole as `..values`. That the library
-      needs nothing more is the acceptance test of R-072 and R-245. With no options a hole prints an integer in decimal,
-      a float as the shortest decimal that reads back to the same bits, always positional and never with an exponent,
-      with `.0` when integral, so `1e300` prints its 301 digits and `.0` and `1e-300` its leading zeros, `-0.0` with its
-      sign, and `inf`, `-inf` and `nan`, a `b8` or `b1` as `true` or `false`, a `char` as itself and a `String` as its
-      bytes. Type `x` writes an integer in hexadecimal with no prefix and lowercase digits, as Rust's `std::fmt`, whose
-      option grammar this is, writes them, so `{x:0>8x}` pads the digits alone and `f"{m:x}"` with `m = 255` prints
-      `ff`. The fill is a space unless given; a number with no align is right-aligned and every other value
-      left-aligned; `^` puts the smaller half of the padding on the left, so `f"[{n:>4}]"` with `n = 7` prints `[   7]`
-      and `f"[{s:^6}]"` with `s = "rat"` prints `[ rat  ]`. `.precision` rounds the value's exact binary value to that
-      many digits after the point, a tie to even, as a decimal float rounds into a binary type, R-262, and
-      `convert.round_nearest` rounds, R-031. `{x:?}` quotes a `String` and a `char` with R-106's escapes, writes an enum
-      value as `.name` and a struct as `Type.{ field = value, ... }`, `Type` the declared name with its arguments in
-      source syntax and no scope, `Box.{ side = 3 }` and `Bag(u32).{ only = 5 }`, a distinct struct as a struct under
-      its own name, `Enemy.{ health = 3 }`, and any other distinct value as its conversion, `Money.(7)`, R-033, where
-      `{x}` prints a distinct value as its base does; `{x}` of an enum value with no attached `format` writes `.name`
-      too, so it reads back as the literal; every other value, a part of a struct included, prints in the debug form as
-      a hole with no options prints it, so a `b8` field reads `true`. `std/text`'s golden tests hold every form.
+      library, part of `std/text`, not the language. `io.println`, `io.print`, the same without the newline, and
+      `io.print_fields` are macros, as `std/log`'s calls are, R-265: given an `f"..."` they write its holes into the
+      stream's buffer, allocating nothing, and given any other `String` they print it; only a `String` wanted elsewhere
+      lands in `context.temporary`, R-281, so a string kept past the frame or request is copied,
+      `log.push(f"...".copy(allocator)!)`, and `arena.print` is the one call that formats into memory the caller names.
+      `io.print_fields(label, .{ ... })` prints one logfmt line, R-102: the label, quoted where it holds an unprintable
+      character, then ` key=value` per field in written order, each value in its form with no options, a `String` quoted
+      with R-106's escapes only when it holds a space, `=`, `"` or an unprintable character, and any other value quoted
+      only for such a character, so that nothing ends the line early, steers the terminal or reads otherwise than it is,
+      the unprintable characters being the control characters, U+0000 to U+001F and U+007F to U+009F, the line and
+      paragraph separators U+2028 and U+2029, and the direction marks U+061C, U+200E, U+200F, U+202A to U+202E and
+      U+2066 to U+2069, so `io.print_fields("label", .{ small, rounded })` prints `label small=1 rounded=true`. Any
+      value prints through reflection: `{x}` uses the attached `format` where there is one, `{x:?}` always reflection,
+      and a value tagged `#secret` prints `<redacted>` before either, R-208; a type changes how it prints with one
+      attached function, the shape `Formattable`'s `format: fn(value: *Self, out: *mut io.Writer, options: text.Options)
+      -> Result(void, error.Error)`, R-237, whose failure is the writer's. A `format` writes its parts with
+      `io.Writer.write(writer: *mut Self, part: String) -> Result(void, error.Error)`, overloaded for a `char` and a
+      `Slice(*u8)` as `text.Buffer.write` takes a `String` or a `char`, so it calls `out.write(...)!` for each part. A
+      variadic parameter, `..$Values`, keeps its values' own types as a compile time tuple that `unroll for` walks,
+      R-275, and passes on whole as `..values`. That the library needs nothing more is the acceptance test of R-072 and
+      R-245. With no options a hole prints an integer in decimal, a float as the shortest decimal that reads back to the
+      same bits, always positional and never with an exponent, with `.0` when integral, so `1e300` prints its 301 digits
+      and `.0` and `1e-300` its leading zeros, `-0.0` with its sign, and `inf`, `-inf` and `nan`, a `b8` or `b1` as
+      `true` or `false`, a `char` as itself and a `String` as its bytes. Type `x` writes an integer in hexadecimal with
+      no prefix and lowercase digits, as Rust's `std::fmt`, whose option grammar this is, writes them, so `{x:0>8x}`
+      pads the digits alone and `f"{m:x}"` with `m = 255` prints `ff`. The fill is a space unless given; a number with
+      no align is right-aligned and every other value left-aligned; `^` puts the smaller half of the padding on the
+      left, so `f"[{n:>4}]"` with `n = 7` prints `[   7]` and `f"[{s:^6}]"` with `s = "rat"` prints `[ rat  ]`.
+      `.precision` rounds the value's exact binary value to that many digits after the point, a tie to even, as a
+      decimal float rounds into a binary type, R-262, and `convert.round_nearest` rounds, R-031. `{x:?}` quotes a
+      `String` and a `char` with R-106's escapes, writes an enum value as `.name` and a struct as `Type.{ field = value,
+      ... }`, `Type` the declared name with its arguments in source syntax and no scope, `Box.{ side = 3 }` and
+      `Bag(u32).{ only = 5 }`, a distinct struct as a struct under its own name, `Enemy.{ health = 3 }`, and any other
+      distinct value as its conversion, `Money.(7)`, R-033, where `{x}` prints a distinct value as its base does; `{x}`
+      of an enum value with no attached `format` writes `.name` too, so it reads back as the literal; every other value,
+      a part of a struct included, prints in the debug form as a hole with no options prints it, so a `b8` field reads
+      `true`. `std/text`'s golden tests hold every form.
 - [ ] **R-281** Any identifier touching `"` is one prefixed literal token, handed raw to the macro of that name, as
       `f"…"`, `sql"…"` and `html"…"`. `f"..."` is a compile time literal from `std/core`, a macro over `meta.Literal`,
       R-195, R-255: it finds its own holes, `{expression}` with options after `:`, and `{{` for a brace; a hole ends at
@@ -2692,7 +2693,8 @@ let line := text.join(memory, parts);
       bound as a value, never spliced as text, and an option that does not fit its value fails at its byte. A hole is
       ordinary code, so a `$name` in a `quote` splices into it, R-255. Its value is a `String` built in a `text.Buffer`
       over `context.temporary`, R-200, except where a printing call takes it straight, R-209. It is in v1, the prelude's
-      one formatter, and `io.print_line` takes a `String` or an `f"..."`, R-209, so `f` is the one way to format.
+      one formatter, and `io.println` and `io.print` take a `String` or an `f"..."`, R-209, so `f` is the one way to
+      format.
 
 ### Pointers, null and zero
 
@@ -2816,8 +2818,8 @@ assert FRAME_BUDGET_MS > 0;
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
     if crash.is_sound(trap) {
-        io.error_line(f"{trap.kind} at {trap.site.file}:{trap.site.line}: {trap.message}");
-        io.error_line(f"please send {trap.report_path}");
+        io.eprintln(f"{trap.kind} at {trap.site.file}:{trap.site.line}: {trap.message}");
+        io.eprintln(f"please send {trap.report_path}");
     }
     process.exit(101);
 };
@@ -3598,11 +3600,11 @@ checked cast. Hashing and equality are induced from the parts.
 ```nya
 const value_describe := fn(value: meta.Any) {
     if let .some(entity) := meta.cast(Entity, value) {
-        io.print_line(f"an entity with {entity.health} health");
+        io.println(f"an entity with {entity.health} health");
         return;
     }
     let info := value.type_info;
-    io.print_line(f"a {info.name} of {info.size} bytes and {info.fields.count} fields");
+    io.println(f"a {info.name} of {info.size} bytes and {info.fields.count} fields");
 };
 ```
 
@@ -5004,7 +5006,7 @@ scope hello;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 ```
 
@@ -5871,7 +5873,7 @@ the phase that needs it, not at P11.
 | `__attribute__((constructor))`                   | `#program.Startup`, R-206                                       |
 | a C callback                                     | a `c_fn`, R-201                                                 |
 | C11 atomics                                      | `Atomic(T)`, R-202                                              |
-| `nya_print` and `nya_format_concat`              | `io.print_line(f"...")`, an f-string, R-209, R-281              |
+| `nya_print` and `nya_format_concat`              | `io.println(f"...")`, an f-string, R-209, R-281                 |
 | `./build` and `nyangine-build`                   | the ported engine's `build.nl`, run by `nya build`, R-008, R-196 |
 | the code generators of nyangine's build          | compile time code, or a `build.nl` message handler writing data, R-196, R-260 |
 | bindings for other languages, Lua among them     | one pass over reflection writing a C ABI binding for any language, R-179 |
@@ -5955,22 +5957,22 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       modules of `std`, a list the toolchain fixes: `std/file` (`context.files`), `std/net` (`context.network`),
       `std/clock`, `std/entropy`, `std/thread` (`context.threads`), `std/process` (`context.processes`), `std/terminal`
       (`context.input` and `context.output`), carrying standard input, output and error whether or not they are a
-      terminal, so a module that calls `io.print_line`, `io.error_line` or `io.input()` reaches it through `std/io` and
-      is granted it, `std/jit`, R-182, `std/mmio`, R-181, and `std/web`, the DOM and page storage on `wasm64-web`,
-      R-285. The engine, which ships beside `std`, adds its window, sound and GPU device modules to the list in P12, a
-      grant naming each by its path, `"engine/window"`, R-021; `std/gpu`, the shader compiler of R-090 to R-096, has no
-      effect and needs no grant. `std/os/*` is reachable only from them. A grant names only these and C libraries, each
-      as `"c/<library>"`, `build.grant(builder, "src/db", .{ "c/sqlcipher" })`, the effect of a program's own
-      `@c_import`s of that library, R-057, and of its calls into a shipped one, R-403, `"c/sdl"` for `scope "sdl"`. The
-      platform modules are the only `std` modules that reach `@c_import`, `asm` or an intrinsic with an effect, R-247,
-      but for `std/crypto`, which reaches `monocypher` and `tomcrypt`, needs no grant and asks none of its callers, the
-      one exception, which `std/check` holds by name; the shipped bindings are no `std` modules. A grant covers the
-      modules under its path, the longest path winning. A pure module, one granted no platform module, that calls an
-      effect table of the context, R-224, or reaches a platform module through its imports, R-248, is a compile error.
-      So is a module that reaches an `@c_import` of a library its grant does not name as `"c/<library>"`, R-057, a pure
-      module among them, and a module that calls the effect table of a platform module its grant does not name,
-      `context.clock.now()` in a module granted only `std/file`: each table belongs to the platform module this list
-      pairs it with, `context.files` to `std/file`, `context.network` to `std/net`, `context.clock` to `std/clock`,
+      terminal, so a module that calls `io.print`, `io.println`, `io.eprint`, `io.eprintln` or `io.input()` reaches it
+      through `std/io` and is granted it, `std/jit`, R-182, `std/mmio`, R-181, and `std/web`, the DOM and page storage
+      on `wasm64-web`, R-285. The engine, which ships beside `std`, adds its window, sound and GPU device modules to the
+      list in P12, a grant naming each by its path, `"engine/window"`, R-021; `std/gpu`, the shader compiler of R-090 to
+      R-096, has no effect and needs no grant. `std/os/*` is reachable only from them. A grant names only these and C
+      libraries, each as `"c/<library>"`, `build.grant(builder, "src/db", .{ "c/sqlcipher" })`, the effect of a
+      program's own `@c_import`s of that library, R-057, and of its calls into a shipped one, R-403, `"c/sdl"` for
+      `scope "sdl"`. The platform modules are the only `std` modules that reach `@c_import`, `asm` or an intrinsic with
+      an effect, R-247, but for `std/crypto`, which reaches `monocypher` and `tomcrypt`, needs no grant and asks none of
+      its callers, the one exception, which `std/check` holds by name; the shipped bindings are no `std` modules. A
+      grant covers the modules under its path, the longest path winning. A pure module, one granted no platform module,
+      that calls an effect table of the context, R-224, or reaches a platform module through its imports, R-248, is a
+      compile error. So is a module that reaches an `@c_import` of a library its grant does not name as `"c/<library>"`,
+      R-057, a pure module among them, and a module that calls the effect table of a platform module its grant does not
+      name, `context.clock.now()` in a module granted only `std/file`: each table belongs to the platform module this
+      list pairs it with, `context.files` to `std/file`, `context.network` to `std/net`, `context.clock` to `std/clock`,
       `context.entropy` to `std/entropy`, `context.threads` to `std/thread`, `context.processes` to `std/process`, and
       `context.input` and `context.output` to `std/terminal`, and to the engine's window and sound modules beside it.
       "The core never touches the disk" is an import rule. That it needs nothing more is the acceptance test of R-246,
@@ -6251,10 +6253,10 @@ const indexing_past_the_end_traps := fn() {
       `testing.main(main, .{ arguments = .{ "-sed", "7" } }).exit_code == 64`. `arguments` is a `Slice(*String)` and
       `files` the in-memory disk `sim.platform`'s `options.files` takes, R-264, each empty by default, so
       `testing.main(main, .{})` runs with neither, and `variables` sets the environment variables, as
-      `context.environment.variables` holds them. `output` holds the exact bytes written, `io.print_line` ending each
-      line with `\n` on every target, Windows included. `testing.main` is a compile error outside `test` and `fuzz`
-      builds, so a shipped program never carries its in-memory disk. That it needs nothing more is the acceptance test
-      of R-160, R-175 and R-248.
+      `context.environment.variables` holds them. `output` holds the exact bytes written, `io.println` ending its line
+      with `\n` on every target, Windows included. `testing.main` is a compile error outside `test` and `fuzz` builds,
+      so a shipped program never carries its in-memory disk. That it needs nothing more is the acceptance test of R-160,
+      R-175 and R-248.
 - [ ] **R-207** A library, `std/test`, not the language: `#traps(.bounds)` beside `#test` runs the test in its own
       process and passes only when it ends in a trap of that `meta.TrapKind`, R-121. It skips the leak check, R-318,
       and its crash report is deleted when it passes. On `none` and `wasm64-web` the trap ends that run and the runner
@@ -6276,7 +6278,7 @@ const indexing_past_the_end_traps := fn() {
       file that holds it where there is one: the shrunk `#test` of R-166 and R-339 under `out/sim/`, or the corpus entry
       of R-166.
 - [ ] **R-168** Doc comments are part of the typed program. `meta.documentation(declaration)` reads them, a link
-      `[io.print_line]` resolves like a name and a broken one is an error, the error the same name written in code would
+      `[io.println]` resolves like a name and a broken one is an error, the error the same name written in code would
       get, its primary span inside the brackets where that name's would be, renaming a declaration rewrites its links,
       and the language server shows them on hover. Code blocks in them run as tests: a block fenced `nya` holds
       statements that run as the body of a test with no parameters, which sees the documented declaration's scope, the
@@ -6551,7 +6553,7 @@ A struct's exported layout is a contract unless the struct says it is still in f
 // `@check` runs on the typed program in every build, and its edits are what `nya fix` applies.
 @check
 const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
-    let found := checked.calls(io.print_line)
+    let found := checked.calls(io.println)
         |> iter.filter(fn(call) call.caller.name == "act")
         |> iter.map(fn(call) meta.Diagnostic.error(call.span, "rules log through `log`, never print"))
         |> iter.collect(meta.arena());
@@ -6626,27 +6628,29 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
 - [ ] **R-317** Libraries, `std/process` and `std/io`, not the language: a signal never runs nya code except the crash
       capture of R-208. `std/process` turns signals into `.signal` completions of `std/io`'s completion queue, R-139,
       which the program reads, through signalfd, a self-pipe or the console control handler posting to the queue, and
-      ignores `SIGPIPE` at startup, so a closed socket is an error value. `io.print_line` returns nothing: standard
-      output is line-buffered on a terminal and block-buffered otherwise, flushed before input is read, at exit and when
-      a trap ends the process, the capture of R-208 writing the unflushed buffer, which is preallocated, with a raw
-      `write` before the trap line, so output printed before a trap is never lost; a short write is retried until every
-      byte is written, a broken pipe exits 141 quietly, any other failed write exits 74 at exit, both exits
-      `print_line`'s own, through `context.processes`, R-224, and `io.output().write(...)!` is the checked form, `write`
-      taking a `Slice(*u8)` or a `String` as `File.write` does and returning `Result(void, io.Error)`, `io.Error`
-      attaching `exit_code` 74 and its `broken_pipe` variant 141, R-242. `io.error_line` is the same on standard error.
-      `io.Writer` and `io.Reader` hold their buffer: `Reader.line()` returns `Result(?String, union { too_long; failed:
-      io.Failure; })`, a view valid to the next call with its newline stripped, `.none` at the end and `.too_long` past
-      the buffer, and `line_copy(memory)` returns the same result with a line of any length copied into `memory`.
-      `io.input()`'s buffer is 4 KiB. `io.input()` is the `io.Reader` over standard input, which
-      `testing.main`'s `input` feeds; `io.Reader.read(into: Slice(*mut u8)) -> Result(u64, E)` reads up to `into.count`
-      bytes, 0 at the end; `file.File.reader()` is one, and `file.read_all` is built on it. `terminal.color(stream)`
-      decides colour from the flag, `NO_COLOR`, `FORCE_COLOR`, then whether the stream is a terminal, and
-      `process.run(arguments: Slice(*String), options)`, `options` `.{ input, environment, directory }`, takes an
-      argument vector, never a shell string, and returns `Result(.{ exit_code: u8, output: String, error_output: String
-      }, process.Error)`, the result `testing.main` gives, R-009. `fork` is not offered: `std/process` spawns with
-      `posix_spawn` or the platform's equivalent, so no child inherits a half-held lock. `std/io` chooses io_uring,
-      epoll or IOCP at run time with a fallback, since io_uring may be disabled, and the simulation models completions,
-      never a backend. That they need nothing more is the acceptance test of R-224 and R-235.
+      ignores `SIGPIPE` at startup, so a closed socket is an error value. `io.println(text)` writes `text` and a newline
+      to standard output and `io.print(text)` `text` alone, so a prompt with no newline shows before its answer is read.
+      Both return nothing: standard output is line-buffered on a terminal and block-buffered otherwise, flushed before
+      input is read, at exit and when a trap ends the process, the capture of R-208 writing the unflushed buffer, which
+      is preallocated, with a raw `write` before the trap line, so output printed before a trap is never lost; a short
+      write is retried until every byte is written, a broken pipe exits 141 quietly, any other failed write exits 74 at
+      exit, both exits the two calls' own, through `context.processes`, R-224, and `io.output().write(...)!` is the
+      checked form, `write` taking a `Slice(*u8)` or a `String` as `File.write` does and returning `Result(void,
+      io.Error)`, `io.Error` attaching `exit_code` 74 and its `broken_pipe` variant 141, R-242. `io.eprintln` and
+      `io.eprint` are the same on standard error. `io.Writer` and `io.Reader` hold their buffer: `Reader.line()` returns
+      `Result(?String, union { too_long; failed: io.Failure; })`, a view valid to the next call with its newline
+      stripped, `.none` at the end and `.too_long` past the buffer, and `line_copy(memory)` returns the same result with
+      a line of any length copied into `memory`. `io.input()`'s buffer is 4 KiB. `io.input()` is the `io.Reader` over
+      standard input, which `testing.main`'s `input` feeds; `io.Reader.read(into: Slice(*mut u8)) -> Result(u64, E)`
+      reads up to `into.count` bytes, 0 at the end; `file.File.reader()` is one, and `file.read_all` is built on it.
+      `terminal.color(stream)` decides colour from the flag, `NO_COLOR`, `FORCE_COLOR`, then whether the stream is a
+      terminal, and `process.run(arguments: Slice(*String), options)`, `options` `.{ input, environment, directory }`,
+      takes an argument vector, never a shell string, and returns `Result(.{ exit_code: u8, output: String,
+      error_output: String }, process.Error)`, the result `testing.main` gives, R-009. `fork` is not offered:
+      `std/process` spawns with `posix_spawn` or the platform's equivalent, so no child inherits a half-held lock.
+      `std/io` chooses io_uring, epoll or IOCP at run time with a fallback, since io_uring may be disabled, and the
+      simulation models completions, never a backend. That they need nothing more is the acceptance test of R-224 and
+      R-235.
 - [ ] **R-372** Libraries, `std/random`, `std/time`, `std/clock`, `std/sim`, `std/math`, `std/bits`, `std/slice` and
       `std/core`, not the language: `std/random`'s generator is ChaCha8Rand, every draw function has a golden stream
       test, `random.create(.{ seed })` makes a `Generator`, drawn by `generator.next(u64)`, `generator.below(n)`,

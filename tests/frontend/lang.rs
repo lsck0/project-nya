@@ -23,7 +23,7 @@ fn r401_language_item_mirror_equals_oracle() {
 
 #[test]
 fn r401_lang_items_found_by_mark_and_only_in_std() {
-    let hello = b"scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.print_line(\"hello, world\");\n};\n";
+    let hello = b"scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.println(\"hello, world\");\n};\n";
     let (platform, code, diagnostics) = check_run(&platform_with_std(Seed(0)), hello);
     assert_eq!((code, diagnostics.len()), (0, 0), "hello reaches void, noreturn and String by their marks");
     let outside = b"scope main;\n\n@lang(.void)\nconst nothing := struct {};\n";
@@ -31,7 +31,7 @@ fn r401_lang_items_found_by_mark_and_only_in_std() {
     assert_eq!((code, diagnostics.len()), (1, 1), "a @lang mark outside std is one error");
     let span = &diagnostics[0]["spans"][0];
     assert_eq!((span["line"].as_u64(), span["column"].as_u64()), (Some(3), Some(1)), "the error is at the mark");
-    let decoy = b"scope main;\n\nconst io := scope \"std/io\";\n\nconst Text := struct {\n    length: u8;\n};\n\nconst main := fn() {\n    io.print_line(\"hello, world\");\n};\n";
+    let decoy = b"scope main;\n\nconst io := scope \"std/io\";\n\nconst Text := struct {\n    length: u8;\n};\n\nconst main := fn() {\n    io.println(\"hello, world\");\n};\n";
     let (_, code, diagnostics) = check_run(&platform, decoy);
     assert_eq!((code, diagnostics.len()), (0, 0), "a literal is the marked String, never a decoy: {diagnostics:?}");
 }

@@ -77,13 +77,13 @@ fn r272_error_inside_for_names_the_for_at_the_use() {
 
 #[test]
 fn r272_error_inside_if_let_names_the_if_let_at_the_use() {
-    let source = b"scope main;\n\nconst io := scope \"std/io\";\n\nconst report := fn(count: u32) {\n    if let .some(value) := count {\n        io.print_line(\"some\");\n    } else {\n        io.print_line(\"none\");\n    }\n};\n";
+    let source = b"scope main;\n\nconst io := scope \"std/io\";\n\nconst report := fn(count: u32) {\n    if let .some(value) := count {\n        io.println(\"some\");\n    } else {\n        io.println(\"none\");\n    }\n};\n";
     form_error_assert(source, "if let", 6);
 }
 
 #[test]
 fn r272_error_inside_if_names_the_if_at_the_use() {
-    let source = b"scope main;\n\nconst io := scope \"std/io\";\n\nconst report := fn(count: u32) {\n    if count {\n        io.print_line(\"some\");\n    }\n};\n";
+    let source = b"scope main;\n\nconst io := scope \"std/io\";\n\nconst report := fn(count: u32) {\n    if count {\n        io.println(\"some\");\n    }\n};\n";
     form_error_assert(source, "if", 6);
 }
 
@@ -153,7 +153,7 @@ fn r268_lazy_operand_runs_only_where_spliced() {
 const io := scope "std/io";
 
 const noisy := fn(answer: b8) -> b8 {
-    io.print_line("evaluated");
+    io.println("evaluated");
     return answer;
 };
 
@@ -161,13 +161,13 @@ const main := fn() {
     let yes: b8 = true;
     let no: b8 = false;
     if no and noisy(true) {
-        io.print_line("and taken");
+        io.println("and taken");
     }
     if yes or noisy(true) {
-        io.print_line("or taken");
+        io.println("or taken");
     }
     if yes and noisy(false) {
-        io.print_line("both taken");
+        io.println("both taken");
     }
 };
 "#;
@@ -182,12 +182,12 @@ fn r268_eager_operand_runs_once() {
 const io := scope "std/io";
 
 const noisy := fn(answer: b8) -> b8 {
-    io.print_line("evaluated");
+    io.println("evaluated");
     return answer;
 };
 
 const counted := fn(count: u32) -> Range(u32) {
-    io.print_line("counted");
+    io.println("counted");
     return 0..count;
 };
 
@@ -195,16 +195,16 @@ const main := fn() {
     let yes: b8 = true;
     let three: u32 = 3;
     if noisy(true) {
-        io.print_line("if taken");
+        io.println("if taken");
     }
     if noisy(true) and yes {
-        io.print_line("and taken");
+        io.println("and taken");
     }
     if noisy(false) or yes {
-        io.print_line("or taken");
+        io.println("or taken");
     }
     for index in counted(three) {
-        io.print_line("pass");
+        io.println("pass");
     }
 };
 "#;
@@ -224,7 +224,7 @@ const main := fn() {
     let found: ?u32 = .some(7);
     if let .some(seven) := found {
         if seven == 7 {
-            io.print_line("if let bound seven");
+            io.println("if let bound seven");
         }
     }
     let three: u32 = 3;
@@ -234,7 +234,7 @@ const main := fn() {
         total = total + index;
     }
     if total == 3 {
-        io.print_line("while let bound each index");
+        io.println("while let bound each index");
     }
     let mut kept: u32 = 0;
     for round in 0..three {
@@ -248,7 +248,7 @@ const main := fn() {
         kept = kept + value;
     }
     if kept == 2 {
-        io.print_line("let else bound the rest");
+        io.println("let else bound the rest");
     }
 };
 "#;
@@ -280,10 +280,10 @@ const main := fn() {
     let five: u32 = 5;
     let twenty: u32 = 20;
     if classify(five) == 1 {
-        io.print_line("returned from the if");
+        io.println("returned from the if");
     }
     if classify(twenty) == 2 {
-        io.print_line("returned from the for");
+        io.println("returned from the for");
     }
 };
 "#;
@@ -308,10 +308,10 @@ const main := fn() {
         total = total + value;
     }
     if total == 10 {
-        io.print_line("walked the array");
+        io.println("walked the array");
     }
     if total == 6 {
-        io.print_line("walked a copy");
+        io.println("walked a copy");
     }
 };
 "#;
@@ -330,7 +330,7 @@ const main := fn() {
     let mut count: u32 = 0;
     while count < wanted limit iterations 3 {
         count = count + 1;
-        io.print_line("pass");
+        io.println("pass");
     }
 };
 "#;
@@ -418,7 +418,7 @@ const main := fn() {
     let source = format!(
         "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {{\n{declarations}    let caller_two: u32 = \
          2;\n    let mut caller_total: u32 = 0;\n    for caller_index in 0..caller_two {{\n        caller_total = \
-         caller_total{sum};\n    }}\n    if caller_total == {expected} {{\n        io.print_line(\"the caller's \
+         caller_total{sum};\n    }}\n    if caller_total == {expected} {{\n        io.println(\"the caller's \
          names\");\n    }}\n}};\n"
     );
     let run = program_run("r271_for_local", &source);
@@ -443,7 +443,7 @@ const main := fn() {
         total = total + value;
     }
     if total == 3 {
-        io.print_line("walked the count");
+        io.println("walked the count");
     }
 };
 "#;
@@ -467,24 +467,24 @@ const main := fn() {
             if index == 1 {
                 break;
             }
-            io.print_line("inner");
+            io.println("inner");
         }
-        io.print_line("outer");
+        io.println("outer");
     }
     for row in 0..three {
         for column in 0..three {
             if column == 1 {
                 break;
             }
-            io.print_line("cell");
+            io.println("cell");
         }
-        io.print_line("row");
+        io.println("row");
     }
     for index in 0..three {
         if index == 0 {
             continue;
         }
-        io.print_line("after continue");
+        io.println("after continue");
     }
 };
 "#;
@@ -508,11 +508,11 @@ const main := fn() {
         let mut steps: u32 = 0;
         while (if round == 1 { break; } else { steps < two }) {
             steps = steps + 1;
-            io.print_line("step");
+            io.println("step");
         }
-        io.print_line("round end");
+        io.println("round end");
     }
-    io.print_line("after the for");
+    io.println("after the for");
 };
 "#;
     let run = program_run("r271_break_code", source);
@@ -539,9 +539,9 @@ const main := fn() {
             if steps == 2 {
                 continue;
             }
-            io.print_line("step");
+            io.println("step");
         }
-        io.print_line("round");
+        io.println("round");
     }
 };
 "#;
@@ -596,9 +596,9 @@ const main := fn() {
             if column == 1 {
                 continue row;
             }
-            io.print_line("cell");
+            io.println("cell");
         }
-        io.print_line("row end");
+        io.println("row end");
     }
     let mut pending: u32 = 2;
     while:retry pending > 0 {
@@ -608,7 +608,7 @@ const main := fn() {
                 break retry;
             }
         }
-        io.print_line("after the for");
+        io.println("after the for");
     }
 };
 "#;
@@ -635,10 +635,10 @@ fn r271_hygiene_alpha_equivalent_under_caller_renames() {
 fn r273_operand_tokens_keep_user_spans() {
     let header = "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    let ready: b8 = true;\n    let three: u32 = 3;\n";
     let cases = [
-        ("if missing_flag {\n        io.print_line(\"then\");\n    }\n", "missing_flag"),
-        ("if ready {\n        io.print_line(missing_text);\n    }\n", "missing_text"),
-        ("for index in 0..three {\n        io.print_line(missing_text);\n    }\n", "missing_text"),
-        ("if ready and missing_flag {\n        io.print_line(\"both\");\n    }\n", "missing_flag"),
+        ("if missing_flag {\n        io.println(\"then\");\n    }\n", "missing_flag"),
+        ("if ready {\n        io.println(missing_text);\n    }\n", "missing_text"),
+        ("for index in 0..three {\n        io.println(missing_text);\n    }\n", "missing_text"),
+        ("if ready and missing_flag {\n        io.println(\"both\");\n    }\n", "missing_flag"),
     ];
     for (statement, name) in cases {
         let source = format!("{header}    {statement}}};\n");
@@ -667,10 +667,10 @@ const io := scope "std/io";
 const main := fn() {
     let ready: b8 = true;
     if ready {
-        io.print_line("ready");
+        io.println("ready");
     }
     if ready {
-        io.print_line("again");
+        io.println("again");
     }
 };
 "#;
@@ -706,12 +706,8 @@ const main := fn() {
             _ => panic!("a token's origin is `operand` or `template`: {token}"),
         }
     }
-    let needles = [
-        "ready {\n        io.print_line(\"ready\")",
-        "ready {\n        io.print_line(\"again\")",
-        "\"ready\"",
-        "\"again\"",
-    ];
+    let needles =
+        ["ready {\n        io.println(\"ready\")", "ready {\n        io.println(\"again\")", "\"ready\"", "\"again\""];
     for needle in needles {
         let (line, column) = position(source, needle);
         let text = needle.split([' ', '(']).next().expect("a needle has a first token");
@@ -752,9 +748,9 @@ fn interning(source: &str) -> ([u64; 3], usize) {
 #[test]
 fn r271_prelude_expansions_interned_by_template_and_shape() {
     let header = "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    let ready: b8 = true;\n";
-    let same = "    if ready {\n        io.print_line(\"ready\");\n    }\n";
+    let same = "    if ready {\n        io.println(\"ready\");\n    }\n";
     let other =
-        "    if ready {\n        io.print_line(\"ready\");\n    } else {\n        io.print_line(\"waiting\");\n    }\n";
+        "    if ready {\n        io.println(\"ready\");\n    } else {\n        io.println(\"waiting\");\n    }\n";
     let program = |statements: &[&str]| format!("{header}{}}};\n", statements.concat());
     let (base, base_ids) = interning(&program(&[]));
     let (one, one_ids) = interning(&program(&[same]));
@@ -942,17 +938,17 @@ const IF_ELSE: &str = r#"scope main;
 const io := scope "std/io";
 
 const probe := fn(result: b8) -> b8 {
-    io.print_line("probe");
+    io.println("probe");
     return result;
 };
 
 const classify := fn(value: u32) {
     if value < 10 {
-        io.print_line("small");
+        io.println("small");
     } else if value < 100 {
-        io.print_line("medium");
+        io.println("medium");
     } else {
-        io.print_line("large");
+        io.println("large");
     }
 };
 
@@ -961,12 +957,12 @@ const main := fn() {
     classify(42);
     classify(500);
     if probe(true) {
-        io.print_line("then");
+        io.println("then");
     }
     if probe(false) {
-        io.print_line("wrong");
+        io.println("wrong");
     } else {
-        io.print_line("else");
+        io.println("else");
     }
 };
 "#;
@@ -984,31 +980,31 @@ const LAZY_OPERANDS: &str = r#"scope main;
 const io := scope "std/io";
 
 const probe := fn(result: b8) -> b8 {
-    io.print_line("probe");
+    io.println("probe");
     return result;
 };
 
 const main := fn() {
     let mut index: u32 = 0;
     while index < 3 and probe(true) {
-        io.print_line("body");
+        io.println("body");
         index = index + 1;
     }
     if false and probe(true) {
-        io.print_line("wrong");
+        io.println("wrong");
     } else {
-        io.print_line("and skipped");
+        io.println("and skipped");
     }
     if true or probe(false) {
-        io.print_line("or skipped");
+        io.println("or skipped");
     }
     if true and probe(false) {
-        io.print_line("wrong");
+        io.println("wrong");
     } else {
-        io.print_line("and ran");
+        io.println("and ran");
     }
     if false or probe(true) {
-        io.print_line("or ran");
+        io.println("or ran");
     }
 };
 "#;
@@ -1041,26 +1037,26 @@ const main := fn() {
     let mut index: u32 = 0;
     while let .value(level) := reading_at(index) {
         if level > 3 {
-            io.print_line("high");
+            io.println("high");
         } else {
-            io.print_line("low");
+            io.println("low");
         }
         index = index + 1;
     }
     if let .value(level) := reading_at(1) and level > 3 {
-        io.print_line("chained");
+        io.println("chained");
     } else {
-        io.print_line("wrong");
+        io.println("wrong");
     }
     if let .value(level) := reading_at(0) and level > 3 {
-        io.print_line("wrong");
+        io.println("wrong");
     } else {
-        io.print_line("guard failed");
+        io.println("guard failed");
     }
     if let .value(_) := reading_at(7) {
-        io.print_line("wrong");
+        io.println("wrong");
     } else {
-        io.print_line("missing");
+        io.println("missing");
     }
 };
 "#;
@@ -1139,9 +1135,9 @@ const main := fn() {
         if index == 3 {
             break;
         }
-        io.print_line("visit");
+        io.println("visit");
     }
-    io.print_line("left");
+    io.println("left");
 };
 "#;
 
@@ -1164,7 +1160,7 @@ const main := fn() {
         count = count + 1;
     }
     if count == ROUNDS {
-        io.print_line("one loop");
+        io.println("one loop");
     }
 };
 "#;
@@ -1301,11 +1297,11 @@ const main := fn() {
             if row == 2 and column == 1 {
                 break row;
             }
-            io.print_line("cell");
+            io.println("cell");
         }
-        io.print_line("row end");
+        io.println("row end");
     }
-    io.print_line("done");
+    io.println("done");
 };
 "#;
 
@@ -1327,7 +1323,7 @@ const main := fn() {
     for:outer _ in 0..rounds {
         while true limit iterations 10 {
             polls = polls + 1;
-            io.print_line("poll");
+            io.println("poll");
             if polls == 2 {
                 continue outer;
             }
@@ -1336,7 +1332,7 @@ const main := fn() {
             }
         }
     }
-    io.print_line("outer left");
+    io.println("outer left");
     let columns: u32 = 3;
     let mut pending: u32 = 3;
     while:retry pending > 0 limit iterations 8 {
@@ -1348,10 +1344,10 @@ const main := fn() {
             if pending == 0 {
                 break retry;
             }
-            io.print_line("attempt");
+            io.println("attempt");
             break;
         }
-        io.print_line("retry end");
+        io.println("retry end");
     }
     let mut drained: u32 = 2;
     while:drain true {
@@ -1359,9 +1355,9 @@ const main := fn() {
         if drained == 0 {
             break drain;
         }
-        io.print_line("drain");
+        io.println("drain");
     }
-    io.print_line("done");
+    io.println("done");
 };
 "#;
 
@@ -1416,16 +1412,16 @@ const Reading := union {
 const describe := fn(reading: Reading) {
     switch reading {
         case .value(level) if level != 0 and 12 / level > 3 {
-            io.print_line("steep");
+            io.println("steep");
         }
         case .value(level) if (level > 4 and level < 8) and level != 6 {
-            io.print_line("band");
+            io.println("band");
         }
         case .value(_) {
-            io.print_line("flat");
+            io.println("flat");
         }
         case .missing {
-            io.print_line("missing");
+            io.println("missing");
         }
     }
 };
@@ -1439,7 +1435,7 @@ const main := fn() {
     describe(.missing);
     let found: Reading = .value(2000);
     if let .value(port) := found and port > 1024 {
-        io.print_line("high port");
+        io.println("high port");
     }
 };
 "#;
@@ -1487,9 +1483,9 @@ const run_down := fn(start: u32) {
     let mut remaining: u32 = start;
     while remaining > 0 limit iterations TICKS_MAX {
         remaining = remaining - 1;
-        io.print_line("tick");
+        io.println("tick");
     }
-    io.print_line("passed");
+    io.println("passed");
 };
 
 const main := fn() {
@@ -1518,7 +1514,7 @@ const spin := fn(rounds: u32) {
     let mut passes: u32 = 0;
     loop limit iterations 2 {
         passes = passes + 1;
-        io.print_line("pass");
+        io.println("pass");
         if passes < rounds {
             continue;
         }
@@ -1528,9 +1524,9 @@ const spin := fn(rounds: u32) {
 
 const main := fn() {
     spin(3);
-    io.print_line("spun");
+    io.println("spun");
     spin(4);
-    io.print_line("wrong");
+    io.println("wrong");
 };
 "#;
 
@@ -1567,7 +1563,7 @@ const main := fn() {
             break;
         }
     }
-    io.print_line("unbounded");
+    io.println("unbounded");
 };
 "#;
 
@@ -1630,20 +1626,20 @@ const IF_TEMPLATE: &str = r#"scope main;
 const io := scope "std/io";
 
 const condition := fn(label: String, result: b8) -> b8 {
-    io.print_line(label);
+    io.println(label);
     return result;
 };
 
 const classify := fn(value: u32) {
     if condition("small?", value < 10) {
-        io.print_line("small");
+        io.println("small");
     } else if condition("medium?", value < 100) {
-        io.print_line("medium");
+        io.println("medium");
     } else {
-        io.print_line("large");
+        io.println("large");
     }
     if condition("answer?", value == 42) {
-        io.print_line("answer");
+        io.println("answer");
     }
 };
 
@@ -1659,29 +1655,29 @@ const IF_CORE: &str = r#"scope main;
 const io := scope "std/io";
 
 const condition := fn(label: String, result: b8) -> b8 {
-    io.print_line(label);
+    io.println(label);
     return result;
 };
 
 const classify := fn(value: u32) {
     switch condition("small?", value < 10) {
         case true {
-            io.print_line("small");
+            io.println("small");
         }
         case false {
             switch condition("medium?", value < 100) {
                 case true {
-                    io.print_line("medium");
+                    io.println("medium");
                 }
                 case false {
-                    io.print_line("large");
+                    io.println("large");
                 }
             }
         }
     }
     switch condition("answer?", value == 42) {
         case true {
-            io.print_line("answer");
+            io.println("answer");
         }
         case false {}
     }
@@ -1711,22 +1707,22 @@ const WHILE_TEMPLATE: &str = r#"scope main;
 const io := scope "std/io";
 
 const condition := fn(label: String, result: b8) -> b8 {
-    io.print_line(label);
+    io.println(label);
     return result;
 };
 
 const main := fn() {
     let mut count: u32 = 0;
     while condition("count?", count < 3) {
-        io.print_line("tick");
+        io.println("tick");
         count = count + 1;
     }
     let mut rounds: u32 = 0;
     while condition("rounds?", rounds < 2) limit iterations 2 {
-        io.print_line("round");
+        io.println("round");
         rounds = rounds + 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 "#;
 
@@ -1735,7 +1731,7 @@ const WHILE_CORE: &str = r#"scope main;
 const io := scope "std/io";
 
 const condition := fn(label: String, result: b8) -> b8 {
-    io.print_line(label);
+    io.println(label);
     return result;
 };
 
@@ -1748,7 +1744,7 @@ const main := fn() {
                 break;
             }
         }
-        io.print_line("tick");
+        io.println("tick");
         count = count + 1;
     }
     let mut rounds: u32 = 0;
@@ -1759,10 +1755,10 @@ const main := fn() {
                 break;
             }
         }
-        io.print_line("round");
+        io.println("round");
         rounds = rounds + 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 "#;
 
@@ -1783,23 +1779,23 @@ const AND_OR_TEMPLATE: &str = r#"scope main;
 const io := scope "std/io";
 
 const noisy := fn(value: b8) -> b8 {
-    io.print_line("right evaluated");
+    io.println("right evaluated");
     return value;
 };
 
 const both := fn(left: b8, right: b8) {
     if left and noisy(right) {
-        io.print_line("and true");
+        io.println("and true");
     } else {
-        io.print_line("and false");
+        io.println("and false");
     }
 };
 
 const either := fn(left: b8, right: b8) {
     if left or noisy(right) {
-        io.print_line("or true");
+        io.println("or true");
     } else {
-        io.print_line("or false");
+        io.println("or false");
     }
 };
 
@@ -1818,7 +1814,7 @@ const AND_OR_CORE: &str = r#"scope main;
 const io := scope "std/io";
 
 const noisy := fn(value: b8) -> b8 {
-    io.print_line("right evaluated");
+    io.println("right evaluated");
     return value;
 };
 
@@ -1833,10 +1829,10 @@ const both := fn(left: b8, right: b8) {
     };
     switch condition {
         case true {
-            io.print_line("and true");
+            io.println("and true");
         }
         case false {
-            io.print_line("and false");
+            io.println("and false");
         }
     }
 };
@@ -1852,10 +1848,10 @@ const either := fn(left: b8, right: b8) {
     };
     switch condition {
         case true {
-            io.print_line("or true");
+            io.println("or true");
         }
         case false {
-            io.print_line("or false");
+            io.println("or false");
         }
     }
 };
@@ -1893,12 +1889,12 @@ const main := fn() {
         if value == 4 {
             break;
         }
-        io.print_line("step");
+        io.println("step");
     }
     for _ in 0..2 {
-        io.print_line("pass");
+        io.println("pass");
     }
-    io.print_line("after");
+    io.println("after");
 };
 "#;
 
@@ -1923,7 +1919,7 @@ const main := fn() {
                     }
                     case false {}
                 }
-                io.print_line("step");
+                io.println("step");
             }
             case .none {
                 break;
@@ -1934,14 +1930,14 @@ const main := fn() {
     loop {
         switch passes.next() {
             case .some(_) {
-                io.print_line("pass");
+                io.println("pass");
             }
             case .none {
                 break;
             }
         }
     }
-    io.print_line("after");
+    io.println("after");
 };
 "#;
 
@@ -1955,25 +1951,25 @@ const IF_LET_TEMPLATE: &str = r#"scope main;
 const io := scope "std/io";
 
 const lookup := fn(label: String, found: ?u32) -> ?u32 {
-    io.print_line(label);
+    io.println(label);
     return found;
 };
 
 const main := fn() {
     if let .some(port) := lookup("high?", .some(8080)) and port > 1024 {
-        io.print_line("high port");
+        io.println("high port");
     } else {
-        io.print_line("no high port");
+        io.println("no high port");
     }
     if let .some(port) := lookup("low?", .some(80)) and port > 1024 {
-        io.print_line("high port");
+        io.println("high port");
     } else {
-        io.print_line("no high port");
+        io.println("no high port");
     }
     if let .some(_) := lookup("none?", .none) {
-        io.print_line("some port");
+        io.println("some port");
     } else {
-        io.print_line("no port");
+        io.println("no port");
     }
 };
 "#;
@@ -1983,33 +1979,33 @@ const IF_LET_CORE: &str = r#"scope main;
 const io := scope "std/io";
 
 const lookup := fn(label: String, found: ?u32) -> ?u32 {
-    io.print_line(label);
+    io.println(label);
     return found;
 };
 
 const main := fn() {
     switch lookup("high?", .some(8080)) {
         case .some(port) if port > 1024 {
-            io.print_line("high port");
+            io.println("high port");
         }
         case _ {
-            io.print_line("no high port");
+            io.println("no high port");
         }
     }
     switch lookup("low?", .some(80)) {
         case .some(port) if port > 1024 {
-            io.print_line("high port");
+            io.println("high port");
         }
         case _ {
-            io.print_line("no high port");
+            io.println("no high port");
         }
     }
     switch lookup("none?", .none) {
         case .some(_) {
-            io.print_line("some port");
+            io.println("some port");
         }
         case _ {
-            io.print_line("no port");
+            io.println("no port");
         }
     }
 };
@@ -2025,7 +2021,7 @@ const WHILE_LET_TEMPLATE: &str = r#"scope main;
 const io := scope "std/io";
 
 const pending := fn(remaining: u32) -> ?u32 {
-    io.print_line("next?");
+    io.println("next?");
     if remaining > 0 {
         return .some(remaining);
     }
@@ -2036,13 +2032,13 @@ const main := fn() {
     let mut remaining: u32 = 3;
     while let .some(count) := pending(remaining) {
         if count == 2 {
-            io.print_line("two");
+            io.println("two");
         } else {
-            io.print_line("other");
+            io.println("other");
         }
         remaining = remaining - 1;
     }
-    io.print_line("done");
+    io.println("done");
 };
 "#;
 
@@ -2051,7 +2047,7 @@ const WHILE_LET_CORE: &str = r#"scope main;
 const io := scope "std/io";
 
 const pending := fn(remaining: u32) -> ?u32 {
-    io.print_line("next?");
+    io.println("next?");
     switch remaining > 0 {
         case true {
             return .some(remaining);
@@ -2068,10 +2064,10 @@ const main := fn() {
             case .some(count) {
                 switch count == 2 {
                     case true {
-                        io.print_line("two");
+                        io.println("two");
                     }
                     case false {
-                        io.print_line("other");
+                        io.println("other");
                     }
                 }
                 remaining = remaining - 1;
@@ -2081,7 +2077,7 @@ const main := fn() {
             }
         }
     }
-    io.print_line("done");
+    io.println("done");
 };
 "#;
 
@@ -2110,11 +2106,11 @@ const main := fn() {
             if cell == rows {
                 continue outer;
             }
-            io.print_line("cell");
+            io.println("cell");
         }
-        io.print_line("row end");
+        io.println("row end");
     }
-    io.print_line("after");
+    io.println("after");
 };
 "#;
 
@@ -2147,14 +2143,14 @@ const main := fn() {
                                         }
                                         case false {}
                                     }
-                                    io.print_line("cell");
+                                    io.println("cell");
                                 }
                                 case .none {
                                     break;
                                 }
                             }
                         }
-                        io.print_line("row end");
+                        io.println("row end");
                     }
                 }
                 case .none {
@@ -2163,7 +2159,7 @@ const main := fn() {
             }
         }
     }
-    io.print_line("after");
+    io.println("after");
 };
 "#;
 
@@ -2305,8 +2301,8 @@ const main := fn() {
     let raw: u64 = byte_count"a\"b\n";
     let small: width"byte" = 255;
     let step := named"increment";
-    io.print_line(f"{zz} {raw}");
-    io.print_line(f"{small} {step(41)}");
+    io.println(f"{zz} {raw}");
+    io.println(f"{small} {step(41)}");
 };
 "#;
     let run = expand_run("r195_raw_text", source);
@@ -2358,7 +2354,7 @@ const io := scope "std/io";
 const main := fn() {
     let brace: String = "} {count";
     let count: u32 = 3;
-    io.print_line(f"{{ {brace} {count}");
+    io.println(f"{{ {brace} {count}");
 };
 "#;
     let run = expand_run("r195_hole_value", source);
@@ -2373,7 +2369,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let count: u32 = 3;
-    io.print_line(f"sum {count+1}   {  count  :>4}");
+    io.println(f"sum {count+1}   {  count  :>4}");
 };
 "#;
     let platform = platform_with_std(Seed(0));
@@ -2401,15 +2397,15 @@ const main := fn() {
     let count: u32 = 42;
     let mask: u32 = 255;
     let width: u32 = 5;
-    io.print_line(f"[{ratio:.2}]");
-    io.print_line(f"[{count:>8}]");
-    io.print_line(f"[{count:<6}]");
-    io.print_line(f"[{count:^6}]");
-    io.print_line(f"[{count:*^6}]");
-    io.print_line(f"[{mask:x}]");
-    io.print_line(f"[{mask:0>8x}]");
-    io.print_line(f"[{count:0>{width}}]");
-    io.print_line(f"[{if count > 10 { \"big\" } else { \"small\" }}]");
+    io.println(f"[{ratio:.2}]");
+    io.println(f"[{count:>8}]");
+    io.println(f"[{count:<6}]");
+    io.println(f"[{count:^6}]");
+    io.println(f"[{count:*^6}]");
+    io.println(f"[{mask:x}]");
+    io.println(f"[{mask:0>8x}]");
+    io.println(f"[{count:0>{width}}]");
+    io.println(f"[{if count > 10 { \"big\" } else { \"small\" }}]");
 };
 "#;
     let run = expand_run("r209_options", source);
@@ -2434,9 +2430,9 @@ const main := fn() {
     let bit: b1 = false;
     let letter: char = 'q';
     let word: String = "plain";
-    io.print_line(f"{negative} {tenth} {whole} {negative_zero}");
-    io.print_line(f"{one / zero} {-one / zero} {zero / zero}");
-    io.print_line(f"{yes} {bit} {letter} {word}");
+    io.println(f"{negative} {tenth} {whole} {negative_zero}");
+    io.println(f"{one / zero} {-one / zero} {zero / zero}");
+    io.println(f"{yes} {bit} {letter} {word}");
 };
 "#;
     let run = expand_run("r209_defaults", source);
@@ -2467,8 +2463,8 @@ const main := fn() {
     let tab: char = '\t';
     let heading: Direction = .south;
     let point: Point = .{ x = 1, y = -2 };
-    io.print_line(f"{quoted:?} {tab:?} {heading:?}");
-    io.print_line(f"{point:?} {point}");
+    io.println(f"{quoted:?} {tab:?} {heading:?}");
+    io.println(f"{point:?} {point}");
 };
 "#;
     let run = expand_run("r209_debug", source);
@@ -2507,7 +2503,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let ready: b8 = true;
-    io.print_line(f"state {ready:x}");
+    io.println(f"state {ready:x}");
 };
 "#;
     one_error_at(source, "x}", "`x` on a `b8`");
@@ -2521,7 +2517,7 @@ const io := scope "std/io";
 
 const describe := fn(values: ..$Values) {
     unroll for value in values {
-        io.print_line(f"{value}");
+        io.println(f"{value}");
     }
 };
 
@@ -2549,7 +2545,7 @@ const meta := scope "std/meta";
 const shout := fn($value: meta.Code) -> meta.Code {
     let label: String = "value";
     return quote {
-        io.print_line(f"{$label}: {$value}")
+        io.println(f"{$label}: {$value}")
     };
 };
 
@@ -2557,7 +2553,7 @@ const main := fn() {
     let two: u32 = 2;
     shout(two + 1);
     let line: String = f"{two} items";
-    io.print_line(line);
+    io.println(line);
 };
 "#;
     let run = expand_run("r281_quote_hole", source);
@@ -2576,7 +2572,7 @@ const io := scope "std/io";
 
 const main := fn() {
     let count: u32 = 2;
-    io.print_line(f"total {count} {missing}");
+    io.println(f"total {count} {missing}");
 };
 "#;
     one_error_at(source, "missing", "an unknown name in a hole");
@@ -2615,8 +2611,8 @@ const repeated := fn($count: u64, $part: meta.Code) -> meta.Code {
 };
 
 const main := fn() {
-    four_times(io.print_line("four"));
-    repeated(2, io.print_line("two"));
+    four_times(io.println("four"));
+    repeated(2, io.println("two"));
 };
 "#;
     let run = expand_run("r255_helpers", source);
@@ -2635,14 +2631,14 @@ const traced := fn($value: meta.Code) -> meta.Code {
     let label: String = "traced";
     return quote {
         let hidden: u32 = 100;
-        io.print_line(f"{$label} {$value} {hidden}")
+        io.println(f"{$label} {$value} {hidden}")
     };
 };
 
 const main := fn() {
     let hidden: u32 = 1;
     traced(hidden + 1);
-    io.print_line(f"{hidden}");
+    io.println(f"{hidden}");
 };
 "#;
     let run = expand_run("r255_hygiene", source);
@@ -2696,7 +2692,7 @@ const main := fn() {
     let mut count: u32 = 1;
     bump(count);
     bump(count);
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 "#;
     let run = expand_run("r255_spliced_name", source);
@@ -2721,7 +2717,7 @@ const main := fn() {
     let twice: u32 = 100;
     let three: u32 = 3;
     let result: u32 = doubled_plus_one(three);
-    io.print_line(f"{result} {twice}");
+    io.println(f"{result} {twice}");
 };
 "#;
     let run = expand_run("r255_block_value", source);
@@ -2750,7 +2746,7 @@ const next := fn(counter: *mut u32) -> u32 {
 const main := fn() {
     let mut counter: u32 = 0;
     let product: u32 = squared(next(&mut counter));
-    io.print_line(f"{product} {counter}");
+    io.println(f"{product} {counter}");
 };
 "#;
     let run = expand_run("r255_expression_tree", source);
@@ -2775,7 +2771,7 @@ const add_to_count := fn($amount: u32) -> meta.Code {
 const main := fn() {
     let mut count: u32 = 1;
     add_to_count(4);
-    io.print_line(f"{count}");
+    io.println(f"{count}");
 };
 "#;
     let run = expand_run("r255_built_name", source);
@@ -2796,7 +2792,7 @@ const bounds_derive := fn($base: u32) -> scope {
 const bounds := bounds_derive(5);
 
 const main := fn() {
-    io.print_line(f"{bounds.low} {bounds.high}");
+    io.println(f"{bounds.low} {bounds.high}");
 };
 "#;
     let run = expand_run("r255_scope_make", source);
@@ -2882,7 +2878,7 @@ const meta := scope "std/meta";
 const arms_built := fn() -> meta.Code {
     let mut arms := meta.Code.empty(.arms);
     arms.append(quote {
-        io.print_line("not an arm");
+        io.println("not an arm");
     });
     return arms;
 };
@@ -2915,13 +2911,13 @@ const meta := scope "std/meta";
 
 const shout := fn($value: meta.Code) -> meta.Code {
     return quote {
-        io.print_line("code")
+        io.println("code")
     };
 };
 
 const shout := fn($count: u64) -> meta.Code {
     return quote {
-        io.print_line("count")
+        io.println("count")
     };
 };
 "#;
@@ -2974,7 +2970,7 @@ const sum_to := fn($count: u64) -> meta.Code {
 
 const main := fn() {
     let total: u64 = sum_to(10);
-    io.print_line(f"{total}");
+    io.println(f"{total}");
 };
 "#;
     let run = expand_run("r267_macro", source);
@@ -2994,7 +2990,7 @@ const Lone := struct {
 const main := fn() {
     let lone: Lone = .{ value = 1 };
     for item in lone {
-        io.print_line("never");
+        io.println("never");
     }
 };
 "#;
@@ -3013,8 +3009,8 @@ const meta := scope "std/meta";
 const (report _ {_}) := fn(value: u32, $after: meta.Code) -> meta.Code {
     let label: String = "value";
     return quote {
-        io.print_line(f"{$label} {$value}");
-        io.print_line(f"{$label} {$value}");
+        io.println(f"{$label} {$value}");
+        io.println(f"{$label} {$value}");
         $after;
     };
 };
@@ -3027,7 +3023,7 @@ const next := fn(counter: *mut u32) -> u32 {
 const main := fn() {
     let mut counter: u32 = 0;
     report next(&mut counter) {
-        io.print_line(f"calls {counter}");
+        io.println(f"calls {counter}");
     }
 };
 "#;
@@ -3147,7 +3143,7 @@ const nest := fn($depth: u64) -> meta.Code {
 
 const main := fn() {
     let nested: u64 = nest(DEPTH);
-    io.print_line(f"{nested}");
+    io.println(f"{nested}");
 };
 "#;
     let deepest = template.replace("DEPTH", &EXPANSION_DEPTH_MAX.to_string());
@@ -3206,7 +3202,7 @@ const io := scope "std/io";
 const meta := scope "std/meta";
 
 const noisy := fn() -> meta.Code {
-    io.print_line("at compile time");
+    io.println("at compile time");
     return quote {
         1
     };
@@ -3237,7 +3233,7 @@ const STEPS: u32[4] = .{ 1, 2, 3, 4 };
 const main := fn() {
     let settings: Settings = .{ width = 640, title = "nya", ratio = 1.5 };
     unroll for field in meta.fields(Settings) {
-        io.print_line(f"{field.name} = {meta.field_get(settings, field)}");
+        io.println(f"{field.name} = {meta.field_get(settings, field)}");
     }
     unroll for step in STEPS {
         if step == 2 {
@@ -3246,9 +3242,9 @@ const main := fn() {
         if step == 4 {
             break;
         }
-        io.print_line(f"step {step}");
+        io.println(f"step {step}");
     }
-    io.print_line("after");
+    io.println("after");
 };
 "#;
     let run = expand_run("r275_unroll", source);
@@ -3283,7 +3279,7 @@ const Tally.(.{ _ }) := fn($literal: meta.Literal) -> meta.Code {
 const main := fn() {
     let first: Tally = .{ total = 1 };
     let second := Tally.{ total = 2 }.total;
-    io.print_line(f"{first.total} {second}");
+    io.println(f"{first.total} {second}");
 };
 "#;
     let run = expand_run("r280_hook", source);
@@ -3306,8 +3302,8 @@ const main := fn() {
     let none: Slice(*u32) = .{};
     let writing: Slice(*mut u32) = .{};
     let constant: Slice(*u32) = .{ 1, 2, 3 };
-    io.print_line(f"{cells[0].value} {cells[2].value} {none.count} {writing.count}");
-    io.print_line(f"{constant.count} {constant[0]} {constant[1]} {constant[2]}");
+    io.println(f"{cells[0].value} {cells[2].value} {none.count} {writing.count}");
+    io.println(f"{constant.count} {constant[0]} {constant[1]} {constant[2]}");
 };
 "#;
     let run = expand_run("r280_prelude_hooks", source);

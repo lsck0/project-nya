@@ -575,17 +575,17 @@ const answer := fn(holds: b8) -> String {
 };
 
 const main := fn() {
-    io.print_line(sign(-0.0));
-    io.print_line(sign(-(-0.0)));
-    io.print_line(sign(0.0 * -2));
-    io.print_line(sign(-0.0 * 2));
-    io.print_line(sign(-0.0 + -0.0));
-    io.print_line(sign(-0.0 - 0.0));
-    io.print_line(sign(-0.0 + 0.0));
-    io.print_line(sign(1.0 - 1.0));
-    io.print_line(sign(-0));
-    io.print_line(answer(-0.0 == 0.0));
-    io.print_line(answer(-0.0 < 0.0));
+    io.println(sign(-0.0));
+    io.println(sign(-(-0.0)));
+    io.println(sign(0.0 * -2));
+    io.println(sign(-0.0 * 2));
+    io.println(sign(-0.0 + -0.0));
+    io.println(sign(-0.0 - 0.0));
+    io.println(sign(-0.0 + 0.0));
+    io.println(sign(1.0 - 1.0));
+    io.println(sign(-0));
+    io.println(answer(-0.0 == 0.0));
+    io.println(answer(-0.0 < 0.0));
 };
 "#;
 const NEGATIVE_ZERO_OUTPUT: &str =

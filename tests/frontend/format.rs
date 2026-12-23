@@ -133,11 +133,11 @@ fn r004_format_check_exits_1_on_a_difference_and_writes_nothing() {
 fn r004_format_runs_on_a_file_whose_imports_do_not_check() {
     let platform = platform_with_std(Seed(0));
     let source = "scope main;\n\nconst io := scope \"std/io\";\nconst thing := scope \"nowhere/thing\";\n\n\
-const main := fn() {\n    io.print_missing(1+2);\n    thing.run(io.print_line(42));\n};\n";
+const main := fn() {\n    io.print_missing(1+2);\n    thing.run(io.println(42));\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
     assert!(code == 1 && !diagnostics.is_empty(), "the file does not check: {diagnostics:?}");
     let expected = "scope main;\n\nconst io := scope \"std/io\";\nconst thing := scope \"nowhere/thing\";\n\n\
-const main := fn() {\n    io.print_missing(1 + 2);\n    thing.run(io.print_line(42));\n};\n";
+const main := fn() {\n    io.print_missing(1 + 2);\n    thing.run(io.println(42));\n};\n";
     formats_to_assert(&platform, source, expected);
 }
 
@@ -339,7 +339,7 @@ fn format_spec_corpus_to_a_fixed_point() {
 #[test]
 fn format_keeps_a_formatted_file_as_it_is() {
     let source = "//! hello\nscope main;\n\nconst io := scope \"std/io\";\n\n// The entry.\nconst main := fn() {\n    \
-                  if not *ready {\n        return;\n    }\n    io.print_line(\"hello, world\"); // greet\n};\n";
+                  if not *ready {\n        return;\n    }\n    io.println(\"hello, world\"); // greet\n};\n";
     assert_eq!(format(source.as_bytes(), FileId(0), "main").as_deref(), Ok(source.as_bytes()));
 }
 

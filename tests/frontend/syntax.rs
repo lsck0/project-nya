@@ -18,7 +18,7 @@ use crate::check::{
 };
 
 const HELLO: &[u8] =
-    b"scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.print_line(\"hello, world\");\n};\n";
+    b"scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.println(\"hello, world\");\n};\n";
 
 fn significant_texts(tokens: &Tokens, source: &[u8]) -> Vec<String> {
     tokens

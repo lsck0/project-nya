@@ -135,7 +135,7 @@ const LEX_INPUT: Generated = Generated {
         b"    let sum := left + right * 0x2a - 1_000;\n",
         b"    let text := \"line #### says \\\"hello\\\"\\n\";\n",
         b"    // the comment of line ####, kept as trivia\n",
-        b"    if sum >= 3.25e2 && right != left { io.print_line(text); };\n",
+        b"    if sum >= 3.25e2 && right != left { io.println(text); };\n",
         b"    return sum % 7 + 'c' as i64;\n",
         b"};\n",
         b"\n",
@@ -152,7 +152,7 @@ const PROGRAM_INPUT: Generated = Generated {
         b"    let sum := left + right * 0x2A - 1_000;\n",
         b"    let text := \"line #### says \\\"hello\\\"\\n\";\n",
         b"    // the comment of line ####, kept as trivia\n",
-        b"    if sum >= 3.25e2 and right != left { io.print_line(text); }\n",
+        b"    if sum >= 3.25e2 and right != left { io.println(text); }\n",
         b"    return sum % 7 + i64.('c') |> clamp(0, 9_999);\n",
         b"};\n",
         b"\n",
@@ -794,7 +794,7 @@ fn hello_load() -> frontend::loader::Loaded {
 }
 
 /// Every query of R-340 the program answers today, cold, over hello and `std/`: the names and types of each
-/// declaration, what `print_line` is where hello calls it, its definition and its uses, and a pattern's symbols.
+/// declaration, what `println` is where hello calls it, its definition and its uses, and a pattern's symbols.
 pub fn query() {
     use frontend::query;
 
@@ -808,7 +808,9 @@ pub fn query() {
         .sum();
     assert!(names > 0, "hello and std/ write names");
     let Some(main) = database.file(Path::new(LOAD_ROOT)) else { panic!("hello is loaded") };
-    let Some(call) = HELLO.windows(10).position(|window| window == b"print_line") else { panic!("hello prints") };
+    let Some(call) = HELLO.windows(b"println".len()).position(|window| window == b"println") else {
+        panic!("hello prints")
+    };
     let call = call as u32;
     assert!(query::type_at(database, main, call).is_some_and(|found| found.overload.is_some()));
     let Some((target, place)) = query::target_at(database, main, call) else { panic!("the call names a function") };
@@ -830,7 +832,7 @@ pub fn check() {
         assert!(database.file_check_diagnostics(file).is_empty(), "hello and std/ check clean");
     }
     database.check_count();
-    assert_eq!(database.functions_lower(), 2, "hello's `main` and `io.print_line` lower");
+    assert_eq!(database.functions_lower(), 3, "hello's `main`, `io.println` and `io.print` lower");
     for &file in database.files() {
         let declarations = database.file_summary(file).declarations.clone();
         let inputs: Vec<_> =

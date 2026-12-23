@@ -160,9 +160,9 @@ const shared := scope \"shared\";
 
 const main := fn() {
     if shared.release_build {
-        io.print_line(\"yes\");
+        io.println(\"yes\");
     } else {
-        io.print_line(\"no\");
+        io.println(\"no\");
     }
 };
 ";
@@ -939,7 +939,7 @@ const helpers := scope \"helpers\";
 
 const main := fn() {
     let area: u32 = helpers.area();
-    io.print_line(\"tool\");
+    io.println(\"tool\");
 };
 ";
 
@@ -1354,7 +1354,7 @@ const HELLO: &str = r#"scope hello;
 const io := scope "std/io";
 
 const main := fn() {
-    io.print_line("hello, world");
+    io.println("hello, world");
 };
 "#;
 

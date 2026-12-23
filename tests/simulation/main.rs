@@ -725,7 +725,7 @@ const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\ncons
     const Pair := struct {\n    left: u32;\n    right: u64;\n};\n\n\
     const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right + LIMIT;\n};\n\n\
     const wrong := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n\n\
-    const main := fn() {\n    io.print_line(\"hello, world\");\n};\n";
+    const main := fn() {\n    io.println(\"hello, world\");\n};\n";
 
 /// The checker over `std/` and a program under seeded schedules gives one outcome, the one of the first schedule;
 /// under the standard faults it never crashes, and a file that failed to read gives its one diagnostic and the
@@ -1242,7 +1242,7 @@ fn hot_source(version: &str) -> Vec<u8> {
     format!(
         "scope main;\n\nconst io := scope \"std/io\";\nconst hot := scope \"std/hot\";\n\n\
 @c_import(.{{ library = \"c\" }})\nconst exit: fn(status: s32) -> noreturn;\n\n\
-const step := fn() {{\n    io.print_line(\"{version}\");\n}};\n\n\
+const step := fn() {{\n    io.println(\"{version}\");\n}};\n\n\
 const main := fn() {{\n    hot.safe_point();\n    step();\n    hot.safe_point();\n    exit({HOT_EXIT_CODE});\n}};\n"
     )
     .into_bytes()

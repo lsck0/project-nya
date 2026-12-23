@@ -115,10 +115,10 @@ fn r021_std_and_project_root_paths_resolve() {
     for (path, bytes) in [(SHAPES_PATH, SHAPES), (UNITS_PATH, UNITS)] {
         platform.files.write(Path::new(path), bytes).expect("the simulated file system writes");
     }
-    let main = b"scope main;\n\nconst say := scope \"std/io\";\nconst shapes := scope \"geometry/shapes\";\n\nconst main := fn() {\n    let area := shapes.area(2, 3);\n    say.print_line(\"resolved\");\n};\n";
+    let main = b"scope main;\n\nconst say := scope \"std/io\";\nconst shapes := scope \"geometry/shapes\";\n\nconst main := fn() {\n    let area := shapes.area(2, 3);\n    say.println(\"resolved\");\n};\n";
     let (_, code, diagnostics) = check_run(&platform, main);
     assert_eq!((code, diagnostics.len()), (0, 0), "std/io under std/, geometry/ from the root: {diagnostics:?}");
-    let wrong = b"scope main;\n\nconst say := scope \"std/io\";\nconst shapes := scope \"geometry/shapes\";\n\nconst main := fn(text: String, count: u32) {\n    let area := shapes.area(text, 3);\n    say.print_line(count);\n};\n";
+    let wrong = b"scope main;\n\nconst say := scope \"std/io\";\nconst shapes := scope \"geometry/shapes\";\n\nconst main := fn(text: String, count: u32) {\n    let area := shapes.area(text, 3);\n    say.println(count);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, wrong);
     assert_eq!(code, 1, "{diagnostics:?}");
     let lines: Vec<Option<u64>> =
@@ -144,7 +144,7 @@ fn r021_missing_import_is_one_error_at_its_path() {
 #[test]
 fn r021_import_path_is_a_string_literal() {
     let platform = platform_with_std(Seed(0));
-    let main = b"scope main;\n\nconst path := \"std/io\";\nconst say := scope path;\n\nconst main := fn() {\n    say.print_line(\"computed\");\n};\n";
+    let main = b"scope main;\n\nconst path := \"std/io\";\nconst say := scope path;\n\nconst main := fn() {\n    say.println(\"computed\");\n};\n";
     let (_, code, diagnostics) = check_run(&platform, main);
     assert_eq!(code, 1, "{diagnostics:?}");
     let (line, _) = position(main, "scope path");
@@ -404,7 +404,7 @@ const .{ io } := scope \"std\";
 const assets := scope \"src/assets\";
 
 const main := fn() {
-    io.print_line(f\"{assets.greeting.count} {assets.greeting[0]}\");
+    io.println(f\"{assets.greeting.count} {assets.greeting[0]}\");
 };
 ";
     let assets = b"scope assets;
@@ -438,7 +438,7 @@ const .{ io } := scope \"std\";
 const leak := scope \"std/leak\";
 
 const main := fn() {
-    io.print_line(f\"{leak.leaked.count}\");
+    io.println(f\"{leak.leaked.count}\");
 };
 ";
     let leak = b"scope leak;
@@ -468,7 +468,7 @@ const outside := file.embed(\"../secret.txt\");
 const vendored := file.embed(\"vendor/codeberg.org/someone/thing/key.txt\");
 
 const main := fn() {
-    io.print_line(f\"{inside.count} {outside.count} {vendored.count}\");
+    io.println(f\"{inside.count} {outside.count} {vendored.count}\");
 };
 ";
     let platform = check::platform_with_std(Seed(0));
@@ -500,7 +500,7 @@ const .{ file, io } := scope \"std\";
 const licence := file.embed(\"data/licence.txt\");
 
 const main := fn() {
-    io.print_line(f\"{licence.count}\");
+    io.println(f\"{licence.count}\");
 };
 ";
     let platform = check::platform_with_std(Seed(0));
@@ -524,7 +524,7 @@ const io := scope \"std/io\";
 const thing := scope \"codeberg.org/someone/thing/lib\";
 
 const main := fn() {
-    io.print_line(f\"{thing.baked.count}\");
+    io.println(f\"{thing.baked.count}\");
 };
 ";
     let package = b"scope lib;
@@ -582,13 +582,13 @@ fn scope_checks_clean(files: &[(&str, &str)], why: &str) {
 const PATTERNS: &str = r#"scope main;
 
 const .{ io, text } := scope "std";
-const .{ print_line = say } := scope "std/io";
-const .{ io = .{ print_line } } := scope "std";
+const .{ println = say } := scope "std/io";
+const .{ io = .{ println } } := scope "std";
 
 const main := fn() {
     say("renamed");
-    print_line("nested");
-    io.print_line("bound");
+    println("nested");
+    io.println("bound");
     let ends := text.ends_with("renamed", "med");
 };
 "#;
@@ -596,9 +596,9 @@ const main := fn() {
 #[test]
 fn r021_scope_pattern_binds_several_renames_and_nests() {
     scope_checks_clean(&[("main.nl", PATTERNS)], "a directory's modules, a renamed and a nested symbol bind");
-    let missing = "scope main;\n\nconst .{ print_lines } := scope \"std/io\";\n\nconst main := fn() {\n    print_lines(\"absent\");\n};\n";
+    let missing = "scope main;\n\nconst .{ printlns } := scope \"std/io\";\n\nconst main := fn() {\n    printlns(\"absent\");\n};\n";
     let line = scope_error_line(&[("main.nl", missing)], "a name the scope does not declare is one error");
-    assert_eq!(line, line_of(missing.as_bytes(), "print_lines }"), "the error is at the pattern");
+    assert_eq!(line, line_of(missing.as_bytes(), "printlns }"), "the error is at the pattern");
 }
 
 /// A file of a vendored repository, checked out under `vendor/` as a submodule of the project's repository, R-286.

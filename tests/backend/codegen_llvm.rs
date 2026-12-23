@@ -1048,8 +1048,8 @@ fn every_nya_function_takes_the_context_first_and_passes_it_on() {
     let object = generate_one(hello_module()).expect("hello generates");
     let text = object.text.expect("text was asked");
     assert!(text.contains("define void @hello.main(ptr %0)"), "{text}");
-    assert!(text.contains("define void @io.print_line(ptr %0, ptr %1)"), "{text}");
-    assert!(text.contains("notail call void @io.print_line(ptr %0, ptr @"), "{text}");
+    assert!(text.contains("define void @io.println(ptr %0, ptr %1)"), "{text}");
+    assert!(text.contains("notail call void @io.println(ptr %0, ptr @"), "{text}");
     assert!(!text.contains("@write(ptr"), "a C call passes no context: {text}");
 }
 
@@ -1113,12 +1113,12 @@ fn a_module_past_the_function_limit_splits_into_named_objects() {
 #[test]
 fn invalid_ir_is_an_internal_error_naming_the_function() {
     let mut module = hello_module();
-    let print_line = &mut module.functions[1];
-    print_line.instructions.pop();
-    print_line.blocks[0].instruction_count -= 1;
+    let println = &mut module.functions[1];
+    println.instructions.pop();
+    println.blocks[0].instruction_count -= 1;
     match generate_one(module) {
         Err(CodegenError::Invalid(error)) => {
-            assert_eq!(error.function, "io.print_line");
+            assert_eq!(error.function, "io.println");
             assert!(error.to_string().contains("terminator"), "{error}");
         }
         other => panic!("invalid IR generated: {other:?}"),
@@ -1853,13 +1853,13 @@ const main := fn() {
     switch admitted_age(30) {
         case .fine(age) {
             if age == 30 {
-                io.print_line("30");
+                io.println("30");
             } else {
-                io.print_line("wrong");
+                io.println("wrong");
             }
         }
         case .rejected(_) {
-            io.print_line("rejected");
+            io.println("rejected");
         }
     }
 };
@@ -2852,9 +2852,9 @@ const triangle := fn(count: u64) -> u64 {
 
 const main := fn() {
     if triangle(100) == 4950 {
-        io.print_line(\"4950\");
+        io.println(\"4950\");
     } else {
-        io.print_line(\"wrong\");
+        io.println(\"wrong\");
     }
 };
 ";
@@ -3289,7 +3289,7 @@ const total := fn(start: u32) -> u32 {
 };
 
 const main := fn() {
-    io.print_line(f"{total(4)}");
+    io.println(f"{total(4)}");
 };
 "#;
 
@@ -3326,7 +3326,7 @@ const count := fn(values: Slice(*s32), threshold: s32) -> u64 {
 
 const main := fn() {
     let values: s32[6] = .{ 3, 1, 4, 1, 5, 9 };
-    io.print_line(f"{count(values[..], 2)}");
+    io.println(f"{count(values[..], 2)}");
 };
 "#;
 
@@ -4116,7 +4116,7 @@ const main := fn() {
     total += *meta.element(all.start, 2);
     let mut point: Point = .{ x = total, y = 12 };
     point_shift(&mut point, total / 3 + 1);
-    io.print_line(f\"{point.x} {point.y}\");
+    io.println(f\"{point.x} {point.y}\");
 };
 ";
 const CONSTRUCTS_FUNCTION: &str = "main.main";
@@ -4210,7 +4210,7 @@ const main := fn() {
     let place := &mut first;
     *place = first;
     let copied: Block = second;
-    io.print_line(f\"{block_sum(&first)} {block_sum(&second)} {block_sum(&copied)}\");
+    io.println(f\"{block_sum(&first)} {block_sum(&second)} {block_sum(&copied)}\");
 };
 ";
 const COPY_OUTPUT: &str = "36 36 36\n";
@@ -4273,7 +4273,7 @@ fn overlap_program(declarations: &str, locals: &str, call: &str) -> String {
     assert_eq!(locals.lines().count(), OVERLAP_LOCAL_LINES, "{locals}");
     format!(
         "{OVERLAP_PROGRAM_HEAD}{declarations}\nconst main := fn() {{\n{locals}    {call}\n    \
-         io.print_line(\"returned\");\n}};\n"
+         io.println(\"returned\");\n}};\n"
     )
 }
 
@@ -4293,8 +4293,8 @@ const WRITER_AND_SLICE_READER: &str = "const sum_into := fn(target: *mut u32, so
 
 ";
 const TWO_READERS: &str = "const read_both := fn(left: *u32, right: *u32) {
-    io.print_line(f\"{*left}\");
-    io.print_line(f\"{*right}\");
+    io.println(f\"{*left}\");
+    io.println(f\"{*right}\");
 };
 
 ";
@@ -4325,7 +4325,7 @@ const write_through := fn(holder: *mut Holder, other: *mut u32) {
 const READER_AND_TARGET: &str = "const Reader := struct { target: *u32; };
 const read_through := fn(reader: *Reader, other: *mut u32) {
     *other = 2;
-    io.print_line(f\"{*reader.target}\");
+    io.println(f\"{*reader.target}\");
 };
 ";
 
@@ -4373,14 +4373,14 @@ const DISJOINT_CALLS: &[(&str, &str, &str, &str, &str)] = &[
         "pointer_written_through_a_struct",
         HOLDER_AND_TARGET,
         HELD_VALUE,
-        "write_through(&mut holder, &mut value);\n    io.print_line(f\"{value}\");",
+        "write_through(&mut holder, &mut value);\n    io.println(f\"{value}\");",
         "2\nreturned\n",
     ),
     (
         "pointer_read_through_a_struct",
         READER_AND_TARGET,
         READ_VALUE,
-        "read_through(&reader, &mut value);\n    io.print_line(f\"{value}\");",
+        "read_through(&reader, &mut value);\n    io.println(f\"{value}\");",
         "2\n2\nreturned\n",
     ),
 ];
@@ -4446,7 +4446,7 @@ const main := fn() {
     let mut values: u32[4] = .{ 1, 2, 3, 4 };
     let source: u32 = 7;
     both(&mut first, &mut second, &source, &mut holder, values[0..2]);
-    io.print_line(f\"{first} {second} {third} {values[1]}\");
+    io.println(f\"{first} {second} {third} {values[1]}\");
 };
 ";
 const ALIAS_SCOPES_FUNCTION: &str = "main.both";
@@ -4665,11 +4665,11 @@ limit depth 1
         "bounds",
         false,
         "",
-        "    let values: u32[3] = .{ 1, 2, 3 };\n    let value := values[count];\n    io.print_line(f\"{value}\");\n",
+        "    let values: u32[3] = .{ 1, 2, 3 };\n    let value := values[count];\n    io.println(f\"{value}\");\n",
     ),
-    ("overflow", false, "", "    let product := count * 1000000000;\n    io.print_line(f\"{product}\");\n"),
-    ("shift", false, "", "    let shifted := count << (count * 8);\n    io.print_line(f\"{shifted}\");\n"),
-    ("division", false, "", "    let quotient := 10 / (count - 5);\n    io.print_line(f\"{quotient}\");\n"),
+    ("overflow", false, "", "    let product := count * 1000000000;\n    io.println(f\"{product}\");\n"),
+    ("shift", false, "", "    let shifted := count << (count * 8);\n    io.println(f\"{shifted}\");\n"),
+    ("division", false, "", "    let quotient := 10 / (count - 5);\n    io.println(f\"{quotient}\");\n"),
 ];
 
 /// `unwritten` reads a slot `push_uninitialized` gave, R-328, before anything wrote it: `meta.storage`, R-277.
@@ -4684,7 +4684,7 @@ const unwritten := fn(count: u32) -> Result(u32, arena.OutOfMemory) {
 
 ";
 /// Compares the read with a value, so the output does not hang on the fixed value a frozen read yields.
-const UNWRITTEN_BODY: &str = "    if unwritten(count).or(0) == 4000000000 {\n        io.print_line(\"read\");\n    }\n";
+const UNWRITTEN_BODY: &str = "    if unwritten(count).or(0) == 4000000000 {\n        io.println(\"read\");\n    }\n";
 const UNWRITTEN_FUNCTION: &str = "main.unwritten";
 /// The arena function whose slots `unwritten` reads.
 const UNINITIALIZED_PUSH: &str = "push_uninitialized";
@@ -4692,7 +4692,7 @@ const UNINITIALIZED_PUSH: &str = "push_uninitialized";
 fn trap_program(declarations: &str, body: &str) -> String {
     format!(
         "scope main;\n\nconst io := scope \"std/io\";\n\n{declarations}const failing := fn(count: u32) {{\n{body}}};\n\
-         \nconst main := fn() {{\n    failing(5);\n    io.print_line(\"passed\");\n}};\n"
+         \nconst main := fn() {{\n    failing(5);\n    io.println(\"passed\");\n}};\n"
     )
 }
 
@@ -4763,9 +4763,9 @@ const main := fn() {
     let source: u32 = values[3];
     both(&mut first, &mut second, &source);
     let small := Small.(values[0]);
-    io.print_line(f\"{values[0]} {values[1]} {values[2]} {values[3]}\");
-    io.print_line(f\"{first} {second}\");
-    io.print_line(f\"{scaled(values[1], 3)}\");
+    io.println(f\"{values[0]} {values[1]} {values[2]} {values[3]}\");
+    io.println(f\"{first} {second}\");
+    io.println(f\"{scaled(values[1], 3)}\");
 };
 ";
 const PASSING_OUTPUT: &str = "11 12 23 24\n25 26\n36\n";
@@ -4801,7 +4801,7 @@ requires value < bound
 
 const main := fn() {
     checked_only(1, 2);
-    io.print_line(\"passed\");
+    io.println(\"passed\");
 };
 ";
 const REMOVABLE_ONLY_FUNCTION: &str = "main.checked_only";

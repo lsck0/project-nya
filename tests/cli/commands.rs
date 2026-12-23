@@ -1803,23 +1803,23 @@ const main := fn() {
     for value in values {
         sum += value;
     }
-    io.print_line(answer(sum == 10));
+    io.println(answer(sum == 10));
     let mut letters: u32 = 0;
     for letter in 'a'..='z' {
         letters += 1;
     }
-    io.print_line(answer(letters == 26));
+    io.println(answer(letters == 26));
     let mut scalars: u32 = 0;
     for character in "a\u{E9}\u{20AC}" {
         scalars += 1;
     }
-    io.print_line(answer(scalars == 3));
+    io.println(answer(scalars == 3));
     let countdown: Countdown = .{ left = 4 };
     let mut counted: u32 = 0;
     for left in countdown {
         counted += left;
     }
-    io.print_line(answer(counted == 6));
+    io.println(answer(counted == 6));
     let tree: Tree = .{ values = .{ 4, 2, 6, 1, 3, 5, 7 } };
     let mut previous: u32 = 0;
     let mut ascending: b8 = true;
@@ -1831,7 +1831,7 @@ const main := fn() {
         previous = value;
         nodes += 1;
     }
-    io.print_line(answer(ascending and nodes == 7));
+    io.println(answer(ascending and nodes == 7));
     let mut pairs: u32 = 0;
     for row in 0..3 {
         for column in 0..3 {
@@ -1844,21 +1844,21 @@ const main := fn() {
             pairs += 1;
         }
     }
-    io.print_line(answer(pairs == 4));
+    io.println(answer(pairs == 4));
     let mut pending: u32 = 3;
     let mut rounds: u32 = 0;
     while pending > 0 limit iterations 3 {
         pending -= 1;
         rounds += 1;
     }
-    io.print_line(answer(rounds == 3));
+    io.println(answer(rounds == 3));
     let mut halves: u32 = 64;
     let mut steps: u32 = 0;
     while halves > 1 {
         halves /= 2;
         steps += 1;
     }
-    io.print_line(answer(steps == 6));
+    io.println(answer(steps == 6));
 };
 "#;
     let TextRun { code, stdout, .. } = text_program_run("walks", SOURCE);
@@ -1878,19 +1878,19 @@ const io := scope "std/io";
 
 const main := fn() {
     let byte: u8 = 'a';
-    io.print_line(answer(byte == 97));
+    io.println(answer(byte == 97));
     let next: u32 = 'a' + 1;
-    io.print_line(answer(next == 98));
+    io.println(answer(next == 98));
     let span: u32 = 'z' - 'a';
-    io.print_line(answer(span == 25));
+    io.println(answer(span == 25));
     let emoji := '\u{1F600}';
-    io.print_line(answer(emoji.value() == 0x1F600));
+    io.println(answer(emoji.value() == 0x1F600));
     let control: char = '\x7F';
-    io.print_line(answer(control.value() == 127));
+    io.println(answer(control.value() == 127));
     let quote := '\'';
-    io.print_line(answer(quote.value() == 39));
+    io.println(answer(quote.value() == 39));
     let wide: u32 = '\u{E9}';
-    io.print_line(answer(wide == 233));
+    io.println(answer(wide == 233));
 };
 "#;
     let TextRun { code, stdout, .. } = text_program_run("characters", SOURCE);
@@ -1914,17 +1914,17 @@ const main := fn() {
     let escaped := "\n\t\0\\\"\'\u{1F600}";
     let bytes := escaped.bytes();
     say("passed through bytes().start\n");
-    io.print_line(answer(bytes.count == 10));
-    io.print_line(answer(bytes[0] == 0x0A));
-    io.print_line(answer(bytes[1] == 0x09));
-    io.print_line(answer(bytes[2] == 0x00));
-    io.print_line(answer(bytes[3] == 0x5C));
-    io.print_line(answer(bytes[4] == 0x22));
-    io.print_line(answer(bytes[5] == 0x27));
-    io.print_line(answer(bytes[6] == 0xF0));
-    io.print_line(answer(bytes[7] == 0x9F));
-    io.print_line(answer(bytes[8] == 0x98));
-    io.print_line(answer(bytes[9] == 0x80));
+    io.println(answer(bytes.count == 10));
+    io.println(answer(bytes[0] == 0x0A));
+    io.println(answer(bytes[1] == 0x09));
+    io.println(answer(bytes[2] == 0x00));
+    io.println(answer(bytes[3] == 0x5C));
+    io.println(answer(bytes[4] == 0x22));
+    io.println(answer(bytes[5] == 0x27));
+    io.println(answer(bytes[6] == 0xF0));
+    io.println(answer(bytes[7] == 0x9F));
+    io.println(answer(bytes[8] == 0x98));
+    io.println(answer(bytes[9] == 0x80));
 };
 "#;
     let TextRun { code, stdout, .. } = text_program_run("escapes", SOURCE);
@@ -1966,58 +1966,58 @@ const shown := fn(found: ?String) -> String {
 
 const main := fn() {
     let line: String = "h\u{E9}llo, w\u{F6}rld";
-    io.print_line(answer(line.count == 14));
-    io.print_line(answer(line.bytes().count == 14));
-    io.print_line(answer(line.bytes()[1] == 0xC3));
-    io.print_line(line[0..3]);
+    io.println(answer(line.count == 14));
+    io.println(answer(line.bytes().count == 14));
+    io.println(answer(line.bytes()[1] == 0xC3));
+    io.println(line[0..3]);
     let viewed: String = line.view();
-    io.print_line(answer(viewed == line));
+    io.println(answer(viewed == line));
     for part in text.split("a.b.c", '.') {
-        io.print_line(part);
+        io.println(part);
     }
     for part in text.split("a--b", "--") {
-        io.print_line(part);
+        io.println(part);
     }
     for word in text.fields("  one   two ") {
-        io.print_line(word);
+        io.println(word);
     }
     for row in text.lines("first\nsecond") {
-        io.print_line(row);
+        io.println(row);
     }
-    io.print_line(text.trim("  pad  "));
-    io.print_line(found_at(text.find("haystack", "st"), 3));
-    io.print_line(found_at(text.find("haystack".bytes(), "st".bytes()), 3));
-    io.print_line(found_at(text.find("haystack", "needle"), 0));
-    io.print_line(answer(text.contains("haystack", "ays")));
-    io.print_line(answer(text.starts_with("haystack", "hay")));
-    io.print_line(answer(text.ends_with("haystack", "stack")));
-    io.print_line(answer(text.ends_with("haystack", "hay")));
-    io.print_line(shown(text.strip_prefix("prefix-rest", "prefix-")));
-    io.print_line(shown(text.strip_suffix("rest.nl", ".nl")));
-    io.print_line(shown(text.strip_prefix("rest", "prefix-")));
-    io.print_line(found_at(text.find_with("Hello hello", "HELLO", .{ ignore_ascii_case = true, from = 1 }), 6));
+    io.println(text.trim("  pad  "));
+    io.println(found_at(text.find("haystack", "st"), 3));
+    io.println(found_at(text.find("haystack".bytes(), "st".bytes()), 3));
+    io.println(found_at(text.find("haystack", "needle"), 0));
+    io.println(answer(text.contains("haystack", "ays")));
+    io.println(answer(text.starts_with("haystack", "hay")));
+    io.println(answer(text.ends_with("haystack", "stack")));
+    io.println(answer(text.ends_with("haystack", "hay")));
+    io.println(shown(text.strip_prefix("prefix-rest", "prefix-")));
+    io.println(shown(text.strip_suffix("rest.nl", ".nl")));
+    io.println(shown(text.strip_prefix("rest", "prefix-")));
+    io.println(found_at(text.find_with("Hello hello", "HELLO", .{ ignore_ascii_case = true, from = 1 }), 6));
     let continuation: u8[1] = .{ 0xA9 };
-    io.print_line(found_at(text.find("\u{E9}".bytes(), continuation[..]), 1));
-    io.print_line(answer(text.contains("haystack".bytes(), "ays".bytes())));
-    io.print_line(answer(text.starts_with("haystack".bytes(), "hay".bytes())));
-    io.print_line(answer(text.ends_with("haystack".bytes(), "stack".bytes())));
+    io.println(found_at(text.find("\u{E9}".bytes(), continuation[..]), 1));
+    io.println(answer(text.contains("haystack".bytes(), "ays".bytes())));
+    io.println(answer(text.starts_with("haystack".bytes(), "hay".bytes())));
+    io.println(answer(text.ends_with("haystack".bytes(), "stack".bytes())));
     switch text.strip_prefix("prefix-rest".bytes(), "prefix-".bytes()) {
         case .some(rest) {
-            io.print_line(answer(rest.count == 4));
+            io.println(answer(rest.count == 4));
         }
         case .none {
-            io.print_line("none");
+            io.println("none");
         }
     }
     switch text.strip_suffix("rest.nl".bytes(), ".nl".bytes()) {
         case .some(rest) {
-            io.print_line(answer(rest.count == 4));
+            io.println(answer(rest.count == 4));
         }
         case .none {
-            io.print_line("none");
+            io.println("none");
         }
     }
-    io.print_line(
+    io.println(
         found_at(text.find_with("Hello hello".bytes(), "HELLO".bytes(), .{ ignore_ascii_case = true, from = 1 }), 6),
     );
 };
@@ -2045,42 +2045,42 @@ const main := fn() {
     let valid: u8[3] = .{ 0x61, 0xC3, 0xA9 };
     switch text.from_utf8(valid[..]) {
         case .value(decoded) {
-            io.print_line(decoded);
+            io.println(decoded);
         }
         case .error(_) {
-            io.print_line("invalid");
+            io.println("invalid");
         }
     }
     let broken: u8[4] = .{ 0x61, 0x62, 0xFF, 0x63 };
     switch text.from_utf8(broken[..]) {
         case .value(_) {
-            io.print_line("valid");
+            io.println("valid");
         }
         case .error(failure) {
             switch failure {
                 case .invalid_utf8(offset) {
-                    io.print_line(answer(offset == 2));
+                    io.println(answer(offset == 2));
                 }
             }
         }
     }
     switch text.from_c("zero") {
         case .value(view) {
-            io.print_line(view);
+            io.println(view);
         }
         case .error(_) {
-            io.print_line("invalid");
+            io.println("invalid");
         }
     }
     let broken_c: u8[4] = .{ 0x61, 0xFF, 0x62, 0x00 };
     switch text.from_c(broken_c[..].start) {
         case .value(_) {
-            io.print_line("valid");
+            io.println("valid");
         }
         case .error(failure) {
             switch failure {
                 case .invalid_utf8(offset) {
-                    io.print_line(answer(offset == 1));
+                    io.println(answer(offset == 1));
                 }
             }
         }
@@ -2106,11 +2106,11 @@ const text := scope "std/text";
 const halves := fn(cut: ?(String, String)) {
     switch cut {
         case .some(pair) {
-            io.print_line(pair.0);
-            io.print_line(pair.1);
+            io.println(pair.0);
+            io.println(pair.1);
         }
         case .none {
-            io.print_line("none");
+            io.println("none");
         }
     }
 };
@@ -2137,7 +2137,7 @@ const written := fn(done: Result(void, arena.OutOfMemory)) {
     switch done {
         case .value(_) {}
         case .error(_) {
-            io.print_line("out of memory");
+            io.println("out of memory");
         }
     }
 };
@@ -2158,24 +2158,24 @@ const allocations := fn(memory: *mut arena.Arena) {
     written(buffer.write("ab"));
     written(buffer.write('\u{E7}'));
     written(buffer.write("d"));
-    io.print_line(buffer.view());
+    io.println(buffer.view());
     let line: String = "h\u{E9}llo, w\u{F6}rld";
-    io.print_line(kept(line[8..14].copy(memory)));
+    io.println(kept(line[8..14].copy(memory)));
     let broken: u8[4] = .{ 0x61, 0x62, 0xFF, 0x63 };
-    io.print_line(kept(text.from_utf8_lossy(memory, broken[..])));
+    io.println(kept(text.from_utf8_lossy(memory, broken[..])));
     switch text.c_string(memory, "stop here"[0..4]) {
         case .value(terminated) {
             switch text.from_c(terminated) {
                 case .value(view) {
-                    io.print_line(view);
+                    io.println(view);
                 }
                 case .error(_) {
-                    io.print_line("invalid");
+                    io.println("invalid");
                 }
             }
         }
         case .error(_) {
-            io.print_line("out of memory");
+            io.println("out of memory");
         }
     }
 };
@@ -2188,7 +2188,7 @@ const main := fn() {
             memory.destroy();
         }
         case .error(_) {
-            io.print_line("no arena");
+            io.println("no arena");
         }
     }
 };
@@ -2218,19 +2218,19 @@ const main := fn() {
             accented += 1;
         }
     }
-    io.print_line(answer(characters == 5));
-    io.print_line(answer(accented == 1));
+    io.println(answer(characters == 5));
+    io.println(answer(accented == 1));
     let mut bytes: u32 = 0;
     for byte in line.bytes() {
         bytes += 1;
     }
-    io.print_line(answer(bytes == 6));
-    io.print_line(answer(line.bytes()[1] == 0xC3));
+    io.println(answer(bytes == 6));
+    io.println(answer(line.bytes()[1] == 0xC3));
     let mut last: u32 = 0;
     for character in "a\u{1F600}" {
         last = character.value();
     }
-    io.print_line(answer(last == 0x1F600));
+    io.println(answer(last == 0x1F600));
 };
 "#;
     let TextRun { code, stdout, .. } = text_program_run("string_walk", SOURCE);
@@ -2257,28 +2257,28 @@ const main := fn() {
     let built: String = "apple pie"[0..5];
     let accented: String = "\u{E9}";
     let last: String = "z";
-    io.print_line(answer(apple == built));
-    io.print_line(answer(apple != banana));
-    io.print_line(answer(apple == banana));
-    io.print_line(answer(apple.compare(&banana) == .less));
-    io.print_line(answer(accented.compare(&last) == .greater));
-    io.print_line(answer(apple.compare(&built) == .equal));
+    io.println(answer(apple == built));
+    io.println(answer(apple != banana));
+    io.println(answer(apple == banana));
+    io.println(answer(apple.compare(&banana) == .less));
+    io.println(answer(accented.compare(&last) == .greater));
+    io.println(answer(apple.compare(&built) == .equal));
     let left: u32 = 7;
     let right: u32 = 7;
-    io.print_line(answer(&left == &right));
-    io.print_line(answer(meta.same(&left, &right)));
-    io.print_line(answer(meta.same(&left, &left)));
-    io.print_line(answer(Meters.(5) == Meters.(5)));
+    io.println(answer(&left == &right));
+    io.println(answer(meta.same(&left, &right)));
+    io.println(answer(meta.same(&left, &left)));
+    io.println(answer(Meters.(5) == Meters.(5)));
     let order: Order = .less;
-    io.print_line(answer(order == .less));
-    io.print_line(answer(order == Order.greater));
-    io.print_line(answer(order != .greater));
+    io.println(answer(order == .less));
+    io.println(answer(order == Order.greater));
+    io.println(answer(order != .greater));
     let near: f32x3 = .{ 1, 2, 3 };
     let far: f32x3 = .{ 1, 2, 4 };
-    io.print_line(answer(near == far));
-    io.print_line(answer(near == near));
+    io.println(answer(near == far));
+    io.println(answer(near == near));
     let zero: f64 = 0.0;
-    io.print_line(answer(self_equal(zero / zero)));
+    io.println(answer(self_equal(zero / zero)));
 };
 "#;
     let TextRun { code, stdout, .. } = text_program_run("equality", SOURCE);
@@ -2313,13 +2313,13 @@ const rank := fn(word: String) -> String {
 };
 
 const main := fn() {
-    io.print_line(rank("alpha"));
-    io.print_line(rank("alphabet"[0..5]));
-    io.print_line(rank("beta"));
-    io.print_line(rank("alph"));
-    io.print_line(rank("\u{E9}"));
-    io.print_line(rank("e\u{301}"));
-    io.print_line(rank(""));
+    io.println(rank("alpha"));
+    io.println(rank("alphabet"[0..5]));
+    io.println(rank("beta"));
+    io.println(rank("alph"));
+    io.println(rank("\u{E9}"));
+    io.println(rank("e\u{301}"));
+    io.println(rank(""));
 };
 "#;
     let TextRun { code, stdout, .. } = text_program_run("string_switch", SOURCE);
@@ -2352,11 +2352,11 @@ const kept := fn(made: Result(String, arena.OutOfMemory)) -> String {
 const joined := fn(memory: *mut arena.Arena) {
     let parts: String[3] = .{ "ab", "\u{E7}", "d" };
     let line := kept(text.join(memory, parts[..]));
-    io.print_line(line);
-    io.print_line(answer(line.bytes().count == 5));
+    io.println(line);
+    io.println(answer(line.bytes().count == 5));
     let empty: String[0] = .{};
     let nothing := kept(text.join(memory, empty[..]));
-    io.print_line(answer(nothing.count == 0));
+    io.println(answer(nothing.count == 0));
 };
 
 const main := fn() {
@@ -2367,7 +2367,7 @@ const main := fn() {
             memory.destroy();
         }
         case .error(_) {
-            io.print_line("no arena");
+            io.println("no arena");
         }
     }
 };
@@ -2388,9 +2388,9 @@ const cut := fn(line: String, end: u64) -> String {
 };
 
 const main := fn() {
-    io.print_line(cut("h\u{E9}llo", 3));
-    io.print_line(cut("h\u{E9}llo", 2));
-    io.print_line("unreached");
+    io.println(cut("h\u{E9}llo", 3));
+    io.println(cut("h\u{E9}llo", 2));
+    io.println("unreached");
 };
 "#;
     const EXIT_TRAP: u8 = 101;
@@ -2433,15 +2433,15 @@ const main := fn() {
         last = character.value();
         scalars += 1;
     }
-    io.print_line(answer(scalars == 2));
-    io.print_line(answer(first == 0xD7FF));
-    io.print_line(answer(last == 0xE000));
-    io.print_line(capital(char.from(0xD800)));
-    io.print_line(capital(char.from(0xDFFF)));
-    io.print_line(capital(char.from(0x110000)));
-    io.print_line(capital(char.from(0x10FFFF)));
-    io.print_line(capital(char.from(0x41)));
-    io.print_line(answer(meta.size_of(?char) == 4));
+    io.println(answer(scalars == 2));
+    io.println(answer(first == 0xD7FF));
+    io.println(answer(last == 0xE000));
+    io.println(capital(char.from(0xD800)));
+    io.println(capital(char.from(0xDFFF)));
+    io.println(capital(char.from(0x110000)));
+    io.println(capital(char.from(0x10FFFF)));
+    io.println(capital(char.from(0x41)));
+    io.println(answer(meta.size_of(?char) == 4));
 };
 "#;
     let TextRun { code, stdout, .. } = text_program_run("char_values", SOURCE);
@@ -2613,15 +2613,15 @@ fn frames_source(version: &str, main: &str, edit: &str) -> String {
 const Hooks := struct {{ on_frame: fn() -> void; }};
 
 const first := fn() {{
-    io.print_line(\"first {version}\");
+    io.println(\"first {version}\");
 }};
 
 const second := fn() {{
-    io.print_line(\"second {version}\");
+    io.println(\"second {version}\");
 }};
 
 const third := fn() {{
-    io.print_line(\"third {version}\");
+    io.println(\"third {version}\");
 }};
 
 const hooks := Hooks.{{ on_frame = second }};
@@ -2708,7 +2708,7 @@ fn held_source(version: &str, main: &str, edit: &str) -> String {
     format!(
         "{HOT_PRELUDE}
 const first := fn() {{
-    io.print_line(\"first {version}\");
+    io.println(\"first {version}\");
 }};
 
 const main := fn() {{
@@ -2771,7 +2771,7 @@ const marker := fn() -> u32 {{
 }};
 
 const step := fn() {{
-    io.print_line(\"step old begin\");
+    io.println(\"step old begin\");
     rename(\"{edit}\", \"{main}\");
     let mut waited: u32 = 0;
     while marker() == 1 and waited < 400 limit iterations 400 {{
@@ -2779,7 +2779,7 @@ const step := fn() {{
         usleep({FRAME_SLEEP});
         waited += 1;
     }}
-    io.print_line(\"step old end\");
+    io.println(\"step old end\");
 }};
 
 const main := fn() {{
@@ -2804,8 +2804,8 @@ const marker := fn() -> u32 {{
 }};
 
 const step := fn() {{
-    io.print_line(\"step new begin\");
-    io.print_line(\"step new end\");
+    io.println(\"step new begin\");
+    io.println(\"step new end\");
 }};
 
 const main := fn() {{
@@ -2848,7 +2848,7 @@ const main := fn() {{
         usleep({FRAME_SLEEP});
         frame += 1;
     }}
-    io.print_line(\"done\");
+    io.println(\"done\");
 }};
 "
     )
@@ -4148,25 +4148,25 @@ const main := fn() {
     scores["bob"] = 5;
     scores["ada"] = 7;
     if let .some(score) := scores["ada"] {
-        io.print_line(f"ada {score}");
+        io.println(f"ada {score}");
     }
     if let .some(score) := scores["bob"] {
-        io.print_line(f"bob {score}");
+        io.println(f"bob {score}");
     }
     if scores["eve"] is .none {
-        io.print_line("eve none");
+        io.println("eve none");
     }
-    io.print_line(f"count {scores.count}");
+    io.println(f"count {scores.count}");
     let mut board: Board = .{};
     board[2] = 9;
-    io.print_line(f"board {board[2]} {board[1]}");
+    io.println(f"board {board[2]} {board[1]}");
     let mut shelf: Shelf = .{};
     shelf[1]["cat"] = 4;
     if let .some(score) := shelf[1]["cat"] {
-        io.print_line(f"shelf cat {score}");
+        io.println(f"shelf cat {score}");
     }
     if shelf[0]["cat"] is .none {
-        io.print_line("shelf row 0 none");
+        io.println("shelf row 0 none");
     }
 };
 "#;
@@ -4239,23 +4239,23 @@ const u32.walk := fn(count: u32) -> Range(u32) {
 const main := fn() {
     let countdown: Countdown = .{ left = 3 };
     for value in countdown {
-        io.print_line(f"countdown {value}");
+        io.println(f"countdown {value}");
     }
     let even_sum := Countdown.{ left = 5 } |> iter.filter(fn(value) value % 2 == 0) |> iter.sum();
-    io.print_line(f"countdown even sum {even_sum}");
+    io.println(f"countdown even sum {even_sum}");
     let leaf_left: Node = .{ value = 4 };
     let leaf_right: Node = .{ value = 5 };
     let branch: Node = .{ value = 2, left = &leaf_left, right = &leaf_right };
     let leaf: Node = .{ value = 3 };
     let root: Node = .{ value = 1, left = &branch, right = &leaf };
     for node in root {
-        io.print_line(f"node {node.value}");
+        io.println(f"node {node.value}");
     }
     let node_count := root.walk() |> iter.count();
-    io.print_line(f"tree count {node_count}");
+    io.println(f"tree count {node_count}");
     let three: u32 = 3;
     for index in three {
-        io.print_line(f"attached walk {index}");
+        io.println(f"attached walk {index}");
     }
     let mut values: u32[3] = .{ 1, 2, 3 };
     for value in &mut values {
@@ -4263,17 +4263,17 @@ const main := fn() {
     }
     for value in values {
         let number: u32 = value;
-        io.print_line(f"doubled {number}");
+        io.println(f"doubled {number}");
     }
     for value in values[..] {
         let number: u32 = value;
-        io.print_line(f"slice {number}");
+        io.println(f"slice {number}");
     }
     let range_count := (0..4) |> iter.count();
     let slice_count := values[..] |> iter.count();
     let array_count := values |> iter.count();
     let text_count := "nya" |> iter.count();
-    io.print_line(f"counts {range_count} {slice_count} {array_count} {text_count}");
+    io.println(f"counts {range_count} {slice_count} {array_count} {text_count}");
 };
 "#;
 
@@ -4315,105 +4315,105 @@ const main := fn() -> Result(void, arena.OutOfMemory) {
     let threshold: s32 = 2;
 
     let squares := (0..5) |> iter.map(fn(n) n * n) |> iter.sum();
-    io.print_line(f"map sum {squares}");
+    io.println(f"map sum {squares}");
     let large := values[..] |> iter.filter(fn[threshold](value) value > threshold) |> iter.count();
-    io.print_line(f"filter count {large}");
+    io.println(f"filter count {large}");
     let tens := (0..6) |> iter.filter_map(fn(n: s32) -> ?s32 {
         if n % 2 == 0 {
             return n * 10;
         }
         return .none;
     }) |> iter.sum();
-    io.print_line(f"filter_map sum {tens}");
+    io.println(f"filter_map sum {tens}");
     let flattened := (1..4) |> iter.flat_map(fn(n) 0..n) |> iter.count();
-    io.print_line(f"flat_map count {flattened}");
+    io.println(f"flat_map count {flattened}");
     for (index, value) in (10..13) |> iter.enumerate() {
-        io.print_line(f"enumerate {index} {value}");
+        io.println(f"enumerate {index} {value}");
     }
     for (left, right) in (0..3) |> iter.zip(10..13) {
-        io.print_line(f"zip {left} {right}");
+        io.println(f"zip {left} {right}");
     }
     let chained := (0..2) |> iter.chain(5..7) |> iter.sum();
-    io.print_line(f"chain sum {chained}");
+    io.println(f"chain sum {chained}");
     let window := (0..100) |> iter.skip(2) |> iter.take(3) |> iter.sum();
-    io.print_line(f"skip take sum {window}");
+    io.println(f"skip take sum {window}");
     let small := (0..10) |> iter.take_while(fn(n) n * n < 20) |> iter.count();
-    io.print_line(f"take_while count {small}");
+    io.println(f"take_while count {small}");
     let rest := (0..10) |> iter.skip_while(fn(n) n < 7) |> iter.sum();
-    io.print_line(f"skip_while sum {rest}");
+    io.println(f"skip_while sum {rest}");
     let stepped := (0..10) |> iter.step(3) |> iter.sum();
-    io.print_line(f"step sum {stepped}");
+    io.println(f"step sum {stepped}");
     let digits := (0..4) |> iter.reverse() |> iter.fold(0, fn(accumulated, digit) accumulated * 10 + digit);
-    io.print_line(f"reverse fold {digits}");
+    io.println(f"reverse fold {digits}");
     let chunked := values[..] |> iter.chunks(4) |> iter.map(fn(chunk) chunk.count) |> iter.sum();
-    io.print_line(f"chunks {chunked}");
+    io.println(f"chunks {chunked}");
     let windowed := values[..] |> iter.windows(4) |> iter.map(fn(part) part.count) |> iter.sum();
-    io.print_line(f"windows {windowed}");
+    io.println(f"windows {windowed}");
     for total in (1..5) |> iter.scan(0, fn(total, n) total + n) {
-        io.print_line(f"scan {total}");
+        io.println(f"scan {total}");
     }
 
     let factorial := (1..6) |> iter.product();
-    io.print_line(f"product {factorial}");
+    io.println(f"product {factorial}");
     let reduced := ((1..5) |> iter.reduce(fn(left, right) left * right)).or(0);
-    io.print_line(f"reduce {reduced}");
+    io.println(f"reduce {reduced}");
     if (0..10) |> iter.any(fn(n) n == 7) {
-        io.print_line("any 7");
+        io.println("any 7");
     }
     if not ((0..10) |> iter.all(fn(n) n < 5)) {
-        io.print_line("not all below 5");
+        io.println("not all below 5");
     }
     if (0..10) |> iter.all(fn(n) n < 10) {
-        io.print_line("all below 10");
+        io.println("all below 10");
     }
     if let .some(found) := (0..100) |> iter.find(fn(n) n * n > 50) {
-        io.print_line(f"find {found}");
+        io.println(f"find {found}");
     }
     if let .some(at) := values[..] |> iter.position(fn(value) value == 5) {
-        io.print_line(f"position {at}");
+        io.println(f"position {at}");
     }
     let lowest := ((0..6) |> iter.map(fn(n) (n * 7) % 5 + 10) |> iter.min()).or(0);
-    io.print_line(f"min {lowest}");
+    io.println(f"min {lowest}");
     let highest := ((0..6) |> iter.map(fn(n) (n * 7) % 5 + 10) |> iter.max()).or(0);
-    io.print_line(f"max {highest}");
+    io.println(f"max {highest}");
     let lowest_by := ((0..6) |> iter.map(fn(n) (n * 7) % 5 + 10) |> iter.min_by(fn(left: s32, right: s32) -> Order {
         let left_key := left % 4;
         let right_key := right % 4;
         return left_key.compare(&right_key);
     })).or(0);
-    io.print_line(f"min_by {lowest_by}");
+    io.println(f"min_by {lowest_by}");
     let highest_by := ((0..6) |> iter.map(fn(n) (n * 7) % 5 + 10) |> iter.max_by(fn(left: s32, right: s32) -> Order {
         let left_key := left % 4;
         let right_key := right % 4;
         return left_key.compare(&right_key);
     })).or(0);
-    io.print_line(f"max_by {highest_by}");
+    io.println(f"max_by {highest_by}");
     let mut total: s32 = 0;
     (0..5) |> iter.for_each(fn[mut total](n) {
         total += n;
     });
-    io.print_line(f"for_each total {total}");
+    io.println(f"for_each total {total}");
 
     let pipeline := (1..4) |> iter.map(fn(n: s32) -> s32 {
-        io.print_line(f"map {n}");
+        io.println(f"map {n}");
         return n * 2;
     });
-    io.print_line("built");
+    io.println("built");
     let doubled := pipeline |> iter.sum();
-    io.print_line(f"lazy sum {doubled}");
+    io.println(f"lazy sum {doubled}");
     let last := last_item((0..5) |> iter.map(fn(n) n * 10), 0);
-    io.print_line(f"last item {last}");
+    io.println(f"last item {last}");
     let source: Range(s32) = 0..5;
     if size_of_value(source |> iter.map(fn(n) n * 10)) == size_of_value(source) {
-        io.print_line("map holds its source alone");
+        io.println("map holds its source alone");
     }
 
     let collected := (0..10) |> iter.filter(fn(n) n % 3 == 0) |> iter.collect(&mut memory);
     if let .value(found) := collected {
-        io.print_line(f"collect count {found.count}");
+        io.println(f"collect count {found.count}");
         for value in found {
             let number: s32 = value;
-            io.print_line(f"collected {number}");
+            io.println(f"collected {number}");
         }
     }
 };
@@ -4446,11 +4446,11 @@ const main := fn() -> Result(void, arena.OutOfMemory) {
     defer small.destroy();
     let fitting := (0..4) |> iter.collect(&mut small);
     if let .value(found) := fitting {
-        io.print_line(f"collect fits {found.count}");
+        io.println(f"collect fits {found.count}");
     }
     let overflowing := (0..10000000) |> iter.collect(&mut small);
     if overflowing is .error(_) {
-        io.print_line("collect full");
+        io.println("collect full");
     }
 };
 "#;
@@ -4479,10 +4479,10 @@ const main := fn() {
     });
     for value in fixed {
         let number: u32 = value;
-        io.print_line(f"fixed {number}");
+        io.println(f"fixed {number}");
     }
-    io.print_line(f"fixed count {fixed.count}");
-    io.print_line(f"predicate calls {calls}");
+    io.println(f"fixed count {fixed.count}");
+    io.println(f"predicate calls {calls}");
     let mut dynamic: u32[] = .{};
     for value in 1..end {
         _ = dynamic.push(value);
@@ -4490,9 +4490,9 @@ const main := fn() {
     dynamic.retain(fn(value) value > 3);
     for value in dynamic.items {
         let number: u32 = value;
-        io.print_line(f"dynamic {number}");
+        io.println(f"dynamic {number}");
     }
-    io.print_line(f"dynamic count {dynamic.items.count}");
+    io.println(f"dynamic count {dynamic.items.count}");
 };
 "#;
 
@@ -4517,10 +4517,10 @@ const main := fn() {
     _ = fixed.push(3);
     for value in fixed {
         let number: u32 = value;
-        io.print_line(f"walk {number}");
+        io.println(f"walk {number}");
         _ = fixed.pop();
     }
-    io.print_line("walk finished");
+    io.println("walk finished");
 };
 "#;
 

@@ -272,20 +272,20 @@ const io := scope "std/io";
 
 const main := fn() {
     let count: u32 = 3;
-    io.print_line(f"{count} items");
+    io.println(f"{count} items");
 };
 "#;
 
 #[test]
 fn r274_prelude_macros_ship_compiled() {
     let platform = platform_with_source(PRELUDE_USES);
-    let message = "`io.print_line` and `f\"...\"` run the toolchain's compiled code, compiling no macro of the project";
+    let message = "`io.println` and `f\"...\"` run the toolchain's compiled code, compiling no macro of the project";
     assert_eq!(query_executions(&platform, MACRO_CODE_QUERY), 0, "{message}");
     assert_eq!(macro_cache(&platform), Vec::new(), "no prelude macro is compiled into the project's `out/`");
     let checked = compile_time_check(&platform, Path::new(SOURCE_PATH), Tier::Native, NativePlant::None);
     assert_eq!(checked.exit_code, 0, "the program checks");
     let names: Vec<&str> = checked.evaluations.iter().map(|evaluation| evaluation.name.as_str()).collect();
-    assert!(names.contains(&"io.print_line"), "the `io.print_line` use is one evaluation: {names:?}");
+    assert!(names.contains(&"io.println"), "the `io.println` use is one evaluation: {names:?}");
     for evaluation in &checked.evaluations {
         let name = &evaluation.name;
         assert!(evaluation.shipped, "`{name}` calls the native code shipped beside `std/`: {evaluation:?}");
