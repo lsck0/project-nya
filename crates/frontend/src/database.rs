@@ -1240,10 +1240,12 @@ impl Database {
         for &(declaration, _) in &declarations {
             step_run(0, &mut |database| database.duplicate_diagnostic(declaration).into_iter().collect())?;
         }
+        step_run(0, &mut |database| database.file_fold_diagnostics(file).into_iter().collect())?;
         step_run(0, &mut |database| check::directory_diagnostics(database, file).into_iter().collect())?;
         step_run(0, &mut |database| check::scope_path_diagnostics(database, file).into_iter().collect())?;
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        // Each name a scope pattern binds reads the statement's own parts, whose one mistake is one error, R-142.
+        // Each name a scope pattern binds reads the statement's own parts, and the chains of a function in a body stand in
+        // its own copy and in that of the function around it: one mistake is one error, R-142.
         let mut distinct: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
         for diagnostic in diagnostics {
             let start = diagnostic.primary().map(|label| label.span.start);
@@ -1847,7 +1849,7 @@ pub struct BodySummary {
     pub names: FileSummary,
     /// The index in `blocks` of each entry's block.
     pub entry_blocks: Vec<u32>,
-    /// A block before the blocks inside it.
+    /// In source order, so a block before the blocks inside it.
     pub blocks: Vec<ConstantBlock>,
     /// In source order.
     pub local_uses: Vec<LocalUse>,
@@ -2325,7 +2327,10 @@ fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
                 block = next;
             }
         }
+        let children = stack.len();
         stack.extend(tree.children(node).map(|child| (child, block)));
+        // The first child is the next one read.
+        stack[children..].reverse();
     }
     constants.sort_unstable_by_key(|&(node, _)| tree.main_token(node).0);
     let mut ordinals = Ordinals::new();
