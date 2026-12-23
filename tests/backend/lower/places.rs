@@ -142,7 +142,7 @@ fn an_element_steps_by_its_type_s_size() {
 }
 
 /// A field and an element past 4 GiB keep their own bytes, where an offset cut to 32 bits would meet another's, and a
-/// copy of 2^59 bytes generates; nothing calls its function, since no machine holds two.
+/// step over a type of 2^60 bytes generates; nothing calls its function, since no memory holds two.
 #[test]
 fn a_type_past_4_gib_steps_by_its_size() {
     let mut types = String::from("const Block4 := struct {\n    low: u64;\n    high: u64;\n};\n\n");
@@ -157,7 +157,8 @@ fn a_type_past_4_gib_steps_by_its_size() {
             "const meta := scope \"std/meta\";\n\n{types}\
              const Far := struct {{\n    head: s32;\n    body: Block32;\n    last: s32;\n}};\n\n\
              @c_import const calloc: fn(count: u64, size: u64) -> *mut Far;\n\n\
-             const copied := fn(target: *mut Block60) {{\n    meta.element(target, 1).right = target.left;\n}};\n"
+             const stepped := fn(target: *mut Block60) -> *mut Block59 {{\n    \
+             return &mut meta.element(target, 1).right;\n}};\n"
         ),
         "    let far := calloc(2, 4294967312);\n    \
          far.head = 1;\n    \
