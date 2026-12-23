@@ -803,12 +803,12 @@ impl SignatureReader<'_> {
                     if library != C_LIBRARY && !shipped.contains(&library) {
                         let names: Vec<String> = shipped.iter().map(|name| format!("`{name}`")).collect();
                         let known = match names.is_empty() {
-                            true => "no other is shipped with this `nya`".to_owned(),
+                            true => "no other is built here".to_owned(),
                             false => format!("`nya` ships {}", names.join(", ")),
                         };
                         let message = format!(
-                            "no C library is named `{library}`: `{C_LIBRARY}` is the platform's and {known}; \
-                             any other is one a `build.nl` links"
+                            "no C library is named `{library}`: `{C_LIBRARY}` is the platform's and {known}, \
+                             where `cargo xtask archives` builds the shipped ones in `nya`'s checkout; any other is one a `build.nl` links"
                         );
                         self.error(Code::MarkInvalid, message, span, "unknown library");
                         continue;
