@@ -314,9 +314,9 @@ const main := fn() {
       of a scope's declarations at once, a directory's modules or a file's symbols, each under its own name or, with
       `as`, a new one, `const .{ println as say } := scope "std/io";`, and nested, `const .{ io = .{ println } }
       := scope "std";`, with the scope pattern of R-212, so a file's imports are one line. Each scope a name of such a
-      pattern reaches through directories alone is imported as its own path would import it, `scope "std/io"` in the last
-      one, with its operators and attachments, R-192, R-222; a scope that a file on the way binds is that file's import
-      and no other's. A pattern or a path over a name, `const .{ io } := std;`, binds names and imports nothing.
+      pattern reaches through directories alone is imported as its own path would import it, `scope "std/io"` in the
+      last one, with its operators and attachments, R-192, R-222; a scope that a file on the way binds is that file's
+      import and no other's. A pattern or a path over a name, `const .{ io } := std;`, binds names and imports nothing.
 - [ ] **R-286** A path whose first segment holds a dot names a git repository on any host git clones from over HTTPS:
       GitHub, GitLab with its subgroups, Codeberg, a self-hosted forge. The repository is everything before an `@` that
       names a tag or commit, `scope "gitlab.com/group/sub/engine@v2.1.0"`, and without one the shortest prefix of the
@@ -2538,22 +2538,22 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       its whole part without a leading `0` as an integer's, `1.5`, `1e9`, `2.5e-3`, or hexadecimal with a binary
       exponent `p`, which it must have, as C's, `0x1.8p3`, `0x1p-126`, `0x1.FFFFFEp127`, so a port keeps C's exact
       constants, R-190. `_` stands only between two digits, `1_000_000`, `0xFF_FF`. `.5`, `5.`, `0755` and a suffix such
-      as `12km` or `1.5f32` are errors with a fix, `Kilometers.(12)`, so `0..5` and `x.0` lex one way, and after a member
-      `.` only a decimal integer lexes, so `pair.1.2` is two fields. A decimal with a leading `0` has a `suggested` fix,
-      R-141, for each reading that is a literal, the decimal without its leading zeros and the octal, `10` and `0o10` for
-      `0010`, `89` alone for `0089` and `0.5` alone for `00.5`, and none is `certain`, since the author may have meant
-      either. A literal's value is exact: an integer of at most 65,536 bits, a float an exact rational whose binary
-      exponent is at most 100,000 in magnitude, a nonzero value's magnitude lying within 2^-100000 to 2^100000, as the
-      integer bound counts bits, and folding past either bound, R-261, is a compile error naming the operation. Its type
-      comes from its place, R-261, converting through R-310 once per type and value. A decimal float rounds to nearest
-      even into a binary float type, `0.1` and `16777217.0` into `f32` included, and is an error only when it overflows
-      the type; a hexadecimal float, an integer literal into a float type and a float literal into an integer type are
-      exact or a compile error naming the nearest values, so `16777217` into `f32` fails and `const NS: u64 = 1e9;`
-      holds. `nya format` writes hex digits uppercase and prefixes and exponents lowercase. Other spellings, other bases
-      among them, are prefixed literals, R-195, `base36"ZZ"`, and a complex number is written with `std/math`'s
-      constant, `3 + 4 * math.i`. Its primary span starts at that first wrong byte, a decimal's leading `0` at that `0`;
-      a hex float without its `p`, `0x1.8`, has no wrong byte and stands at the literal's first byte, a certain fix
-      inserting `p0` at its end, and a prefix without digits, `0x`, stands there too.
+      as `12km` or `1.5f32` are errors with a fix, `Kilometers.(12)`, so `0..5` and `x.0` lex one way, and after a
+      member `.` only a decimal integer lexes, so `pair.1.2` is two fields. A decimal with a leading `0` has a
+      `suggested` fix, R-141, for each reading that is a literal, the decimal without its leading zeros and the octal,
+      `10` and `0o10` for `0010`, `89` alone for `0089` and `0.5` alone for `00.5`, and none is `certain`, since the
+      author may have meant either. A literal's value is exact: an integer of at most 65,536 bits, a float an exact
+      rational whose binary exponent is at most 100,000 in magnitude, a nonzero value's magnitude lying within 2^-100000
+      to 2^100000, as the integer bound counts bits, and folding past either bound, R-261, is a compile error naming the
+      operation. Its type comes from its place, R-261, converting through R-310 once per type and value. A decimal float
+      rounds to nearest even into a binary float type, `0.1` and `16777217.0` into `f32` included, and is an error only
+      when it overflows the type; a hexadecimal float, an integer literal into a float type and a float literal into an
+      integer type are exact or a compile error naming the nearest values, so `16777217` into `f32` fails and `const NS:
+      u64 = 1e9;` holds. `nya format` writes hex digits uppercase and prefixes and exponents lowercase. Other spellings,
+      other bases among them, are prefixed literals, R-195, `base36"ZZ"`, and a complex number is written with
+      `std/math`'s constant, `3 + 4 * math.i`. Its primary span starts at that first wrong byte, a decimal's leading `0`
+      at that `0`; a hex float without its `p`, `0x1.8`, has no wrong byte and stands at the literal's first byte, a
+      certain fix inserting `p0` at its end, and a prefix without digits, `0x`, stands there too.
 - [ ] **R-100** `'c'` is a character constant of one Unicode scalar value or one escape, untyped like an integer
       literal. Its escapes are R-106's and `\x00` to `\x7F`, so `'\u{1F600}'` and `'\x7F'` are characters, and `'ab'` is
       a compile error, never C's `int`. A character literal is an integer literal of its scalar value for typing, R-310,
@@ -2590,13 +2590,13 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       }.weight()`, an operand, or a generic argument, and at a `let` or a `const`, `let v := Velocity.{ 3, 4, 0 };`, so
       that a search for `Velocity.{` finds each one built there. In `.nl` source `nya format` rewrites `let v: Velocity
       = .{ 3, 4, 0 };` and `let v: Velocity = Velocity.{ 3, 4, 0 };` to that form, except where the type cannot stand
-      before the `.{` as written, as `?Velocity`, and a `T.{ ... }` anywhere else a type is expected to `.{ ... }`; an
-      `.nc` file keeps `const v: T = .{ ... };`, R-410; `T.(x)` is the conversion operator of R-044. A `.{ ... }` where
-      a distinct type is expected builds through its base's hook and converts as an untyped literal does, R-033, R-044,
-      its clause checked while compiling, R-154, when its elements are untyped literals or constants. One that names the
-      fields of a `distinct` struct may hold run time values in any scope, since those fields can be written in any
-      scope too, its clause checked then as R-240 checks a struct's; one of an array, a slice, a vector or a tuple that
-      holds a run time value converts only where R-044 lets a run time value in.
+      before the `.{` as written, as `?Velocity`, and a `T.{ ... }` anywhere else that same type is expected to `.{ ...
+      }`; an `.nc` file keeps `const v: T = .{ ... };`, R-410; `T.(x)` is the conversion operator of R-044. A `.{ ... }`
+      where a distinct type is expected builds through its base's hook and converts as an untyped literal does, R-033,
+      R-044, its clause checked while compiling, R-154, when its elements are untyped literals or constants. One that
+      names the fields of a `distinct` struct may hold run time values in any scope, since those fields can be written
+      in any scope too, its clause checked then as R-240 checks a struct's; one of an array, a slice, a vector or a
+      tuple that holds a run time value converts only where R-044 lets a run time value in.
 - [ ] **R-118** Positional `.{ a, b }` builds only arrays, slices, vectors and a type whose `(.{ _ })` hook takes a
       list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. A struct
       literal may take the fields it does not name from another value of its type, `.{ volume = 0.0, ..options }`:
@@ -4109,10 +4109,10 @@ const Bullets := meta.soa(Bullet);
       diagnostics and checked types of every declaration from `nya check` equal those the server reports after
       replaying a seeded edit sequence. The server checks one active target, the host's or the one the project's
       settings name, and `nya check +all_targets` checks every target pair of
-      R-012 as a full build would, run in CI and on demand; over a single-file program it skips each pair one file
-      cannot build, `none` among them, R-288, printing each skipped pair and why. Compile time code, interpreted or
-      native, polls salsa's cancellation every 4096 steps, so a heavy constant never blocks the next request, and a
-      cancelled result is never memoized.
+      R-012 as a full build would, run in CI and on demand; over a single-file program or a directory without a
+      `build.nl` it skips each pair one file cannot build, `none` among them, R-288, printing each skipped pair and why.
+      Compile time code, interpreted or native, polls salsa's cancellation every 4096 steps, so a heavy constant never
+      blocks the next request, and a cancelled result is never memoized.
 - [ ] **R-289** Compile time values have one canonical encoding: a scalar by its bits, every NaN as the canonical quiet
       NaN, R-042, so `-0.0` and `0.0` are different arguments and every NaN is one; a pointer followed, its
       allocations renumbered in depth-first order, so two equal value graphs encode equally whatever their allocation
@@ -5320,17 +5320,17 @@ const main := fn() {
       diagnostic, a warning under `nya check +strict`, R-144, a failed test, a surviving mutant, R-323, a bench
       regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a target pair
       that does not exist or a `nya fuzz` without a limit off a terminal, two flags of one choice, R-001, a single-file
-      program asking for what only `build.nl` states, R-288, or a `-only` naming no test, R-009; 3 when the environment
-      fails, a missing runner or tool, a tool that dies, a file or an output that does not write, an unreachable host or
-      a refused credential; and 4 on an internal error, a compiler crash, with its report under `out/crash/compiler/`. A
-      missing runner is one error diagnostic naming the target and the runner it needs, and exits 3, while `nya build`
-      for that target, which needs no runner, still writes `out/bin/`, R-287. A linker that refused the program's
-      objects, a `@c_import` no library defines, is the program's error and exits 1, and one that failed over anything
-      else exits 3. A program under `nya run` that a signal ended has no code of its own: it is one error diagnostic and
-      exits 1, or 3 when a write of its output had failed, which closes the program's stream. A declared command that
-      has not landed exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own
-      outcomes: `nya run` and `nya watch` exit with the program's own code, which for a `std/cli` program is one of
-      R-242's, so a usage error is 2 from `nya` and 64 from a program.
+      program or a directory without a `build.nl` asking for what only `build.nl` states, R-288, R-440, or a `-only`
+      naming no test, R-009; 3 when the environment fails, a missing runner or tool, a tool that dies, a file or an
+      output that does not write, an unreachable host or a refused credential; and 4 on an internal error, a compiler
+      crash, with its report under `out/crash/compiler/`. A missing runner is one error diagnostic naming the target and
+      the runner it needs, and exits 3, while `nya build` for that target, which needs no runner, still writes
+      `out/bin/`, R-287. A linker that refused the program's objects, a `@c_import` no library defines, is the program's
+      error and exits 1, and one that failed over anything else exits 3. A program under `nya run` that a signal ended
+      has no code of its own: it is one error diagnostic and exits 1, or 3 when a write of its output had failed, which
+      closes the program's stream. A declared command that has not landed exits 2 with `not supported yet`, Failure
+      modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own
+      code, which for a `std/cli` program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through
@@ -5371,20 +5371,47 @@ const main := fn(builder: *mut build.Builder) {
 };
 ```
 
+A directory without a `build.nl` is built by the one `std` ships, R-440:
+
+```nya
+//! std/build/default.nl
+scope default;
+
+const build := scope "std/build";
+
+pub const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = builder.project, root = "src/main.nl" });
+    build.grant_all(builder);
+};
+```
+
 - [ ] **R-008** A program is either one file, `nya run hello.nl`, or a directory with `build.nl`, which `nya build` runs
-      at compile time. `build.nl` opens with its scope line, `scope build;`, R-238. The entry point of `build.nl` is
-      `const main := fn(builder: *mut build.Builder) { ... };`, the same name as every program's entry. A single file
-      builds for every target but `none`, whose entry and memory layout only `build.nl` states, R-181, R-288.
-      `nya check` of a file never requires `main`, since a library file has none: a missing `main` is an error of
-      `build` and `run`, so an empty file checks to `N0001` alone, at `1:1`, R-145.
-- [ ] **R-307** Only the root project's `build.nl` runs. A vendored package's `build.nl` never runs on its own: its
-      functions run only where the root `build.nl` calls them, and every `Builder` request carries the package its
-      code came from. A request from a vendored package to run a process, or to write outside `out/`, needs a grant in
-      the root `build.nl`, `build.grant_requests(builder, "github.com/someone/engine", .{ .run })`, and without one is
-      an error naming the package and the request. The requests are `build.Request`, `.run` and `.write`:
-      `build.request_run(builder, .{ "program", "argument" })` asks to run a process by its argument vector, R-317,
-      returns nothing and runs it after `main` returns, and `.write` covers any write outside `out/`; a grant names the
-      kinds it allows. Grants of native macros, R-274, are stated the same way.
+      at compile time; without one R-440 says what runs. `build.nl` opens with its scope line, `scope build;`, R-238.
+      The entry point of `build.nl` is `const main := fn(builder: *mut build.Builder) { ... };`, the same name as every
+      program's entry. A single file builds for every target but `none`, whose entry and memory layout only `build.nl`
+      states, R-181, R-288. `nya check` of a file never requires `main`, since a library file has none: a missing `main`
+      is an error of `build` and `run`, so an empty file checks to `N0001` alone, at `1:1`, R-145.
+- [ ] **R-440** `nya build`, `nya run`, `nya watch` and `nya debug` of a directory without a `build.nl` run the `main`
+      of `std/build/default.nl`, an ordinary `build.nl` that ships in `std`. It adds one executable with the root
+      `src/main.nl`, named `builder.project`, the last segment of the project directory's absolute path, so `nya build
+      .` has a name, and `build.grant_all(builder)` grants the project's own modules, every one outside `vendor/`, what
+      a single-file program is granted, R-132; a vendored package is granted nothing by it. A directory with neither a
+      `build.nl` nor a `src/main.nl` is a usage error of these four, exit 2, R-337, naming both files, and so is the
+      target `none`, whose layout only a `build.nl` of the project states, R-288. Every other command needs no
+      executable and never runs it: over such a directory it takes the `.nl` files below it, `vendor/` and `out/` left
+      out, under the same grants, so what `nya check` accepts no build refuses for a grant. Copied to the project's root
+      as `build.nl` with its scope line changed to `scope build;`, the file builds the same executable. A single file is
+      built without it, by the same defaults held in the compiler: a program of one file and a directory holding that
+      file as `src/main.nl` give the same diagnostics, the same plan and the same executable, but for the program's name
+      and the paths in each.
+- [ ] **R-307** Only the root project's `build.nl` runs, or without one the default of R-440. A vendored package's
+      `build.nl` never runs on its own: its functions run only where the root `build.nl` calls them, and every `Builder`
+      request carries the package its code came from. A request from a vendored package to run a process, or to write
+      outside `out/`, needs a grant in the root `build.nl`, `build.grant_requests(builder, "github.com/someone/engine",
+      .{ .run })`, and without one is an error naming the package and the request. The requests are `build.Request`,
+      `.run` and `.write`: `build.request_run(builder, .{ "program", "argument" })` asks to run a process by its
+      argument vector, R-317, returns nothing and runs it after `main` returns, and `.write` covers any write outside
+      `out/`; a grant names the kinds it allows. Grants of native macros, R-274, are stated the same way.
 
 ### The build's message loop
 
@@ -5607,10 +5634,10 @@ const cycles_read := fn() -> u64 {
       loader and the `.wasm` module, `out/bin/game/index.html`, `out/bin/game/game.js` and `out/bin/game/game.wasm`, so
       two web executables never share an `index.html`, R-285. Beside it stand `<name>.licenses.txt`, R-404, and the
       library of a developer's own SDK, R-405, which an `.apk` holds inside. The entry on `none` is the symbol
-      `build.nl` names, R-181, so a single-file program, having no `build.nl`, cannot target `none`, and trying is a
-      usage error, exit 2, R-337, decided from the command line and the path's kind before any source is read: its
-      message, on standard error with no `diagnostic` event, names the missing `build.nl`. On `wasm64-web` the root is
-      the module's exported start function, which the loader calls once the page has loaded.
+      `build.nl` names, R-181, so a single-file program or a directory without a `build.nl`, R-440, cannot target
+      `none`, and trying is a usage error, exit 2, R-337, decided from the command line and the path's kind before any
+      source is read: its message, on standard error with no `diagnostic` event, names the missing `build.nl`. On
+      `wasm64-web` the root is the module's exported start function, which the loader calls once the page has loaded.
 - [ ] **R-300** An Android program is one form, a `NativeActivity` with `android:hasCode="false"`, so no Java and no
       dex. `std/build` writes the binary XML manifest itself from a typed manifest struct with the platform's fixed
       public attribute ids, aligns every stored `.so` entry to 16 KB, then the toolchain signs the `.apk` with APK
@@ -5815,11 +5842,11 @@ help: a function with a similar name exists
       the expression an unimported `@implicit` would convert stand at that expression; an error about a type stands at
       the type as written, `Header` in `meta.size_of(Header)`; an index at its `[`, an address-of at its `&`; a refused
       assignment and a missing `mut` at the place written, its binding a secondary span; a missing field and an untyped
-      `.{ }` at the literal's `.{` or `T.{`; an unreachable arm at its `case`, R-046; an operator that chains with another
-      of an unrelated group at the second operator, R-269; two imports that conflict at the second import's `scope` word;
-      the first byte that does not lex; a missing return at the body's closing `}`; a bare value at the value; a default
-      that is not trailing or not allowed at its parameter's name; a refused `tail`, `?` or `!` at that word or
-      operator; a refused capture at the captured name; an operand an expression form rejects, `else 2`, at that
+      `.{ }` at the literal's `.{` or `T.{`; an unreachable arm at its `case`, R-046; an operator that chains with
+      another of an unrelated group at the second operator, R-269; two imports that conflict at the second import's
+      `scope` word; the first byte that does not lex; a missing return at the body's closing `}`; a bare value at the
+      value; a default that is not trailing or not allowed at its parameter's name; a refused `tail`, `?` or `!` at that
+      word or operator; a refused capture at the captured name; an operand an expression form rejects, `else 2`, at that
       operand, R-272; a failed `requires` of an instance at the instance's type name, and an error found while checking
       one instance's body at the failing code, naming the instance, R-084; a field path error at the constant's declared
       name; a second crash handler at its declared name, the first a secondary span; a call of a function value that
@@ -6192,10 +6219,11 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
 - [ ] **R-132** A library check, `std/check`, not the language: `build.nl` grants the platform modules per package and
       per module, not per executable. A vendored package that was not granted `std/net` cannot import it, whatever else
       the executable may, which the check reads from the import graph, R-248. A single-file program has no `build.nl`
-      and is granted every platform module and every C library it can link, R-013: the platform's and the shipped ones,
-      R-403, so one file opens a window through `scope "sdl"`. That it needs nothing more is the acceptance test of
-      R-246 and R-248. A grant path that is a git import path, R-286, written without `@`, names that package and the
-      modules under it, as `grant_requests` names them.
+      and is granted, as the project's own modules of a directory without one are, R-440, every platform module and
+      every C library it can link, R-013: the platform's and the shipped ones, R-403, so one file opens a window through
+      `scope "sdl"`. That it needs nothing more is the acceptance test of R-246 and R-248. A grant path that is a git
+      import path, R-286, written without `@`, names that package and the modules under it, as `grant_requests` names
+      them.
 - [ ] **R-224** Libraries, `std/context` and `std/sim`, not the language: a program is a function from its inputs to its
       outputs, and every effect is a call through the effect tables in the context: `context.files`, `context.network`,
       `context.clock`, `context.entropy`, `context.input`, `context.output` (the terminal, and the engine's window and
