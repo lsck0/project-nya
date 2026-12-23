@@ -2374,9 +2374,9 @@ let nodes := root.walk() |> iter.count();
       as loops, and either rewrites into the other where it reads better. Adapters return iterators: `map`, `filter`,
       `filter_map`, `flat_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `take_while`, `skip_while`, `step`,
       `reverse`, `chunks`, `windows`, `scan`. Consumers end a pipeline: `count`, `sum`, `product`, `fold`, `reduce`,
-      `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `for_each`, and the consumers given an arena,
-      `collect(memory)` into a slice, `counts(memory)` and `group(memory, key)` into a `Map`, the only ones that
-      allocate, each returning a `Result` that fails when the arena is full, taking the arena as `memory: *mut
+      `any`, `all`, `find`, `first`, `last`, `position`, `min`, `max`, `min_by`, `max_by`, `for_each`, and the consumers
+      given an arena, `collect(memory)` into a slice, `counts(memory)` and `group(memory, key)` into a `Map`, the only
+      ones that allocate, each returning a `Result` that fails when the arena is full, taking the arena as `memory: *mut
       arena.Arena` and failing with `arena.OutOfMemory`, R-188. The adapters take Rust's shapes: `zip(other)` yields a
       tuple `(a, b)` and stops at the shorter; `windows(n)` and `chunks(n)` yield `Slice(*T)`, the last chunk shorter;
       `step(n)` yields every `n`th entry from the first; `scan(start, fn(state: *mut S, entry) -> ?U)` yields until the
@@ -2384,23 +2384,24 @@ let nodes := root.walk() |> iter.count();
       ?U)` keeps the payloads. The consumers too: `fold`, `iter.fold(walk: $W, initial: $A, $step: fn(total: A, item:
       W.Item) -> A) -> A`, called `lanes.fold(u32.(0), fn(total, lane) total + lane)`; `reduce(fn(total, entry) -> T) ->
       ?T`, `.none` for an empty walk; `min_by(fn(entry) -> K)` and `max_by(fn(entry) -> K)` over an `Ordered` key,
-      R-110, each returning `?T`, the first of equal keys; and `for_each(fn(entry))`. `counts(memory) ->
-      Result(map.Map(T, u64), arena.OutOfMemory)` is keyed by the entry and `group(memory, fn(entry) -> K) ->
-      Result(map.Map(K, Slice(*T)), arena.OutOfMemory)` groups in first-seen order, which `map.Map` keeps, R-226; each
-      is read by `m[k]`, a `?V`, R-193. Every function argument is a `$` function literal, R-053, instantiated in place
-      even when it captures run time locals, `iter.filter(fn[threshold](entity) entity.health > threshold)`: no closure
-      object, no indirect call, no allocation, and the debugger steps into the literal as into a loop body. Nothing runs
-      until a consumer or a `for` pulls, and the adapters hold no memory of their own. Every adapter that holds a walk
-      attaches `end`, R-194, and hands it on to that walk, and a consumer ends the walk it was given by value. An
-      adapter's walk outlives the call that makes it, so an argument whose `walk` takes its own address, an array, a
-      `list.DynamicArray` or a map, is passed as `&value` or as a slice, `lanes[..] |> iter.map(...)`; by value it is an
-      error at the call that says so. The same holds for `find`, `first`, `last`, `min`, `max`, `min_by` and `max_by`,
-      which return an entry, and not for a consumer that returns no part of the walk. A pipeline pulls what the
-      hand-written loop does: `take(n)` pulls exactly `n` entries and never asks for one more, `take_while` pulls one
-      past the last entry it keeps, `find`, `any` and `position` stop at the first match and `all` at the first failure,
-      so a counting `map` shows it. Every walk and adapter attaches `Item`, the type its `next` yields, R-223, so
-      `std/types`' `Foldable` and `types.fold` name it as `W.Item`. That it needs nothing more is the acceptance test of
-      R-053, R-185 and R-194.
+      R-110, each returning `?T`, the first of equal keys; `first()` and `last()`, each a `?T`, `.none` for an empty
+      walk; and `for_each(fn(entry))`. `counts(memory) -> Result(map.Map(T, u64), arena.OutOfMemory)` is keyed by the
+      entry and `group(memory, fn(entry) -> K) -> Result(map.Map(K, Slice(*T)), arena.OutOfMemory)` groups in first-seen
+      order, which `map.Map` keeps, R-226; each is read by `m[k]`, a `?V`, R-193. Every function argument is a `$`
+      function literal, R-053, instantiated in place even when it captures run time locals,
+      `iter.filter(fn[threshold](entity) entity.health > threshold)`: no closure object, no indirect call, no
+      allocation, and the debugger steps into the literal as into a loop body. Nothing runs until a consumer or a `for`
+      pulls, and the adapters hold no memory of their own. Every adapter that holds a walk attaches `end`, R-194, and
+      hands it on to that walk, and a consumer ends the walk it was given by value. An adapter's walk outlives the call
+      that makes it, so an argument whose `walk` takes its own address, an array, a `list.DynamicArray` or a map, is
+      passed as `&value` or as a slice, `lanes[..] |> iter.map(...)`; by value it is an error at the call that says so,
+      and so is such a container returned by the function of `flat_map`, which returns a slice, a pointer or a walk. The
+      same holds for `find`, `first`, `last`, `min`, `max`, `min_by` and `max_by`, which return an entry, and not for a
+      consumer that returns no part of the walk. A pipeline pulls what the hand-written loop does: `take(n)` pulls
+      exactly `n` entries and never asks for one more, `take_while` pulls one past the last entry it keeps, `find`,
+      `any` and `position` stop at the first match and `all` at the first failure, so a counting `map` shows it. Every
+      walk and adapter attaches `Item`, the type its `next` yields, R-223, so `std/types`' `Foldable` and `types.fold`
+      name it as `W.Item`. That it needs nothing more is the acceptance test of R-053, R-185 and R-194.
 - [ ] **R-218** A library, `std/core`, not the language: `|>` is the free operator `(_ |> _)`, a macro written in nya,
       R-192, R-255, and `value |> f(arguments)` expands to `f(value, arguments)`: a pipeline reads left to right through
       functions of any module, `entities |> iter.filter(fn(entity) entity.health > 0) |> iter.count()`. The symbol is
@@ -4144,9 +4145,10 @@ requires T: Ordered
       for a small enum, and `nya check` counts the values a `switch` leaves. `fold_derive`, `map_derive` and
       `traverse_derive` are opt-in, one line per type, `const Expr.fold := types.fold_derive(Expr);`: the derived fold
       is `Expr.fold(expr: *Expr, $step: fn(node: types.Layer(Expr, $R)) -> $R) -> R`, `types.Layer(Expr, R)` replacing
-      each recursive field by `R`, and the fold walks post-order with an explicit stack in `context.temporary`, never
-      the call stack, and a derivation refuses a parameter in a function's parameter position, naming the field, as
-      `fold_derive` does a slice whose items hold nodes, `Slice(**Expr)`.
+      each recursive field by `R`, a `?*Expr` by a `?R` and a `Slice(*Expr)` by a `Slice(*R)`, and the fold walks
+      post-order with an explicit stack in `context.temporary`, never the call stack, and a derivation refuses a
+      parameter in a function's parameter position, naming the field, as `fold_derive` does a slice whose items hold
+      nodes, `Slice(**Expr)`.
 
 ### Marks and tags
 

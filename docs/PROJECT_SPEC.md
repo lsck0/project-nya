@@ -6996,10 +6996,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   `crates/fuzz` alone without a feature, as a wrapper that reaches no backend builds it, since the workspace's run turns
   every feature on; the oracle's answers to the front end no longer need `backend`, its probe runs do.
 - 2026-12-23, a walk over a container passed by value, decided by the agent, under the principles of R-188 and R-218.
-  R-217, R-218. `std/iter` refuses it where the walk or an entry leaves the call, since either would point into a
-  parameter that is gone. Not covered: a `fold` whose total is an entry's own pointer. No golden case changes. Rejected:
-  `|>` that takes the address of a place on its left (the step would no longer be the plain call it reads as, and a
-  value from a call has no place), and adapters that hold the container (each adapter would copy it).
+  R-217, R-218. `std/iter` refuses it where the walk or an entry leaves the call, and where `flat_map`'s function
+  returns one, since either would point into a parameter that is gone. Not covered: a `fold` whose total is an entry's
+  own pointer. No golden case changes. Rejected: `|>` that takes the address of a place on its left (the step would no
+  longer be the plain call it reads as, and a value from a call has no place), and adapters that hold the container
+  (each adapter would copy it).
 - 2026-12-23, ranges, in `std/core`. R-278. The type of `(..)` is `RangeFull`, ruled by the coordinator, in place of a
   `Range(u64)` with the largest end, which every reader would have to know as "no end". That a range whose start is past
   its end traps when it indexes and walks as nothing stood already; that it holds for `..=` too, `values[0..=-1]`
