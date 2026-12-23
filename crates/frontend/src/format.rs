@@ -492,11 +492,24 @@ impl<'tree> Layout<'tree> {
     fn roles_from_tree(&mut self) {
         let tree = self.tree;
         let mut stack = vec![SyntaxTree::ROOT];
+        let mut results = Vec::new();
         while let Some(node) = stack.pop() {
             let start = stack.len();
             stack.extend(tree.children(node));
             stack[start..].reverse();
             self.node_roles(node);
+            if tree.kind(node) == NodeKind::Function
+                && let (Some(parameters), Some(result)) = (tree.slot(node, 1), tree.slot(node, 2))
+                && tree.children(parameters).next().is_some()
+            {
+                results.push(result);
+            }
+        }
+        // A signature that does not fit breaks at its parameters, so no line ends within its result, `-> f64[N]`.
+        for result in results {
+            for token in self.first(result)..=self.last(result) {
+                self.role(token).flags &= !LIST_OPENER;
+            }
         }
     }
 

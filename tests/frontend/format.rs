@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frontend::diagnostic::FileId;
-use frontend::format::{format, lines};
+use frontend::format::{WIDTH_MAX, format, lines};
 use frontend::syntax::parse;
 use harness::sim::{Platform, Seed, SimulatedConsole};
 
@@ -339,7 +339,7 @@ fn format_spec_corpus_to_a_fixed_point() {
 #[test]
 fn format_keeps_a_formatted_file_as_it_is() {
     let source = "//! hello\nscope main;\n\nconst io := scope \"std/io\";\n\n// The entry.\nconst main := fn() {\n    \
-                  io.print_line(\"hello, world\"); // greet\n};\n";
+                  if not *ready {\n        return;\n    }\n    io.print_line(\"hello, world\"); // greet\n};\n";
     assert_eq!(format(source.as_bytes(), FileId(0), "main").as_deref(), Ok(source.as_bytes()));
 }
 
@@ -391,6 +391,20 @@ fn format_writes_numbers_in_their_canonical_spelling() {
     let source = b"scope main;\nconst x := 0XffP3 + 1E9 + 0B1 + 12km;\n";
     let expected: &[u8] = b"scope main;\nconst x := 0xFFp3 + 1e9 + 0b1 + 12km;\n";
     assert_eq!(format(source, FileId(0), "main").as_deref(), Ok(expected));
+}
+
+#[test]
+fn format_breaks_a_signature_at_its_parameters_before_its_result() {
+    for result in ["f64[N]", "Slice(*u8)", "*Box(math.Vector(f64, 4)[N])"] {
+        // One column too long up to the body's `{`.
+        let name = "p".repeat(WIDTH_MAX + 1 - "const f := fn(: *f64) ->  {".len() - result.len());
+        let source = format!("scope main;\nconst f := fn({name}: *f64) -> {result} {{\n    go();\n}};\n");
+        let expected = format!("scope main;\nconst f := fn(\n    {name}: *f64,\n) -> {result} {{\n    go();\n}};\n");
+        let output =
+            format(source.as_bytes(), FileId(0), "main").unwrap_or_else(|refusal| panic!("refused: {refusal}"));
+        assert_eq!(String::from_utf8_lossy(&output), expected);
+        assert_eq!(format(expected.as_bytes(), FileId(0), "main").as_deref(), Ok(expected.as_bytes()));
+    }
 }
 
 #[test]

@@ -4917,13 +4917,14 @@ const main := fn() {
       `nya run` builds ahead of time in every mode and runs the executable, R-069's per-file modules.
 - R-003, the compiler as one salsa database, is in `COMPILER_SPEC.md`.
 - [ ] **R-004** `nya format` formats source in one fixed style with no options, the way rustfmt formats Rust: four
-      spaces, 120 columns, a list broken one item per line with a trailing comma once it does not fit, a pipeline broken
-      before each `|>`, every infix operator spaced on both sides, R-257, a function's `requires` and `limit` on their
-      own lines between the signature and the body, and every other clause after what it constrains, R-240, R-067. It
-      formats the tree as written, never an expansion, R-272, and reads operator chains with the precedence table of the
-      syntax pass alone, R-269, so it runs on a file whose imports do not check. It refuses to write a file whose
-      comments it would lose (glyphs prototype: `src/format.rs#file_format`). Blank lines, comment placement and
-      anything else these rules do not fix are kept as written, so formatting is idempotent.
+      spaces, 120 columns, a list broken one item per line with a trailing comma once it does not fit, a signature at
+      its parameters before its result, a pipeline broken before each `|>`, every infix operator spaced on both sides,
+      R-257, a function's `requires` and `limit` on their own lines between the signature and the body, and every other
+      clause after what it constrains, R-240, R-067. It formats the tree as written, never an expansion, R-272, and
+      reads operator chains with the precedence table of the syntax pass alone, R-269, so it runs on a file whose
+      imports do not check. It refuses to write a file whose comments it would lose (glyphs prototype:
+      `src/format.rs#file_format`). Blank lines, comment placement and anything else these rules do not fix are kept as
+      written, so formatting is idempotent.
 - [ ] **R-005** `nya lsp` serves the language server protocol over stdio with diagnostics on open and change,
       formatting, document symbols, hover, completion, go to definition, references, rename and semantic tokens, the
       last for user operators, R-007 (glyphs prototype: `src/language_server.rs`).
