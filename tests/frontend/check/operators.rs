@@ -19,3 +19,21 @@ fn non_associative_chain_is_one_error_at_its_second_operator() {
     let (_, code, diagnostics) = check_run(&platform, add);
     assert_eq!((code, diagnostics.len()), (0, 0), "`+` is in `.add`, left by default: {diagnostics:?}");
 }
+
+/// What does not fold gives a body no value, so only the chain's own error says why the program is refused.
+#[test]
+fn a_chain_that_does_not_fold_is_one_error_of_the_program() {
+    let platform = platform_with_std(Seed(0));
+    for (chain, code) in [
+        ("ok or ok and ok", "N0023"),
+        ("ok and ok or ok", "N0023"),
+        ("bits & bits == 0", "N0023"),
+        ("bits <+> bits == 0", "N0015"),
+    ] {
+        let source = format!(
+            "scope main;\n\nconst f := fn(ok: b8, bits: u32) {{\n    if {chain} {{\n        return;\n    }}\n}};\n"
+        );
+        let (_, exit, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((exit, codes_and_lines(&diagnostics)), (1, vec![(code.to_owned(), 4)]), "`{chain}`");
+    }
+}
