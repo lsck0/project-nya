@@ -6587,3 +6587,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   bind constants. Rejected: the error for every binding (each name the prelude gains would break programs that use the
   word for a local), and by the agent the same freedom for constants (they are seen by a whole file or handed on with
   `pub`).
+- 2026-12-23, the fix of a missing `;` inside a line, decided by the designer: it is `suggested` where another statement
+  follows on the same line, and R-309's mutation suite accepts that. R-141, R-309; P2 as before. Confirms R-141's text
+  of the entry on simulated paths and the first goldens, there decided by the agent, and reverses what R-309 still
+  asked: that `nya fix` restores every program whose `;` was deleted. In `let sum := left right;` an operator is as
+  likely to be missing. The pass rate's budget stays at 90%. Taken with it by the agent, under the rule that a certain
+  edit is one `nya fix` may apply unseen: such a case still has to show the `;` as a `suggested` edit. No golden case
+  changes. Outside the hashed test functions the mutant generators behind `fix_certain`, in `tests/diagnostics.rs` and
+  for `tests/frontend/diagnostic.rs`, take the line into account; no frozen hash changes,
+  `r141_missing_semicolon_gets_a_certain_insert` deleting a `;` at a line's end. Rejected: `certain` everywhere (`nya
+  fix` would write a program nobody meant), and by the agent leaving such mutations out of the suite (its rate would
+  then say nothing about them).

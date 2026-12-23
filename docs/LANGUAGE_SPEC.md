@@ -5566,10 +5566,11 @@ help: a function with a similar name exists
 - [ ] **R-309** "As good as Rust's", R-140, is measured: a generator takes valid programs and applies one seeded
       mutation, a rename, a deleted token, two swapped arguments or a changed type, and a case passes when exactly one
       diagnostic comes out, its primary span overlaps the mutated bytes, and where the mutation has a certain fix,
-      R-141, applying the fix restores a program that checks. The pass rate is a tracked budget in
-      `benches/budgets.toml`, 90% at first and raised by dated decisions; beside it the suite tracks, per rename
-      mutation, the rate at which the diagnostic's candidates of R-140 hold the original name. Golden tests, R-145, stay
-      for rendering.
+      R-141, applying the fix restores a program that checks. A deleted `;` whose statement goes on on the same line has
+      no certain fix, R-141, and passes when the one diagnostic overlaps and carries the `;` as a `suggested` edit. The
+      pass rate is a tracked budget in `benches/budgets.toml`, 90% at first and raised by dated decisions; beside it the
+      suite tracks, per rename mutation, the rate at which the diagnostic's candidates of R-140 hold the original name.
+      Golden tests, R-145, stay for rendering.
 - [ ] **R-146** After `value.` the language server completes the fields of the value's type, a distinct type's being its
       base's, R-033, then every function attached to it, R-185, whose receiver takes that value, one value or a batch,
       R-186, inherited ones included, R-033.
