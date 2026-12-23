@@ -3664,28 +3664,31 @@ const value_describe := fn(value: meta.Any) {
       `overview.Stack(u32, 8)`. `meta.Any` is a pointer and its `type_info`, built only by `meta.any(&value)` and read
       only by `meta.cast(T, any) -> ?*T` or by walking its `type_info`, so an inspector, a save file, an undo log or an
       edit by path works on values whose type it learns at run time, and no value is reinterpreted without the check.
-- [ ] **R-226** A library, `std/core`, not the language: `Hashable` is the shape of types with
-      `const Hashable.hash: fn(value: *Self, hasher: *mut hash.Hasher);` attached, R-223, and `Equatable` of those with
-      `(_ == _)` attached, R-110, except the float types, which keep `==` as an operator outside the shape, R-110.
-      `hash.of(value)` hashes any member with the default hasher. Both are induced, R-237, never over a float, R-110: a
-      struct, union, array or tuple whose parts are all hashable is hashable, so `Map(Key, Value)` takes a struct key
-      with no code, and a key with a custom identity says so in one attached function. A raw pointer is not hashable,
-      R-110. A `Map` or `Set` iterates in insertion order with O(1) removal, as Python's compact dict does, and
-      `map.get_or_put(key, default)` returns a `*mut V`. `std/map`, imported as `scope "std/map"`, declares `Map(K, V)`
-      and `Set(K)`, each made by `.create(memory)` or by `.{}`, which captures `context.allocator` as `DynamicArray`
-      does, R-277, so the prelude of R-258 stays unchanged; a `Map` has `put(key, value) -> Result(void,
-      arena.OutOfMemory)`, `get(key) -> ?V`, as `m[key]` gives it, R-193, `contains(key) -> b8`, `remove(key) -> ?V` and
-      `walk`, and iterates as a tuple of pointers, `for (key, value) in table`, the key a `*K` and the value a `*V`,
-      R-278. A `Map` or `Set` hashes with SipHash-1-3 under a key of 128 bits, `context.hash_key`, R-200, its creation
-      site mixed in, so whoever chooses the keys of a request cannot choose where they collide. `std/start` draws the
-      key once per process from `context.entropy`, before `main`; where the system gives none it hashes the clock, the
-      process id and an address into one and logs a warning that the key may be guessed. A simulated context, a test's
-      and that of compile time code hold the constant `hash.KEY_FIXED`, so a run replays, no map draws from
-      `context.random`, and adding one shifts no draw. A map compares its key with the context's at every growth and
-      files its entries again where they differ, so one built at compile time, R-070, is read as it is and takes the
-      process's key when it first grows. The order of iteration never depends on the key. `hash.of` is unseeded and
-      stable, the same on every run, so it is the one hash a program stores or sends; it does not withstand chosen keys,
-      and a map's own hash is never handed out. That it needs nothing more is the acceptance test of R-223 and R-237.
+- [ ] **R-226** A library, `std/core`, not the language: `Hashable` is the shape of types with `const Hashable.hash:
+      fn(value: *Self, hasher: *mut hash.Hasher);` attached, R-223, and `Equatable` of those with `(_ == _)` attached,
+      R-110, except the float types, which keep `==` as an operator outside the shape, R-110. `hash.of(value)` hashes
+      any member with the default hasher. Both are induced, R-237, never over a float, R-110: a struct, union, array or
+      tuple whose parts are all hashable is hashable, so `Map(Key, Value)` takes a struct key with no code, and a key
+      with a custom identity says so in one attached function. A raw pointer is not hashable, R-110. A `Map` or `Set`
+      iterates in insertion order with O(1) removal, as Python's compact dict does, and `map.get_or_put(key, default)`
+      returns a `*mut V`. `std/map`, imported as `scope "std/map"`, declares `Map(K, V)` and `Set(K)`, each made by
+      `.create(memory)` or by `.{}`, which captures `context.allocator` as `DynamicArray` does, R-277, so the prelude of
+      R-258 stays unchanged; a `Map` has `put(key, value) -> Result(void, arena.OutOfMemory)`, `get(key) -> ?V`, as
+      `m[key]` gives it, R-193, `contains(key) -> b8`, `remove(key) -> ?V` and `walk`, and iterates as a tuple of
+      pointers, `for (key, value) in table`, the key a `*K` and the value a `*V`, R-278. A `Map` or `Set` hashes with
+      SipHash-1-3 under a key of 128 bits, `context.hash_key`, R-200, its creation site mixed in, so whoever chooses the
+      keys of a request cannot choose where they collide. `std/start` draws the key once per process from
+      `context.entropy`, before `main`; where the system gives none it hashes the clock, the process id and an address
+      into one and logs a warning that the key may be guessed. A simulated context, a test's and that of compile time
+      code hold the constant `hash.KEY_FIXED`, so a run replays, no map draws from `context.random`, and adding one
+      shifts no draw. A map compares its key with the context's at every growth and files its entries again where they
+      differ, so one built at compile time, R-070, is read as it is and takes the process's key when it first grows. The
+      order of iteration never depends on the key. `map.Map(u32, Place).create(.{ memory, hashing = .fast })`, and a
+      `Set`'s the same, hashes with the unkeyed hash of `hash.of` instead. `hashing` is a `hash.Hashing`, `.keyed`
+      unless stated, and stays the table's for good. `.fast` is unsafe where a stranger can choose the keys, who can
+      then make them all collide, so it is for keys the program makes itself. `hash.of` is unseeded and stable, the same
+      on every run, so it is the one hash a program stores or sends; it does not withstand chosen keys, and a map's own
+      hash is never handed out. That it needs nothing more is the acceptance test of R-223 and R-237.
 
 ### Context
 

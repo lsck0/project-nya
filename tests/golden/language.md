@@ -83703,6 +83703,34 @@ stdout:
 | -1
 ```
 
+### A map with the fast hash
+
+The option changes the hash alone: entries, order and type stay.
+
+<!-- case: s26_map_with_the_fast_hash | requires: R-226, R-209 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ error, io, map } := scope "std";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut places := map.Map(u32, u32).create(.{ memory = context.allocator, hashing = .fast });
+    places.put(9, 1)!;
+    places.put(4, 2)!;
+    for (key, value) in places {
+        io.println(f"{*key} {*value}");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 9 1
+| 4 2
+stderr:
+diagnostics:
+```
+
 ## Effects and simulation
 
 ### A pure simulation core beside a granted entry

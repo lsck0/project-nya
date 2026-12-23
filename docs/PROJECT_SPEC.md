@@ -7329,3 +7329,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-044 and R-240: a distinct array, slice, vector or tuple keeps that rule, having no named fields; the clause is
   checked as any struct's; and `@opaque` is what guards a struct. New golden case:
   `s13_distinct_struct_from_run_time_values`. No golden case asserted the old rule for a struct.
+- 2026-12-23, a faster hash for a map, decided by the designer: "Maps keep an optional `hashing = .fast`, off by
+  default, unsafe for keys a stranger can choose." R-226, P7 as before. It adds to the entry on the hash of `Map` and
+  `Set` of the same day, whose default stays. Taken with it by the agent, under the principles of R-226: `hash.of`'s
+  hash, so there is no third one; and the choice belongs to the table, not to the type, so a map of either kind passes
+  as the same type. New golden case: `s26_map_with_the_fast_hash`.
