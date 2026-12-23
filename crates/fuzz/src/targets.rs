@@ -113,9 +113,12 @@ pub fn incremental_edit(bytes: &[u8]) {
 }
 
 /// No panic; the hand parser and the tree-sitter grammar of R-007 accept alike: a tree without an error node from one
-/// is one from the other, COMPILER_SPEC, Pipeline and data structures.
-pub fn parse_differential(_bytes: &[u8]) {
-    not_supported("P1a")
+/// is one from the other, COMPILER_SPEC, Pipeline and data structures, and their named nodes stand over the same bytes.
+#[cfg(feature = "tree_sitter")]
+pub fn parse_differential(bytes: &[u8]) {
+    if let Err(disagreement) = crate::grammar::parse_compare(bytes) {
+        panic!("{disagreement}");
+    }
 }
 /// The oracle `language_item` holds each native mirror of COMPILER_SPEC's Language items equal to, R-401.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

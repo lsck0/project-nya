@@ -60,11 +60,13 @@ Decisions.
 Week 2's grammar item, PROJECT_SPEC, Week 2: `editors/tree-sitter-nya/grammar.js` follows R-007, R-122 and R-262, the
 first line `scope name;` with the scope's `@single` and `@override_syntax` after it, `;` everywhere, flat chains and
 `word {block}` forms; its corpus under `test/corpus/` and its highlight assertions under `test/highlight/` pass,
-the one highlight query is `editors/nvim/queries/nya/highlights.scm`, and `crates/fuzz/build.rs` generates and
+the one highlight query is `editors/nvim/queries/nya/highlights.scm`, and `crates/nya_native/build.rs` generates and
 compiles `parser.c` behind `tree_sitter`. `tests/properties.rs::grammar_passes_its_corpus_and_highlight_assertions`,
 week 2's test over a copy of the grammar, passes; R-007's gate tests landed with P1a's gate commit, and this corpus test
-stays unlisted beside them. Open: the loader and its summary, decided 2026-12-23 and built on
-`wip/tree-sitter-loader`, and the lexing question.
+stays unlisted beside them. The loader and the parser differential landed on 2026-12-23: `crates/nya_native`'s
+`tree_sitter` feature, `crates/fuzz/src/grammar.rs`, the `parse_differential` target with its wrapper, and
+`tests/properties.rs::hand_parser_and_grammar_agree_on_generated_and_mutated_programs` over 10k seeds, PROJECT_SPEC,
+Decisions. Open: the lexing question.
 
 Week 2's program generator and the Neovim plugin landed on 2026-12-22 too: `crates/fuzz/src/generate.rs`, the seeded
 choice-sequence generator of valid P1a core programs, which the parse and format properties and the reducer test use;
@@ -73,7 +75,7 @@ from the devenv's `neovim-unwrapped` 0.13.0, `PASS 88 checks, 0 failed`. `./ci f
 `./ci full` there fails only on two P4 gate tests, `r016_watcher_folds_each_save_into_one_change_and_watches_on` and
 `r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached`: its shuttle step runs the `harness` target
 under `--cfg shuttle` skipping only the shuttle-listed test, so the open gate tests beside it report `ci: FAIL` there
-instead of `ci: open`. Open: that step's skips, the tree-sitter loader, the f-string hole's injection.
+instead of `ci: open`. Open: that step's skips, the f-string hole's injection.
 
 Week 4's loader landed on 2026-12-23 from `wip/chain-loader`: `database.rs` (salsa 0.29.0, `SourceFile` and the
 singleton `Program`, `file_parse`, `file_summary`, `file_diagnostics`, `declaration_syntax`, `signature_syntax`,
@@ -95,10 +97,6 @@ examples/hello/main.nl`, prints `hello, world`.
 
 ## Next
 
-- The grammar's loader, `crates/nya_native`'s `tree_sitter` feature, PROJECT_SPEC, Decisions, 2026-12-23: the
-  `tree-sitter` crate 0.27.3, `tree_sitter_parse`, and its flat summary of named node kinds and byte ranges, a form's
-  word after a block starting at its first non-blank byte, which `tests/properties.rs` compares with the hand parser's
-  tree.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
@@ -109,9 +107,9 @@ examples/hello/main.nl`, prints `hello, world`.
   counted, R-294; the trap kind reaching the crash handler, R-158.
 - `r378_checklist_passes_over_every_crate` stays open until the `load`, `check` and `codegen` stage rows pass,
   weeks 3 and 4.
-- Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line; the
-  property that the hand parser and tree-sitter agree; `generate.rs` feeding the `parse` and `format` bench inputs, a
-  budget change by dated decision, since the inputs change.
+- Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
+  `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
+  change.
 - `tests/diagnostics/` goldens: `N0001` can land now, `r145_runner_reads_every_golden` is open only for want of it;
   `N0003` to `N0007` with week 3's runner; `N0002`'s by P2, R-145, the runner rendering on a fault-free
   platform, so it needs a way to fail a read.
@@ -128,15 +126,14 @@ examples/hello/main.nl`, prints `hello, world`.
   seeds to parse with no diagnostic and to format idempotently, and draws generated programs into `parse_lossless` (10
   000 seeds), `parse_print_parse_equal` (2 000) and the mutated inputs of
   `format_never_refuses_and_is_idempotent_on_any_input` (10 000). Still to add: those properties over 10k seeds of
-  `program_generate` alone, and the hand parser and tree-sitter agreeing on them, once the loader lands. With the
-  checker: `check` passes with no diagnostic, R-210's rule that a `let mut` from untyped literals states its type among
-  them, and every expression's checked type is the tree's `type_index`, which retires the walk's `InferredLet`,
-  `OperandTyped`, `PointerRead`, `Shift` and `LoopLimit` rules into the checker's verdict. With the interpreter and the
-  two builds: the three run it alike, COMPILER_SPEC, Fuzzing. Before that differential is useful the generator needs
-  P1a's typed value model, `crates/fuzz/src/model.rs`, R-346: today divisors, shift amounts and loop guards are drawn
-  with no range control, so programs trap early and often (seed 5 prints `0 / u8.(0o0)` and `728165856303480591 % ((0 -
-  u64.(0)) ^ 0b0)`, seed 17 `u8.(1) >> 169`), where R-346 asks for operands steered into range and traps planted at a
-  set rate.
+  `program_generate` alone. With the checker: `check` passes with no diagnostic, R-210's rule that a `let mut` from
+  untyped literals states its type among them, and every expression's checked type is the tree's `type_index`, which
+  retires the walk's `InferredLet`, `OperandTyped`, `PointerRead`, `Shift` and `LoopLimit` rules into the checker's
+  verdict. With the interpreter and the two builds: the three run it alike, COMPILER_SPEC, Fuzzing. Before that
+  differential is useful the generator needs P1a's typed value model, `crates/fuzz/src/model.rs`, R-346: today divisors,
+  shift amounts and loop guards are drawn with no range control, so programs trap early and often (seed 5 prints `0 /
+  u8.(0o0)` and `728165856303480591 % ((0 - u64.(0)) ^ 0b0)`, seed 17 `u8.(1) >> 169`), where R-346 asks for operands
+  steered into range and traps planted at a set rate.
 
 ## Spec gaps decided by the agent
 
@@ -1128,20 +1125,40 @@ examples/hello/main.nl`, prints `hello, world`.
 
 - 2026-12-22, what the grammar's tokens cannot see past their end: a tree-sitter regex token has no lookahead, and
   `src/` is generated and ignored, so no committed `scanner.c` can live there, and two rules need an external scanner
-  the specs leave out.
-  R-257 makes a symbol run one token, but a run cannot stop before a `//` comment, so `/` joins a run only before
-  another symbol character: `x +/ y` gives the operators `+` and `/`, where the hand lexer gives one `+/`, while
-  `x +// c` keeps `+` and a comment. R-270 continues a form after a block only with a name, but the after-block
-  token, taking the blanks before it so a newline ends the form, cannot leave out reserved words: `if a { b(); }
-  return 1;` on one line reads `return` as the `if` form's word, and `while a { b(); } let c := 1;` gives an error
-  node. Options: (a) an external `scanner.c` kept beside `grammar.js`, outside the ignored `src/`, which
-  `crates/fuzz`'s `build.rs`, `tests/properties.rs` and `:Nya parser` copy into `src/` before `tree-sitter generate`
-  and compile with `parser.c`; it reads a run whole up to a `//`, and the name after a block up to a newline and
-  outside the reserved list, so a word's range also starts at its first letter; COMPILER_SPEC, Dependencies, and
+  the specs leave out. R-257 makes a symbol run one token, but a run cannot stop before a `//` comment, so `/` joins a
+  run only before another symbol character: `x +/ y` gives the operators `+` and `/`, where the hand lexer gives one
+  `+/`, while `x +// c` keeps `+` and a comment. R-270 continues a form after a block only with a name, but the
+  after-block token, taking the blanks before it so a newline ends the form, cannot leave out reserved words: `if a {
+  b(); } return 1;` on one line reads `return` as the `if` form's word, and `while a { b(); } let c := 1;` gives an
+  error node. Options: (a) an external `scanner.c` kept beside `grammar.js`, outside the ignored `src/`, which
+  `crates/nya_native`'s `build.rs`, `tests/properties.rs` and `:Nya parser` copy into `src/` before `tree-sitter
+  generate` and compile with `parser.c`; it reads a run whole up to a `//`, and the name after a block up to a newline
+  and outside the reserved list, so a word's range also starts at its first letter; COMPILER_SPEC, Dependencies, and
   R-402 then name it; (b) two dated exceptions: the grammar splits a run before a `/` that no symbol character follows,
   and reads a reserved word after a block on the `}`'s line as a word, the differential skipping inputs with either,
-  which `nya format` never writes. Recommended: (a), one file closing both and able to carry option (b) of the
-  `if a { b } c = 1;` question below, the differential then comparing tokens exactly. Until then the grammar does (b).
+  which `nya format` never writes. Recommended: (a), one file closing both and able to carry option (b) of the `if a { b
+  } c = 1;` question below, the differential then comparing tokens exactly. Until then the grammar does (b).
+- 2026-12-23, `tail` as a name in five gate tests. R-122 reserves `tail`, R-390 and `r390_tail_is_reserved_as_if_is`
+  hold it, and the hand parser refuses it as a name, yet the frozen programs of five gate files write one: `let tail :=
+  (1..)` in R-257's spacing test of `tests/frontend/syntax.rs` and in `tests/cli/commands.rs`, the field `tail` in
+  `tests/frontend/interpret.rs` and `tests/fuzz/executors.rs`, and `const tail := fn` in `tests/frontend/check.rs`.
+  Three cases of `tests/golden/language.md` name a local so too. Those tests cannot pass. Options: (a) rename it in the
+  tests, to `rest` or `last`, and rehash them by a dated decision, as `limit` was; (b) reserve `tail` only as a form's
+  leading word. Recommended: (a), R-122 keeping no exception.
+- 2026-12-23, `;` after an `asm` block in the golden document. R-027 makes a `;` after a statement that ends in a block
+  a parse error, an `asm` block among them, yet cases of `tests/golden/language.md`, `s09_clobber_memory_fence_runs` and
+  `s21_naked_per_architecture_checks` among them, write `asm(.x86_64)[clobber memory] { "mfence" };` and expect success.
+  Those cases cannot pass. Options: (a) drop the `;` in the document and rehash it by a dated decision; (b) exempt `asm`
+  from R-027's list. Recommended: (a), one rule for every block.
+- 2026-12-23, statements without `;` and `quote` as a name in the golden document. R-027 ends `return`, `break` and
+  `continue` with `;`, yet `s11_noreturn_return_as_branch_value` and `s11_noreturn_continue_break_as_branch_value` write
+  `case _ { return 0 }`, `{ continue }` and `{ break }`; and `s13_char_escape_values` names a local `quote`, which R-122
+  reserves. The hand parser and the grammar refuse all three, so those cases cannot pass. Options: (a) add the `;` and
+  rename the local, by a dated decision; (b) let a `noreturn` statement end a block without its `;`. Recommended: (a).
+- 2026-12-23, `requires` after an anonymous struct result. In `fn() -> struct { a: u32; } requires a > 0 { ... }` a
+  clause may belong to the struct or to the function, R-240, and both parsers give it to the struct, the nearest.
+  Options: (a) keep that, and write the struct in a `const` or parentheses to bound the function; (b) a type in a result
+  takes no clause. Recommended: (b), since a signature's clause is read as the function's; no source writes one today.
 - 2026-12-22, R-270's example `if a { b } c = 1;`: the text says a name after a block continues the form on the
   closing `}`'s line, and the example, on one line, says the form ends before `c`. The grammar follows the text, since
   its tokens cannot look past `c` for the `=`; the hand parser can do either. Options: (a) the example is written on
@@ -1158,6 +1175,12 @@ examples/hello/main.nl`, prints `hello, world`.
   holds today.
 
 ## Last stop
+
+2026-12-23: landed `wip/tree-sitter-loader`: the grammar's loader in `crates/nya_native`, `tree_sitter_parse` and the
+parser differential, week 2's "hand parser and tree-sitter agree on generated and mutated input". The disagreements it
+found are fixed on the side that broke the spec and listed in PROJECT_SPEC, Decisions, 2026-12-23, with a test each in
+`tests/fuzz/grammar.rs`. `r007_parse_differential_accepts_alike_on_generated_and_mutated_source` stays `ci: open`: it
+draws from `first_light_case`, which P1a brings.
 
 2026-12-23: landed four answers of the designer, PROJECT_SPEC, Decisions, 2026-12-23: the grammar's loader in
 `crates/nya_native`, its code on `wip/tree-sitter-loader`; a core loop's label before its `limit`; `limit` reserved

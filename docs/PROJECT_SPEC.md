@@ -189,6 +189,8 @@ crates/
     src/oracle.rs           brute-force oracles outside the checker: P6's exhaustiveness enumerator over generated
                             switches, P2's overload resolver and its generated sets, by return type from P6, and
                             P6's model of std's equal pairs
+    src/grammar.rs          behind `tree_sitter`, the grammar's tree as a flat summary and its comparison with the hand
+                            parser's, R-007
     src/targets.rs          every fuzz target's body, one per row of the table under Fuzzing
   nya_native/               the one crate allowing unsafe code: the safe LLVM facade, C++ shims, clang, signal handler,
                             the tree-sitter grammar's loader behind `tree_sitter`, R-007, OrcTargetProcess mapping and
@@ -4853,7 +4855,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   so that clause moves from P3's row to P5's beside R-081. Plan. Rejected: the test at P3 (the server cannot evaluate
   a constant before P5), the test unlisted (an untraced exit criterion).
 
-
 - 2026-12-22, the names, signatures and modules of `std` the specs did not spell, by the designer: each of the 112 gaps
   takes its own recommendation, written into the requirement it extends. `math.sum_wrap(values: Slice(*$T)) -> T
   requires T: Integer`, R-032; a range index of `Array(b1, N)` gives `bits.BitSlice`, R-239;
@@ -5516,7 +5517,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   declaration writes no member. Rejected: reserved words as members of a declaration (an exception to R-122), and other
   names for them, as `bound` for the trap kind.
 
-
 - 2026-12-23, three features' phases, by the designer: the basic literals of structs and unions land at P1a, R-102 and
   R-118, `.{ x = 1, y = 2 }` with named fields where a type is expected, `T.{ x = 1, y = 2 }`, and the variants `.idle`
   and `.counted(25)`, since P1a's gate builds structs and unions and cannot without them; the bare field name, arrays,
@@ -5610,3 +5610,44 @@ confirmed it. Requirement ids point to where the rule lives now.
   ten rows equal the kept ones, counted side by side and one at a time. `--check` still times each input once, about a
   second, since that run is what finds a row `not supported yet`. Rejected: a kept count for `cargo xtask bench` alone
   (nothing would measure afresh), and a lighter profile for the gate (it would gate a binary nobody ships).
+
+- 2026-12-23, the parser differential and the edges it settled, decided by the agent under the principles of R-007 (one
+  language, two parsers), R-027, R-066, R-067, R-192, R-219, R-240, R-241, R-255, R-257, R-262, R-269 and R-270.
+  `crates/fuzz/src/grammar.rs` holds it: `tree_sitter_parse` gives the grammar's tree as flat arrays of named kinds,
+  depths and byte ranges, a form's word after a block starting at its first non-blank byte, and `parse_compare` holds it
+  to the hand parser's tree. Both accept or both refuse, and where both accept, their outlines are equal: one class and
+  one byte range per node in pre-order, each symbol operator's fixity, and where each `mut` stands but a `let`'s, which
+  like `pub` and an enum's `open` is a node of neither tree. What a grammar without spacing cannot decide the comparison
+  decides from its tree and the source, never from the hand parser's: a chain's fixity, R-257, the word a chain holds,
+  `f x! times { }`, a reserved label, an assignment as an operator. The class table names every kind of the grammar, so
+  a new kind fails until it is placed. It skips an input only where the two disagree and an open question of `TODO.md`
+  alone parts them: a run ending in `/`, a reserved word or an assignment after a block on its line, each written so
+  that the question does not arise, after which the two must agree. It also skips nesting past R-378's bound, which the
+  hand parser alone has. `tests/properties.rs` fails past one skip in a thousand mutated inputs, 15 in 100,000 measured,
+  and below one accepted in four.
+  Both parsers now read alike, the hand parser changed unless said: what stands whole, a `switch`, a form, a block, is
+  no operand of a chain and takes no suffix, and a function literal is a type or a chain's last operand only with
+  braces, its braceless body any one expression, a form among them, R-219; `=` and the compound assignments are never
+  operators, whatever their spacing, and an assignment is a statement, a form's operand or, without its `;`, the end of
+  a `quote`, R-255, R-269; an operator a `.` touches is postfix, `x!.bytes()`; a `$` between two symbols joins their
+  run, `<$>`, R-192; `mut` follows a symbol operator; `distinct` takes prefix operators and no infix one; an `enum`
+  takes no parameters; a function type's result may be a function type; a `limit` clause also follows a type's
+  `requires`, R-067; a `const` names no bare literal, a declaration names no reserved word, and only a form's leading
+  word takes a label; an `asm` operand is `in`, `out` or `inout` with a register, or `clobber`, R-241; an index holds
+  one value, a tuple of one keeps its `,`, and `()` is an error; a mark touches its names, and `@single` and
+  `@override_syntax` below the scope line take no arguments; a NUL or a byte that is no UTF-8 is `N0005` in a comment or
+  a literal too. In a form a name after a word is the operand unless an operand that is no name follows it, `f a b.c`
+  and `f a 3 { }`, a name after an operand is a word, a `[` after a space opens the captures of the form's block, `if
+  ready [total] { }`, R-066, which the grammar lacked, and a prefixed literal after a block on its line is that name
+  touching a string, an error. An operator's name is the expression its use would be, with holes for operands: its holes
+  and not its spacing place its operators, `(_ ..)`, and `(_ + -> _)` or `( or _)` is `N0003`. Corrects the parser's
+  edges of 2026-12-22 where a group of holes, symbols and reserved words in any order is an operator name, and the
+  grammar's edges of that day where the summary starts at the loader's question.
+  The two are known to differ still on a few malformed or unlikely inputs, 17 in a million mutations of the test suite's
+  own programs and none in a million of generated ones. About half are a postfix or a nullary operator before a name
+  inside a form, `f x! t y! u;` or `f let a := .. b { }`, which the grammar, reading no spacing, takes for an infix one;
+  the rest are shapes met once each, as `const (ping {_} if) := f;`. The fuzz target reports each as a finding; the
+  first kind needs a scanner that reads spacing, as `TODO.md`'s question on the grammar's tokens recommends one.
+  Rejected: comparing acceptance alone (two trees of one text would pass), an outline read from the hand parser's words
+  (the differential could not fail), and a skip wherever the source holds an open question's input (it would excuse
+  every other disagreement beside it).

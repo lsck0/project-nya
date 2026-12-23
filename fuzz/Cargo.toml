@@ -10,6 +10,10 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+# The compiled grammar, which only the parser differential reads, COMPILER_SPEC, Fuzzing.
+tree_sitter = ["fuzz/tree_sitter"]
+
 [dependencies]
 fuzz = { path = "../crates/fuzz" }
 libfuzzer-sys = "=0.4.13"
@@ -34,6 +38,14 @@ bench = false
 [[bin]]
 name = "incremental_edit"
 path = "fuzz_targets/incremental_edit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_differential"
+path = "fuzz_targets/parse_differential.rs"
+required-features = ["tree_sitter"]
 test = false
 doc = false
 bench = false

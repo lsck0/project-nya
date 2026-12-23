@@ -16,6 +16,7 @@ use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
 use frontend::syntax::{SyntaxTree, TokenKind, lex, parse};
 use fuzz::generate::{GenerateOptions, program_generate};
+use fuzz::grammar::{Agreement, parse_compare};
 use fuzz::model::first_light_case;
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole,
@@ -226,6 +227,47 @@ fn format_never_refuses_and_is_idempotent_on_any_input() {
         let input = if random.below(2) == 0 { program_mutated(&mut random) } else { input_draw(&mut random) };
         format_stable(&input)
     });
+}
+
+/// One mutated input in `PARSERS_SKIPPED_SHARE` at most may be one an open question of `TODO.md` excuses, 15 in 100,000
+/// measured, and one in `PARSERS_ACCEPTED_SHARE` at least must still parse, two in five measured, so the outlines
+/// are compared and not the refusals alone.
+const PARSERS_SKIPPED_SHARE: u64 = 1_000;
+const PARSERS_ACCEPTED_SHARE: u64 = 4;
+/// Below this many mutated inputs, a replayed seed, the shares say nothing.
+const PARSERS_SHARED_INPUTS_MIN: u64 = 1_000;
+
+/// The hand parser and the tree-sitter grammar agree, R-007: every generated program is accepted by both with equal
+/// outlines, and a mutated one is accepted alike or refused by both, but for the open questions' inputs.
+#[test]
+fn hand_parser_and_grammar_agree_on_generated_and_mutated_programs() {
+    let test = SeededTest {
+        target: "properties",
+        name: "hand_parser_and_grammar_agree_on_generated_and_mutated_programs",
+        seeds_full: 10_000,
+    };
+    let shown = |input: &[u8], problem: String| format!("{problem}:\n{}", String::from_utf8_lossy(input));
+    let mut counts: BTreeMap<Agreement, u64> = BTreeMap::new();
+    seeded_run(&test, |seed: Seed| {
+        let program = program_generate(seed, &GenerateOptions::STANDARD).source;
+        match parse_compare(&program) {
+            Ok(Agreement::Accepted) => {}
+            Ok(other) => return Err(shown(&program, format!("the generated program is {other:?}"))),
+            Err(problem) => return Err(shown(&program, problem)),
+        }
+        let mutated = program_mutated(&mut Random::from_seed(seed));
+        let agreement = parse_compare(&mutated).map_err(|problem| shown(&mutated, problem))?;
+        *counts.entry(agreement).or_default() += 1;
+        Ok(())
+    });
+    let inputs: u64 = counts.values().sum();
+    if inputs < PARSERS_SHARED_INPUTS_MIN {
+        return;
+    }
+    let skipped: u64 = counts.iter().filter(|(agreement, _)| agreement.is_skip()).map(|(_, count)| count).sum();
+    assert!(skipped * PARSERS_SKIPPED_SHARE <= inputs, "{skipped} of {inputs} inputs skipped: {counts:?}");
+    let accepted = counts.get(&Agreement::Accepted).copied().unwrap_or(0);
+    assert!(accepted * PARSERS_ACCEPTED_SHARE >= inputs, "{accepted} of {inputs} inputs accepted: {counts:?}");
 }
 
 const GRAMMAR_DIRECTORY: &str = "editors/tree-sitter-nya";

@@ -5,6 +5,7 @@ mod executors;
 mod fuzz;
 mod generate;
 mod generate_ir;
+mod grammar;
 mod model;
 mod oracle;
 mod port;
