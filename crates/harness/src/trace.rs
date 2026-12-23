@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::thread::ThreadId;
 
 use crate::jobs::lock;
@@ -167,12 +167,22 @@ impl ThreadSession {
         self.ring.as_ref()
     }
 
-    fn event_record(&mut self, record: &EventRecord<'_>) -> Option<()> {
+    /// Records the event in the thread's ring and gives the ring, still locked. Inlined, so each caller writes its
+    /// constant kind and arguments straight into the ring.
+    #[inline(always)]
+    fn event_record(&mut self, record: &EventRecord<'_>) -> Option<LockedRing<'_>> {
         self.ring_or_register()?;
+        let shared = self.ring.as_ref()?;
         let timestamp_ns = self.session.clock.now_ns();
-        lock(self.ring.as_ref()?).event_record(timestamp_ns, record);
-        Some(())
+        let mut contents = lock(shared);
+        contents.event_record(timestamp_ns, record);
+        Some(LockedRing { shared, contents })
     }
+}
+
+struct LockedRing<'ring> {
+    shared: &'ring SharedRing,
+    contents: MutexGuard<'ring, ThreadRing>,
 }
 
 /// Makes the calling thread record into `next` until the returned guard drops.
@@ -281,14 +291,10 @@ pub fn span_begin(name: TraceName, argument: u64) -> SpanGuard {
 fn span_open(thread: &mut ThreadSession, name: TraceName, argument: u64) -> Option<OpenSpan> {
     let begin =
         EventRecord { kind: EventKind::SpanBegin, level: Level::Trace, name, arguments: [argument, 0], text: None };
-    thread.ring_or_register()?;
-    let timestamp_ns = thread.session.clock.now_ns();
-    let ring = thread.ring.as_ref()?;
-    let mut thread_ring = lock(ring);
-    thread_ring.event_record(timestamp_ns, &begin);
-    let depth = thread_ring.open_spans.len();
-    thread_ring.open_spans.push(name);
-    Some(OpenSpan { depth, ring: Arc::clone(ring) })
+    let mut ring = thread.event_record(&begin)?;
+    let depth = ring.contents.open_spans.len();
+    ring.contents.open_spans.push(name);
+    Some(OpenSpan { depth, ring: Arc::clone(ring.shared) })
 }
 
 impl Drop for SpanGuard {
@@ -303,7 +309,7 @@ impl Drop for SpanGuard {
             arguments: [0, 0],
             text: None,
         };
-        thread_session_with(|thread| thread.event_record(&end));
+        thread_session_with(|thread| thread.event_record(&end).map(drop));
         lock(&open.ring).open_spans.truncate(open.depth);
     }
 }
@@ -326,7 +332,7 @@ pub(crate) fn log_record(level: Level, name: TraceName, arguments: [u64; 2], tex
         if level > thread.session.log_level {
             return None;
         }
-        thread.event_record(&EventRecord { kind: EventKind::Log, level, name, arguments, text })
+        thread.event_record(&EventRecord { kind: EventKind::Log, level, name, arguments, text }).map(drop)
     });
 }
 
@@ -334,7 +340,7 @@ pub(crate) fn log_record(level: Level, name: TraceName, arguments: [u64; 2], tex
 pub(crate) fn counter_record(name: TraceName, value: u64) {
     let addition =
         EventRecord { kind: EventKind::Counter, level: Level::Trace, name, arguments: [value, 0], text: None };
-    thread_session_with(|thread| thread.event_record(&addition));
+    thread_session_with(|thread| thread.event_record(&addition).map(drop));
 }
 
 // ------------------------------------------------------------------------------------------------------------ rings
@@ -443,7 +449,8 @@ impl ThreadRing {
         }
     }
 
-    /// Keeps the record as an event of this thread, its text in the text ring.
+    /// Keeps the record as an event of this thread, its text in the text ring. Inlined into its one caller.
+    #[inline(always)]
     fn event_record(&mut self, timestamp_ns: u64, record: &EventRecord<'_>) {
         let mut arguments = record.arguments;
         if let Some(text) = record.text {
