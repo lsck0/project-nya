@@ -7301,3 +7301,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   tagged function (its environment ends with the call it was passed into, R-053, while a run may be taken back after its
   process ended), and no undos (a program that catches the failure itself does nothing where the workflow's code changed
   or a person cancelled the run).
+- 2026-12-23, what a release build keeps of arenas and caches, decided by the designer: "Release builds keep arena sizes
+  and cache evictions for crash reports." R-432, P7, in the crash report P10 as before. Taken with it by the agent,
+  under the principles of R-432's cost rule: of an arena its capacity and what the system gave it, never each push, so a
+  push in `release` pays nothing for the list. The seeded test of R-432 at P7 checks these numbers in a `release` build
+  too. No golden case, since the list's text is no fixed output.
