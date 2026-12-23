@@ -1220,25 +1220,46 @@ each program's C twin a second time with both flags and reports the ratio of the
       one lowering stays.
 
 A `b1` value is an `i8` holding 0 or 1, and an `i1` lives only between a compare or an overflow flag and its branch or
-its byte; a `b1` read from memory keeps its low bit. A nya prototype takes and returns an 8- or 16-bit class as `i32`,
-widened by its sign at the call or the return and truncated on the other side, since FastISel lowers no narrower
-parameter on `x86_64` and no narrower result on `aarch64`. On `aarch64`, whose FastISel takes the overflow intrinsics
-and divisions at `i32` and `i64` alone, narrow checked arithmetic and division run at `i32`, a result that truncation
-changes being the overflow. A shift's count is masked to the width after its trap check, since `aarch64`'s FastISel
-takes no constant count at or past the width, even in a block no run reaches.
+its byte, combined with others on the way by `and`, `or`, `xor` and `select` where a conversion or a range has two ends;
+a `b1` read from memory keeps its low bit. A nya prototype takes and returns an 8- or 16-bit class as `i32`, widened by
+its sign at the call or the return and truncated on the other side, since FastISel lowers no narrower parameter on
+`x86_64` and no narrower result on `aarch64`. On `aarch64`, whose FastISel takes the overflow intrinsics and divisions
+at `i32` and `i64` alone, narrow checked arithmetic and division run at `i32`, a result that truncation changes being
+the overflow. A shift's count is masked to the width after its trap check, since `aarch64`'s FastISel takes no constant
+count at or past the width, even in a block no run reaches.
 `every_scalar_row_selects_through_fastisel_without_a_fallback` runs every row over every class of 64 bits or fewer it
-takes, the rows and `f16` listed below apart, through `llc`, with no fallback on either architecture, and
-`generated_ir_falls_back_only_on_the_listed_shapes` holds generated IR to the list below.
+takes, the rows and `f16` listed below apart, through `llc`, with no fallback on either architecture,
+`every_float_conversion_falls_back_only_where_the_spec_says` holds the table below exactly, and
+`generated_ir_falls_back_only_on_the_listed_shapes` holds generated IR to the shapes listed.
 
 Four shapes this lowering emits still fall back, measured 2026-12-23 with the devenv's `llc` 23.1.7 at `-O0`: a function
 on `x86_64` whose integer and pointer parameters, the context and the result address among them, pass six, and one on
 `aarch64` whose pass eight, for its argument lowering; every row over a 128-bit class, its parameters, results, loads,
 stores, arithmetic and compares, the branch on such a compare and a jump passing one to a block, on every architecture;
-and on `wasm64` every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic. The rows of P3 and P9 add five,
-on every architecture: a row over a vector, the branch on its lanes' mask among them; an atomic and a `fence`; an
-`f16`; `llvm.fma`; and a conversion between a float and an integer, of which `x86_64` selects only a signed one of 32 or
-64 bits. Whether they are counted apart or lowered another way is a question for the designer in `TODO.md`; until then
-they count as R-294 says.
+and on `wasm64` every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic. Whether they are counted apart
+or lowered another way is a question for the designer in `TODO.md`; until then they count as R-294 says.
+
+The rows of P3 and P9 add five shapes to that question, measured the same way, `wasm64` with nya's own features:
+
+- A vector's rows and the branch on its lanes' mask, on every architecture. `x86_64` alone selects some, over 128 bits:
+  a load, a store, a wrapping add, a bitwise `and` and a float add; a multiply, a compare and every other width measured
+  fall back there too.
+- Every row over an `f16`, a move included, on every architecture.
+- A call of `llvm.fma`, on every architecture.
+- Atomics. On `x86_64` every one and `fence`. On `aarch64` every load, `fence`, an `atomic_rmw` and a compare exchange
+  of 8 or 16 bits and a compare exchange of a `ptr`; every store and the others of 32 and 64 bits are selected. On
+  `wasm64` every compare exchange and an 8- or 16-bit `atomic_rmw` that adds, subtracts or is bitwise; with the
+  `atomics` feature, which nya does not set yet, every atomic and `fence`.
+- A conversion between an `f32` or `f64` and a number, by the class of that number:
+
+| architecture | float to integer falls back | integer to float falls back | between `f32` and `f64` |
+|---|---|---|---|
+| `x86_64` | `s8`, `s16`, `u8`, `u16`, `u32`, `u64` | `s8`, `s16`, `u8`, `u16`, `u32`, `u64` | selected |
+| `aarch64` | `s8`, `s16`, `u8`, `u16` | none | selected |
+| `wasm64` | `s8`, `s16`, `u8`, `u16`, `u32`, `u64` | `s8`, `s16`, `u8`, `u16`, `u32`, `u64` | falls back |
+
+Every conversion of 64 bits or fewer the table leaves out is selected: `s32` and `s64` on `x86_64` and `wasm64`, a float
+to a 32- or 64-bit integer on `aarch64`.
 
 The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits,
 `codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and `codegen.fastisel_fallbacks_apart`,

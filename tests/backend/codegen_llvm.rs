@@ -790,11 +790,11 @@ fn scalar_rows_module() -> Module {
                 }),
                 // The end of every function above.
                 Opcode::Return => {}
-                // FastISel selects no vector, no atomic, no `musttail` and no call of `llvm.fma`, and a conversion
-                // between a float and an integer only for a signed one of 32 or 64 bits, TODO.md's question on R-294.
+                // Some of these rows fall back on one architecture at least, TODO.md's question on R-294.
                 Opcode::ReduceAnd | Opcode::ReduceOr | Opcode::FloatMultiplyAdd | Opcode::TailCall => {}
                 Opcode::AtomicLoad | Opcode::AtomicStore | Opcode::AtomicRmw | Opcode::Fence => {}
                 Opcode::CompareExchange | Opcode::CompareExchangeWeak => {}
+                // `every_float_conversion_falls_back_only_where_the_spec_says` holds these.
                 Opcode::ConvertRound | Opcode::ConvertTruncate => {}
                 // Not supported before P8.
                 Opcode::Asm => {}
@@ -848,42 +848,101 @@ fn fastisel_fallbacks(platform: &Platform, triple: &str, module: Module) -> Vec<
     fallbacks
 }
 
-/// What of one LLVM instruction FastISel does not select on every target: a 128-bit intrinsic, a vector, an `f16`, an
-/// atomic, the value of the loop LLVM may write for one, `%newloaded`, among them, a fused multiply-add, a conversion
-/// between a float and an integer and a call that replaces its frame.
-const UNSELECTED: [&str; 14] = [
-    ".i128",
-    " x ",
-    "half",
-    " atomic ",
-    "atomicrmw ",
-    "cmpxchg ",
-    "%newloaded",
-    "@llvm.fma.",
-    "fence ",
-    "fptoui ",
-    "fptosi ",
-    "uitofp ",
-    "sitofp ",
-    "musttail ",
-];
+/// Every row that converts between an `f32` or `f64` and another number of 64 bits or fewer, `f16` apart, each with its
+/// source and target.
+fn float_conversions_module() -> (Module, Vec<(String, Class, Class)>) {
+    let mut rows = RowsModule { symbols: Symbols::default(), functions: Vec::new() };
+    let mut conversions = Vec::new();
+    let is_number = |class: &Class| (class.is_integer() || class.is_arithmetic_float()) && class.bits() <= 64;
+    let numbers: Vec<Class> = Class::ALL.iter().copied().filter(is_number).collect();
+    for &source in &numbers {
+        for &target in numbers.iter().filter(|target| **target != source) {
+            let opcodes: &[Opcode] = match (source.is_float(), target.is_float()) {
+                (false, false) => &[],
+                (_, true) => &[Opcode::Convert, Opcode::ConvertRound],
+                (true, false) => {
+                    &[Opcode::Convert, Opcode::ConvertRound, Opcode::ConvertTruncate, Opcode::ConvertSaturate]
+                }
+            };
+            for opcode in opcodes {
+                let name = format!("{}_{}_{}", opcode.name(), source.name(), target.name());
+                // Loaded and stored, so that no conversion of the prototype stands beside the row's.
+                let target_type = Type::class(target);
+                rows.function(&name, &[Type::class(Class::Pointer)], Type::class(Class::Pointer), |builder, _| {
+                    let place = builder.parameter(0);
+                    let value = builder.load(Type::class(source), place);
+                    let converted = builder.unary(*opcode, target_type, value);
+                    builder.store(target_type, place, converted);
+                    place
+                });
+                conversions.push((format!("rows.{name}"), source, target));
+            }
+        }
+    }
+    let module =
+        Module { name: "conversions".to_owned(), symbols: rows.symbols, functions: rows.functions, entry: None };
+    (module, conversions)
+}
 
-fn is_unselected(line: &str) -> bool {
+/// What of one LLVM instruction FastISel does not select on every target: a 128-bit intrinsic, an `f16`, an atomic, the
+/// value of the loop LLVM may write for one, `%newloaded`, among them, a fused multiply-add and a call that replaces
+/// its frame. `is_unselected` adds the vectors and the conversions.
+const UNSELECTED: [&str; 9] =
+    [".i128", "half", " atomic ", "atomicrmw ", "cmpxchg ", "%newloaded", "@llvm.fma.", "fence ", "musttail "];
+
+/// Whether FastISel falls back on a conversion between a float and the integer or float `other`: on `x86_64` and
+/// `wasm64` over an integer that is unsigned or under 32 bits, either way, on `aarch64` only to one under 32 bits, and
+/// between `f32` and `f64` on `wasm64` alone.
+fn is_conversion_unselected(triple: &str, is_from_float: bool, other: Class) -> bool {
+    if other.is_float() {
+        return triple.starts_with("wasm64");
+    }
+    if triple.starts_with("aarch64") {
+        is_from_float && other.bits() < 32
+    } else {
+        !other.is_signed() || other.bits() < 32
+    }
+}
+
+/// The conversion between a scalar `f32` or `f64` and an integer that `line` holds, whether from the float and the
+/// integer's class.
+fn conversion_of(line: &str) -> Option<(bool, Class)> {
+    let integer = |is_signed: bool, bits: &str| {
+        Class::ALL.iter().copied().find(|class| {
+            class.is_integer() && class.is_signed() == is_signed && Some(class.bits()) == bits.parse().ok()
+        })
+    };
+    [("fptosi ", true, true), ("fptoui ", true, false), ("sitofp ", false, true), ("uitofp ", false, false)]
+        .into_iter()
+        .find_map(|(operation, is_from_float, is_signed)| {
+            let (_, operands) = line.split_once(operation)?;
+            let integer_type = if is_from_float { operands.split_once(" to ")?.1 } else { operands };
+            let bits = integer_type.split([' ', ',']).next()?.strip_prefix('i')?;
+            Some((is_from_float, integer(is_signed, bits)?))
+        })
+}
+
+fn is_unselected(line: &str, triple: &str) -> bool {
+    // A vector's type, `<4 x i32>`; a remark's `<unknown>` and an array's `[4 x i8]` are none.
+    let is_vector =
+        line.match_indices('<').any(|(at, _)| line[at + 1..].starts_with(|next: char| next.is_ascii_digit()));
+    let is_conversion =
+        conversion_of(line).is_some_and(|(from_float, integer)| is_conversion_unselected(triple, from_float, integer));
     // An integer of no register's width: a 128-bit one, or a vector's `i1` lanes as one mask.
     let is_odd = |word: &&str| {
         word.strip_prefix('i')
             .is_some_and(|bits| bits.parse::<u32>().is_ok_and(|bits| ![1, 8, 16, 32, 64].contains(&bits)))
     };
-    UNSELECTED.iter().any(|shape| line.contains(shape)) || words(line).iter().any(is_odd)
+    is_vector || is_conversion || UNSELECTED.iter().any(|shape| line.contains(shape)) || words(line).iter().any(is_odd)
 }
 
 /// Whether the terminator `remark` names enters a block of `function` that takes an argument FastISel moves none of.
-fn enters_wide_block(remark: &str, function: &str) -> bool {
+fn enters_wide_block(remark: &str, function: &str, triple: &str) -> bool {
     remark.contains("missed terminator")
         && remark.split("label %").skip(1).any(|rest| {
             let label = rest.split([',', ' ']).next().unwrap_or_default();
             let block = function.split_once(&format!("\n{label}:")).map(|(_, block)| block).unwrap_or_default();
-            block.lines().skip(1).take_while(|line| line.contains(" = phi ")).any(is_unselected)
+            block.lines().skip(1).take_while(|line| line.contains(" = phi ")).any(|line| is_unselected(line, triple))
         })
 }
 
@@ -900,6 +959,36 @@ fn every_scalar_row_selects_through_fastisel_without_a_fallback() {
         let fallbacks: Vec<String> =
             fastisel_fallbacks(&platform, triple, scalar_rows_module()).into_iter().map(|(remark, _)| remark).collect();
         assert!(fallbacks.is_empty(), "{} fallbacks on {triple}: {fallbacks:#?}", fallbacks.len());
+    }
+}
+
+/// The conversions between floats and integers that fall back, per architecture and width, are exactly those
+/// COMPILER_SPEC lists after R-294; on `x86_64` and `aarch64` nothing else of a conversion row does, its range check
+/// included.
+#[test]
+fn every_float_conversion_falls_back_only_where_the_spec_says() {
+    let platform = Platform::real();
+    let (module, conversions) = float_conversions_module();
+    for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "wasm64-unknown-unknown"] {
+        let mut fallbacks = fastisel_fallbacks(&platform, triple, module.clone());
+        let operations = ["fptosi ", "fptoui ", "sitofp ", "uitofp ", "fpext ", "fptrunc "];
+        let is_conversion = |remark: &str| operations.iter().any(|operation| remark.contains(operation));
+        if triple.starts_with("wasm64") {
+            // Every trap falls back there.
+            fallbacks.retain(|(remark, _)| is_conversion(remark));
+        }
+        assert!(fallbacks.iter().all(|(remark, _)| is_conversion(remark)), "{triple}: {fallbacks:#?}");
+        for (name, source, target) in &conversions {
+            if triple.starts_with("wasm64") && name == "rows.convert_f64_f32" {
+                // Its check stands in the conversion's block. FastISel goes from a block's end to its start and hands
+                // all before a miss to SelectionDAG without a remark, so `convert_round` alone shows this conversion.
+                continue;
+            }
+            let falls_back = fallbacks.iter().any(|(_, function)| function.contains(&format!("@{name}(")));
+            let other = if source.is_float() { *target } else { *source };
+            let listed = is_conversion_unselected(triple, source.is_float(), other);
+            assert_eq!(falls_back, listed, "{name} on {triple}");
+        }
     }
 }
 
@@ -920,11 +1009,12 @@ fn generated_ir_falls_back_only_on_the_listed_shapes() {
                 let parameters = header.split_once('(').map_or(0, |(_, rest)| rest.split(',').count());
                 let condition = remark.split_once("br i1 ").and_then(|(_, rest)| rest.split(',').next());
                 let condition = condition.map(|name| format!("  {name} = "));
-                let listed = is_unselected(&remark)
-                    || enters_wide_block(&remark, &function)
-                    || (remark.contains("lower all arguments") && (parameters > registers || is_unselected(header)))
+                let listed = is_unselected(&remark, triple)
+                    || enters_wide_block(&remark, &function, triple)
+                    || (remark.contains("lower all arguments")
+                        && (parameters > registers || is_unselected(header, triple)))
                     || condition.is_some_and(|start| {
-                        function.lines().any(|line| line.starts_with(&start) && is_unselected(line))
+                        function.lines().any(|line| line.starts_with(&start) && is_unselected(line, triple))
                     });
                 assert!(listed, "an unlisted fallback on {triple}: {remark}\n{function}");
             }

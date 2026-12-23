@@ -1267,16 +1267,21 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   parameters, and more than eight on `aarch64`; every row over a 128-bit class, its parameters, results, loads, stores,
   arithmetic and compares, the branch on such a compare and a jump passing one to a block, on all three; and on `wasm64`
   every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic, so nearly every function there. The rows of P3
-  and P9 fall back too, on every architecture: a vector, an atomic, a `fence`, an `f16`, `llvm.fma` and a conversion
-  between a float and an integer, of which `x86_64` selects only a signed one of 32 or 64 bits; a narrow or unsigned one
-  could go through `s32` or `s64`, the others have no other form. Options: (a)
-  R-294 counts these apart, as it does Windows' argument lowering and `musttail` blocks, each shape named, and the bug
-  count keeps every other fallback at zero on `x86_64` and `aarch64`; (b) the arguments past the registers pass through
-  a block of the caller's stack and a 128-bit value as two `i64`, which clears both on `x86_64` and `aarch64`, but a
-  tail call's arguments would lie in the frame R-390's `musttail` drops, so no such function could be tail called, and
-  `wasm64` still needs its own checked arithmetic; (c) `wasm64` moves to SelectionDAG beside `riscv64`, with (a) for the
-  rest. Recommendation: (a), with (b)'s 128-bit half and (c) decided on `benches/compile_cold`'s numbers at P4; it
-  changes R-294's text, so it waits. Until then the lowering stays as it is.
+  and P9 add shapes, COMPILER_SPEC lists each as measured: on every architecture a vector, but for some 128-bit rows on
+  `x86_64`, an `f16` and `llvm.fma`; of the atomics, all on `x86_64`, the loads, `fence`, the 8- and 16-bit exchanges
+  and the compare exchange of a `ptr` on `aarch64`, and on `wasm64` the compare exchanges and most 8- and 16-bit
+  `atomic_rmw`. Conversions between `f32` or `f64` and an integer: on `x86_64` and `wasm64`, both ways, every one of
+  `s8`, `s16`, `u8`, `u16`, `u32` and `u64`, while `s32` and `s64` are selected; on `aarch64` only a float to `s8`,
+  `s16`, `u8` or `u16`, every integer to a float being selected; between `f32` and `f64` only on `wasm64`. The 8- and
+  16-bit ones could go through `s32` and `u32` through `s64`, which every architecture selects; `u64` has no wider
+  signed form, and the other shapes no other form that is selected everywhere. Options: (a) R-294 counts these apart, as
+  it does Windows' argument lowering and `musttail` blocks, each shape named, and the bug count keeps every other
+  fallback at zero on `x86_64` and `aarch64`; (b) the arguments past the registers pass through a block of the caller's
+  stack and a 128-bit value as two `i64`, which clears both on `x86_64` and `aarch64`, but a tail call's arguments would
+  lie in the frame R-390's `musttail` drops, so no such function could be tail called, and `wasm64` still needs its own
+  checked arithmetic; (c) `wasm64` moves to SelectionDAG beside `riscv64`, with (a) for the rest. Recommendation: (a),
+  with (b)'s 128-bit half and (c) decided on `benches/compile_cold`'s numbers at P4; it changes R-294's text, so it
+  waits. Until then the lowering stays as it is.
 
 
 ## Last stop

@@ -9,9 +9,9 @@
 //! a phi of its LLVM block, and an edge that would give one block two values for it goes through a block of its own.
 //! The IR is shaped for FastISel, R-294: a `switch`, which it selects none of, is a search over its sorted values in
 //! compares and branches, a `b1` is a byte holding 0 or 1, an `i1` lives only between a compare and its branch or its
-//! byte, a nya prototype takes and returns an 8- or 16-bit class as `i32`, and narrow checked arithmetic and division
-//! run at `i32` on `aarch64`. No `nsw`, `nuw`, `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every
-//! call is `notail` but a `tail_call`, R-390.
+//! byte, combined with others by `and`, `or`, `xor` and `select` on the way, a nya prototype takes and returns an 8- or
+//! 16-bit class as `i32`, and narrow checked arithmetic and division run at `i32` on `aarch64`. No `nsw`, `nuw`,
+//! `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail` but a `tail_call`, R-390.
 //!
 //! A vector is one LLVM vector, an argument too, and its row traps when any lane does. In memory its lanes lie in
 //! order, a `b1` as a byte and a third lane followed by a zero one, R-045; as a value a vector of `b1` is one of `i1`.
