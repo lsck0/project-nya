@@ -29,6 +29,7 @@ use proc_macro2::{TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
+mod archives;
 mod change;
 mod ci;
 mod counts;
@@ -56,6 +57,7 @@ struct XtaskCommand {
 }
 
 const COMMANDS: &[XtaskCommand] = &[
+    XtaskCommand { name: "archives", run: |arguments| succeeded(archives::archives_run(arguments)) },
     XtaskCommand { name: "bench", run: |arguments| succeeded(bench_run(arguments)) },
     XtaskCommand { name: "budgets", run: |arguments| succeeded(change::budgets_run(arguments)) },
     XtaskCommand { name: "ci", run: ci::ci_run },

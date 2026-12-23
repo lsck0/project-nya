@@ -37,6 +37,24 @@ let
     ];
   };
 
+  # One prefix holding the headers `cargo xtask archives` compiles the shipped C libraries against, R-404: glibc's and
+  # those of the desktop libraries SDL opens at run time. Only headers are read from it; no archive links any of these.
+  archiveHeaders = pkgs.symlinkJoin {
+    name = "archive-headers";
+    paths = map lib.getDev (
+      with pkgs;
+      [
+        glibc alsa-lib dbus fribidi glib ibus libdecor libdrm libgbm libglvnd libjack2 libpulseaudio libthai
+        liburing libusb1 libxkbcommon pipewire sndio systemdMinimal wayland libx11 libxcb libxcursor libxext libxfixes
+        libxi libxrandr libxrender libxscrnsaver libxtst xorgproto
+      ]
+    ) ++ [
+      # `dbus-arch-deps.h` and `glibconfig.h` stand beside the libraries.
+      pkgs.dbus.lib
+      pkgs.glib.out
+    ];
+  };
+
   treeSitter = pkgs.tree-sitter.overrideAttrs (finalAttrs: previousAttrs: {
     version = "0.26.9";
     src = pkgs.fetchFromGitHub {
@@ -108,6 +126,10 @@ in
     # The headers that name Vulkan's limits, which SDL's GPU API does not tell.
     NYA_VULKAN_HEADERS = "${pkgs.vulkan-headers}/include";
     NYA_SDL3 = "${lib.getDev pkgs.sdl3}/include:${lib.getLib pkgs.sdl3}/lib";
+    # The clang `cargo xtask archives` compiles with, without Nix's wrapper, whose flags and include paths are the
+    # shell's own, and the headers it reads, R-404.
+    NYA_ARCHIVE_CLANG = "${lib.getBin llvmPackages.clang-unwrapped}/bin/clang";
+    NYA_ARCHIVE_HEADERS = "${archiveHeaders}";
     # Nix's linker wrapper keeps rustc's response file instead of expanding it into an oversized argument list.
     NIX_LD_USE_RESPONSE_FILE = "1";
   };

@@ -146,13 +146,13 @@ pub fn bench_id(bench: &RowBench) -> String {
 }
 
 /// As many as cargo runs jobs: `CARGO_BUILD_JOBS`, or else every CPU this process may use.
-fn jobs_at_once() -> usize {
+pub fn jobs_at_once() -> usize {
     let given = std::env::var("CARGO_BUILD_JOBS").ok().and_then(|jobs| jobs.parse().ok()).filter(|jobs| *jobs > 0);
     given.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
 
 /// `run` over the items on at most `threads` threads, its results in the items' order.
-fn parallel_map<Item: Sync, Output: Send>(
+pub fn parallel_map<Item: Sync, Output: Send>(
     items: &[Item],
     threads: usize,
     run: impl Fn(&Item) -> Output + Sync,
@@ -243,7 +243,7 @@ fn file_bytes(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn files_list(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+pub fn files_list(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let failure = |error| format!("{}: {error}", directory.display());
     for entry in fs::read_dir(directory).map_err(failure)? {
         let path = entry.map_err(failure)?.path();
