@@ -1612,13 +1612,36 @@ pub fn parse(source: &[u8], file: FileId, stem: &str) -> SyntaxTree {
     tree
 }
 
-/// Parses the one top level statement `source` holds, a declaration cut out of a file whose scope line stands
-/// elsewhere, its positions the cut's own; `None` when it holds another number of them.
+/// Parses the one top level statement `source` is from its first byte to its last, a declaration cut out of a file
+/// whose scope line stands elsewhere, as a tree of its own whose root it is; `None` when `source` holds another number
+/// of them or a syntax error.
 pub fn statement_parse(source: &[u8]) -> Option<SyntaxTree> {
     let _span = harness::probe!("statement_parse", source.len() as u64);
-    let tree = tree_build(tokens_scan(source), source, FileId(0), None);
+    let mut tree = tree_build(tokens_scan(source), source, FileId(0), None);
     harness::counter!("parse.nodes", u64::from(tree.count()));
-    (tree.children(SyntaxTree::ROOT).count() == 1).then_some(tree)
+    let is_one = tree.diagnostics.is_empty() && tree.children(SyntaxTree::ROOT).count() == 1;
+    is_one.then(|| {
+        statement_root_move(&mut tree);
+        tree
+    })
+}
+
+/// Puts a file's one statement into its root's place. Nodes are stored children first, so the statement is the last
+/// one and the file's list of it the end of `extra`, and no other node's index changes.
+fn statement_root_move(tree: &mut SyntaxTree) {
+    let statement = tree.count() - 1;
+    let [list, _] = tree.data(SyntaxTree::ROOT);
+    let eof = tree.last_token(SyntaxTree::ROOT);
+    assert_eq!(tree.extra.get(list as usize..), Some([statement].as_slice()), "the statement is stored last");
+    assert_eq!(tree.main_token(NodeIndex(statement)), TokenIndex(0), "the source opens with the statement");
+    assert_eq!(tree.last_token(NodeIndex(statement)).0 + 1, eof.0, "the source ends with the statement");
+    tree.extra.truncate(list as usize);
+    tree.kinds.swap_remove(0);
+    tree.main_token.swap_remove(0);
+    tree.last_token.swap_remove(0);
+    tree.data.swap_remove(0);
+    tree.last_token[0] = eof.0;
+    tree.named_items.clear();
 }
 
 /// The per-thread scratch of the parser, reused across files: the significant tokens and the stack lists build on.

@@ -610,9 +610,8 @@ pub(crate) fn declaration_syntax(db: &dyn salsa::Database, declaration: Declarat
     if let Some(outline) = file_outline(db, file) {
         let [start, end] = outline.find(declaration.signature(db) as u64, declaration.ordinal(db))?.span;
         let source = file.text(db).bytes().get(start as usize..end as usize)?;
-        let tree = statement_parse(source).filter(|tree| tree.diagnostics.is_empty())?;
-        let statement = tree.children(SyntaxTree::ROOT).next()?;
-        return Some(Arc::new(subtree_copy(&tree, source, statement, None)));
+        let tree = statement_parse(source)?;
+        return Some(Arc::new(DeclarationSyntax { source: source.to_vec(), tree, fault: SyntaxFault::None }));
     }
     let summary = file_summary(db, file);
     let entry = summary.declared(declaration)?;
@@ -3718,8 +3717,9 @@ pub struct DeclarationSyntax {
 }
 
 /// The subtree at `root` without the subtree at `removed`, its tokens and bytes, as a tree of its own: the root at
-/// node 0 and the other nodes in their stored order, children first. A kept node whose last token lies in the removed
-/// tokens ends at the token before them.
+/// node 0 and the other nodes in their stored order, children first, the root's children last in `extra`, where the
+/// parser puts them, `statement_parse`. A kept node whose last token lies in the removed tokens ends at the token
+/// before them.
 fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Option<NodeIndex>) -> DeclarationSyntax {
     let first = tree.main_token(root).0;
     let last = tree.last_token(root).0;
@@ -3798,25 +3798,32 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
     copy.tree.last_token = Vec::with_capacity(nodes.len() + 1);
     copy.tree.data = Vec::with_capacity(nodes.len() + 1);
     copy.tree.extra = Vec::with_capacity(range_slots.sum());
-    for old in kept_nodes() {
-        let node = NodeIndex(old);
-        let kind = tree.kind(node);
-        copy.tree.kinds.push(kind);
-        copy.tree.main_token.push(token_map(tree.main_token(node).0));
-        copy.tree.last_token.push(if old == root.0 { eof } else { token_map(tree.last_token(node).0) });
+    let data_copy = |node: NodeIndex, extra: &mut Vec<u32>| -> [u32; 2] {
         let data = tree.data(node);
-        let data = match kind.shape() {
+        match tree.kind(node).shape() {
             Shape::Leaf => data,
             Shape::Pair => data.map(|child| if child == 0 { 0 } else { node_map(child) }),
             Shape::Range => {
-                let start = copy.tree.extra.len() as u32;
+                let start = extra.len() as u32;
                 let children = tree.extra.get(data[0] as usize..data[1] as usize).unwrap_or_default();
-                copy.tree.extra.extend(children.iter().map(|&child| if child == 0 { 0 } else { node_map(child) }));
-                [start, copy.tree.extra.len() as u32]
+                extra.extend(children.iter().map(|&child| if child == 0 { 0 } else { node_map(child) }));
+                [start, extra.len() as u32]
             }
-        };
+        }
+    };
+    copy.tree.kinds.push(tree.kind(root));
+    copy.tree.main_token.push(token_map(first));
+    copy.tree.last_token.push(eof);
+    copy.tree.data.push([0, 0]);
+    for &node in &nodes {
+        let node = NodeIndex(node);
+        copy.tree.kinds.push(tree.kind(node));
+        copy.tree.main_token.push(token_map(tree.main_token(node).0));
+        copy.tree.last_token.push(token_map(tree.last_token(node).0));
+        let data = data_copy(node, &mut copy.tree.extra);
         copy.tree.data.push(data);
     }
+    copy.tree.data[0] = data_copy(root, &mut copy.tree.extra);
     copy
 }
 
