@@ -2246,8 +2246,8 @@ requires T: Addable
       assignment `(_[_] = _)`, R-278, and has no `Slice`, R-239.
 - [ ] **R-278** Indexing is a place, as a field is, wherever `(_[_])` returns a pointer: `xs[i]` is the place
       `*(_[_])(xs, i)`, of type `T`, so `let x := xs[i];` copies the element, `&xs[i]` and `&mut xs[i]` give the
-      pointer, and writing needs a `mut` place, `grid[row][column] = tile`. `std/core`'s `(_[_])` returns `*T` or
-      `*mut T`, so `std` writes indexing as any other operator, and the bindings of `for` stay pointers, R-194. An index
+      pointer, and writing needs a `mut` place, `grid[row][column] = tile`. `std/core`'s `(_[_])` returns `*T` or `*mut
+      T`, so `std` writes indexing as any other operator, and the bindings of `for` stay pointers, R-194. An index
       operator returning a value, a map's `?V`, R-193, or a `Board`'s `Tile`, is a value, never a place, and writing
       through it needs the assignment shape below. Each index has a reading and a writing overload that differ only in
       what they return, and the place picks, R-282: a write, or a parameter of type `*mut T` or `Slice(*mut T)`, takes
@@ -2258,17 +2258,18 @@ requires T: Addable
       where the family declares it, `m[k] = v` calls it, and otherwise `a[i] = v` writes through the writing `(_[_])`;
       on a map of maps `m[a][b] = v` is R-193's error, "`m[a]` is `?V`, not a place", since `m[a]` is a value.
       `std/core`'s index operators take any integer type, `$I: Integer`: the bound `0 <= i and i < count` lowers to one
-      unsigned compare after a sign extension, and a negative index fails it as one past the end does, so `for i in
-      0..4 { xs[i] }` and `grid[y][x]` over `s32` coordinates need no conversion. `std/core` declares
-      `(_ .. _) := fn(start: $T, end: T) -> Range(T) requires T: Addable`, the open forms `(_ ..)`, `(.. _)` and `(..)`,
-      the last a `Range(u64)`, and `(_ ..= _)`, a `RangeInclusive(T)` whose end is in it, so `0..=255` fits a `u8`, all
-      in the `range` group, R-269; float and vector ranges are bounds, `math.remap(x, 0..1, -60..0)`, and slicing is
-      indexing with a range of an integer type, R-236. Start, end and range share one `T`, and bare literals are `s32`,
-      R-261, only when nothing else decides, so `0..fixed.count` is a `Range(u64)` and `0..4` a `Range(s32)`.
-      `values[..]`, `values[1..]`, `values[..3]` and `values[1..3]` are ordinary index calls, bounds checked, R-121. A
-      range with `start > end` slices as a trap of kind `bounds` and walks as nothing. `Range(T)` and
-      `RangeInclusive(T)` take any `T`; the operators that build them state what they need, so a library builds a range
-      of its own type with its own `(_ .. _)`, R-379.
+      unsigned compare after a sign extension, and a negative index fails it as one past the end does, so `for i in 0..4
+      { xs[i] }` and `grid[y][x]` over `s32` coordinates need no conversion. `std/core` declares `(_ .. _) := fn(start:
+      $T, end: T) -> Range(T) requires T: Addable`, the open forms `(_ ..)`, `(.. _)` and `(..)`, the last a
+      `RangeFull`, which indexes and does not walk, and `(_ ..= _)`, a `RangeInclusive(T)` whose end is in it, so
+      `0..=255` fits a `u8`, all in the `range` group, R-269; float and vector ranges are bounds, `math.remap(x, 0..1,
+      -60..0)`, and slicing is indexing with a range of an integer type, R-236. Start, end and range share one `T`, and
+      bare literals are `s32`, R-261, only when nothing else decides, so `0..fixed.count` is a `Range(u64)` and `0..4` a
+      `Range(s32)`. `values[..]`, `values[1..]`, `values[..3]` and `values[1..3]` are ordinary index calls, bounds
+      checked, R-121. A range whose start is past its end traps with kind `bounds` when it indexes, `values[3..2]` and
+      `values[3..=2]` alike, and gives nothing when it is walked. `values[0..=-1]` is such a range; an empty run is
+      `values[start..start]`. `Range(T)` and `RangeInclusive(T)` take any `T`; the operators that build them state what
+      they need, so a library builds a range of its own type with its own `(_ .. _)`, R-379.
 
 ### Loops, iterators and pipelines
 
@@ -2390,12 +2391,16 @@ let nodes := root.walk() |> iter.count();
       even when it captures run time locals, `iter.filter(fn[threshold](entity) entity.health > threshold)`: no closure
       object, no indirect call, no allocation, and the debugger steps into the literal as into a loop body. Nothing runs
       until a consumer or a `for` pulls, and the adapters hold no memory of their own. Every adapter that holds a walk
-      attaches `end`, R-194, and hands it on to that walk, and a consumer ends the walk it was given by value. A
-      pipeline pulls what the hand-written loop does: `take(n)` pulls exactly `n` entries and never asks for one more,
-      `take_while` pulls one past the last entry it keeps, `find`, `any` and `position` stop at the first match and
-      `all` at the first failure, so a counting `map` shows it. Every walk and adapter attaches `Item`, the type its
-      `next` yields, R-223, so `std/types`' `Foldable` and `types.fold` name it as `W.Item`. That it needs nothing more
-      is the acceptance test of R-053, R-185 and R-194.
+      attaches `end`, R-194, and hands it on to that walk, and a consumer ends the walk it was given by value. An
+      adapter's walk outlives the call that makes it, so an argument whose `walk` takes its own address, an array, a
+      `list.DynamicArray` or a map, is passed as `&value` or as a slice, `lanes[..] |> iter.map(...)`; by value it is an
+      error at the call that says so. The same holds for `find`, `first`, `last`, `min`, `max`, `min_by` and `max_by`,
+      which return an entry, and not for a consumer that returns no part of the walk. A pipeline pulls what the
+      hand-written loop does: `take(n)` pulls exactly `n` entries and never asks for one more, `take_while` pulls one
+      past the last entry it keeps, `find`, `any` and `position` stop at the first match and `all` at the first failure,
+      so a counting `map` shows it. Every walk and adapter attaches `Item`, the type its `next` yields, R-223, so
+      `std/types`' `Foldable` and `types.fold` name it as `W.Item`. That it needs nothing more is the acceptance test of
+      R-053, R-185 and R-194.
 - [ ] **R-218** A library, `std/core`, not the language: `|>` is the free operator `(_ |> _)`, a macro written in nya,
       R-192, R-255, and `value |> f(arguments)` expands to `f(value, arguments)`: a pipeline reads left to right through
       functions of any module, `entities |> iter.filter(fn(entity) entity.health > 0) |> iter.count()`. The symbol is
@@ -2405,9 +2410,10 @@ let nodes := root.walk() |> iter.count();
       as a tree and the expansion checks, so `a |> f(x)?` is `f(a, x)?` and `a |> f?` is `f(a)?`: a bare step is a call
       with the piped value alone, `content |> text.fields |> iter.count`, never a function value passed on, and a step
       whose head is already a call is never called again, so `a |> f(x)` is never `f(x)(a)`. A step is a plain call that
-      go to definition and the debugger see. A pipeline is unwrapped whole, `(rows |> iter.collect(memory))!`, R-036. A
-      call of an attached function, R-185, is the same call where the function's module declares the type. That it needs
-      nothing more is the acceptance test of R-192 and R-255.
+      go to definition and the debugger see, so its left operand is an argument like any other, copied where the
+      parameter takes a value, R-217. A pipeline is unwrapped whole, `(rows |> iter.collect(memory))!`, R-036. A call of
+      an attached function, R-185, is the same call where the function's module declares the type. That it needs nothing
+      more is the acceptance test of R-192 and R-255.
 - [ ] **R-275** `if`, `while`, `for`, `unroll for`, `and` and `or` are `std/core` templates, R-268, over the core
       `switch` and `loop`, R-267, never compiler forms: `(if _ {_})`, `(if _ {_} else _)`, whose `else _` takes a block
       or another `if`, R-061, so `else if` is an `if` in the other arm; `if let` and its let-chain,
@@ -4137,9 +4143,10 @@ requires T: Ordered
       `String`, so `std/test` enumerates a type of at most 2^16 values instead of sampling it, `std/set` picks a bit set
       for a small enum, and `nya check` counts the values a `switch` leaves. `fold_derive`, `map_derive` and
       `traverse_derive` are opt-in, one line per type, `const Expr.fold := types.fold_derive(Expr);`: the derived fold
-      is `Expr.fold(expr: *Expr, $step: fn(node: Expr.Layer($R)) -> $R) -> R`, `Expr.Layer(R)` replacing each recursive
-      field by `R`, and the fold walks post-order with an explicit stack in `context.temporary`, never the call stack,
-      and a derivation refuses a parameter in a function's parameter position, naming the field.
+      is `Expr.fold(expr: *Expr, $step: fn(node: types.Layer(Expr, $R)) -> $R) -> R`, `types.Layer(Expr, R)` replacing
+      each recursive field by `R`, and the fold walks post-order with an explicit stack in `context.temporary`, never
+      the call stack, and a derivation refuses a parameter in a function's parameter position, naming the field, as
+      `fold_derive` does a slice whose items hold nodes, `Slice(**Expr)`.
 
 ### Marks and tags
 
