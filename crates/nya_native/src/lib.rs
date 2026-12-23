@@ -242,18 +242,6 @@ mod llvm {
             let count = self.fixed.map_or(self.parameters.len(), |fixed| fixed as usize);
             self.parameters.get(..count).unwrap_or(&self.parameters)
         }
-
-        /// Whether the two are of one LLVM function type.
-        pub fn has_same_type(&self, other: &Self) -> bool {
-            let (own, others) = (self.declared(), other.declared());
-            let is_same = |(own, other): (&CParameter, &CParameter)| {
-                own.value_type == other.value_type && own.count == other.count
-            };
-            self.fixed.is_some() == other.fixed.is_some()
-                && self.results == other.results
-                && own.len() == others.len()
-                && own.iter().zip(others).all(is_same)
-        }
     }
 
     /// An attribute of a function or call and the result or parameter it stands at.

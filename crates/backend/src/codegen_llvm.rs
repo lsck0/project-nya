@@ -31,9 +31,9 @@ use harness::jobs::{Executor, map};
 use harness::log::Level;
 pub use nya_native::Optimization;
 use nya_native::{
-    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, CPrototype, Definition, EmitOptions, Fallbacks,
-    FloatCompare, FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Ordering,
-    OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
+    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, CParameter, CPrototype, Definition, EmitOptions,
+    Fallbacks, FloatCompare, FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError,
+    Ordering, OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
 
 use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
@@ -345,7 +345,7 @@ fn c_import_prototypes(module: &Module, order: &[u32], c_signatures: &CSignature
         for (index, signature) in c_signatures.calls_of(*function_index) {
             let call = function.instructions.get(index as usize);
             let Some(name) = call.and_then(|call| c_callee_name(module, function, call)) else { continue };
-            import_signature_record(&mut prototypes, name, signature.prototype.clone(), CPrototype::has_same_type);
+            import_signature_record(&mut prototypes, name, signature.prototype.clone(), has_same_type);
         }
     }
     for (index, function) in (0..).zip(&module.functions) {
@@ -353,10 +353,21 @@ fn c_import_prototypes(module: &Module, order: &[u32], c_signatures: &CSignature
         let Some(signature) = c_signatures.wrapper(index) else { continue };
         let name = module.symbols.symbol_bytes(symbol);
         let called = prototypes.get(name);
-        let agreed = called.is_none_or(|called| called.agreed && called.signature.has_same_type(signature.prototype));
+        let agreed = called.is_none_or(|called| called.agreed && has_same_type(&called.signature, signature.prototype));
         prototypes.insert(name.into(), ImportSignature { signature: signature.prototype.clone(), agreed });
     }
     prototypes
+}
+
+/// Whether two C functions are of one LLVM function type.
+fn has_same_type(left: &CPrototype, right: &CPrototype) -> bool {
+    let (left_declared, right_declared) = (left.declared(), right.declared());
+    let is_same =
+        |(left, right): (&CParameter, &CParameter)| left.value_type == right.value_type && left.count == right.count;
+    left.fixed.is_some() == right.fixed.is_some()
+        && left.results == right.results
+        && left_declared.len() == right_declared.len()
+        && left_declared.iter().zip(right_declared).all(is_same)
 }
 
 /// The C function a C call names, `None` where it calls through a value.
