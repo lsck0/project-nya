@@ -18,7 +18,7 @@ use crate::database::{
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::Scalar;
 use crate::query::{Seen, Target};
-use crate::syntax::{NodeIndex, NodeKind, TokenIndex};
+use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
 
 /// Where a name is looked up: in a file and, inside a function, in the constants of the blocks around it first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -662,6 +662,11 @@ pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Opti
         let text = std::str::from_utf8(view.tree.tokens.text(token, view.source)).unwrap_or_default();
         (text, view.place(token))
     };
+    // Most paths are one name, which needs no walk.
+    if view.kind(node) == NodeKind::Identifier {
+        let token = view.tree.main_token(node);
+        return (view.tree.tokens.kind(token) == TokenKind::Identifier).then(|| vec![name(token)]);
+    }
     queries::path_tokens(view.tree, node).map(|tokens| tokens.into_iter().map(name).collect())
 }
 
