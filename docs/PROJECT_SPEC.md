@@ -6138,22 +6138,23 @@ confirmed it. Requirement ids point to where the rule lives now.
   are one. The nullary `..` after an opening parenthesis, which that case alone held, stands in `counts(..,..,values,..)`
   beside the one between commas and the one before a closing parenthesis. No other case changes.
 
-- 2026-12-23, `std/` read declaration by declaration, proposed by the agent, the designer's decision pending: the cost
-  of a check follows what a program uses of `std/` and not what the prelude holds, since `std/` grows many times over
-  and no budget is raised to pass. Open is whether a build may leave declarations of `std/` unchecked that the program
-  does not reach, against LANGUAGE_SPEC's "Every build checks the whole program for its own target". A file of
-  `std/` is outlined, COMPILER_SPEC, Packages and the loader, and a declaration is parsed, typed and checked at its first
-  use. Decided by the agent under the principles of R-381 and R-142: a mistake in a declaration of `std/` that a program
-  does not name is not that program's to report, unless every program reads it: an import, the constants of groups or
-  the first operator of a symbol and mark that does not parse leaves how a chain folds unknown, so its error is each
-  program's. So `nya check` over a file of `std/` itself, which reads it whole, is
-  what holds `std/` to its rules. A name looked up is noted in a set beside salsa, which keeps it after the edit that
-  removed its last use, so a mistake under it is reported only when a database built anew reads it too; that second
-  build is paid only while `std/` has a mistake. Rejected for it: salsa's accumulators, which panic below the
-  `cycle_result` of R-198. A declaration of `std/` has the hash of its whole name as its key's signature and its place among
-  the declarations of that name as its ordinal, so an overload added before another moves it. Rejected: an outline kept
-  on disk or built into the compiler (a second source of what `std/` says, to be kept in step, for the 2% a pass
-  costs), and a pass that trusts the formatter's indentation (an unformatted file would be misread in silence).
+- 2026-12-23, a build checks the functions of `std/` its program reaches, decided by the designer. A program's own files
+  are always checked whole; a function of `std/` is checked once the program reaches it; `nya check` on a file of
+  `std/` and the project's own tests still check that file whole. Accepted with it: a mistake in a function of `std/`
+  that a program does not use no longer shows in its build. LANGUAGE_SPEC's "Every build checks the whole program for
+  its own target" says so.
+- 2026-12-23, `std/` read declaration by declaration, decided by the agent under the principles of R-381 and R-142 and
+  within the entry above: the cost of a check follows what a program uses of `std/` and not what the prelude holds,
+  since `std/` grows many times over and no budget is raised to pass. A file of `std/` is outlined, COMPILER_SPEC,
+  Packages and the loader, and a declaration is parsed, typed and checked at its first use. What every program reads
+  stays every program's to report: an import, the constants of groups or the first operator of a symbol and mark that
+  does not parse leaves how a chain folds unknown. A name looked up is noted in a set beside salsa, which keeps it after
+  the edit that removed its last use, so a mistake under it is reported only when a database built anew reads it too;
+  that second build is paid only while `std/` has a mistake. Rejected for it: salsa's accumulators, which panic below
+  the `cycle_result` of R-198. A declaration of `std/` has the hash of its whole name as its key's signature and its
+  place among the declarations of that name as its ordinal, so an overload added before another moves it. Rejected: an
+  outline kept on disk or built into the compiler (a second source of what `std/` says, to be kept in step, for the 2% a
+  pass costs), and a pass that trusts the formatter's indentation (an unformatted file would be misread in silence).
 
 - 2026-12-23, edges of the parser, the formatter and the renderer a review found, decided by the agent under the
   principles of R-027, R-122, R-140, R-141, R-142, R-238 and R-270: the `;` after a statement that ends in a block is

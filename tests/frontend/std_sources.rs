@@ -2,14 +2,20 @@
 //! precedence groups held to R-031, R-044, R-116, R-269 and R-401 until the checker reads them, and the prelude's
 //! declarations to R-258.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use frontend::diagnostic::FileId;
+use frontend::loader::{self, Layout};
 use frontend::syntax::{TokenKind, lex, scope_line_missing};
 use fuzz::checkout::std_sources;
-use harness::sim::{FileSystem, RealFileSystem};
+use harness::jobs::SimulatedExecutor;
+use harness::sim::{FileSystem, RealFileSystem, Seed};
+
+use super::check::{STD_PATH, platform_with_std};
 
 const STD_DIRECTORY: &str = "std";
+const STD_UNCHECKED_HEADING: &str = "\n## Files of `std/` with mistakes\n";
 const COMPILER_SPEC_PATH: &str = "docs/COMPILER_SPEC.md";
 const STD_FILES_REQUIRED: &[&str] = &["core", "io", "meta"];
 
@@ -520,4 +526,42 @@ fn r248_std_core_declares_slice_as_the_slice_language_item() {
             "the slice item is `Slice(P)` with `start` and `count`, holding `{part}`: {slice}"
         );
     }
+}
+
+/// What a check says of each file of `std/`, all read whole in one program as `nya check` over a file reads that one:
+/// the first diagnostic of a file with mistakes. A form of a later phase is none. No target takes part in a check before
+/// `build.target` does, so this one stands for all.
+fn std_mistakes() -> BTreeMap<String, String> {
+    let platform = platform_with_std(Seed(0));
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(STD_PATH).join(path)).collect();
+    let loaded = loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots);
+    let database = &loaded.database;
+    assert_eq!(database.files().len(), roots.len(), "every file of std/ is one of the program's");
+    let mut mistakes = BTreeMap::new();
+    for &file in database.files() {
+        assert!(database.file_outline(file).is_none(), "{} is read whole", database.path(file).display());
+        let path = database.path(file).strip_prefix(STD_PATH).expect("a file of std/").display().to_string();
+        let (diagnostics, _) = loaded.file_check(file);
+        if let Some(first) = diagnostics.first() {
+            mistakes.insert(path, format!("{} {}", first.code, first.message));
+        }
+    }
+    mistakes
+}
+
+/// A build leaves out what a program does not reach of `std/`, so every file is held to the rules here, whole. Those
+/// written ahead of the compiler stand in `docs/TODO.md`, which loses each one that checks clean.
+#[test]
+fn every_file_of_std_checks_clean_whole_or_is_named_in_the_to_do_list() {
+    let to_do = String::from_utf8(RealFileSystem::new().read(Path::new("docs/TODO.md")).expect("docs/TODO.md reads"));
+    let to_do = to_do.expect("TODO.md is UTF-8");
+    let section = to_do.split(STD_UNCHECKED_HEADING).nth(1).expect("TODO.md has the section of unchecked files");
+    let section = section.split("\n## ").next().unwrap_or_default();
+    let named: BTreeSet<&str> = section.split('`').skip(1).step_by(2).filter(|name| name.ends_with(".nl")).collect();
+    let mistakes = std_mistakes();
+    let unnamed: Vec<_> = mistakes.iter().filter(|(path, _)| !named.contains(path.as_str())).collect();
+    assert!(unnamed.is_empty(), "files of std/ with mistakes: {unnamed:#?}");
+    let clean: Vec<_> = named.iter().filter(|path| !mistakes.contains_key(**path)).collect();
+    assert!(clean.is_empty(), "TODO.md names files that check clean or are gone, take them out: {clean:?}");
 }

@@ -710,6 +710,58 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   refused only once no file has an error, paths and the file set at `HIGH` durability, operators looked up per file,
   an import's path decoded and its error at the literal; PROJECT_SPEC, Decisions.
 
+## Files of `std/` with mistakes
+
+Written ahead of the compiler and not covered by a clean whole check yet, held by
+`every_file_of_std_checks_clean_whole_or_is_named_in_the_to_do_list`, which fails on a file with a mistake that is not
+named here and on one named here that checks clean:
+`accounts/account.nl`, `accounts/base.nl`, `accounts/factor.nl`, `accounts/identity.nl`, `accounts/internal/cbor.nl`,
+`accounts/internal/logins.nl`, `accounts/internal/proof.nl`, `accounts/internal/sessions.nl`, `accounts/keys.nl`,
+`accounts/link.nl`, `accounts/one_time.nl`, `accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`,
+`accounts/second_factor.nl`, `accounts/throttle.nl`, `accounts/token.nl`, `accounts/work.nl`, `allocation.nl`,
+`arena.nl`, `atomic.nl`, `bench.nl`, `bits.nl`, `build.nl`, `check.nl`, `cli.nl`, `color.nl`, `console/builtin.nl`,
+`console/call.nl`, `console/command.nl`, `console/complete.nl`, `console/follow.nl`, `console/line.nl`,
+`console/name.nl`, `console/prompt.nl`, `console/shell.nl`, `console/tool.nl`, `console/variable.nl`, `container.nl`,
+`context.nl`, `control/index.nl`, `convert.nl`, `cpu.nl`, `crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`,
+`crypto/counter.nl`, `crypto/ecdsa.nl`, `crypto/encoding.nl`, `crypto/exchange.nl`, `crypto/hash.nl`,
+`crypto/minisign.nl`, `crypto/password.nl`, `crypto/rsa.nl`, `crypto/seal.nl`, `crypto/secret.nl`,
+`crypto/signature.nl`, `crypto/totp.nl`, `db/backup.nl`, `db/blob.nl`, `db/connection.nl`, `db/database.nl`,
+`db/failure.nl`, `db/migrate.nl`, `db/notice.nl`, `db/record.nl`, `db/retention.nl`, `db/storage.nl`, `db/writer.nl`,
+`entropy.nl`, `environment.nl`, `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`, `geometry/index.nl`,
+`geometry/spatial/bounds_tree.nl`, `geometry/spatial/hash_grid.nl`, `geometry/spatial/search.nl`, `geometry/spline.nl`,
+`geometry/tile.nl`, `gpu.nl`, `handle.nl`, `heap.nl`, `hot.nl`, `html.nl`, `http/auth/admin_routes.nl`,
+`http/auth/answers.nl`, `http/auth/attestation.nl`, `http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/passkeys.nl`,
+`http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`, `http/auth/signed_in.nl`,
+`http/client.nl`, `http/cookie.nl`, `http/cross_origin.nl`, `http/exchange.nl`, `http/guard.nl`, `http/headers.nl`,
+`http/idempotency.nl`, `http/livereload.nl`, `http/message.nl`, `http/multipart.nl`, `http/network.nl`,
+`http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`, `http/request.nl`, `http/response.nl`, `http/route.nl`,
+`http/router.nl`, `http/rules.nl`, `http/schema.nl`, `http/server.nl`, `http/sockets.nl`, `http/static.nl`,
+`http/table.nl`, `http/transport.nl`, `http/webhook.nl`, `http/websocket.nl`, `http/wire.nl`, `iter.nl`, `job/index.nl`,
+`keyed.nl`, `list.nl`, `live.nl`, `log.nl`, `map.nl`, `math/index.nl`, `math/noise.nl`, `math/numerics.nl`,
+`math/shader.nl`, `math/transform.nl`, `mcp/index.nl`, `memory.nl`, `net/conditions.nl`, `net/handshake.nl`,
+`net/identity.nl`, `net/index.nl`, `net/session.nl`, `net/transport.nl`, `orm/checker.nl`, `orm/index.nl`,
+`orm/migration.nl`, `orm/model.nl`, `orm/parser.nl`, `orm/schema.nl`, `os/linux/code.nl`, `os/linux/crash.nl`,
+`os/linux/file.nl`, `os/linux/gpu.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`, `os/linux/local_socket.nl`,
+`os/linux/page.nl`, `os/linux/process.nl`, `os/linux/random.nl`, `os/linux/signal.nl`, `os/linux/start.nl`,
+`os/linux/terminal.nl`, `os/linux/thread.nl`, `os/linux/time.nl`, `os/page.nl`, `os/raw.nl`, `os/socket.nl`,
+`os/socket_linux.nl`, `os/socket_ring.nl`, `os/socket_windows.nl`, `os/windows/code.nl`, `os/windows/crash.nl`,
+`os/windows/file.nl`, `os/windows/host.nl`, `os/windows/keyring.nl`, `os/windows/page.nl`, `os/windows/pipe.nl`,
+`os/windows/process.nl`, `os/windows/random.nl`, `os/windows/security.nl`, `os/windows/signal.nl`,
+`os/windows/start.nl`, `os/windows/terminal.nl`, `os/windows/thread.nl`, `os/windows/time.nl`, `path.nl`,
+`permission/index.nl`, `permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`, `platform/keyring.nl`,
+`platform/signal.nl`, `process.nl`, `profile.nl`, `qr.nl`, `random/index.nl`, `random/nyangine.nl`, `serde/exact.nl`,
+`serde/input.nl`, `serde/inspect.nl`, `serde/json.nl`, `serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`,
+`serde/nc_parser.nl`, `serde/nc_value.nl`, `serde/ns.nl`, `serde/ns_binary.nl`, `serde/ns_schema.nl`,
+`serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`, `serde/walk.nl`, `sim/conformance.nl`, `sim/digest.nl`,
+`sim/disk.nl`, `sim/entropy.nl`, `sim/fault.nl`, `sim/host.nl`, `sim/model.nl`, `sim/platform.nl`, `sim/process.nl`,
+`sim/record.nl`, `sim/schedule.nl`, `sim/terminal.nl`, `sim/timeline.nl`, `sim/visibility.nl`, `sim/wire.nl`,
+`sim/world.nl`, `sql/index.nl`, `sql/syntax.nl`, `start.nl`, `terminal.nl`, `test/index.nl`, `test/invariant.nl`,
+`test/property.nl`, `test/report.nl`, `test/run.nl`, `test/source.nl`, `test/tags.nl`, `text/bidi.nl`, `text/casing.nl`,
+`text/fixed.nl`, `text/hole.nl`, `text/index.nl`, `text/lexer.nl`, `text/number.nl`, `text/value.nl`, `thread.nl`,
+`time/index.nl`, `time/rate.nl`, `time/zone.nl`, `trace.nl`, `types.nl`, `url.nl`, `uuid.nl`, `validate.nl`,
+`version.nl`, `workflow/inspect.nl`, `workflow/kind.nl`, `workflow/model.nl`, `workflow/queue.nl`, `workflow/run.nl`,
+`workflow/schedule.nl`, `workflow/worker.nl`.
+
 ## Questions
 
 - 2026-12-24, a negated membership test, `requires not T: Formattable`, R-084. The text calls `T: Shape` "the one entry
