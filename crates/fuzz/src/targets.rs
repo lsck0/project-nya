@@ -666,7 +666,8 @@ pub struct CheckReach {
 /// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
 /// yet, which leaves out the declaration that reached it and no other; every diagnostic points inside the files it
 /// names and one with an edit has a help, R-140; a program without one has every row of its bodies; and every function
-/// that checks clean lowers, a file's to one module the IR verifier, LLVM's verifier and code generation accept.
+/// that checks clean lowers, a file's and the program's instances each to one module the IR verifier, LLVM's verifier
+/// and code generation accept.
 pub fn check(bytes: &[u8]) {
     check_reach_from(bytes, Database::function_input);
 }
@@ -768,9 +769,12 @@ fn loaded_check(
             let signature = database.declaration_signature(declaration);
             let is_defined =
                 signature.function().is_some_and(|function| function.implementation == Implementation::Body);
+            // A function with compile time parameters lowers as its instances alone, R-051.
+            let is_template = !signature.parameters.is_empty();
             // Nothing names a function within a `const _`, and a body in error says what of its constants is. A chain
             // that does not fold is the file's error and none of the declaration's; the marks above hold it reported.
             let is_due = is_defined
+                && !is_template
                 && signatures_sound
                 && diagnostics.is_empty()
                 && chains_fold(&database.expression_fold(declaration))
@@ -798,7 +802,11 @@ fn loaded_check(
                 declarations.filter_map(|declaration| function_input(database, declaration)).collect::<Vec<_>>()
             })
         });
-        let modules = [Some(inputs), of_beside].into_iter().flatten();
+        let of_instances = supported_run(|| {
+            let instances = database.program_instances();
+            instances.iter().filter_map(|&(_, instance)| database.instance_input(instance)).collect::<Vec<_>>()
+        });
+        let modules = [Some(inputs), of_beside, of_instances].into_iter().flatten();
         let modules = modules.map(|inputs| Arc::new(backend::lower::module_lower("check", &inputs, None))).collect();
         modules_verify(modules, &TARGETS[0], "a function that checked");
     }
@@ -843,14 +851,6 @@ fn query_run(loaded: &loader::Loaded, bytes: &[u8]) {
         let uses = query::references(database, target);
         uses.iter().copied().for_each(within);
         assert!(declared == location || uses.contains(&location), "{location:?} is no use of {target:?}");
-    }
-    #[cfg(feature = "backend")]
-    for &(_, instance) in database.program_instances().iter() {
-        let Some(input) = database.instance_input(instance) else { continue };
-        let module = backend::lower::module_lower("check", &[input], None);
-        if let Err(error) = backend::ir::module_verify(&module) {
-            panic!("an instance that checked lowers to IR the verifier refuses: {error}");
-        }
     }
 }
 

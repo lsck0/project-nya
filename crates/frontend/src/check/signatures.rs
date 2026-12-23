@@ -1204,14 +1204,16 @@ fn operator_written<'syntax>(view: &View<'syntax>, name: NodeIndex) -> Option<&'
 
 /// The owner and the operator of a prelude's `Owner.(_ + _)`, or of its conversion, `Owner.(_)`, whose operator is
 /// empty, read from the declaration's name alone. `None` for any other declaration and where the name does not tell,
-/// which the signature then answers: an owner that is no plain name among them.
+/// which the signature then answers: an owner that is no plain name among them, and what a constraint asks for,
+/// `const Addable.(_ + _): fn(...)`, which has no value and is no operator of its own.
 pub(super) fn prelude_operator_read(db: Db<'_>, declaration: Declaration) -> Option<(Type, String)> {
     if prelude(db) != Some(declaration.file(db)) {
         return None;
     }
     let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None)?;
     let view = View::new(&syntax);
-    let name = view.declaration().and_then(|node| view.slot(node, 0))?;
+    let declared = view.declaration().filter(|&node| view.slot(node, 2).is_some())?;
+    let name = view.slot(declared, 0)?;
     let operator = match view.kind(name) {
         NodeKind::Convert => "",
         NodeKind::MemberOperator => operator_written(&view, name)?,

@@ -41,7 +41,7 @@ use crate::lang::{self, Scalar, name_prefix};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::outline::{self, Outline, OutlineEntry};
-use crate::precedence::{self, FilePrecedence, FoldedChains, GROUPS_FUNCTION, PrecedenceTable};
+use crate::precedence::{self, FilePrecedence, FoldedChains, GROUPS_FUNCTION, PrecedenceTable, RequiresClauses};
 use crate::query::{self, DeclarationNames};
 use crate::syntax::{
     NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, names_bound, parse, pattern_names_check,
@@ -3488,10 +3488,15 @@ fn constant_paths(tree: &SyntaxTree, constant: NodeIndex) -> Vec<(NodeIndex, boo
     paths
 }
 
-/// The main token of each operator chain of a tree, in source order.
+/// The main token of each operator chain of a tree that folds, in source order.
 fn chain_tokens(tree: &SyntaxTree) -> Vec<u32> {
     let chains = tree.kinds.iter().zip(&tree.main_token).filter(|&(&kind, _)| kind == NodeKind::Chain);
     let mut tokens: Vec<u32> = chains.map(|(_, &token)| token).collect();
+    if tokens.is_empty() {
+        return tokens;
+    }
+    let clauses = RequiresClauses::of(tree);
+    tokens.retain(|&token| !clauses.contain(TokenIndex(token)));
     tokens.sort_unstable();
     tokens
 }

@@ -16,7 +16,7 @@
 
 use std::cell::{Cell, LazyCell};
 use std::collections::BTreeMap;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use harness::log::Level;
@@ -1666,6 +1666,26 @@ struct ChainFolder<'fold> {
     folded: FoldedChains,
 }
 
+/// The `requires` clauses of a tree in source order, one within another left out. Their chains are read as conditions
+/// and never fold.
+pub(crate) struct RequiresClauses(Vec<RangeInclusive<TokenIndex>>);
+
+impl RequiresClauses {
+    pub(crate) fn of(tree: &SyntaxTree) -> Self {
+        let nodes = tree.kinds.iter().enumerate().filter(|&(_, &kind)| kind == NodeKind::Requires);
+        let clauses = nodes.map(|(index, _)| NodeIndex(index as u32));
+        let mut ranges: Vec<_> = clauses.map(|clause| tree.main_token(clause)..=tree.last_token(clause)).collect();
+        ranges.sort_unstable_by_key(|clause| *clause.start());
+        ranges.dedup_by(|inner, outer| inner.start() <= outer.end());
+        Self(ranges)
+    }
+
+    pub(crate) fn contain(&self, token: TokenIndex) -> bool {
+        let started = self.0.partition_point(|clause| *clause.start() <= token);
+        self.0[..started].last().is_some_and(|clause| token <= *clause.end())
+    }
+}
+
 /// `expression_fold`'s body: every chain of the copy folded by the table, nested chains each on its own. A `requires`
 /// clause has none: its entries are read by their shape until P5 evaluates them, R-051.
 ///
@@ -1699,11 +1719,8 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
         let nodes = kinds.iter().enumerate().filter(move |&(_, &kind)| kind == wanted);
         nodes.map(|(index, _)| NodeIndex(index as u32))
     };
-    let clauses: Vec<_> = of_kind(NodeKind::Requires)
-        .map(|clause| syntax.tree.main_token(clause)..=syntax.tree.last_token(clause))
-        .collect();
-    let is_read = |chain: &NodeIndex| !clauses.iter().any(|clause| clause.contains(&syntax.tree.main_token(*chain)));
-    for chain in of_kind(NodeKind::Chain).filter(is_read) {
+    let clauses = RequiresClauses::of(&syntax.tree);
+    for chain in of_kind(NodeKind::Chain).filter(|&chain| !clauses.contain(syntax.tree.main_token(chain))) {
         let nodes_before = folder.folded.nodes.len();
         let root = match folder.items_fold(chain_items(view, table, chain)) {
             Ok(root) => Some(root),
