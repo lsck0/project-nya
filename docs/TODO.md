@@ -1688,8 +1688,10 @@ target's own loader path end that.
 `cargo xtask archives` with `--save` and `--check`, and the link of a shipped library that `@c_import` names, through
 `system_cc_link`, with the licence notices beside the executable. `tests/shipped/sdl.nl` prints 3005000. Open: the glibc
 floor of R-011, since a program that opens a window now needs glibc 2.43; the musl archive; the named error for two
-libraries that share a symbol; `bindings/sdl.ni`, which `nya bind` writes; and R-403's exact call graph: a function that
-`main` never reaches still links the library it calls, with its notices, since the link reads the lowered functions.
+libraries that share a symbol; `bindings/sdl.inline.c`, which SDL's archive has to compile, R-304, and does not yet; and
+R-403's exact call graph: a function that `main` never reaches still links the library it calls, with its notices, since
+the link reads the lowered functions. The two programs of `tests/shipped/` wait for P1b's `if` and `while` and P2's
+comparisons, and `scope "sdl"` for `c_int` and its kin, `@opaque`, `@c_union` and the types of C function pointers.
 
 2026-12-23: fixed the review's eleven findings on the lexer, the parser, the formatter and the renderer: `not` before
 any operand, the clauses and the block after a returned function type, a `;` after a block, `N0001`'s two fixes, a `:`
