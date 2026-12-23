@@ -750,17 +750,36 @@ removes, R-121's table.
 - [ ] **R-347** nya IR has the opcode table above, one row per opcode with its operands, meaning and traps, and
       `crates/backend/src/ir/opcode.rs` declares no opcode the table lacks. An IR verifier checks types, dominance,
       block arguments and that every exit of a scope holding a `defer` has its cleanup edge, and runs after every
-      lowering in the compiler's debug and fuzz builds, as LLVM's and Cranelift's verifiers do. P3: the verifier runs
-      inside the `interpret` and generator targets, and a planted lowering bug, a dropped cleanup edge, is caught by
-      the verifier before the differential runs. An IR interpreter is written only if P3's differential failures prove
-      hard to place between lowering and LLVM; the 2026-12-18 decision stands until then. There is no translation
-      validation.
+      lowering in the compiler's debug and fuzz builds, as LLVM's and Cranelift's verifiers do. In an asking instance,
+      R-240, it refuses a `check`, a `trap`, a `validated` load, `add`, `sub` and `mul`, and a `div`, `rem`, `shl`,
+      `shr` or conversion that can trap and that no branch on its own test dominates; of what the traps column names,
+      beside those only `stack` and an unvalidated `load` remain. P3: the verifier runs inside the `interpret` and
+      generator targets, and a planted lowering bug, a dropped cleanup edge, is caught by the verifier before the
+      differential runs. An IR interpreter is written only if P3's differential failures prove hard to place between
+      lowering and LLVM; the 2026-12-18 decision stands until then. There is no translation validation.
 - [ ] **R-350** Lowering emits R-314's instrumented yield points as `yield` at source sites, one per source load, store
       and call R-314 instruments, numbered by site before any optimization, and LLVM sees each as an opaque call it can
       neither remove nor duplicate, so the `debug`, `test` and `fuzz` builds of one compiler give one schedule per seed.
 
 Lowering opens the span `lower` and the verifier the span `ir.verify`, one each per function, its argument the
 function's symbol index, so a trace of the compiler's debug or fuzz build shows one `ir.verify` per lowered function.
+
+**A clause that answers.** `meta.value_broken`, R-240, needs a clause that never traps, and a trap never unwinds, R-121,
+so nothing can catch one. Lowering therefore emits such a clause a second time, in the asking mode, and with it each
+function it calls. The mode is one more argument of an instance's canonical key, so `InstanceId`, the disk cache, the IR
+hash and a hot patch treat an asking instance as any other. In this mode a function returns its result and a `b1`, true
+when it could not answer. Every opcode of the table that can trap gets its test and a `branch` before it: `add` becomes
+`add_overflow`, a vector's lane by lane through a `local`; a `div`, a `shl` or a `convert` stands behind the comparison
+that shows it cannot trap; a `validated` load becomes a plain load and the comparison with the valid patterns; a load
+that may meet an unwritten byte reads the mask where the build keeps one; and a `check` or a `trap` becomes the branch
+alone, under `checks = .off` too. The branch leaves through the `cleanup` edges a `return` there would take, and a
+`call` tests the callee's `b1` and leaves the same way. No opcode is new. `call_c`, `call_value`, `asm` and a cycle of
+calls without `limit depth` have no such test and are R-240's error, found on the call graph before lowering. An arena
+grows through the platform's table, so a clause that allocates is that error too. What is left is `stack`, and `fault`
+and `memory` from a pointer that was wrong before the clause was asked. The interpreter keeps the mode as a flag of the
+frame, and there a site that would raise a trap returns "broken" from its frame, and so does each frame up to the one
+that asked: no trap is raised, so R-121's compile error is not met. The cost falls on programs that ask, one more copy
+of the clauses they ask about, and every other check keeps its one branch.
 
 ### Compile time memory
 
@@ -887,8 +906,8 @@ address comparison, lowering to `compare_eq` on `ptr`, R-110. A new name is a ro
 | atomics            | `atomic.load`, `atomic.store`, `atomic.rmw`, `atomic.compare_exchange`, `atomic.compare_exchange_weak`, `atomic.fence` | `std/atomic` | the atomic opcodes, R-297 |
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
-| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order` among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213, R-247, R-267, R-277 |
-| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Use`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310 |
+| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order` among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
+| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Use`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
 | GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091 |

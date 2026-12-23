@@ -1489,45 +1489,67 @@ requires divisor > 0 and quotient * divisor + remainder == dividend and remainde
       `struct(T: type, capacity: u64) { ... } requires capacity > 0 and count <= capacity;`, its parameter entries
       checked when the type is instantiated and its field entries when the struct is built, at the end of the outermost
       statement or bare block that writes into it, in any frame, so a callee writing through a `*mut` into it is checked
-      at the end of its own writing statement, the bare block staying the one way to defer a check, when a call that
-      took a `*mut` into it returns, and when a `*mut` to it, or a pointer derived from one, is stored into memory; a
-      scope's parameters, `scope job(workers_max: u64 = 8) requires workers_max > 0;`, checked at each import that sets
-      them; a function's inputs, `requires stack.count < capacity` on the line after `fn(stack: *mut Stack($T,
-      $capacity), item: T)`, checked at entry after the defaults, in written order, R-326, and its named return, R-319;
-      a distinct type's values, `distinct u8 requires value <= 10`, R-154, checked on conversion and, over a struct,
-      wherever a struct's own clause is, since its fields can be written, R-033; and a variable, `let mut health: u32 =
-      100 requires health <= HEALTH_MAX;`, checked on its initializer and after every assignment, and `&mut` of it
-      stands only directly as a call argument, the clause checked when that call returns. A field has no clause of its
-      own: the struct's one clause, after its body, says what the struct keeps true. `&mut` of a field the clause reads
-      stands only directly as a call argument, which the checker enforces once it knows the field's struct, so the check
-      when that call returns follows every such write. A clause is checked at run time, not proved. The checker decides
-      an entry only when it reads nothing but constants and compile time parameters. An entry it decides false is a
-      compile error whose primary span starts at the construct where this requirement checks it, R-143: the type
-      instantiation for a type's parameter entry, the struct literal, its `.{`, for a field entry of a constant, the
-      `scope` import expression for a scope's parameters, and the call for a function's input entry. A clause syntax
-      error spans what the reader wrote wrong: the unparenthesised `or`, the `requires` of a field, the `&mut` that does
-      not stand directly as a call argument, the impure call inside an entry, and a named return's name that is a
-      parameter's or is `result`. Every other entry is input to the two main tests. Under deterministic simulation,
-      R-224, `sim.run` checks at every step every struct and variable clause of every value reachable from the model
-      state and `context.state`, walked by reflection as the digest walks it, each pointer followed once; other values
-      are checked by the write schedule alone. Under property tests and fuzzing, R-166, only the clauses the generated
-      values meet directly reject a draw, within a budget: the test function's parameter types, their distinct
-      predicates and their struct clauses. Any clause failing deeper is a finding, reported with its seed and shrunk. So
-      a rare failure is found by a seed, and a program with a known one still builds and runs while its author works on
-      something else: correctness comes from the tests, the compiler stays fast. A failed entry traps with kind
-      `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the seed that
-      reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the entry as the
-      trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a + b <
-      bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;` is the
-      same check at one point in a body, and its condition is pure by the same rule, so removing it removes nothing
-      else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build by
-      default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`, or
-      per module, `checks_off = .{ "src/hot" }`, and then they are neither compiled nor run, except in `debug`, `test`
-      and `fuzz` builds, which ignore `checks = .off`, R-121. A distinct type's clause is its checked constructor and
-      stays on, R-154. Bounds, overflow and tag checks, R-121, are not clauses and stay, and a removed clause is never
-      an assumption, R-121. Clauses over type and scope parameters are part of the build and always hold. Input crosses
-      into a clause through `convert.checked`, a checked `math` call, R-032, or a `parse` returning a `Result`, R-234,
-      never by trapping on what a user typed. A bare `or` in a clause is an error at the `or`.
+      at the end of its own writing statement, the bare block and a local of `meta.unwritten`, below, being the two ways
+      to defer a check, when a call that took a `*mut` into it returns, and when a `*mut` to it, or a pointer derived
+      from one, is stored into memory; a scope's parameters, `scope job(workers_max: u64 = 8) requires workers_max >
+      0;`, checked at each import that sets them; a function's inputs, `requires stack.count < capacity` on the line
+      after `fn(stack: *mut Stack($T, $capacity), item: T)`, checked at entry after the defaults, in written order,
+      R-326, and its named return, R-319; a distinct type's values, `distinct u8 requires value <= 10`, R-154, checked
+      on conversion and, over a struct, wherever a struct's own clause is, since its fields can be written, R-033; and a
+      variable, `let mut health: u32 = 100 requires health <= HEALTH_MAX;`, checked on its initializer and after every
+      assignment, and `&mut` of it stands only directly as a call argument, the clause checked when that call returns. A
+      field has no clause of its own: the struct's one clause, after its body, says what the struct keeps true. `&mut`
+      of a field the clause reads stands only directly as a call argument, which the checker enforces once it knows the
+      field's struct, so the check when that call returns follows every such write. A clause is checked at run time, not
+      proved. The checker decides an entry only when it reads nothing but constants and compile time parameters. An
+      entry it decides false is a compile error whose primary span starts at the construct where this requirement checks
+      it, R-143: the type instantiation for a type's parameter entry, the struct literal, its `.{`, for a field entry of
+      a constant, the `scope` import expression for a scope's parameters, and the call for a function's input entry. A
+      clause syntax error spans what the reader wrote wrong: the unparenthesised `or`, the `requires` of a field, the
+      `&mut` that does not stand directly as a call argument, the impure call inside an entry, and a named return's name
+      that is a parameter's or is `result`. Every other entry is input to the two main tests. Under deterministic
+      simulation, R-224, `sim.run` checks at every step every struct and variable clause of every value reachable from
+      the model state and `context.state`, walked by reflection as the digest walks it, each pointer followed once;
+      other values are checked by the write schedule alone. Under property tests and fuzzing, R-166, only the clauses
+      the generated values meet directly reject a draw, within a budget: the test function's parameter types, their
+      distinct predicates and their struct clauses. Any clause failing deeper is a finding, reported with its seed and
+      shrunk. So a rare failure is found by a seed, and a program with a known one still builds and runs while its
+      author works on something else: correctness comes from the tests, the compiler stays fast. A failed entry traps
+      with kind `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the
+      seed that reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the
+      entry as the trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a
+      + b < bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;`
+      is the same check at one point in a body, and its condition is pure by the same rule, so removing it removes
+      nothing else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build
+      by default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`,
+      or per module, `checks_off = .{ "src/hot" }`, and then they are neither compiled nor run, except in `debug`,
+      `test` and `fuzz` builds, which ignore `checks = .off`, R-121. A distinct type's clause is its checked constructor
+      and stays on, R-154. Bounds, overflow and tag checks, R-121, are not clauses and stay, and a removed clause is
+      never an assumption, R-121. Clauses over type and scope parameters are part of the build and always hold. Input
+      crosses into a clause through `convert.checked`, a checked `math` call, R-032, or a `parse` returning a `Result`,
+      R-234, never by trapping on what a user typed. `convert.checked` rests on `meta.value_broken(T: type, value: *$V)
+      -> ?meta.Expression`, which gives the first entry of `T`'s own clause that the value breaks, a distinct type's
+      predicate or the clause of a struct or a union, and `.none` where it breaks none. `V` is `T`, or, where `T` has a
+      clause, the form of it that has none: the base of a distinct type, a struct whose fields have the same names,
+      order and types in the same layout, R-252, or a `const`-bound union whose variants have, its tag's type the same,
+      R-330; any other is an error, so a distinct type without a clause keeps R-044. So a value is asked before it is a
+      `T`, and `convert.checked(T, value)`, whose `value` may be that form, gives the same bytes as a `T` only after
+      `.none`. At run time that entry is its text, `meta.source(entry)`, and its `span`, both constants, and reading
+      anything else of it there is an error, R-290. It answers in every build, `checks = .off` or not, since the program
+      asks and that setting removes only the checks nobody wrote. It never traps, but where the thread's stack ends,
+      `stack`, which no clause can foresee: an entry whose own evaluation would trap, an overflow in `start + count <=
+      bound`, counts as broken, and so does one that reads a byte nobody wrote where R-277's mask is kept. So every step
+      of such a clause must be one that can answer. A clause that reaches a C function, `asm`, a call through a run time
+      function value, and so one that allocates, or a recursion without `limit depth`, R-067, is an error at the call
+      that asks, naming the path to that step. That a loop in it ends is not promised, as nowhere, R-067.
+      `meta.field_set(target, field, value)` is a write of one field, as `target.field = value` is, the field named by
+      an entry of `meta.fields`, R-072: the value is checked as that field's type, and the clause of the struct as after
+      any write. A local that `meta.unwritten(T: type) -> T` initializes, the one place it may stand, is room for one
+      value and none yet: its bytes read as a slot of `meta.storage` nobody wrote, R-277, and a write to one of its
+      fields, `meta.field_set(&mut local, ...)` and a call given `&mut` of the field among them, is checked as that
+      field's type alone. Its clause is checked wherever the function reads it whole: copies, passes or returns it, or
+      takes `&` or `&mut` of it for anything but `meta.field_set` and `meta.value_broken`. A bare `or` in a clause is an
+      error at the `or`.
 - [ ] **R-319** A function may name its return, `-> root: u64`, or the fields of a returned tuple,
       `-> (quotient: u64, remainder: u64)`, whose type stays the tuple `(u64, u64)`, R-213. The name is a label for the
       function's clause only, never a variable: the body cannot read or assign it, there is no bare `return`, and
@@ -3864,13 +3886,14 @@ const Bullets := meta.soa(Bullet);
 - [ ] **R-290** Interning a constant's final value walks it once. A `*mut` reachable from it is an error naming the
       field path; a `type`, scope or `meta.Code` handle reachable from anything a run time function reads is an error
       naming the field, while compile time code may read it, run time reflection reading `meta.type_info`'s generated
-      table instead; a pointer into a freed or foreign allocation is an error; padding is written as zero. Pointers
-      into the arena compare and order only within one allocation: comparing or ordering pointers into different
-      allocations, or turning one into an integer, is a compile time error, as in Rust's constant evaluation, so two
-      constants with equal bytes have unordered pointers at compile time and may share one address at run time. A
-      function value in a constant is stored as its stable symbol, R-025, and lowered per mode: a slot index where
-      calls go through the table of R-019, an address elsewhere, and a `c_fn`, R-201, under ORC the fixed address of a
-      per-slot trampoline that jumps through the slot, stable across patches.
+      table instead, and the entry `meta.value_broken` answers with holding its text and span alone, R-240; a pointer
+      into a freed or foreign allocation is an error; padding is written as zero. Pointers into the arena compare and
+      order only within one allocation: comparing or ordering pointers into different allocations, or turning one into
+      an integer, is a compile time error, as in Rust's constant evaluation, so two constants with equal bytes have
+      unordered pointers at compile time and may share one address at run time. A function value in a constant is stored
+      as its stable symbol, R-025, and lowered per mode: a slot index where calls go through the table of R-019, an
+      address elsewhere, and a `c_fn`, R-201, under ORC the fixed address of a per-slot trampoline that jumps through
+      the slot, stable across patches.
 
 ### Compile time parameters and requirements
 
@@ -4317,7 +4340,9 @@ const settings_default := meta.scope_make(meta.fields(Settings) |> iter.map(fn(f
       offsets: Slice(*u64); size: u64; alignment: u64; }`, one offset per field in the order of `fields`, so a library
       hands over the whole layout it computed, `meta.struct_make(fields, .{ offsets, size = 16, alignment = 16 })`; a
       packed layout is `alignment = 1` with offsets that follow one another, `.none` lays the fields out as a struct
-      written in that order, and the field list of R-170 stays unchanged.
+      written in that order, and the field list of R-170 stays unchanged. A struct made so has no clause, whatever type
+      its fields and layout were read from, so one with `T`'s fields in `T`'s layout takes input before `T`'s clause is
+      asked about it, R-240.
 
 ### Typed trees and macros
 

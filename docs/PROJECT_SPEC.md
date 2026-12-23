@@ -6512,3 +6512,23 @@ confirmed it. Requirement ids point to where the rule lives now.
   since every effect is answered from the recording and no message leaves the process. Rejected: the count in the arena
   (a restored world would encrypt two messages under one nonce), and no trap under a debugger (the build under it would
   no longer be the one that was recorded).
+- 2026-12-23, a clause that is asked and never traps, decided by the agent under the principles of R-240, "never by
+  trapping on what a user typed", and R-121, a trap never unwinds. R-240, R-252, R-290, R-347, COMPILER_SPEC, nya IR and
+  Intrinsics. `convert.checked` was to give `.none` for what a clause refuses, and no requirement said what gives that
+  answer, what happens where the clause itself overflows on hostile input, or how a struct with a clause is filled field
+  by field from input without a trap at its first field. So: `meta.value_broken` answers in every build, a trap inside
+  an entry counts as broken, and a local of `meta.unwritten` is checked where it is read whole. A clause is asked
+  through a second copy of its code whose trap sites answer instead. It narrows one thing R-240 said: the bare block was
+  the one way to defer a check. It lands with R-240 at P5, but a union's clause with unions at P6, and the answer for an
+  unwritten byte with R-277's mask and `checks = .off` with R-121's table at P6. The struct of the same layout comes
+  with R-252 at P10; until then a struct is filled in a local of `meta.unwritten` and asked there, and a union has a
+  twin without the clause written beside it, whose layout is the same by R-330, since R-170 does not say yet how the
+  tags of `meta.union_make` number. Found by the reviews of `std/serde`, `std/cli` and `std/net`, where each reader
+  trapped on input. Rejected: a callee that fills its caller's storage through a `*mut` with no check (the callee cannot
+  know whether the place is storage or a value, and a value would stay broken; it fills the form without a clause), a
+  public cast from the base to `T` (a way around the constructor of R-154), catching the trap (it never unwinds, and
+  `testing.boundary` is for tests alone), a clause limited to entries that cannot trap (`start + count <= bound` is the
+  common one, and every author would have to write it another way), evaluating the clause in wider numbers (it covers
+  overflow alone, not an index or a division), a clause that reaches C let through (nobody can say that it does not
+  fault), and a mask of written bytes kept in `release` for this alone (a reader that forgets a field is a bug its tests
+  find).
