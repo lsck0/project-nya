@@ -792,7 +792,7 @@ fn std_files_read() -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
 
 /// Runs `arguments` through `cli::run` on a simulated platform holding the case's files under `/project` and std.
 fn simulated_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], arguments: &[String], json: bool) -> Observed {
-    let console = Arc::new(SimulatedConsole::new());
+    let console = Arc::new(SimulatedConsole::with_input(case.expected.stdin.clone().unwrap_or_default().into_bytes()));
     let environment =
         SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), SIMULATED_STD_PATH.to_owned())], 1);
     let platform = Platform {
@@ -853,7 +853,7 @@ impl Case {
             (!self.setup.submodules.is_empty() || vendored, "a git repository holding submodules"),
             (!self.setup.links.is_empty(), "symlinks"),
             (self.setup.git_config.is_some(), "a user git configuration"),
-            (self.expected.stdin.is_some(), "standard input"),
+            (self.kind == Kind::Run && self.expected.stdin.is_some(), "standard input of a run"),
             (self.kind == Kind::Run && !self.setup.runners_removed.is_empty(), "a native host without a runner"),
         ];
         wanted.into_iter().filter_map(|(wanted, feature)| wanted.then_some(feature)).collect()
@@ -1237,16 +1237,10 @@ fn parser_reads_setup_fields_link_and_git_configuration_blocks_and_new_sections(
     );
     assert_eq!(
         case.setup_missing(),
-        [
-            "a simulated git remote",
-            "a git repository holding submodules",
-            "symlinks",
-            "a user git configuration",
-            "standard input"
-        ]
+        ["a simulated git remote", "a git repository holding submodules", "symlinks", "a user git configuration"]
     );
     let failures = case_run(&case, &[], None);
-    assert_eq!(failures.len(), 5, "{failures:?}");
+    assert_eq!(failures.len(), 4, "{failures:?}");
     assert_eq!(failures[2], "golden: FAIL setup_reads setup expected symlinks got none in the runner");
 }
 

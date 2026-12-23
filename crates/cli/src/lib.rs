@@ -3,6 +3,7 @@
 //! funnel and a trace session; its output is one schema of events rendered in the three forms of R-336.
 
 pub mod commands;
+mod format_command;
 
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -256,6 +257,7 @@ fn shell_quote(word: &str) -> String {
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
         "check" | "build" | "run" => &["tokens", "syntax", "format", "load", "check", "codegen"],
+        "format" => &["tokens", "syntax", "format"],
         _ => &[],
     }
 }
@@ -306,6 +308,7 @@ fn command_run(
         "check" => check(invocation, target, platform, executor, output).0,
         "build" => build(invocation, target, platform, executor, output, false),
         "run" => build(invocation, target, platform, executor, output, true),
+        "format" => format_command::format(invocation, platform, executor, output),
         "version" => {
             let _span = harness::probe!("version");
             output.event(&version_event());
@@ -573,28 +576,40 @@ fn trees_dump(loaded: &Loaded, stage: &str, output: &Output<'_>) {
     for loaded_file in &loaded.files {
         let source = loaded.database.text(loaded_file.file).bytes();
         let path = loaded.database.path(loaded_file.file);
-        let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        loaded.database.syntax_tree(loaded_file.file, |tree: &SyntaxTree| match stage {
-            "tokens" => {
-                for item in tree.tokens.items(source) {
-                    output.event(&dump_event(stage, item.fields(), &item.line()));
-                }
-            }
-            "syntax" => {
-                for item in tree.items(source) {
-                    output.event(&dump_event(stage, item.fields(), &item.line()));
-                }
-            }
-            _ => match format::tree_format(tree, source, &stem) {
-                Ok(formatted) => {
-                    for line in format::lines(&formatted) {
-                        output.event(&dump_event(stage, line.fields(), &line.line()));
-                    }
-                }
-                Err(refusal) => format_refusal_log(&refusal),
-            },
-        });
+        let stem = file_stem(path);
+        loaded
+            .database
+            .syntax_tree(loaded_file.file, |tree: &SyntaxTree| tree_dump(tree, source, &stem, stage, output));
     }
+}
+
+/// One file's tokens, nodes or formatted lines, whichever `stage` names.
+fn tree_dump(tree: &SyntaxTree, source: &[u8], stem: &str, stage: &str, output: &Output<'_>) {
+    match stage {
+        "tokens" => {
+            for item in tree.tokens.items(source) {
+                output.event(&dump_event(stage, item.fields(), &item.line()));
+            }
+        }
+        "syntax" => {
+            for item in tree.items(source) {
+                output.event(&dump_event(stage, item.fields(), &item.line()));
+            }
+        }
+        _ => match format::tree_format(tree, source, stem) {
+            Ok(formatted) => {
+                for line in format::lines(&formatted) {
+                    output.event(&dump_event(stage, line.fields(), &line.line()));
+                }
+            }
+            Err(refusal) => format_refusal_log(&refusal),
+        },
+    }
+}
+
+/// The file's name without its extension, the stem its missing scope line's fix writes, R-238.
+fn file_stem(path: &Path) -> String {
+    path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// A file the formatter leaves as written dumps no line; its diagnostics say why.

@@ -23,23 +23,25 @@ pub const String := struct {
 /// The groups the operators join, tightest first, R-269. The syntax pass reads this literal as data, and nothing
 /// evaluates it.
 @lang(.precedence)
-pub const PRECEDENCE := meta.precedence_groups(.{
-    .multiply = .{ higher_than = .{ .add } },
-    .add = .{ higher_than = .{ .shift } },
-    .shift = .{ higher_than = .{ .range } },
-    .range = .{ higher_than = .{ .annotation }, associativity = .none },
-    .annotation = .{ higher_than = .{ .pipe } },
-    .pipe = .{ higher_than = .{ .compare } },
-    .compare = .{ higher_than = .{ .equal }, associativity = .none },
-    .equal = .{ higher_than = .{ .test }, associativity = .none },
-    .test = .{ higher_than = .{ .not } },
-    .bit_and = .{ higher_than = .{ .bit_xor } },
-    .bit_xor = .{ higher_than = .{ .bit_or } },
-    .bit_or = .{ higher_than = .{ .not } },
-    .not = .{ higher_than = .{ .and, .or } },
-    .and = .{},
-    .or = .{},
-});
+pub const PRECEDENCE := meta.precedence_groups(
+    .{
+        .multiply = .{ higher_than = .{ .add } },
+        .add = .{ higher_than = .{ .shift } },
+        .shift = .{ higher_than = .{ .range } },
+        .range = .{ higher_than = .{ .annotation }, associativity = .none },
+        .annotation = .{ higher_than = .{ .pipe } },
+        .pipe = .{ higher_than = .{ .compare } },
+        .compare = .{ higher_than = .{ .equal }, associativity = .none },
+        .equal = .{ higher_than = .{ .test }, associativity = .none },
+        .test = .{ higher_than = .{ .not } },
+        .bit_and = .{ higher_than = .{ .bit_xor } },
+        .bit_xor = .{ higher_than = .{ .bit_or } },
+        .bit_or = .{ higher_than = .{ .not } },
+        .not = .{ higher_than = .{ .and, .or } },
+        .and = .{},
+        .or = .{},
+    },
+);
 
 // The integer operators, both operands of one type, R-116: `+ - *` and the comparisons on every integer scalar, and
 // `/ % & ^ |` on the unsigned ones; `==` and `!=` on `b8`, R-030.

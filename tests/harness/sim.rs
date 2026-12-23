@@ -181,6 +181,69 @@ fn file_systems_rename_onto_a_target_and_refuse_what_cannot_move() {
     }
 }
 
+/// `replace` gives a file its new contents and leaves nothing beside it on the simulated and the real file system
+/// alike; what cannot be replaced stays as it was, a missing file missing.
+#[test]
+fn file_systems_replace_a_file_and_leave_nothing_beside_it() {
+    let real = RealFileSystem::new();
+    let simulated = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    let directories = [Path::new("target/harness_replace"), Path::new("/p")];
+    for (files, root) in [&real as &dyn FileSystem, &simulated].into_iter().zip(directories) {
+        let path = root.join("main.nl");
+        files.write(&path, b"old").expect("the file writes");
+        files.replace(&path, b"new").expect("the file is replaced");
+        assert_eq!(files.read(&path).ok(), Some(b"new".to_vec()));
+        assert_eq!(files.read_dir(root).ok(), Some(vec![path.clone()]));
+        assert!(files.replace(Path::new("/"), b"new").is_err(), "a directory is no file");
+        files.remove_file(&path).expect("the file is removed");
+        let missing = files.replace(&path, b"new").map_err(|error| error.kind());
+        assert_eq!(missing, Err(io::ErrorKind::NotFound), "a missing file is not replaced");
+        assert!(!files.exists(&path), "nor is it created");
+        // The hidden file writes and its rename onto the directory fails.
+        let beside = root.with_file_name("harness_replace_held");
+        let (directory, held) = (beside.join("held"), beside.join("held/main.nl"));
+        files.write(&held, b"old").expect("the held file writes");
+        assert!(files.replace(&directory, b"new").is_err(), "a directory holding a file is not replaced");
+        assert_eq!(files.read(&held).ok(), Some(b"old".to_vec()), "a refused replace leaves its target");
+        assert_eq!(files.read_dir(&beside).ok(), Some(vec![directory]), "the hidden file is removed");
+        files.remove_file(&held).expect("the held file is removed");
+    }
+}
+
+/// Every path of one file has one canonical path, on the simulated and the real file system alike, and a path that
+/// reaches nothing has none.
+#[test]
+fn file_systems_canonicalize_every_path_of_a_file_to_one() {
+    let root = Platform::real()
+        .environment
+        .current_directory()
+        .expect("the current directory")
+        .join("target/harness_canonicalize");
+    let real = RealFileSystem::new();
+    let simulated = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    for files in [&real as &dyn FileSystem, &simulated] {
+        files.write(&root.join("game/main.nl"), b"").expect("the file writes");
+        let file = files.canonicalize(&root.join("game/main.nl")).expect("the file has a canonical path");
+        for path in ["game/./main.nl", "game/../game/main.nl", "../harness_canonicalize/game/main.nl"] {
+            assert_eq!(files.canonicalize(&root.join(path)).ok().as_ref(), Some(&file), "{path}");
+        }
+        assert_eq!(files.canonicalize(&root.join("game/..")).ok().as_deref(), file.ancestors().nth(2));
+        for path in ["gone.nl", "gone/../game/main.nl", "game/main.nl/../main.nl"] {
+            assert!(files.canonicalize(&root.join(path)).is_err(), "{path} reaches nothing");
+        }
+        files.remove_file(&file).expect("the file is removed");
+    }
+}
+
+#[test]
+fn simulated_console_reads_its_input_in_pieces_to_its_end() {
+    let console = SimulatedConsole::with_input(b"hello".to_vec());
+    let mut buffer = [0; 3];
+    assert_eq!((console.input_read(&mut buffer).ok(), &buffer), (Some(3), b"hel"));
+    assert_eq!((console.input_read(&mut buffer).ok(), &buffer[..2]), (Some(2), &b"lo"[..]));
+    assert_eq!(console.input_read(&mut buffer).ok(), Some(0));
+}
+
 #[test]
 fn directory_copy_copies_every_file_under_the_directory() {
     let from = SimulatedFileSystem::new(Seed(0), Faults::NONE);

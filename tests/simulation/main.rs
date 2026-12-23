@@ -507,6 +507,94 @@ fn format_schedules() {
     });
 }
 
+/// The rate of the write faults `nya format` meets beside `Faults::STANDARD`'s reads, in writes and renames per
+/// thousand: a run replaces up to 16 files, a write and a rename each.
+const FORMAT_WRITE_ERROR_PER_MILLE: u16 = 20;
+const FORMAT_FAULT_STREAM: u64 = 0x666f_726d;
+
+/// `nya format` over the corpus and one file that does not parse, from the seed's schedule: its exit code, output and
+/// error text.
+fn format_command_run(platform: &Platform, seed: Seed) -> (u8, Vec<u8>, String) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    let arguments = ["format", "/project", "-compiler_seed", &seed.0.to_string()].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    (code, console.output(), String::from_utf8_lossy(&console.error()).into_owned())
+}
+
+/// `nya format` over a directory writes what the formatter gives under every schedule, with one output; under faulted
+/// reads and writes every file is as it was or formatted whole, nothing stays beside one, a run exiting 0 or 1 failed no
+/// write, and the next run without faults finishes the work.
+#[test]
+fn format_command_schedules() {
+    let broken = (PathBuf::from("/project/broken.nl"), b"scope broken;\nconst a := (;\n".to_vec());
+    let project = |platform: &Platform| {
+        let mut files: Vec<(PathBuf, Vec<u8>)> = format_corpus_write(platform);
+        platform.files.write(&broken.0, &broken.1).expect("the simulated file system writes");
+        files.push(broken.clone());
+        files
+    };
+    // A file with syntax errors stays as it was.
+    let expected = |(path, bytes): &(PathBuf, Vec<u8>)| {
+        let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        if file_parse(bytes, &stem).has_errors() {
+            return bytes.clone();
+        }
+        file_format(bytes, &stem).expect("every file formats")
+    };
+    let reference_platform = Platform::simulated(Seed(0), Faults::NONE);
+    let wanted: Vec<Vec<u8>> = project(&reference_platform).iter().map(expected).collect();
+    let reference = format_command_run(&reference_platform, Seed(0));
+    assert_eq!(reference.0, 1, "the broken file fails the run: {}", reference.2);
+    let test = SeededTest { target: "simulation", name: "format_command_schedules", seeds_full: 100 };
+    seeded_run(&test, |seed| {
+        let platform = Platform::simulated(seed, Faults::NONE);
+        let files = project(&platform);
+        if format_command_run(&platform, seed) != reference {
+            return Err(format!("the command's result differs under schedule {seed:?}"));
+        }
+        let texts = |platform: &Platform| -> Vec<Option<Vec<u8>>> {
+            files.iter().map(|(path, _)| platform.files.read(path).ok()).collect()
+        };
+        let all: Vec<Option<Vec<u8>>> = wanted.iter().cloned().map(Some).collect();
+        if texts(&platform) != all {
+            return Err(format!("the files differ from the formatter's output under schedule {seed:?}"));
+        }
+        let simulated = Platform::simulated(seed, Faults::STANDARD);
+        project(&simulated);
+        let faulted_files = Arc::new(WriteFaultedFiles {
+            files: simulated.files.clone(),
+            random: Mutex::new(Random::from_seed(seed.stream(FORMAT_FAULT_STREAM))),
+            per_mille: FORMAT_WRITE_ERROR_PER_MILLE,
+            failed: Mutex::new(None),
+        });
+        let faulted = Platform { files: faulted_files.clone(), ..simulated.clone() };
+        let (code, _, error) = format_command_run(&faulted, seed);
+        let write_failed = faulted_files.failed.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        if (code == 3) != write_failed || !matches!(code, 1 | 3) {
+            return Err(format!("exit {code} with a failed write {write_failed} under {seed:?}: {error}"));
+        }
+        for ((path, original), (now, wanted)) in files.iter().zip(texts(&simulated).iter().zip(&wanted)) {
+            if now.as_ref() != Some(original) && now.as_ref() != Some(wanted) {
+                return Err(format!("{} is neither its old text nor its formatted one under {seed:?}", path.display()));
+            }
+        }
+        let count = simulated.files.read_dir(Path::new("/project")).map_err(|error| error.to_string())?.len();
+        if count != files.len() {
+            return Err(format!("{count} files stand in /project, not {}, under {seed:?}", files.len()));
+        }
+        let healthy = Platform::simulated(seed, Faults::NONE);
+        for ((path, _), bytes) in files.iter().zip(texts(&simulated)) {
+            healthy.files.write(path, &bytes.unwrap_or_default()).map_err(|error| error.to_string())?;
+        }
+        let (code, _, error) = format_command_run(&healthy, seed);
+        if code != 1 || texts(&healthy) != all {
+            return Err(format!("the next run does not finish the work under {seed:?}: exit {code}: {error}"));
+        }
+        Ok(())
+    });
+}
+
 /// Hello and a program of every form week 4 checks, beside the checkout's `std/`, under one seed's schedule: per
 /// file, its path, its diagnostics' codes and positions, and each function's lowering input, or the crash.
 fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
@@ -621,12 +709,13 @@ fn objects_bytes(results: Vec<Result<Object, backend::codegen_llvm::CodegenError
     results.into_iter().map(|result| result.map_err(|error| error.to_string())).collect()
 }
 
-/// The simulated files with the fault points the link step meets: each write and each rename fails with `ENOSPC` at
-/// `LINK_WRITE_ERROR_PER_MILLE`, drawn from the seed, and the first failing path, a rename's target, is kept for the
+/// The simulated files with the fault points a writing step meets: each write and each rename fails with `ENOSPC` at
+/// `per_mille`, drawn from the seed, and the first failing path, a rename's target, is kept for the
 /// test to check the error against.
 struct WriteFaultedFiles {
     files: Arc<dyn FileSystem>,
     random: Mutex<Random>,
+    per_mille: u16,
     failed: Mutex<Option<PathBuf>>,
 }
 
@@ -636,7 +725,7 @@ impl FileSystem for WriteFaultedFiles {
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        if self.random.lock().unwrap_or_else(PoisonError::into_inner).happens(LINK_WRITE_ERROR_PER_MILLE) {
+        if self.random.lock().unwrap_or_else(PoisonError::into_inner).happens(self.per_mille) {
             self.failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| path.to_path_buf());
             return Err(io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE));
         }
@@ -656,7 +745,7 @@ impl FileSystem for WriteFaultedFiles {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        if self.random.lock().unwrap_or_else(PoisonError::into_inner).happens(LINK_WRITE_ERROR_PER_MILLE) {
+        if self.random.lock().unwrap_or_else(PoisonError::into_inner).happens(self.per_mille) {
             self.failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| to.to_path_buf());
             return Err(io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE));
         }
@@ -715,6 +804,7 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
     let files = Arc::new(WriteFaultedFiles {
         files: simulated.files.clone(),
         random: Mutex::new(Random::from_seed(seed.stream(LINK_FAULT_STREAM))),
+        per_mille: LINK_WRITE_ERROR_PER_MILLE,
         failed: Mutex::new(None),
     });
     let platform = Platform {

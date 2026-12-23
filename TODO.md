@@ -117,7 +117,8 @@ examples/hello/main.nl`, prints `hello, world`.
 - `tests/diagnostics/` goldens: `N0001` can land now, `r145_runner_reads_every_golden` is open only for want of it;
   `N0003` to `N0007` with week 3's runner; `N0002`'s by P2, R-145, the runner rendering on a fault-free
   platform, so it needs a way to fail a read.
-- `nya format` itself at P1a, calling `format::format` and writing in place; R-004 and R-262 tick there.
+- R-004 ticks once `fuzz::model::first_light_case` lands, the one thing its 10k-seed gate test waits for; R-262 once the
+  checker's literal rules do.
 - `-completions` for bash, zsh and nushell from the command table, COMPILER_SPEC, Dependencies.
 - A panic in a `ThreadExecutor` worker prints through the default hook before `catch` reports it, since the hook's catch
   depth is per thread; the worker's job catch should count as a catch.
@@ -126,11 +127,11 @@ examples/hello/main.nl`, prints `hello, world`.
 - `RealEnvironment::variable` reads a variable that is not UTF-8 as absent; decide whether it should be an error, as
   `Environment::arguments` is.
 - The program generator, `crates/fuzz/src/generate.rs`, is judged today by the lexer, its own soundness walk,
-  `tests/fuzz/generate.rs`, and the parser: `tests/properties.rs` requires every program of `format_idempotent`'s 2 000
-  seeds to parse with no diagnostic and to format idempotently, and draws generated programs into `parse_lossless` (10
-  000 seeds), `parse_print_parse_equal` (2 000) and the mutated inputs of
-  `format_never_refuses_and_is_idempotent_on_any_input` (10 000). Still to add: those properties over 10k seeds of
-  `program_generate` alone. With the checker: `check` passes with no diagnostic, R-210's rule that a `let mut` from
+  `tests/fuzz/generate.rs`, and the parser: `tests/properties.rs` requires every program of `format_idempotent`'s 10 000
+  seeds to parse with no diagnostic and to format idempotently, through `nya format` too, and draws generated programs
+  into `parse_lossless` (10 000 seeds), `parse_print_parse_equal` (2 000) and the mutated inputs of
+  `format_never_refuses_and_is_idempotent_on_any_input` (10 000). Still to add: `parse_print_parse_equal` over 10k seeds
+  of `program_generate` alone. With the checker: `check` passes with no diagnostic, R-210's rule that a `let mut` from
   untyped literals states its type among them, and every expression's checked type is the tree's `type_index`, which
   retires the walk's `InferredLet`, `OperandTyped`, `PointerRead`, `Shift` and `LoopLimit` rules into the checker's
   verdict. With the interpreter and the two builds: the three run it alike, COMPILER_SPEC, Fuzzing. Before that
@@ -259,9 +260,17 @@ examples/hello/main.nl`, prints `hello, world`.
   `FileSystem::rename`, the lock over the link alone, `N0021` for a root without `main`, an untyped integer constant
   taking its place's type as a literal does, a chain folded as its `precedence` group associates and `N0022` for a
   second operator of a `.none` group; PROJECT_SPEC, Decisions.
+- 2026-12-23, `nya format` as a command: which files its paths reach, the replacing write, a difference under `+check`
+  as a `difference` event with no code, the exit codes and the counts; R-336, PROJECT_SPEC, Decisions.
 
 ## Questions
 
+- 2026-12-23, `nya format` of a file with syntax errors. COMPILER_SPEC, Failure modes 4, leaves the file unchanged and
+  names it, exit 1; PROJECT_SPEC's P1a text and the formatter's Decisions entry of 2026-12-22 say `nya format` never
+  refuses a file, a statement with an error kept as written and the rest formatted. Options: (a) the command leaves the
+  file, and the library formats around the error for the language server and the dump; (b) the command formats around
+  the error, writes the file, reports its diagnostics and exits 1. Recommended: (a), what the command does until this is
+  answered, the stricter text, since an edit beside an error can move what the error's recovery read.
 - The f-string hole's injection, R-402 and R-195. The grammar keeps a hole's content as raw text, and the only
   language to inject is `nya`, whose root takes a scope line and `const` declarations, so `f"hi {name + 1}"` would
   parse as `(source_file (ERROR ...))`; `editors/nvim/queries/nya/injections.scm` has no hole injection for now.
@@ -301,7 +310,10 @@ examples/hello/main.nl`, prints `hello, world`.
   whose only line break lies in its last item, a trailing block or function or a lone `.{ }` literal, keeps its first
   line and overflows into that item, `run(a, fn() {` ... `});`, R-004 amended to say so. Recommendation: (b), as rustfmt
   and most formatters lay out a trailing closure, since (a) indents every callback body twice; it changes R-004's text,
-  so it waits for the designer, and the formatter does (a) meanwhile.
+  so it waits for the designer, and the formatter does (a) meanwhile: `std/core.nl` is laid out so, its
+  `meta.precedence_groups(` with `.{` on the next line, one level deeper, while the examples of LANGUAGE_SPEC, among
+  them that literal and `thread.scope(fn[low, high](workers) -> ... {`, keep the opener on the call's line and change
+  under (a).
 
 
 - User templates at P1b. Three clauses of P1b's R-268 and R-271 show only through a template that splices an operand
@@ -1179,6 +1191,11 @@ examples/hello/main.nl`, prints `hello, world`.
   holds today.
 
 ## Last stop
+
+2026-12-23: landed `nya format` from `wip/p1a-format-command`: `crates/cli/src/format_command.rs`, in place, `+check`,
+directories and `-`; `FileSystem::replace` and standard input in `sim.rs`; the golden runner feeding `stdin:`;
+`format_idempotent` over 10 000 generated programs through the formatter and the command, and `format_command_schedules`
+under faulted reads and writes.
 
 2026-12-23: landed `wip/tree-sitter-loader`: the grammar's loader in `crates/nya_native`, `tree_sitter_parse` and the
 parser differential, week 2's "hand parser and tree-sitter agree on generated and mutated input". The disagreements it

@@ -4928,8 +4928,10 @@ const main := fn() {
 - [ ] **R-336** Every command writes its output in one of three forms, `-format human|short|json`: `human` on a
       terminal, `short` when stdout is not one, `json` on request. `json` is JSON lines on stdout, every object one
       event under one versioned envelope, `{"nya":1,"event":"test",...}`: `diagnostic`, R-140, `test`, `bench`, `fuzz`,
-      `watch`, R-018, `output`, `hole`, R-216, `stack`, R-054, `instances`, R-085, and `query`, R-340, and last exactly
-      one `summary` naming the command, its exit code, its counts, its time and the trust section of R-341. A `query`
+      `watch`, R-018, `output`, `difference`, `hole`, R-216, `stack`, R-054, `instances`, R-085, and `query`, R-340, and
+      last exactly one `summary` naming the command, its exit code, its counts, its time and the trust section of R-341.
+      A `difference` event names a file `nya format +check` finds unformatted, R-004, and the first place that would
+      change, `file`, `line` and `column`, `<file>:<line>:<column>: not formatted` in `short` and `human`. A `query`
       event carries one answer of `nya query`, its `kind` and its `answer`, a kind without an event of its own; a
       `callees` answer of an `@naked` function is an empty list, R-180. A finding of a test, a race or a leak, R-297, a
       deadlock, R-333, or no progress, R-314, is a `finding` object on the failing `test` event, `{kind, message,

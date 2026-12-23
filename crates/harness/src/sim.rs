@@ -4,9 +4,9 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
 use std::collections::BTreeMap;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::ops::Bound;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -135,6 +135,41 @@ pub trait FileSystem: Send + Sync {
     /// Moves the file at `from` to `to` in one step, replacing a file at `to` and creating `to`'s parent directories,
     /// so a reader of `to` meets the old file or the new one whole, never a part of either.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Gives the existing file at `path` the contents `bytes` in one step, so a failed or cut write leaves the file as
+    /// it was and a reader meets the old contents or the new ones whole: a hidden file beside it, renamed onto it. A
+    /// missing file is a `NotFound` error and is not created.
+    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let beside = path_beside(path, "")?;
+        if !self.exists(path) {
+            return Err(error_not_found(path));
+        }
+        let replaced = self.write(&beside, bytes).and_then(|()| self.rename(&beside, path));
+        if replaced.is_err() {
+            let _absent = self.remove_file(&beside);
+        }
+        replaced
+    }
+    /// The one absolute path of the existing entry that the absolute `path` reaches, without `.`, `..` and symbolic
+    /// links, so two paths of one file compare equal; a file system without links resolves the `..` alone, each after a
+    /// directory.
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        let mut resolved = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    self.read_dir(&resolved)?;
+                    resolved.pop();
+                }
+                _ => resolved.push(part),
+            }
+        }
+        if self.exists(&resolved) { Ok(resolved) } else { Err(error_not_found(path)) }
+    }
+    /// Whether the entry itself is a symbolic link, wherever it leads; a file system without links has none.
+    fn is_symlink(&self, _path: &Path) -> bool {
+        false
+    }
     /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a file system without fault
     /// points has nothing to reseed.
     fn fault_points_reseed(&self, _seed: Seed) {}
@@ -163,6 +198,14 @@ pub trait Watch: Send {
     /// The window in nanoseconds within which `notify-debouncer-full` folds a save's events into one change, 1 ms,
     /// R-016.
     fn window_ns(&self) -> u64;
+}
+
+/// The hidden path beside `path` that `FileSystem::replace` writes first, `.<name>.<unique>replace`.
+fn path_beside(path: &Path, unique: &str) -> io::Result<PathBuf> {
+    let Some(name) = path.file_name() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: names no file", path.display())));
+    };
+    Ok(path.with_file_name(format!(".{}.{unique}replace", name.to_string_lossy())))
 }
 
 /// Copies every file under `from_directory` of `from` to the same relative path under `to_directory` of `to`, an
@@ -213,12 +256,20 @@ pub trait Environment: Send + Sync {
 }
 
 pub trait Console: Send + Sync {
+    /// Writes to standard output, dropping a failure.
     fn output_write(&self, bytes: &[u8]);
+    /// Writes to standard output and reports a failure, for output that is the command's result, as `nya format -`'s
+    /// is. A pipe its reader closed is no failure: the reader has what it wanted.
+    fn output_write_checked(&self, bytes: &[u8]) -> io::Result<()> {
+        self.output_write(bytes);
+        Ok(())
+    }
     fn error_write(&self, bytes: &[u8]);
     fn output_is_terminal(&self) -> bool;
-    /// Reads standard input into `buffer`, `Ok(0)` at its end: what `nya lsp` reads its client's messages from.
+    /// Reads standard input into `buffer`, `Ok(0)` at its end: what `nya format -` formats and `nya lsp` reads its
+    /// client's messages from.
     fn input_read(&self, _buffer: &mut [u8]) -> io::Result<usize> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "not supported yet: P4"))
+        Err(io::Error::new(io::ErrorKind::Unsupported, "this console has no standard input"))
     }
 }
 
@@ -382,6 +433,34 @@ impl FileSystem for RealFileSystem {
         }
         std::fs::rename(from, to)
     }
+
+    /// Follows a symbolic link to the file it names, keeps the file's permissions and refuses a read-only one; the
+    /// file beside it is this call's alone.
+    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        static REPLACE_COUNT: AtomicU64 = AtomicU64::new(0);
+        let path = std::fs::canonicalize(path)?;
+        let permissions = std::fs::metadata(&path)?.permissions();
+        if permissions.readonly() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: read-only", path.display())));
+        }
+        let count = REPLACE_COUNT.fetch_add(1, Ordering::Relaxed);
+        let beside = path_beside(&path, &format!("{}.{count}.", std::process::id()))?;
+        let replaced = std::fs::write(&beside, bytes)
+            .and_then(|()| std::fs::set_permissions(&beside, permissions))
+            .and_then(|()| std::fs::rename(&beside, &path));
+        if replaced.is_err() {
+            let _absent = std::fs::remove_file(&beside);
+        }
+        replaced
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        std::fs::canonicalize(path)
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        path.is_symlink()
+    }
 }
 
 /// `Instant`, counted from the clock's creation.
@@ -454,7 +533,7 @@ impl Environment for RealEnvironment {
     }
 }
 
-/// The process's standard output and error; bytes written to a closed stream are dropped.
+/// The process's standard streams; bytes written to a closed stream are dropped.
 #[derive(Default)]
 pub struct RealConsole {}
 
@@ -466,9 +545,14 @@ impl RealConsole {
 
 impl Console for RealConsole {
     fn output_write(&self, bytes: &[u8]) {
+        let _written = self.output_write_checked(bytes);
+    }
+
+    fn output_write_checked(&self, bytes: &[u8]) -> io::Result<()> {
         let mut output = std::io::stdout().lock();
-        if output.write_all(bytes).is_ok() {
-            let _flushed = output.flush();
+        match output.write_all(bytes).and_then(|()| output.flush()) {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            result => result,
         }
     }
 
@@ -478,6 +562,10 @@ impl Console for RealConsole {
 
     fn output_is_terminal(&self) -> bool {
         std::io::stdout().is_terminal()
+    }
+
+    fn input_read(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        std::io::stdin().lock().read(buffer)
     }
 }
 
@@ -794,6 +882,18 @@ impl FileSystem for FailingReads {
         self.inner.rename(from, to)
     }
 
+    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.inner.replace(path, bytes)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.inner.canonicalize(path)
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.inner.is_symlink(path)
+    }
+
     fn fault_points_reseed(&self, seed: Seed) {
         self.inner.fault_points_reseed(seed);
     }
@@ -803,9 +903,12 @@ impl FileSystem for FailingReads {
 struct ConsoleBuffers {
     output: Vec<u8>,
     error: Vec<u8>,
+    input: Vec<u8>,
+    /// How much of `input` has been read.
+    input_position: usize,
 }
 
-/// Captured standard output and error, compared by the test.
+/// Captured standard output and error, compared by the test, and the standard input it gives, empty by default.
 #[derive(Default)]
 pub struct SimulatedConsole {
     buffers: Mutex<ConsoleBuffers>,
@@ -817,9 +920,9 @@ impl SimulatedConsole {
     }
 
     /// A console whose standard input holds `input`, which a command reading its input, `nya lsp`'s session or `nya
-    /// fmt -`, reads to its end.
-    pub fn with_input(_input: Vec<u8>) -> Self {
-        crate::not_supported("P2")
+    /// format -`, reads to its end.
+    pub fn with_input(input: Vec<u8>) -> Self {
+        Self { buffers: Mutex::new(ConsoleBuffers { input, ..ConsoleBuffers::default() }) }
     }
 
     pub fn output(&self) -> Vec<u8> {
@@ -842,6 +945,15 @@ impl Console for SimulatedConsole {
 
     fn output_is_terminal(&self) -> bool {
         false
+    }
+
+    fn input_read(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut buffers = lock(&self.buffers);
+        let rest = &buffers.input[buffers.input_position..];
+        let count = rest.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&rest[..count]);
+        buffers.input_position += count;
+        Ok(count)
     }
 }
 

@@ -188,7 +188,7 @@ fn format_stable(input: &[u8]) -> Result<(), String> {
 
 #[test]
 fn format_idempotent() {
-    let test = SeededTest { target: "properties", name: "format_idempotent", seeds_full: 2_000 };
+    let test = SeededTest { target: "properties", name: "format_idempotent", seeds_full: 10_000 };
     seeded_run(&test, |seed: Seed| {
         let input = program_generate(seed, &GenerateOptions::STANDARD).source;
         let tree = parse(&input, FileId(0), "main");
@@ -196,7 +196,13 @@ fn format_idempotent() {
         if !messages.is_empty() {
             return Err(format!("the generated program reports {messages:?}:\n{}", String::from_utf8_lossy(&input)));
         }
-        format_stable(&input)
+        format_stable(&input)?;
+        let (code, once) = format_once(&input);
+        let expected = format(&input, FileId(0), "main").map_err(|refusal| refusal.to_string())?;
+        if code != 0 || once != expected {
+            return Err(format!("nya format exits {code} or writes other than the formatter gives"));
+        }
+        Ok(())
     });
 }
 

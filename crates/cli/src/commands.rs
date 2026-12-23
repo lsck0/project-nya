@@ -208,7 +208,7 @@ pub const COMMANDS: &[Command] = &[
         exclusive: &[],
         program_arguments: false,
         hidden: false,
-        phase: Some("P1a"),
+        phase: None,
     },
     Command {
         name: "fix",

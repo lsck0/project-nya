@@ -29,14 +29,19 @@ fn assert_write_counts(source: &str) {
     }
 }
 
+/// The executable `$NYA_BIN` names.
+fn nya_path(platform: &Platform) -> String {
+    platform
+        .environment
+        .variable(NYA_BIN)
+        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which ./ci builds before the tests"))
+}
+
 /// Writes `source` as `target/cli/programs/<name>/main.nl` and runs it with `$NYA_BIN run -format json`.
 fn program_run(name: &str, source: &str) -> ProgramRun {
     assert_write_counts(source);
     let platform = Platform::real();
-    let nya = platform
-        .environment
-        .variable(NYA_BIN)
-        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which ./ci builds before the tests"));
+    let nya = nya_path(&platform);
     let path = Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
     let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();
@@ -364,4 +369,22 @@ fn r267_core_program_compiles_to_a_native_executable() {
     let run = program_run("r267_core", CORE);
     let expected = ProgramRun { code: Some(0), stdout: CORE_OUTPUT.to_owned(), summary_exit_code: Some(0) };
     assert_eq!(run, expected, "the core alone builds and runs natively");
+}
+
+/// `nya format -` whose standard output is a device that is always full exits 3 and says why.
+#[cfg(target_os = "linux")]
+#[test]
+fn format_of_standard_input_to_a_full_device_fails() {
+    let platform = Platform::real();
+    let nya = nya_path(&platform);
+    let command = ProcessCommand {
+        program: "sh".into(),
+        arguments: ["-c", "printf 'scope main;\n' | \"$0\" format - > /dev/full", &nya].map(str::to_owned).into(),
+        directory: None,
+        environment: Vec::new(),
+    };
+    let output = platform.processes.run(&command).expect("the shell starts");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.code, Some(3), "{error}");
+    assert!(error.contains("nya format: standard output was not written: "), "{error}");
 }

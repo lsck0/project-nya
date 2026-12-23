@@ -79,7 +79,7 @@ tests = ["tests/fuzz/main.rs"]
 [component.cli]                 # Line budgets: CLI and driver
 lines = 4500
 paths = ["crates/cli/src/lib.rs", "crates/cli/src/main.rs", "crates/cli/src/commands.rs", "crates/cli/src/queries.rs",
-         "crates/cli/src/bin/**"]
+         "crates/cli/src/format_command.rs", "crates/cli/src/bin/**"]
 [component.harness]             # Line budgets: harness
 lines = 4000
 paths = ["crates/harness/src/**"]

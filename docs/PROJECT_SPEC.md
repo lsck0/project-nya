@@ -172,6 +172,7 @@ crates/
                             `cli::language_server`, `nya lsp`'s entry over an `lsp_server::Connection`, R-005
     main.rs                 the nya CLI, R-001
     commands.rs             every command and Jai-style flag once: parsing, help and completions, R-001, R-178
+    format_command.rs       nya format's files: the walk, in place, +check and standard input, R-004
     queries.rs              the query table behind nya query, nya eval, nya doc and nya mcp, R-340, R-351
     runner.rs               the runner per target: qemu-user, qemu-system, Wine, adb, a headless browser, R-287
     bin/nya-sim.rs          the simulation driver, behind the `simulation` feature
@@ -5651,3 +5652,26 @@ confirmed it. Requirement ids point to where the rule lives now.
   Rejected: comparing acceptance alone (two trees of one text would pass), an outline read from the hand parser's words
   (the differential could not fail), and a skip wherever the source holds an open question's input (it would excuse
   every other disagreement beside it).
+- 2026-12-23, `nya format` as a command, decided by the agent under the principles of R-004, R-336, R-337 and R-015: a
+  path names a file or a directory; a directory is walked in path order for its `.nl` files, past `out/` and `vendor/`,
+  R-228, hidden entries and symbolic links, each of which a path may still name; no path is the current directory, and a
+  file reached twice, through `..` or a link too, is formatted once, under the path that reached it first. A path that
+  does not exist, the empty one among them, or is no source file, and `-` beside another path, are usage errors, exit 2,
+  every such path named and nothing written; a `.ni` or `.nc` file is one too until its phase, P5 and P8. Each file is
+  one job that reads, parses, formats and, when the text differs, writes. The write is `FileSystem::replace`, a hidden
+  file beside the target renamed onto it, so a failed write leaves the file as it was; the real one keeps the file's
+  mode, follows a link to its file and refuses a read-only file. A failed read is `N0002`, exit 1, a failed write exit
+  3, a formatter fault exit 4. `+check` writes nothing and names each file that differs in one `difference` event of
+  R-336 on standard output, `file`, `line` and `column` of the first differing byte, its `short` and `human` line
+  `<file>:<line>:<column>: not formatted`, exit 1: a difference is no diagnostic, so it takes no code. Not decided here,
+  a file with a syntax error: COMPILER_SPEC, Failure modes 4, has it left unchanged and named, exit 1, while the P1a
+  text of Phases, "`nya format` never refuses a file", and the formatter's entry of 2026-12-22, which rejects refusing
+  such a file, have the rest of it formatted; the command follows Failure modes 4 until the designer answers the
+  question in `TODO.md`. The summary counts `errors`, `warnings` and `changed`, the files written or, under `+check`, to
+  be written. `-` writes the formatted text alone to standard output, an `output` event in `json`, and only diagnostics
+  for a source with errors; messages name it `<stdin>`, and output that does not write is exit 3, a pipe its reader
+  closed excepted. `std/core.nl`'s precedence literal is laid out as R-004 breaks a list, one item per line. Rejected:
+  writing in place through `write` (a full disk leaves half a file), a new code for a difference (a code names what is
+  wrong with a program), and a difference as a plain line on standard error (a `json` reader would learn how many files
+  differ, never which).
+

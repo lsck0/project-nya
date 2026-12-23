@@ -190,6 +190,7 @@ fn every_event_kind_matches_the_schema() {
         &["version", "-format", "json"],
         &["check", SOURCE_PATH, "-compiler_dump", "tokens", "-format", "json"],
         &["check", "/project/other.nl", "-format", "json"],
+        &["format", "+check", "/project/unformatted.nl", "-format", "json"],
         &["frobnicate", "-format", "json"],
         &["run", HELLO_PATH, "-format", "json"],
     ];
@@ -199,10 +200,12 @@ fn every_event_kind_matches_the_schema() {
         if line[0] == "run" {
             platform.files.write(Path::new(HELLO_PATH), HELLO_SOURCE).expect("the copy of hello writes");
         } else {
-            platform
-                .files
-                .write(Path::new("/project/other.nl"), b"const x := 1;\n")
-                .expect("the simulated file system writes");
+            for (path, text) in
+                [("other.nl", "const x := 1;\n"), ("unformatted.nl", "scope unformatted;\nconst x:=1;\n")]
+            {
+                let path = Path::new("/project").join(path);
+                platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
+            }
         }
         cli::run(&arguments(line), &platform);
         for event in json_events(&console) {

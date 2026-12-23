@@ -42,6 +42,7 @@ pub struct EventKind {
 /// The schema of R-336, one row per event kind that has landed.
 pub const EVENT_KINDS: &[EventKind] = &[
     EventKind { name: "diagnostic", fields: &["severity", "code", "message", "spans", "notes", "edits", "source"] },
+    EventKind { name: "difference", fields: &["file", "line", "column"] },
     EventKind { name: "dump", fields: &["stage"] },
     EventKind { name: "output", fields: &["stream", "text"] },
     EventKind { name: "version", fields: &["commit", "dirty", "built", "mode"] },
