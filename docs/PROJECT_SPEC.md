@@ -6764,16 +6764,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   name for a value, `destroy()` for the pool; the trap of kind `assert` where both copies of a walk of a handle pool
   move on or end, R-187, since two would give one slot back twice; and, as a consequence of an adapter's `end`, that
   `return tail` inside a `for` over an adapter of `std/iter` that holds another walk is an error even over a plain
-  slice, while `iter.reverse`, `iter.chunks` and `iter.windows`, which hold none, allow it. The cost at compile time is
-  not measured yet. Every `for` expands to one statement more, also where it does nothing. P1b's expansion gate,
-  `benches/compile_body`, measures `for` apart; the statement lands with R-194 at P6 and is held against that number,
-  and if it costs too much it is written only once the walk's type is known. Phases stay: R-194 and R-231 at P6, R-187
-  at P9; R-390, P3, gets that rule at P6. The golden case `s12_handle_pool_destroy_during_walk`, P9, calls
-  `enemies.free(id)` in place of `enemies.destroy(id)` and keeps its output; new: `s12_walk_end_runs_on_every_exit`,
-  `s12_tail_inside_for_run`, `s12_tail_inside_for_over_walk_with_end_error` and
-  `s12_handle_pool_free_then_break_reuses_slot`. No frozen hash changes. Rejected: at most 16 waiting slots and a forced
-  reuse (a full pool of 4 would refuse the next `insert` for good after a `break`), and a closure given to the pool,
-  `pool.each(fn ...)` (a `break` or `return` cannot leave it).
+  slice, while `iter.reverse`, `iter.chunks` and `iter.windows`, which hold none, allow it. The cost at compile time,
+  measured on 2026-12-23 on `wip/p1b-expand`: a template cannot tell whether a walk has an `end`, so every `for` expands
+  to one statement more, `defer walk_end`, also where it does nothing, which raises the instruction counts of the
+  `expand` bench by 0.64 %, of `expand_nested` by 1.49 % and of `check` by 0.19 %. It needs P3's `defer`, so
+  `std/core.nl` does not write it before P6. P1b's expansion gate, `benches/compile_body`, measures `for` apart; the
+  statement lands with R-194 at P6 and is held against that number, and if it costs too much it is written only once the
+  walk's type is known. Phases stay: R-194 and R-231 at P6, R-187 at P9; R-390, P3, gets that rule at P6. The golden
+  case `s12_handle_pool_destroy_during_walk`, P9, calls `enemies.free(id)` in place of `enemies.destroy(id)` and keeps
+  its output; new: `s12_walk_end_runs_on_every_exit`, `s12_tail_inside_for_run`,
+  `s12_tail_inside_for_over_walk_with_end_error` and `s12_handle_pool_free_then_break_reuses_slot`. No frozen hash
+  changes. Rejected: at most 16 waiting slots and a forced reuse (a full pool of 4 would refuse the next `insert` for
+  good after a `break`), and a closure given to the pool, `pool.each(fn ...)` (a `break` or `return` cannot leave it).
 - 2026-12-23, the allocator of a new thread, decided by the designer: a thread gets an arena of its own as
   `context.allocator`, `join` hands it to the thread that joins, and sharing one is asked for by name. R-200, R-250,
   R-188; P9 as before, with the per-thread split. Reverses S1, K9's clause that `context.for_thread` gives a thread its
