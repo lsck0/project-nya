@@ -977,7 +977,8 @@ fn extracts_narrow_exchange(remark: &str, function: &str, triple: &str) -> bool 
     if !triple.starts_with("wasm64") || !is_narrow || !after.contains(", 0") {
         return false;
     }
-    // The pass that writes the exchange as a loop renames the pair in the remark, so its name is read in the text.
+    // The pass that writes the exchange as a load, a compare and a store renames the pair in the remark, so its name is
+    // read in the text.
     let name = before.rsplit(' ').next().unwrap_or_default();
     let Some((_, pair)) = definition(function, name).and_then(|line| line.rsplit_once("} ")) else { return false };
     let pair = pair.split(',').next().unwrap_or_default();
@@ -991,10 +992,12 @@ fn builds_exchange_pair(remark: &str, function: &str, triple: &str) -> bool {
     triple.starts_with("wasm64") && is_pair && function.contains("cmpxchg ") && !function.contains("insertvalue ")
 }
 
-/// Whether `remark` names a call whose callee LLVM folded to an offset from a global, which `wasm64` selects none of.
+/// Whether `remark` names a call whose callee, the operand before the argument list, LLVM folded to an offset from a
+/// global, which `wasm64` selects none of.
 fn calls_folded_address(remark: &str, triple: &str) -> bool {
-    triple.starts_with("wasm64")
-        && remark.split_once("missed call:").is_some_and(|(_, call)| call.contains(" getelementptr ("))
+    let Some((_, call)) = remark.split_once("missed call:") else { return false };
+    let is_folded = call.split_once('(').is_some_and(|(callee, _)| callee.ends_with(" getelementptr "));
+    triple.starts_with("wasm64") && is_folded
 }
 
 /// The triples FastISel selects for whose every argument it can lower, each with the integers it passes in registers;

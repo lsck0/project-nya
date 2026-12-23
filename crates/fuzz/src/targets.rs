@@ -1388,6 +1388,7 @@ mod tests {
         let payload = std::panic::catch_unwind(|| modules_verify(vec![Arc::new(rejected)], host, "a broken module"))
             .expect_err("the verifier rejects a function without its terminator");
         let message = harness::sim::panic_message(payload.as_ref()).unwrap_or_default();
-        assert!(message.starts_with("code generation failed on a broken module: "), "{message}");
+        let expected = format!("code generation for {} failed on a broken module: ", host.name);
+        assert!(message.starts_with(&expected), "{message}");
     }
 }
