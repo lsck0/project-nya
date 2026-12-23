@@ -7046,3 +7046,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   a tag that makes a parent's flag global (every one is), defaults that depend on other flags (code and `cli.invalid`),
   ranges of values per use and value terminators (the end of a flag's words becomes a guess), abbreviated commands and
   values (R-178), and help templates.
+- 2026-12-23, what `std/check` reads of a body, decided by the agent, under the principles of R-244 and R-391.
+  COMPILER_SPEC, Intrinsics, R-244, P7 with the checks: `meta.Expression.origin` and `meta.Body.stores` tell whose
+  memory a function writes, without which `#pure` could neither let it fill a local list nor refuse a write through a
+  pointer it was given; `meta.Use.field`, `meta.names_bound` and `meta.Written.reads_expected` keep an edit of `nya fix`
+  from changing what the text means. The results that `std/meta` declares as structs get a row of their own, `meta.Use`
+  moving there from the handles. No golden case changes; the golden cases of R-391 and R-138 hold it. Rejected:
+  `meta.is_bound(scope, name)` (one walk of the file for each name asked).
+- 2026-12-23, the engine's platform modules by their paths, decided by the agent, under the principles of R-130 and
+  R-021: `engine/window`, `engine/audio` and `engine/gpu`, as the tree names them, in place of "window, sound and GPU
+  device modules", since a grant names a path. R-130, P12. No golden case changes.

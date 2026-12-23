@@ -4451,7 +4451,11 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       and callees, R-160, are read only from `@check` functions, R-246, tag checks, R-175, and message handlers, R-260,
       never from code a constant's type depends on, so a body edit never changes a signature. The tree reads as
       `statements` and `expressions`, the latter every expression of the body in source order, each a `meta.Expression`
-      with `type`, `span`, `callee`, a `?meta.Declaration`, and `converted_to`, a `?type`.
+      with `type`, `span`, `callee`, a `?meta.Declaration`, `converted_to`, a `?type`, and `origin`, which says whose
+      memory a place lies in or a pointer leads to: `own`, a local of the function or what an allocator gave it;
+      `handed`, what a `*mut` or a `Slice(*mut T)` among its parameters leads to; or `foreign`, anything else. `stores`
+      lists the places the body writes to, so that `#pure`, R-391, lets a function fill a list of its own and refuses
+      one that writes through a `*T` it was given. What a `@trace` adds is no part of the tree.
 - [ ] **R-251** A `name: meta.Expression` parameter receives its argument's typed tree, R-244, beside its value,
       computed at the call as usual, and `meta.value(T, expression)` reads the value; a function that does not return
       `meta.Code` never splices the tree; a `$` splice of its tree in such a function is one error at the `$`, R-142,
@@ -5978,31 +5982,31 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       (`context.input` and `context.output`), carrying standard input, output and error whether or not they are a
       terminal, so a module that calls `io.print`, `io.println`, `io.eprint`, `io.eprintln` or `io.input()` reaches it
       through `std/io` and is granted it, `std/jit`, R-182, `std/mmio`, R-181, and `std/web`, the DOM and page storage
-      on `wasm64-web`, R-285. The engine, which ships beside `std`, adds its window, sound and GPU device modules to the
-      list in P12, a grant naming each by its path, `"engine/window"`, R-021; `std/gpu`, the shader compiler of R-090 to
-      R-096, has no effect and needs no grant. `std/os/*` is reachable only from them. A grant names only these and C
-      libraries, each as `"c/<library>"`, `build.grant(builder, "src/db", .{ "c/sqlcipher" })`, the effect of a
-      program's own `@c_import`s of that library, R-057, and of its calls into a shipped one, R-403, `"c/sdl"` for
-      `scope "sdl"`. The platform modules are the only `std` modules that reach `@c_import`, `asm` or an intrinsic with
-      an effect, R-247, but for `std/crypto`, which reaches `monocypher` and `tomcrypt`, needs no grant and asks none of
-      its callers, the one exception, which `std/check` holds by name; the shipped bindings are no `std` modules. A
-      grant covers the modules under its path, the longest path winning. A pure module, one granted no platform module,
-      that calls an effect table of the context, R-224, or reaches a platform module through its imports, R-248, is a
-      compile error. So is a module that reaches an `@c_import` of a library its grant does not name as `"c/<library>"`,
-      R-057, a pure module among them, and a module that calls the effect table of a platform module its grant does not
-      name, `context.clock.now()` in a module granted only `std/file`: each table belongs to the platform module this
-      list pairs it with, `context.files` to `std/file`, `context.network` to `std/net`, `context.clock` to `std/clock`,
-      `context.entropy` to `std/entropy`, `context.threads` to `std/thread`, `context.processes` to `std/process`, and
-      `context.input` and `context.output` to `std/terminal`, and to the engine's window and sound modules beside it.
-      "The core never touches the disk" is an import rule. That it needs nothing more is the acceptance test of R-246,
-      R-247 and R-248. A module granted nothing, `build.grant(builder, "src/simulation", .{})`, is pure, and so is a
-      module no grant covers: least authority by default, with a warning naming the closest grant. The earlier glyphs
-      Design's `build.module_mark_pure` is dropped, an empty grant being the one form. A grant error's primary span is
-      the offending expression from its first byte: an import a grant does not allow, `std/os/*` from a module that is
-      not a platform module among them, at its `scope` word; a call of an effect table, `context.clock.now()`, at the
-      call; a grant naming what no grant may name at its string literal; and a call of an `@c_import` function whose
-      library the module's grant lacks at that call, the `build.nl` grant a secondary span, with a certain fix adding
-      the library to it, R-057, R-141.
+      on `wasm64-web`, R-285. The engine, which ships beside `std`, adds `engine/window`, `engine/audio` and
+      `engine/gpu` to the list in P12, each with every scope under its path, a grant naming them so, `"engine/window"`,
+      R-021; `std/gpu`, the shader compiler of R-090 to R-096, has no effect and needs no grant. `std/os/*` is reachable
+      only from them. A grant names only these and C libraries, each as `"c/<library>"`, `build.grant(builder, "src/db",
+      .{ "c/sqlcipher" })`, the effect of a program's own `@c_import`s of that library, R-057, and of its calls into a
+      shipped one, R-403, `"c/sdl"` for `scope "sdl"`. The platform modules are the only `std` modules that reach
+      `@c_import`, `asm` or an intrinsic with an effect, R-247, but for `std/crypto`, which reaches `monocypher` and
+      `tomcrypt`, needs no grant and asks none of its callers, the one exception, which `std/check` holds by name; the
+      shipped bindings are no `std` modules. A grant covers the modules under its path, the longest path winning. A pure
+      module, one granted no platform module, that calls an effect table of the context, R-224, or reaches a platform
+      module through its imports, R-248, is a compile error. So is a module that reaches an `@c_import` of a library its
+      grant does not name as `"c/<library>"`, R-057, a pure module among them, and a module that calls the effect table
+      of a platform module its grant does not name, `context.clock.now()` in a module granted only `std/file`: each
+      table belongs to the platform module this list pairs it with, `context.files` to `std/file`, `context.network` to
+      `std/net`, `context.clock` to `std/clock`, `context.entropy` to `std/entropy`, `context.threads` to `std/thread`,
+      `context.processes` to `std/process`, and `context.input` and `context.output` to `std/terminal`, and to
+      `engine/window` and `engine/audio` beside it. "The core never touches the disk" is an import rule. That it needs
+      nothing more is the acceptance test of R-246, R-247 and R-248. A module granted nothing, `build.grant(builder,
+      "src/simulation", .{})`, is pure, and so is a module no grant covers: least authority by default, with a warning
+      naming the closest grant. The earlier glyphs Design's `build.module_mark_pure` is dropped, an empty grant being
+      the one form. A grant error's primary span is the offending expression from its first byte: an import a grant does
+      not allow, `std/os/*` from a module that is not a platform module among them, at its `scope` word; a call of an
+      effect table, `context.clock.now()`, at the call; a grant naming what no grant may name at its string literal; and
+      a call of an `@c_import` function whose library the module's grant lacks at that call, the `build.nl` grant a
+      secondary span, with a certain fix adding the library to it, R-057, R-141.
 
 - [ ] ~~**R-131** `build.nl` substitutes one module for another with the same exports.~~ Replaced by R-224: the real and
       the simulated platform are two effect tables in the context, swapped by `with`.
