@@ -26,18 +26,18 @@ const UNMEASURED_AT_ZERO: &str = "instructions";
 
 // -------------------------------------------------------------------------------------------------------------- git
 
-/// Git's output. It takes no lock it can do without: a `git status` that refreshes the index looks to
-/// `crates/nya/build.rs` like a change of the tree, and `nya` links again.
-pub fn git(arguments: &[&str], directory: &Path) -> Result<String, Failures> {
+/// Git's output, a failure under the name of the step that asks. It takes no lock it can do without: a `git status`
+/// that refreshes the index looks to `crates/nya/build.rs` like a change of the tree, and `nya` links again.
+pub fn git(step: &str, arguments: &[&str], directory: &Path) -> Result<String, Failures> {
     let output = Command::new("git")
         .arg("--no-optional-locks")
         .args(arguments)
         .current_dir(directory)
         .output()
-        .map_err(|error| Failures::one("parent", "git", error))?;
+        .map_err(|error| Failures::one(step, "git", error))?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or_default().to_owned();
-        return Err(Failures::one("parent", format!("git_{}", arguments.first().unwrap_or(&"")), message));
+        return Err(Failures::one(step, format!("git_{}", arguments.first().unwrap_or(&"")), message));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -63,61 +63,63 @@ pub const REMOTE_MISSING_LINE: &str =
 /// yet added, leaves the last commit in the change, since `HEAD` would hold every committed file against itself. A
 /// history that cannot say what landed is an error, never a skip: a shallow clone, a remote never fetched, two
 /// histories that share no commit.
-pub fn parent_commit(root: &Path) -> Result<Parent, Failures> {
-    if git(&["rev-parse", "--is-shallow-repository"], root)?.trim() != "false" {
+pub fn parent_commit(step: &str, root: &Path) -> Result<Parent, Failures> {
+    if git(step, &["rev-parse", "--is-shallow-repository"], root)?.trim() != "false" {
         let message = "a shallow clone holds no history to judge the change by; run git fetch --unshallow";
-        return Err(Failures::one("parent", "git", message));
+        return Err(Failures::one(step, "git", message));
     }
-    let landed = commit_resolve(root, LANDED_REF)?;
-    if landed.is_none() && !git(&["remote"], root)?.trim().is_empty() {
-        return Err(Failures::one("parent", LANDED_REF, "is missing beside a remote; run git fetch origin"));
+    let landed = commit_resolve(step, root, LANDED_REF)?;
+    if landed.is_none() && !git(step, &["remote"], root)?.trim().is_empty() {
+        return Err(Failures::one(step, LANDED_REF, "is missing beside a remote; run git fetch origin"));
     }
     let remote_missing = landed.is_none();
-    if let (Some(landed), Some(head)) = (landed, commit_resolve(root, "HEAD")?) {
-        let left = merge_base(root, &landed, &head)?;
+    if let (Some(landed), Some(head)) = (landed, commit_resolve(step, root, "HEAD")?) {
+        let left = merge_base(step, root, &landed, &head)?;
         if left != head {
             return Ok(Parent { commit: Some(left), remote_missing });
         }
     }
-    let dirty = !git(&["status", "--porcelain", "--untracked-files=no"], root)?.trim().is_empty();
-    Ok(Parent { commit: commit_resolve(root, if dirty { "HEAD" } else { "HEAD^" })?, remote_missing })
+    let dirty = !git(step, &["status", "--porcelain", "--untracked-files=no"], root)?.trim().is_empty();
+    Ok(Parent { commit: commit_resolve(step, root, if dirty { "HEAD" } else { "HEAD^" })?, remote_missing })
 }
 
 /// The last commit both hold; git says nothing when there is none.
-fn merge_base(root: &Path, landed: &str, head: &str) -> Result<String, Failures> {
+fn merge_base(step: &str, root: &Path, landed: &str, head: &str) -> Result<String, Failures> {
     let output = Command::new("git")
         .args(["merge-base", landed, head])
         .current_dir(root)
         .output()
-        .map_err(|error| Failures::one("parent", "git", error))?;
+        .map_err(|error| Failures::one(step, "git", error))?;
     match output.status.code() {
         Some(0) => Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
-        Some(1) => Err(Failures::one("parent", LANDED_REF, "shares no commit with HEAD; fetch the full history")),
-        _ => Err(Failures::one("parent", "git_merge-base", String::from_utf8_lossy(&output.stderr).trim())),
+        Some(1) => Err(Failures::one(step, LANDED_REF, "shares no commit with HEAD; fetch the full history")),
+        _ => Err(Failures::one(step, "git_merge-base", String::from_utf8_lossy(&output.stderr).trim())),
     }
 }
 
-fn commit_resolve(root: &Path, revision: &str) -> Result<Option<String>, Failures> {
+fn commit_resolve(step: &str, root: &Path, revision: &str) -> Result<Option<String>, Failures> {
     let output = Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")])
         .current_dir(root)
         .output()
-        .map_err(|error| Failures::one("parent", "git", error))?;
+        .map_err(|error| Failures::one(step, "git", error))?;
     Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
 }
 
 /// The text of `path` at `commit`, `None` when the commit does not hold it.
-pub fn file_at(root: &Path, commit: &str, path: &str) -> Result<Option<String>, Failures> {
-    if git(&["ls-tree", "--name-only", commit, "--", path], root)?.trim().is_empty() {
+pub fn file_at(step: &str, root: &Path, commit: &str, path: &str) -> Result<Option<String>, Failures> {
+    if git(step, &["ls-tree", "--name-only", commit, "--", path], root)?.trim().is_empty() {
         return Ok(None);
     }
-    git(&["show", &format!("{commit}:{path}")], root).map(Some)
+    git(step, &["show", &format!("{commit}:{path}")], root).map(Some)
 }
 
 // ----------------------------------------------------------------------------------------------------------- change
 
 /// The change against its parent commit.
 pub struct Change {
+    /// The step that judges it, which its failures name.
+    step: String,
     /// The parent's full id, `None` when the change's commit has none.
     pub parent: Option<String>,
     /// What the working tree is judged against: the parent, or `HEAD` where the trunk's remote holds it, since what
@@ -134,12 +136,12 @@ struct Step {
     after: Option<String>,
 }
 
-/// The unlanded commits, oldest first, and the edits, each against each of its parents: a merge that keeps one side takes back what
-/// the other tightened.
-fn steps_list(root: &Path, parent: &str, head: &str) -> Result<Vec<Step>, Failures> {
+/// The unlanded commits, oldest first, and the edits, each against each of its parents: a merge that keeps one side
+/// takes back what the other tightened.
+fn steps_list(step: &str, root: &Path, parent: &str, head: &str) -> Result<Vec<Step>, Failures> {
     let mut steps = Vec::new();
     let arguments = ["rev-list", "--reverse", "--topo-order", "--parents", head, &format!("^{parent}")];
-    for line in git(&arguments, root)?.lines() {
+    for line in git(step, &arguments, root)?.lines() {
         let mut ids = line.split(' ').map(str::to_owned);
         let after = ids.next();
         steps.extend(ids.map(|before| Step { before, after: after.clone() }));
@@ -151,67 +153,71 @@ fn steps_list(root: &Path, parent: &str, head: &str) -> Result<Vec<Step>, Failur
 impl Change {
     /// Takes `--parent <sha|none>` out of `arguments` and gives the change against it, resolving the parent when the
     /// line does not name it, with the arguments left.
-    pub fn take(command: &str, arguments: &[String], root: &Path) -> Result<(Self, Vec<String>), Failures> {
+    pub fn take(step: &str, arguments: &[String], root: &Path) -> Result<(Self, Vec<String>), Failures> {
         let mut rest = arguments.to_vec();
         let Some(index) = rest.iter().position(|argument| argument == "--parent") else {
-            let parent = parent_commit(root)?;
+            let parent = parent_commit(step, root)?;
             if parent.remote_missing {
                 line_print(REMOTE_MISSING_LINE);
             }
-            return Ok((Self::against(parent.commit, root)?, rest));
+            return Ok((Self::against(step, parent.commit, root)?, rest));
         };
         let named: Vec<String> = rest.drain(index..(index + 2).min(rest.len())).collect();
         let [_, revision] = named.as_slice() else {
-            return Err(Failures::one("xtask", command, "--parent needs a commit or none"));
+            return Err(Failures::one("xtask", step, "--parent needs a commit or none"));
         };
         if revision == PARENT_NONE {
-            return Ok((Self::against(None, root)?, rest));
+            return Ok((Self::against(step, None, root)?, rest));
         }
-        let parent = commit_resolve(root, revision)?
-            .ok_or_else(|| Failures::one("xtask", command, format!("--parent {revision} is no commit")))?;
-        Ok((Self::against(Some(parent), root)?, rest))
+        let parent = commit_resolve(step, root, revision)?
+            .ok_or_else(|| Failures::one("xtask", step, format!("--parent {revision} is no commit")))?;
+        Ok((Self::against(step, Some(parent), root)?, rest))
     }
 
-    fn against(parent: Option<String>, root: &Path) -> Result<Self, Failures> {
-        let head = commit_resolve(root, "HEAD")?;
-        let landed = match (commit_resolve(root, LANDED_REF)?, &head) {
-            (Some(landed), Some(head)) => merge_base(root, &landed, head)? == *head,
+    fn against(step: &str, parent: Option<String>, root: &Path) -> Result<Self, Failures> {
+        let head = commit_resolve(step, root, "HEAD")?;
+        let landed = match (commit_resolve(step, root, LANDED_REF)?, &head) {
+            (Some(landed), Some(head)) => merge_base(step, root, &landed, head)? == *head,
             _ => false,
         };
         let base = if landed { head.clone() } else { parent.clone() };
         let steps = match (&base, &head) {
-            (Some(base), Some(head)) if base != head => steps_list(root, base, head)?,
+            (Some(base), Some(head)) if base != head => steps_list(step, root, base, head)?,
             _ => Vec::new(),
         };
-        Ok(Self { parent, base, landed, steps })
+        Ok(Self { step: step.to_owned(), parent, base, landed, steps })
     }
 
     /// Runs `check` over the texts of `paths` before and after, a missing file an empty text, and whether the dated
     /// Decisions entries added between the two name a word. The whole change, its base against the working tree as its
     /// files stand, is judged always. Each unlanded commit and the edits are judged beside it, by their own entries and
-    /// those of the commits before, only for what a later one hides from the whole: a gate test frozen in one and rewritten in
-    /// the next is new to both. A failure of the whole is said once, without its commit. Gives whether nothing differs
-    /// from the trunk's remote, so that nothing was judged.
+    /// those of the commits before, only for what a later one hides from the whole: a gate test frozen in one and
+    /// rewritten in the next is new to both. A failure of the whole is said once, without its commit. Gives whether
+    /// nothing differs from the trunk's remote, so that nothing was judged.
     pub fn check(
         &self,
         root: &Path,
         paths: &[&str],
         check: impl Fn(&[String], &[String], &dyn Fn(&str) -> bool) -> Result<(), Failures>,
     ) -> Result<bool, Failures> {
+        let step = self.step.as_str();
         let Some(base) = &self.base else { return Ok(false) };
         let texts = |revision: Option<&str>| -> Result<Vec<String>, Failures> {
-            paths.iter().map(|path| Ok(text_at(root, revision, path)?.unwrap_or_default())).collect()
+            paths.iter().map(|path| Ok(text_at(step, root, revision, path)?.unwrap_or_default())).collect()
         };
-        let decided = Decisions::between(root, base, None)?;
+        let decided = Decisions::between(step, root, base, None)?;
         let (before, after) = (texts(Some(base))?, texts(None)?);
-        if self.landed && before == after && git(&["status", "--porcelain", "--untracked-files=no"], root)?.is_empty() {
+        if self.landed
+            && before == after
+            && git(step, &["status", "--porcelain", "--untracked-files=no"], root)?.is_empty()
+        {
             return Ok(true);
         }
         let mut failures = check(&before, &after, &|name| decided.names(name)).err().unwrap_or_default();
         let whole = failures.lines.clone();
         let mut earlier = Vec::new();
         for Step { before, after } in &self.steps {
-            earlier.push(Decisions::between(root, before, after.as_deref())?);
+            earlier.push(Decisions::between(step, root, before, after.as_deref())?);
             let (texts_before, texts_after) = (texts(Some(before))?, texts(after.as_deref())?);
             if texts_before == texts_after {
                 continue;
@@ -227,9 +233,9 @@ impl Change {
 }
 
 /// The text of `path` at the revision, or in the working tree without one.
-fn text_at(root: &Path, revision: Option<&str>, path: &str) -> Result<Option<String>, Failures> {
+fn text_at(step: &str, root: &Path, revision: Option<&str>, path: &str) -> Result<Option<String>, Failures> {
     if let Some(revision) = revision {
-        return file_at(root, revision, path);
+        return file_at(step, root, revision, path);
     }
     match std::fs::read_to_string(root.join(path)) {
         Ok(text) => Ok(Some(text)),
@@ -262,12 +268,12 @@ struct Decisions {
 
 impl Decisions {
     /// Between a commit and another, or the working tree without one.
-    fn between(root: &Path, before: &str, after: Option<&str>) -> Result<Self, Failures> {
+    fn between(step: &str, root: &Path, before: &str, after: Option<&str>) -> Result<Self, Failures> {
         // Every line of the file as context, so that an added line shows the entry it stands in.
         let options = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=1000000000", before];
         let path = ["--", PROJECT_SPEC_PATH];
         let arguments: Vec<&str> = options.into_iter().chain(after).chain(path).collect();
-        git(&arguments, root).map(|diff| Self::parse(&diff))
+        git(step, &arguments, root).map(|diff| Self::parse(&diff))
     }
 
     /// An entry is a line `- YYYY-MM-DD, ...` with the lines indented under it.
@@ -409,7 +415,7 @@ pub mod scratch {
         pub fn commit(&self, message: &str) -> String {
             self.git(&["add", "--all"]);
             self.git(&["commit", "--quiet", "--message", message]);
-            git(&["rev-parse", "HEAD"], &self.0).map(|sha| sha.trim().to_owned()).unwrap_or_default()
+            git("parent", &["rev-parse", "HEAD"], &self.0).map(|sha| sha.trim().to_owned()).unwrap_or_default()
         }
     }
 
@@ -519,7 +525,7 @@ mod tests {
 
     /// The parent, a failure its message.
     fn parent(root: &Path) -> Result<Option<String>, String> {
-        parent_commit(root).map(|parent| parent.commit).map_err(|failures| failures.lines.join("\n"))
+        parent_commit("parent", root).map(|parent| parent.commit).map_err(|failures| failures.lines.join("\n"))
     }
 
     #[test]
@@ -535,8 +541,8 @@ mod tests {
         assert_eq!(parent(root), Ok(Some(first.clone())), "a clean tree has HEAD^ as its parent");
         write(root, "stray", "1\n");
         assert_eq!(parent(root), Ok(Some(first.clone())), "a stray file is not the change, the commit is");
-        assert!(matches!(file_at(root, &first, "file").as_ref().map(Option::as_deref), Ok(Some("1\n"))));
-        assert!(matches!(file_at(root, &first, "absent"), Ok(None)));
+        assert!(matches!(file_at("parent", root, &first, "file").as_ref().map(Option::as_deref), Ok(Some("1\n"))));
+        assert!(matches!(file_at("parent", root, &first, "absent"), Ok(None)));
         assert!(parent(&root.join("absent")).is_err(), "git fails outside a tree");
     }
 
@@ -559,6 +565,24 @@ mod tests {
         assert!(index() != before, "git status alone writes it");
     }
 
+    #[test]
+    fn a_git_failure_names_the_step_that_asked() {
+        let root = std::env::temp_dir().join(format!("nya-xtask-no-repository-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("the directory is made");
+        // No repository above the directory answers for it either.
+        std::fs::write(root.join(".git"), "gitdir: absent\n").expect("the file is written");
+        for step in ["lines", "budgets", "hash", "parent"] {
+            let Err(failures) = Change::take(step, &[], &root) else { panic!("{step} has a repository") };
+            let start = format!("ci: FAIL {step} git_rev-parse ");
+            assert!(failures.lines[0].starts_with(&start), "{:?}", failures.lines);
+        }
+        for step in ["trace", "ci"] {
+            let Err(failures) = git(step, &["ls-files"], &root) else { panic!("{step} has a repository") };
+            assert!(failures.lines[0].starts_with(&format!("ci: FAIL {step} git_ls-files ")), "{:?}", failures.lines);
+        }
+        std::fs::remove_dir_all(&root).expect("the directory is removed");
+    }
+
     /// A history that does not say what landed ends the run; a repository without a remote says what it leaves out.
     #[test]
     fn parent_commit_fails_where_the_history_cannot_say_what_landed() {
@@ -566,12 +590,12 @@ mod tests {
         let root = &scratch.0;
         write(root, "file", "1\n");
         scratch.commit("first");
-        assert!(matches!(parent_commit(root), Ok(Parent { remote_missing: true, .. })));
+        assert!(matches!(parent_commit("parent", root), Ok(Parent { remote_missing: true, .. })));
         scratch.git(&["remote", "add", "origin", "."]);
         let missing = "ci: FAIL parent refs/remotes/origin/master is missing beside a remote; run git fetch origin";
         assert_eq!(parent(root), Err(missing.to_owned()));
         scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
-        assert!(matches!(parent_commit(root), Ok(Parent { remote_missing: false, .. })));
+        assert!(matches!(parent_commit("parent", root), Ok(Parent { remote_missing: false, .. })));
 
         write(root, "file", "2\n");
         scratch.commit("second");

@@ -141,18 +141,21 @@ pub fn passed_names(stdout: &str) -> BTreeSet<String> {
 
 /// The tests of the parent commit, read through `git show`, with the parent's own targets and their body hashes.
 fn parent_tests(root: &Path, parent: &str) -> Result<BTreeMap<TestFunction, String>, Failures> {
-    let Some(manifest) = file_at(root, parent, MANIFEST_PATH)? else { return Ok(BTreeMap::new()) };
+    let Some(manifest) = file_at("parent", root, parent, MANIFEST_PATH)? else { return Ok(BTreeMap::new()) };
     let manifest = toml_parse(MANIFEST_PATH, &manifest)?;
     let targets = test_targets_parse(&manifest).unwrap_or_default();
-    let listing = git(&["ls-tree", "-r", "--name-only", "-z", parent, "--", TESTS_PATH], root)?;
+    let listing = git("parent", &["ls-tree", "-r", "--name-only", "-z", parent, "--", TESTS_PATH], root)?;
     let paths: Vec<String> = listing.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
-    Ok(tests_found(&targets, &rust_files(&paths, |path| git(&["show", &format!("{parent}:{path}")], root).ok())))
+    Ok(tests_found(
+        &targets,
+        &rust_files(&paths, |path| git("parent", &["show", &format!("{parent}:{path}")], root).ok()),
+    ))
 }
 
 /// The paths the change touches against the parent: tracked files that differ from it and untracked ones.
 fn changed_paths(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
-    let tracked = git(&["diff", "--name-only", "-z", parent], root)?;
-    let untracked = git(&["ls-files", "--others", "--exclude-standard", "-z"], root)?;
+    let tracked = git("parent", &["diff", "--name-only", "-z", parent], root)?;
+    let untracked = git("parent", &["ls-files", "--others", "--exclude-standard", "-z"], root)?;
     Ok(tracked.split('\0').chain(untracked.split('\0')).filter(|path| !path.is_empty()).map(str::to_owned).collect())
 }
 
@@ -160,19 +163,19 @@ fn changed_paths(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
 fn worktree_prepare(root: &Path, parent: &str) -> Result<PathBuf, Failures> {
     let worktree = root.join(WORKTREE_PATH);
     let registered = worktree.join(".git").is_file()
-        && git(&["rev-parse", "--show-toplevel"], &worktree)
+        && git("parent", &["rev-parse", "--show-toplevel"], &worktree)
             .ok()
             .zip(fs::canonicalize(&worktree).ok())
             .is_some_and(|(top, path)| Path::new(top.trim()) == path);
     if registered {
-        git(&["checkout", "--quiet", "--force", "--detach", parent], &worktree)?;
-        git(&["clean", "--quiet", "-fdx"], &worktree)?;
+        git("parent", &["checkout", "--quiet", "--force", "--detach", parent], &worktree)?;
+        git("parent", &["clean", "--quiet", "-fdx"], &worktree)?;
     } else {
         if worktree.exists() {
             fs::remove_dir_all(&worktree).map_err(|error| Failures::one("parent", WORKTREE_PATH, error))?;
         }
-        git(&["worktree", "prune"], root)?;
-        git(&["worktree", "add", "--quiet", "--force", "--detach", WORKTREE_PATH, parent], root)?;
+        git("parent", &["worktree", "prune"], root)?;
+        git("parent", &["worktree", "add", "--quiet", "--force", "--detach", WORKTREE_PATH, parent], root)?;
     }
     Ok(worktree)
 }
@@ -288,7 +291,7 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
     let mut failures = Failures::default();
     let listed = requirements_listed_tests()?;
     let regressions = regressions_select(&listed, &current, &arguments.failing, &targets, &mut failures);
-    let paths = test_paths()?;
+    let paths = test_paths("parent")?;
     let change_found = tests_found(&targets, &rust_files(&paths, |path| fs::read_to_string(path).ok()));
     let added = tests_added(&change_found, &parent_tests(root, &parent)?);
     let (regressions, regressions_left) = tier_filter(arguments.mode, &targets, regressions, |(_, test)| test);
@@ -482,7 +485,7 @@ mod tests {
             assert!(worktree.join("tests/second.rs").is_file() && !worktree.join("tests/first.rs").exists());
             let text = fs::read_to_string(worktree.join(MANIFEST_PATH)).expect("the manifest reads");
             assert!(text.contains("second") && !text.contains("first"), "{text}");
-            let Ok(head) = git(&["rev-parse", "HEAD"], &worktree) else { panic!("the worktree has a HEAD") };
+            let Ok(head) = git("parent", &["rev-parse", "HEAD"], &worktree) else { panic!("the worktree has a HEAD") };
             assert_eq!(head.trim(), first);
             write(&worktree, "stray.txt", "left by a run");
         }

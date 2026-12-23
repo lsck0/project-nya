@@ -701,7 +701,7 @@ fn tree_listing_paths(listing: &str) -> Result<Vec<String>, String> {
 /// Every counted source of the change's parent commit.
 fn sources_at(commit: &str) -> Result<Vec<Source>, Failures> {
     let roots: Vec<&str> = COUNTED_ROOTS.iter().map(|(root, _)| *root).collect();
-    let listing = git(&[&["ls-tree", "-r", "-z", commit, "--"][..], &roots].concat(), Path::new("."))?;
+    let listing = git(STEP, &[&["ls-tree", "-r", "-z", commit, "--"][..], &roots].concat(), Path::new("."))?;
     let paths = tree_listing_paths(&listing).map_err(|message| Failures::one(STEP, "git ls-tree", message))?;
     let objects = tree_objects_read(commit, &paths)?;
     tree_objects_parse(paths, &objects).map_err(|message| Failures::one(STEP, "git cat-file", message))

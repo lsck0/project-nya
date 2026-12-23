@@ -300,7 +300,7 @@ impl Ci {
         // Resolved before any step runs, since the bench step's ratchet or cargo's lock files leave a clean tree dirty,
         // whose parent would be the change itself; the `xtask` alias passes `--locked`, so building this command wrote
         // no lock file either.
-        let Parent { commit, remote_missing } = parent_commit(&self.root)?;
+        let Parent { commit, remote_missing } = parent_commit("ci", &self.root)?;
         let parent = commit.unwrap_or_else(|| PARENT_NONE.to_owned());
         self.print(&format!("ci: parent {parent}"));
         if remote_missing {
@@ -386,10 +386,10 @@ impl Ci {
         Ok(())
     }
 
-    /// The gate tests and the budgets the change loosens.
+    /// The budgets and the gate tests the change loosens.
     fn step_change(&mut self, parent: &str) {
-        self.step_xtask(&["hash", "--check", "--parent", parent]);
         self.step_xtask(&["budgets", "--parent", parent]);
+        self.step_xtask(&["hash", "--check", "--parent", parent]);
     }
 
     /// Waits for one of the machine's slots. No step's limit runs yet and no part's time counts the wait.
@@ -1230,7 +1230,7 @@ mod tests {
         fs::remove_dir_all(ci.root.join(".git")).expect("the scratch repository is there");
         write(&ci.root, ".git", "gitdir: gone\n");
         assert!(!ci.run());
-        assert!(ci.printed[0].starts_with("ci: FAIL parent "), "{:?}", ci.printed);
+        assert!(ci.printed[0].starts_with("ci: FAIL ci git_rev-parse "), "{:?}", ci.printed);
         assert_eq!(ci.printed.last().map(String::as_str), Some("ci: FAIL 1"));
         assert!(calls(&ci, "cargo").is_empty() && calls(&ci, "xtask").is_empty());
     }
@@ -1327,15 +1327,15 @@ mod tests {
         let calls = calls(&ci, "xtask");
         let expected = [
             format!("lines --parent {parent}"),
-            format!("hash --check --parent {parent}"),
             format!("budgets --parent {parent}"),
+            format!("hash --check --parent {parent}"),
             "structure".to_owned(),
             "fuzz-smoke".to_owned(),
             "bench --check".to_owned(),
             "trace --mode full --failing".to_owned(),
             format!("parent --parent {parent} --mode full --failing"),
-            format!("hash --check --parent {parent}"),
             format!("budgets --parent {parent}"),
+            format!("hash --check --parent {parent}"),
         ];
         assert_eq!(calls, expected);
         assert!(ci.printed.last().is_some_and(|line| line.starts_with("ci: took ")), "{:?}", ci.printed);
@@ -1368,7 +1368,7 @@ mod tests {
         assert!(place("ci: skip said twice") < place("ci: FAIL frozen t rehashed"));
         let xtask = calls(&ci, "xtask");
         let order: Vec<&str> = xtask.iter().filter_map(|call| call.split(' ').next()).collect();
-        assert_eq!(order, ["lines", "hash", "budgets", "structure", "trace", "parent", "hash", "budgets"]);
+        assert_eq!(order, ["lines", "budgets", "hash", "structure", "trace", "parent", "budgets", "hash"]);
 
         // A finding that stands from the start is one failure, however often it is found.
         let (scratch, mut ci) = stand_in("ci-twice", Mode::Fast, "", "echo \"ci: FAIL $1 x\"; exit 1");

@@ -175,10 +175,10 @@ pub fn target_is_full(targets: &[TestTarget], name: &str) -> bool {
     targets.iter().any(|target| target.name == name && target.full)
 }
 
-/// The working tree's files under `tests/`, tracked and untracked, ignored ones left out.
-pub fn test_paths() -> Result<Vec<String>, Failures> {
+/// For a step, the working tree's files under `tests/`, tracked and untracked, ignored ones left out.
+pub fn test_paths(step: &str) -> Result<Vec<String>, Failures> {
     let arguments = ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", TESTS_PATH];
-    let listing = git(&arguments, Path::new("."))?;
+    let listing = git(step, &arguments, Path::new("."))?;
     Ok(listing.split('\0').filter(|path| !path.is_empty() && Path::new(path).is_file()).map(str::to_owned).collect())
 }
 
@@ -586,7 +586,7 @@ pub fn trace_run(arguments: &[String]) -> Result<(), Failures> {
             failures.push("trace", &test.id, message);
         }
     }
-    tiers_check(&targets, &rust_files(&test_paths()?, |path| fs::read_to_string(path).ok()), &mut failures);
+    tiers_check(&targets, &rust_files(&test_paths("trace")?, |path| fs::read_to_string(path).ok()), &mut failures);
     failures.into_result()
 }
 
