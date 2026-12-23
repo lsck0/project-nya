@@ -131,13 +131,13 @@ impl BodyChecker<'_> {
                 None => self.error_expression(),
             },
             NodeKind::String => self.string_check(node, expected),
-            NodeKind::Number => self.integer_check(node, false, expected),
+            NodeKind::Number => self.integer_check(node, node, false, expected),
             NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
                 Some(value) => self.integer_into(value, node, expected),
                 None => panic!("a literal name names an integer constant without a type"),
             },
             _ => match self.view.children(node).last() {
-                Some(&number) => self.integer_check(number, true, expected),
+                Some(&number) => self.integer_check(node, number, true, expected),
                 None => self.error_expression(),
             },
         };
@@ -191,8 +191,14 @@ impl BodyChecker<'_> {
     }
 
     /// An integer literal into the type its place wants, `s32` where it wants none, R-261, through the scalar's
-    /// literal hook, R-310.
-    pub(super) fn integer_check(&mut self, number: NodeIndex, negative: bool, expected: Option<Type>) -> u32 {
+    /// literal hook, R-310. `node` is the literal with its `-`, where a type or range error stands, R-143.
+    pub(super) fn integer_check(
+        &mut self,
+        node: NodeIndex,
+        number: NodeIndex,
+        negative: bool,
+        expected: Option<Type>,
+    ) -> u32 {
         let magnitude = match lang::integer_parse(self.view.token_bytes(number)) {
             Ok(value) => value.magnitude,
             // A float literal without a place's type defaults to `f64`, R-261, with the floats' operators at P3.
@@ -212,7 +218,7 @@ impl BodyChecker<'_> {
             }
         };
         let value = if negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) };
-        self.integer_into(value, number, expected)
+        self.integer_into(value, node, expected)
     }
 
     pub(super) fn integer_into(&mut self, value: Integer, at: NodeIndex, expected: Option<Type>) -> u32 {

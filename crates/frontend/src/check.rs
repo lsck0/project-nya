@@ -299,15 +299,6 @@ struct Mark {
 }
 const _: () = assert!(size_of::<Mark>() == 56);
 
-const _: () = assert!(size_of::<Expression>() == 16);
-const _: () = assert!(size_of::<Place>() == 12);
-const _: () = assert!(size_of::<Statement>() == 12);
-const _: () = assert!(size_of::<Block>() == 16);
-const _: () = assert!(size_of::<Pattern>() == 8);
-const _: () = assert!(size_of::<Arm>() == 20);
-const _: () = assert!(size_of::<Target>() == 8);
-const _: () = assert!(size_of::<Local>() == 8);
-
 /// The marks before the copy's declaration, in source order; a tag ends the run, P6's.
 fn marks(view: &View<'_>) -> Vec<Mark> {
     if view.kind(SyntaxTree::ROOT) != NodeKind::Annotated {
@@ -499,6 +490,15 @@ pub struct Local {
     pub mutable: bool,
     pub addressed: bool,
 }
+
+const _: () = assert!(size_of::<Expression>() == 16);
+const _: () = assert!(size_of::<Place>() == 12);
+const _: () = assert!(size_of::<Statement>() == 12);
+const _: () = assert!(size_of::<Block>() == 16);
+const _: () = assert!(size_of::<Pattern>() == 8);
+const _: () = assert!(size_of::<Arm>() == 20);
+const _: () = assert!(size_of::<Target>() == 8);
+const _: () = assert!(size_of::<Local>() == 8);
 
 /// A function's checked body, position-free: its expressions and places with their types, its blocks, its locals,
 /// parameters first, the functions it names and the literals' bits and bytes, and its diagnostics, positioned in its

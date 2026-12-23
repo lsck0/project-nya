@@ -43,7 +43,6 @@ pub struct FieldSignature {
     pub field_type: Type,
 }
 const _: () = assert!(size_of::<FieldSignature>() == 8);
-const _: () = assert!(size_of::<VariantSignature>() == 12);
 
 /// A union variant's name and the type it carries, `None` for one that carries nothing.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -51,6 +50,7 @@ pub struct VariantSignature {
     pub name: NameId,
     pub payload: Option<Type>,
 }
+const _: () = assert!(size_of::<VariantSignature>() == 12);
 
 /// What an operator declaration declares: `Owner.(_ + _)` or the conversion `Owner.(_)`.
 #[derive(Clone, PartialEq, Eq, Debug)]

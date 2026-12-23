@@ -628,6 +628,10 @@ const LEAD_CELLS: usize = 40;
 /// The most bytes read for one cell of a cut line, UTF-8's longest character.
 const CELL_BYTES_MAX: usize = 4;
 
+/// The most bytes of a line on either side of an edit that decide what shows around it: `line_shown` reaches at most
+/// `LINE_CELLS_MAX` cells from the edit, and as many again tell it that the line goes on.
+const CONTEXT_BYTES_MAX: usize = 2 * LINE_CELLS_MAX * CELL_BYTES_MAX;
+
 /// How many terminal cells `bytes` shows as from the cell `start` of its line: a wide character two, a combining or
 /// zero-width one none, a tab as many as reach the next stop.
 fn cells(bytes: &[u8], start: usize) -> usize {
@@ -878,6 +882,9 @@ impl Page {
                 let (first, last) = (file.line(start.line), file.line(end.line));
                 let before = first.get(..(start.column - 1) as usize).unwrap_or(first);
                 let after = last.get((end.column - 1) as usize..).unwrap_or_default();
+                // Past `CONTEXT_BYTES_MAX` of a side every byte is cut away, so no more of the line is copied.
+                let before = &before[before.len().saturating_sub(CONTEXT_BYTES_MAX)..];
+                let after = &after[..after.len().min(CONTEXT_BYTES_MAX)];
                 let edited = [before, text, after].concat();
                 for (number, line) in numbers.zip(edited.split(|byte| *byte == b'\n')) {
                     let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -902,7 +909,9 @@ impl Page {
 /// cells around the byte `mark`, `LEAD_CELLS` of them before it. A line is read no further than it is shown, so a
 /// diagnostic on a line of megabytes costs what any other does.
 fn line_shown(line: &[u8], mark: usize) -> Range<usize> {
-    if line.len() <= LINE_CELLS_MAX {
+    // A tab is one byte of several cells, so a short line may still be a wide one.
+    let is_short = line.len() <= LINE_CELLS_MAX && !line.contains(&b'\t');
+    if is_short || line.len() <= LINE_CELLS_MAX * CELL_BYTES_MAX && cells(line, 0) <= LINE_CELLS_MAX {
         return 0..line.len();
     }
     let start = cells_step(line, mark.min(line.len()), LEAD_CELLS, false);
@@ -1368,6 +1377,22 @@ mod tests {
         let human = human_over(&source, &error);
         assert!(human.contains("\n  |    - far\n"), "{human}");
         assert!(human.contains(&format!("\n1 | ...{}w\n  | {}~\n", "a".repeat(119), " ".repeat(122))), "{human}");
+        // Tabs are wider than their bytes: 100 of these take 240 cells.
+        let source = format!("{}xyz{}\n", "\t".repeat(20), "a".repeat(77));
+        let human = human_over(&source, &error_at(&source, "xyz"));
+        assert!(human.contains("1 | ..."), "{human}");
+        let source = format!("\t\txyz{}\n", "a".repeat(80));
+        assert!(!human_over(&source, &error_at(&source, "xyz")).contains(CUT), "99 cells show whole");
+        // An edit in a line of megabytes shows what it shows in a line just long enough to cut.
+        let edited = |length: usize| {
+            let source = format!("{}xyz{}\n", "a".repeat(length), "b".repeat(length));
+            let at = length as u32;
+            let error =
+                error_at(&source, "xyz").with_edit(Applicability::Certain, Span::new(FileId(0), at, at + 3), "w");
+            let human = human_over(&source, &error);
+            human[human.find("help:").expect("the edit shows")..].to_owned()
+        };
+        assert_eq!(edited(4_000_000), edited(300));
         // Neither characters without a cell nor invalid bytes keep the line whole.
         for filler in ["\u{301}".as_bytes(), b"\xff", b"\t", b"\x80"] {
             let source = [&filler.repeat(5000)[..], b"xyz", &filler.repeat(5000)].concat();

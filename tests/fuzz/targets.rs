@@ -335,6 +335,8 @@ const CHECK_INPUTS: &[&[u8]] = &[
     b"scope main;\n@c_import(.{ symbol = \"a\\0b\" }) const abs: fn(x: s32) -> s32;\nconst h := fn() -> s32 { return abs(3); };\n",
     b"scope main;\nconst io := scope \"std/io\";\nconst main := fn() { io.println(5); };\n",
     b"scope main;\nconst a: u8 = 3",
+    b"scope main;\nconst a: u8 = 1;;\n",
+    b"scope main;\nconst f := fn() { ; };\n",
 ];
 
 #[test]

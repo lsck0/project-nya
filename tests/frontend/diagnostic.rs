@@ -305,7 +305,7 @@ fn area_error(source: &str) -> serde_json::Value {
 }
 
 const AREA_PATH: &str = "/project/area.nl";
-const AREA_SOURCE: &[u8] = b"scope area;\n\npub const measure := fn(width: u8, height: u8) -> u8 {\n    return width;\n};\n\npub const narrow := fn(value: u8) -> u8 {\n    return value;\n};\n";
+const AREA_SOURCE: &[u8] = b"scope area;\n\npub const measure := fn(width: u8, height: u8) -> u8 {\n    return width;\n};\n\npub const narrow := fn(value: u8) -> u8 {\n    return value;\n};\n\npub const flag := fn(ready: b8) -> u8 {\n    return 1;\n};\n";
 
 /// The secondary spans as `(file, byte_start, byte_end, text, label)`.
 fn secondary_spans(diagnostic: &serde_json::Value) -> Vec<(&str, u64, u64, &str, &str)> {
@@ -335,6 +335,12 @@ fn a_mismatched_argument_names_the_parameter_in_its_own_file() {
         let diagnostic = area_error(&source);
         assert!(primary_span(&diagnostic)["text"].as_str().is_some_and(|text| text.contains("wide")), "{diagnostic}");
         assert_eq!(secondary_spans(&diagnostic), parameter(named), "of `{argument}`");
+    }
+    // A negative literal is one argument, its `-` in the span, R-143.
+    for literal in ["5", "-5"] {
+        let diagnostic = area_error(&format!("const f := fn() -> u8 {{\n    return area.flag({literal});\n}};\n"));
+        assert_eq!(primary_span(&diagnostic)["text"], literal, "{diagnostic}");
+        assert_eq!(secondary_spans(&diagnostic), parameter("ready: b8"), "of `{literal}`");
     }
 }
 

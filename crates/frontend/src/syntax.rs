@@ -2166,7 +2166,8 @@ impl Parser<'_> {
                     // nya has no empty statement, so the `;` goes, R-027.
                     let range = self.tree.tokens.range(TokenIndex(first));
                     let span = Span::new(self.file, range.start, range.end);
-                    self.tree.diagnostics.push(diagnostic.with_edit(Applicability::Certain, span, ""));
+                    let fixed = diagnostic.with_help("delete the `;`").with_edit(Applicability::Certain, span, "");
+                    self.tree.diagnostics.push(fixed);
                 }
                 self.leaf(NodeKind::Error)
             }
