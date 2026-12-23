@@ -372,6 +372,15 @@ const CHECK_INPUTS: &[&[u8]] = &[
     b"scope main;\nconst a: u8 = 3",
     b"scope main;\nconst a: u8 = 1;;\n",
     b"scope main;\nconst f := fn() { ; };\n",
+    // The table of precedence groups waits for a later phase, though no declaration here holds an operator chain.
+    b"scope main;\nconst meta := scope \"std/meta\";\nconst GROUPS := meta.precedence_groups(.{ .bridge = .{ lower_than = .{ .bit_and }, higher_than = .{ .add } } });\n",
+    b"scope main;\nconst .{ meta } := scope \"std/meta\";\nconst GROUPS := meta.precedence_groups(.{});\n",
+    // An operator chain in every place of a declaration that holds one, and a body's own function with one.
+    b"scope main;\nconst f := fn(a: u32 = 1 + 2) -> u32 { return a; };\n",
+    b"scope main;\nconst f := fn(a: u32)\nrequires a > 0\n{\n};\n",
+    b"scope main;\nconst h: fn(a: u32 = 1 + 2) -> u32;\n",
+    b"scope main;\nconst f := fn(a: u32) { while a < 3 limit 4 + 5 { } };\n",
+    b"scope main;\nconst f := fn() -> u32 {\n    const LIMIT := 1 + 2;\n    const inner := fn(a: u32) -> u32 { return a + LIMIT; };\n    const plain := fn(a: u32) -> u32 { return a; };\n    return inner(plain(3));\n};\n",
 ];
 
 #[test]

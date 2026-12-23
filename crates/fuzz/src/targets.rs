@@ -14,7 +14,7 @@ use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, 
 use backend::codegen_spirv::{Form, shader_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
-use frontend::check::{FunctionInput, Implementation, SignatureKind};
+use frontend::check::{CheckedBody, FunctionInput, Implementation, SignatureKind};
 use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText, panic_is_echo};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
@@ -652,6 +652,20 @@ pub fn check_reach_from(
         let lowered = summary.declarations.iter().any(|&declaration| function_input(database, declaration).is_some());
         assert!(!lowered, "a file that did not parse lowers no function");
         return CheckReach::default();
+    }
+    // The two marks decide what a build never asks, so each must say what its query would have given.
+    for placed in database.declarations_placed(file) {
+        let declaration = placed.declaration;
+        let folds_chains = supported_run(|| !database.expression_fold(declaration).chains.is_empty());
+        if let Some(folds_chains) = folds_chains {
+            let name = database.declaration_key(declaration).name;
+            assert_eq!(placed.has_chains, folds_chains, "`{name}` is marked by whether it holds an operator chain");
+        }
+        if placed.is_bodiless
+            && let Some(body) = supported_run(|| database.body_check(declaration))
+        {
+            assert_eq!(*body, CheckedBody::default(), "a function marked as one without a body checks as one");
+        }
     }
     let declarations = database.declarations(file);
     let mut reported = !loaded.import_diagnostics.is_empty();

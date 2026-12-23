@@ -953,15 +953,15 @@ pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, Option
 
 /// A declaration of a file and where its copy starts in it.
 #[derive(Clone, Copy)]
-struct PlacedDeclaration {
-    declaration: Declaration,
-    start: u32,
+pub struct PlacedDeclaration {
+    pub declaration: Declaration,
+    pub start: u32,
     /// `DeclarationEntry::is_bodiless`.
-    is_bodiless: bool,
+    pub is_bodiless: bool,
     /// `DeclarationEntry::has_constants`.
-    has_constants: bool,
+    pub has_constants: bool,
     /// `DeclarationEntry::has_chains`.
-    has_chains: bool,
+    pub has_chains: bool,
 }
 
 const _: () = assert!(size_of::<PlacedDeclaration>() == 12);
@@ -1311,7 +1311,7 @@ impl Database {
     }
 
     /// `declarations`, each with where its copy starts in the file.
-    fn declarations_placed(&self, file: SourceFile) -> Vec<PlacedDeclaration> {
+    pub fn declarations_placed(&self, file: SourceFile) -> Vec<PlacedDeclaration> {
         /// Pushes the entries of a summary whose own text starts at `start` of the file.
         fn stack_push(stack: &mut Vec<PlacedDeclaration>, summary: &FileSummary, start: u32) {
             let entries = summary.declarations.iter().zip(&summary.entries).rev();
