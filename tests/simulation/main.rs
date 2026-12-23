@@ -724,6 +724,8 @@ const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\ncons
     const Pair := struct {\n    left: u32;\n    right: u64;\n};\n\n\
     const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right + LIMIT;\n};\n\n\
     const wrong := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n\n\
+    const swapped := fn(pair: *mut Pair) -> Pair {\n    let before: Pair = pair;\n    pair.right = 1;\n    \
+    *pair = .{ right = u64.(before.left), left = pair.left };\n    return pair;\n};\n\n\
     const turns := fn(count: u64) -> u64 {\n    let mut turn: u64 = 0;\n    return block:found {\n        \
     loop limit iterations LIMIT {\n            turn = turn + 1;\n            switch turn {\n                \
     case n if n > count { break found n; }\n                case _ {}\n            }\n        }\n    };\n};\n\n\

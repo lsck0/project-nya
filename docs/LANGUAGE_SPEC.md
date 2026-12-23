@@ -431,7 +431,7 @@ pub const Item.fits := fn(item: *Item) -> b8 {
 
 - [ ] **R-022** A top level declaration stays inside its module unless marked `pub`, which exports it
       (glyphs prototype: `src/check.rs#Checker::callee_resolve`).
-- [ ] **R-028** Struct and union fields have no visibility. Every field of every struct is readable wherever the
+- [x] **R-028** Struct and union fields have no visibility. Every field of every struct is readable wherever the
       struct's layout is visible, all of it but an `@opaque` struct outside its declaring scope, R-133, and writable
       there wherever the struct is reached through something `mut`, R-047. A visibility word before a field, `private
       health: u32;`, is an error at that word, with a certain fix deleting it, R-141.
@@ -504,7 +504,7 @@ let doubled := [items, mut total] {
 };
 ```
 
-- [ ] **R-027** Every declaration ends with `;`, whatever its value: a number, a `struct`, a `union`, a `scope` or a
+- [x] **R-027** Every declaration ends with `;`, whatever its value: a number, a `struct`, a `union`, a `scope` or a
       function with its body, `const main := fn() { ... };`. Every statement ends with `;` except one that ends in a
       block: `switch`, `loop`, a labelled `block`, a bare or capture block, an `asm` block, `@trace`, any operator
       whose pattern ends in `{_}`, R-268, and one whose trailing operand, as the `_` of `else _`, is given a block or

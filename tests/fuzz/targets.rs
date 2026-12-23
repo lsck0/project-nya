@@ -784,6 +784,20 @@ const CONTROL_SOURCES: &[&str] = &[
      let p: P = switch flag { case true { .{ left = 1, right = 2 } } case _ { return .{ left = 0, right = 0 }; } };\n    \
      block:early { switch flag { case true { break early; } case false { loop limit none {} } } }\n    return p;\n};\n",
 ];
+/// Programs of literals, writes, addresses, pointer reads and `meta.element`, values without bytes among them.
+const PLACE_SOURCES: &[&str] = &[
+    "scope main;\nconst E := struct {};\nconst P := struct { left: u32; none: E; right: u8; };\n\
+     const L := struct { first: P; next: *mut P; };\nconst U := union { one: u32; line: L; none; empty: E; };\n\
+     const f := fn(line: *mut L, u: U) -> u32 {\n    let mut copy: L = line;\n    copy.first = .{ right = 1, none = .{}, left = 2 };\n    \
+     line.next.left = copy.first.left;\n    let inner := &mut line.first;\n    *inner = P.{ left = 3, none = .{}, right = 4 };\n    \
+     let mut v: U = .line(copy);\n    v = .one(inner.left);\n    v = .empty(.{});\n    v = .none;\n    return line.first.left;\n};\n",
+    "scope main;\nconst meta := scope \"std/meta\";\nconst LIMIT: u32 = 3;\nconst P := struct { left: u32; right: u8; };\n\
+     const f := fn(p: *P, w: *mut P) -> u32 {\n    let limit := &LIMIT;\n    let both: **P = &p;\n    let held: *P = *both;\n    \
+     meta.element(w, 1).left = held.left + limit;\n    let read: u32 = *&LIMIT;\n    let right := &mut meta.element(w, 0).right;\n    \
+     *right = 5;\n    let whole: P = meta.element(p, 0);\n    return whole.left + *limit;\n};\n",
+    // Operators without an operand, which the parser reports and the checker passes over.
+    "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a + &;\n    b = *;\n    b = a +;\n    = a;\n    let c := & + *;\n};\n",
+];
 const CHECK_MUTATIONS: u64 = 2_000;
 
 /// Programs of names: imports, scope patterns, aliases, members of types, cycles through two files and shadowing.
@@ -822,6 +836,11 @@ fn check_mutations(seed: Seed, sources: &[&str]) {
 #[test]
 fn check_target_holds_over_mutated_calls_and_body_functions() {
     check_mutations(Seed(0x6361_6c6c), CALL_SOURCES);
+}
+
+#[test]
+fn check_target_holds_over_mutated_places() {
+    check_mutations(Seed(0x706c_6163), PLACE_SOURCES);
 }
 
 #[test]

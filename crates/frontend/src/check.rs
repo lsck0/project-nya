@@ -922,7 +922,8 @@ impl BodyChecker<'_> {
     /// R-102, and converts nothing here.
     fn value_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         match self.view.kind(node) {
-            NodeKind::Error | NodeKind::Paren => self.error_expression(),
+            // An operator alone lacks its operand, the parser's error.
+            NodeKind::Error | NodeKind::Operator | NodeKind::Paren => self.error_expression(),
             NodeKind::Boolean => {
                 let truth = self.view.token_text(node) == "true";
                 self.push(Expression::Boolean(truth), Type::scalar(Scalar::B8))

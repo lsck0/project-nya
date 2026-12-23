@@ -354,8 +354,9 @@ impl BodyChecker<'_> {
         let operators: Vec<NodeIndex> = children.iter().copied().filter(|&child| view.is_infix(child)).collect();
         let operands: Vec<&[NodeIndex]> = children.split(|&child| view.is_infix(child)).collect();
         let Some(&first) = operators.first() else { return self.prefix_check(children) };
+        // An operator without one of its operands is the parser's error.
         if operands.iter().any(|operand| operand.is_empty()) {
-            harness::not_supported("P1a");
+            return self.error_expression();
         }
         let symbol = view.token_text(first);
         if operators.iter().any(|&operator| view.token_text(operator) != symbol) {
