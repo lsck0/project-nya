@@ -529,7 +529,7 @@ let doubled := [items, mut total] {
       the block did. A bare block sees every enclosing local. An empty
       capture list, `[] { ... }`, is allowed on a block: it sees only constants, and moving it out gives a function
       without parameters.
-- [ ] **R-284** `block:name { ... }` is the core's labelled block, R-267: a block with a value, R-061, which
+- [x] **R-284** `block:name { ... }` is the core's labelled block, R-267: a block with a value, R-061, which
       `break name;` leaves from anywhere inside it, through nested blocks and loops but never out of a function, R-271.
       Its value is its last expression, so a labelled block used as a value ends in a bare value or in a `noreturn`
       statement, `break`, `return`, `continue` or a call returning `noreturn`, which needs no trailing value, as R-050's
