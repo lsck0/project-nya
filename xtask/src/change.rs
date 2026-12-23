@@ -1,8 +1,8 @@
 //! The change the gate judges, PROJECT_SPEC, Development: the commit it is measured against, and each of its steps, a
-//! commit or the working tree's edits, with the dated Decisions entries it adds. `cargo xtask ci` resolves that commit once, before a step can write to a
-//! tracked file, and hands it to every check as `--parent <sha>`; a check run by hand resolves it itself.
-//! `cargo xtask budgets` compares `benches/budgets.toml` across each step: a budget loosened, reset or dropped fails
-//! unless a dated decision of the step or an earlier one of the change names its row.
+//! commit or the working tree's edits, with the dated Decisions entries it adds. `cargo xtask ci` resolves that commit
+//! once, before a step can write to a tracked file, and hands it to every check as `--parent <sha>`; a check run by
+//! hand resolves it itself. `cargo xtask budgets` compares `benches/budgets.toml` across each step: a budget loosened,
+//! reset or dropped fails unless a dated decision of the step or an earlier one of the change names its row.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,8 +26,11 @@ const UNMEASURED_AT_ZERO: &str = "instructions";
 
 // -------------------------------------------------------------------------------------------------------------- git
 
+/// Git's output. It takes no lock it can do without: a `git status` that refreshes the index looks to
+/// `crates/cli/build.rs` like a change of the tree, and everything over `cli` builds again.
 pub fn git(arguments: &[&str], directory: &Path) -> Result<String, Failures> {
     let output = Command::new("git")
+        .arg("--no-optional-locks")
         .args(arguments)
         .current_dir(directory)
         .output()
@@ -181,9 +184,9 @@ impl Change {
         Ok(Self { parent, steps })
     }
 
-    /// Runs `check` over the texts of `paths` before and after each step that touches one, a missing file an empty text,
-    /// and whether a dated Decisions entry that the step or an earlier one adds names a word. An entry added later
-    /// excuses nothing: a commit that has not landed can still take it in.
+    /// Runs `check` over the texts of `paths` before and after each step that touches one, a missing file an empty
+    /// text, and whether a dated Decisions entry that the step or an earlier one adds names a word. An entry added
+    /// later excuses nothing: a commit that has not landed can still take it in.
     pub fn steps_check(
         &self,
         root: &Path,
@@ -477,6 +480,23 @@ mod tests {
         assert!(matches!(file_at(root, &first, "file").as_ref().map(Option::as_deref), Ok(Some("1\n"))));
         assert!(matches!(file_at(root, &first, "absent"), Ok(None)));
         assert!(parent(&root.join("absent")).is_err(), "git fails outside a tree");
+    }
+
+    /// The index holds a file's old times once it is written again with the same text, which `git status` corrects.
+    #[test]
+    fn parent_commit_leaves_the_index_as_it_is() {
+        let scratch = Scratch::new("parent-index");
+        let root = &scratch.0;
+        write(root, "file", "1\n");
+        scratch.commit("first");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(root, "file", "1\n");
+        let index = || std::fs::read(root.join(".git/index")).expect("the index reads");
+        let before = index();
+        assert_eq!(parent(root), Ok(None));
+        assert!(index() == before, "a build that watches the index would start again");
+        scratch.git(&["status", "--porcelain"]);
+        assert!(index() != before, "git status alone writes it");
     }
 
     /// A history that does not say what landed ends the run; a repository without a remote says what it leaves out.
