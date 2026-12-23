@@ -277,8 +277,7 @@ fn input_is_bytes(input: &syn::FnArg) -> bool {
     element.path.is_ident("u8")
 }
 
-/// The names of `name` and of the functions it reaches through `calls`. The walk ends at the first name `bodies` does
-/// not hold, so functions still pending then are left out.
+/// The names of `name` and of the functions it reaches through `calls`, one `bodies` does not hold among them.
 fn functions_reached(
     bodies: &BTreeMap<String, FunctionBody>,
     name: &str,
@@ -287,7 +286,7 @@ fn functions_reached(
     let mut reached = BTreeSet::from([name.to_owned()]);
     let mut pending = vec![name.to_owned()];
     while let Some(name) = pending.pop() {
-        let Some(body) = bodies.get(&name) else { break };
+        let Some(body) = bodies.get(&name) else { continue };
         for call in calls(body) {
             if reached.insert(call.clone()) {
                 pending.push(call.clone());
@@ -722,6 +721,8 @@ mod tests {
         pub fn trying(bytes: &[u8]) -> Option<()> { work(bytes.first()?); not_supported(\"P5\") }\n\
         pub fn shorted(bytes: &[u8]) { let _ = bytes.is_empty() && not_supported(\"P5\"); }\n\
         pub fn labelled(bytes: &[u8]) { 'done: { if work(bytes) { break 'done; } not_supported(\"P5\") } }\n\
+        pub fn stub_then(bytes: &[u8]) { stub(bytes); zoom(bytes); }\n\
+        pub fn check_then(bytes: &[u8]) { check(bytes); zoom(bytes); }\n\
         pub fn stub_after(bytes: &[u8]) { each(|byte| { return byte; }); return not_supported(\"P5\"); }\n";
 
     #[test]
@@ -736,6 +737,7 @@ mod tests {
             [
                 ("armed", false, vec![]),
                 ("check", false, vec!["backend"]),
+                ("check_then", false, vec!["backend"]),
                 ("codegen", false, vec!["backend"]),
                 ("diverging", false, vec![]),
                 ("labelled", false, vec![]),
@@ -744,6 +746,7 @@ mod tests {
                 ("stub", true, vec![]),
                 ("stub_after", true, vec![]),
                 ("stub_behind", true, vec![]),
+                ("stub_then", true, vec![]),
                 ("trying", false, vec![]),
             ]
         );
