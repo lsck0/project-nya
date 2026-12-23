@@ -60,6 +60,12 @@ const NAME_COUNT_MAX: u64 = 1 << u32::BITS;
 /// A name's bytes, set once by the thread inserting it.
 type Slot = OnceLock<Box<str>>;
 
+/// What a shard gave for a name: its entry, and the name's bytes when this call inserted it, for the thread's counts.
+struct ShardEntry {
+    entry: Entry,
+    inserted_bytes: Option<u64>,
+}
+
 /// A name's hash and id, a shard's table entry and a thread cache's; the name itself is read from the id's slot.
 #[derive(Clone, Copy)]
 struct Entry {
@@ -160,12 +166,12 @@ impl NameInterner {
     /// took every id.
     pub fn intern(&self, name: &str) -> NameId {
         let hash = xxh3_64(name.as_bytes());
-        if let Some(Some(id)) = cache_with(|cache| cache.find(self, hash, name)) {
+        if let Some(id) = cache_with(|cache| cache.find(self, hash, name)).flatten() {
             return id;
         }
-        let (entry, inserted_bytes) = self.shard_intern(hash, name);
-        cache_with(|cache| cache.insert(&self.cache_bytes, entry, inserted_bytes));
-        entry.id
+        let interned = self.shard_intern(hash, name);
+        cache_with(|cache| cache.insert(&self.cache_bytes, &interned));
+        interned.entry.id
     }
 
     /// The name of an id this interner returned, without a lock. Panics on an id it never returned.
@@ -196,7 +202,7 @@ impl NameInterner {
                 self.name_get(id).map(|name| (name, id))
             })
             .collect();
-        names.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        names.sort_unstable_by_key(|(name, _)| *name);
         names
     }
 
@@ -227,12 +233,11 @@ impl NameInterner {
         entry.hash == hash && self.name_get(entry.id) == Some(name)
     }
 
-    /// The shard's entry for `name`, inserting it with the next id when the shard has none; an insertion's bytes come
-    /// back beside the entry for the thread's counts.
-    fn shard_intern(&self, hash: u64, name: &str) -> (Entry, Option<u64>) {
+    /// The shard's entry for `name`, inserting it with the next id when the shard has none.
+    fn shard_intern(&self, hash: u64, name: &str) -> ShardEntry {
         let mut shard = lock(&self.shards[shard_index(hash)].0);
         if let Some(entry) = shard.table.find(hash, |entry| self.entry_is(entry, hash, name)) {
-            return (*entry, None);
+            return ShardEntry { entry: *entry, inserted_bytes: None };
         }
         let id = self.id_allocate();
         let (chunk, slot) = chunk_locate(id.0);
@@ -240,8 +245,9 @@ impl NameInterner {
         assert!(written.is_ok(), "NameId {} was handed out twice", id.0);
         let entry = Entry { hash, id };
         shard.table.insert_unique(hash, entry, |entry| entry.hash);
-        shard.name_bytes += name.len() as u64;
-        (entry, Some(name.len() as u64))
+        let name_bytes = name.len() as u64;
+        shard.name_bytes += name_bytes;
+        ShardEntry { entry, inserted_bytes: Some(name_bytes) }
     }
 
     fn id_allocate(&self) -> NameId {
@@ -260,10 +266,15 @@ const ROOT_COUNT: usize = 1 << ROOT_BITS;
 const LEVEL_BITS: u32 = 2;
 const CHILD_COUNT: usize = 1 << LEVEL_BITS;
 
+struct HashedKey<Key> {
+    hash: u64,
+    key: Key,
+}
+
 /// A key with its hash, set once by the thread that took the node's id, and the links below it: an id plus one, 0 for
 /// none.
 struct Node<Key> {
-    key: OnceLock<(u64, Key)>,
+    key: OnceLock<HashedKey<Key>>,
     children: [AtomicU32; CHILD_COUNT],
 }
 
@@ -312,35 +323,41 @@ impl<Key: Hash + Eq> TypePool<Key> {
         key.hash(&mut hasher);
         let hash = hasher.finish();
         let mut link = &self.roots[hash as usize & (ROOT_COUNT - 1)];
-        let mut depth = ROOT_BITS;
+        let mut hash_bits_used = ROOT_BITS;
+        // The key moves into a node of its own at the first empty link, so one of the two is always set.
         let mut key = Some(key);
-        let mut own = None;
+        let mut own_id = None;
         loop {
-            let mut found = link.load(Ordering::Acquire);
-            if found == 0 {
-                let id = match own.or_else(|| key.take().map(|key| self.node_write(hash, key))) {
+            let mut linked = link.load(Ordering::Acquire);
+            if linked == 0 {
+                let id = match own_id.or_else(|| key.take().map(|key| self.node_write(hash, key))) {
                     Some(id) => id,
                     None => panic!("a key is written to one node"),
                 };
-                own = Some(id);
-                match link.compare_exchange(0, id.0 + 1, Ordering::AcqRel, Ordering::Acquire) {
-                    Ok(_) => {
-                        self.linked.fetch_add(1, Ordering::Relaxed);
-                        crate::counter!("intern.types", 1u64);
-                        return id;
-                    }
-                    Err(winner) => found = winner,
+                own_id = Some(id);
+                match self.link_claim(link, id) {
+                    Ok(()) => return id,
+                    Err(winner) => linked = winner,
                 }
             }
-            let id = TypeId(found - 1);
-            let own_key = own.map(|own| self.key(own));
-            let node = self.linked_node(id);
-            if node.key.get().is_some_and(|held| held.0 == hash && Some(&held.1) == key.as_ref().or(own_key)) {
-                return id;
+            let linked_id = TypeId(linked - 1);
+            let node = self.linked_node(linked_id);
+            let sought = key.as_ref().or_else(|| own_id.map(|id| self.key(id)));
+            if node.key.get().is_some_and(|held| held.hash == hash && Some(&held.key) == sought) {
+                return linked_id;
             }
-            link = &node.children[hash.checked_shr(depth).unwrap_or(0) as usize & (CHILD_COUNT - 1)];
-            depth += LEVEL_BITS;
+            let child = hash.checked_shr(hash_bits_used).unwrap_or(0) as usize & (CHILD_COUNT - 1);
+            link = &node.children[child];
+            hash_bits_used += LEVEL_BITS;
         }
+    }
+
+    /// Links the node of `id` into the empty `link`; the error is the link of the thread that was faster.
+    fn link_claim(&self, link: &AtomicU32, id: TypeId) -> Result<(), u32> {
+        link.compare_exchange(0, id.0 + 1, Ordering::AcqRel, Ordering::Acquire)?;
+        self.linked.fetch_add(1, Ordering::Relaxed);
+        crate::counter!("intern.types", 1u64);
+        Ok(())
     }
 
     fn linked_node(&self, id: TypeId) -> &Node<Key> {
@@ -366,14 +383,14 @@ impl<Key: Hash + Eq> TypePool<Key> {
                 .map(|_| Node { key: OnceLock::new(), children: [const { AtomicU32::new(0) }; CHILD_COUNT] })
                 .collect()
         });
-        assert!(nodes[slot].key.set((hash, key)).is_ok(), "TypeId {id} was handed out twice");
+        assert!(nodes[slot].key.set(HashedKey { hash, key }).is_ok(), "TypeId {id} was handed out twice");
         TypeId(id)
     }
 
     /// The key of an id this pool returned, without a lock. Panics on an id it never returned.
     pub fn key(&self, id: TypeId) -> &Key {
         match self.linked_node(id).key.get() {
-            Some((_, key)) => key,
+            Some(held) => &held.key,
             None => panic!("TypeId {} was never returned by this pool", id.0),
         }
     }
@@ -436,7 +453,8 @@ impl ThreadCache {
     }
 
     /// Adds an entry `find` missed, moving the table's bytes to `cache_bytes` when it served another interner.
-    fn insert(&mut self, cache_bytes: &Arc<AtomicU64>, entry: Entry, inserted_bytes: Option<u64>) {
+    fn insert(&mut self, cache_bytes: &Arc<AtomicU64>, interned: &ShardEntry) {
+        let entry = interned.entry;
         let bytes_before = self.table.allocation_size() as u64;
         if !self.serves(cache_bytes) {
             self.table.clear();
@@ -451,7 +469,7 @@ impl ThreadCache {
             cache_bytes.fetch_add(bytes_after - bytes_before, Ordering::Relaxed);
         }
         self.counts.cache_misses += 1;
-        if let Some(bytes) = inserted_bytes {
+        if let Some(bytes) = interned.inserted_bytes {
             self.counts.names += 1;
             self.counts.bytes += bytes;
         }
