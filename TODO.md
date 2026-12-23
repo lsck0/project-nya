@@ -167,6 +167,15 @@ corpus waits for the question on where its table is printed, Questions.
 - The backend's aggregate arguments, `crates/backend`. `IrFunction::frame_bytes` counts one slot for each aggregate a
   `tail_call` passes, where codegen gives one only to a parameter passed at another position, so the frame it reports
   can be too large, never too small.
+- What code generation costs in `debug`, measured 2026-12-23 on 5575ff6f with the targets, not worked on. Programs of
+  `nya develop corpus` have no FastISel fallback: 17 modules of three seeds pass `llc -O0 -fast-isel-abort=3`. In the
+  bench `compile_frontend::codegen` SelectionDAG takes 48.8 of 194.3 million instructions; its IR is generated and two
+  of its ten integer classes are 128 bits wide, which always fall back, Questions, R-294. Its shapes are not counted one
+  by one. For 107,000 lines of the corpus a debug build took 1.2 s where `clang -O0` took 0.63 s for as much C, so the
+  cause lies elsewhere. In the LLVM IR of that program, not weighed by a build yet: 8,938 of 21,716 jumps go to a block
+  nothing else enters, 4,882 of them to the next one; 1,643 of 3,044 `phi`s have one value; a comparison is widened to
+  its byte and compared with zero again before the branch that reads it; an index of zero still writes a
+  `getelementptr`; and each checked operation adds a block for its trap, which C does not have.
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
   `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
   change.
