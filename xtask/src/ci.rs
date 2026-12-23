@@ -204,6 +204,29 @@ pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
 
 // --------------------------------------------------------------------------------------------------------------- run
 
+/// Has cargo print a line before each test process it starts, which `targets_ended` reads.
+const TARGET_RUNNER: &str = concat!(
+    r#"target.'cfg(all())'.runner = ["sh", "-c", "#,
+    r#"'''printf '\nci: ran %s %s\n' "$CARGO_PKG_NAME" "${0##*/}"; exec "$0" "$@"''']"#,
+);
+/// The package of the `[[test]]` targets.
+const TESTS_PACKAGE: &str = "nya-tests";
+
+/// The package and target of each test process that started, and whether it printed its summary. A package's library and
+/// binary may share a name.
+fn targets_ended(stdout: &str) -> Vec<(&str, &str, bool)> {
+    let mut targets: Vec<(&str, &str, bool)> = Vec::new();
+    for line in stdout.lines() {
+        if let Some((package, executable)) = line.strip_prefix("ci: ran ").and_then(|rest| rest.split_once(' ')) {
+            // Cargo ends the name of the executable with `-<hash>`.
+            targets.push((package, executable.rsplit_once('-').map_or(executable, |(target, _)| target), false));
+        } else if let Some((_, _, ended)) = targets.last_mut() {
+            *ended |= line.starts_with("test result: ");
+        }
+    }
+    targets
+}
+
 /// How many listed tests a fast run left out, given the target of each, and the command that judges them.
 fn not_run_line<'a>(targets: impl Iterator<Item = &'a str>) -> Option<String> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -562,27 +585,39 @@ impl Ci {
         }
     }
 
+    /// The unlisted tests of every target in one call, a target that fails hiding none behind it. A target without its
+    /// summary line ended early, whatever its exit code, and what it had left to run is not run.
     fn tests_unlisted_run(&mut self, run: &TestRun) {
         let flags = release_flags(run.release);
         let selection: &[&str] =
-            if run.units { &["--workspace", "--lib", "--bins"] } else { &["--package", "nya-tests"] };
-        let mut arguments = [&["test"], flags, selection].concat();
+            if run.units { &["--workspace", "--lib", "--bins"] } else { &["--package", TESTS_PACKAGE] };
+        let mut arguments = [&["test", "--no-fail-fast", "--config", TARGET_RUNNER], flags, selection].concat();
         arguments.extend(run.targets.iter().flat_map(|target| ["--test", target.name.as_str()]));
         arguments.extend(["--", "--exact"]);
         arguments.extend(run.listed.iter().chain(run.skipped).flat_map(|test| ["--skip", test.function.name.as_str()]));
         let outcome = self.cargo(&arguments);
         self.clauses_skipped_print(&outcome.stdout);
-        if outcome.succeeded() {
-            return;
+        let ended = targets_ended(&outcome.stdout);
+        let mut failed: Vec<(String, &str)> = Vec::new();
+        if !outcome.succeeded() {
+            let results = outcome.stdout.lines().filter_map(result_line_parse);
+            failed.extend(results.filter(|(_, passed)| !passed).map(|(name, _)| (name.to_owned(), "failed")));
         }
-        let results = outcome.stdout.lines().filter_map(result_line_parse);
-        let failed: Vec<&str> = results.filter(|(_, passed)| !passed).map(|(name, _)| name).collect();
-        if failed.is_empty() {
-            let message = format!("cargo test {} failed to build or run", flags.join(" "));
+        if !ended.is_empty() {
+            let started =
+                |name: &str| ended.iter().any(|&(package, target, _)| (package, target) == (TESTS_PACKAGE, name));
+            let unstarted = run.targets.iter().filter(|target| !started(&target.name));
+            failed.extend(unstarted.map(|target| (format!("{TESTS_PACKAGE} {}", target.name), "was not run")));
+            let early = ended.iter().filter(|(_, _, ended)| !ended);
+            let message = "ended without results, so some of its unlisted tests did not run";
+            failed.extend(early.map(|(package, target, _)| (format!("{package} {target}"), message)));
+        }
+        if failed.is_empty() && (ended.is_empty() || !outcome.succeeded()) {
+            let message = format!("{} failed to build or run", [&["cargo test"], flags].concat().join(" "));
             self.fail(run.step, "workspace", message);
         }
-        for name in failed {
-            self.fail(run.step, name, "failed");
+        for (name, message) in failed {
+            self.fail(run.step, &name, message);
         }
     }
 
@@ -1312,7 +1347,8 @@ mod tests {
             *'--exact good') echo 'test good ... ci: skip b wall time'; echo ok; echo 'test result: ok. 1 passed' ;;\n\
             *'--exact gone') echo 'test result: ok. 0 passed' ;;\n\
             *'--exact dies') exit 101 ;;\n\
-            *--skip*) echo 'test a ... ci: skip a wall time'; echo ok ;;\n\
+            *--skip*) echo 'ci: ran nya-tests t-0'; echo 'test a ... ci: skip a wall time'; echo ok\n\
+                echo 'test result: ok. 1 passed' ;;\n\
             *) exit 1 ;;\nesac";
         let (_scratch, mut ci) = stand_in("ci-verdicts", Mode::Fast, body, "");
         let listed = [("good", "P0"), ("bad", "P1a"), ("past", "P0"), ("gone", "P13"), ("dies", "P2")];
@@ -1333,6 +1369,75 @@ mod tests {
         assert_eq!(ci.failing, ["tests/t.rs::bad", "tests/t.rs::past", "tests/t.rs::dies"]);
     }
 
+    /// A real cargo: the targets behind a failing one run, and one that ends early is named, though it exits 0.
+    #[test]
+    fn tests_unlisted_run_runs_every_target_and_names_one_without_results() {
+        let scratch = Scratch::new("ci-unlisted");
+        let root = fs::canonicalize(&scratch.0).expect("the scratch directory exists");
+        let body = |body: &str| format!("#[test]\nfn {body}\n");
+        let files = [
+            ("a_fails", "a_first() { panic!(); }"),
+            ("b_dies", "b_second() { std::process::abort(); }"),
+            ("c_leaves", "c_third() { std::process::exit(0); }"),
+            ("d_fails", "d_fourth() { panic!(); }"),
+            ("e_passes", "e_fifth() {}"),
+        ];
+        write(&root, MANIFEST_PATH, "[package]\nname = \"nya-tests\"\nedition = \"2024\"\n\n[workspace]\n");
+        write(&root, "src/lib.rs", &body("unit() {}"));
+        for (name, text) in files {
+            write(&root, &format!("tests/{name}.rs"), &body(text));
+        }
+        let target = |name: &str| TestTarget { name: name.to_owned(), path: String::new(), full: false };
+        let targets: Vec<TestTarget> = files.iter().map(|(name, _)| target(name)).collect();
+        let run = |units: bool, names: &[&str]| {
+            let queue = Queue { directory: root.join("slots"), slots: 1 };
+            let inherited = std::iter::empty();
+            let mut ci = Ci::new(root.clone(), "cargo".into(), "xtask".into(), Mode::Fast, Some(queue), inherited);
+            ci.environment_set("CARGO_TARGET_DIR", "target");
+            let targets = targets.iter().filter(|target| names.contains(&target.name.as_str())).collect();
+            ci.tests_unlisted_run(&TestRun { step: "test", release: false, units, targets, listed: &[], skipped: &[] });
+            ci.printed
+        };
+        let early = |name: &str| {
+            format!("ci: FAIL test nya-tests {name} ended without results, so some of its unlisted tests did not run")
+        };
+        assert_eq!(
+            run(true, &["a_fails", "b_dies", "c_leaves", "d_fails", "e_passes"]),
+            [
+                "ci: FAIL test a_first failed".to_owned(),
+                "ci: FAIL test d_fourth failed".to_owned(),
+                early("b_dies"),
+                early("c_leaves")
+            ]
+        );
+        assert_eq!(run(false, &["c_leaves", "e_passes"]), [early("c_leaves")], "cargo exits 0");
+        assert!(run(true, &["e_passes"]).is_empty());
+        write(&root, "tests/d_fails.rs", "broken");
+        assert_eq!(
+            run(false, &["d_fails", "e_passes"]),
+            ["ci: FAIL test workspace cargo test failed to build or run"],
+            "a target that does not build stops every one"
+        );
+    }
+
+    /// A target cargo never came to, killed on the way, is named.
+    #[test]
+    fn tests_unlisted_run_names_a_target_that_never_started() {
+        let body = "echo 'ci: ran cli t-0'; echo 'test result: ok. 1 passed'; exit 101";
+        let (_scratch, mut ci) = stand_in("ci-unstarted", Mode::Fast, body, "");
+        let plan = plan(&[]);
+        let targets = plan.targets.iter().collect();
+        ci.tests_unlisted_run(&TestRun {
+            step: "test",
+            release: false,
+            units: true,
+            targets,
+            listed: &[],
+            skipped: &[],
+        });
+        assert_eq!(ci.printed, ["ci: FAIL test nya-tests t was not run"]);
+    }
+
     /// The batch reports both tests as passed and exits badly, so neither line counts and each runs alone, as every
     /// test does in a target named `alone`; a target that does not build fails its listed tests.
     #[test]
@@ -1341,7 +1446,8 @@ mod tests {
             *--no-run) ;;\n\
             *'--exact a b') echo 'test a ... ok'; echo 'test b ... ok'; exit 101 ;;\n\
             *'--exact a') echo 'test result: ok. 1 passed' ;;\n\
-            *'--exact b') exit 101 ;;\nesac";
+            *'--exact b') exit 101 ;;\n\
+            *) echo 'ci: ran nya-tests t-0'; echo 'test result: ok. 0 passed' ;;\nesac";
         let listed = [gate_test("a", "P0"), gate_test("b", "P0")];
         let failed = ["ci: FAIL test tests/t.rs::b fails, and P0 has passed"];
         for (alone, batches) in [(&[][..], 2), (&["t"][..], 0)] {
@@ -1350,7 +1456,8 @@ mod tests {
             assert_eq!(ci.printed, failed);
             assert_eq!(calls(&ci, "cargo").iter().filter(|call| call.ends_with("--exact a b")).count(), batches);
         }
-        let (_scratch, mut ci) = stand_in("ci-no-build", Mode::Fast, "case \"$*\" in *--no-run) exit 101 ;; esac", "");
+        let body = "case \"$*\" in *--no-run) exit 101 ;; esac\necho 'ci: ran nya-tests t-0'; echo 'test result: ok.'";
+        let (_scratch, mut ci) = stand_in("ci-no-build", Mode::Fast, body, "");
         listed_run(&mut ci, &[gate_test("a", "P1a"), gate_test("b", "P0")], &plan(&[]));
         assert_eq!(ci.printed, ["ci: open tests/t.rs::a", failed[0]]);
     }
