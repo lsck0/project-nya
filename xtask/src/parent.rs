@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::change::{Change, Decisions, file_at, git};
-use crate::ci::{ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT, environment_enter};
+use crate::ci::{ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT, environment_enter, stderr_lines_last};
 use crate::trace::{
     Arguments, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names,
     rust_files, target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
@@ -303,7 +303,9 @@ impl Cargo<'_> {
         if output.status.success() {
             return Ok(self.target.join(profile).join("nya"));
         }
-        Err(Failures::one("parent", self.directory.display(), "cargo build --bin nya failed"))
+        let mut failures = Failures::one("parent", self.directory.display(), "cargo build --bin nya failed");
+        failures.lines.extend(stderr_lines_last("parent", &String::from_utf8_lossy(&output.stderr)));
+        Err(failures)
     }
 
     /// Runs the tests, one `cargo test` per target, one test at a time where `alone` names it, the full tier's in
@@ -330,9 +332,11 @@ impl Cargo<'_> {
             if self.shuttle || self.mode == Mode::Full && target_is_full(targets, target) {
                 arguments.push("--release");
             }
-            if !self.run(&[arguments.as_slice(), &["--no-run"]].concat())?.status.success() {
+            let built = self.run(&[arguments.as_slice(), &["--no-run"]].concat())?;
+            if !built.status.success() {
                 if !overlaid {
                     failures.push("parent", target, "does not build on the parent, so no regression shows");
+                    failures.lines.extend(stderr_lines_last("parent", &String::from_utf8_lossy(&built.stderr)));
                 }
                 continue;
             }
@@ -757,6 +761,8 @@ mod tests {
         let (_, failures) = against(&judged, &broken);
         let unbuilt = "ci: FAIL parent other does not build on the parent, so no regression shows";
         assert_eq!(failures[..2], [no_result, unbuilt]);
+        let mut told = failures.iter().filter(|line| line.starts_with("ci: stderr parent: "));
+        assert!(told.any(|line| line.contains("cannot find function `nothing`")), "{failures:?}");
         for name in ["r1_later", "r6_shuttle"] {
             assert!(failures.contains(&broke(&broken, name)), "{failures:?}");
         }

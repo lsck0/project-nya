@@ -505,6 +505,14 @@ impl Ci {
         self.failures_add(Failures::one(step, location, message));
     }
 
+    /// A failure of a command that names no finding of its own, then the last lines it wrote to standard error.
+    fn fail_told(&mut self, step: &str, location: &str, message: impl std::fmt::Display, stderr: &str) {
+        self.fail(step, location, message);
+        for line in stderr_lines_last(step, stderr) {
+            self.print(&line);
+        }
+    }
+
     fn failures_add(&mut self, failures: Failures) {
         self.failures += failures.lines.len();
         for line in failures.lines {
@@ -614,7 +622,7 @@ impl Ci {
         }
         if failed.is_empty() && (ended.is_empty() || !outcome.succeeded()) {
             let message = format!("{} failed to build or run", [&["cargo test"], flags].concat().join(" "));
-            self.fail(run.step, "workspace", message);
+            self.fail_told(run.step, "workspace", message, &outcome.stderr);
         }
         for (name, message) in failed {
             self.fail(run.step, &name, message);
@@ -628,7 +636,11 @@ impl Ci {
             return Vec::new();
         }
         let test = [&["test"], release_flags(release), &["--test", target]].concat();
-        if !self.cargo(&[test.as_slice(), &["--no-run"]].concat()).succeeded() {
+        let built = self.cargo(&[test.as_slice(), &["--no-run"]].concat());
+        if !built.succeeded() {
+            for line in stderr_lines_last(&format!("test {target}"), &built.stderr) {
+                self.print(&line);
+            }
             return vec![Verdict::Failed; listed.len()];
         }
         let names: Vec<&str> = listed.iter().map(|test| test.function.name.as_str()).collect();
@@ -754,7 +766,7 @@ impl Ci {
         let places = outcome.stdout.lines().filter_map(|line| line.split_once("Diff in ")?.1.split_whitespace().next());
         let places: BTreeSet<&str> = places.map(|place| place.strip_prefix(&root).unwrap_or(place)).collect();
         if places.is_empty() {
-            self.fail("fmt", "workspace", outcome.stderr.lines().next().unwrap_or("no output"));
+            self.fail_told("fmt", "workspace", "failed without naming a file", &outcome.stderr);
         }
         for place in places {
             self.fail("fmt", place, "is not formatted");
@@ -774,7 +786,7 @@ impl Ci {
             }
             let findings: Vec<(&str, &str)> = outcome.stderr.lines().filter_map(clippy_finding_parse).collect();
             if findings.is_empty() {
-                self.fail("clippy", subject, format!("failed without a finding: {}", reason_last(&outcome.stderr)));
+                self.fail_told("clippy", subject, "failed without a finding", &outcome.stderr);
             }
             for (location, message) in findings {
                 self.fail("clippy", location, message);
@@ -789,7 +801,7 @@ impl Ci {
         let arguments: Vec<&str> = command.split(' ').chain(["--message-format", "json-render-diagnostics"]).collect();
         let outcome = self.cargo(&arguments);
         if !outcome.succeeded() {
-            return self.fail(step, "crates/nya", format!("cargo {command} failed"));
+            return self.fail_told(step, "crates/nya", format!("cargo {command} failed"), &outcome.stderr);
         }
         match executable_built(&outcome.stdout) {
             Some(nya) => self.environment_set("NYA_BIN", &nya),
@@ -804,8 +816,9 @@ impl Ci {
             return self.print("ci: skip nya-sim");
         }
         let command = "build --release --package cli --features simulation --bin nya-sim";
-        if !self.cargo(&command.split(' ').collect::<Vec<_>>()).succeeded() {
-            self.fail("nya-sim", NYA_SIM_PATH, format!("cargo {command} failed"));
+        let outcome = self.cargo(&command.split(' ').collect::<Vec<_>>());
+        if !outcome.succeeded() {
+            self.fail_told("nya-sim", NYA_SIM_PATH, format!("cargo {command} failed"), &outcome.stderr);
         }
     }
 
@@ -1046,6 +1059,19 @@ fn executable_built(stdout: &str) -> Option<String> {
     messages
         .filter(|message| message["reason"] == "compiler-artifact")
         .find_map(|message| message["executable"].as_str().map(str::to_owned))
+}
+
+/// How many of a command's last lines a failure shows, and how many characters of each.
+const STDERR_LINES_MAX: usize = 12;
+const STDERR_LINE_LENGTH_MAX: usize = 300;
+
+/// The last lines a failed command wrote to standard error that say something, each marked as `step`'s, so that none
+/// reads as a failure of its own.
+pub fn stderr_lines_last(step: &str, stderr: &str) -> Vec<String> {
+    let lines: Vec<&str> = stderr.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
+    let last = lines[lines.len().saturating_sub(STDERR_LINES_MAX)..].iter();
+    last.map(|line| format!("ci: stderr {step}: {}", line.chars().take(STDERR_LINE_LENGTH_MAX).collect::<String>()))
+        .collect()
 }
 
 /// The last line that says something, for a command that failed without a finding of its own.
@@ -1413,11 +1439,46 @@ mod tests {
         assert_eq!(run(false, &["c_leaves", "e_passes"]), [early("c_leaves")], "cargo exits 0");
         assert!(run(true, &["e_passes"]).is_empty());
         write(&root, "tests/d_fails.rs", "broken");
-        assert_eq!(
-            run(false, &["d_fails", "e_passes"]),
-            ["ci: FAIL test workspace cargo test failed to build or run"],
-            "a target that does not build stops every one"
-        );
+        let unbuilt = run(false, &["d_fails", "e_passes"]);
+        assert_eq!(unbuilt[0], "ci: FAIL test workspace cargo test failed to build or run", "none of them runs");
+        assert!(unbuilt[1..].iter().all(|line| line.starts_with("ci: stderr test: ")), "{unbuilt:?}");
+        assert!(unbuilt.iter().any(|line| line.contains("could not compile `nya-tests`")), "{unbuilt:?}");
+    }
+
+    /// What cargo wrote before it gave up stands behind the failure, its last lines alone, and counts as none.
+    #[test]
+    fn a_cargo_that_fails_without_a_finding_tells_its_last_lines() {
+        let body = "i=0; while [ $i -lt 40 ]; do i=$((i+1)); echo \"line $i\" >&2; done\n\
+                    printf 'ci: FAIL no space left\\n\\n%0400d\\n' 0 >&2; exit 101";
+        let mut last: Vec<String> = (31..=40).map(|line| format!("line {line}")).collect();
+        last.extend(["ci: FAIL no space left".to_owned(), "0".repeat(STDERR_LINE_LENGTH_MAX)]);
+        let plan = plan(&[]);
+        let run = |units: bool| TestRun {
+            step: "test",
+            release: false,
+            units,
+            targets: plan.targets.iter().collect(),
+            listed: &[],
+            skipped: &[],
+        };
+        type Step<'a> = (&'a str, &'a str, &'a dyn Fn(&mut Ci));
+        let steps: [Step; 5] = [
+            ("fmt", "workspace failed without naming a file", &|ci| ci.step_fmt()),
+            ("build-debug", "crates/nya cargo build --package nya --bin nya failed", &|ci| ci.step_build(false)),
+            ("test", "workspace cargo test failed to build or run", &|ci| ci.tests_unlisted_run(&run(true))),
+            ("clippy", "workspace failed without a finding", &|ci| ci.step_clippy()),
+            ("test t", "", &|ci| assert!(ci.tests_judge(false, "t", &[&gate_test("a", "P0")], false).len() == 1)),
+        ];
+        for (index, (step, failure, run)) in steps.into_iter().enumerate() {
+            let (_scratch, mut ci) = stand_in(&format!("ci-told-{index}"), Mode::Fast, body, "");
+            run(&mut ci);
+            let told: Vec<String> = last.iter().map(|line| format!("ci: stderr {step}: {line}")).collect();
+            let failed = if failure.is_empty() { 0 } else { 1 };
+            assert_eq!(ci.printed[failed..failed + told.len()], told, "{step}");
+            assert!(failed == 0 || ci.printed[0] == format!("ci: FAIL {step} {failure}"), "{:?}", ci.printed);
+            let failures = ci.printed.iter().filter(|line| line.starts_with("ci: FAIL ")).count();
+            assert_eq!(ci.failures, failures, "{step}");
+        }
     }
 
     /// A target cargo never came to, killed on the way, is named.
