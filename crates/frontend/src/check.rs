@@ -832,6 +832,9 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     if seen.is_recording() {
         names::macros_seen(db, declaration, &View::new(&syntax), seen);
     }
+    if expanded.is_cut {
+        return CheckedBody::refused(expanded.diagnostics);
+    }
     let view = View::core(&expanded);
     let Some(literal) = view.declaration().and_then(|node| view.slot(node, 2)) else {
         return CheckedBody::refused(Vec::new());

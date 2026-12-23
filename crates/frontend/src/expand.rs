@@ -2472,6 +2472,9 @@ pub struct Expanded {
     /// Whether a form or operator stays as written, for a diagnostic of this declaration, of a template or of a file:
     /// it needs no other.
     pub incomplete: bool,
+    /// Whether a bound cut the tree off, which leaves an `Error` node in any place: its diagnostic is the body's only
+    /// one, and nothing reads the rest.
+    pub is_cut: bool,
     variables: Vec<u8>,
     /// The operands, by node, until the jumps are resolved.
     placed: Vec<Placed>,
@@ -2689,6 +2692,9 @@ pub fn expanded_build(db: Db<'_>, declaration: Declaration) -> Option<Expanded> 
         let expansions = std::mem::take(&mut core.expansions);
         let variables = std::mem::take(&mut core.variables);
         core = expanded_write(&core.syntax, Some((&core, expansions, variables)), &expansion, &used, bound);
+    }
+    if core.is_cut {
+        return Some(core);
     }
     let mut scratch = SCRATCH.take();
     core.jumps_resolve(&mut scratch.runs);
@@ -3131,7 +3137,7 @@ impl<'syntax> Writer<'syntax> {
         self.bound_error(expansion, tokens, message, "nested too deep");
     }
 
-    /// N0004 once, and the tokens as an `Error` node, which the checker passes over.
+    /// N0004 once, and the tokens as an `Error` node in a tree the checker does not read.
     fn bound_error(&mut self, expansion: u32, tokens: Range<u32>, message: String, label: &str) {
         let token = TokenIndex(tokens.start);
         let written_by = self.output.expansion(self.mark(expansion)).map(|expanded| expanded.word);
@@ -3151,6 +3157,7 @@ impl<'syntax> Writer<'syntax> {
                 .with_help("name a part of it with `let`");
             self.output.diagnostics.push(diagnostic);
         }
+        self.output.is_cut = true;
         let close = self.close_step(NodeKind::Error, [0, 0]);
         self.schedule([Step::Tokens { expansion, from: tokens.start, to: tokens.end }, close].into_iter());
     }
@@ -4889,5 +4896,36 @@ mod tests {
         let expanded = database.expanded(declaration).expect("main expands");
         let codes: Vec<Code> = expanded.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
         assert_eq!(codes, [Code::NestingTooDeep]);
+    }
+
+    #[test]
+    fn an_expansion_past_its_bound_is_the_bodys_one_error() {
+        // Neither reaches the depth of 64 before the tokens run out: each step doubles what it is handed.
+        let bomb = "const bomb := fn($f: meta.Code) -> meta.Code { return quote { $f($f); $f($f); }; };\n";
+        let grow =
+            "const grow := fn($f: meta.Code, $x: meta.Code) -> meta.Code { return quote { $f($f, $x + $x) }; };\n";
+        let mut chain =
+            "const (o0 _) := fn($part: meta.Code) -> meta.Code { return quote { $part; $part; }; };\n".to_owned();
+        for step in 1..22 {
+            let before = step - 1;
+            chain.push_str(&format!(
+                "const (o{step} _) := fn($part: meta.Code) -> meta.Code {{ return quote {{ o{before} $part; o{before} $part; }}; }};\n"
+            ));
+        }
+        let long = vec!["a"; CORE_NESTING_MAX as usize * 2].join(" and ");
+        let cases = [
+            (bomb, "fn() { bomb(bomb); }".to_owned()),
+            (bomb, "fn() -> u32 { bomb(bomb); }".to_owned()),
+            (grow, "fn() { grow(grow, 1); }".to_owned()),
+            (grow, "fn() { let x: u32 = grow(grow, 1); }".to_owned()),
+            (&chain, "fn() { o21 1; }".to_owned()),
+            ("", format!("fn(a: b8) -> b8 {{ {long} }}")),
+        ];
+        for (declared, body) in cases {
+            let (database, file) = project(&format!("{declared}const main := {body};\n"), &[]);
+            let (diagnostics, unsupported) = database.file_check(file);
+            let codes: Vec<Code> = diagnostics.iter().map(|it| it.code).collect();
+            assert_eq!((codes, unsupported), (vec![Code::NestingTooDeep], None), "{:.60}", body);
+        }
     }
 }
