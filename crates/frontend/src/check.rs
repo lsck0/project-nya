@@ -811,18 +811,19 @@ pub(crate) fn frame_diagnostic(db: Db<'_>, declaration: Declaration, frame_bytes
 /// `body_check`'s body: the declaration's function body, when it has one, a declared type's layout, or the cycle a
 /// constant or an alias is on, R-198.
 pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
-    body_read(db, declaration, Seen::NOTHING)
+    body_read(db, declaration, &queries::declaration_signature(db, declaration), Seen::NOTHING)
 }
 
 /// The checker over a declaration for what `seen` records of it, its results dropped but for the phase the body waits
-/// for: the signature's spans are the body's too, since a signature copy lacks only the body at its end.
+/// for: the signature's spans are the body's too, since a signature copy lacks only the body at its end. The body is
+/// read over the signature just read.
 pub(crate) fn declaration_read(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) -> Option<&'static str> {
-    signatures::signature_read(db, declaration, seen);
-    body_read(db, declaration, seen).waits_for
+    let signature = signatures::signature_read(db, declaration, seen);
+    queries::code_macro_refuse(queries::template(db, declaration).as_deref());
+    body_read(db, declaration, &signature, seen).waits_for
 }
 
-fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) -> CheckedBody {
-    let signature = queries::declaration_signature(db, declaration);
+fn body_read<'read>(db: Db<'read>, declaration: Declaration, signature: &Signature, seen: Seen<'read>) -> CheckedBody {
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return type_body_build(db, declaration);
     }

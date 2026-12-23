@@ -499,11 +499,9 @@ pub(crate) fn language_items(db: &dyn salsa::Database) -> Arc<LanguageItems> {
 #[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
 pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
     let _span = harness::probe!("declaration_signature");
-    match template(db, declaration).as_deref() {
-        // A macro that runs code, R-255.
-        Some(Template { fault: Some(Fault::Later(phase)), skeleton, .. }) if skeleton.is_empty() => {
-            harness::not_supported(phase);
-        }
+    let template = template(db, declaration);
+    code_macro_refuse(template.as_deref());
+    match template.as_deref() {
         None | Some(Template { fault: Some(Fault::Later(_)), .. }) => {}
         // A template has no code of its own: a use's copy is what the checker types, R-268.
         Some(_) => {
@@ -567,6 +565,15 @@ pub(crate) fn template(db: &dyn salsa::Database, declaration: Declaration) -> Op
 /// Whether the declaration is a macro called by its name, R-255.
 pub(crate) fn is_macro(db: &dyn salsa::Database, declaration: Declaration) -> bool {
     template(db, declaration).is_some_and(|template| template.skeleton.is_empty())
+}
+
+/// Ends the run as not supported yet at a macro that runs code, R-255, before its body is read as a function's.
+pub(crate) fn code_macro_refuse(template: Option<&Template>) {
+    if let Some(Template { fault: Some(Fault::Later(phase)), skeleton, .. }) = template
+        && skeleton.is_empty()
+    {
+        harness::not_supported(phase);
+    }
 }
 
 /// Whether the declaration is a template, or was to be one.

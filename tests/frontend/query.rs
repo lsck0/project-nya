@@ -4,12 +4,13 @@
 use std::path::{Path, PathBuf};
 
 use frontend::check::type_symbol;
-use frontend::database::SourceFile;
+use frontend::database::{SourceFile, supported};
 use frontend::loader::{self, Layout, Loaded};
 use frontend::query::{
     self, Location, Target, TargetAnswer, definition, references, symbol_find, symbols, target_at, target_symbol,
     type_at,
 };
+use harness::NotSupported;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed};
 
@@ -386,4 +387,19 @@ pub const wide := fn() -> u32 { return 4; };
     assert_eq!(meant(&loaded, source, "size as", "size").as_deref(), Some("other.size() -> u32"));
     assert_eq!(meant(&loaded, source, "wide }", "wide").as_deref(), Some("other.wide() -> u32"));
     assert_eq!(meant(&loaded, source, "\"other\"", "\"").as_deref(), Some("other"));
+}
+
+/// A macro that runs code is not supported yet, R-255, which a question that reaches it reports: an answer without the
+/// uses in its body would be silently short, R-340.
+#[test]
+fn a_macro_that_runs_code_is_reported_and_not_left_out() {
+    let main = "scope main;\n\nconst meta := scope \"std/meta\";\n\nconst helper := fn(count: u32) -> u32 {\n    return \
+                count;\n};\n\nconst later := fn() -> meta.Code {\n    let count := helper(2);\n    let code := quote { 1 \
+                };\n    return code;\n};\n";
+    let loaded = program(&[(MAIN, main)]);
+    let database = &loaded.database;
+    let [helper] = symbol_find(database, "main.helper(u32) -> u32")[..] else { panic!("one helper") };
+    assert_eq!(supported(|| references(database, helper)), Err(Some(NotSupported("P5"))));
+    let place = offset(main, "helper(2)", "helper");
+    assert!(supported(|| target_at(database, file(&loaded, MAIN), place)).is_err(), "a place in its body");
 }
