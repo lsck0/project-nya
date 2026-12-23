@@ -7,3 +7,6 @@ scope marks;
 // <- attribute
 //   ^ attribute
 const run := fn() {};
+const Count := pub distinct u32;
+//             ^ keyword
+//                 ^ keyword

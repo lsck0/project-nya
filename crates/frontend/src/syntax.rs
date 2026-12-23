@@ -1858,7 +1858,7 @@ impl Parser<'_> {
         match self.peek() {
             TokenKind::Scope if self.scope_line_misplaced() => self.scope_line(false),
             TokenKind::At | TokenKind::Hash => self.statement_annotated(),
-            TokenKind::Pub | TokenKind::Const | TokenKind::Let => self.declaration(),
+            TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration(),
             TokenKind::Return => {
                 self.advance();
                 let value = if self.statement_ends() { 0 } else { self.value_expect() };
@@ -1961,7 +1961,7 @@ impl Parser<'_> {
         let first = self.token(0);
         let (annotations, marks_only) = self.annotations();
         let item = match self.peek() {
-            TokenKind::Pub | TokenKind::Const | TokenKind::Let => self.declaration(),
+            TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration(),
             TokenKind::BraceOpen if marks_only => self.statement(Statements::Block),
             TokenKind::Scope if self.scope_line_misplaced() => self.scope_line(false),
             _ => {
@@ -2015,7 +2015,8 @@ impl Parser<'_> {
     /// A `const` names what it declares, so no literal stands there as one does in a `let` that takes a value apart.
     fn pattern(&mut self, what: &str, is_let: bool) -> u32 {
         let unnamed = match self.peek() {
-            TokenKind::Scope | TokenKind::Struct | TokenKind::Union | TokenKind::Enum | TokenKind::Distinct => true,
+            TokenKind::Scope | TokenKind::Struct | TokenKind::Union | TokenKind::Enum => true,
+            TokenKind::Pub | TokenKind::Distinct => self.distinct_starts(0),
             TokenKind::Number
             | TokenKind::String
             | TokenKind::PrefixedString
@@ -2493,12 +2494,12 @@ impl Parser<'_> {
             | TokenKind::Struct
             | TokenKind::Union
             | TokenKind::Enum
-            | TokenKind::Distinct
             | TokenKind::Scope
             | TokenKind::Not
             | TokenKind::Invalid
             | TokenKind::InvalidUtf8
             | TokenKind::TooLarge => true,
+            TokenKind::Pub | TokenKind::Distinct => self.distinct_starts(offset),
             TokenKind::Let => context.bindings,
             TokenKind::Dot if !self.operator_at(offset) => {
                 let next = self.kind_at(offset + 1);
@@ -2686,7 +2687,7 @@ impl Parser<'_> {
                 self.node(NodeKind::CompileTime, first, [name, 0])
             }
             TokenKind::Struct | TokenKind::Union | TokenKind::Enum => self.nested(|parser| parser.aggregate(context)),
-            TokenKind::Distinct => self.nested(|parser| parser.distinct(context)),
+            _ if self.distinct_starts(0) => self.nested(|parser| parser.distinct(context)),
             TokenKind::Scope => self.nested(Self::scope_value),
             _ => {
                 self.expected("an expression");
@@ -3097,9 +3098,18 @@ impl Parser<'_> {
         self.list_node(kind, first, mark)
     }
 
-    /// `distinct(parameters) T requires ...`.
+    /// Whether a distinct type starts at `offset`, `distinct u32` or `pub distinct u32`, R-044.
+    fn distinct_starts(&self, offset: usize) -> bool {
+        let public = usize::from(self.kind_at(offset) == TokenKind::Pub);
+        self.kind_at(offset + public) == TokenKind::Distinct
+    }
+
+    /// `pub distinct(parameters) T requires ...`, the `pub` making its conversions public, R-044; it is the node's first
+    /// token.
     fn distinct(&mut self, context: Context) -> u32 {
-        let first = self.advance();
+        let first = self.token(0);
+        self.eat(TokenKind::Pub);
+        self.advance();
         let mark = self.stack.len();
         let parameters = if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
             self.list(NodeKind::ParameterList, TokenKind::ParenClose, Item::Parameter).0

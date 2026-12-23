@@ -715,11 +715,11 @@ tests = [
 tests = [
     { test = "tests/cli/commands.rs::r116_compound_assignment_evaluates_its_place_once_before_its_value", phase = "P2" },
     { test = "tests/cli/commands.rs::r116_division_by_zero_and_a_negated_minimum_trap", phase = "P2" },
-    { test = "tests/cli/commands.rs::r116_float_division_and_negation_follow_ieee_754", phase = "P2" },
+    { test = "tests/cli/commands.rs::r116_float_division_and_negation_follow_ieee_754", phase = "P3" },
     { test = "tests/cli/commands.rs::r116_math_names_every_rounding_and_its_edges", phase = "P2" },
     { test = "tests/cli/commands.rs::r116_shifts_discard_and_trap_past_the_width", phase = "P5" },
     { test = "tests/cli/commands.rs::r116_wrapping_operators_and_unsigned_division_compute_at_run_time", phase = "P2" },
-    { test = "tests/frontend/check.rs::r116_float_operators_check_and_floats_take_no_remainder", phase = "P2" },
+    { test = "tests/frontend/check.rs::r116_float_operators_check_and_floats_take_no_remainder", phase = "P3" },
     { test = "tests/frontend/check.rs::r116_integer_operators_check_by_their_rules", phase = "P2" },
     { test = "tests/frontend/check.rs::r116_shift_takes_any_unsigned_amount_and_has_its_left_operand_type", phase = "P5" },
 ]
@@ -1361,7 +1361,7 @@ tests = [
 tests = [
     { test = "tests/frontend/check.rs::r261_untyped_operators_fold_exactly_and_stay_untyped", phase = "P2" },
     { test = "tests/frontend/check.rs::r261_untyped_literal_takes_the_type_its_place_operand_or_parameter_gives", phase = "P2" },
-    { test = "tests/frontend/check.rs::r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides", phase = "P2" },
+    { test = "tests/frontend/check.rs::r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides", phase = "P3" },
     { test = "tests/frontend/check.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it", phase = "P2" },
     { test = "tests/determinism.rs::r261_untyped_float_fold_keeps_the_sign_of_zero", phase = "P3" },
 ]

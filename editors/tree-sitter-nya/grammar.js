@@ -240,7 +240,7 @@ module.exports = grammar({
     enumerator: ($) =>
       seq(repeat($._annotation), field("name", $.identifier), optional(seq("=", field("value", $._value))), ";"),
 
-    /** A distinct type is no left operand of a symbol, as no type is. */
+    /** A distinct type is no left operand of a symbol, as no type is; a `pub` makes its conversions public, R-044. */
     distinct_type: ($) =>
       prec.right(
         seq(
@@ -864,6 +864,7 @@ function enumBody($) {
 
 function distinctBody($, base) {
   return seq(
+    optional("pub"),
     "distinct",
     optional(field("parameters", alias($._parameters_immediate, $.parameters))),
     field("base", base),

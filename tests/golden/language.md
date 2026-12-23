@@ -23544,7 +23544,7 @@ diagnostics:
 
 A distinct type inherits its base's operators with the distinct standing for the base.
 
-<!-- case: s06_distinct_add_same_type | requires: R-033, R-044, R-261 | phase: P2 | kind: run -->
+<!-- case: s06_distinct_add_same_type | requires: R-033, R-044, R-261 | phase: P3 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -23571,7 +23571,7 @@ diagnostics:
 
 The spec's `Meters.per` converts to the base, divides and converts back.
 
-<!-- case: s06_distinct_meters_per | requires: R-033, R-044, R-185 | phase: P2 | kind: run -->
+<!-- case: s06_distinct_meters_per | requires: R-033, R-044, R-185 | phase: P3 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -23628,7 +23628,7 @@ diagnostics:
 
 `Seconds.(9.58).per(Meters.(100))` does not compile: `per` is attached to `Meters` only.
 
-<!-- case: s06_distinct_sibling_attachment_error | requires: R-033, R-185 | phase: P2 | kind: error -->
+<!-- case: s06_distinct_sibling_attachment_error | requires: R-033, R-185 | phase: P3 | kind: error -->
 ```nya path=main.nl
 scope main;
 
@@ -23704,7 +23704,7 @@ diagnostics:
 
 A function over `f32` refuses a `Meters`.
 
-<!-- case: s06_distinct_parameter_error | requires: R-033 | phase: P2 | kind: error -->
+<!-- case: s06_distinct_parameter_error | requires: R-033 | phase: P3 | kind: error -->
 ```nya path=main.nl
 scope main;
 
@@ -41995,7 +41995,7 @@ diagnostics:
 
 ### Folded float division by zero is an error too
 
-<!-- case: s13_untyped_float_division_by_zero_error | requires: R-261 | phase: P2 | kind: error -->
+<!-- case: s13_untyped_float_division_by_zero_error | requires: R-261 | phase: P3 | kind: error -->
 ```nya path=main.nl
 scope main;
 
@@ -42013,7 +42013,7 @@ diagnostics:
 
 ### Remainder with a float operand is an error at the operator
 
-<!-- case: s13_untyped_float_remainder_error | requires: R-261 | phase: P2 | kind: error -->
+<!-- case: s13_untyped_float_remainder_error | requires: R-261 | phase: P3 | kind: error -->
 ```nya path=main.nl
 scope main;
 
@@ -54313,7 +54313,7 @@ diagnostics:
 
 An untyped division by zero and `%` with a float operand are compile errors at the operator.
 
-<!-- case: s15_untyped_division_by_zero_and_float_remainder | requires: R-116, R-261 | phase: P2 | kind: error -->
+<!-- case: s15_untyped_division_by_zero_and_float_remainder | requires: R-116, R-261 | phase: P3 | kind: error -->
 ```nya path=main.nl
 scope main;
 
@@ -54469,7 +54469,7 @@ diagnostics:
 
 `%` on a float is an error.
 
-<!-- case: s15_float_remainder_refused | requires: R-116 | phase: P2 | kind: error -->
+<!-- case: s15_float_remainder_refused | requires: R-116 | phase: P3 | kind: error -->
 ```nya path=main.nl
 scope main;
 

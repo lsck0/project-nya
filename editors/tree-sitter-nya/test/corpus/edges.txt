@@ -118,6 +118,7 @@ scope main;
 
 const S := struct(T: type) { a: T; } requires size_of(T) > 0 limit depth 3;
 const D := distinct *mut u8;
+pub const Count := pub distinct u32;
 
 --------------------------------------------------------------------------------
 
@@ -151,7 +152,11 @@ const D := distinct *mut u8;
     (distinct_type
       (operator_chain
         (operator)
-        (identifier)))))
+        (identifier))))
+  (const_declaration
+    (identifier)
+    (distinct_type
+      (identifier))))
 
 ================================================================================
 a const names no literal

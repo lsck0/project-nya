@@ -289,20 +289,24 @@ const SOURCE_DIRECTORIES: &[&str] = &["std", "examples"];
 /// Runs the `tree-sitter` CLI in the grammar's directory, its compiled parser kept under the test's target directory:
 /// its standard output on success, its output and exit code otherwise.
 fn tree_sitter_run(platform: &Platform, arguments: &[String]) -> Result<String, String> {
-    tree_sitter_run_in(platform, &Path::new(env!("CARGO_MANIFEST_DIR")).join(GRAMMAR_DIRECTORY), arguments)
+    let grammar = Path::new(env!("CARGO_MANIFEST_DIR")).join(GRAMMAR_DIRECTORY);
+    tree_sitter_run_in(platform, &grammar, &Path::new(env!("CARGO_TARGET_TMPDIR")).join("tree-sitter"), arguments)
 }
 
-/// Runs the `tree-sitter` CLI in `directory`, its compiled parsers kept under the test's target directory: its
-/// standard output on success, its output and exit code otherwise.
-fn tree_sitter_run_in(platform: &Platform, directory: &Path, arguments: &[String]) -> Result<String, String> {
+/// Runs the `tree-sitter` CLI in `directory`, its compiled parsers kept in `libraries`: its standard output on
+/// success, its output and exit code otherwise. Two grammar directories never share `libraries`: two first compilations
+/// into one share a lock file, which the one that ends first removes under the other.
+fn tree_sitter_run_in(
+    platform: &Platform,
+    directory: &Path,
+    libraries: &Path,
+    arguments: &[String],
+) -> Result<String, String> {
     let command = ProcessCommand {
         program: PathBuf::from("tree-sitter"),
         arguments: arguments.to_vec(),
         directory: Some(directory.to_owned()),
-        environment: vec![(
-            "TREE_SITTER_LIBDIR".to_owned(),
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join("tree-sitter").to_string_lossy().into_owned(),
-        )],
+        environment: vec![("TREE_SITTER_LIBDIR".to_owned(), libraries.to_string_lossy().into_owned())],
     };
     let output = platform.processes.run(&command).map_err(|error| format!("tree-sitter did not run: {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -805,15 +809,16 @@ fn grammar_passes_its_corpus_and_highlight_assertions() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mirror = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tree-sitter-grammar");
     let grammar = mirror.join(GRAMMAR_DIRECTORY);
+    let libraries = mirror.join("libraries");
     let pinned = tree_sitter_version_pinned(&platform);
-    let printed =
-        tree_sitter_run_in(&platform, root, &["--version".to_owned()]).unwrap_or_else(|error| panic!("{error}"));
+    let printed = tree_sitter_run_in(&platform, root, &libraries, &["--version".to_owned()])
+        .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(printed.split_whitespace().nth(1), Some(pinned.as_str()), "tree-sitter on PATH is not the pinned one");
     grammar_mirror(platform.files.as_ref(), root, &mirror)
         .unwrap_or_else(|error| panic!("the grammar does not copy to {}: {error}", mirror.display()));
-    let generate = tree_sitter_run_in(&platform, &grammar, &["generate".to_owned()]);
+    let generate = tree_sitter_run_in(&platform, &grammar, &libraries, &["generate".to_owned()]);
     generate.unwrap_or_else(|error| panic!("tree-sitter generate failed: {error}"));
-    let test = tree_sitter_run_in(&platform, &grammar, &["test".to_owned()]);
+    let test = tree_sitter_run_in(&platform, &grammar, &libraries, &["test".to_owned()]);
     test.unwrap_or_else(|error| panic!("the corpus of test/corpus/ or test/highlight/ fails: {error}"));
 }
 

@@ -506,7 +506,7 @@ const main := fn() {
     let three: u32 = 3;
     for round in 0..three {
         let mut steps: u32 = 0;
-        while (if round == 1 { break } else { steps < two }) {
+        while (if round == 1 { break; } else { steps < two }) {
             steps = steps + 1;
             io.print_line("step");
         }

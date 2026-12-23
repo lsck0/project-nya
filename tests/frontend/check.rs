@@ -12290,7 +12290,7 @@ const rest := fn() {
 };
 
 const size := fn(flag: b8) -> u32 {
-    let chosen: u32 = if flag { 1 } else { return 0 };
+    let chosen: u32 = if flag { 1 } else { return 0; };
     return chosen;
 };
 
@@ -12299,8 +12299,8 @@ const total := fn(bound: u32) -> u32 {
     let mut index: u32 = 0;
     loop limit iterations 100 {
         index += 1;
-        let step: u32 = if index < bound { index } else { break };
-        let odd: u32 = if step % 2 == 1 { step } else { continue };
+        let step: u32 = if index < bound { index } else { break; };
+        let odd: u32 = if step % 2 == 1 { step } else { continue; };
         sum += odd;
     }
     return sum;
@@ -12311,9 +12311,9 @@ const total := fn(bound: u32) -> u32 {
 fn r060_return_break_and_continue_are_noreturn_values() {
     assert_program_checks(NORETURN_VALUES, "return, break and continue as the value of a u32 branch");
     for (written, what) in [
-        ("{ return 0 }", "a void call in place of return"),
-        ("{ break }", "a void call in place of break"),
-        ("{ continue }", "a void call in place of continue"),
+        ("{ return 0; }", "a void call in place of return"),
+        ("{ break; }", "a void call in place of break"),
+        ("{ continue; }", "a void call in place of continue"),
     ] {
         let voided = variant(NORETURN_VALUES, written, "{ rest() }");
         program_one_error_at(&voided, "{ rest() }", what);

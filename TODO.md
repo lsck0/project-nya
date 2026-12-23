@@ -104,9 +104,6 @@ examples/hello/main.nl`, prints `hello, world`.
   measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap; the
   fixes of a visibility word before a field, R-028, a `;` after a block statement, R-027, and `0x1.8`, R-262. At P2,
   with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
-- `pub distinct`, R-044 and the `Sum` example of LANGUAGE_SPEC: both parsers refuse it as a type, so the golden case
-  `s06_conversion_pub_distinct` and the R-044 tests over `UNITS_SOURCE` in `tests/frontend/check.rs` cannot pass; both
-  are to read it.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
@@ -674,13 +671,16 @@ examples/hello/main.nl`, prints `hello, world`.
   `compile_body::check`; (b) `compile_body` stays the name of the measurement and the row keeps
   `compile_frontend::check`; (c) a second, non-stage budget section for `compile_body` beside `[stage]`.
   Recommendation: (a), the layout's own rule.
-- Floats at P2. P2's row holds R-116 (but the shifts) and R-261 whole, and their gate tests check float operators,
-  IEEE 754 division and negation at run time and an untyped float literal defaulting to `f64`, but R-043, "`f32` and
-  `f64` exist with the rules of R-030 and R-031", is P3's; P2's gate commit moved R-031's, R-261's float folds and
-  R-282's float clauses to P3 by a dated decision, following R-043's text. Options: (a) `f32` and `f64` as types with
-  their operators land at P2 with R-116, R-043 at P3 keeping the conversions and the rest; (b) every float clause moves
-  to P3, the R-116 float tests and `r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides` retagged P3.
-  Recommendation: (b), one phase for floats, as R-043 reads.
+- 2026-12-23, float lines in six P2 gate tests that are not about floats. Floats are P3's by the designer's decision of
+  2026-12-23, but `r044_conversions_are_explicit_and_only_widening_or_declared` converts into `f64` and `f32`,
+  `r185_attached_function_is_called_through_its_receiver` reads `f64.zero` and its like,
+  `r282_parameter_resolution_niches_match_their_goldens` holds a niche over two `sqrt` overloads and `f32`'s `*`,
+  `r261_untyped_literal_takes_the_type_its_place_operand_or_parameter_gives` attaches an operator to `f32`,
+  `r261_untyped_operators_fold_exactly_and_stay_untyped` refuses `7.5 % 2` and `1.0 / 0` beside its integer folds, and
+  `r141_unimported_implicit_gets_its_import` has `f64` fields and parameters. Options: (a) their float lines move into
+  P3 tests of their own, and the six are rehashed by a dated decision; (b) the six move to P3 whole, their integer
+  clauses untested at P2; (c) P2's checker knows as much of `f32` and `f64` as they read. Recommendation: (a), P2
+  keeping its integer clauses.
 - R-222's "`nya check` lists every attachment of a type" names no flag or output. Options: (a) `nya check -attachments
   <type>` printing one `attachment` event per attachment, R-336, with its stable symbol, declaring scope, visibility
   and span; (b) the clause reads as `nya query symbols '<Type>.*'`, R-340, at P2, and R-222 is reworded to say so.
@@ -1161,12 +1161,6 @@ examples/hello/main.nl`, prints `hello, world`.
   and reads a reserved word after a block on the `}`'s line as a word, the differential skipping inputs with either,
   which `nya format` never writes. Recommended: (a), one file closing both, the differential then comparing tokens
   exactly. Until then the grammar does (b).
-- 2026-12-23, statements without `;` in two gate tests: `while (if round == 1 { break } else { steps < two })` in P1b's
-  `r271_break_in_code_operand_reaches_caller_loop`, and `{ return 0 }`, `{ break }` and `{ continue }` in P6's
-  `r060_return_break_and_continue_are_noreturn_values`. R-027 refuses them, so neither frozen test can pass. The
-  designer's decision of 2026-12-23 on the same rule names the golden document's two cases and not these. Options: (a)
-  add the `;` and rehash both by a dated decision; (b) exempt a `noreturn` statement that ends a block. Recommended:
-  (a), as decided for the document.
 
 - The `crates/fuzz/src/**` row of COMPILER_SPEC's size table plans 5k for the whole language's generator and typed
   model, on a basis of 1.2k for the prototypes' P1a generator and model. This repository's P1a generator alone measures

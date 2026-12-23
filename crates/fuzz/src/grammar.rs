@@ -742,7 +742,7 @@ impl GrammarTree {
                         self.children(index).find(|&child| self.name(child) != "mark" && self.name(child) != "tag");
                     let word = name.map(|name| self.text(name, source)).unwrap_or_default();
                     let word = word.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_').next();
-                    matches!(word, Some(b"scope" | b"struct" | b"union" | b"enum" | b"distinct"))
+                    matches!(word, Some(b"scope" | b"struct" | b"union" | b"enum" | b"pub" | b"distinct"))
                         .then(|| format!("the binding at {at} names a type's own word, R-122"))
                 }
                 "break_statement" => {
