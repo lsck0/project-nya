@@ -604,13 +604,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 - Which part of R-267 P1a closes; its row says only "(part)". P1a's gate builds and runs a core program natively,
   labelled `break` out of blocks and labelled loops included, R-284, Decisions, 2026-12-23. Options: (a) name it "the
   core forms but a labelled `loop`"; (b) close R-267 whole. Recommended: (b), the loop label's spelling being settled.
-- P1a's row closes R-121's run time `bounds` check, but P1a has nothing to index: `meta.element` on a pointer has no
-  length, and arrays, slices and indexing are P1b's, R-113, R-221, R-278. Options: (a) `bounds` moves to P1b's row; (b)
-  it stays at P1a with no program that can raise it. Recommended: (a).
-- P1a's exit compiles `hello` to an object for every target row, but R-008 and R-288 build a single file for no `none`
-  target, and `build.nl` is P5's. P1a's R-294 test holds the nine other rows meanwhile. Options: (a) the three `none`
-  rows, their object and their TargetMachine, move to P5's exit; (b) P1a emits a `none` object without linking, R-008
-  refusing the link alone. Recommended: (a).
 - P1a's CPU hours. Development has each later gate's CPU hours written with its gate tests, and no number is stated,
   so `benches/budgets.toml` has `[gate.P1a.tests]` but no `[gate.P1a]` `cpu_hours`. Options: (a) 2, as P0; (b) 4, for
   the 10k-seed model, twin and build differential, the 10k format seeds and the parallel builds; (c) the first green
