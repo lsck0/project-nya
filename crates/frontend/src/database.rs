@@ -956,9 +956,13 @@ pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, Option
 struct PlacedDeclaration {
     declaration: Declaration,
     start: u32,
+    /// `DeclarationEntry::has_constants`.
+    has_constants: bool,
+    /// `DeclarationEntry::has_chains`.
+    has_chains: bool,
 }
 
-const _: () = assert!(size_of::<PlacedDeclaration>() == 8);
+const _: () = assert!(size_of::<PlacedDeclaration>() == 12);
 
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
@@ -1019,9 +1023,10 @@ impl Database {
                 diagnostics.push(self.precedence_diagnostic(problem));
             }
         }
-        for PlacedDeclaration { declaration, start } in self.declarations_placed(file) {
-            let folded = self.expression_fold(declaration);
-            diagnostics.extend(folded.diagnostics.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, start)));
+        for placed in self.declarations_placed(file).into_iter().filter(|placed| placed.has_chains) {
+            let folded = self.expression_fold(placed.declaration);
+            let moved = |diagnostic: &Diagnostic| self.diagnostic_moved(diagnostic, placed.start);
+            diagnostics.extend(folded.diagnostics.iter().map(moved));
         }
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         diagnostics
@@ -1195,7 +1200,7 @@ impl Database {
     /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
     pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        for PlacedDeclaration { declaration, start } in self.declarations_placed(file) {
+        for PlacedDeclaration { declaration, start, .. } in self.declarations_placed(file) {
             let code = self.asked(|database| function_code(database, declaration));
             let Some(code) = code.filter(|code| code.frame_bytes > FRAME_BYTES_MAX) else { continue };
             let error = check::frame_diagnostic(self, declaration, code.frame_bytes);
@@ -1254,7 +1259,7 @@ impl Database {
             diagnostics.extend(run(at, step)?.unwrap_or_default().diagnostics);
             Ok(())
         };
-        for &PlacedDeclaration { declaration, start } in &declarations {
+        for &PlacedDeclaration { declaration, start, .. } in &declarations {
             step_run(start, &mut |database| {
                 let signature = database.declaration_signature(declaration);
                 signature.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect()
@@ -1299,18 +1304,21 @@ impl Database {
     /// `declarations`, each with where its copy starts in the file.
     fn declarations_placed(&self, file: SourceFile) -> Vec<PlacedDeclaration> {
         /// Pushes the entries of a summary whose own text starts at `start` of the file.
-        fn stack_push(stack: &mut Vec<(PlacedDeclaration, bool)>, summary: &FileSummary, start: u32) {
+        fn stack_push(stack: &mut Vec<PlacedDeclaration>, summary: &FileSummary, start: u32) {
             let entries = summary.declarations.iter().zip(&summary.entries).rev();
-            stack.extend(entries.map(|(&declaration, entry)| {
-                (PlacedDeclaration { declaration, start: start + entry.start }, entry.has_constants)
+            stack.extend(entries.map(|(&declaration, entry)| PlacedDeclaration {
+                declaration,
+                start: start + entry.start,
+                has_constants: entry.has_constants,
+                has_chains: entry.has_chains,
             }));
         }
         let mut declarations = Vec::new();
         let mut stack = Vec::new();
         stack_push(&mut stack, &self.file_summary(file), 0);
-        while let Some((placed, has_constants)) = stack.pop() {
+        while let Some(placed) = stack.pop() {
             declarations.push(placed);
-            if has_constants {
+            if placed.has_constants {
                 stack_push(&mut stack, &body_summary(self, placed.declaration).names, placed.start);
             }
         }
@@ -1799,6 +1807,8 @@ pub struct DeclarationEntry {
     /// Whether it is a function whose body declares constants, which `body_summary` then holds, and holds no syntax
     /// error, which skips the body with them.
     pub has_constants: bool,
+    /// Whether an operator chain stands in it, which `expression_fold` folds.
+    pub has_chains: bool,
     pub fault: SyntaxFault,
     pub expands: Expands,
 }
@@ -2350,6 +2360,7 @@ fn entry_push<'source>(
     tree: &SyntaxTree,
     source: &'source [u8],
     faults: &[u32],
+    chains: &[u32],
     statement: NodeIndex,
 ) {
     let Some(declaration) = declaration_node(tree, statement) else { return };
@@ -2358,6 +2369,7 @@ fn entry_push<'source>(
     let (kind, body) = declaration_shape(tree, declaration);
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
     let fault = fault_within(faults, first, last, body_tokens(tree, body));
+    let has_chains = chains.get(chains.partition_point(|&chain| chain < first)).is_some_and(|&chain| chain <= last);
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
     let expands = declaration_expands(tree, source, declaration);
     let mut push =
@@ -2376,6 +2388,7 @@ fn entry_push<'source>(
                 kind,
                 public,
                 has_constants,
+                has_chains,
                 fault,
                 expands,
             });
@@ -2440,11 +2453,12 @@ fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     }
     constants.sort_unstable_by_key(|&(node, _)| tree.main_token(node).0);
     let mut ordinals = Ordinals::new();
+    let chains = chain_tokens(tree);
     let mut uses: Vec<([u32; 2], TokenIndex, bool)> = Vec::new();
     for (node, block) in constants {
         let first = summary.names.entries.len() as u32;
         // A body is read only when it holds no syntax error.
-        entry_push(&mut summary.names, &mut ordinals, tree, source, &[], node);
+        entry_push(&mut summary.names, &mut ordinals, tree, source, &[], &chains, node);
         summary.entry_blocks.resize(summary.names.entries.len(), block);
         let entries = [first, summary.names.entries.len() as u32];
         let Some(constant) = declaration_node(tree, node) else { continue };
@@ -2572,6 +2586,14 @@ fn constant_paths(tree: &SyntaxTree, constant: NodeIndex) -> Vec<(NodeIndex, boo
         }
     }
     paths
+}
+
+/// The main token of each operator chain of a tree, in source order.
+fn chain_tokens(tree: &SyntaxTree) -> Vec<u32> {
+    let chains = tree.kinds.iter().zip(&tree.main_token).filter(|&(&kind, _)| kind == NodeKind::Chain);
+    let mut tokens: Vec<u32> = chains.map(|(_, &token)| token).collect();
+    tokens.sort_unstable();
+    tokens
 }
 
 /// The tokens where a tree's syntax errors stand, in source order, none when nothing was lost: each `Error` node, each
@@ -2741,6 +2763,7 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
     let mut summary = FileSummary::default();
     let mut ordinals = Ordinals::new();
     let faults = fault_tokens(tree);
+    let chains = chain_tokens(tree);
     for statement in tree.children(SyntaxTree::ROOT) {
         if tree.kind(statement) == NodeKind::ScopeLine {
             if let Some(name) = tree.slot(statement, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier) {
@@ -2751,7 +2774,7 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
             }
             continue;
         }
-        entry_push(&mut summary, &mut ordinals, tree, source, &faults, statement);
+        entry_push(&mut summary, &mut ordinals, tree, source, &faults, &chains, statement);
     }
     summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
