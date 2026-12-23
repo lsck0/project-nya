@@ -7723,16 +7723,17 @@ ns 1 2 096b6a9c12d76735
       unknown flags whose closest name is `-name`. `cli.invalid(&options, .field, message)` makes the usage error of a
       rule no type states, pointing at the word that gave the field, and `cli.exit(usage)` prints one and exits 64.
       `cli.parse_from` depends on its arguments and `context.environment` alone, so a line replays in a test.
-- [ ] **R-427** Every parsed value knows its origin. `cli.parse` and `cli.parse_from` keep the origins and the line of
-      their last call in `context.cli`, a field `std/cli` adds to the context, R-200, so they are the calling thread's,
-      and a test's own. `cli.source(&options, .field)` returns `cli.Source`, a union of `default`, `environment:
-      String`, the variable, and `line: u64`, the argument's index; `cli.values(&options)` lists every field as
-      `cli.Value.{ flag, written, source }`, which prints as `-scale 5 (environment SCALE)`; `cli.given` is a source
-      other than `default`. `cli.command_line()` is the last parsed line as a shell reads it, with the variables it read
-      in front. `cli.parse` writes it to the crash report, R-208, as the note `command line`, and to the log, R-265, at
-      `debug`, as the program's first record. A value whose field or type is tagged `#secret` reads `<redacted>` in all
-      of these, in help's defaults and in usage errors, where an unknown flag's `=value` and a word that follows a
-      secret read so too, and a usage error leaves out every argument after the one at fault, which was not read yet.
+- [ ] **R-427** Every parsed value knows its origin. `cli.parse` and `cli.parse_from` keep the origins of the last call
+      for each struct type and the line of the last call in `context.cli`, a field `std/cli` adds to the context, R-200,
+      so they are the calling thread's, and a test's own. `cli.source(&options, .field)` returns `cli.Source`, a union
+      of `default`, `environment: String`, the variable, and `line: u64`, the argument's index; `cli.values(&options)`
+      lists every field as `cli.Value.{ flag, written, source }`, which prints as `-scale 5 (environment SCALE)`;
+      `cli.given` is a source other than `default`. `cli.command_line()` is the last parsed line as a shell reads it,
+      with the variables it read in front. `cli.parse` writes it to the crash report, R-208, as the note `command line`,
+      and to the log, R-265, at `debug`, as the program's first record. A value whose field or type is tagged `#secret`
+      reads `<redacted>` in all of these, in help's defaults and in usage errors, where an unknown flag's `=value` and a
+      word that follows a secret read so too, and a usage error leaves out every argument after the one at fault, which
+      was not read yet.
 - [ ] **R-428** `cli.Diagnostics`, the one field of R-178 that gives a program its development flags, in detail. `-help`
       lists them under the section `diagnostics`. The seed holds for the calling thread and for those it starts later,
       R-200, and a run without `-seed` draws a seed of one `u64`, so that every run can be repeated; either goes to the
