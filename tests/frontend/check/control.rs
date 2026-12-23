@@ -62,6 +62,17 @@ fn a_block_without_its_language_item_is_one_error() {
     }
 }
 
+/// `@trace("name") { ... }`, R-134, as a statement and as a value, names the phase that brings it.
+#[test]
+fn a_traced_block_is_not_supported_yet_wherever_it_stands() {
+    let platform = platform_with_std(Seed(0));
+    for body in ["@trace(\"sum\") {}", "let x: u32 = @trace { 2 };", "let x: u32 = { @trace { 2 } };"] {
+        let source = format!("scope main;\n\nconst main := fn() {{\n    {body}\n}};\n");
+        let (code, errors) = check_error_text(&platform, source.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P7\n"), "{body}");
+    }
+}
+
 /// Evaluating an expression of `noreturn` never gives a value, so it stands wherever one is wanted, R-060, R-284.
 #[test]
 fn a_noreturn_expression_stands_where_any_type_is_wanted() {

@@ -1380,7 +1380,6 @@ impl BodyChecker<'_> {
             NodeKind::Chain => self.chain_check(node, expected),
             NodeKind::EnumLiteral | NodeKind::Literal => panic!("a literal takes its type from its place"),
             NodeKind::Mut => self.value_waits("P1a"),
-            NodeKind::Annotated => harness::not_supported("P1a"),
             NodeKind::Form if self.view.is_incomplete() => self.error_expression(),
             NodeKind::Form => harness::not_supported("P1b"),
             NodeKind::OperatorName | NodeKind::MemberOperator | NodeKind::Distinct => harness::not_supported("P2"),
@@ -1395,6 +1394,8 @@ impl BodyChecker<'_> {
             NodeKind::Tuple | NodeKind::Postfix | NodeKind::PrefixedString | NodeKind::Enum => {
                 harness::not_supported("P6")
             }
+            // `@trace("name") { ... }`, R-134.
+            NodeKind::Annotated => harness::not_supported("P7"),
             NodeKind::Asm => harness::not_supported("P8"),
             kind => panic!("the parser puts no `{}` node where a value stands", kind.name()),
         }

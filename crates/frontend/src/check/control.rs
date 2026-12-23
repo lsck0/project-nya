@@ -379,6 +379,12 @@ impl BodyChecker<'_> {
                 None
             }
             NodeKind::Declaration => self.let_check(statement),
+            // `@trace("name") { ... }`, R-134: marks stand before a declaration or a block alone.
+            NodeKind::Annotated
+                if self.view.slot(statement, 1).is_some_and(|item| self.view.kind(item) != NodeKind::Declaration) =>
+            {
+                harness::not_supported("P7")
+            }
             _ => harness::not_supported("P1a"),
         }
     }
