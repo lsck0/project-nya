@@ -668,8 +668,9 @@ let doubled := velocity * 2;
       lanes, an `f32x3` taking 16 bytes as a GPU array element and a SIMD register do, and its fourth lane is zero on
       every store, so a struct holding one stays `Plain`, R-331; `T[3]` is the packed form, `f32[3]` the 12 bytes a C
       `float[3]` takes. GPU struct layout, std140 and std430 packing a scalar into a `vec3`'s tail, is the `@gpu.layout`
-      mark's, R-092, never the CPU layout. A vector has the size of its lanes, three counted as four, and that size as
-      its alignment, so `f32x8` is 32 bytes aligned 32. A program reads the size and the alignment as
+      mark's, R-092, never the CPU layout, and a field there with another in its tail is stored as its three lanes
+      alone, as every store of three lanes in a shader is. A vector has the size of its lanes, three counted as four,
+      and that size as its alignment, so `f32x8` is 32 bytes aligned 32. A program reads the size and the alignment as
       `meta.type_info(T).size` and `meta.type_info(T).alignment`, R-225. The square matrices `f32x2x2`, `f32x3x3` and
       `f32x4x4` and their `f64` twins are built in too, each `N` columns of the `N`-lane vector laid out one after
       another at the column's alignment, so `f32x3x3` is 48 bytes aligned 16, its fourth lanes zero on every store, and
@@ -2997,13 +2998,12 @@ let alive := player.is_alive();
 let port := u16.parse(text)!;
 ```
 
-- [ ] **R-185** A function is attached to a type by its name:
-      `const Entity.damage := fn(entity: *mut Entity, amount: u32) { ... };` attaches `damage` to `Entity`, and
-      `entity.damage(10)` calls it, as `Entity.damage(&mut entity, 10)` does. The receiver is the first parameter,
-      written out like any other, of type `T`, `*T`, `*mut T` or a struct of arrays of it, the struct `meta.soa(T)`
-      constructs, to which the function attaches, R-170. A batch form over a run of elements attaches to `Slice`,
-      `const Slice.damage := fn(entities: Slice(*mut Entity), amount: u32)`, and a call on a `Slice(*Entity)` finds only
-      what is attached to `Slice`, never `Entity`'s own, R-277. An attached
+- [ ] **R-185** A function is attached to a type by its name: `const Entity.damage := fn(entity: *mut Entity, amount:
+      u32) { ... };` attaches `damage` to `Entity`, and `entity.damage(10)` calls it, as `Entity.damage(&mut entity,
+      10)` does. The receiver is the first parameter, written out like any other, of type `T`, `*T`, `*mut T` or a
+      struct of arrays of it, the struct `meta.soa(T)` constructs, to which the function attaches, R-170. A batch form
+      over a run of elements attaches to `Slice`, `const Slice.damage := fn(entities: Slice(*mut Entity), amount: u32)`,
+      and a call on a `Slice(*Entity)` finds only what is attached to `Slice`, never `Entity`'s own, R-277. An attached
       function whose first parameter is not of the type is an associated function, called through the type:
       `u16.parse(text)`, `Ordered.lexicographic(Point)`, `Result.from_residual(residual)`. Nothing attaches by accident:
       a function whose first parameter happens to be the type stays free, called as a function or through `|>`, R-218.
@@ -3020,14 +3020,15 @@ let port := u16.parse(text)!;
       hidden receiver, no state, no dispatch. A call on a `*T` receiver takes `&` of its receiver itself. A receiver or
       operand that is no place is materialized in a temporary, a stack local of R-327 that lives to the end of the
       enclosing statement; `&` written by hand takes only places, R-113. A place with no address, a `b1` field or
-      element, R-239, a lane or a matrix column, R-045, passes to a `*T` parameter, receiver or operand as a value does,
-      copied into such a temporary, and to a `*mut T` one is a compile error naming the place. One on `*mut T` takes
-      `&mut` only where the receiver is a `mut` local or already a `*mut`, so writing stays visible where the value is
-      declared, R-047. A type may not have a field and an attached function of the same name. An attached call that
-      finds no attachment, `corner.origin()` on an associated function or `rat.heal(5)` on a free one, is an error whose
-      primary span is the member name after `.`, as an unresolved name's is, R-140; one whose receiver cannot give the
-      pointer its first parameter takes, a `*mut T` from an immutable local, a call result or a place with no address,
-      has its primary span on the receiver, the value the error names, R-282.
+      element, R-239, a lane or a matrix column, R-045, or a field of three lanes with another in its tail, R-092,
+      passes to a `*T` parameter, receiver or operand as a value does, copied into such a temporary, and to a `*mut T`
+      one is a compile error naming the place. One on `*mut T` takes `&mut` only where the receiver is a `mut` local or
+      already a `*mut`, so writing stays visible where the value is declared, R-047. A type may not have a field and an
+      attached function of the same name. An attached call that finds no attachment, `corner.origin()` on an associated
+      function or `rat.heal(5)` on a free one, is an error whose primary span is the member name after `.`, as an
+      unresolved name's is, R-140; one whose receiver cannot give the pointer its first parameter takes, a `*mut T` from
+      an immutable local, a call result or a place with no address, has its primary span on the receiver, the value the
+      error names, R-282.
 - [ ] **R-222** A `pub` attachment from the scope that declares a type goes wherever the type goes. A non-`pub` one is
       seen only where the declaring scope's non-`pub` names are, R-022, and makes the type meet a shape only there. One
       from any other scope, a foreign attachment, is seen only in that scope and in the scopes that import it directly,
@@ -3433,18 +3434,16 @@ let ready := (count > 0 and open) or forced;
       nested form; any other name is a word of the outer form, so `else if` nests and
       `while … limit iterations 8 {` has `iterations` as a word. `in` ends an operand inside a
       form and is a word there; elsewhere it is the operator `(_ in _)`, so a membership test in a `for` operand takes
-      parentheses, `for x in (a in b) {`. `let` starts an operand in a form and in a value, for `if let`, `while let` and
-      `let … else`, and `requires` may follow a binding's value.
-      A use's skeleton writes `{_}` for a block and `_` for any other operand. A block also matches a declared `_`, so
-      `} else { … }` uses `(if _ {_} else _)`; a declared `{_}` matches only a block. The longest declared skeleton
-      that fits wins.
-      A hole parses as an expression that admits pattern forms, read as a pattern once resolved; a trailing hole, as
-      `else _`, parses as the loosest expression, so parsing needs no declaration; a declared group tighter than that
-      is checked after the fold, an error asking for parentheses. No pattern starts with `_ {`, a `let ... else`
-      value ends in `}` only inside parentheses, and a `[` after a space
-      opens a capture list, never an index, R-066. Operator declarations stand at top level and never come from a
-      macro, and the table is built from their heads, so a body edit leaves importers parsed and the language server
-      keeps a file's last good table.
+      parentheses, `for x in (a in b) {`. `let` starts an operand in a form and in a value, for `if let`, `while let`
+      and `let … else`, and `requires` may follow a binding's value. A use's skeleton writes `{_}` for a block and `_`
+      for any other operand. A block also matches a declared `_`, so `} else { … }` uses `(if _ {_} else _)`; a declared
+      `{_}` matches only a block. The longest declared skeleton that fits wins. A hole parses as an expression that
+      admits pattern forms, read as a pattern once resolved; a trailing hole, as `else _`, parses as the loosest
+      expression, so parsing needs no declaration; a declared group tighter than that is checked after the fold, an
+      error asking for parentheses. No pattern starts with `_ {`, a `let ... else` value ends in `}` only inside
+      parentheses, and a `[` after a space opens a capture list, never an index, R-066. Operator declarations stand at
+      top level and never come from a macro, and the table is built from their heads, so a body edit leaves importers
+      parsed and the language server keeps a file's last good table.
 
 ### Binding and fixity
 
@@ -4317,12 +4316,14 @@ const debugging_tour := fn() {
 - [ ] **R-072** `std/meta` reflects over declarations: their fields, types, names, marks, tags, sizes and padding, and
       every declaration in the program that carries a given tag. `meta.fields(T)` lists a struct's fields in declaration
       order, as `meta.values` lists an enum's, R-037. `meta.marks(declaration)` lists a declaration's marks as
-      `meta.tags` lists its tags, R-175; `meta.parameters(function)` and `meta.result(function)` read a function's
-      parameters and return type as `meta.fields` reads fields, each with its tags and marks, R-073. Each field reads as
-      `field.name`, `field.type`, `field.marks`, `field.tags`, `field.documentation`, `field.span`, `field.offset`,
-      `field.size` and `field.padding_after`, in bytes, the bytes after it before the next field or the struct's end,
-      and a type's name is its stable symbol, R-025, as `meta.type_info(T).name` gives it, R-225. R-160 extends it to
-      every entity.
+      `meta.tags` lists its tags, R-175, each a `meta.Mark` of `name`, a `String` without the `@` and with the scope
+      that declares it, `gpu.uniform` for `@gpu.uniform(0)` whatever name the module imports `std/gpu` under, a mark of
+      the language having its name alone, and of `arguments`; `meta.parameters(function)` and `meta.result(function)`
+      read a function's parameters and return type as `meta.fields` reads fields, each with its tags and marks, R-073.
+      Each field reads as `field.name`, `field.type`, `field.marks`, `field.tags`, `field.documentation`, `field.span`,
+      `field.offset`, `field.size` and `field.padding_after`, in bytes, the bytes after it before the next field or the
+      struct's end, and a type's name is its stable symbol, R-025, as `meta.type_info(T).name` gives it, R-225. R-160
+      extends it to every entity.
 - [ ] **R-160** Everything the language has is a first class value at compile time: `meta.Scope`, `meta.Function`,
       `meta.Struct`, `meta.Union`, `meta.Enum`, `meta.Constant` and `meta.Local`. Each carries its name, type, marks,
       tags, documentation and source location, and a function also its signature, frame size, callers and callees. The
@@ -5223,16 +5224,16 @@ const main := fn() {
       regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a target pair
       that does not exist or a `nya fuzz` without a limit off a terminal, two flags of one choice, R-001, a single-file
       program asking for what only `build.nl` states, R-288, or a `-only` naming no test, R-009; 3 when the environment
-      fails, a missing runner or tool, DXC among them, R-094, a tool that dies, a file or an output that does not write,
-      an unreachable host or a refused credential; and 4 on an internal error, a compiler crash, with its report under
-      `out/crash/compiler/`. A missing runner is one error diagnostic naming the target and the runner it needs, and
-      exits 3, while `nya build` for that target, which needs no runner, still writes `out/bin/`, R-287. A linker that
-      refused the program's objects, a `@c_import` no library defines, is the program's error and exits 1, and one that
-      failed over anything else exits 3. A program under `nya run` that a signal ended has no code of its own: it is one
-      error diagnostic and exits 1, or 3 when a write of its output had failed, which closes the program's stream. A
-      declared command that has not landed exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These
-      are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own code, which for a `std/cli`
-      program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
+      fails, a missing runner or tool, a tool that dies, a file or an output that does not write, an unreachable host or
+      a refused credential; and 4 on an internal error, a compiler crash, with its report under `out/crash/compiler/`. A
+      missing runner is one error diagnostic naming the target and the runner it needs, and exits 3, while `nya build`
+      for that target, which needs no runner, still writes `out/bin/`, R-287. A linker that refused the program's
+      objects, a `@c_import` no library defines, is the program's error and exits 1, and one that failed over anything
+      else exits 3. A program under `nya run` that a signal ended has no code of its own: it is one error diagnostic and
+      exits 1, or 3 when a write of its output had failed, which closes the program's stream. A declared command that
+      has not landed exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own
+      outcomes: `nya run` and `nya watch` exit with the program's own code, which for a `std/cli` program is one of
+      R-242's, so a usage error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through
@@ -5436,18 +5437,18 @@ const cycles_read := fn() -> u64 {
       is the oldest glibc of the supported distributions, stated as a number when P8 starts. The executable runs on
       every distribution with that version or newer, and C compiled for that build uses those headers. A tool in the
       toolchain repository regenerates the database. Windows gets a PE importing only system DLLs, `kernel32.dll` and
-      those the `SOURCE` of a linked C library names, R-404, `user32.dll` for SDL among them, the Vulkan and Direct3D 12
-      loaders being opened at run time; every executable carries the manifest of R-301. Every ELF target but `android`,
-      whose pages are 16 KB, R-300, links for its architecture's largest page size, so an `aarch64` Linux executable
-      runs on a 64 KB-page kernel. Android gets a position independent ELF linked dynamically against the NDK's system
-      libraries, `libc.so`, `libm.so`, `libdl.so` and `liblog.so`, and with raylib those its `SOURCE` names,
-      `libandroid.so`, `libEGL.so`, `libGLESv2.so` and `libOpenSLES.so`, whose stubs `nya` ships. A program with a
-      window is a shared library the platform's activity loads, R-300. `none` gets an ELF laid out by `build.nl`, R-181,
-      importing nothing. `wasm64-web` gets a wasm64 module, linked by lld's wasm linker, importing only the JavaScript
-      functions its page provides, R-285. Whether a Linux program needs the window and GPU libraries is read from the
-      exact call graph, R-053, reaching a function of one of them, never from its grants, and an optional library from
-      `build.nl`, so a single-file program, granted every platform module and shipped library, R-132, stays a static ELF
-      until it opens a window.
+      those the `SOURCE` of a linked C library names, R-404, `user32.dll` for SDL among them, the Vulkan loader being
+      opened at run time; every executable carries the manifest of R-301. Every ELF target but `android`, whose pages
+      are 16 KB, R-300, links for its architecture's largest page size, so an `aarch64` Linux executable runs on a 64
+      KB-page kernel. Android gets a position independent ELF linked dynamically against the NDK's system libraries,
+      `libc.so`, `libm.so`, `libdl.so` and `liblog.so`, and with raylib those its `SOURCE` names, `libandroid.so`,
+      `libEGL.so`, `libGLESv2.so` and `libOpenSLES.so`, whose stubs `nya` ships. A program with a window is a shared
+      library the platform's activity loads, R-300. `none` gets an ELF laid out by `build.nl`, R-181, importing nothing.
+      `wasm64-web` gets a wasm64 module, linked by lld's wasm linker, importing only the JavaScript functions its page
+      provides, R-285. Whether a Linux program needs the window and GPU libraries is read from the exact call graph,
+      R-053, reaching a function of one of them, never from its grants, and an optional library from `build.nl`, so a
+      single-file program, granted every platform module and shipped library, R-132, stays a static ELF until it opens a
+      window.
 - [ ] **R-012** `-target <arch>-<os>` builds, from any host with nothing installed beyond `nya`, for the pairs the
       platforms exist for: `linux` and `none`, R-180, on `x86_64`, `aarch64` and `riscv64`; `android` on `aarch64`,
       `x86_64` and `riscv64`; `windows` on `x86_64` and `aarch64`; and `wasm64-web`, R-285. Any other pair
@@ -5555,19 +5556,19 @@ const cycles_read := fn() -> u64 {
       is generated once and checked in beside the lists. Every archive is compiled with the frame pointer flags of
       R-013, so a stack trace walks through it, R-242. Options favour the general user: a feature is off only where it
       needs a library that is not shipped, its licence is copyleft, or it would break the target's baseline CPU or
-      import what R-011 does not allow. `nya` writes the licence texts of what an executable links to
-      `out/bin/<name>.licenses.txt`, since most of these licences ask for their notice beside a binary. The archives are
-      built from `vendor/`, shipped as the headers of R-011 are, compressed and outside the `nya` binary, and not
-      checked in; `cargo xtask ci full` builds them twice, in two directories, and compares the bytes with each other
-      and with the hashes recorded in `vendor/archives.toml`. The compile maps its directory away and no source reads
-      the clock, so a hash moves only with a pin, an option or the LLVM release. Linux has two archives per
-      architecture, one against glibc's headers at the default floor of R-011 and one against musl's, since a C file
-      compiled against one libc does not link against the other: glibc's headers turn `strtol` into `__isoc23_strtol`.
-      SDL, its three companions and raylib have only the first. A `build.glibc_floor` below the default is an error
-      where the program links a shipped archive that names a symbol the floor lacks, naming the library, the symbol and
-      the version that has it; a higher floor links as it is. Copyleft is refused, so SDL_mixer ships without mpg123,
-      libgme and FluidSynth, all LGPL-2.1, and without its MIDI, whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and
-      stb_vorbis decode in their place.
+      import what R-011 does not allow, and SDL's GPU API is built with its Vulkan backend alone, R-406. `nya` writes
+      the licence texts of what an executable links to `out/bin/<name>.licenses.txt`, since most of these licences ask
+      for their notice beside a binary. The archives are built from `vendor/`, shipped as the headers of R-011 are,
+      compressed and outside the `nya` binary, and not checked in; `cargo xtask ci full` builds them twice, in two
+      directories, and compares the bytes with each other and with the hashes recorded in `vendor/archives.toml`. The
+      compile maps its directory away and no source reads the clock, so a hash moves only with a pin, an option or the
+      LLVM release. Linux has two archives per architecture, one against glibc's headers at the default floor of R-011
+      and one against musl's, since a C file compiled against one libc does not link against the other: glibc's headers
+      turn `strtol` into `__isoc23_strtol`. SDL, its three companions and raylib have only the first. A
+      `build.glibc_floor` below the default is an error where the program links a shipped archive that names a symbol
+      the floor lacks, naming the library, the symbol and the version that has it; a higher floor links as it is.
+      Copyleft is refused, so SDL_mixer ships without mpg123, libgme and FluidSynth, all LGPL-2.1, and without its MIDI,
+      whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and stb_vorbis decode in their place.
 - [ ] **R-405** Steam's library never comes with `nya`. The Steamworks SDK Access Agreement, section 1.1, lets a
       licensee "use and locally reproduce the SDK in source code form, solely to develop the Licensee Software", and
       distribute only `redistributable_bin`, "along with the Licensee Software". A program names its developer's own SDK
@@ -6721,8 +6722,8 @@ const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic)
       R-246, each with an allowlist file that may only shrink: naming shape, inverse verb pairs side by side, no `b8`
       parameter switching behaviour, callbacks last, function length, one fact per `assert`, each operand of an
       `and` it joins being one, so `assert a and b;` warns and is written `assert a; assert b;`, layering and file
-      tree. No check bans a literal: `sim.seeds(16)`, `<< 32` and `u32[2]` stand as written, the magic-number rule being struck
-      on 2026-12-20. Where two spellings mean one thing, one is canonical and a check with a `nya fix` edit, or
+      tree. No check bans a literal: `sim.seeds(16)`, `<< 32` and `u32[2]` stand as written, the magic-number rule being
+      struck on 2026-12-20. Where two spellings mean one thing, one is canonical and a check with a `nya fix` edit, or
       `nya format`, writes it: `T[N]` and `T[_]`, never `Array(T, N)` outside `std/core`; `v in xs`, never
       `slice.contains`; `==` on an enum and `is` on a union; a loop label only where the loop has no single-name
       binding, R-230; a bare literal where a type is expected, `T.(literal)` only where none is; `.{ ... }` where a type
@@ -6913,7 +6914,7 @@ const counters_start := fn() {
 ### One language on the GPU
 
 A shader is a nya function marked `@shader`, compiled to SPIR-V by a second backend over the
-same typed program, and translated at compile time for Direct3D and WebGPU. The same function runs on the CPU, so
+same typed program, and translated at compile time to WGSL for WebGPU. The same function runs on the CPU, so
 a shader is unit tested like any other code.
 
 ```nya
@@ -6933,26 +6934,25 @@ const MESH_VERTEX_SPIRV := gpu.spirv(mesh_vertex);
 const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
 ```
 
-- [ ] **R-090** A function marked `@shader(.vertex)`, `@shader(.fragment)` or `@shader(.compute)` is an
-      entry point, and it and everything it calls compile to SPIR-V through a second backend over the same typed
-      program. A shader requests no float controls, `DenormPreserve` among them, since the device SDL's GPU API creates
-      enables none, R-406. Its GPU run equals its CPU run bitwise for `+`, `-`, `*`, `/`, `sqrt` and `std/math`
-      compiled into the shader on a device that preserves denormals, and within a ULP bound stated per operation
-      elsewhere, the bounds of the Vulkan specification's "Precision and Operation of SPIR-V Instructions", which
-      COMPILER_SPEC, The SPIR-V backend, lists per operation, so a conforming device never fails it, the result reported
-      per device. The backend lowers from the structured tree, where every `loop`,
-      labelled block, `switch` and `defer` is still a region, never from the SSA CFG LLVM gets: each region is one
-      SPIR-V construct with its merge block, and a labelled `break` out of several regions, a `?` and an early `return`
-      lower to a flag variable and a chain of conditional breaks. No general structurizer is written. A compute entry
-      states its workgroup size with `@gpu.workgroup(n)` on the line beside `@shader(.compute)`, `@gpu.workgroup(64)`,
-      and takes the global invocation id through a `u32x3` parameter marked `@gpu.invocation`, which its CPU run takes
-      as an argument, R-095. A vertex entry takes the number of the vertex it runs for through a `u32` parameter marked
-      `@gpu.vertex_index` and that of the instance through one marked `@gpu.instance_index`, `fn(@gpu.vertex_index
-      vertex: u32) -> VertexOut`, so three vertices need no buffer; its CPU run takes both as arguments. An indexed draw
-      gives the index read from the index buffer. Either mark on a parameter of another stage, on another type than
-      `u32`, or a second time in one entry is an error at the mark. Vulkan counts both from the draw's first vertex and
-      instance and Direct3D 12 from 0, a difference `SDL_gpu.h` warns of at its draw calls, so a program that reads them
-      and runs on both passes 0 for `first_vertex`, `vertex_offset` and `first_instance`. The builtins are exactly
+- [ ] **R-090** A function marked `@shader(.vertex)`, `@shader(.fragment)` or `@shader(.compute)` is an entry point, and
+      it and everything it calls compile to SPIR-V through a second backend over the same typed program. A shader
+      requests no float controls, `DenormPreserve` among them, since the device SDL's GPU API creates enables none,
+      R-406. Its GPU run equals its CPU run bitwise for `+`, `-` and `*` on a device that preserves denormals and rounds
+      to the nearest, ties to even, and within a bound stated per operation on every other device and for `/` and
+      `std/math`, `sqrt` among it, which is the GPU's own instruction in a shader, R-095, the bounds of the Vulkan
+      specification's "Precision and Operation of SPIR-V Instructions", which COMPILER_SPEC, The SPIR-V backend, lists
+      per operation, so a conforming device never fails it, the result reported per device. The backend lowers nya IR
+      with the table of regions the lowering keeps from the structured tree, where every `if`, `loop`, labelled block,
+      `switch` and `defer` is a region, never the SSA CFG alone: each region is one SPIR-V construct with its merge
+      block, and a labelled `break` out of several regions, a `?` and an early `return` lower to a flag variable and a
+      chain of conditional breaks. No general structurizer is written. A compute entry states its workgroup size with
+      `@gpu.workgroup(n)` on the line beside `@shader(.compute)`, `@gpu.workgroup(64)`, and takes the global invocation
+      id through a `u32x3` parameter marked `@gpu.invocation`, which its CPU run takes as an argument, R-095. A vertex
+      entry takes the number of the vertex it runs for through a `u32` parameter marked `@gpu.vertex_index` and that of
+      the instance through one marked `@gpu.instance_index`, `fn(@gpu.vertex_index vertex: u32) -> VertexOut`, so three
+      vertices need no buffer; its CPU run takes both as arguments. An indexed draw gives the index read from the index
+      buffer. Either mark on a parameter of another stage, on another type than `u32`, or a second time in one entry is
+      an error at the mark. Vulkan counts both from the draw's first vertex and instance. The builtins are exactly
       SPIR-V's, and every mark keeps one job, R-073.
 - [ ] **R-091** Code reached from a shader entry uses no recursion, no registry callback, no `@c_import`, no pointer
       except to a bound resource, and no allocation. A violation is an error at the entry naming the call path. A step
@@ -6965,75 +6965,99 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       path, unless the entry states `requires gpu.int64` on the line after its signature and the program builds no
       `wasm64-web` target, R-285. `defer`, `?` and labelled `break` are allowed and lower by region, R-090. A shader
       never sees `context`: a read or write of it in code an entry reaches is a violation, an error at the entry naming
-      the call path. A trap in a compute shader writes its kind, site and failing lane into a GPU error buffer, which
-      the program's device code binds and reads after the submission, and the engine's device module from P12 on,
-      raising the trap on the CPU with the shader's site, R-121. That buffer is the last read-write storage buffer of an
-      entry that can trap and counts in R-096's counts, its entry in `bindings` of kind `.trap`, so seven of SDL's eight
-      are left to the entry. A vertex or fragment shader has none, since SDL's GPU API lets only compute write a storage
-      buffer. A violation's error stands at the entry's declared name, each step of the path to the refused construct a
-      secondary span at its call, and a note lists the path, `entry -> helper -> construct`. A trap in a vertex or
-      fragment shader ends that invocation without a report: the vertex stands outside the clip volume, the fragment is
-      discarded, and the entry's CPU run, R-095, is where the trap is seen with its site. A missing triangle or pixel is
-      the only sign on the GPU. `gpu.trap_read(entry, bytes: Slice(*u8)) -> ?gpu.Trap` decodes the buffer's bytes on the
-      CPU, so a program that drives SDL itself reports a compute shader's trap. It returns `.none` when no lane trapped,
-      and otherwise a `gpu.Trap` of `kind`, a `meta.TrapKind`, `site`, a `meta.Location`, and `lane`, a `u32x3`, the
-      failing invocation's `@gpu.invocation`. It is `std/gpu`'s, a pure function beside `gpu.spirv`, and no part of the
-      engine, whose device module calls it as any program does. The buffer holds `gpu.TRAP_SIZE` bytes, a `u64`
-      constant, which the program zeroes before the submission; fewer `bytes` trap with `bounds`, and an `entry` that is
-      no compute entry is an error at the call. The bytes' layout is the compiler's own, COMPILER_SPEC, The SPIR-V
-      backend.
+      the call path. One rule holds for every check code an entry reaches makes: an `assert`, a `requires`, a bound, a
+      conversion that does not fit, a shift past the width and `unreachable`; and a trap in a function the entry calls
+      ends the entry too. A trap in a compute shader writes its kind, site and failing lane into a GPU error buffer,
+      with the index and the length of a bounds check, for a texel the first of its level, column and row that lies
+      outside and how many the texture has, which the program's device code binds and reads after the submission, and
+      the engine's device module from P12 on, raising the trap on the CPU with the shader's site, R-121. That buffer is
+      the last read-write storage buffer of an entry that can trap and counts in R-096's counts, its entry in `bindings`
+      of kind `.trap`, so seven of SDL's eight are left to the entry. A vertex or fragment shader has none, since SDL's
+      GPU API lets only compute write a storage buffer. A violation's error stands at the entry's declared name, each
+      step of the path to the refused construct a secondary span at its call, and a note lists the path, `entry ->
+      helper -> construct`. A trap in a vertex or fragment shader ends that invocation without a report: the vertex
+      stands outside the clip volume, the fragment is discarded, and the entry's CPU run, R-095, is where the trap is
+      seen with its site. A missing triangle or pixel is the only sign on the GPU, so `gpu.trap_sites(entry) ->
+      Slice(*gpu.TrapSite)` lists the checks of an entry of any stage, each of `kind`, `site`, `function`, the name of
+      the function that holds it, `message`, what an `assert`, a `requires` or a `meta.trap` says, and `is_indexed`,
+      whether its report has an index and a length (`trap_sites`, `TrapSite` proposed names). `gpu.trap_read(entry,
+      bytes: Slice(*u8)) -> ?gpu.Trap` decodes the buffer's bytes on the CPU, so a program that drives SDL itself
+      reports a compute shader's trap. It returns `.none` when no lane trapped, and otherwise a `gpu.Trap` of the first
+      one's `kind`, a `meta.TrapKind`, `site`, a `meta.Location`, `function`, `message`, `lane`, a `u32x3`, the failing
+      invocation's `@gpu.invocation`, `index` and `length`, each a `?u32`, and `count`, how many lanes trapped. It is
+      `std/gpu`'s, a pure function beside `gpu.spirv`, and no part of the engine, whose device module calls it as any
+      program does. The buffer holds `gpu.TRAP_SIZE` bytes, a `u64` constant, which the program zeroes before the
+      submission; fewer `bytes` trap with `bounds`, bytes the entry cannot have written, a site it has not or another
+      kind at one, with `assert`, and an `entry` that is no compute entry is an error at the call. The bytes' layout is
+      the compiler's own, COMPILER_SPEC, The SPIR-V backend.
 - [ ] **R-092** `std/gpu` is the one library whose marks the compiler owns, since the SPIR-V backend reads them:
       `@gpu.position`, `@gpu.uniform(n)`, `@gpu.storage(n)`, `@gpu.sampler(n)`, `@gpu.texture(n)`, `@gpu.target(n)`,
       `@gpu.workgroup(n)`, `@gpu.invocation`, `@gpu.local_invocation`, `@gpu.shared`, `@gpu.vertex_index`,
-      `@gpu.instance_index` and `@gpu.layout`, listed with the compiler's marks of R-073. They resolve as names do, so
-      they keep their meaning through any import of `std/gpu`, `const graphics := scope "std/gpu";` and
-      `@graphics.layout(.std140)`. Buffer layout is the mark `@gpu.layout(.std140)` or `.std430`, one of the `@gpu`
-      marks: a struct marked with it has that layout on the CPU too, each field's offset and the size and alignment
-      computed by the rules through `meta.struct_make`, R-252, a scalar after an `f32x3` packed into its tail as the GPU
-      packs it, unlike the CPU layout of R-045, so host code and shader share one declaration. A field's offset reads as
-      `meta.type_info(T).fields[i].offset`, a `u64` in bytes, beside its `name` and `type`, R-225. A struct-typed field
-      of a struct marked `@gpu.layout(x)` must itself be marked `@gpu.layout(x)`, an error at the field otherwise, so no
-      type has two layouts. In a compute entry a `@gpu.storage(n)` of `Slice(*T)` is read-only and one of `Slice(*mut
-      T)` read-write; in a vertex or fragment entry the second is an error at the parameter, R-406. The `n` of
-      `@gpu.uniform`, `@gpu.storage`, `@gpu.sampler` and `@gpu.texture` is the slot SDL's bind calls take, counted from
-      0 per stage and kind, read-only and read-write resources of compute counting apart, and a gap or a repeat is an
-      error at the parameter, so `@gpu.uniform(0)` and `@gpu.storage(0)` stand in one entry. `@gpu.sampler(n) albedo:
-      gpu.Texture2D(f32x4)` is a sampled texture with its sampler, as SDL binds the pair, and `@gpu.texture(n)` a
-      storage texture, read-only or, as `*mut gpu.Texture2D(f32x4)` in a compute entry, writable. A writable texture
-      states its texel format in the mark, `@gpu.texture(0, .rgba16_float) image: *mut gpu.Texture2D(f32x4)`, since
-      SPIR-V must declare it and SDL enables no access without one; leaving it out is an error at the mark naming the
-      formats. They are the ones SDL guarantees for storage or for simultaneous reads and writes and SPIR-V's `Shader`
-      capability declares, R-094, each named after its `SDL_GPUTextureFormat`, `.rgba16_float` for `R16G16B16A16_FLOAT`:
-      `.rgba8_unorm`, `.rgba8_snorm`, `.rgba8_uint`, `.rgba8_int`, `.rgba16_float`, `.rgba16_uint`, `.rgba16_int`,
-      `.rgba32_float`, `.r32_float`, `.r32_uint` and `.r32_int`. The texel type has a lane per channel, of `u32` for
-      `uint`, `s32` for `int` and `f32` for the rest, so `.r32_float` goes with `gpu.Texture2D(f32)`; another type is an
-      error at the mark. Every one but `.r32_uint` and `.r32_int` can be written alone, the texture created with SDL's
-      `COMPUTE_STORAGE_WRITE` usage. One entry may both read and write only `.r32_float`, `.r32_uint` and `.r32_int`,
-      the texture created with `COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE`, which the two integer ones always need;
-      reading a writable texture of another format is an error at the read, naming the three. A read-only texture is
-      bound as a sampled image and needs no format, so one stated there is an error at the mark. A texture is read and
-      written by functions attached to it, `T` being its texel type. `texture.sample(at: f32x2) -> T` reads through the
-      sampler at `at`, 0 to 1 across from the left and down from the top, at the level the GPU picks from how `at`
-      changes between neighbouring pixels, so only code a fragment entry reaches may call it. `texture.sample_level(at:
-      f32x2, level: f32) -> T` does so at the level the call states, 0 being the largest, in every stage.
-      `texture.load(at: u32x2, level: u32 = 0) -> T` reads the one texel in column `at.x` and row `at.y`, with no
-      sampler and no filter, in every stage. The first two take a `@gpu.sampler(n)` texture whose lanes are `f32`;
-      `load` takes that, a `@gpu.texture(n)` one of any texel type, and a writable one of the three formats above, whose
-      one level leaves `level` out. A `sample` that a vertex or compute entry reaches is an error at the entry's
-      declared name with the call path, as R-091's violations are, its help naming `sample_level`. `sample` or
-      `sample_level` on a texture bound without a sampler is an error at the call, the parameter's mark a secondary
-      span; on a texel of `u32` or `s32` it fails their `requires` at the call, R-143; and a `level` stated for a
-      writable texture is an error at that argument. `texture.gather(at: f32x2) -> f32x4`, of a `gpu.Texture2D(f32)`
-      with a sampler, gives the four texels a linear `sample` would mix, unmixed, in every stage: `x` bottom left, `y`
-      bottom right, `z` top right, `w` top left. `texture.store(at: u32x2, texel: T)` writes one texel of a writable
-      texture. `texture.size() -> u32x2` is the width and height of the largest level, of any texture in every stage. A
-      `load` or a `store` past the texture's last column, row or level traps with kind `bounds`, R-091.
-      `gpu.ddx(value)`, `gpu.ddy(value)` and `gpu.fwidth(value)`, over an `f32` or a vector of them, tell how much
-      `value` changes to the next pixel across, down, and the sum of both without their signs; `gpu.discard()`, a
-      `noreturn`, ends its pixel undrawn. These four stand only in code a fragment entry reaches, by the rule and with
-      the error of `sample`. A compute entry's parameter `@gpu.local_invocation cell: u32x3` is the invocation's place
-      in its workgroup, and `@gpu.shared cells: *mut u32[64]` memory that one workgroup shares, whose contents are
-      undefined until it writes them. `gpu.atomic_add(target: *mut T, value: T) -> T`, `gpu.atomic_max`,
+      `@gpu.instance_index` and `@gpu.layout`, listed with the compiler's marks of R-073. They resolve as names do, and
+      a module that takes one out of the scope hands it on with `pub` as a declaration is, `pub const { position } :=
+      scope "std/gpu";` giving `@name.position` to its importers, so they keep their meaning through any import of
+      `std/gpu`, `const graphics := scope "std/gpu";` and `@graphics.layout(.std140)`. Buffer layout is the mark
+      `@gpu.layout(.std140)` or `.std430`, one of the `@gpu` marks: a struct marked with it has that layout on the CPU
+      too, each field's offset and the size and alignment computed by the rules through `meta.struct_make`, R-252, a
+      scalar after an `f32x3` packed into its tail as the GPU packs it, unlike the CPU layout of R-045, so host code and
+      shader share one declaration. A field of three lanes whose fourth lane's bytes belong to the next field is stored
+      as twelve bytes, on the CPU and in a shader, so either field may be stored first; `&` of such a field is an error
+      at the operator, as `&` of a lane is, since a store through the pointer would write sixteen. A shader's store of
+      three lanes never writes a fourth, so in a buffer the four bytes behind an `f32x3` that no field holds keep what
+      the program put there, and a comparison of the GPU run with the CPU run leaves them out. `.std140` puts the
+      elements of an array and the columns of a matrix 16 bytes apart at least, which an array of smaller elements on
+      the CPU does not, so a field of an array or matrix whose elements it would spread, `f32[n]`, `f32x2[n]` or
+      `f32x2x2`, is an error at the field naming those that stand so already, `f32x4[n]`, `u32x4[n]` and `s32x4[n]`; no
+      struct reads otherwise on the CPU than in a shader. A field's offset reads as
+      `meta.type_info(T).fields[i].offset`, a `u64` in bytes, beside its `name` and `type`, R-225. A buffer a shader
+      reads or writes holds no scalar below 32 bits and no `b8`, an error at the field, since SDL enables no feature for
+      them; four bytes travel as a `u32`, which `gpu.ubyte4_norm_unpack(word: u32) -> f32x4` takes apart, the lowest
+      byte first, each as its share of 255, and `gpu.ubyte4_norm_pack(shares: f32x4) -> u32` is the way back. (proposed
+      names) In a vertex struct an `f16x2` or `f16x4` is read and widens to `f32`, and a shader computes nothing in
+      `f16`. A struct-typed field of a struct marked `@gpu.layout(x)` must itself be marked `@gpu.layout(x)`, an error
+      at the field otherwise, so no type has two layouts. In a compute entry a `@gpu.storage(n)` of `Slice(*T)` is
+      read-only and one of `Slice(*mut T)` read-write; in a vertex or fragment entry the second is an error at the
+      parameter, R-406. The `n` of `@gpu.uniform`, `@gpu.storage`, `@gpu.sampler` and `@gpu.texture` is the slot SDL's
+      bind calls take, counted from 0 per stage and kind, read-only and read-write resources of compute counting apart,
+      and a gap or a repeat is an error at the parameter, so `@gpu.uniform(0)` and `@gpu.storage(0)` stand in one entry.
+      `@gpu.sampler(n) albedo: gpu.Texture2D(f32x4)` is a sampled texture with its sampler, as SDL binds the pair, and
+      `@gpu.texture(n)` a storage texture, read-only or, as `*mut gpu.Texture2D(f32x4)` in a compute entry, writable. A
+      writable texture states its texel format in the mark, `@gpu.texture(0, .rgba16_float) image: *mut
+      gpu.Texture2D(f32x4)`, since SPIR-V must declare it and SDL enables no access without one; leaving it out is an
+      error at the mark naming the formats. They are the ones SDL guarantees for storage or for simultaneous reads and
+      writes and SPIR-V's `Shader` capability declares, R-094, each named after its `SDL_GPUTextureFormat`,
+      `.rgba16_float` for `R16G16B16A16_FLOAT`: `.rgba8_unorm`, `.rgba8_snorm`, `.rgba8_uint`, `.rgba8_int`,
+      `.rgba16_float`, `.rgba16_uint`, `.rgba16_int`, `.rgba32_float`, `.r32_float`, `.r32_uint` and `.r32_int`. The
+      texel type has a lane per channel, of `u32` for `uint`, `s32` for `int` and `f32` for the rest, so `.r32_float`
+      goes with `gpu.Texture2D(f32)`; another type is an error at the mark. Every one but `.r32_uint` and `.r32_int` can
+      be written alone, the texture created with SDL's `COMPUTE_STORAGE_WRITE` usage. One entry may both read and write
+      only `.r32_float`, `.r32_uint` and `.r32_int`, the texture created with `COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE`,
+      which the two integer ones always need; reading a writable texture of another format is an error at the read,
+      naming the three. A read-only texture is bound as a sampled image and needs no format, so one stated there is an
+      error at the mark. A texture is read and written by functions attached to it, `T` being its texel type.
+      `texture.sample(at: f32x2) -> T` reads through the sampler at `at`, 0 to 1 across from the left and down from the
+      top, at the level the GPU picks from how `at` changes between neighbouring pixels, so only code a fragment entry
+      reaches may call it. `texture.sample_level(at: f32x2, level: f32) -> T` does so at the level the call states, 0
+      being the largest, in every stage. `texture.load(at: u32x2, level: u32 = 0) -> T` reads the one texel in column
+      `at.x` and row `at.y`, with no sampler and no filter, in every stage. The first two take a `@gpu.sampler(n)`
+      texture whose lanes are `f32`; `load` takes that, a `@gpu.texture(n)` one of any texel type, and a writable one of
+      the three formats above, whose one level leaves `level` out. A `sample` that a vertex or compute entry reaches is
+      an error at the entry's declared name with the call path, as R-091's violations are, its help naming
+      `sample_level`. `sample` or `sample_level` on a texture bound without a sampler is an error at the call, the
+      parameter's mark a secondary span; on a texel of `u32` or `s32` it fails their `requires` at the call, R-143; and
+      a `level` stated for a writable texture is an error at that argument. `texture.gather(at: f32x2) -> f32x4`, of a
+      `gpu.Texture2D(f32)` with a sampler, gives the four texels a linear `sample` would mix, unmixed, in every stage:
+      `x` bottom left, `y` bottom right, `z` top right, `w` top left. `texture.store(at: u32x2, texel: T)` writes one
+      texel of a writable texture. `texture.size() -> u32x2` is the width and height of the largest level, of any
+      texture in every stage. `gpu.Texture3D(T)` is a texture with depth, bound with its sampler by `@gpu.sampler(n)`
+      alone and read by `sample` and `sample_level`, whose `at` is an `f32x3`, and by nothing else yet (a proposed
+      name). A `load` or a `store` past the texture's last column or row, and a `load` past its last level, trap with
+      kind `bounds`, R-091. `gpu.ddx(value)`, `gpu.ddy(value)` and `gpu.fwidth(value)`, over an `f32` or a vector of
+      them, tell how much `value` changes to the next pixel across, down, and the sum of both without their signs;
+      `gpu.discard()`, a `noreturn`, ends its pixel undrawn. These four stand only in code a fragment entry reaches, by
+      the rule and with the error of `sample`. A compute entry's parameter `@gpu.local_invocation cell: u32x3` is the
+      invocation's place in its workgroup, and `@gpu.shared cells: *mut u32[64]` memory that one workgroup shares, whose
+      contents are undefined until it writes them. `gpu.atomic_add(target: *mut T, value: T) -> T`, `gpu.atomic_max`,
       `gpu.atomic_min` and `gpu.atomic_exchange` alike, and `gpu.atomic_compare_exchange(target, expected, value)`
       change one `u32` or `s32` of a read-write storage buffer or of shared memory as one step among all invocations,
       and return what it held before; `atomic_add` wraps, and `atomic_compare_exchange` stores `value` exactly where
@@ -7043,7 +7067,13 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       memory, `gpu.storage_barrier()` what they wrote to storage buffers. All of these stand only in code a compute
       entry reaches, with the error of `sample`, and a barrier that only some invocations of a workgroup reach is
       undefined. In a branch that neighbouring pixels may take differently the level `sample` picks is undefined, and a
-      browser refuses the shader, so `sample_level` is the form there.
+      browser refuses the shader, so `sample_level` is the form there. `gpu.ddx(value)`, `gpu.ddy(value)` and
+      `gpu.fwidth(value)` give the change of an `f32` or a vector of it to the next pixel across, to the next one down,
+      and the sum of both without their signs, undefined in such a branch too, and `gpu.discard() -> noreturn` ends the
+      pixel, which draws nothing; only code a fragment entry reaches may call them, as `sample`. A fragment entry may
+      state more targets than its pipeline has, and what it gives one that is not there is dropped, so one entry with a
+      colour and a normal serves a pass that keeps the colour alone; `gpu.pipeline`'s `color_target_count` counts those
+      stated, and a program may pass SDL fewer.
 - [ ] **R-093** `gpu.spirv(entry)` is a compile time function returning the entry's SPIR-V as `Slice(*u8)`, its 32-bit
       words in little-endian byte order, the order of every v1 target, so the slice starts with the magic number's bytes
       `0x03 0x02 0x23 0x07`, so a program embeds its shaders as constants with no build step.
@@ -7058,44 +7088,47 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       or a matrix, is an error at the field. The program states the rest, which no type holds: the targets' texture
       formats, blending, depth, rasterizer, primitive type, and a split into several buffers, an instance rate or a
       normalized integer.
-- [ ] **R-094** SPIR-V is the only shader format nya generates. `gpu.hlsl(entry)` and `gpu.dxil(entry)` translate it at
-      compile time through SDL_shadercross, which is linked into `nya`, `gpu.hlsl` and `gpu.wgsl` returning the source
-      as a `String`, R-107, and `gpu.dxil` the bytes as a `Slice(*u8)` as `gpu.spirv` does, and `gpu.wgsl(entry)`
-      translates it to WGSL for WebGPU on `wasm64-web` through `naga`, a crate linked into `nya`, R-285. Each
-      translation runs at compile time in every build, whatever its target, R-197. The SPIR-V `nya` writes is a fixed
-      subset chosen to pass SDL's GPU API, naga and SPIRV-Cross: SPIR-V 1.0 as Vulkan 1.0 takes it, the version of the
-      device SDL creates, with no extension, the `GLSL450` memory model, the `Shader` capability, with `Int64` and
-      `Float64` only under `requires gpu.int64`, logical addressing, no `PhysicalStorageBuffer64`, column-major matrices
-      only; the `ImageQuery` capability only in a shader that calls `load`, `store` or `size`, R-092; a capability
-      enters it only with a test in `spirv-val`, naga and SPIRV-Cross, naga's left out for what R-092 keeps from WGSL.
-      `gpu.wgsl` translates a second module of the same entry, which differs only in holding each sampled texture and
-      its sampler apart, since WGSL has no combined one; naga is tested on that module, `spirv-val` on both, and SDL and
-      SPIRV-Cross on `gpu.spirv`'s. `nya` does not ship DXC: `gpu.dxil(entry)` works only where DXC is installed and
-      fails elsewhere with an error at the call naming it, `nya` exiting 3 as for a missing runner, R-337; the simulated
-      platform has no DXC. SDL takes the SPIR-V on Windows through Vulkan, and Direct3D 12 is the program's choice,
-      which then needs DXC on the build host.
+- [ ] **R-094** SPIR-V is the only shader format nya generates. `linux`, `windows` and `android` take it as it is,
+      through Vulkan, R-406. `gpu.wgsl(entry)` translates it to WGSL for WebGPU, which only `wasm64-web` uses, through
+      `naga`, a crate linked into `nya`, R-285, and returns the source as a `String`, R-107. The translation runs at
+      compile time in every build, whatever its target, R-197. The SPIR-V `nya` writes is a fixed subset chosen to pass
+      SDL's GPU API, naga and SPIRV-Cross: SPIR-V 1.0 as Vulkan 1.0 takes it, the version of the device SDL creates,
+      with no extension, the `GLSL450` memory model, the `Shader` capability, with `Int64` and `Float64` only under
+      `requires gpu.int64`, logical addressing, no `PhysicalStorageBuffer64`, column-major matrices only; the
+      `ImageQuery` capability only in a shader that asks a texture's size, as `load`, `store` or `size`, R-092; a
+      capability enters it only with a test in `spirv-val`, naga and SPIRV-Cross, naga's left out for what R-092 keeps
+      from WGSL. `gpu.wgsl` translates a second module of the same entry, which differs only in holding each sampled
+      texture and its sampler apart, since WGSL has no combined one; naga is tested on that module, `spirv-val` on both,
+      and SDL and SPIRV-Cross on `gpu.spirv`'s.
 - [ ] **R-095** A shader function also runs on the CPU and at compile time, where GPU builtins come from arguments, so a
       shader is unit tested deterministically. A texture is an argument too: on the CPU `gpu.Texture2D(T)` is a struct
       of `texels: Slice(*mut T)`, row by row from the top, `width: u32` and `height: u32`, one level. There `sample` and
       `sample_level` give the linear mix of the four texels nearest to `at`, clamped to the edge, at that level whatever
-      `level` says, and `load` the texel; `gather`, `store` and `size` do what they do on the GPU. A pixel has no
-      neighbour there, so `gpu.ddx`, `gpu.ddy` and `gpu.fwidth` give 0, and `gpu.discard` traps with kind `unreachable`,
-      R-121. So does a barrier, since one invocation runs alone there and none other could reach it; an atomic does its
-      step. A sampler's filter, wrapping and levels are the program's and the device's, so the GPU run is compared with
-      the CPU run, R-090, for `load`, `store` and `size`, and never for `sample`, `sample_level`, `gather` and what
-      `ddx`, `ddy` and `fwidth` give. `std` tells the two runs apart with `meta.in_shader()`, true in the code the
-      SPIR-V backend writes and false in every other. It is private to `std`, and a call elsewhere is an error at the
-      name: a shader that asked would differ from the run that tests it. Shader code is outside R-042, since GPUs may
-      flush denormals and round transcendental functions loosely: its GPU run is compared with its CPU run as R-090
-      states, bit for bit only where the device preserves denormals, and within the stated bound elsewhere. Shader code
-      is outside R-032 too, since a GPU has no trap: its integer arithmetic wraps, and its division follows WGSL, a
-      signed division by zero or of the minimum by `-1` giving the left operand and the remainder there `0`, so `a + b`
-      on two `s32` in a shader wraps. Its CPU and compile time runs compile the code the entry reaches under these
-      rules, so they equal the GPU run; a function an entry reaches that host code also calls compiles twice, under
-      these rules inside the entry's runs and under R-032 and R-042 at the host calls, where `a + b` traps, and a
-      `std/check` check, R-246, flags overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at each
-      `+`, `-` or `*` on signed integers in code an entry reaches whose operands are not compile time constants, at the
-      operator, with a `suggested` help writing `+%`, `-%` or `*%`, the explicit form that silences it.
+      `level` says, `gather` those four, and `load` the texel; a coordinate that is NaN traps with `assert`. `gather`,
+      `store` and `size` do what they do on the GPU. A pixel has no neighbour there, so `gpu.ddx`, `gpu.ddy` and
+      `gpu.fwidth` give 0, and `gpu.discard` traps with kind `unreachable`, R-121, and the message `gpu.DISCARDED`, a
+      constant by which a test tells it (a proposed name). A barrier traps with `unreachable` too, since one invocation
+      runs alone there and none other could reach it; an atomic does its step. `gpu.Texture3D(T)` is a struct of
+      `texels`, layer by layer, `width`, `height` and `depth`, whose reads mix the eight nearest texels. A sampler's
+      filter, wrapping and levels are the program's and the device's, so the GPU run is compared with the CPU run,
+      R-090, for `load`, `store` and `size`, and never for `sample`, `sample_level`, `gather` and what `ddx`, `ddy` and
+      `fwidth` give. `std` tells the two runs apart with `meta.in_shader()`, a `b8` that is true in the code the SPIR-V
+      backend writes and false in every other, the CPU run of an entry among them. It is private to `std`, and a call
+      elsewhere is an error at the name: a shader that asked would differ from the run that tests it. Shader code is
+      outside R-042, since GPUs may flush denormals and round transcendental functions loosely: its GPU run is compared
+      with its CPU run as R-090 states, bit for bit only for the operations and on the devices it names, and within the
+      stated bound elsewhere. `std/math`'s functions over `f32` compute through `f64` on the CPU, so their results
+      repeat on every machine, and are the GPU's own instruction in a shader, within its bound, or an `f32` body where
+      it has none; each function's source chooses, by an `if` over `meta.in_shader()`, and the branch not taken is
+      dropped before R-091 is checked. There the GPU run differs from the CPU run by that bound, R-090. Shader code is
+      outside R-032 too, since a GPU has no trap: its integer arithmetic wraps, and its division follows WGSL, a signed
+      division by zero or of the minimum by `-1` giving the left operand and the remainder there `0`, so `a + b` on two
+      `s32` in a shader wraps. Its CPU and compile time runs compile the code the entry reaches under these rules, so
+      they equal the GPU run; a function an entry reaches that host code also calls compiles twice, under these rules
+      inside the entry's runs and under R-032 and R-042 at the host calls, where `a + b` traps, and a `std/check` check,
+      R-246, flags overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at each `+`, `-` or `*` on
+      signed integers in code an entry reaches whose operands are not compile time constants, at the operator, with a
+      `suggested` help writing `+%`, `-%` or `*%`, the explicit form that silences it.
 - [ ] **R-096** `gpu.shader_info(entry)` returns the entry's resource counts and bindings at compile time, the values
       SDL_GPU's shader create info needs, from nya's own typed program. Its result holds `stage`, `entry_name`,
       `sampler_count`, `storage_texture_count`, `storage_buffer_count` and `uniform_buffer_count`, each count a `u32`,
@@ -7108,20 +7141,23 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       `storage_buffer_count` counting the read-only ones, joined by `readwrite_storage_texture_count`,
       `readwrite_storage_buffer_count` and `workgroup: u32[3]`, `.{ n, 1, 1 }` for `@gpu.workgroup(n)`, which are `0`
       outside compute.
-- [ ] **R-097** A changed shader hot reloads too. The constants `gpu.spirv(entry)`, its translations and
+- [ ] **R-097** A changed shader hot reloads too. The constants `gpu.spirv(entry)`, its translation and
       `gpu.shader_info(entry)` gave are patched as any constant is, R-018, so the program reads the new bytes at its
       next safe point and recreates the pipeline that uses them, keeping the old one where SDL refuses the new. From P12
       the engine does this for it and prints the diagnostic.
 - [ ] **R-406** Every shader `nya` emits, but one stating `requires gpu.int64`, R-091, which needs those features named
       in SDL's Vulkan options, is one SDL's GPU API takes as it stands, so a program passes `gpu.spirv(entry)` and
       `gpu.shader_info(entry)` to `SDL_CreateGPUShader` or `SDL_CreateGPUComputePipeline` of the shipped `sdl`, R-403,
-      and writes no descriptor set, binding or register. The backend gives each resource the set and binding SDL fixes
-      for its stage and kind, COMPILER_SPEC, The SPIR-V backend, a mark's `n` counting on from the kinds before it. More
-      resources of a kind than SDL has slots for, per stage 16 sampled textures, 8 storage textures, 8 storage buffers
-      and 4 uniform buffers, and in compute 8 read-write textures and 8 read-write buffers, 7 where the entry can trap,
-      R-091, is an error at the first parameter too many, and so is a uniform struct over the 4 096 bytes SDL binds. The
-      test, P10: over the shipped SDL on a software Vulkan device in debug mode, every example shader and pipeline is
-      created, then drawn or dispatched, and what it writes equals its CPU run as R-090 states.
+      and writes no descriptor set or binding. SDL runs it through Vulkan on `linux`, `windows` and `android`, the one
+      GPU API nya's shaders run on outside the browser. Where a machine has no Vulkan driver SDL gives no device, and
+      the program ends with one plain error that names the missing driver: the engine's device writes it, P12, and until
+      then each example that opens a device. The backend gives each resource the set and binding SDL fixes for its stage
+      and kind, COMPILER_SPEC, The SPIR-V backend, a mark's `n` counting on from the kinds before it. More resources of
+      a kind than SDL has slots for, per stage 16 sampled textures, 8 storage textures, 8 storage buffers and 4 uniform
+      buffers, and in compute 8 read-write textures and 8 read-write buffers, 7 where the entry can trap, R-091, is an
+      error at the first parameter too many, and so is a uniform struct over the 4 096 bytes SDL binds. The test, P10:
+      over the shipped SDL on a software Vulkan device in debug mode, every example shader and pipeline is created, then
+      drawn or dispatched, and what it writes equals its CPU run as R-090 states.
 
 ## Every kind of program
 

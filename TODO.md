@@ -152,6 +152,9 @@ corpus waits for the question on where its table is printed, Questions.
 - P5's MCP gate test in `tests/cli/queries.rs` leaves `fix` out of `MCP_WORDS`, since its phase was open when the test
   was written. It is settled, `nya fix` at P2, and R-340 has `nya mcp` serve fix: at P5 `"fix"` joins the list, with the
   comment above it and the test's hash.
+- P8, SDL's archive for `windows` is built without the Direct3D 12 GPU backend, `src/gpu/d3d12` and `SDL_GPU_D3D12`,
+  R-404, R-406; `SDL_build_config_windows.h` on wip/p8-archives still sets that define.
+- P10, atomics, barriers, `@gpu.local_invocation` and `@gpu.shared`, R-092: decided, and not in the shader backend yet.
 - P1a's exit, clauses of its row no gate test holds yet, their tests to be written after its features: `first_light`'s
   output equal to its C twin's `main.c`; `hello` to an object for every target row; the CI check finding `inkwell` and
   `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
@@ -510,6 +513,24 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 
 ## Questions
 
+- 2026-12-23, the names of `std/gpu` the designer has not seen, R-091, R-092: `gpu.Texture3D`,
+  `gpu.ubyte4_norm_unpack`, `gpu.ubyte4_norm_pack`, `gpu.trap_sites` with `gpu.TrapSite`, and
+  `gpu.DISCARDED`. Each stands once in `std/gpu.nl`. Recommended: these.
+- 2026-12-23, counting the pixels and vertices a debug build drops for a failed check, R-091. SDL's GPU API lets no
+  graphics shader write a buffer. Options: (a) a second module of the entry, compiled in `debug` alone, whose trapped
+  pixels write their site's number to an `R32_UINT` target, others discarded, drawn a second time, then counted by a
+  compute pass; a vertex entry the same as one point per vertex; it costs a second draw, so a program asks for it, and
+  the frame's statistics show each site and its count; (b) SDL's Vulkan options and Vulkan calls beside SDL, which break
+  R-406; (c) the CPU run alone, as R-091 has it. Recommended: (a), `gpu.spirv_traps(entry)`, once the engine's device
+  module draws with it.
+- 2026-12-23, a pointer to a local in shader code, R-091. The renderer's shaders pass `&point` to helpers, and R-091
+  allows a pointer only to a bound resource. Options: (a) allow `*T` to a local that is passed on and read, compiled as
+  a value, since nothing can change what it points at meanwhile; (b) the shaders pass values. Recommended: (a) for `*T`,
+  `*mut T` staying an error.
+- 2026-12-23, which loaded textures need SDL's `COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE`, R-096. A read-write
+  `.r32_float` one that is only stored takes `COMPUTE_STORAGE_WRITE`, one that is also loaded the other usage, and
+  `gpu.shader_info` does not say which it is. Options: (a) `is_loaded: b8` in a binding; (b) the program knows, as it
+  wrote the shader. Recommended: (a), one field.
 - 2026-12-23, the edit that splits an unspaced run, R-257. Its text makes the help machine-applicable for every run that
   names no operator, `x=-1`; the fold gives a certain edit only where the split is what the writer most likely meant,
   and a suggested one for `a&&b`, `a**b`, the statement `x<-1;` and an assignment where none may stand, `f(x=-1)`.
@@ -636,12 +657,12 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   holds no test of the three clauses meanwhile; the others are rebuilt over `if`, `if let`, `while`, `while let`, `let
   ... else` and `for`.
 - P3's exit criteria name three spikes, `first_light` on `wasm64-web` under headless Chromium and Firefox, a compute
-  shader through `spirv-val`, naga, SPIRV-Cross and lavapipe, R-090, and SDL3's `.ni` offsets against clang's, but
-  the devenv pins none of the browsers, `spirv-val`, the SPIRV-Cross command, lavapipe or SDL3's headers, and the
-  shader, `wasm64-web` and `nya bind` requirements are P8's and P10's, so no P3 gate test holds them yet. Options: (a)
-  a gate test per spike, with those tools and SDL3's headers pinned in `devenv.nix` and COMPILER_SPEC, Dependencies;
-  (b) the spikes as dated measurements in Decisions beside the phase, not gate tests, since they exist to change the
-  plan while it is cheap. Recommended: (a), the exit criteria stating each as pass or fail.
+  shader through `spirv-val`, naga, SPIRV-Cross and lavapipe, R-090, and SDL3's `.ni` offsets against clang's, but the
+  devenv pins none of the browsers, though `spirv-val`, SPIRV-Cross, lavapipe and SDL3 since the shader backend, and the
+  shader, `wasm64-web` and `nya bind` requirements are P8's and P10's, so no P3 gate test holds them yet. Options: (a) a
+  gate test per spike, with those tools and SDL3's headers pinned in `devenv.nix` and COMPILER_SPEC, Dependencies; (b)
+  the spikes as dated measurements in Decisions beside the phase, not gate tests, since they exist to change the plan
+  while it is cheap. Recommended: (a), the exit criteria stating each as pass or fail.
 - P3's exit criterion has a module test find `Option._?`, `Result._!` and `Range.next` inlined at `-O2` and emitted
   `linkonce_odr`, R-069, but `?` and `!` are R-036 over R-035's `Result` and `Option` unions, both P6, so a P3 program
   cannot write them. Options: (a) move the `Option._?` and `Result._!` half of the criterion to P6's exit criteria,
@@ -980,8 +1001,9 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   (b), since P2's 100k overload, 10k mutation, 10k session and 1M-line runs have no measurement yet.
 - Overlapping P2 gate tests from parallel groups, each listed: R-003's salsa-macro fence
   (`r003_structure_finds_salsa_macros_only_in_database_rs`, `r003_salsa_macros_only_in_the_database_module`), R-014's
-  1M lines (`simulation/main.rs::r014_frontend_over_1m_lines_...`, `frontend/check.rs::r014_frontend_over_a_million_...`),
-  R-346's 100k agreement (`r346_overload_brute_force_and_two_pass_agree_for_100k_seeds`,
+  1M lines (`simulation/main.rs::r014_frontend_over_1m_lines_...`,
+  `frontend/check.rs::r014_frontend_over_a_million_...`), R-346's 100k agreement
+  (`r346_overload_brute_force_and_two_pass_agree_for_100k_seeds`,
   `r346_brute_force_and_two_pass_resolvers_agree_for_100k_seeds`), R-381's sessions (`simulation/main.rs` and
   `simulation/session.rs`) and R-309's suite (`frontend/diagnostic.rs` and `diagnostics.rs`). Options: (a) keep both of
   each pair; (b) a dated decision retires the narrower of each pair, rehashing the gate. Recommendation: (b) once P2's
@@ -1033,10 +1055,10 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   forms `(_ ..)` and `(.. _)`, R-278 typing only `(..)` as `Range(u64)`; (6) the type of a hole `values[_]` whose only
   demand is the generic bound `$I: Integer`. The P6 uninitialized-slot test reaches the slot through R-328's
   `memory.push_uninitialized`, also unconfirmed as the mechanism. Recommended: (1) a Decisions entry naming a compile
-  time `push_uninitialized` on a compile time arena, tested at P5; (2) a P6 gate test over `-compiler_dump llvm`; (3) gate the
-  extension on that dump in `release`; (4) state `Range(T)`'s fields, `start` and `end`, and test at
-  P5; (5) `RangeFrom(T)` and `RangeTo(T)`, each a `std/core` type; (6) the bound's default, `u64` for `Integer`, as an
-  untyped literal takes; confirm `push_uninitialized`.
+  time `push_uninitialized` on a compile time arena, tested at P5; (2) a P6 gate test over `-compiler_dump llvm`; (3)
+  gate the extension on that dump in `release`; (4) state `Range(T)`'s fields, `start` and `end`, and test at P5; (5)
+  `RangeFrom(T)` and `RangeTo(T)`, each a `std/core` type; (6) the bound's default, `u64` for `Integer`, as an untyped
+  literal takes; confirm `push_uninitialized`.
 - R-191's first port probe needs port table rows R-190 lacks, a `nya_rng_` prefix becoming an attached function and
   `(u8 buffer[], u64 size)` becoming a `Slice(*mut u8)`, and two `@c_import`s of the C symbol `write` with different
   pointer types, which R-325 neither allows nor forbids. Options: (a) add the two rows to R-190's table and allow two
@@ -1066,9 +1088,9 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   `interpret::r390_tail_cycle_and_self_call_run_in_constant_stack_in_the_interpreter` evaluates them so. Options: (a)
   state a default in R-080 large enough for the criterion, 2³² steps per top level evaluation, a budget of
   `benches/budgets.toml`; (b) a per-declaration raise, an `@steps(n)` mark on the constant, a new public syntax; (c) a
-  `-compiler_steps <n>` flag of `nya build`, `nya run` and `nya check`, which the test passes. Recommendation: (a), since
-  a constant then fails at the same step cold, warm and in `nya lsp` with no flag to forget, R-080, and (b) or (c) can
-  follow when a program needs more.
+  `-compiler_steps <n>` flag of `nya build`, `nya run` and `nya check`, which the test passes. Recommendation: (a),
+  since a constant then fails at the same step cold, warm and in `nya lsp` with no flag to forget, R-080, and (b) or (c)
+  can follow when a program needs more.
 - P3's row lists R-056 whole, but several of its clauses stand on later phases: `!` and `?` inside a deferred statement
   being errors and the `from_residual` a `return` builds before the defers, R-036 at P6; a failure dropped with `_ =`,
   R-064 at P6; `Fallible` as a shape, R-223 at P6, which `defer(.error)` and `defer(.success)` test, and `std/core`
@@ -1084,9 +1106,10 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   `text.from_utf8_lossy`, `text.c_string` and `text.join`, and R-107 names no type for what `text.c_string` gives.
   Options: (a) each returns `Result(T, arena.OutOfMemory)`, `text.c_string` a `*u8`, so R-064 asks `_ =` or a
   `switch`, `!` being R-036 at P6; (b) each is infallible and traps with kind `memory` when the arena is full.
-  Recommended: (a), a push and what is built on it failing alike. P3's gate tests `r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena`,
-  `r112_join_writes_the_parts_into_an_arena` and `r112_strings_have_no_concatenation_operator_and_join_into_an_arena`
-  are written to (a) and listed at P3 as the Plan stands; they move with the answer.
+  Recommended: (a), a push and what is built on it failing alike. P3's gate tests
+  `r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena`, `r112_join_writes_the_parts_into_an_arena` and
+  `r112_strings_have_no_concatenation_operator_and_join_into_an_arena` are written to (a) and listed at P3 as the Plan
+  stands; they move with the answer.
 - R-110 at P3 asks for `String.hash` over the bytes, R-108 for `char`'s `Hashable`, and R-110 for `==` induced part
   by part over equatable parts, but `Hashable.hash` takes R-226's `*mut hash.Hasher` and `hash.of`, and induction is
   R-237, all P6. Options: (a) P3's gate checks that a pointer part refuses `==` and that a struct attaching its own
@@ -1106,8 +1129,8 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 - R-107 has `text.cut` return `?(String, String)`, but tuples are R-213, P6. Options: (a) pull R-213's tuple type,
   its `(a, b)` construction and `.0`, `.1` to P3, destructuring by pattern staying at P6; (b) move `text.cut` to P6,
   marking R-107 rest there. Recommended: (b), the tuple being a type of the language and P6 the phase of products by
-  pattern. P3's gate test `r107_text_cut_splits_at_the_first_separator` is listed at P3 as the Plan stands; under (b) it moves
-  to P6.
+  pattern. P3's gate test `r107_text_cut_splits_at_the_first_separator` is listed at P3 as the Plan stands; under (b) it
+  moves to P6.
 - P3's CPU hours. Development has each later gate's CPU hours written with its gate tests, and no number is stated,
   so `benches/budgets.toml` has `[gate.P3.tests]` but no `[gate.P3]` `cpu_hours`. Options: (a) 4, as recommended for
   P1a; (b) 8, for the 10k generated programs through the interpreter, its reference mode and LLVM `-O0`, the oracle's
@@ -1140,10 +1163,10 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   open. Options: (a) a `nya develop cc <arguments>` command passing its arguments to the linked clang, `develop` being
   R-001's command for the compiler's own work; (b) the devenv's clang of the same pinned release until P5, then
   `build.nl`. Recommended: (a), the clang that builds the twin then being the one nya ships.
-- R-336 states no JSON event for a `nya query` answer, so `check::r263_call_through_function_value_excludes_dollar_arguments`,
-  P5, reads the raw output for `main.square` and the absence of `main.tripled`. Options: (a) a `query` event,
-  `{event: "query", kind, answer}`, the answer the query's own JSON; (b) each query kind its own event. Recommended:
-  (a), one shape for every kind.
+- R-336 states no JSON event for a `nya query` answer, so
+  `check::r263_call_through_function_value_excludes_dollar_arguments`, P5, reads the raw output for `main.square` and
+  the absence of `main.tripled`. Options: (a) a `query` event, `{event: "query", kind, answer}`, the answer the query's
+  own JSON; (b) each query kind its own event. Recommended: (a), one shape for every kind.
 - Whether `convert.round_nearest` from a float into a narrower float, `f32` to `f16`, traps on NaN and the infinities,
   R-031 naming "a value the target cannot hold" without saying whether a float target holds NaN. No gate test depends
   on it. Options: (a) a float target holds NaN and the infinities, and only a finite value past its range traps;
@@ -1237,12 +1260,13 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 - P5's gate needs `Result`, which Plan places at P6, R-258 (rest), and its shapes, R-223, also P6. R-310's hooks
   return `Result(Self, literal.Error)`, so R-310 and R-401's `integer_literal` and `float_literal` rows need it; R-209's
   attached `format` returns `Result(void, error.Error)`; R-277's `push` returns a `Result` and `arena.Arena.create`
-  one too, which R-209's printing without allocating also needs for its small `context.temporary`; R-310's generic body reads `requires T: Integer`, a shape of R-223. Options: (a) bring `Result` as a
-  generic union of `std/core` and the shapes R-310 names to P5, unwrapped with `switch` alone, `!`, `?` and
-  `from_residual` staying at P6; (b) move R-310, R-401's literal items, R-209's attached `format` and R-277's `push`
-  and allocator clauses to P6, where `Result` and shapes land. Recommendation: (b), since unions, patterns and shapes
-  are P6's own work and P5 already holds compile time, generics and reflection. The tests are written on the P5 gate
-  branch, `tests/frontend/exact.rs` whole, `r401_literal_items_found_by_mark_and_checked_against_their_rows` and
+  one too, which R-209's printing without allocating also needs for its small `context.temporary`; R-310's generic body
+  reads `requires T: Integer`, a shape of R-223. Options: (a) bring `Result` as a generic union of `std/core` and the
+  shapes R-310 names to P5, unwrapped with `switch` alone, `!`, `?` and `from_residual` staying at P6; (b) move R-310,
+  R-401's literal items, R-209's attached `format` and R-277's `push` and allocator clauses to P6, where `Result` and
+  shapes land. Recommendation: (b), since unions, patterns and shapes are P6's own work and P5 already holds compile
+  time, generics and reflection. The tests are written on the P5 gate branch, `tests/frontend/exact.rs` whole,
+  `r401_literal_items_found_by_mark_and_checked_against_their_rows` and
   `r401_missing_literal_item_is_an_error_where_first_needed`, `r209_attached_format_prints_a_bare_hole`,
   `r209_println_formats_into_the_stream_allocating_nothing`, `r277_dynamic_array_shorthand_and_fixed_list_run`
   and `r277_dynamic_array_keeps_the_allocator_of_its_first_growth`, and left out of `tests/requirements.toml` until
@@ -1289,9 +1313,9 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   (c) every build re-resolves the tags of its imports, against "never uses the network". Recommended: (a), which keeps
   the exit criterion, gives "saying the tag moved upstream" a build that can see it, and keeps in-place builds offline.
   `r286_a_tag_moved_upstream_never_changes_the_checkout` asserts what every option shares, the in-place build passing
-  offline and no build fetching or checking out the moved commit; `r286_a_tag_moved_upstream_fails_the_next_build_naming_both_commits`
-  asserts option (a)'s fresh clone, one error at the import naming both commits and the move, and is rewritten or
-  dropped if the designer picks (b).
+  offline and no build fetching or checking out the moved commit;
+  `r286_a_tag_moved_upstream_fails_the_next_build_naming_both_commits` asserts option (a)'s fresh clone, one error at
+  the import naming both commits and the move, and is rewritten or dropped if the designer picks (b).
 - P5's exit criterion has the trust section count allowlists, R-341, but the allowlist files are R-138's, at P7, so no
   P5 program can allowlist a check. P5's gate asserts the kind is listed at 0. Options: (a) keep that and count one at
   P7 with R-138; (b) move the allowlist count to P7's exit criteria; (c) pull R-138's allowlist files to P5.
@@ -1510,7 +1534,7 @@ kin, in the specs, `std/core.nl`, `crates/` and `tests/`; two gate tests that sp
 "engine/window"` with the oracle at `tests/oracle/`, a writable texture's texel format, `gpu.trap_read`, and
 `thread.group` for `thread.scope`, and fixed the twelve findings of the review of the shipped libraries' change, a
 single file reaching every shipped library first; PROJECT_SPEC, Decisions, 2026-12-23. Four questions are new: two for
-Steam's SDK, one for `-record` in a built program and one for a storage texture's load and store.
+Steam's SDK, one for `-record` in a built program and one for a storage texture's load and store, since answered.
 
 2026-12-23: fixed the review's eleven findings on the lexer, the parser, the formatter and the renderer: `not` before
 any operand, the clauses and the block after a returned function type, a `;` after a block, `N0001`'s two fixes, a `:`
@@ -1519,10 +1543,10 @@ lines in the human form; the tree-sitter grammar reads `with`, a returned `?fn(.
 alike; PROJECT_SPEC, Decisions.
 
 2026-12-23: on `wip/p2-fix-query`, `nya fix`, `crates/cli/src/fix_command.rs`, and `nya query` `type`, `definition`,
-`references` and `symbols`, `crates/cli/src/queries.rs` over `crates/frontend/src/query.rs`, stage `query`, dump `names`.
-R-340, R-351 and R-141 stay unticked: the gate tests of the first three kinds and of R-351 need the checker's P1b and P2
-forms (`mut`, `if`, `.{}`), R-141's a certain edit for a missing `;` and a misspelt name, and `nya query compiler-stats`
-the per-query counters.
+`references` and `symbols`, `crates/cli/src/queries.rs` over `crates/frontend/src/query.rs`, stage `query`, dump
+`names`. R-340, R-351 and R-141 stay unticked: the gate tests of the first three kinds and of R-351 need the checker's
+P1b and P2 forms (`mut`, `if`, `.{}`), R-141's a certain edit for a missing `;` and a misspelt name, and `nya query
+compiler-stats` the per-query counters.
 
 2026-12-23: landed `nya format` from `wip/p1a-format-command`: `crates/cli/src/format_command.rs`, in place, `+check`,
 directories and `-`; `FileSystem::replace` and standard input in `sim.rs`; the golden runner feeding `stdin:`;

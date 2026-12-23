@@ -195,15 +195,16 @@ The parser needs no types and no operator table. It keeps each operator chain fl
 and opens a form at a leading word, `retry` in `retry 3 { send() }`: a name where the expression cannot go on is a word
 and a `{` at depth zero a block, R-270. `file_precedence(file)` reads the group literal of `meta.precedence_groups` and
 each operator's `@precedence` from the file's declaration copies, syntax only, and `precedence_table(program)` joins
-every file's, firewalled so that only a change to an operator's head or a group invalidates it. Operator declarations stand at top level and never come from
-a macro, so the table is never a fixed point. `expression_fold(declaration)` folds the chains by the groups, matches
-forms and composite names, the longest within one family, and reports adjacent operators with no path between their
-groups, R-269. A missing import or an import cycle leaves the tree whole, and the language server keeps each file's last
-good table. `nya format`, R-004, and the tree-sitter grammar, R-007, read the unfolded chain.
+every file's, firewalled so that only a change to an operator's head or a group invalidates it. Operator declarations
+stand at top level and never come from a macro, so the table is never a fixed point. `expression_fold(declaration)`
+folds the chains by the groups, matches forms and composite names, the longest within one family, and reports adjacent
+operators with no path between their groups, R-269. A missing import or an import cycle leaves the tree whole, and the
+language server keeps each file's last good table. `nya format`, R-004, and the tree-sitter grammar, R-007, read the
+unfolded chain.
 
 The parser never fails: it returns the tree and its diagnostics, rust-analyzer's rule. The tree-sitter grammar in
-`editors/tree-sitter-nya/` is its differential fuzzing oracle, the method Zig used after its two parsers "did not agree in many
-places".
+`editors/tree-sitter-nya/` is its differential fuzzing oracle, the method Zig used after its two parsers "did not agree
+in many places".
 
 `CheckedBody` stores one `TypeId` per expression node in a parallel `Vec<TypeId>`, one `Resolution` per name node, one
 `Callee` per call site, and one target `TypeId` per expression node where an implicit conversion applies, widening, a
@@ -443,8 +444,8 @@ operands' types, never in an index of the program. The
 scheduler asks the edited files' declaration queries and, through its reverse index of `callees` and resolutions, the
 dependants of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off
 the edit path. The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads
-from it beside the query spans. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a
-whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
+from it beside the query spans. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21
+to 0.26 ms, a whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
@@ -916,7 +917,7 @@ and R-115 hold for every struct without fields and every union without variants 
 | `test`            | `std/test` `testing.Test`                      | doc examples as tests, R-009; tests per function in `nya query tests`, `holes` and the language server, `+affected`, R-216, R-340, R-351 | the tag type | no |
 | `tag_key`         | `std/core` `tag.Key`                           | stable symbol of `const _`, R-064, R-025                                                  | tag struct without fields                                         | no        |
 | `precedence`      | the `std/core` `const` whose value is a `meta.precedence_groups(.{ … })` literal | read as data by the syntax pass, R-269 | the literal, never evaluated, resolved or typed: the checker skips this item's value, so `meta.precedence_groups` is no declaration | no |
-| `gpu_*`           | `std/gpu` marks, `@gpu.layout` among them      | the SPIR-V backend reads the resource marks; `@gpu.layout` gives a struct its std140 or std430 layout on the CPU too, computed by `std/gpu` through `meta.struct_make`, R-092, R-252 | marks | no |
+| `gpu_*`           | `std/gpu` marks, `@gpu.layout` among them      | the SPIR-V backend reads the resource marks; `@gpu.layout` gives a struct its std140 or std430 layout on the CPU too, computed by `layout_make` of `std/gpu`, private to it, whose result, a `meta.Layout` or the diagnostic at the field, the compiler gives `meta.struct_make`, R-092, R-252 | marks | no |
 
 ### Intrinsics
 
@@ -934,12 +935,12 @@ address comparison, lowering to `equal` on `ptr`, R-110. A new name is a row cha
 | atomics            | `atomic.load`, `atomic.store`, `atomic.rmw`, `atomic.compare_exchange`, `atomic.compare_exchange_weak`, `atomic.fence` | `std/atomic` | the atomic opcodes, R-297 |
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
-| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order`, `meta.in_shader`, callable from `std` alone, R-095, among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
+| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.in_shader`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order`, `meta.in_shader`, callable from `std` alone, R-095, among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
 | `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
 | `meta` results     | `meta.Use := struct { span: meta.Span; user: meta.Declaration; field: ?String; }`, `field` the field that the same word names in a `.{ width }`; `meta.Body := struct { statements: Slice(*meta.Node); expressions: Slice(*meta.Expression); stores: Slice(*meta.Expression); }`, R-244; `meta.Origin := enum u8 { own; handed; foreign; }`, what the handle field `meta.Expression.origin` gives, R-244; `meta.Written := struct { form: String; span: meta.Span; sign_span: meta.Span; operands: Slice(**meta.Written); type_span: ?meta.Span; expression: ?meta.Expression; callee: ?meta.Declaration; expected: ?type; reads_expected: b8; }`, a piece of a body as it was written, before any template was expanded, R-268, `expected` the type its place states and `reads_expected` whether that type had a part in what stands there | `std/meta` | what `meta.uses(declaration) -> Slice(*meta.Use)`, `meta.body(function) -> meta.Body` and `meta.written(function) -> Slice(*meta.Written)`, over a `meta.Scope` too, return, built by the checker for `@check` functions, R-244 to R-246; beside them `meta.names_bound(scope) -> Slice(*String)`, every name a file declares or binds, once each |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
-| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read`, `gpu.sample`, `gpu.sample_level`, `gpu.load`, `gpu.gather`, `gpu.store`, `gpu.size`, `gpu.ddx`, `gpu.ddy`, `gpu.fwidth`, `gpu.discard`, `gpu.atomic_add`, `gpu.atomic_max`, `gpu.atomic_min`, `gpu.atomic_exchange`, `gpu.atomic_compare_exchange`, `gpu.workgroup_barrier`, `gpu.storage_barrier` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091; the texture calls behind `Texture2D`'s functions, whose CPU run is nya, R-092, R-095 |
+| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.shader_info`, `gpu.pipeline`, `gpu.trap_sites`, `gpu.sample`, `gpu.sample_level`, `gpu.load`, `gpu.gather`, `gpu.store`, `gpu.size`, `gpu.level_count`, `gpu.ddx`, `gpu.ddy`, `gpu.fwidth`, `gpu.discard`, `gpu.atomic_add`, `gpu.atomic_max`, `gpu.atomic_min`, `gpu.atomic_exchange`, `gpu.atomic_compare_exchange`, `gpu.workgroup_barrier`, `gpu.storage_barrier` and, for `std/math`, `shader.absolute`, `shader.square_root`, `shader.sine`, `shader.cosine`, `shader.tangent`, `shader.arcsine`, `shader.arccosine`, `shader.arctangent`, `shader.sine_hyperbolic`, `shader.cosine_hyperbolic`, `shader.tangent_hyperbolic`, `shader.exponential`, `shader.exponential_2`, `shader.logarithm`, `shader.logarithm_2`, `shader.floor`, `shader.ceil`, `shader.truncate`, `shader.round_even`, `shader.power`, `shader.arctangent_2`    | `std/gpu`, `std/math` | the SPIR-V backend and naga, R-090 to R-094; `gpu.trap_sites` the entry's table of checks, over which `gpu.trap_read` is nya, R-091; the builtins behind `std/gpu`'s and `std/math`'s functions, whose CPU run is nya, R-092, R-095 |
 
 An intrinsic with an effect is declared `.{ effect = true }`, R-247: atomics, volatile access, `meta.trap`, `meta.check`
 and the cycle counter, `cpu.cycles`; `#pure` and R-130 read that flag.
@@ -1370,36 +1371,36 @@ Containers, imports and shipped headers per os are the table under Targets and l
 
 The architectures are `x86_64`, `aarch64` and `riscv64`, all 64-bit, R-012, and `wasm64`, R-285. LLVM covers more, but a
 32-bit one such as `wasm32` would break the `u64` of R-012 and stays out. `std` carries one platform module per os,
-chosen at compile time by the target constant, so cross compiling needs no sysroot. The shipped headers and stubs,
-musl, glibc's headers and symbol database, mingw-w64, bionic's headers, the NDK's library stubs
-and compiler-rt's source, R-305, each with its `SOURCE`, R-302, sit under the toolchain
-repository's `vendor/`, beside SDL_shadercross, R-011, R-013, and the sources of the shipped C libraries, R-403, whose
-archives `cargo xtask archives` builds, R-404. `link.rs` resolves an `@c_import`'s library to `build.nl`'s own archives
-first and a shipped one second, and hands lld the shipped archives in the order their `SOURCE`s state.
+chosen at compile time by the target constant, so cross compiling needs no sysroot. The shipped headers and stubs, musl,
+glibc's headers and symbol database, mingw-w64, bionic's headers, the NDK's library stubs and compiler-rt's source,
+R-305, each with its `SOURCE`, R-302, sit under the toolchain repository's `vendor/`, R-011, R-013, beside the sources
+of the shipped C libraries, R-403, whose archives `cargo xtask archives` builds, R-404. `link.rs` resolves an
+`@c_import`'s library to `build.nl`'s own archives first and a shipped one second, and hands lld the shipped archives in
+the order their `SOURCE`s state.
 
 ### The SPIR-V backend
 
 A shader is a function with the `@shader` mark. The GPU backend lowers to SPIR-V, which needs structured control flow
-with a merge block per selection and loop, and the language has nothing else: no goto, every call direct. It lowers
-from the checked tree's regions, not from the SSA CFG nya IR gives LLVM, so no structurizer is written: a multi-level
-`break`, a `?` and an early `return` become a flag variable and a chain of conditional breaks, R-090. Shader code
-counts in `u32`, R-091, and the SPIR-V it emits is the fixed subset of R-094. Shaders lose what R-091 lists:
-recursion, registry callbacks, `@c_import`, pointers except to bound resources, and allocation. Bound resources are
-parameters with `@gpu` marks. The backend emits `OpName` and `OpMemberName` for every type, field and variable it
+with a merge block per selection and loop, and the language has nothing else: no goto, every call direct. It lowers nya
+IR beside the table of regions the lowering kept of the checked tree, never the CFG alone, so no structurizer is
+written: a multi-level `break`, a `?` and an early `return` become a flag variable and a chain of conditional breaks,
+R-090. Shader code counts in `u32`, R-091, and the SPIR-V it emits is the fixed subset of R-094. Shaders lose what R-091
+lists: recursion, registry callbacks, `@c_import`, pointers except to bound resources, and allocation. Bound resources
+are parameters with `@gpu` marks. The backend emits `OpName` and `OpMemberName` for every type, field and variable it
 knows, so naga's WGSL keeps nya's names instead of `type_3` and `global_1`.
 
-Sets, bindings and registers are SDL's, R-406, as `SDL_gpu.h` states them at `SDL_CreateGPUShader` and
+Sets and bindings are SDL's, R-406, as `SDL_gpu.h` states them at `SDL_CreateGPUShader` and
 `SDL_CreateGPUComputePipeline`; in one set the kinds follow each other in the order listed, their bindings consecutive:
 
-| stage    | SPIR-V set | holds, in order                                                       | HLSL registers, SDL_shadercross's |
-|----------|------------|-----------------------------------------------------------------------|-----------------------------------|
-| vertex   | 0          | sampled textures, storage textures, storage buffers                   | `t`, `s` in `space0`              |
-| vertex   | 1          | uniform buffers                                                       | `b` in `space1`                   |
-| fragment | 2          | sampled textures, storage textures, storage buffers                   | `t`, `s` in `space2`              |
-| fragment | 3          | uniform buffers                                                       | `b` in `space3`                   |
-| compute  | 0          | sampled textures, read-only storage textures, read-only storage buffers | `t`, `s` in `space0`            |
-| compute  | 1          | read-write storage textures, read-write storage buffers               | `u` in `space1`                   |
-| compute  | 2          | uniform buffers                                                       | `b` in `space2`                   |
+| stage    | SPIR-V set | holds, in order                                                         |
+|----------|------------|-------------------------------------------------------------------------|
+| vertex   | 0          | sampled textures, storage textures, storage buffers                     |
+| vertex   | 1          | uniform buffers                                                         |
+| fragment | 2          | sampled textures, storage textures, storage buffers                     |
+| fragment | 3          | uniform buffers                                                         |
+| compute  | 0          | sampled textures, read-only storage textures, read-only storage buffers |
+| compute  | 1          | read-write storage textures, read-write storage buffers                 |
+| compute  | 2          | uniform buffers                                                         |
 
 A sampled texture is one combined image sampler. A read-only storage texture is declared as a sampled image and read by
 `OpImageFetch`, since SDL binds it as one. A read-write one is an `OpTypeImage` with `Sampled` 2 and the image format of
@@ -1407,24 +1408,25 @@ its mark, `Rgba16f` for `.rgba16_float`, R-092; `R32G32_FLOAT`, which SDL guaran
 the `StorageImageExtendedFormats` capability. A storage buffer is a `BufferBlock` struct in the `Uniform` storage class,
 SPIR-V 1.0's form, since the `StorageBuffer` class needs an extension SDL does not enable, and it is `NonWritable`
 wherever the entry only reads it. The error buffer of R-091 is the last binding of compute's set 1, `gpu.TRAP_SIZE`
-bytes whose layout only the backend, which writes them, and `gpu.trap_read`, which decodes them, know. WGSL has no
-combined image sampler, so the module handed to naga holds each pair as a texture and a sampler; SDL has no WebGPU
-backend, so that module's bindings are bound by no SDL.
+bytes whose layout only the backend, which writes them, and `gpu.trap_read`, which decodes them, know: eight `u32`, how
+many invocations trapped, then of the first the trap kind, the index of its check in `gpu.trap_sites`, the three lanes
+of its invocation id, and of a bounds check the index and the length. An atomic add on the count picks the first. WGSL
+has no combined image sampler, so the module handed to naga holds each pair as a texture and a sampler; SDL has no
+WebGPU backend, so that module's bindings are bound by no SDL.
 
 `@gpu.vertex_index` and `@gpu.instance_index`, R-090, are `u32` variables of the `Input` storage class decorated
-`BuiltIn VertexIndex` and `BuiltIn InstanceIndex`, which need no capability beyond `Shader`. SDL_shadercross turns them
-into `SV_VertexID` and `SV_InstanceID`, naga into `vertex_index` and `instance_index`. They are no vertex attribute,
-take no location and stand in none of R-096's counts.
+`BuiltIn VertexIndex` and `BuiltIn InstanceIndex`, which need no capability beyond `Shader`. naga turns them into
+`vertex_index` and `instance_index`. They are no vertex attribute, take no location and stand in none of R-096's counts.
 
 The reads of R-092 lower so. `sample` is `OpImageSampleImplicitLod` and `sample_level` `OpImageSampleExplicitLod` with
 the `Lod` operand, both on the combined image sampler. `load` is `OpImageFetch` with `Lod`, on a sampled texture after
 `OpImage` takes the image out of the pair, and `OpImageRead` without `Lod` on a read-write one. Each gives four
-components, of which the backend keeps the texel type's lanes. The `bounds` check before a `load` compares `level` with
-`OpImageQueryLevels` and then `at` with `OpImageQuerySizeLod`, or `at` with `OpImageQuerySize` on a read-write texture,
-which needs the `ImageQuery` capability, R-094, declared only then. `gather` is `OpImageGather` of component 0 on the
-combined image sampler. `store` is `OpImageWrite` behind the same check, and `size` the `OpImageQuerySizeLod` of level 0
-or the `OpImageQuerySize`. `gpu.ddx`, `gpu.ddy`, `gpu.fwidth` and `gpu.discard` are `OpDPdx`, `OpDPdy`, `OpFwidth` and
-`OpKill`, which need no capability beyond `Shader`.
+components, of which the backend keeps the texel type's lanes. `gather` is `OpImageGather` of component 0, `store`
+`OpImageWrite`, and `size` the two size queries below. The `bounds` check before a `load` or `store` compares `level`
+with `OpImageQueryLevels` and then `at` with `OpImageQuerySizeLod`, or `at` with `OpImageQuerySize` on a read-write
+texture, which needs the `ImageQuery` capability, R-094, declared only in a module with one of these queries. `gpu.ddx`,
+`gpu.ddy`, `gpu.fwidth` and `gpu.discard` are `OpDPdx`, `OpDPdy`, `OpFwidth` and `OpKill`, which need no capability
+beyond `Shader`.
 
 The atomics of R-092 are `OpAtomicIAdd`, `OpAtomicUMax` or `OpAtomicSMax`, `OpAtomicUMin` or `OpAtomicSMin`,
 `OpAtomicExchange` and `OpAtomicCompareExchange`, the last kept from naga, which would make it the weak form, all
@@ -1450,26 +1452,64 @@ SPIR-V Instructions" gives a conforming device, R-090, copied here per operation
 | `Sin`, `Cos`: `math.sin`, `math.cos`                                   | absolute error 2^-11 over -pi to pi                      |
 | `Tan`: `math.tan`                                                      | inherited from `Sin(x) / Cos(x)`                         |
 | `Dot`, `Length`, `Normalize`, `Cross`                                  | inherited from the instructions they are written in      |
+| `Asin`, `Acos`: `math.asin`, `math.acos`                       | inherited from `Atan2(x, Sqrt(1.0 - x * x))`, `Atan2(Sqrt(1.0 - x * x), x)` |
+| `Atan`, `Atan2`: `math.atan`, `math.atan2`                     | 4096 ULP                                                   |
+| `Sinh`, `Cosh`: `math.sinh`, `math.cosh`                       | inherited from `(Exp(x) - Exp(-x)) * 0.5`, `(Exp(x) + Exp(-x)) * 0.5` |
+| `Tanh`: `math.tanh`                                            | inherited from `Sinh(x) / Cosh(x)`                         |
+| `FAbs`, `Floor`, `Ceil`, `Trunc`, `RoundEven`                  | correctly rounded                                          |
 
-An operation `std/math` writes in nya over these instructions takes the bound they give. A device that preserves
-denormals gives the CPU run's bits for the correctly rounded rows, R-090; the golden document has no device, so
-`tests/shaders.rs` holds these comparisons.
+An operation `std/math` writes in nya over these instructions takes the bound they give. Vulkan does not say which
+neighbour of the exact result a correctly rounded one is where a shader requests no rounding mode, R-090. So `+`, `-`
+and `*`, each decorated `NoContraction`, give the CPU run's bits on a device that preserves denormals and rounds to the
+nearest, ties to even, and either neighbour passes on another; `/`, `math.sqrt` and every other row are held to their
+bound on every device. The golden document has no device, so `tests/shaders.rs` holds these comparisons: it first asks
+the device for ties and denormals, `1.0 + 0x1p-24`, `0x1.000002p0 + 0x1p-24` and `0x1p-149 * 1.0`, and reports which
+rule it applied.
 
-SPIR-V is the one format the compiler writes, R-094. Direct3D formats come from SDL_shadercross, vendored and
-statically linked into `nya`, and WGSL from the `naga` crate, both reached from `std/gpu` as compiler intrinsics. Users
-install nothing. No v1 os runs Metal, so there is no MSL output and no `gpu.msl`; SPIRV-Cross is never an output path
-of its own, only the reader inside SDL_shadercross's HLSL path and, in the shader tests, a validator that reads back
-every emitted module beside `spirv-val`.
+SPIR-V is the one format the compiler writes, R-094. Vulkan takes it as it is on `linux`, `windows` and `android`, and
+`gpu.wgsl` translates it for the browser through the `naga` crate, reached from `std/gpu` as a compiler intrinsic. Users
+install nothing. SPIRV-Cross is no output path: the shader tests read every emitted module back with its command, as a
+second reader beside `spirv-val`. The resource counts SDL_GPU wants come from the typed program, R-096.
 
 ```
 @shader fn -> GPU backend -> SPIR-V -> Vulkan
-                                    -> SDL_shadercross -> HLSL -> DXIL -> Direct3D 12
-                                    -> naga            -> WGSL -> WebGPU
+                                    -> naga -> WGSL -> WebGPU, `wasm64-web`
 ```
 
-DXIL needs DXC, which SDL_shadercross loads at run time and `nya` does not ship. `gpu.dxil` works only where DXC is
-installed and fails with an error naming it elsewhere, so a shader reaches Windows through Vulkan unless the program
-chooses Direct3D 12, R-094. The resource counts SDL_GPU wants come from the typed program, R-096.
+The backend's input is a `codegen_spirv::Shader`: the nya IR of the entry and all it reaches, and for each function a
+table of regions, one 20-byte row of kind, first block, end, merge block and next-iteration block, which the lowering
+writes as it opens each `if`, `switch`, `loop`, labelled block and `defer`. The IR says what is computed, one semantics
+for both back ends, and the regions say what the tree knew, so no structurizer finds them again, R-090. A region is one
+SPIR-V construct with one merge block; an exit SPIR-V has no branch for sets a flag and leaves the nearest region that
+may be left, whose merge block tests it.
+
+- Memory. Logical addressing has no pointer a value may hold, so the backend follows each `ptr` of the IR to the
+  variable, resource, field or element it names, and compiles a function once for each resource its parameters are
+  bound to. An index the IR widens to `u64` stays the `u32` it was. A layout a buffer holds states at least its first
+  field, one repeated by its size being an array. An integer of 8 or 16 bits is computed in 32 and brought back after
+  each row that may leave its range; a buffer holds none, SDL enabling no feature for it.
+- Arithmetic. Each float operation is `NoContraction`, so a device fuses none of them, R-090. `divide_wrap` and
+  `remainder_wrap` are what `/`, `%`, `math.div_truncate` and its siblings lower to in the copy of a function an entry
+  reaches, R-095, as `+` lowers to `add_wrap`. A checked row is written as the test the CPU makes, without the test
+  where the operands' types or constants show it holds, so a remainder by a constant is no construct.
+- Three lanes, R-092. LLVM's store to a field whose fourth lane's bytes hold another field writes three lanes, which the
+  IR's field row tells, and any other zeroes the fourth, R-045. SPIR-V's store never writes a fourth lane, so what lies
+  behind an `f32x3` in a buffer a shader writes stays what the program put there.
+- Half floats, R-092. An `f16` lane is read from a vertex attribute as an `f32`, which is what SPIR-V without the
+  `Float16` capability gives, and any row that computes in `f16` is refused.
+- Lines, R-378. In `debug` and `dev` each instruction with a site has an `OpLine` naming its file, line and column, so a
+  frame debugger names the nya line; `release` writes none. `-compiler_dump spirv` prints the module as disassembly,
+  one `dump` event a line carrying `shader`, the entry, `index` and `text`.
+- Forms. `Form::Combined` is what SDL binds and `gpu.spirv` gives; `Form::Separate`, a texture beside its sampler, is
+  what naga translates. In it an exit's test is a selection of its own, since naga 31.0.1 takes a `switch` case that
+  ends in a branch leaving on both sides for one that falls through, and a dead division by a constant zero divides by
+  1, since naga refuses the constant.
+
+`tests/backend/spirv_ir.rs` holds the backend without the frontend: every module, generated ones among them, through
+`spirv-val --target-env vulkan1.0`, SPIRV-Cross and naga, and generated compute entries dispatched through SDL's GPU API
+on lavapipe with Vulkan's validation layer on, SDL's `offscreen` video driver opening no window, each result equal to
+the same IR through LLVM and each trap reported where that run traps. There too every function of `std/gpu` runs
+against its CPU half and every field of a std140 and a std430 struct travels both ways, R-092, R-095.
 
 ## Hot reload (compiler side)
 
@@ -1521,7 +1561,7 @@ parameters is the context, R-200, so what survives a reload is exactly what the 
    slice or `std` container, is unchanged; otherwise its `migrate` hook rebuilds it or the reload fails. Changed
    constants are patched through the data table; an old revision's constant data stays mapped for the session, since a
    `String` or `Slice` in `context.state` may still point into it.
-8. A changed `@shader` entry changes the constant its `gpu.spirv` call made, with its translations. The constant is
+8. A changed `@shader` entry changes the constant its `gpu.spirv` call made, with its translation. The constant is
    patched as any other, and the program, which reads the new SPIR-V at its next safe point, recreates the pipeline,
    R-097.
 
@@ -2141,7 +2181,7 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
 11. A layout change hits live data under hot reload: `main` reruns with the context kept, printing each field carried
     over, added or dropped, R-029.
 12. A shader entry reaches a CPU-only construct: an error at the entry naming the path, R-091.
-13. `gpu.dxil` runs where DXC is missing: an error naming DXC, fail closed, other formats unaffected.
+13. A GPU program runs where no Vulkan driver is: one error that names the missing driver, R-406.
 14. A trap at run time, any `meta.TrapKind`: the crash handler runs with the stack trace of R-242, R-121, and no wrong
     value continues.
 15. A feature parsed but not yet compiled: a diagnostic "not supported yet: P<n>" at its location, naming the phase
@@ -2294,45 +2334,46 @@ the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash
 so the tree holds one copy, whose names live in the never-moving chunks of Interned ids and arenas, written here;
 `mimalloc` 0.1.52 as the global allocator of the `nya` binary only, set in `crates/nya`, system malloc in tests;
 `notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and
-cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 as a
-build-dependency of `crates/nya_native`, for its C and C++ shims and, behind its `tree_sitter` feature,
-`editors/tree-sitter-nya/src/parser.c`; `getrandom` 0.4.4 for the `Entropy` trait, used only in
-`sim.rs`; `object` 0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM;
-`rspirv` `0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out`
-for WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; SDL_shadercross with the SPIRV-Cross it builds on, vendored in C
-and C++ and statically linked; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner` 0.20.1, for benchmarks;
-`libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind `--cfg shuttle`;
-`serde_json` 1.0.157 for JSON output; `unicode-width` 0.2.3, `default-features = false`, the table rustc underlines by,
-for the terminal cells of a diagnostic's source text, a dependency of `crates/frontend`; `regex` 1.13.2, the version the
-tree already holds, for the golden runner's `~ ` pattern lines, a dev-dependency of `nya-tests` alone; and `gix` 0.91.0
-with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git client over TLS, so cloning needs no system git or
-OpenSSL. `gix` takes `default-features = false` and
-`blocking-http-transport-reqwest-rust-tls`, `sha1` and `parallel`; `rustls` uses its default provider, `aws-lc-rs`, the
-faster of its two and the one it maintains first, at about 15 s of a cold build of `nya` and none after. Certificates
-come from the system's store through `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of
-`crates/nya_native` and `crates/fuzz`, each behind its `tree_sitter` feature, for the parser differential, R-007, and
-`tree-sitter-language` 0.1.9, whose `LanguageFn` it takes a language from, of `crates/nya_native` alone. Behind
-it `crates/nya_native` holds the one `extern "C"` declaration of the generated parser and the one `from_raw` over it,
-and returns a safe `tree_sitter::Language`; its `build.rs` runs the pinned `tree-sitter generate` and compiles
-`editors/tree-sitter-nya/src/parser.c` through `cc`. `crates/fuzz`'s feature turns that one on and never the crate's
-LLVM parts, so `crates/fuzz` stays without `unsafe` and such a fuzz build without LLVM; `nya-tests` reaches the grammar
-through `crates/fuzz`; 0.27.3 loads the pinned CLI's ABI 15 `src/parser.c`, measured
-in PROJECT_SPEC, Decisions, or the pin moves by a dated decision. `toml` 1.2.3, checked on crates.io 2026-12-22, is a
-dependency of `xtask` and a dev-dependency of `nya-tests` only, and the `sources` globs are matched by
-`xtask/src/lines.rs`'s own `**` and `*` matcher. `syn` with `full` and `visit`, over `proc-macro2`, is a dependency of
-`xtask` only, for `cargo xtask hash` and `cargo xtask structure`, pinned at the versions crates.io listed the day the
-skeleton added them, 2026-12-22: `syn` 3.0.10 and `proc-macro2` 1.0.107 with `span-locations`; `hash` hashes the `proc-macro2` tokens
-of the test's function item, which hold no comments but its doc comments, with `xxhash-rust`'s xxh3-128. `aws-lc-rs`
-1.20.0, already in the tree under `rustls`, is pinned as a direct dependency of `crates/backend` for the `.apk`
-signatures, R-300; the certificate's DER and the zip are written in `package.rs`. The web runner speaks WebDriver BiDi
-and the state channel's WebSocket over `std::net` in `runner.rs`, through `LocalSocket`'s TCP form, with no crate. Line
-coverage is `-C instrument-coverage` read through `cargo xtask coverage` by the component `llvm-tools` of the
-devenv's stable, listed in `devenv.nix`, so its profile format matches rustc's LLVM. Exact literal arithmetic,
-R-262, R-310, is own code, `crates/frontend/src/exact.rs`: schoolbook big integers up to 65,536 bits, rationals and
-correctly rounded `f32` and `f64` conversion, since the values are small, compile time only and their rounding rules
-nya's to state; `num-bigint` 0.4.8 and `num-rational` 0.4.2 are dev-dependencies only, the oracle of its property tests.
-`gix` fetches and runs the user's credential helpers; it has a checkout but no submodule editing, so `nya` writes the
-tree, `.gitmodules` and the gitlink itself, R-292. Fetches name a full commit id, since git fetches nothing by a prefix.
+cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 as a build-dependency of
+`crates/nya_native`, for its C and C++ shims and, behind its `tree_sitter` feature,
+`editors/tree-sitter-nya/src/parser.c`; `getrandom` 0.4.4 for the `Entropy` trait, used only in `sim.rs`; `object`
+0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM; `rspirv`
+`0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out` for
+WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner` 0.20.1,
+for benchmarks; `libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind `--cfg
+shuttle`; `serde_json` 1.0.157 for JSON output; `unicode-width` 0.2.3, `default-features = false`, the table rustc
+underlines by, for the terminal cells of a diagnostic's source text, a dependency of `crates/frontend`; `regex` 1.13.2,
+the version the tree already holds, for the golden runner's `~ ` pattern lines, a dev-dependency of `nya-tests` alone;
+and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git client over TLS, so cloning needs no
+system git or OpenSSL. `gix` takes `default-features = false` and `blocking-http-transport-reqwest-rust-tls`, `sha1` and
+`parallel`; `rustls` uses its default provider, `aws-lc-rs`, the faster of its two and the one it maintains first, at
+about 15 s of a cold build of `nya` and none after. Certificates come from the system's store through
+`rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of `crates/nya_native` and `crates/fuzz`, each
+behind its `tree_sitter` feature, for the parser differential, R-007, and `tree-sitter-language` 0.1.9, whose
+`LanguageFn` it takes a language from, of `crates/nya_native` alone. Behind it `crates/nya_native` holds the one `extern
+"C"` declaration of the generated parser and the one `from_raw` over it, and returns a safe `tree_sitter::Language`; its
+`build.rs` runs the pinned `tree-sitter generate` and compiles `editors/tree-sitter-nya/src/parser.c` through `cc`.
+`crates/fuzz`'s feature turns that one on and never the crate's LLVM parts, so `crates/fuzz` stays without `unsafe` and
+such a fuzz build without LLVM; `nya-tests` reaches the grammar through `crates/fuzz`; 0.27.3 loads the pinned CLI's ABI
+15 `src/parser.c`, measured in PROJECT_SPEC, Decisions, or the pin moves by a dated decision. `toml` 1.2.3, checked on
+crates.io 2026-12-22, is a dependency of `xtask` and a dev-dependency of `nya-tests` only, and the `sources` globs are
+matched by `xtask/src/lines.rs`'s own `**` and `*` matcher. `syn` with `full` and `visit`, over `proc-macro2`, is a
+dependency of `xtask` only, for `cargo xtask hash` and `cargo xtask structure`, pinned at the versions crates.io listed
+the day the skeleton added them, 2026-12-22: `syn` 3.0.10 and `proc-macro2` 1.0.107 with `span-locations`; `hash` hashes
+the `proc-macro2` tokens of the test's function item, which hold no comments but its doc comments, with `xxhash-rust`'s
+xxh3-128. `aws-lc-rs` 1.20.0, already in the tree under `rustls`, is pinned as a direct dependency of `crates/backend`
+for the `.apk` signatures, R-300; the certificate's DER and the zip are written in `package.rs`. The web runner speaks
+WebDriver BiDi and the state channel's WebSocket over `std::net` in `runner.rs`, through `LocalSocket`'s TCP form, with
+no crate. Line coverage is `-C instrument-coverage` read through `cargo xtask coverage` by the component `llvm-tools` of
+the devenv's stable, listed in `devenv.nix`, so its profile format matches rustc's LLVM. The shader tests take
+`spirv-tools` and `spirv-cross` 1.4.363.0, `sdl3` 3.4.20, `vulkan-loader` 1.4.363.0, `mesa` 26.3.2 for lavapipe and
+`vulkan-validation-layers` 1.4.363.0 from the devenv's nixpkgs, and the `shader` fuzz target reads its modules back with
+`naga`. Exact literal arithmetic, R-262, R-310, is own code, `crates/frontend/src/exact.rs`: schoolbook big integers up
+to 65,536 bits, rationals and correctly rounded `f32` and `f64` conversion, since the values are small, compile time
+only and their rounding rules nya's to state; `num-bigint` 0.4.8 and `num-rational` 0.4.2 are dev-dependencies only, the
+oracle of its property tests. `gix` fetches and runs the user's credential helpers; it has a checkout but no submodule
+editing, so `nya` writes the tree, `.gitmodules` and the gitlink itself, R-292. Fetches name a full commit id, since git
+fetches nothing by a prefix.
 
 Not dependencies: `proptest` and `loom`, since properties draw from the seeded generators and concurrency runs under
 `shuttle`; `boxcar`, since the interners' chunks are written here; `smallvec` and `arrayvec`, Data-oriented layout;

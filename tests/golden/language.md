@@ -95489,71 +95489,6 @@ stdout:
 stderr:
 ```
 
-### HLSL is translated at compile time
-
-`gpu.hlsl` translates an entry's SPIR-V through the linked SDL_shadercross, with no DXC needed.
-
-<!-- case: s31_hlsl_translation_check | requires: R-094 | phase: P10 | kind: check -->
-```nya path=main.nl
-scope main;
-
-const gpu := scope "std/gpu";
-
-const Vertex := struct {
-    position: f32x3;
-};
-
-const VertexOut := struct {
-    @gpu.position position: f32x4;
-};
-
-@shader(.vertex)
-const plain_vertex := fn(vertex: Vertex) -> VertexOut {
-    return .{ position = .{ vertex.position, 1 } };
-};
-
-const PLAIN_VERTEX_HLSL := gpu.hlsl(plain_vertex);
-
-const main := fn() {};
-```
-```expected
-exit: 0
-diagnostics:
-```
-
-### gpu.dxil without DXC fails at the call and exits 3
-
-The simulated platform has no DXC, so the environment fails.
-
-<!-- case: s31_dxil_without_dxc_exits_3 | requires: R-094, R-337 | phase: P10 | kind: build -->
-```nya path=main.nl
-scope main;
-
-const gpu := scope "std/gpu";
-
-const Vertex := struct {
-    position: f32x3;
-};
-
-const VertexOut := struct {
-    @gpu.position position: f32x4;
-};
-
-@shader(.vertex)
-const plain_vertex := fn(vertex: Vertex) -> VertexOut {
-    return .{ position = .{ vertex.position, 1 } };
-};
-
-const PLAIN_VERTEX_DXIL := gpu.dxil(plain_vertex);
-
-const main := fn() {};
-```
-```expected
-exit: 3
-diagnostics:
-- error main.nl:18:28
-```
-
 ### Signed shader arithmetic wraps on the CPU
 
 `+` and `-` on two `s32` in a shader wrap at the limits instead of trapping.
@@ -96188,38 +96123,6 @@ exit: 0
 stdout:
 | 3 2 35 7
 stderr:
-```
-
-### gpu.hlsl returns a String
-
-The HLSL translation of an entry is source text, so it binds as a `String` constant.
-
-<!-- case: s31_hlsl_type_is_string | requires: R-094, R-107 | phase: P10 | kind: check -->
-```nya path=main.nl
-scope main;
-
-const gpu := scope "std/gpu";
-
-const Vertex := struct {
-    position: f32x3;
-};
-
-const VertexOut := struct {
-    @gpu.position position: f32x4;
-};
-
-@shader(.vertex)
-const plain_vertex := fn(vertex: Vertex) -> VertexOut {
-    return .{ position = .{ vertex.position, 1 } };
-};
-
-const PLAIN_VERTEX_HLSL: String = gpu.hlsl(plain_vertex);
-
-const main := fn() {};
-```
-```expected
-exit: 0
-diagnostics:
 ```
 
 ### gpu.wgsl translates on a native build
