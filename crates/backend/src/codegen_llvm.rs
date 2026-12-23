@@ -474,6 +474,12 @@ impl ModulePart {
     fn entry(&self) -> Option<u32> {
         self.module.module.entry.filter(|entry| self.functions().contains(entry))
     }
+
+    /// How many of the part's functions C calls, each through a C function written around it.
+    fn wrapper_count(&self) -> u32 {
+        let functions = self.functions().iter().filter_map(|index| self.module.module.functions.get(*index as usize));
+        functions.filter(|function| function.c_symbol.is_some()).count() as u32
+    }
 }
 
 /// Splits a module into parts of at most `MODULE_FUNCTIONS_MAX` functions in symbol order; a module that fits is one
@@ -578,7 +584,8 @@ struct Generated {
 }
 
 /// What one call of the stage generated, its counters' totals, COMPILER_SPEC, Backends, linking and targets: every
-/// function emitted, C's `main` included, since its argument lowering falls back as any other's does.
+/// function emitted, C's `main` and the wrappers C calls nya through included, since their argument lowering falls back
+/// as any other's does.
 #[derive(Default)]
 struct Counts {
     functions: u64,
@@ -662,7 +669,8 @@ fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Generate
     .map_err(|error| CodegenError::Native { module: part.name.clone(), error })?;
     let bytes = emitted.object.len() as u64;
     harness::log!(Level::Debug, "codegen.module", function_count, bytes);
-    let functions = function_count as u32 + u32::from(part.entry().is_some());
+    let c_functions = u32::from(part.entry().is_some()) + part.wrapper_count();
+    let functions = function_count as u32 + c_functions;
     let object = Object {
         name: part.name.clone(),
         bytes: emitted.object,
@@ -1872,6 +1880,28 @@ mod tests {
             .collect();
         let module = Arc::new(Module { name: "unit".to_owned(), symbols, functions, entry: None });
         Arc::new(OrderedModule::of_module(module, &TargetOptions::host().triple).expect("the module verifies"))
+    }
+
+    /// `codegen.functions` counts every function emitted: C's `main` and the function around each one C calls too.
+    #[test]
+    fn generated_functions_count_the_ones_emitted_for_c() {
+        let mut symbols = Symbols::default();
+        let mut functions = Vec::new();
+        for name in ["unit.exported", "unit.main", "unit.plain"] {
+            let mut builder = FunctionBuilder::new(symbols.add(SymbolKind::Function, name.as_bytes()), &[], Type::VOID);
+            if name == "unit.exported" {
+                builder.c_symbol_set(symbols.add(SymbolKind::CFunction, b"exported"));
+            }
+            builder.return_value(None);
+            functions.push(builder.finish());
+        }
+        let options = CodegenOptions::host();
+        let module = Arc::new(Module { name: "unit".to_owned(), symbols, functions, entry: Some(1) });
+        let module = OrderedModule::of_module(module, &options.target.triple).expect("the module verifies");
+        let parts = module_parts(Arc::new(module));
+        let generated = part_generate(&parts[0], &options).expect("the part generates");
+        assert_eq!(generated.object.function_count, 3);
+        assert_eq!(generated.functions, 5);
     }
 
     #[test]

@@ -1310,8 +1310,8 @@ same way, `c_values_fall_back_only_where_the_spec_says` holding the list:
 - On `wasm64` a `byval` argument, every variadic call, and in the wrapper a `byval` parameter.
 
 The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits, C's `main`
-included,
-`codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and `codegen.fastisel_fallbacks_apart`,
+and the wrappers C calls nya through included, `codegen.fastisel_fallbacks`, the fallbacks of R-294 that are
+performance bugs, and `codegen.fastisel_fallbacks_apart`,
 those reported apart, Windows' argument lowering and the `musttail` blocks of tail calls. Beside its row's dump, it
 prints `-compiler_dump llvm`: one `dump` event per LLVM module it hands to LLVM's pass manager or to ORC, before any
 pass runs, `nya build` and `nya run` alike, carrying `file`, the source file the module lowers, `target`, the target
