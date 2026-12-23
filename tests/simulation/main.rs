@@ -20,8 +20,10 @@ use editor::{
     MAIN_PATH, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session, platform_with,
     span_count,
 };
-use frontend::diagnostic::FileId;
+use frontend::database::SourceText;
+use frontend::diagnostic::{Code, FileId};
 use frontend::format::{Refusal, format};
+use frontend::loader::{self, Layout};
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
 use harness::intern::{NameId, NameInterner};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
@@ -321,6 +323,132 @@ fn parse_schedules() {
             }
             if frontend::format::print(&tree, &bytes).as_deref() != Ok(&bytes[..]) {
                 return Err(format!("file {index} does not print back after a faulted read under {seed:?}"));
+            }
+        }
+        Ok(())
+    });
+}
+
+/// The project the loader's scenarios load: a root importing four parts, the parts importing each other and the root
+/// back, R-024, each declaring functions, a type and a constant.
+pub const PART_COUNT: usize = 8;
+pub const ROOT_PATH: &str = "/project/main.nl";
+
+pub fn part_path(index: usize) -> PathBuf {
+    PathBuf::from(format!("/project/part_{index}.nl"))
+}
+
+/// The parts the file of `index` imports, `None` the root.
+pub fn part_imports(index: Option<usize>) -> Vec<usize> {
+    match index {
+        None => (0..4).collect(),
+        Some(index) => vec![(index * 3 + 1) % PART_COUNT, (index + 5) % PART_COUNT],
+    }
+}
+
+pub fn project_write(platform: &Platform) {
+    let file = |index: Option<usize>| {
+        let name = index.map_or("main".to_owned(), |index| format!("part_{index}"));
+        let mut text = format!("scope {name};\n\n");
+        for import in part_imports(index) {
+            text.push_str(&format!("const part_{import} := scope \"part_{import}\";\n"));
+        }
+        if index.is_some() {
+            text.push_str("const main := scope \"main\";\n");
+        }
+        text.push_str(&format!(
+            "\nconst add := fn(a: u32, b: u32) -> u32 {{\n    return a + b;\n}};\n\n\
+             const add := fn(a: u8) -> u8 {{ return a; }};\n\nconst Pair := struct {{ a: u32; }};\n\n\
+             const LIMIT := {};\n",
+            index.unwrap_or(99)
+        ));
+        text
+    };
+    for index in std::iter::once(None).chain((0..PART_COUNT).map(Some)) {
+        let path = index.map_or(PathBuf::from(ROOT_PATH), part_path);
+        platform.files.write(&path, file(index).as_bytes()).expect("the simulated file system writes");
+    }
+}
+
+/// A load as a comparable value: per file in load order its path, round, read outcome, summary entries, signature
+/// copies and diagnostic codes.
+fn load_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let executor = SimulatedExecutor::new(schedule);
+    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        loader::load(platform, &executor, layout, Path::new(ROOT_PATH))
+    }));
+    session.end();
+    let loaded = loaded.map_err(|_| format!("the load crashed under schedule {schedule:?}"))?;
+    let database = &loaded.database;
+    let mut outcome = Vec::new();
+    for loaded_file in &loaded.files {
+        let file = loaded_file.file;
+        let summary = database.file_summary(file);
+        let status = match database.text(file) {
+            SourceText::Read(bytes) => format!("read {}", bytes.len()),
+            SourceText::Failed(error) => format!("failed {error}"),
+        };
+        let mut line = format!("{} round {} {status}", database.path(file).display(), loaded_file.round);
+        for &declaration in &summary.declarations {
+            let key = database.declaration_key(declaration);
+            let signature = database.signature_syntax(declaration).map(|syntax| syntax.source.clone());
+            line.push_str(&format!(" | {} {} {:?}", key.name, key.ordinal, signature.map(String::from_utf8)));
+        }
+        let codes: Vec<Code> = loaded.diagnostics(file).iter().map(|diagnostic| diagnostic.code).collect();
+        line.push_str(&format!(" | {codes:?}"));
+        outcome.push(line);
+    }
+    Ok(outcome)
+}
+
+#[test]
+fn load_schedules() {
+    let reference_platform = Platform::simulated(Seed(0), Faults::NONE);
+    project_write(&reference_platform);
+    let reference = load_outcome(&reference_platform, Seed(0)).expect("the fault-free load runs");
+    assert_eq!(reference.len(), PART_COUNT + 1, "every file loads: {reference:#?}");
+    let test = SeededTest { target: "simulation", name: "load_schedules", seeds_full: 100 };
+    seeded_run(&test, |seed| {
+        if load_outcome(&reference_platform, seed)? != reference {
+            return Err(format!("the load differs under schedule {seed:?}"));
+        }
+        let faulted = Platform::simulated(seed, Faults::STANDARD);
+        project_write(&faulted);
+        let outcome = load_outcome(&faulted, seed)?;
+        let path_of = |line: &str| line.split(' ').next().unwrap_or_default().to_owned();
+        let loaded: Vec<String> = outcome.iter().map(|line| path_of(line)).collect();
+        let vanished = reference.iter().map(|line| path_of(line)).filter(|path| !loaded.contains(path)).count();
+        let unresolved = outcome.iter().map(|line| line.matches("ImportUnresolved").count()).sum::<usize>();
+        if unresolved > vanished {
+            return Err(format!("{unresolved} imports unresolved but {vanished} files vanished under {seed:?}"));
+        }
+        let failed = outcome.iter().any(|line| line.contains(" failed "));
+        if vanished > 0 && unresolved == 0 && !failed {
+            return Err(format!("{vanished} files vanished with no import's diagnostic or failed read under {seed:?}"));
+        }
+        for line in &outcome {
+            let path = path_of(line);
+            // A file that vanished between the import and its read is the importer's N0007, beside its own codes.
+            let line = &line
+                .replace(", ImportUnresolved", "")
+                .replace("ImportUnresolved, ", "")
+                .replace("[ImportUnresolved]", "[]");
+            if line.contains(" failed ") {
+                if !line.ends_with(&format!("| {:?}", [Code::ReadFailed])) {
+                    return Err(format!("{path} failed to read without exactly its one N0002: {line}"));
+                }
+            } else if !reference.contains(line) {
+                let expected = reference.iter().find(|reference| reference.starts_with(&format!("{path} ")));
+                let same_but_round = expected.is_some_and(|expected| {
+                    let without_round = |text: &str| text.split(" read ").nth(1).map(str::to_owned);
+                    without_round(expected) == without_round(line)
+                });
+                if !same_but_round {
+                    return Err(format!("{path} read but loads differently under {seed:?}: {line}"));
+                }
             }
         }
         Ok(())

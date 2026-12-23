@@ -75,6 +75,14 @@ from the devenv's `neovim-unwrapped` 0.13.0, `PASS 88 checks, 0 failed`. `./ci f
 under `--cfg shuttle` skipping only the shuttle-listed test, so the open gate tests beside it report `ci: FAIL` there
 instead of `ci: open`. Open: that step's skips, the tree-sitter loader, the f-string hole's injection.
 
+Week 4's loader landed on 2026-12-23 from `wip/chain-loader`: `database.rs` (salsa 0.29.0, `SourceFile` and the
+singleton `Program`, `file_parse`, `file_summary`, `file_diagnostics`, `declaration_syntax`, `signature_syntax`,
+`Database::apply_edit`) and `loader.rs` (the import fixpoint over `jobs::map`, `NYA_STD`, `N0007`, unresolved import,
+`N0006` having gone to R-238's `///` rule), `nya check` over it with `-compiler_dump load`, the `[stage.load]` row, the
+`incremental_edit` fuzz target with its `cargo fuzz` wrapper, and the loader's own tests beside the gate tests in
+`tests/frontend/database.rs`, `tests/frontend/loader.rs`, `tests/incremental.rs` and `tests/simulation/eio.rs`. A
+declaration's name is a `NameId` of the database's interner.
+
 ## Next
 
 - The grammar's loader once the `unsafe` question below is settled: the `tree-sitter` crate 0.27.3 as `crates/fuzz`'s
@@ -98,7 +106,7 @@ instead of `ci: open`. Open: that step's skips, the tree-sitter loader, the f-st
   property that the hand parser and tree-sitter agree; `generate.rs` feeding the `parse` and `format` bench inputs, a
   budget change by dated decision, since the inputs change.
 - `tests/diagnostics/` goldens: `N0001` can land now, `r145_runner_reads_every_golden` is open only for want of it;
-  `N0003` to `N0006` with week 3's runner; `N0002`'s by P2, R-145, the runner rendering on a fault-free
+  `N0003` to `N0007` with week 3's runner; `N0002`'s by P2, R-145, the runner rendering on a fault-free
   platform, so it needs a way to fail a read.
 - `nya format` itself at P1a, calling `format::format` and writing in place; R-004 and R-262 tick there.
 - `-completions` for bash, zsh and nushell from the command table, COMPILER_SPEC, Dependencies.
@@ -231,6 +239,10 @@ instead of `ci: open`. Open: that step's skips, the tree-sitter loader, the f-st
   standard error, the quickfix item and summary line, `:Nya watch`'s list per `watch` event, the parser's version
   check; PROJECT_SPEC, Decisions. The plugin and its headless test in `./ci fast` start at P0 by the designer's
   decisions of the same day, R-402 staying a P4 requirement.
+- 2026-12-22, the loader's and the database's edges: explicit imports only, `N0007`, a failed read as an empty file,
+  per-file `FileId(0)`, the declaration key, the LRU of one tree per thread enforced per batch of jobs, the root's path
+  from the project root, the name a `NameId` of one interner per database, the fuzz target `incremental_edit`;
+  PROJECT_SPEC, Decisions.
 
 ## Questions
 
@@ -1232,3 +1244,11 @@ corpus test narrowed beside the r007 gate tests over one CLI runner, the reducer
 Neovim pin in COMPILER_SPEC, Dependencies), and `./ci fast` passing at each. `./ci full` on `8b420c5`: `ci: FAIL 2`, the
 two r016 tests under the shuttle step, which skips only `[package.metadata.ci] shuttle`'s tests of the target it runs;
 every other step passed or stayed `ci: open`, the wall-time clauses skipped with other `fence` jobs running.
+2026-12-23: landed `wip/chain-loader`, week 4's loader and database, as one commit on master: an import resolves from
+its text and its read decides, a missing file the import's `N0007` and any other failure the file's `N0002` with its OS
+error; `nya check` parses only through the loader and dumps `tokens`, `syntax`, `format` and `load` from the
+database's trees; every tracked function takes `&dyn salsa::Database`, cache hits counted from salsa's `WillExecute`
+and `WillBlockOn` events per thread, held trees from the singleton `TreeLedger`; a round's batches go largest file
+first, one file per thread, evicting past the LRU after each; the project root is absolute and found once. In
+review the declaration's name became a `NameId` of the interner, dropping the `declaration_name_string` temporary,
+and the fuzz target became `incremental_edit` with its wrapper, since cargo refuses a binary named `incremental`.

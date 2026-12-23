@@ -2,15 +2,17 @@
 //! formatting reaches a fixed point that keeps the tree, on generated programs, mutated ones and any bytes; every
 //! generated program formats idempotently, R-004, and the tree-sitter grammar of R-007 knows no operator and no form
 //! of `std` and passes its own corpus and highlight assertions; compile time values have one canonical encoding,
-//! R-289.
+//! R-289; declaration copies are position-free.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use frontend::database::{Database, SourceText};
 use frontend::diagnostic::FileId;
 use frontend::format::{format, print};
+use frontend::loader::Layout;
 use frontend::syntax::{SyntaxTree, TokenKind, lex, parse};
 use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::model::first_light_case;
@@ -758,4 +760,42 @@ fn grammar_passes_its_corpus_and_highlight_assertions() {
     generate.unwrap_or_else(|error| panic!("tree-sitter generate failed: {error}"));
     let test = tree_sitter_run_in(&platform, &grammar, &["test".to_owned()]);
     test.unwrap_or_else(|error| panic!("the corpus of test/corpus/ or test/highlight/ fails: {error}"));
+}
+
+/// Lines moved below the scope line, which shift every declaration and change none.
+const INSERTED_LINES: &[&str] = &["\n", "// moved\n", "\n\n// moved\n\n", "\t\n"];
+
+#[test]
+fn load_declarations_position_free() {
+    let test = SeededTest { target: "properties", name: "load_declarations_position_free", seeds_full: 2_000 };
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let program = program_generate(Seed(random.next_u64()), &GenerateOptions::STANDARD);
+        let input = String::from_utf8(program.source.clone()).map_err(|_| "a program is UTF-8".to_owned())?;
+        let name = program.scope_name_text().ok_or_else(|| "a program names its scope".to_owned())?;
+        let path = PathBuf::from(format!("/project/{name}.nl"));
+        let scope_line = format!("scope {name};\n");
+        let inserted = INSERTED_LINES[random.below(INSERTED_LINES.len() as u64) as usize];
+        if !input.contains(&scope_line) {
+            return Err(format!("{input:?} holds no line {scope_line:?}"));
+        }
+        let moved = input.replacen(&scope_line, &format!("{scope_line}{inserted}"), 1);
+        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let mut database = Database::new(layout, 1);
+        let added =
+            database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(input.as_bytes().to_vec())]).added;
+        let copies = |database: &Database| {
+            let summary = database.file_summary(added[0]);
+            summary.declarations.iter().map(|&declaration| database.declaration_syntax(declaration)).collect::<Vec<_>>()
+        };
+        let before = copies(&database);
+        let edit = database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(moved.as_bytes().to_vec())]);
+        if !edit.changed.is_empty() {
+            return Err(format!("moving {input:?} down by {inserted:?} changed {} declarations", edit.changed.len()));
+        }
+        if copies(&database) != before {
+            return Err(format!("the copies of {input:?} moved with their file"));
+        }
+        Ok(())
+    });
 }

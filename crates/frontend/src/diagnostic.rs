@@ -144,6 +144,8 @@ pub enum Code {
     InvalidToken = 5,
     /// A `///` comment above the scope line, where only `//!` and `//` stand, its fix making it `//!`, R-238.
     DocCommentAboveScopeLine = 6,
+    /// An import naming no file, or no path from the project root, R-021, reported once at the import, R-380.
+    ImportUnresolved = 7,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -159,6 +161,7 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::NestingTooDeep, summary: "nesting too deep" },
     CodeEntry { code: Code::InvalidToken, summary: "invalid token" },
     CodeEntry { code: Code::DocCommentAboveScopeLine, summary: "doc comment above the scope line" },
+    CodeEntry { code: Code::ImportUnresolved, summary: "unresolved import" },
 ];
 
 impl Code {
@@ -330,7 +333,7 @@ impl Diagnostic {
     }
 
     /// N0002, R-380: the one diagnostic of a file that exists and did not read, at its start, carrying the OS error.
-    pub fn read_failed(file: FileId, path: &str, error: &std::io::Error) -> Self {
+    pub fn read_failed(file: FileId, path: &str, error: &dyn fmt::Display) -> Self {
         Self::error(Code::ReadFailed, format!("`{path}` did not read: {error}"))
             .with_primary(Span::new(file, 0, 0), "the read failed here")
     }

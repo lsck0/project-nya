@@ -6,17 +6,26 @@
 //! file's own scope, the stated name's check, and a file scope with parameters as a function from them; a library
 //! configured by them, data the linker drops behind an `if`, R-229; `file.embed` reads a file relative to its caller,
 //! confined to the project after symlinks resolve, and the file becomes an input of its constant, R-105; git imports
-//! through a seeded remote, R-286, R-291, R-306: what the loader fetches, refuses and reports.
+//! through a seeded remote, R-286, R-291, R-306: what the loader fetches, refuses and reports; and the loader's
+//! public API: where `std/` and the project root are, and the fixpoint over imports, under seeded schedules and
+//! failing reads.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use frontend::database::SourceText;
+use frontend::diagnostic::Code;
+use frontend::loader::{Layout, STD_VARIABLE, load, project_root, std_directory};
+use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
+use harness::log::Level;
 use harness::sim::{
-    GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand, ProcessOutput, Processes, Seed, SeededTest,
-    SimulatedConsole, SimulatedEnvironment, SimulatedGitRemote, Submodule, directory_files, git_repository_write,
-    seeded_run,
+    Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand, ProcessOutput, Processes,
+    Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedGitRemote, Submodule, directory_files,
+    git_repository_write, seeded_run,
 };
+use harness::trace::{EventKind, SessionOptions, session_begin};
 
 use crate::build_loop::{nya_json, primary_place, real_project};
 use crate::check::{
@@ -1993,5 +2002,280 @@ fn r306_the_toolchain_s_std_and_nya_build_refuse_a_name_as_the_project_s_check_d
             (1, 1),
             "nya {command}: one error names {refused}: {diagnostics:?}"
         );
+    }
+}
+
+fn layout() -> Layout {
+    Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") }
+}
+
+fn platform(files: &[(&str, &str)]) -> Platform {
+    platform_faulted(files, Faults::NONE)
+}
+
+fn platform_faulted(files: &[(&str, &str)], faults: Faults) -> Platform {
+    let platform = Platform::simulated(Seed(3), faults);
+    for (path, text) in files {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    platform
+}
+
+#[test]
+fn std_is_the_variable_then_beside_the_executable_then_the_checkout() {
+    let checkout = Path::new("/checkout/std");
+    let simulated = |variables: Vec<(String, String)>| Platform {
+        environment: Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1)),
+        ..Platform::simulated(Seed(0), Faults::NONE)
+    };
+    let platform = simulated(Vec::new());
+    assert_eq!(std_directory(&platform, checkout), checkout);
+    platform.files.write(Path::new("/nya/std/core.nl"), b"scope core;\n").expect("the simulated file system writes");
+    assert_eq!(std_directory(&platform, checkout), Path::new("/nya/std"));
+    let platform = simulated(vec![(STD_VARIABLE.to_owned(), "/tests/std".to_owned())]);
+    platform.files.write(Path::new("/nya/std/core.nl"), b"scope core;\n").expect("the simulated file system writes");
+    assert_eq!(std_directory(&platform, checkout), Path::new("/tests/std"));
+}
+
+#[test]
+fn a_single_file_is_its_own_directory_project() {
+    let root = |file: &str, current: &str| project_root(Path::new(file), Path::new(current));
+    assert_eq!(root("/project/main.nl", "/elsewhere"), (PathBuf::from("/project"), PathBuf::from("/project/main.nl")));
+    assert_eq!(root("main.nl", "/current"), (PathBuf::from("/current"), PathBuf::from("/current/main.nl")));
+    let nested = (PathBuf::from("/current/game"), PathBuf::from("/current/game/main.nl"));
+    assert_eq!(root("game/main.nl", "/current"), nested, "a relative directory joins onto the current one");
+}
+
+#[test]
+fn a_bare_root_named_back_by_an_import_loads_once() {
+    let platform = platform(&[
+        ("/current/main.nl", "const a := scope \"a\";\n"),
+        ("/current/a.nl", "scope a;\nconst main := scope \"main\";\n"),
+    ]);
+    let (project, root) = project_root(Path::new("main.nl"), Path::new("/current"));
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project };
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(4)), layout, &root);
+    assert_eq!(loaded.files.len(), 2, "the cycle back to the root names the root's own path");
+    let diagnostics: Vec<Code> = loaded
+        .database
+        .files()
+        .iter()
+        .flat_map(|&file| loaded.diagnostics(file))
+        .map(|diagnostic| diagnostic.code)
+        .collect();
+    assert_eq!(diagnostics, [Code::MissingScopeLine], "the root's one mistake is reported once");
+}
+
+#[test]
+fn a_load_holds_at_most_the_lru_and_one_batch_of_trees() {
+    let mut files: Vec<(String, String)> = (0..10)
+        .map(|index| (format!("/project/part_{index}.nl"), format!("scope part_{index};\nconst value := {index};\n")))
+        .collect();
+    let imports: String = (0..10).map(|index| format!("const part_{index} := scope \"part_{index}\";\n")).collect();
+    files.push(("/project/main.nl".to_owned(), format!("scope main;\n{imports}")));
+    let borrowed: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+    let platform = platform(&borrowed);
+    let executors: [Box<dyn Executor>; 2] =
+        [Box::new(SimulatedExecutor::new(Seed(6))), Box::new(ThreadExecutor::new(3))];
+    for executor in executors {
+        let threads = executor.thread_count() as u64;
+        let session =
+            session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+        let loaded = load(&platform, executor.as_ref(), layout(), Path::new("/project/main.nl"));
+        let trace = session.end();
+        assert_eq!(loaded.files.len(), 11);
+        let held = loaded.database.trees_held();
+        assert!(held.trees <= threads, "{held:?} after the load at {threads} threads");
+        let peak = loaded.database.trees_peak();
+        assert!(peak.trees <= 2 * threads && peak.trees >= threads.min(10), "{peak:?} at {threads} threads");
+        assert!(peak.bytes >= held.bytes && held.bytes > 0, "{peak:?} against {held:?}");
+        let parses = trace
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::SpanBegin && trace.name(event) == "file_parse")
+            .count();
+        assert_eq!(parses, loaded.files.len(), "each file parses once at {threads} threads");
+        let counter = |name: &str| -> Vec<u64> {
+            trace
+                .events
+                .iter()
+                .filter(|event| event.kind == EventKind::Counter && trace.name(event) == name)
+                .map(|event| event.arguments[0])
+                .collect()
+        };
+        assert_eq!(counter("load.trees_peak"), [peak.trees]);
+        assert_eq!(counter("load.tree_bytes_peak"), [peak.bytes]);
+        assert_eq!(counter("load.cache_hits"), [0], "a load asks each query of a file once");
+        loaded.database.file_diagnostics(loaded.files[0].file);
+        assert_eq!(loaded.database.cache_hits(), 1, "a second ask is a memo hit");
+    }
+}
+
+#[test]
+fn load_follows_imports_to_a_fixpoint_once_each() {
+    let platform = platform(&[
+        ("/project/main.nl", "scope main;\nconst a := scope \"a\";\nconst io := scope \"std/io\";\n"),
+        ("/project/a.nl", "scope a;\nconst main := scope \"main\";\nconst io := scope \"std/io\";\n"),
+        ("/toolchain/std/io.nl", "scope io;\nconst gone := scope \"std/gone\";\nconst again := scope \"std/gone\";\n"),
+    ]);
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(5)), layout(), Path::new("/project/main.nl"));
+    let order: Vec<(&Path, u32)> =
+        loaded.files.iter().map(|loaded_file| (loaded.database.path(loaded_file.file), loaded_file.round)).collect();
+    assert_eq!(
+        order,
+        [(Path::new("/project/main.nl"), 0), (Path::new("/project/a.nl"), 1), (Path::new("/toolchain/std/io.nl"), 1)]
+    );
+    assert_eq!(loaded.import_diagnostics.len(), 1, "a missing path is reported once");
+    let (importer, diagnostic) = &loaded.import_diagnostics[0];
+    assert_eq!(loaded.database.path(*importer), Path::new("/toolchain/std/io.nl"));
+    assert_eq!(diagnostic.code, Code::ImportUnresolved);
+    assert!(diagnostic.message.contains("/toolchain/std/gone.nl"), "{}", diagnostic.message);
+    assert_eq!(loaded.diagnostics(*importer).len(), 1);
+}
+
+#[test]
+fn a_root_that_does_not_read_is_its_one_diagnostic() {
+    let faults = Faults { read_error_per_mille: 1000, ..Faults::NONE };
+    let platform = platform_faulted(&[("/project/main.nl", "scope main;\nconst a := scope \"a\";\n")], faults);
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout(), Path::new("/project/main.nl"));
+    session.end();
+    assert_eq!(loaded.files.len(), 1, "a file that did not read imports nothing");
+    let root = loaded.files[0].file;
+    assert!(matches!(loaded.database.text(root), SourceText::Failed(_)));
+    let diagnostics = loaded.diagnostics(root);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, Code::ReadFailed);
+    assert!(diagnostics[0].message.contains("/project/main.nl"), "{}", diagnostics[0].message);
+}
+
+/// A file system whose reads of one path fail with an OS error other than a missing file, and whose `exists` says no
+/// for it, as a stat failing with that error does.
+struct Refusing {
+    files: Arc<dyn FileSystem>,
+    refused: PathBuf,
+}
+
+impl FileSystem for Refusing {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if path == self.refused {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        self.files.read(path)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.files.write(path, bytes)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.files.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        path != self.refused && self.files.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.files.remove_file(path)
+    }
+}
+
+#[test]
+fn an_import_that_does_not_read_carries_its_os_error() {
+    let simulated = platform(&[
+        (
+            "/project/main.nl",
+            "scope main;
+const a := scope \"a\";
+const b := scope \"b\";
+",
+        ),
+        (
+            "/project/a.nl",
+            "scope a;
+",
+        ),
+    ]);
+    let refusing = Refusing { files: simulated.files.clone(), refused: PathBuf::from("/project/a.nl") };
+    let platform = Platform { files: Arc::new(refusing), ..simulated };
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(7)), layout(), Path::new("/project/main.nl"));
+    let refused = loaded.database.file(Path::new("/project/a.nl")).expect("a file that exists is loaded");
+    let diagnostics = loaded.diagnostics(refused);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, Code::ReadFailed);
+    let denied = io::Error::from(io::ErrorKind::PermissionDenied).to_string();
+    assert!(diagnostics[0].message.contains(&denied), "{} carries {denied:?}", diagnostics[0].message);
+    assert_eq!(loaded.database.file(Path::new("/project/b.nl")), None, "a missing file is no input");
+    let main = loaded.files[0].file;
+    let codes: Vec<Code> = loaded.diagnostics(main).iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::ImportUnresolved], "a missing file is its import's diagnostic");
+}
+
+#[test]
+fn an_import_of_a_directory_is_p5s() {
+    let platform = platform(&[
+        (
+            "/project/main.nl",
+            "scope main;
+const game := scope \"game\";
+",
+        ),
+        (
+            "/project/game/world.nl",
+            "scope world;
+",
+        ),
+    ]);
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"))
+    }));
+    let payload = crashed.err().expect("a directory's scope is not supported yet");
+    assert_eq!(payload.downcast_ref::<harness::NotSupported>().copied(), Some(harness::NotSupported("P5")));
+}
+
+#[test]
+fn a_crashed_job_resumes_its_panic_after_the_round() {
+    let platform = platform(&[("/project/main.nl", "scope main;\n")]);
+    let session = session_begin(SessionOptions {
+        clock: platform.clock.clone(),
+        fault_probe: Some("file_summary".to_owned()),
+        log_level: Level::Error,
+    });
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        load(&platform, &SimulatedExecutor::new(Seed(2)), layout(), Path::new("/project/main.nl"))
+    }));
+    session.end();
+    let payload = crashed.err().expect("the fault at file_summary ends the load");
+    let message = payload.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(message.contains("fault injected at probe file_summary"), "{message:?}");
+}
+
+#[test]
+fn every_schedule_loads_the_same_files_in_the_same_order() {
+    let files: Vec<(String, String)> = (0..6)
+        .map(|index| {
+            let next = (index + 1) % 6;
+            (
+                format!("/project/part_{index}.nl"),
+                format!("scope part_{index};\nconst next := scope \"part_{next}\";\n"),
+            )
+        })
+        .collect();
+    let borrowed: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+    let platform = platform(&borrowed);
+    let order = |seed: u64| -> Vec<(PathBuf, u32)> {
+        let loaded = load(&platform, &SimulatedExecutor::new(Seed(seed)), layout(), Path::new("/project/part_0.nl"));
+        loaded
+            .files
+            .iter()
+            .map(|loaded_file| (loaded.database.path(loaded_file.file).to_path_buf(), loaded_file.round))
+            .collect()
+    };
+    let reference = order(0);
+    assert_eq!(reference.len(), 6, "a cycle of imports loads each file once");
+    for seed in 1..32 {
+        assert_eq!(order(seed), reference, "schedule {seed}");
     }
 }

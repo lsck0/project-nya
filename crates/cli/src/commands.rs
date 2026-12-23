@@ -69,7 +69,7 @@ pub struct Command {
 pub const FORMATS: &[&str] = &["human", "short", "json"];
 pub const LOG_LEVELS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 /// The stages whose data `-compiler_dump` prints, R-378.
-pub const DUMP_STAGES: &[&str] = &["tokens", "syntax", "format"];
+pub const DUMP_STAGES: &[&str] = &["tokens", "syntax", "format", "load"];
 pub const MODES: &[&str] = &["debug", "dev", "release", "profile"];
 pub const LOG_VARIABLE: &str = "NYA_COMPILER_LOG";
 

@@ -63,6 +63,70 @@ fn lex_target_holds_over_every_prefix_of_hello() {
     }
 }
 
+const INCREMENTAL_EDITS: &[(&[u8], &[u8])] = &[
+    (b"", b""),
+    (b"", b"scope main;\nconst x := 1;\n"),
+    (b"scope main;\nconst x := 1;\n", b""),
+    (b"scope main;\nconst f := fn() { return 1; };\n", b"scope main;\nconst f := fn() { return 2; };\n"),
+    (b"scope main;\nconst f := fn() {};\n", b"scope main;\n\n// moved\nconst f := fn() {};\n"),
+    (b"scope main;\nconst f := fn(a: u8) {};\n", b"scope main;\nconst f := fn(a: u16) {};\n"),
+    (b"scope main;\nconst x := 1;\nconst x := 2;\n", b"scope main;\nconst x := 2;\n"),
+    (b"scope main;\nconst f := fn() {\n", b"scope main;\nconst f := fn() {\n};\n"),
+    (b"\xff\xfe", b"scope main;\n@c_import(.{})\nconst g: fn() -> s32;\n"),
+];
+
+/// The target's input of an edit: the split byte, then both texts, so the split lands between them.
+fn incremental_input(before: &[u8], after: &[u8]) -> Option<Vec<u8>> {
+    let total = before.len() + after.len();
+    (0..=u8::MAX).find(|&split| usize::from(split) * total / usize::from(u8::MAX) == before.len()).map(|split| {
+        let mut input = vec![split];
+        input.extend_from_slice(before);
+        input.extend_from_slice(after);
+        input
+    })
+}
+
+#[test]
+fn incremental_target_holds_on_edge_edits() {
+    fuzz::targets::incremental_edit(b"");
+    for (before, after) in INCREMENTAL_EDITS {
+        for (old, new) in [(before, after), (after, before)] {
+            match incremental_input(old, new) {
+                Some(input) => fuzz::targets::incremental_edit(&input),
+                None => panic!("no split byte reaches {old:?} | {new:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn incremental_target_holds_over_every_split_of_hello() {
+    let hello = RealFileSystem::new().read(Path::new(HELLO_PATH)).expect("hello reads");
+    for split in 0..=u8::MAX {
+        let mut input = vec![split];
+        input.extend_from_slice(&hello);
+        input.extend_from_slice(&hello);
+        fuzz::targets::incremental_edit(&input);
+    }
+}
+
+const INCREMENTAL_MUTATIONS: u64 = 20_000;
+const INCREMENTAL_INPUT_NS_LIMIT: u64 = 10_000_000_000;
+
+#[test]
+fn incremental_target_holds_over_mutated_edits() {
+    let corpus = INCREMENTAL_EDITS.iter().filter_map(|(before, after)| incremental_input(before, after)).collect();
+    let run = MutationRun {
+        seed: Seed(0x696e_6372),
+        inputs: INCREMENTAL_MUTATIONS,
+        corpus,
+        input_ns_limit: INCREMENTAL_INPUT_NS_LIMIT,
+    };
+    let report = mutation_run(fuzz::targets::incremental_edit, &run, Platform::real().clock.as_ref());
+    let messages: Vec<&str> = report.findings.iter().map(|finding| finding.message.as_str()).collect();
+    assert!(messages.is_empty(), "the incremental_edit target panicked: {messages:?}");
+}
+
 /// Seeds at the edges: none, the zero seed with every function count, the all-ones seed, and one byte short of a seed.
 const CODEGEN_INPUTS: &[&[u8]] =
     &[b"", &[0; 9], &[0, 0, 0, 0, 0, 0, 0, 0, 7], &[0xff; 9], &[0xff; 16], &[1, 2, 3, 4, 5, 6, 7]];

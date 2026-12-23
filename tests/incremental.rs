@@ -5,12 +5,20 @@
 //! `declaration_syntax`. Beside it, the one database the language server and `nya check` share, R-003. Whether a body
 //! edit's `function_code` is counted in `nya lsp`, whose check-only path lowers nothing, waits on the designer, TODO.md,
 //! Questions.
+//! Beneath them, the database's own firewall over `declaration_syntax` and `signature_syntax` after `apply_edit`,
+//! counted from the query spans each tracked function's first statement records, so a memo hit records nothing.
 
 mod session;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use harness::sim::{Platform, Seed};
+use frontend::database::{Database, SourceText};
+use frontend::loader::{self, Layout, Loaded};
+use harness::jobs::SimulatedExecutor;
+use harness::log::Level;
+use harness::sim::{Faults, Platform, Seed};
+use harness::trace::{EventKind, SessionOptions, session_begin};
 use session::{
     MAIN_PATH, PAST_DECLARATION_SYNTAX, QUERIES, Reported, Session, body_edit_executions, check_run, executions,
     executions_added, lsp_session, platform_with,
@@ -129,4 +137,147 @@ fn r003_language_server_and_check_share_queries_and_diagnostics() {
     for query in SHARED_QUERIES {
         assert!(server_ran.contains(query), "{query} runs in both: {server_ran:?}");
     }
+}
+
+/// The program of the database's own counters, loaded straight through `loader::load`.
+const DATABASE_MAIN: &str = "scope main;
+
+const shapes := scope \"shapes\";
+
+/// The sum of two counts.
+const add := fn(a: u32, b: u32) -> u32 {
+    return a + b;
+};
+
+const scale := fn(value: u32) -> u32 {
+    let doubled := add(value, value);
+    return doubled;
+};
+
+const LIMIT := 64;
+
+const main := fn() {
+    scale(shapes.side(LIMIT));
+};
+";
+const DATABASE_SHAPES: &str = "scope shapes;
+
+pub const side := fn(length: u32) -> u32 {
+    return length;
+};
+
+pub const Square := struct { side: u32; };
+";
+/// The queries R-381 counts, beside the file queries an edit of one file runs once each.
+const DATABASE_QUERIES: &[&str] =
+    &["file_parse", "file_summary", "file_diagnostics", "declaration_syntax", "signature_syntax"];
+
+fn program_load() -> Loaded {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    for (path, text) in [(MAIN_PATH, DATABASE_MAIN), (SHAPES_PATH, DATABASE_SHAPES)] {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
+    assert_eq!(loaded.files.len(), 2, "main and shapes load");
+    loaded
+}
+
+/// Asks what the edit path asks after an edit: every file's diagnostics and every declaration's signature syntax.
+fn every_query_ask(database: &Database) {
+    for &file in database.files() {
+        database.file_diagnostics(file);
+        for &declaration in &database.file_summary(file).declarations {
+            database.signature_syntax(declaration);
+        }
+    }
+}
+
+/// How often each query of `DATABASE_QUERIES` executed while `work` ran, from the spans of a trace session.
+fn database_executions(work: impl FnOnce()) -> BTreeMap<&'static str, usize> {
+    let session = session_begin(SessionOptions {
+        clock: Platform::simulated(Seed(0), Faults::NONE).clock,
+        fault_probe: None,
+        log_level: Level::Error,
+    });
+    work();
+    let trace = session.end();
+    DATABASE_QUERIES
+        .iter()
+        .map(|&query| {
+            let count = trace
+                .events
+                .iter()
+                .filter(|event| event.kind == EventKind::SpanBegin && trace.name(event) == query)
+                .count();
+            (query, count)
+        })
+        .collect()
+}
+
+fn expected(declaration_syntax: usize, signature_syntax: usize) -> BTreeMap<&'static str, usize> {
+    BTreeMap::from([
+        ("file_parse", 1),
+        ("file_summary", 1),
+        ("file_diagnostics", 1),
+        ("declaration_syntax", declaration_syntax),
+        ("signature_syntax", signature_syntax),
+    ])
+}
+
+fn main_edit(loaded: &mut Loaded, text: &str) -> Vec<String> {
+    let database = &mut loaded.database;
+    let edit = database.apply_edit(&[PathBuf::from(MAIN_PATH)], vec![SourceText::read(text.as_bytes().to_vec())]);
+    assert!(edit.added.is_empty(), "the edit adds no file");
+    edit.changed.iter().map(|&declaration| database.declaration_key(declaration).name.to_owned()).collect()
+}
+
+#[test]
+fn loaded_program_answers_from_memos() {
+    let loaded = program_load();
+    let counts = database_executions(|| every_query_ask(&loaded.database));
+    assert!(counts.values().all(|&count| count == 0), "the load computed every query once: {counts:?}");
+}
+
+#[test]
+fn body_edit_executes_one_signature_syntax_and_nothing_of_other_files() {
+    let mut loaded = program_load();
+    let main_declarations = loaded.database.file_summary(loaded.files[0].file).declarations.len();
+    let edited = DATABASE_MAIN.replacen("return a + b;", "return b + a + 0;", 1);
+    let mut changed = Vec::new();
+    let counts = database_executions(|| {
+        changed = main_edit(&mut loaded, &edited);
+        every_query_ask(&loaded.database);
+    });
+    assert_eq!(changed, ["add"], "the body edit changes its declaration alone");
+    assert_eq!(counts, expected(main_declarations, 1), "only the edited body's signature syntax executes");
+}
+
+#[test]
+fn inserted_line_executes_nothing_past_declaration_syntax() {
+    let mut loaded = program_load();
+    let main_declarations = loaded.database.file_summary(loaded.files[0].file).declarations.len();
+    let edited =
+        DATABASE_MAIN.replacen("scope main;\n", "scope main;\n\n// an inserted line above every declaration\n", 1);
+    let mut changed = Vec::new();
+    let counts = database_executions(|| {
+        changed = main_edit(&mut loaded, &edited);
+        every_query_ask(&loaded.database);
+    });
+    assert!(changed.is_empty(), "an inserted line changes no declaration: {changed:?}");
+    assert_eq!(counts, expected(main_declarations, 0), "no signature syntax executes after an inserted line");
+}
+
+#[test]
+fn signature_edit_executes_the_signature_of_its_new_key_alone() {
+    let mut loaded = program_load();
+    let main_declarations = loaded.database.file_summary(loaded.files[0].file).declarations.len();
+    let edited = DATABASE_MAIN.replacen("const scale := fn(value: u32)", "const scale := fn(value: u64)", 1);
+    let mut changed = Vec::new();
+    let counts = database_executions(|| {
+        changed = main_edit(&mut loaded, &edited);
+        every_query_ask(&loaded.database);
+    });
+    assert_eq!(changed, ["scale", "scale"], "the old key goes and the new one comes");
+    assert_eq!(counts, expected(main_declarations, 1), "only the new key's signature syntax executes");
 }

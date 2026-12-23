@@ -1,10 +1,14 @@
 //! Names resolved on demand in any order, R-198, for compile time code: a constant using what is declared below it,
 //! or in another module, and a value that needs itself, the one real cycle, reported from the step with the smallest
-//! stable key alike under every schedule.
+//! stable key alike under every schedule; and the database's public API: summaries, stable keys, position-free copies
+//! and the one write path.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use frontend::database::{Database, DeclarationKind, DeclarationSyntax, SourceFile, SourceText};
+use frontend::diagnostic::Code;
+use frontend::loader::Layout;
 use harness::sim::{Platform, Seed, SimulatedEnvironment};
 
 use super::check::{STD_PATH, check_run, platform_with_std};
@@ -123,4 +127,99 @@ fn r198_constant_value_needing_itself_is_one_error_naming_each_step() {
         assert_eq!(code, 1, "schedule seed {seed}");
         assert_eq!(diagnostics, first, "the cycle's diagnostic under schedule seed {seed}");
     }
+}
+
+fn database() -> Database {
+    Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1)
+}
+
+fn read(text: &str) -> SourceText {
+    SourceText::read(text.as_bytes().to_vec())
+}
+
+const MAIN: &str = "/project/main.nl";
+const SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\n@c_import(.{ library = \"c\" })\n\
+    const write: fn(descriptor: s32) -> s64;\n\nconst add := fn(a: u32, b: u32) -> u32 {\n    return a + b;\n};\n\n\
+    const Pair := struct { a: u32; };\nconst add := fn(a: u8) -> u8 { return a; };\n";
+
+fn loaded(text: &str) -> (Database, SourceFile) {
+    let mut database = database();
+    let edit = database.apply_edit(&[PathBuf::from(MAIN)], vec![read(text)]);
+    (database, edit.added[0])
+}
+
+#[test]
+fn summary_names_kinds_imports_and_overloads() {
+    let (database, file) = loaded(SOURCE);
+    let summary = database.file_summary(file);
+    assert_eq!(summary.scope_name(), "main");
+    let entries: Vec<(&str, DeclarationKind, u32)> =
+        summary.entries.iter().map(|entry| (summary.text_of(entry.name), entry.kind, entry.ordinal)).collect();
+    assert_eq!(
+        entries,
+        [
+            ("io", DeclarationKind::Import, 0),
+            ("write", DeclarationKind::Function, 0),
+            ("add", DeclarationKind::Function, 0),
+            ("Pair", DeclarationKind::Type, 0),
+            ("add", DeclarationKind::Function, 0),
+        ]
+    );
+    assert_ne!(summary.entries[2].signature, summary.entries[4].signature, "overloads differ by signature");
+    assert_eq!(summary.imports.len(), 1);
+    assert_eq!(summary.import_path(&summary.imports[0]), "std/io");
+    let span = summary.imports[0].span;
+    assert_eq!(&SOURCE.as_bytes()[span[0] as usize..span[1] as usize], b"scope \"std/io\"");
+    for (index, &declaration) in summary.declarations.iter().enumerate() {
+        let key = database.declaration_key(declaration);
+        let entry = summary.find(key.name, key.signature, key.ordinal).expect("every declaration is found");
+        assert_eq!(entry, &summary.entries[index]);
+    }
+}
+
+#[test]
+fn equal_keys_take_ordinals_in_source_order() {
+    let (database, file) = loaded("scope main;\nconst x := 1;\nconst x := 2;\n");
+    let summary = database.file_summary(file);
+    let ordinals: Vec<u32> = summary.entries.iter().map(|entry| entry.ordinal).collect();
+    assert_eq!(ordinals, [0, 1]);
+    assert_ne!(summary.declarations[0], summary.declarations[1]);
+}
+
+#[test]
+fn copies_are_position_free() {
+    let (mut database, file) = loaded(SOURCE);
+    let before: Vec<Option<Arc<DeclarationSyntax>>> =
+        database.file_summary(file).declarations.iter().map(|&d| database.declaration_syntax(d)).collect();
+    let shifted = SOURCE.replacen("scope main;\n", "scope main;\n\n// a note\n\n", 1);
+    let edit = database.apply_edit(&[PathBuf::from(MAIN)], vec![read(&shifted)]);
+    assert!(edit.added.is_empty());
+    assert!(edit.changed.is_empty(), "an inserted line changes no declaration: {:?}", edit.changed);
+    let after: Vec<Option<Arc<DeclarationSyntax>>> =
+        database.file_summary(file).declarations.iter().map(|&d| database.declaration_syntax(d)).collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_body_edit_changes_one_declaration_and_keeps_its_signature() {
+    let (mut database, file) = loaded(SOURCE);
+    let add = database.file_summary(file).declarations[2];
+    let signature = database.signature_syntax(add);
+    let edited = SOURCE.replacen("return a + b;", "return b + a;", 1);
+    let edit = database.apply_edit(&[PathBuf::from(MAIN)], vec![read(&edited)]);
+    assert_eq!(edit.changed, [add]);
+    assert_eq!(database.signature_syntax(add), signature);
+    assert_eq!(database.file_summary(file).declarations[2], add, "the id survives a body edit");
+}
+
+#[test]
+fn a_failed_read_is_its_one_diagnostic_and_an_empty_file() {
+    let mut database = database();
+    let edit = database.apply_edit(&[PathBuf::from(MAIN)], vec![SourceText::Failed("Input/output error".into())]);
+    let file = edit.added[0];
+    let diagnostics = database.file_diagnostics(file);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, Code::ReadFailed);
+    assert!(diagnostics[0].message.contains(MAIN) && diagnostics[0].message.contains("Input/output error"));
+    assert!(database.file_summary(file).declarations.is_empty());
 }

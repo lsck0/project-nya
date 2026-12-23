@@ -1655,7 +1655,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `overload`                   | generated overload sets       | the brute-force resolver's answer, a unique fit or an error naming candidates, R-346 |
 | `implicit_relations`         | generated type pairs and values | `types.subtype` holding implies `types.converts` holds, and `widen` twice equals `widen` once, the native mirrors from P2, the `std` bodies through the interpreter from P5, R-279, R-401 |
 | `build_loop`                 | generated program, job orders | message order equals canonical order         |
-| `incremental`                | program plus edit script      | incremental equals fresh                     |
+| `incremental_edit`           | program plus edit script      | incremental equals fresh                     |
 | `fold`                       | chains over random group graphs | equals precedence climbing over the graph  |
 | `hygiene`                    | templates and callers         | alpha-equivalent under renames in the caller |
 | `expansion`                  | generated program written with the templates | runs as its core `switch` and `loop` expansion does: one exit code, output and trap, R-268, R-271, R-275 |

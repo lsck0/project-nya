@@ -1,0 +1,885 @@
+//! The salsa database, COMPILER_SPEC, Salsa, with a fence around it: the inputs, `SourceFile` and the singleton
+//! `Program`, and the queries, each a thin `#[salsa::tracked]` wrapper over `&dyn salsa::Database` whose first
+//! statement is its probe, so a memo hit records nothing and the trace's query events count executions, R-381, over a
+//! plain function below it. Every result keyed below the file is position-free. The rest of the compiler calls
+//! `Database`'s methods, never salsa, and `Database::apply_edit` is the one write path. A method answered without a
+//! query executing or waiting on its thread, as salsa's events report them, is a cache hit, and every tree
+//! `file_parse` holds is counted from its parse to its eviction in the singleton `TreeLedger`, so the loader's trace
+//! carries the cache hits and the peak of trees and of their bytes, R-378.
+//!
+//! A file's diagnostics name it `FileId(0)`, the one source view each file's diagnostics render over.
+
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use harness::intern::{NameId, NameInterner};
+use salsa::{Durability, Setter as _};
+
+use crate::diagnostic::{Diagnostic, FileId};
+use crate::loader::Layout;
+use crate::syntax::{NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, parse};
+
+// ----------------------------------------------------------------------------------------------------------- inputs
+
+/// What reading a source file gave, R-380: its bytes, or the OS error the read failed with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SourceText {
+    Read(Arc<Vec<u8>>),
+    Failed(String),
+}
+
+impl SourceText {
+    /// The text of bytes read, held as read, without a copy.
+    pub fn read(bytes: Vec<u8>) -> Self {
+        Self::Read(Arc::new(bytes))
+    }
+
+    /// The bytes read, none for a failed read.
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Read(bytes) => bytes,
+            Self::Failed(_) => &[],
+        }
+    }
+}
+
+/// A source file, the input whose id is the table's `FileId`, keyed by its path, COMPILER_SPEC, Interned ids. salsa
+/// 0.29's input takes no `id =`, so it holds salsa's 8-byte id, its generation always 0, since inputs are never
+/// deleted.
+#[salsa::input(debug)]
+pub struct SourceFile {
+    #[returns(ref)]
+    pub path: PathBuf,
+    #[returns(ref)]
+    pub text: SourceText,
+}
+
+/// The program's file set, sorted by path, the one input whole-program queries read.
+#[salsa::input(singleton, debug)]
+pub struct Program {
+    #[returns(ref)]
+    pub files: Vec<SourceFile>,
+}
+
+/// A declaration's id: the index of its interned key. The interner never collects, so every generation stays 0 and
+/// the index alone is the id, COMPILER_SPEC, Interned ids and arenas. It has no `Ord`, since ids differ between runs;
+/// order is the stable key's, `Database::declaration_key`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DeclarationId(u32);
+
+impl salsa::plumbing::AsId for DeclarationId {
+    fn as_id(&self) -> salsa::Id {
+        salsa::Id::from_index(self.0)
+    }
+}
+
+impl salsa::plumbing::FromId for DeclarationId {
+    fn from_id(id: salsa::Id) -> Self {
+        assert_eq!(id.generation(), 0, "an interner of `revisions = usize::MAX` reused a declaration's slot");
+        Self(id.index())
+    }
+}
+
+/// A declaration by its stable symbol, R-025: its file, its name, its signature syntax hash when it is a function, 0
+/// otherwise, and its ordinal among the file's declarations of an equal key, R-186.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = DeclarationId, debug)]
+pub struct Declaration {
+    #[returns(copy)]
+    pub file: SourceFile,
+    #[returns(copy)]
+    pub name: NameId,
+    #[returns(copy)]
+    pub signature: u128,
+    #[returns(copy)]
+    pub ordinal: u32,
+}
+
+const _: () = assert!(size_of::<SourceText>() == 24);
+const _: () = assert!(size_of::<SourceFile>() == 8);
+const _: () = assert!(size_of::<Declaration>() == 4);
+
+/// The names every declaration's key holds, interned once per database, COMPILER_SPEC, Interned ids and arenas; set
+/// once by `Database::new` and never written again, so no query reading it ever re-executes for it.
+#[salsa::input(singleton)]
+struct Names {
+    #[returns(ref)]
+    interner: Arc<NameInterner>,
+}
+
+/// Where `file_parse` counts the trees it holds, set once by `Database::new` and never written again, so no query
+/// reading it ever re-executes for it.
+#[salsa::input(singleton)]
+struct TreeLedger {
+    #[returns(ref)]
+    count: Arc<TreeCount>,
+}
+
+// ---------------------------------------------------------------------------------------------------------- queries
+
+/// The file's tree; a file that did not read is an empty file without diagnostics, R-380. Kept under an LRU of one
+/// file per thread, read only by `file_summary` and `declaration_syntax`, R-003.
+#[salsa::tracked(returns(clone), lru = 1)]
+fn file_parse(db: &dyn salsa::Database, file: SourceFile) -> Arc<HeldTree> {
+    let _span = harness::probe!("file_parse");
+    let count = TreeLedger::get(db).count(db).clone();
+    Arc::new(HeldTree::new(tree_of(file.path(db), file.text(db)), count))
+}
+
+#[salsa::tracked(returns(clone))]
+fn file_summary(db: &dyn salsa::Database, file: SourceFile) -> Arc<FileSummary> {
+    let _span = harness::probe!("file_summary");
+    let parsed = file_parse(db, file);
+    let mut summary = summary_build(&parsed.tree, file.text(db).bytes());
+    let names = Names::get(db).interner(db);
+    summary.declarations = summary
+        .entries
+        .iter()
+        .map(|entry| {
+            let name = names.intern(summary.text_of(entry.name));
+            Declaration::new(db, file, name, signature_join(entry.signature), entry.ordinal)
+        })
+        .collect();
+    Arc::new(summary)
+}
+
+#[salsa::tracked(returns(clone))]
+fn file_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> Arc<Vec<Diagnostic>> {
+    let _span = harness::probe!("file_diagnostics");
+    match file.text(db) {
+        SourceText::Failed(error) => {
+            Arc::new(vec![Diagnostic::read_failed(FileId(0), &file.path(db).to_string_lossy(), error)])
+        }
+        SourceText::Read(_) => file_summary(db, file).diagnostics.clone(),
+    }
+}
+
+#[salsa::tracked(returns(clone))]
+fn declaration_syntax(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
+    let _span = harness::probe!("declaration_syntax");
+    let file = declaration.file(db);
+    let summary = file_summary(db, file);
+    let name = Names::get(db).interner(db).name(declaration.name(db));
+    let entry = summary.find(name, declaration.signature(db), declaration.ordinal(db))?;
+    let parsed = file_parse(db, file);
+    Some(Arc::new(subtree_copy(&parsed.tree, file.text(db).bytes(), entry.node, None)))
+}
+
+#[salsa::tracked(returns(clone))]
+fn signature_syntax(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
+    let _span = harness::probe!("signature_syntax");
+    declaration_syntax(db, declaration).map(|syntax| Arc::new(signature_of(&syntax)))
+}
+
+/// The trees `file_parse` holds across every handle of one database: how many and their bytes now, and the peak of
+/// each since the database began.
+#[derive(Debug, Default)]
+struct TreeCount {
+    held: AtomicU64,
+    bytes: AtomicU64,
+    held_peak: AtomicU64,
+    bytes_peak: AtomicU64,
+}
+
+/// How many trees a database holds and their bytes, now or at the peak.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TreesHeld {
+    pub trees: u64,
+    pub bytes: u64,
+}
+
+const _: () = assert!(size_of::<TreesHeld>() == 16);
+
+impl TreeCount {
+    fn hold(&self, bytes: u64) {
+        let held = self.held.fetch_add(1, Ordering::Relaxed) + 1;
+        let total = self.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.held_peak.fetch_max(held, Ordering::Relaxed);
+        self.bytes_peak.fetch_max(total, Ordering::Relaxed);
+    }
+
+    fn release(&self, bytes: u64) {
+        self.held.fetch_sub(1, Ordering::Relaxed);
+        self.bytes.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    fn now(&self) -> TreesHeld {
+        TreesHeld { trees: self.held.load(Ordering::Relaxed), bytes: self.bytes.load(Ordering::Relaxed) }
+    }
+
+    fn peak(&self) -> TreesHeld {
+        TreesHeld { trees: self.held_peak.load(Ordering::Relaxed), bytes: self.bytes_peak.load(Ordering::Relaxed) }
+    }
+}
+
+/// A tree as `file_parse` holds it, counted in its database's `TreeCount` until salsa's LRU drops it. Compared by
+/// its tree alone, the count being bookkeeping.
+#[derive(Debug)]
+struct HeldTree {
+    tree: SyntaxTree,
+    bytes: u64,
+    count: Arc<TreeCount>,
+}
+
+impl HeldTree {
+    fn new(tree: SyntaxTree, count: Arc<TreeCount>) -> Self {
+        let bytes = tree_bytes(&tree);
+        count.hold(bytes);
+        Self { tree, bytes, count }
+    }
+}
+
+impl Drop for HeldTree {
+    fn drop(&mut self) {
+        self.count.release(self.bytes);
+    }
+}
+
+impl PartialEq for HeldTree {
+    fn eq(&self, other: &Self) -> bool {
+        self.tree == other.tree
+    }
+}
+
+impl Eq for HeldTree {}
+
+/// The bytes a tree's arrays own, its diagnostics' texts left out.
+fn tree_bytes(tree: &SyntaxTree) -> u64 {
+    fn owned<T>(items: &Vec<T>) -> usize {
+        items.capacity() * size_of::<T>()
+    }
+    let bytes = owned(&tree.tokens.kinds)
+        + owned(&tree.tokens.starts)
+        + owned(&tree.kinds)
+        + owned(&tree.main_token)
+        + owned(&tree.last_token)
+        + owned(&tree.data)
+        + owned(&tree.extra)
+        + owned(&tree.diagnostics);
+    bytes as u64
+}
+
+// --------------------------------------------------------------------------------------------------------- database
+
+/// The database: salsa's storage, the layout the loader found and the count of cache hits over every handle. A clone
+/// is a reader's handle; a job holds one and drops it when it ends, since the writer waits for every clone.
+#[salsa::db]
+#[derive(Clone)]
+pub struct Database {
+    storage: salsa::Storage<Self>,
+    layout: Arc<Layout>,
+    cache_hits: Arc<AtomicU64>,
+}
+
+#[salsa::db]
+impl salsa::Database for Database {}
+
+thread_local! {
+    /// The queries this thread executed or waited on another thread for, as salsa's events report them.
+    static QUERY_WORK: Cell<u64> = const { Cell::new(0) };
+}
+
+/// salsa's event hook: counts on the event's own thread each query that executes or blocks on another thread's
+/// execution, the work a cache hit has none of.
+fn query_event(event: salsa::Event) {
+    if let salsa::EventKind::WillExecute { .. } | salsa::EventKind::WillBlockOn { .. } = event.kind {
+        QUERY_WORK.with(|work| work.set(work.get() + 1));
+    }
+}
+
+/// What one edit changed: the files it added, in path order, and the declarations of the files it changed whose
+/// syntax differs, in stable key order, removed and added ones included.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Edit {
+    pub added: Vec<SourceFile>,
+    pub changed: Vec<Declaration>,
+}
+
+/// A declaration's stable key, the order of every list of declarations, R-025.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct DeclarationKey<'database> {
+    pub path: &'database Path,
+    pub name: &'database str,
+    pub signature: u128,
+    pub ordinal: u32,
+}
+
+impl Database {
+    /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
+    pub fn new(layout: Layout, threads: usize) -> Self {
+        let mut database = Self {
+            storage: salsa::Storage::new(Some(Box::new(query_event))),
+            layout: Arc::new(layout),
+            cache_hits: Arc::default(),
+        };
+        Program::new(&database, Vec::new());
+        let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
+        let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
+        file_parse::set_lru_capacity(&mut database, threads.max(1));
+        database
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// The program's files, sorted by path.
+    pub fn files(&self) -> &[SourceFile] {
+        Program::get(self).files(self)
+    }
+
+    /// The file at `path`, when the program holds it.
+    pub fn file(&self, path: &Path) -> Option<SourceFile> {
+        let files = self.files();
+        files.binary_search_by(|file| file.path(self).as_path().cmp(path)).ok().map(|index| files[index])
+    }
+
+    pub fn path(&self, file: SourceFile) -> &Path {
+        file.path(self)
+    }
+
+    pub fn text(&self, file: SourceFile) -> &SourceText {
+        file.text(self)
+    }
+
+    /// Runs `read` over the file's tree, `file_parse`'s memo, which a dump reads and nothing else outside the queries.
+    pub fn syntax_tree<Answer>(&self, file: SourceFile, read: impl FnOnce(&SyntaxTree) -> Answer) -> Answer {
+        read(&self.asked(|database| file_parse(database, file)).tree)
+    }
+
+    pub fn file_summary(&self, file: SourceFile) -> Arc<FileSummary> {
+        self.asked(|database| file_summary(database, file))
+    }
+
+    /// The file's diagnostics, positions absolute in it: its read failure, or its parse diagnostics.
+    pub fn file_diagnostics(&self, file: SourceFile) -> Arc<Vec<Diagnostic>> {
+        self.asked(|database| file_diagnostics(database, file))
+    }
+
+    /// The declaration's copy, position-free; `None` once its file no longer declares it.
+    pub fn declaration_syntax(&self, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
+        self.asked(|database| declaration_syntax(database, declaration))
+    }
+
+    /// The declaration's copy with its body removed, which a body edit leaves equal.
+    pub fn signature_syntax(&self, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
+        self.asked(|database| signature_syntax(database, declaration))
+    }
+
+    /// A query's answer, counting a cache hit when no query executed or waited on this thread to give it: exact at
+    /// any thread count, though which of two handles asking one query at once finds the memo is the schedule's.
+    fn asked<Answer>(&self, query: impl FnOnce(&Self) -> Answer) -> Answer {
+        let before = QUERY_WORK.with(Cell::get);
+        let answer = query(self);
+        if QUERY_WORK.with(Cell::get) == before {
+            self.cache_hits.fetch_add(1, Ordering::Relaxed);
+        }
+        answer
+    }
+
+    /// The answers `Database`'s query methods gave without executing a query, over every handle.
+    pub fn cache_hits(&self) -> u64 {
+        self.cache_hits.load(Ordering::Relaxed)
+    }
+
+    /// The trees `file_parse` holds now, across every handle.
+    pub fn trees_held(&self) -> TreesHeld {
+        TreeLedger::get(self).count(self).now()
+    }
+
+    /// The most trees `file_parse` held at once since the database began, and the most bytes.
+    pub fn trees_peak(&self) -> TreesHeld {
+        TreeLedger::get(self).count(self).peak()
+    }
+
+    /// Drops the trees past `file_parse`'s LRU, which salsa does only at a write: the loader calls it after each batch
+    /// of jobs, so a load never holds more than the LRU's trees and one batch's. It waits for every other handle.
+    pub fn trees_evict(&mut self) {
+        salsa::Database::trigger_lru_eviction(self);
+    }
+
+    pub fn declaration_key(&self, declaration: Declaration) -> DeclarationKey<'_> {
+        DeclarationKey {
+            path: declaration.file(self).path(self),
+            name: Names::get(self).interner(self).name(declaration.name(self)),
+            signature: declaration.signature(self),
+            ordinal: declaration.ordinal(self),
+        }
+    }
+
+    /// The one write path, for the driver, the language server and hot reload alike: sets each path's text, adding
+    /// the paths the program does not hold, the last text winning for a path given twice. A text equal to the held
+    /// one writes nothing. Durability is high for the toolchain's `std/`, medium for `vendor/` and low for the
+    /// project, so a query over `std` alone verifies in O(1) after a project edit.
+    pub fn apply_edit(&mut self, paths: &[PathBuf], texts: Vec<SourceText>) -> Edit {
+        let _span = harness::probe!("apply_edit", paths.len() as u64);
+        assert_eq!(paths.len(), texts.len(), "apply_edit takes one text per path");
+        let edits: BTreeMap<&PathBuf, SourceText> = paths.iter().zip(texts).collect();
+        let mut changed_files: Vec<(SourceFile, SourceText, Vec<Copied>)> = Vec::new();
+        let mut added_paths: Vec<(&PathBuf, SourceText)> = Vec::new();
+        for (path, text) in edits {
+            match self.file(path) {
+                Some(file) if *file.text(self) == text => {}
+                Some(file) => {
+                    let before = self.declarations_with_syntax(file);
+                    changed_files.push((file, text, before));
+                }
+                None => added_paths.push((path, text)),
+            }
+        }
+        for (file, text, _) in &changed_files {
+            let durability = self.durability(file.path(self));
+            file.set_text(self).with_durability(durability).to(text.clone());
+        }
+        let added: Vec<SourceFile> = added_paths
+            .into_iter()
+            .map(|(path, text)| {
+                let durability = self.durability(path);
+                SourceFile::builder(path.clone(), text).text_durability(durability).new(self)
+            })
+            .collect();
+        if !added.is_empty() {
+            let mut files = self.files().to_vec();
+            files.extend_from_slice(&added);
+            files.sort_by(|left, right| left.path(self).cmp(right.path(self)));
+            Program::get(self).set_files(self).with_durability(Durability::LOW).to(files);
+        }
+        let mut changed = Vec::new();
+        for (file, _, before) in changed_files {
+            changed.extend(declarations_changed(self, before, self.declarations_with_syntax(file)));
+        }
+        Edit { added, changed }
+    }
+
+    /// The file's declarations with their copies, in stable key order.
+    fn declarations_with_syntax(&self, file: SourceFile) -> Vec<Copied> {
+        let mut declarations: Vec<Copied> = self
+            .file_summary(file)
+            .declarations
+            .iter()
+            .map(|&declaration| (declaration, self.declaration_syntax(declaration)))
+            .collect();
+        declarations.sort_by(|left, right| self.declaration_key(left.0).cmp(&self.declaration_key(right.0)));
+        declarations
+    }
+
+    fn durability(&self, path: &Path) -> Durability {
+        if path.starts_with(&self.layout.std) {
+            Durability::HIGH
+        } else if path.starts_with(self.layout.project.join(crate::loader::VENDOR_DIRECTORY)) {
+            Durability::MEDIUM
+        } else {
+            Durability::LOW
+        }
+    }
+}
+
+/// A declaration with its copy, as an edit compares them.
+type Copied = (Declaration, Option<Arc<DeclarationSyntax>>);
+
+/// The declarations whose copy differs between two lists of one file, each in stable key order: merged by key, a
+/// declaration on one side only is changed too.
+fn declarations_changed(database: &Database, before: Vec<Copied>, after: Vec<Copied>) -> Vec<Declaration> {
+    let mut changed = Vec::new();
+    let mut before = before.into_iter().peekable();
+    let mut after = after.into_iter().peekable();
+    loop {
+        let order = match (before.peek(), after.peek()) {
+            (None, None) => break,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(old), Some(new)) => database.declaration_key(old.0).cmp(&database.declaration_key(new.0)),
+        };
+        match order {
+            std::cmp::Ordering::Less => changed.extend(before.next().map(|(declaration, _)| declaration)),
+            std::cmp::Ordering::Greater => changed.extend(after.next().map(|(declaration, _)| declaration)),
+            std::cmp::Ordering::Equal => {
+                if let (Some((_, old)), Some((declaration, new))) = (before.next(), after.next())
+                    && old != new
+                {
+                    changed.push(declaration);
+                }
+            }
+        }
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------------------------------------- summary
+
+/// What a declaration is, from syntax alone, which name and type resolution read instead of its signature.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DeclarationKind {
+    Constant,
+    Function,
+    Type,
+    Import,
+}
+
+impl DeclarationKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Constant => "constant",
+            Self::Function => "function",
+            Self::Type => "type",
+            Self::Import => "import",
+        }
+    }
+}
+
+/// A top level declaration of a file's summary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DeclarationEntry {
+    /// Its node in the file's tree, the `Annotated` node when it carries marks.
+    pub node: NodeIndex,
+    /// Its name in `FileSummary::text`, empty for a pattern, whose names R-212 binds at P6.
+    pub name: [u32; 2],
+    pub ordinal: u32,
+    /// Its signature syntax hash when it is a function, else 0, held as two words.
+    pub signature: [u64; 2],
+    pub kind: DeclarationKind,
+}
+
+/// A `scope "path"` of a file, anywhere in it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Import {
+    /// The path in `FileSummary::text`, without its quotes.
+    pub path: [u32; 2],
+    /// The bytes of the `scope "..."` expression in its file, where a diagnostic about it points.
+    pub span: [u32; 2],
+}
+
+const _: () = assert!(size_of::<DeclarationEntry>() == 40);
+const _: () = assert!(size_of::<Import>() == 16);
+const _: () = assert!(size_of::<DeclarationKind>() == 1);
+
+/// A file's summary, COMPILER_SPEC, Pipeline: its scope line's name, its top level declarations in source order with
+/// their names, kinds and signature hashes, its imports in source order, names and paths in one text, and its parse
+/// diagnostics. It is keyed by the file, so it may hold positions; an edit that changes only positions changes it and
+/// nothing below it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct FileSummary {
+    /// The scope line's stated name in `text`, empty when the file has none.
+    pub scope_name: [u32; 2],
+    pub declarations: Vec<Declaration>,
+    /// One per declaration, in the same order.
+    pub entries: Vec<DeclarationEntry>,
+    /// The entries' indices sorted by stable key, name, signature and ordinal, for `find`.
+    pub order: Vec<u32>,
+    pub imports: Vec<Import>,
+    pub text: String,
+    pub diagnostics: Arc<Vec<Diagnostic>>,
+}
+
+impl FileSummary {
+    pub fn text_of(&self, range: [u32; 2]) -> &str {
+        self.text.get(range[0] as usize..range[1] as usize).unwrap_or_default()
+    }
+
+    pub fn scope_name(&self) -> &str {
+        self.text_of(self.scope_name)
+    }
+
+    pub fn import_path(&self, import: &Import) -> &str {
+        self.text_of(import.path)
+    }
+
+    fn key(&self, entry: &DeclarationEntry) -> (&str, u128, u32) {
+        (self.text_of(entry.name), signature_join(entry.signature), entry.ordinal)
+    }
+
+    /// The entry of a stable key, by binary search over `order`.
+    pub fn find(&self, name: &str, signature: u128, ordinal: u32) -> Option<&DeclarationEntry> {
+        let index = self
+            .order
+            .binary_search_by(|&index| self.key(&self.entries[index as usize]).cmp(&(name, signature, ordinal)))
+            .ok()?;
+        self.entries.get(self.order[index] as usize)
+    }
+}
+
+fn signature_split(signature: u128) -> [u64; 2] {
+    [(signature >> 64) as u64, signature as u64]
+}
+
+fn signature_join(signature: [u64; 2]) -> u128 {
+    (u128::from(signature[0]) << 64) | u128::from(signature[1])
+}
+
+/// The tree of a file's text; a file that did not read is an empty file without diagnostics, R-380.
+fn tree_of(path: &Path, text: &SourceText) -> SyntaxTree {
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut tree = parse(text.bytes(), FileId(0), &stem);
+    if let SourceText::Failed(_) = text {
+        tree.diagnostics.clear();
+    }
+    tree
+}
+
+/// The declaration under a top level statement, `Annotated` unwrapped.
+fn declaration_node(tree: &SyntaxTree, statement: NodeIndex) -> Option<NodeIndex> {
+    match tree.kind(statement) {
+        NodeKind::Declaration => Some(statement),
+        NodeKind::Annotated => tree.slot(statement, 1).filter(|&item| tree.kind(item) == NodeKind::Declaration),
+        _ => None,
+    }
+}
+
+/// A declaration's kind and, for a function with one, its body.
+fn declaration_shape(tree: &SyntaxTree, declaration: NodeIndex) -> (DeclarationKind, Option<NodeIndex>) {
+    let declared_type = tree.slot(declaration, 1);
+    match tree.slot(declaration, 2).map(|value| (value, tree.kind(value))) {
+        Some((value, NodeKind::Function)) => (DeclarationKind::Function, tree.slot(value, 5)),
+        Some((_, NodeKind::Struct | NodeKind::Union | NodeKind::Enum | NodeKind::Distinct)) => {
+            (DeclarationKind::Type, None)
+        }
+        Some((_, NodeKind::ScopeImport)) => (DeclarationKind::Import, None),
+        None if declared_type.is_some_and(|node| tree.kind(node) == NodeKind::Function) => {
+            (DeclarationKind::Function, None)
+        }
+        _ => (DeclarationKind::Constant, None),
+    }
+}
+
+/// The xxh3-128 of a function's significant tokens, kinds and texts, its body's left out, so neither whitespace,
+/// comments, positions nor a body edit change it.
+fn signature_hash(tree: &SyntaxTree, source: &[u8], statement: NodeIndex, body: Option<NodeIndex>) -> u128 {
+    let skipped = body.map_or(0..0, |body| tree.main_token(body).0..tree.last_token(body).0 + 1);
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    for index in tree.main_token(statement).0..=tree.last_token(statement).0 {
+        let kind = tree.tokens.kind(TokenIndex(index));
+        if skipped.contains(&index) || kind.is_trivia() {
+            continue;
+        }
+        let text = tree.tokens.text(TokenIndex(index), source);
+        hasher.update(&[kind as u8]);
+        hasher.update(&(text.len() as u32).to_le_bytes());
+        hasher.update(text);
+    }
+    hasher.digest128()
+}
+
+fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
+    let start = text.len() as u32;
+    text.push_str(pushed);
+    [start, text.len() as u32]
+}
+
+/// The summary of a file's tree, its declarations not yet interned. Ordinals count over the names as the summary
+/// holds them, borrowed from the source when it is valid UTF-8, so no declaration allocates its name here.
+fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
+    let mut summary = FileSummary::default();
+    let mut ordinals: BTreeMap<(Cow<'_, str>, u128), u32> = BTreeMap::new();
+    for statement in tree.children(SyntaxTree::ROOT) {
+        if tree.kind(statement) == NodeKind::ScopeLine {
+            if let Some(name) = tree.slot(statement, 0) {
+                let scope_name = String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
+                summary.scope_name = text_push(&mut summary.text, &scope_name);
+            }
+            continue;
+        }
+        let Some(declaration) = declaration_node(tree, statement) else { continue };
+        let (kind, body) = declaration_shape(tree, declaration);
+        let name_bytes: &[u8] = match tree.slot(declaration, 0) {
+            Some(name) if tree.kind(name) == NodeKind::Identifier => tree.tokens.text(tree.main_token(name), source),
+            _ => b"",
+        };
+        let name_text = String::from_utf8_lossy(name_bytes);
+        let name = text_push(&mut summary.text, &name_text);
+        let signature =
+            if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
+        let ordinal = ordinals.entry((name_text, signature)).or_insert(0);
+        summary.entries.push(DeclarationEntry {
+            node: statement,
+            name,
+            ordinal: *ordinal,
+            signature: signature_split(signature),
+            kind,
+        });
+        *ordinal += 1;
+    }
+    let mut order: Vec<u32> = (0..summary.entries.len() as u32).collect();
+    order.sort_by(|&left, &right| {
+        summary.key(&summary.entries[left as usize]).cmp(&summary.key(&summary.entries[right as usize]))
+    });
+    summary.order = order;
+    let mut imports: Vec<(u32, Import)> = Vec::new();
+    for (index, kind) in tree.kinds.iter().enumerate() {
+        if *kind != NodeKind::ScopeImport {
+            continue;
+        }
+        let node = NodeIndex(index as u32);
+        let Some(path) = tree.slot(node, 0) else { continue };
+        let token = tree.main_token(path);
+        if tree.tokens.kind(token) != TokenKind::String {
+            continue;
+        }
+        let quoted = tree.tokens.text(token, source);
+        let unquoted = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
+        let bytes = tree.byte_range(node);
+        imports.push((
+            bytes.start,
+            Import {
+                path: text_push(&mut summary.text, &String::from_utf8_lossy(unquoted)),
+                span: [bytes.start, bytes.end],
+            },
+        ));
+    }
+    imports.sort_by_key(|(start, _)| *start);
+    summary.imports = imports.into_iter().map(|(_, import)| import).collect();
+    summary.diagnostics = Arc::new(tree.diagnostics.clone());
+    summary
+}
+
+// ------------------------------------------------------------------------------------------------- declaration copy
+
+/// A declaration copied out of its file, position-free, R-381: tokens and nodes indexed from the copy's start, byte
+/// offsets from its first token, its declaration the root at node 0 and an `Eof` after its last token, so it is a
+/// tree of its own, which `format::print` gives back as its text. Compared by value, so a copy equal to the last
+/// revision's is backdated.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DeclarationSyntax {
+    pub source: Vec<u8>,
+    pub tree: SyntaxTree,
+}
+
+/// The subtree at `root` without the subtree at `removed`, its tokens and bytes, as a tree of its own: the root at
+/// node 0 and the other nodes in their stored order, children first. A kept node whose last token lies in the removed
+/// tokens ends at the token before them.
+fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Option<NodeIndex>) -> DeclarationSyntax {
+    let first = tree.main_token(root).0;
+    let last = tree.last_token(root).0;
+    let skipped: Range<u32> = removed.map_or(0..0, |node| tree.main_token(node).0..tree.last_token(node).0 + 1);
+    let kept_tokens = (last + 1 - first) as usize - skipped.len();
+    let mut copy = DeclarationSyntax {
+        source: Vec::new(),
+        tree: SyntaxTree {
+            tokens: Tokens { kinds: Vec::with_capacity(kept_tokens + 1), starts: Vec::with_capacity(kept_tokens + 1) },
+            ..SyntaxTree::default()
+        },
+    };
+    for index in (first..=last).filter(|index| !skipped.contains(index)) {
+        let range = tree.tokens.range(TokenIndex(index));
+        copy.tree.tokens.kinds.push(tree.tokens.kind(TokenIndex(index)));
+        copy.tree.tokens.starts.push(copy.source.len() as u32);
+        copy.source.extend_from_slice(source.get(range.start as usize..range.end as usize).unwrap_or_default());
+    }
+    copy.tree.tokens.kinds.push(TokenKind::Eof);
+    copy.tree.tokens.starts.push(copy.source.len() as u32);
+    let token_map = |token: u32| -> u32 {
+        if token >= skipped.end {
+            token - first - skipped.len() as u32
+        } else if token >= skipped.start {
+            skipped.start - first - 1
+        } else {
+            token - first
+        }
+    };
+    let mut nodes: Vec<u32> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        nodes.push(node.0);
+        stack.extend(tree.children(node).filter(|&child| Some(child) != removed));
+    }
+    nodes.sort_unstable();
+    nodes.retain(|&node| node != root.0);
+    let node_map = |node: u32| -> u32 {
+        match nodes.binary_search(&node) {
+            Ok(index) => index as u32 + 1,
+            Err(_) => 0,
+        }
+    };
+    let eof = copy.tree.tokens.count() - 1;
+    for old in std::iter::once(root.0).chain(nodes.iter().copied()) {
+        let node = NodeIndex(old);
+        let kind = tree.kind(node);
+        copy.tree.kinds.push(kind);
+        copy.tree.main_token.push(token_map(tree.main_token(node).0));
+        copy.tree.last_token.push(if old == root.0 { eof } else { token_map(tree.last_token(node).0) });
+        let data = tree.data(node);
+        let data = match kind.shape() {
+            Shape::Leaf => data,
+            Shape::Pair => data.map(|child| if child == 0 { 0 } else { node_map(child) }),
+            Shape::Range => {
+                let start = copy.tree.extra.len() as u32;
+                let children = tree.extra.get(data[0] as usize..data[1] as usize).unwrap_or_default();
+                copy.tree.extra.extend(children.iter().map(|&child| if child == 0 { 0 } else { node_map(child) }));
+                [start, copy.tree.extra.len() as u32]
+            }
+        };
+        copy.tree.data.push(data);
+    }
+    copy
+}
+
+/// A declaration's copy with its function body removed: the one input of `declaration_signature`, R-381.
+fn signature_of(syntax: &DeclarationSyntax) -> DeclarationSyntax {
+    let tree = &syntax.tree;
+    let body = declaration_node(tree, SyntaxTree::ROOT).and_then(|declaration| declaration_shape(tree, declaration).1);
+    match body {
+        Some(_) => subtree_copy(tree, &syntax.source, SyntaxTree::ROOT, body),
+        None => syntax.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::print;
+
+    fn database() -> Database {
+        Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1)
+    }
+
+    fn read(text: &str) -> SourceText {
+        SourceText::read(text.as_bytes().to_vec())
+    }
+
+    const MAIN: &str = "/project/main.nl";
+    const SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\n@c_import(.{ library = \"c\" })\n\
+        const write: fn(descriptor: s32) -> s64;\n\nconst add := fn(a: u32, b: u32) -> u32 {\n    return a + b;\n};\n\n\
+        const Pair := struct { a: u32; };\nconst add := fn(a: u8) -> u8 { return a; };\n";
+
+    fn loaded(text: &str) -> (Database, SourceFile) {
+        let mut database = database();
+        let edit = database.apply_edit(&[PathBuf::from(MAIN)], vec![read(text)]);
+        (database, edit.added[0])
+    }
+
+    #[test]
+    fn copies_print_their_declaration_and_signatures_drop_the_body() {
+        let (database, file) = loaded(SOURCE);
+        let summary = database.file_summary(file);
+        let add = summary.declarations[2];
+        let syntax = database.declaration_syntax(add).expect("add is declared");
+        let printed = print(&syntax.tree, &syntax.source).expect("the copy prints");
+        assert_eq!(printed, b"const add := fn(a: u32, b: u32) -> u32 {\n    return a + b;\n};");
+        let signature = database.signature_syntax(add).expect("add is declared");
+        let printed = print(&signature.tree, &signature.source).expect("the signature prints");
+        assert_eq!(printed, b"const add := fn(a: u32, b: u32) -> u32 ;");
+        let write = database.signature_syntax(summary.declarations[1]).expect("write is declared");
+        let printed = print(&write.tree, &write.source).expect("the signature prints");
+        assert!(printed.starts_with(b"@c_import(.{ library = \"c\" })\nconst write"), "{printed:?}");
+    }
+
+    #[test]
+    fn edits_keep_files_sorted_and_skip_equal_texts() {
+        let mut database = database();
+        let paths = [PathBuf::from("/project/b.nl"), PathBuf::from("/project/a.nl"), PathBuf::from("/std/io.nl")];
+        let texts = vec![read("scope b;\n"), read("scope a;\n"), read("scope io;\n")];
+        let edit = database.apply_edit(&paths, texts);
+        let sorted: Vec<&Path> = database.files().iter().map(|&file| database.path(file)).collect();
+        assert_eq!(sorted, [Path::new("/project/a.nl"), Path::new("/project/b.nl"), Path::new("/std/io.nl")]);
+        assert_eq!(edit.added.len(), 3);
+        let again = database.apply_edit(&paths[..1], vec![read("scope b;\n")]);
+        assert_eq!(again, Edit::default());
+        assert_eq!(database.durability(Path::new("/std/io.nl")), Durability::HIGH);
+        assert_eq!(database.durability(Path::new("/project/vendor/x.org/y/z.nl")), Durability::MEDIUM);
+        assert_eq!(database.durability(Path::new("/project/a.nl")), Durability::LOW);
+    }
+}

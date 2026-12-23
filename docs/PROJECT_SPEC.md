@@ -1010,7 +1010,7 @@ The items land in dependency order, each adding the queries it serves; the hello
   `signature_syntax`, over what hello reaches, reading through `FileSystem`; `Program` a singleton input and
   `Database::apply_edit(paths, texts)` the one write path, Salsa, with a fence around it. The loader is the fixpoint of
   Packages and the loader, so each file parses once. The loader's rounds parse their new files through `jobs::map` from
-  their first commit; `loader.rs` and `database.rs` are the `[stage.load]` row, fuzzed by `incremental`. The
+  their first commit; `loader.rs` and `database.rs` are the `[stage.load]` row, fuzzed by `incremental_edit`. The
   toolchain's `std/` is `<directory of the nya executable>/../std` when present, else the `std/` of the checkout it was
   built from, recorded by `build.rs`; `NYA_STD` overrides both for tests. A single file's project root is its
   directory, and `out/` is written there.
@@ -1270,13 +1270,13 @@ other `TODO`, `FIXME`, `XXX` or `HACK` under `crates/`, `tests/`, `xtask/` or `s
 `clippy::todo`, `clippy::unimplemented` and `clippy::unwrap_used`, `clippy.toml` allowing unwrap in tests, and `./ci`
 fails an `#[ignore]` test.
 
-| temporary             | removed at | by                                                        |
-| :-------------------- | :--------- | :-------------------------------------------------------- |
-| `system_cc_link`      | P8         | lld in `nya`, R-011                                       |
-| `orc_target_process`  | P10        | `std/hot`'s executor, gated by the protocol differential  |
-| `empty_context`       | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248 |
-| `type_substitution`   | P3         | the interpreter                                           |
-| `print_line_function` | P5         | R-209's `io.print_line` macro                             |
+| temporary                 | removed at | by                                                                         |
+| :------------------------ | :--------- | :------------------------------------------------------------------------- |
+| `system_cc_link`          | P8         | lld in `nya`, R-011                                                        |
+| `orc_target_process`      | P10        | `std/hot`'s executor, gated by the protocol differential                   |
+| `empty_context`           | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248        |
+| `type_substitution`       | P3         | the interpreter                                                            |
+| `print_line_function`     | P5         | R-209's `io.print_line` macro                                              |
 | `print_line_write_results` | P7 | R-178's exit codes, E1's quiet 141 on a broken pipe and 74 on another write failure, and the short-write loop |
 
 The golden document, `tests/golden/language.md`, holds every feature and use case of the language as cases, each
@@ -5301,3 +5301,42 @@ confirmed it. Requirement ids point to where the rule lives now.
   is `ci: FAIL nvim editors/nvim nvim missing`, never a skip. `neovim` 0.13.0 joins `[tools]` and the devenv now, from
   nixpkgs, whose `neovim-unwrapped` at the pinned revision is exactly 0.13.0. Reverses Development's `nvim --headless`
   step from P4 and `neovim` joining `[tools]` at P4.
+
+- 2026-12-22, the loader's and the database's edges, decided by the agent under the principles of R-021, R-380 and
+  R-381, one diagnostic per mistake and every result below the file position-free: the loader follows the imports a file
+  states, so a file without imports loads alone and `core`'s implicit load lands with the checker that reads it. An
+  import's path resolves from its text alone, under the toolchain's `std/` for a first segment `std`, else from the
+  project root, its last segment naming `<segment>.nl`; a first segment holding a dot, R-286, and a directory's scope,
+  R-021, `scope "std"` among them, are P5's; an empty, `.` or `..` segment is `N0007`, unresolved import, once per text
+  at its first import. Whether the file exists is its read's to say, since a stat drops the OS error: a read finding
+  nothing is `N0007` at the first import naming the path, once, unless a directory stands there, P5's; any other failed
+  read is that file as an empty text and its one `N0002` carrying the OS error, and the file imports nothing. Each
+  file's diagnostics render over that file alone, so its diagnostics name it `FileId(0)`. `SourceFile` keeps salsa's
+  8-byte id, its generation always 0, since salsa 0.29's input takes no `id =` and inputs are never deleted, so
+  `LoadedFile` is 12 bytes; the u32 adapter of Interned ids and arenas serves the interned kinds. A declaration is
+  interned by file, name, the xxh3-128 of its significant tokens without its body when it is a function, 0 otherwise,
+  and its ordinal among the file's equal keys; a pattern declaration has the empty name until R-212 binds its names at
+  P6. The name is a `NameId` of the database's one `NameInterner`, a singleton input set once at `HIGH` durability,
+  so the key stays 4 bytes and is ordered by spelling, never by id. The code `N0006` went to R-238's `///` rule, which
+  landed first, so unresolved import is `N0007`. Fuzzing's `incremental` target is named `incremental_edit`, since
+  cargo refuses a binary named `incremental`, which conflicts with its build directory names, and `cargo xtask
+  fuzz-smoke` holds each wrapper to a `[[bin]]` of its own name. Every tracked function takes
+  `&dyn salsa::Database`: executions are counted from the
+  trace's query events, a cache hit is a method's answer with no query executing or blocking on its thread as salsa's
+  `WillExecute` and `WillBlockOn` events report them, and `file_parse` counts the trees it holds in a singleton input,
+  `TreeLedger`, set once at `HIGH` durability. `file_parse` keeps one tree per thread under salsa's LRU, read only by
+  `file_summary` and `declaration_syntax`, the summary carrying the parse diagnostics; a round's job asks every query of
+  its file while that tree is cached, so no tree parses twice, a test counting `file_parse`'s executions on the
+  simulated executor and on 3 threads. Salsa evicts past the LRU only at a write, which waits for every handle, so a
+  round runs its jobs in batches of one file per thread, largest file first, and evicts after each: a load holds at most
+  the LRU's trees and one batch's, twice the threads, and after the load the LRU's alone, the trace counting the peak
+  trees and bytes and the cache hits. Measured 2026-12-22 on this machine, 32 cores under a load average of 38, inside
+  `fence`, release, fastest of 15, over 64 files of which every eighth holds 4000 functions and the rest 80 each:
+  batches in path order took 184 ms at 8 threads against 121 ms for one map per round, which holds all 65 trees, since
+  each batch waited for its largest file; largest first took 89 ms at 8 threads, 99 at 4 and 162 at 1, under one map's
+  129, 150 and 200, holding 16 trees at most. A single file's project root is its directory joined onto the current one,
+  so it is absolute, and its root file the path from there, the form an import naming it resolves to, so a cycle back to
+  it loads it once. A job's panic resumes on the loader's thread once its round ends, the crash funnel keeping the job's
+  record. Rejected: a loader that loads `std/core.nl` for every file (`scope main;` would stop checking without a
+  `std/`), absolute spans in the copies (R-381's measurement), a db trait carrying an execution count beside the probe
+  (a second count of what the trace counts), and one map per round (every tree of a round held at once).

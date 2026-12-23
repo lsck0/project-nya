@@ -7,14 +7,15 @@ pub mod commands;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 
-use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, diagnostic_event};
+use frontend::database::SourceText;
+use frontend::diagnostic::{Diagnostic, LineIndex, Severity, SourceView, diagnostic_event};
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
-use frontend::syntax;
+use frontend::loader::{self, Layout, Loaded};
+use frontend::syntax::SyntaxTree;
 use harness::crash::{self, Crash, CrashContext};
-use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
+use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{Console, Platform, Seed};
 use harness::trace::{self, SessionOptions};
@@ -28,6 +29,10 @@ pub const EXIT_PROGRAM: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_ENVIRONMENT: u8 = 3;
 pub const EXIT_INTERNAL: u8 = 4;
+
+/// The checkout's `std/`, which `build.rs` records, where the toolchain's `std/` is when no `std/` stands beside the
+/// executable, PROJECT_SPEC, Week 4.
+pub const STD_CHECKOUT: &str = env!("NYA_STD_CHECKOUT");
 
 /// The log level without `-compiler_log` or `NYA_COMPILER_LOG`.
 pub const LOG_LEVEL_DEFAULT: Level = Level::Info;
@@ -143,12 +148,17 @@ fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Plat
             return Outcome::exit(EXIT_ENVIRONMENT);
         }
     };
-    let root = match platform.environment.current_directory() {
-        Ok(root) => root,
+    let current = match platform.environment.current_directory() {
+        Ok(current) => current,
         Err(error) => {
             output.error(&format!("nya {name}: the current directory cannot be read: {error}"));
             return Outcome::exit(EXIT_ENVIRONMENT);
         }
+    };
+    let target = target_find(invocation, platform, &current);
+    let root = match &target {
+        Target::File { project, .. } => project.clone(),
+        _ => current,
     };
     let context = CrashContext { compiler_version: version_line(), command: arguments.to_vec(), seed, root };
     let session = trace::session_begin(SessionOptions {
@@ -159,7 +169,7 @@ fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Plat
     let result = crash::catch(
         &context,
         platform,
-        AssertUnwindSafe(|| command_run(invocation, platform, executor.as_ref(), output)),
+        AssertUnwindSafe(|| command_run(invocation, &target, platform, executor.as_ref(), output)),
     );
     let trace = session.end();
     let mut outcome = match result {
@@ -223,12 +233,42 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" => &["tokens", "syntax", "format"],
+        "check" => &["tokens", "syntax", "format", "load"],
         _ => &[],
     }
 }
 
-fn command_run(invocation: &Invocation, platform: &Platform, executor: &dyn Executor, output: &Output<'_>) -> Outcome {
+/// What a run's first positional names, found once for both the crash context's root and the command.
+enum Target {
+    Nothing,
+    Missing,
+    Directory,
+    /// A single file: its project root, its directory made absolute, and its path from there, R-021.
+    File {
+        project: PathBuf,
+        root: PathBuf,
+    },
+}
+
+fn target_find(invocation: &Invocation, platform: &Platform, current: &Path) -> Target {
+    match invocation.positionals.first().map(Path::new) {
+        None => Target::Nothing,
+        Some(path) if !platform.files.exists(path) => Target::Missing,
+        Some(path) if platform.files.read_dir(path).is_ok() => Target::Directory,
+        Some(path) => {
+            let (project, root) = loader::project_root(path, current);
+            Target::File { project, root }
+        }
+    }
+}
+
+fn command_run(
+    invocation: &Invocation,
+    target: &Target,
+    platform: &Platform,
+    executor: &dyn Executor,
+    output: &Output<'_>,
+) -> Outcome {
     let name = invocation.command.name;
     harness::log!(Level::Info, "cli.command", text = name);
     if let Some(phase) = invocation.phase_needed() {
@@ -241,7 +281,7 @@ fn command_run(invocation: &Invocation, platform: &Platform, executor: &dyn Exec
         return Outcome::exit(EXIT_USAGE);
     }
     match name {
-        "check" => check(invocation, platform, executor, output),
+        "check" => check(invocation, target, platform, executor, output),
         "version" => {
             let _span = harness::probe!("version");
             output.event(&version_event());
@@ -251,69 +291,79 @@ fn command_run(invocation: &Invocation, platform: &Platform, executor: &dyn Exec
     }
 }
 
-/// `nya check <file>`: reads the file, parses it on the executor and reports its syntax errors and a missing scope
-/// line, R-238. `-compiler_dump format` also lays the file out as `nya format` would, writing nothing.
-fn check(invocation: &Invocation, platform: &Platform, executor: &dyn Executor, output: &Output<'_>) -> Outcome {
+/// `nya check <file>`: loads the file and every file its imports reach, then reports each file's diagnostics in path
+/// order, R-380. `-compiler_dump format` also lays each file out as `nya format` would, writing nothing.
+fn check(
+    invocation: &Invocation,
+    target: &Target,
+    platform: &Platform,
+    executor: &dyn Executor,
+    output: &Output<'_>,
+) -> Outcome {
     let _span = harness::probe!("check");
-    let Some(path_text) = invocation.positionals.first() else {
-        harness::not_supported("P5");
-    };
-    let path = Path::new(path_text);
-    if !platform.files.exists(path) {
-        output.error(&format!("nya check: `{path_text}` does not exist"));
-        return Outcome::exit(EXIT_USAGE);
-    }
-    if platform.files.read_dir(path).is_ok() {
-        harness::not_supported("P5");
-    }
-    let read = {
-        let _read = harness::probe!("check.read");
-        platform.files.read(path)
-    };
-    let source = match read {
-        Ok(source) => Arc::new(source),
-        Err(error) => {
-            harness::log!(Level::Warn, "check.read_failed", text = &error.to_string());
-            let lines = LineIndex::new(b"");
-            let files = [SourceView { path: path_text, source: b"", lines: &lines }];
-            let diagnostics = [Diagnostic::read_failed(FileId(0), path_text, &error)];
-            return diagnostics_report(&diagnostics, &files, output);
+    let (project, root) = match target {
+        Target::Nothing | Target::Directory => harness::not_supported("P5"),
+        Target::Missing => {
+            let path_text = invocation.positionals.first().map_or("", String::as_str);
+            output.error(&format!("nya check: `{path_text}` does not exist"));
+            return Outcome::exit(EXIT_USAGE);
         }
+        Target::File { project, root } => (project.clone(), root),
     };
-    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    let dump = invocation.text("compiler_dump");
-    let format_wanted = dump == Some("format");
-    let job_source = source.clone();
-    let (tree, formatted) = job_run(executor, move || {
-        let tree = syntax::parse(&job_source, FileId(0), &stem);
-        let formatted = format_wanted.then(|| format::tree_format(&tree, &job_source, &stem));
-        (tree, formatted)
-    });
-    match dump {
-        Some("tokens") => {
-            for item in tree.tokens.items(&source) {
-                output.event(&dump_event("tokens", item.fields(), &item.line()));
-            }
-        }
-        Some("syntax") => {
-            for item in tree.items(&source) {
-                output.event(&dump_event("syntax", item.fields(), &item.line()));
-            }
-        }
+    let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
+    let loaded = loader::load(platform, executor, layout, root);
+    match invocation.text("compiler_dump") {
+        Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
+        Some("load") => load_dump(&loaded, output),
         _ => {}
     }
-    match formatted {
-        Some(Ok(formatted)) => {
-            for line in format::lines(&formatted) {
-                output.event(&dump_event("format", line.fields(), &line.line()));
-            }
+    let mut outcome = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 0), ("warnings", 0)] };
+    for &file in loaded.database.files() {
+        let diagnostics = loaded.diagnostics(file);
+        if diagnostics.is_empty() {
+            continue;
         }
-        Some(Err(refusal)) => format_refusal_log(&refusal),
-        None => {}
+        let path = loaded.database.path(file).to_string_lossy();
+        let source = loaded.database.text(file).bytes();
+        let lines = LineIndex::new(source);
+        let views = [SourceView { path: &path, source, lines: &lines }];
+        let reported = diagnostics_report(&diagnostics, &views, output);
+        outcome.exit_code = outcome.exit_code.max(reported.exit_code);
+        for (total, (_, count)) in outcome.counts.iter_mut().zip(reported.counts) {
+            total.1 += count;
+        }
     }
-    let lines = LineIndex::new(&source);
-    let files = [SourceView { path: path_text, source: &source, lines: &lines }];
-    diagnostics_report(&tree.diagnostics, &files, output)
+    outcome
+}
+
+/// `-compiler_dump tokens`, `syntax` or `format`: every loaded file's tokens, nodes or formatted lines, in load order,
+/// each from the tree the database parsed.
+fn trees_dump(loaded: &Loaded, stage: &str, output: &Output<'_>) {
+    for loaded_file in &loaded.files {
+        let source = loaded.database.text(loaded_file.file).bytes();
+        let path = loaded.database.path(loaded_file.file);
+        let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        loaded.database.syntax_tree(loaded_file.file, |tree: &SyntaxTree| match stage {
+            "tokens" => {
+                for item in tree.tokens.items(source) {
+                    output.event(&dump_event(stage, item.fields(), &item.line()));
+                }
+            }
+            "syntax" => {
+                for item in tree.items(source) {
+                    output.event(&dump_event(stage, item.fields(), &item.line()));
+                }
+            }
+            _ => match format::tree_format(tree, source, &stem) {
+                Ok(formatted) => {
+                    for line in format::lines(&formatted) {
+                        output.event(&dump_event(stage, line.fields(), &line.line()));
+                    }
+                }
+                Err(refusal) => format_refusal_log(&refusal),
+            },
+        });
+    }
 }
 
 /// A file the formatter leaves as written dumps no line; its diagnostics say why.
@@ -321,18 +371,43 @@ fn format_refusal_log(refusal: &Refusal) {
     harness::log!(Level::Info, "check.format_refused", text = &refusal.to_string());
 }
 
-/// Runs `work` as one job on the executor, so its probes and a fault there run where every stage's jobs run.
-fn job_run<Output: Send + 'static>(executor: &dyn Executor, work: impl FnOnce() -> Output + Send + 'static) -> Output {
-    let slot: Arc<Mutex<Option<Output>>> = Arc::new(Mutex::new(None));
-    let job_slot = slot.clone();
-    executor.run(Box::new(move |_: &Spawner| {
-        let output = work();
-        *job_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(output);
-    }));
-    let output = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-    match output {
-        Some(output) => output,
-        None => panic!("the executor returned before the job ran, breaking `Executor::run`"),
+/// `-compiler_dump load`: one event per loaded file, in load order, with its round, read outcome, scope name,
+/// declarations and imports.
+fn load_dump(loaded: &Loaded, output: &Output<'_>) {
+    let database = &loaded.database;
+    for loaded_file in &loaded.files {
+        let file = loaded_file.file;
+        let summary = database.file_summary(file);
+        let (status, bytes) = match database.text(file) {
+            SourceText::Read(bytes) => ("read", bytes.len()),
+            SourceText::Failed(_) => ("failed", 0),
+        };
+        let declarations: Vec<Value> = summary
+            .entries
+            .iter()
+            .map(|entry| {
+                let name = summary.text_of(entry.name);
+                json!({ "name": name, "kind": entry.kind.name(), "ordinal": entry.ordinal })
+            })
+            .collect();
+        let imports: Vec<Value> = summary.imports.iter().map(|import| summary.import_path(import).into()).collect();
+        let path = database.path(file).to_string_lossy().into_owned();
+        let line = format!(
+            "{path} round {} {status} bytes {bytes} scope {} declarations {} imports {}",
+            loaded_file.round,
+            summary.scope_name(),
+            declarations.len(),
+            imports.len()
+        );
+        let mut fields = Map::new();
+        fields.insert("path".to_owned(), path.into());
+        fields.insert("round".to_owned(), loaded_file.round.into());
+        fields.insert("status".to_owned(), status.into());
+        fields.insert("bytes".to_owned(), bytes.into());
+        fields.insert("scope".to_owned(), summary.scope_name().into());
+        fields.insert("declarations".to_owned(), Value::Array(declarations));
+        fields.insert("imports".to_owned(), Value::Array(imports));
+        output.event(&dump_event("load", fields, &line));
     }
 }
 

@@ -30,3 +30,10 @@ path = "fuzz_targets/parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "incremental_edit"
+path = "fuzz_targets/incremental_edit.rs"
+test = false
+doc = false
+bench = false

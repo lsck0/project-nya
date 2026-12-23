@@ -63,6 +63,7 @@ pub const INPUTS: &[Input] = &[
         items: (CORPUS_FILES * CORPUS_FUNCTIONS * FUNCTION_LINES) as u64,
     },
     Input { name: "generate", run: generate, prepare: None, items: GENERATED_PROGRAMS },
+    Input { name: "load", run: load, prepare: None, items: lines_count(HELLO) + lines_count(&GENERATED) },
 ];
 
 /// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
@@ -618,4 +619,26 @@ pub fn language_server_edit_prepare() -> Measured {
 /// `language_server_edit_prepare` and its measured part, as `tests/checklist.rs` runs the input.
 pub fn language_server_edit() {
     drop(language_server_edit_prepare()());
+}
+
+// --------------------------------------------------------------------------------------------------------------- load
+
+const LOAD_ROOT: &str = "/project/main.nl";
+const LOAD_STD: &str = "/toolchain/std";
+
+/// Loads hello, whose `std/io` is the generated input here, over the simulated file system: two files read, parsed
+/// once each, summarized and copied declaration by declaration.
+pub fn load() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let files = [(LOAD_ROOT, HELLO), ("/toolchain/std/io.nl", &GENERATED[..])];
+    for (path, bytes) in files {
+        if platform.files.write(std::path::Path::new(path), bytes).is_err() {
+            panic!("the simulated file system refused {path}");
+        }
+    }
+    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let executor = ThreadExecutor::new(1);
+    let loaded = frontend::loader::load(&platform, &executor, layout, black_box(std::path::Path::new(LOAD_ROOT)));
+    assert_eq!(loaded.files.len(), files.len(), "the load reaches both files");
+    black_box(loaded);
 }

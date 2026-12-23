@@ -1,16 +1,21 @@
 //! Failing reads, R-380: the simulated file system fails 30% of the reads a run makes with `EIO`, and a further 10%
 //! read short, over 200 seeds; a file that exists and does not read is one diagnostic naming its path and the OS error,
 //! however often it is imported; a failed import binds its names to `Error`, so nothing cascades, and the run never
-//! crashes.
+//! crashes. Beside it, `nya check` over the loader's generated project: its `load` dump says which files it read,
+//! which the closure of their imports must match.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use harness::sim::{
-    Faults, FileSystem, Platform, RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, seeded_run,
+    Faults, FileSystem, Platform, READ_ERROR_CODE, RealFileSystem, Seed, SeededTest, SimulatedConsole,
+    SimulatedEnvironment, seeded_run,
 };
+
+use super::{PART_COUNT, ROOT_PATH, part_imports, part_path, project_write};
 
 const STD_PATH: &str = "/toolchain/std";
 const STD_SOURCE_DIRECTORY: &str = "std";
@@ -135,4 +140,91 @@ fn r380_failed_reads_are_one_diagnostic_per_path_with_the_os_error() {
         }
         Ok(())
     });
+}
+
+const EIO_PER_MILLE: u16 = 300;
+const EXIT_SUCCESS: u64 = 0;
+const EXIT_PROGRAM: u64 = 1;
+
+/// The files `nya check` must have loaded: the root and every file a file that read imports.
+fn closure(read: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+    let index_of = |path: &Path| (0..PART_COUNT).find(|&index| part_path(index) == path);
+    let mut loaded = BTreeSet::from([PathBuf::from(ROOT_PATH)]);
+    let mut pending = vec![PathBuf::from(ROOT_PATH)];
+    while let Some(path) = pending.pop() {
+        if !read.contains(&path) {
+            continue;
+        }
+        let mut imports: Vec<PathBuf> = part_imports(index_of(&path)).into_iter().map(part_path).collect();
+        if path != Path::new(ROOT_PATH) {
+            imports.push(PathBuf::from(ROOT_PATH));
+        }
+        for import in imports {
+            if loaded.insert(import.clone()) {
+                pending.push(import);
+            }
+        }
+    }
+    loaded
+}
+
+/// Checks one seed and returns how many reads failed.
+fn eio_case(seed: Seed) -> Result<usize, String> {
+    let console = Arc::new(SimulatedConsole::new());
+    let faults = Faults { read_error_per_mille: EIO_PER_MILLE, ..Faults::NONE };
+    let platform = Platform { console: console.clone(), ..Platform::simulated(seed, faults) };
+    project_write(&platform);
+    let arguments = ["check", ROOT_PATH, "-compiler_dump", "load", "-format", "json"].map(str::to_owned);
+    cli::run(&arguments, &platform);
+    let output = String::from_utf8(console.output()).map_err(|_| "the output is no UTF-8".to_owned())?;
+    let events: Vec<serde_json::Value> = output
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()
+        .map_err(|error| format!("a line is no JSON event: {error}"))?;
+    let exit_code = events.last().and_then(|summary| summary["exit_code"].as_u64());
+    let dumps: Vec<&serde_json::Value> = events.iter().filter(|event| event["event"] == "dump").collect();
+    let diagnostics: Vec<&serde_json::Value> = events.iter().filter(|event| event["event"] == "diagnostic").collect();
+    let path_of = |dump: &serde_json::Value| PathBuf::from(dump["path"].as_str().unwrap_or_default());
+    let loaded: BTreeSet<PathBuf> = dumps.iter().map(|dump| path_of(dump)).collect();
+    let read: BTreeSet<PathBuf> =
+        dumps.iter().filter(|dump| dump["status"] == "read").map(|dump| path_of(dump)).collect();
+    let failed: Vec<PathBuf> =
+        dumps.iter().filter(|dump| dump["status"] == "failed").map(|dump| path_of(dump)).collect();
+    if loaded != closure(&read) {
+        return Err(format!("loaded {loaded:?}, and the files that read import {:?}", closure(&read)));
+    }
+    let os_error = std::io::Error::from_raw_os_error(READ_ERROR_CODE).to_string();
+    for path in &failed {
+        let path_text = path.to_string_lossy();
+        let naming: Vec<&&serde_json::Value> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["message"].as_str().is_some_and(|message| message.contains(&*path_text)))
+            .collect();
+        let one = naming.len() == 1
+            && naming[0]["code"] == "N0002"
+            && naming[0]["message"].as_str().is_some_and(|message| message.contains(&os_error));
+        if !one {
+            return Err(format!("{path_text} failed to read and has not one N0002 with `{os_error}`: {naming:?}"));
+        }
+    }
+    if diagnostics.len() != failed.len() {
+        return Err(format!("{} diagnostics for {} failed reads: {diagnostics:?}", diagnostics.len(), failed.len()));
+    }
+    let expected = if failed.is_empty() { EXIT_SUCCESS } else { EXIT_PROGRAM };
+    if exit_code != Some(expected) {
+        return Err(format!("exit code {exit_code:?} with {} failed reads, {expected} expected", failed.len()));
+    }
+    Ok(failed.len())
+}
+
+#[test]
+fn eio_reads_are_one_diagnostic_each() {
+    let test = SeededTest { target: "simulation", name: "eio_reads_are_one_diagnostic_each", seeds_full: 200 };
+    let failures = AtomicUsize::new(0);
+    seeded_run(&test, |seed| {
+        failures.fetch_add(eio_case(seed)?, Ordering::Relaxed);
+        Ok(())
+    });
+    assert!(failures.load(Ordering::Relaxed) > 0, "no read failed: the fault rate did not reach the loader");
 }

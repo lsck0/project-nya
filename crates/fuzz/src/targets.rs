@@ -1,13 +1,15 @@
 //! Every fuzz target's body, one per row of COMPILER_SPEC, Fuzzing: a function over bytes that panics when its
 //! property breaks. `fuzz/fuzz_targets/<name>.rs` wraps the same function for `cargo fuzz`.
 
-#[cfg(feature = "backend")]
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(feature = "backend")]
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::VerifyError;
+use frontend::database::{Database, DeclarationSyntax, SourceFile, SourceText};
+use frontend::loader::Layout;
 #[cfg(feature = "backend")]
 use harness::jobs::ThreadExecutor;
 use harness::not_supported;
@@ -31,6 +33,79 @@ pub fn lex(bytes: &[u8]) {
     let eof_count = tokens.kinds.iter().filter(|&&kind| kind == frontend::syntax::TokenKind::Eof).count();
     assert_eq!(eof_count, 1, "one `Eof` token");
     assert_eq!(tokens.kinds.last(), Some(&frontend::syntax::TokenKind::Eof), "`Eof` is the last token");
+}
+
+const INCREMENTAL_PATH: &str = "/project/main.nl";
+
+/// A declaration as two databases can compare it: its stable key, its kind and both its copies.
+type DeclarationSeen =
+    ((String, u128, u32), &'static str, Option<Arc<DeclarationSyntax>>, Option<Arc<DeclarationSyntax>>);
+
+fn declarations_seen(database: &Database, file: SourceFile) -> Vec<DeclarationSeen> {
+    let summary = database.file_summary(file);
+    let mut seen: Vec<DeclarationSeen> = summary
+        .declarations
+        .iter()
+        .zip(&summary.entries)
+        .map(|(&declaration, entry)| {
+            let key = database.declaration_key(declaration);
+            (
+                (key.name.to_owned(), key.signature, key.ordinal),
+                entry.kind.name(),
+                database.declaration_syntax(declaration),
+                database.signature_syntax(declaration),
+            )
+        })
+        .collect();
+    seen.sort_by(|left, right| left.0.cmp(&right.0));
+    seen
+}
+
+fn database_fresh(text: &[u8]) -> (Database, SourceFile) {
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    let edit = database.apply_edit(&[PathBuf::from(INCREMENTAL_PATH)], vec![SourceText::read(text.to_vec())]);
+    (database, edit.added[0])
+}
+
+/// An edit answers as a fresh database does, R-381: the first byte splits the rest into a file's text before and
+/// after the edit, and the edited database's summary, diagnostics and declaration copies equal those of a database
+/// built from the new text alone, its `Edit::changed` naming exactly the keys whose copies differ.
+pub fn incremental_edit(bytes: &[u8]) {
+    let Some((&split, rest)) = bytes.split_first() else { return };
+    let (before, after) = rest.split_at(usize::from(split) * rest.len() / usize::from(u8::MAX));
+    let (mut edited, file) = database_fresh(before);
+    let old = declarations_seen(&edited, file);
+    let edit = edited.apply_edit(&[PathBuf::from(INCREMENTAL_PATH)], vec![SourceText::read(after.to_vec())]);
+    assert!(edit.added.is_empty(), "an edit of a held path adds no file");
+    let (fresh, fresh_file) = database_fresh(after);
+    let new = declarations_seen(&fresh, fresh_file);
+    assert_eq!(declarations_seen(&edited, file), new, "the edited database's declarations are the fresh ones");
+    assert_eq!(edited.file_diagnostics(file), fresh.file_diagnostics(fresh_file), "the diagnostics are the fresh ones");
+    let summary_of = |database: &Database, file| {
+        let summary = database.file_summary(file);
+        (summary.scope_name().to_owned(), summary.entries.clone(), summary.imports.clone(), summary.text.clone())
+    };
+    assert_eq!(summary_of(&edited, file), summary_of(&fresh, fresh_file), "the summary is the fresh one");
+    let mut changed: Vec<(String, u128, u32)> = edit
+        .changed
+        .iter()
+        .map(|&declaration| {
+            let key = edited.declaration_key(declaration);
+            (key.name.to_owned(), key.signature, key.ordinal)
+        })
+        .collect();
+    changed.sort();
+    let mut differing: Vec<(String, u128, u32)> = old
+        .iter()
+        .filter(|seen| new.iter().find(|other| other.0 == seen.0).is_none_or(|other| other.2 != seen.2))
+        .chain(new.iter().filter(|seen| old.iter().all(|other| other.0 != seen.0)))
+        .map(|seen| seen.0.clone())
+        .collect();
+    differing.sort();
+    differing.dedup();
+    assert_eq!(changed, differing, "the edit names exactly the declarations whose copies differ");
+    assert_eq!(edited.path(file), Path::new(INCREMENTAL_PATH));
 }
 
 /// No panic; the hand parser and the tree-sitter grammar of R-007 accept alike: a tree without an error node from one
