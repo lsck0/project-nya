@@ -1676,6 +1676,12 @@ kin, in the specs, `std/core.nl`, `crates/` and `tests/`; two gate tests that sp
 single file reaching every shipped library first; PROJECT_SPEC, Decisions, 2026-12-23. Four questions are new: two for
 Steam's SDK, one for `-record` in a built program and one for a storage texture's load and store, since answered.
 
+2026-12-23: SQLite, LibTomCrypt and LibTomMath ahead of P8 on `wip/p8-archives`: `vendor/sqlcipher/`, `sqlean/` and
+`sqlite_vec/` make one archive, `cargo xtask archives <name>` builds the ones named, and an archive that shares a symbol
+with one it links is refused. Every archive keeps its frame pointers. Open: their bindings. A trigger may write a `vec0`
+table, but a view may not use `match`, for FTS5 neither, since SQLite's own `match` function is not marked harmless. A
+program linked inside the devenv runs with nix's loader, which does not search `/usr/lib`, so SDL finds no
+`libvulkan.so.1` there; linked outside, it does. R-011's stubs and the target's own loader path end that.
 2026-12-23: SDL ahead of P8 on `wip/p8-archives`: `vendor/sdl/` at R-403's pin with its patch and generated files,
 `cargo xtask archives` with `--save` and `--check`, and the link of a shipped library that `@c_import` names, through
 `system_cc_link`, with the licence notices beside the executable. `tests/shipped/sdl.nl` prints 3005000. Open: the glibc

@@ -103,6 +103,7 @@ devenv.nix                  the development shell: Rust, LLVM, clang, lld and ev
 devenv.yaml                 the nixpkgs, rust-overlay and devenv revisions devenv.nix builds from
 devenv.lock                 the locked inputs of devenv.yaml
 .clippy.toml                the disallowed lists of Deterministic simulation with seeds and faults
+.gitleaksignore             findings of gitleaks in `vendor/` that are no secrets, each with its reason
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
 xtask/                      every project command, cargo xtask <command>, outside the line budget: ci, the gate, what it
                             calls, bench, budgets, fuzz-smoke, lines, hash, trace, parent, structure and, from P8,
@@ -815,11 +816,12 @@ joins, and `out/bin/` takes each target's form, R-288: the `NativeActivity` `.ap
 executable, R-301, and the `none` image with its builtins, R-305. `nya bind` writes its `.ni` per target, R-304, and
 every `vendor/` set gains its `SOURCE`, R-302. The binder itself and `bindings/sdl.ni` land ahead of P8, Decisions,
 2026-12-23, for the end goal of one `.nl` file showing one image through SDL's GPU API; P8 brings the other targets'
-C headers and the other libraries. SDL's archive for `x86_64` Linux with glibc, `cargo xtask archives` and the link of
-a shipped library through `system_cc_link` are done ahead too. P8's work may run beside P5 to P7 once P3 is done, on a separate worker,
-but its gate waits for P5: C sources, a `none` executable's memory layout and the grant of `std/jit` are stated in
-`build.nl`, R-013, R-181, R-182. `std/serde` lands whole here: `.ns` in both forms, the `.nc` evaluator and, over it,
-`std/config`'s watched files, R-408 to R-412, R-430, R-431.
+C headers and the other libraries. The archives of SDL, SQLite, LibTomCrypt and LibTomMath for `x86_64` Linux with
+glibc, `cargo xtask archives` and the link of a shipped library through `system_cc_link` are done ahead too. P8's work
+may run beside P5 to P7 once P3 is done, on a separate worker, but its gate waits for P5: C sources, a `none`
+executable's memory layout and the grant of `std/jit` are stated in `build.nl`, R-013, R-181, R-182. `std/serde` lands
+whole here: `.ns` in both forms, the `.nc` evaluator and, over it, `std/config`'s watched files, R-408 to R-412, R-430,
+R-431.
 
 **P9, threads.** Threads carry their own `context`, handles and arenas. In `test` builds, atomics and locks lower to
 `context.threads`, so a seeded schedule replays, and the race detector, the weak memory model and AddressSanitizer land
@@ -8540,3 +8542,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   headers of the pinned nixpkgs, which `devenv.nix` joins; none of those libraries is linked, SDL opens them at run
   time. Rejected: a download at build time (R-404 keeps the source in `vendor/`), and a list of the shipped libraries in
   the compiler (R-403 has none).
+- 2026-12-23, the SQLite archive's options, decided by the agent, under the principles of R-404; FTS5 and the R-tree as
+  the decision on the shipped C libraries has them. `vendor/sqlcipher/SOURCE` lists each with its reason. The archive is
+  made of three sets, `sqlcipher/`, `sqlean/` without its regular expressions, and `sqlite_vec/` without AVX. Of
+  SQLCipher the amalgamation alone is checked in, 9.8 MB, with the commit and the commands that generate it: upstream's
+  `src/`, `ext/` and `tool/` are 23 MB, and no file of them is compiled as it stands. sqlean's hashes and encodings had
+  the names of LibTomCrypt's, `sha256_init`, `base64_encode` and nine more, so its `SOURCE` renames them, and
+  `cargo xtask archives` refuses such a pair from now on. Rejected: leaving sqlean's `crypto` out (R-403 ships sqlean),
+  and a build without FTS5 for the programs that do not search (a second archive to choose, and its absence would show
+  only at run time). FTS5 and the R-tree add 532 334 bytes to an archive of 3 422 698, and 307 216 to a program that
+  opens a database, 1 676 488 with them. One patch, `vendor/sqlite_vec/patches/innocuous_tables.patch`, marks `vec0` and
+  `vec_each` harmless as FTS5 and the R-tree mark themselves, or the strict default refuses a trigger or a view that
+  uses them. Read before it was marked: sqlite-vec opens no file, its functions compute from their arguments and carry
+  the mark upstream, `vec_each` does the same, and `vec0` writes its own shadow tables alone. sqlean's file functions,
+  `define` and `eval` stay refused. A `match` in a view stays refused too, for FTS5 as for `vec0`, by a function of
+  SQLite's own.

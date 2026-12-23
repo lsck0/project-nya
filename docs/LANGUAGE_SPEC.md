@@ -5693,6 +5693,9 @@ const cycles_read := fn() -> u64 {
       the floor lacks, naming the library, the symbol and the version that has it; a higher floor links as it is.
       Copyleft is refused, so SDL_mixer ships without mpg123, libgme and FluidSynth, all LGPL-2.1, and without its MIDI,
       whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and stb_vorbis decode in their place.
+      Several sets under `vendor/` may make one archive, `archive` in their `SOURCE` naming it, and an archive that
+      shares a symbol with one it links is refused at its build, the two always standing in one program; the `SOURCE`
+      that renames it says so.
 - [ ] **R-405** Steam's library never comes with `nya`. The Steamworks SDK Access Agreement, section 1.1, lets a
       licensee "use and locally reproduce the SDK in source code form, solely to develop the Licensee Software", and
       distribute only `redistributable_bin`, "along with the Licensee Software". A program names its developer's own SDK
@@ -5747,7 +5750,9 @@ libraries:
   Schannel verifies against Windows' store; off Windows the archive finds the system's certificates itself, R-407.
 - `sqlite` is one archive of SQLCipher's amalgamation, sqlean and sqlite-vec, over LibTomCrypt. A database opened
   without a key is plain SQLite, and FTS5, R-Tree, sessions and the math functions are on. A program registers the
-  extensions it wants with `sqlite3_auto_extension`, and the link drops the rest.
+  extensions it wants with `sqlite3_auto_extension`, and the link drops the rest. Its defaults are the strict ones: a
+  quoted name that names nothing is an error, a schema that came with a file runs only harmless functions, SQL writes no
+  shadow table and loads no library, and scratch data stays in memory. A connection may be used from any thread.
 - `lua` is PUC Lua 5.5 and `luajit` LuaJIT 2.1, Lua 5.1's language with an `ffi`. They are two languages to a script,
   so neither stands in for the other: a program picks one, and one
   for every architecture of `linux`, `windows` and `android` picks `lua`; neither exists on `none` or web.
