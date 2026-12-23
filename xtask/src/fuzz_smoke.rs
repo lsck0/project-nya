@@ -7,7 +7,7 @@
 //! with a body has one, a target still a gate stub has none, and each names the features its body reaches, so no part
 //! of a body is left out of the build.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
         }
     }
     let deadline = Instant::now() + Duration::from_secs(seconds + INPUT_SECONDS_LIMIT + RUN_SECONDS_GRACE);
-    for (target, outcome) in runs_wait(runs, deadline) {
+    for FinishedRun { target, outcome } in runs_wait(runs, deadline) {
         match outcome {
             Ok(summary) => stdout_write(&format!("{STEP} {target}: {summary}\n"))?,
             Err(message) => failures.push(STEP, &target, message),
@@ -248,48 +248,61 @@ struct Target {
 
 fn targets_parse(text: &str) -> Result<BTreeMap<String, Target>, Failures> {
     let file = syn::parse_file(text).map_err(|error| Failures::one(STEP, TARGETS_PATH, error))?;
-    let functions = || {
-        file.items.iter().filter_map(|item| match item {
-            syn::Item::Fn(function) => Some(function),
-            _ => None,
-        })
-    };
+    let mut functions = Vec::new();
     let mut bodies = BTreeMap::new();
-    for function in functions() {
+    for item in &file.items {
+        let syn::Item::Fn(function) = item else { continue };
         let mut body = Body::default();
         body.visit_item_fn(function);
         bodies.insert(function.sig.ident.to_string(), body);
+        functions.push(function);
     }
-    let reached = |name: &str, calls: fn(&Body) -> &BTreeSet<String>| {
-        let mut reached = BTreeSet::from([name.to_owned()]);
-        let mut pending = vec![name.to_owned()];
-        while let Some(body) = pending.pop().and_then(|name| bodies.get(&name)) {
-            pending.extend(calls(body).iter().filter(|name| reached.insert((*name).clone())).cloned());
+    let mut targets = BTreeMap::new();
+    for function in functions.into_iter().filter(|function| function_is_target(function)) {
+        let name = function.sig.ident.to_string();
+        let mut features = BTreeSet::new();
+        for reached in functions_reached(&bodies, &name, |body| &body.calls) {
+            if let Some(body) = bodies.get(&reached) {
+                features.extend(body.features.iter().cloned());
+            }
         }
-        reached
-    };
-    let is_bytes = |input: &syn::FnArg| {
-        matches!(input, syn::FnArg::Typed(input) if matches!(&*input.ty, syn::Type::Reference(reference)
-            if matches!(&*reference.elem, syn::Type::Slice(slice)
-                if matches!(&*slice.elem, syn::Type::Path(path) if path.path.is_ident("u8")))))
-    };
-    let targets = functions().filter(|function| {
-        matches!(function.vis, syn::Visibility::Public(_))
-            && function.sig.inputs.len() == 1
-            && function.sig.inputs.iter().all(is_bytes)
-    });
-    Ok(targets
-        .map(|function| {
-            let name = function.sig.ident.to_string();
-            let features: BTreeSet<&String> = reached(&name, |body| &body.calls)
-                .iter()
-                .filter_map(|name| bodies.get(name))
-                .flat_map(|body| &body.features)
-                .collect();
-            let open = reached(&name, |body| &body.calls_certain).contains("not_supported");
-            (name, Target { open, features: features.into_iter().cloned().collect() })
-        })
-        .collect())
+        let open = functions_reached(&bodies, &name, |body| &body.calls_certain).contains("not_supported");
+        targets.insert(name, Target { open, features: features.into_iter().collect() });
+    }
+    Ok(targets)
+}
+
+/// The names of `name` and of every function it reaches through `calls`, one `bodies` does not hold among them.
+fn functions_reached(
+    bodies: &BTreeMap<String, Body>,
+    name: &str,
+    calls: fn(&Body) -> &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut reached = BTreeSet::from([name.to_owned()]);
+    let mut pending = vec![name.to_owned()];
+    while let Some(name) = pending.pop() {
+        let Some(body) = bodies.get(&name) else { break };
+        for call in calls(body) {
+            if reached.insert(call.clone()) {
+                pending.push(call.clone());
+            }
+        }
+    }
+    reached
+}
+
+/// Whether a function is public and takes bytes, `&[u8]`, alone.
+fn function_is_target(function: &syn::ItemFn) -> bool {
+    let is_public = matches!(function.vis, syn::Visibility::Public(_));
+    is_public && function.sig.inputs.len() == 1 && function.sig.inputs.iter().all(input_is_bytes)
+}
+
+fn input_is_bytes(input: &syn::FnArg) -> bool {
+    let syn::FnArg::Typed(input) = input else { return false };
+    let syn::Type::Reference(reference) = &*input.ty else { return false };
+    let syn::Type::Slice(slice) = &*reference.elem else { return false };
+    let syn::Type::Path(element) = &*slice.elem else { return false };
+    element.path.is_ident("u8")
 }
 
 /// Each target with a body is wrapped, no open one is, COMPILER_SPEC, Fuzzing, and a wrapper requires the features its
@@ -297,17 +310,16 @@ fn targets_parse(text: &str) -> Result<BTreeMap<String, Target>, Failures> {
 fn bodies_check(targets: &BTreeMap<String, Target>, wrappers: &[Wrapper]) -> Failures {
     let mut failures = Failures::default();
     for (name, target) in targets.iter().filter(|(_, target)| !target.open) {
-        match wrappers.iter().find(|wrapper| wrapper.name == *name) {
-            None => failures.push(STEP, name, format!("has a body and no wrapper {WRAPPERS_PATH}/{name}.rs")),
-            Some(wrapper) if wrapper.features != target.features => failures.push(
-                STEP,
-                name,
-                format!(
-                    "requires the features {:?} in {MANIFEST_PATH}, and its body reaches {:?}",
-                    wrapper.features, target.features
-                ),
-            ),
-            Some(_) => {}
+        let Some(wrapper) = wrappers.iter().find(|wrapper| wrapper.name == *name) else {
+            failures.push(STEP, name, format!("has a body and no wrapper {WRAPPERS_PATH}/{name}.rs"));
+            continue;
+        };
+        if wrapper.features != target.features {
+            let message = format!(
+                "requires the features {:?} in {MANIFEST_PATH}, and its body reaches {:?}",
+                wrapper.features, target.features
+            );
+            failures.push(STEP, name, message);
         }
     }
     for wrapper in wrappers {
@@ -325,18 +337,18 @@ fn bodies_check(targets: &BTreeMap<String, Target>, wrappers: &[Wrapper]) -> Fai
 
 /// The wrappers' names, `fuzz/fuzz_targets/<name>.rs`, sorted.
 fn wrappers_list() -> Result<Vec<String>, Failures> {
-    let entries = fs::read_dir(WRAPPERS_PATH).map_err(|error| Failures::one(STEP, WRAPPERS_PATH, error))?;
-    let mut targets = Vec::new();
-    for entry in entries {
-        let path = entry.map_err(|error| Failures::one(STEP, WRAPPERS_PATH, error))?.path();
+    let failure = |error| Failures::one(STEP, WRAPPERS_PATH, error);
+    let mut names = Vec::new();
+    for entry in fs::read_dir(WRAPPERS_PATH).map_err(failure)? {
+        let path = entry.map_err(failure)?.path();
         if path.extension().is_some_and(|extension| extension == "rs")
-            && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
         {
-            targets.push(stem.to_owned());
+            names.push(name.to_owned());
         }
     }
-    targets.sort();
-    Ok(targets)
+    names.sort();
+    Ok(names)
 }
 
 /// Each wrapper is a `[[bin]]` of its own name and path, and each `[[bin]]` a wrapper, so cargo-fuzz builds them all;
@@ -344,15 +356,14 @@ fn wrappers_list() -> Result<Vec<String>, Failures> {
 fn manifest_check(manifest: &str, targets: &[String]) -> Result<Vec<Wrapper>, Failures> {
     let table = toml_parse(MANIFEST_PATH, manifest)?;
     let bins = table.get("bin").and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    let text = |bin: &toml::Value, key| bin.get(key).and_then(toml::Value::as_str).map(str::to_owned);
     let mut failures = Failures::default();
     let mut wrappers = Vec::new();
     for target in targets {
         let path = format!("fuzz_targets/{target}.rs");
-        let bin = bins.iter().find(|bin| {
-            text(bin, "name").as_deref() == Some(target) && text(bin, "path").as_deref() == Some(path.as_str())
-        });
-        let Some(bin) = bin else {
+        let is_own = |bin: &&toml::Value| {
+            bin_text(bin, "name") == Some(target.as_str()) && bin_text(bin, "path") == Some(path.as_str())
+        };
+        let Some(bin) = bins.iter().find(is_own) else {
             failures.push(STEP, target, format!("has no [[bin]] named {target} with path {path} in {MANIFEST_PATH}"));
             continue;
         };
@@ -362,14 +373,19 @@ fn manifest_check(manifest: &str, targets: &[String]) -> Result<Vec<Wrapper>, Fa
         wrappers.push(Wrapper { name: target.clone(), features });
     }
     for bin in bins {
-        let name = text(bin, "name");
-        if !name.as_ref().is_some_and(|name| targets.contains(name)) {
-            let name = name.unwrap_or_else(|| "a [[bin]] without a name".to_owned());
-            let path = text(bin, "path").unwrap_or_else(|| "no path".to_owned());
-            failures.push(STEP, MANIFEST_PATH, format!("{name}, {path}, is no wrapper under {WRAPPERS_PATH}/"));
+        let name = bin_text(bin, "name");
+        if name.is_some_and(|name| targets.iter().any(|target| target == name)) {
+            continue;
         }
+        let name = name.unwrap_or("a [[bin]] without a name");
+        let path = bin_text(bin, "path").unwrap_or("no path");
+        failures.push(STEP, MANIFEST_PATH, format!("{name}, {path}, is no wrapper under {WRAPPERS_PATH}/"));
     }
     failures.into_result().map(|()| wrappers)
+}
+
+fn bin_text<'a>(bin: &'a toml::Value, key: &str) -> Option<&'a str> {
+    bin.get(key)?.as_str()
 }
 
 /// The pinned nightly: the directory of its programs, and its host triple, the explicit `--target` that keeps the
@@ -517,60 +533,73 @@ fn target_spawn(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path, seco
     Ok(Run { target: target.clone(), child, log_path, replay: format!("cargo xtask fuzz {target}") })
 }
 
-/// Waits for every run, killing those past `deadline`, and gives each target its summary or its failure.
-fn runs_wait(mut runs: Vec<Run>, deadline: Instant) -> Vec<(String, Result<String, String>)> {
-    let mut outcomes = Vec::new();
+/// How a wrapper's run ended: its summary or its failure.
+struct FinishedRun {
+    target: String,
+    outcome: Result<String, String>,
+}
+
+/// Waits for every run, killing those past `deadline`, and gives how each ended, by target.
+fn runs_wait(mut runs: Vec<Run>, deadline: Instant) -> Vec<FinishedRun> {
+    let mut finished = Vec::new();
     while !runs.is_empty() {
-        let mut index = 0;
-        while index < runs.len() {
-            let status = match runs[index].child.try_wait() {
+        let mut running = Vec::new();
+        for mut run in runs {
+            let status = match run.child.try_wait() {
                 Ok(Some(status)) => Ok(status),
                 Ok(None) if Instant::now() < deadline => {
-                    index += 1;
+                    running.push(run);
                     continue;
                 }
-                Ok(None) => Err(run_kill(&mut runs[index].child)),
+                Ok(None) => Err(run_kill(&mut run.child)),
                 Err(error) => Err(format!("cannot be waited for: {error}")),
             };
-            let run = runs.swap_remove(index);
-            outcomes.push((run.target.clone(), run_outcome(&run.log_path, &run.replay, status)));
+            let outcome = run_outcome(&run.log_path, &run.replay, status);
+            finished.push(FinishedRun { target: run.target, outcome });
         }
+        runs = running;
         if !runs.is_empty() {
             std::thread::sleep(POLL_INTERVAL);
         }
     }
-    outcomes.sort_by(|left, right| left.0.cmp(&right.0));
-    outcomes
+    finished.sort_by(|left, right| left.target.cmp(&right.target));
+    finished
 }
 
 /// Kills cargo-fuzz and every process under it, the libFuzzer process among them, and reaps cargo-fuzz. The runs stay
 /// in xtask's process group, so an interrupt of `cargo xtask ci` reaches them too.
 fn run_kill(child: &mut Child) -> String {
     let budget = "ran past its budget, its input limit and the grace";
-    let mut processes = vec![child.id().to_string()];
     let mut problems = Vec::new();
-    let mut index = 0;
-    while index < processes.len() {
-        match children_list(&processes[index]) {
-            Ok(children) => processes.extend(children),
-            Err(message) => problems.push(message),
-        }
-        index += 1;
-    }
-    let descendants = &processes[1..];
+    let descendants = descendants_list(child.id(), &mut problems);
     if !descendants.is_empty()
-        && let Err(error) = Command::new("kill").arg("-KILL").arg("--").args(descendants).status()
+        && let Err(error) = Command::new("kill").arg("-KILL").arg("--").args(&descendants).status()
     {
         problems.push(format!("kill does not run: {error}"));
     }
-    if let Err(error) = child.kill().and_then(|()| child.wait().map(|_| ())) {
+    if let Err(error) = child.kill().and_then(|()| child.wait()) {
         problems.push(error.to_string());
     }
     if problems.is_empty() {
-        format!("{budget} and was killed")
-    } else {
-        format!("{budget} and could not be killed: {}", problems.join(", "))
+        return format!("{budget} and was killed");
     }
+    format!("{budget} and could not be killed: {}", problems.join(", "))
+}
+
+/// The ids of every process under `process`, a problem for each whose children cannot be listed.
+fn descendants_list(process: u32, problems: &mut Vec<String>) -> Vec<String> {
+    let mut descendants = Vec::new();
+    let mut pending = VecDeque::from([process.to_string()]);
+    while let Some(process) = pending.pop_front() {
+        match children_list(&process) {
+            Ok(children) => {
+                descendants.extend(children.iter().cloned());
+                pending.extend(children);
+            }
+            Err(message) => problems.push(message),
+        }
+    }
+    descendants
 }
 
 /// The ids of the processes whose parent is `process`, through `pgrep -P`, which exits with 1 when there is none.
@@ -590,16 +619,18 @@ fn run_outcome(log_path: &Path, replay: &str, status: Result<ExitStatus, String>
     let log = fs::read(log_path)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .map_err(|error| format!("{}: {error}", log_path.display()));
-    match (status, log) {
-        (Ok(status), Ok(log)) if status.success() => {
-            Ok(log_runs_done(&log)
-                .map_or_else(|| format!("passed, {log_named}"), |done| format!("{done}, {log_named}")))
+    let status = match status {
+        Ok(status) => status,
+        Err(message) => return Err(format!("{message}, {}", log.err().unwrap_or(log_named))),
+    };
+    match log {
+        Ok(log) if status.success() => {
+            let done = log_runs_done(&log).unwrap_or_else(|| "passed".to_owned());
+            Ok(format!("{done}, {log_named}"))
         }
-        (Ok(status), Err(log_error)) if status.success() => Ok(format!("passed, log unreadable: {log_error}")),
-        (Ok(status), Ok(log)) => Err(format!("{}, {log_named}", log_finding_describe(&log, replay, status))),
-        (Ok(status), Err(log_error)) => Err(format!("cargo fuzz run exited with {status}, {log_error}")),
-        (Err(message), Ok(_)) => Err(format!("{message}, {log_named}")),
-        (Err(message), Err(log_error)) => Err(format!("{message}, {log_error}")),
+        Ok(log) => Err(format!("{}, {log_named}", log_finding_describe(&log, replay, status))),
+        Err(log_error) if status.success() => Ok(format!("passed, log unreadable: {log_error}")),
+        Err(log_error) => Err(format!("cargo fuzz run exited with {status}, {log_error}")),
     }
 }
 
@@ -613,15 +644,17 @@ fn log_runs_done(log: &str) -> Option<String> {
 fn log_finding_describe(log: &str, replay: &str, status: ExitStatus) -> String {
     let lines: Vec<&str> = log.lines().collect();
     let mut parts = Vec::new();
-    let summary = lines.iter().rev().find_map(|line| line.strip_prefix("SUMMARY: "));
-    parts.push(summary.map_or_else(|| format!("cargo fuzz run exited with {status}"), str::to_owned));
+    match lines.iter().rev().find_map(|line| line.strip_prefix("SUMMARY: ")) {
+        Some(summary) => parts.push(summary.to_owned()),
+        None => parts.push(format!("cargo fuzz run exited with {status}")),
+    }
     if let Some(index) = lines.iter().position(|line| line.contains(" panicked at ")) {
         let place = lines[index].split(" panicked at ").nth(1).unwrap_or_default().trim_end_matches(':');
         let message = lines.get(index + 1).map_or("", |line| line.trim());
         parts.push(format!("panicked at {place} {message}").trim_end().to_owned());
     }
-    let input = lines.iter().find_map(|line| line.split("Test unit written to ").nth(1)).map(str::trim);
-    if let Some(input) = input {
+    if let Some(input) = lines.iter().find_map(|line| line.split("Test unit written to ").nth(1)) {
+        let input = input.trim();
         parts.push(format!("input {input}, replay {replay} {input}"));
     }
     parts.join("; ")

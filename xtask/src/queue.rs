@@ -42,8 +42,9 @@ impl Drop for Ticket {
 impl Queue {
     /// The user's queue on this machine. The cores are the machine's, since `fence` lets a process see only some.
     pub fn machine() -> Result<Self, Failures> {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|directory| !directory.is_empty());
-        let runtime = runtime.ok_or_else(|| Failures::one("ci", "slot", "XDG_RUNTIME_DIR is unset"))?;
+        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|directory| !directory.is_empty()) else {
+            return Err(Failures::one("ci", "slot", "XDG_RUNTIME_DIR is unset"));
+        };
         let information = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let cores = information.lines().filter(|line| line.starts_with("processor")).count();
         Ok(Self { directory: Path::new(&runtime).join(DIRECTORY), slots: (cores / CORES_PER_SLOT).max(1) })
@@ -65,7 +66,7 @@ impl Queue {
     pub fn runs_before(&self, ticket: &Ticket) -> Result<Option<usize>, Failures> {
         let live = self.guarded(|| self.numbers_live())?;
         let ahead = live.into_iter().filter(|number| *number < ticket.number).count();
-        Ok((ahead + 1).checked_sub(self.slots).filter(|runs| *runs > 0))
+        if ahead < self.slots { Ok(None) } else { Ok(Some(ahead + 1 - self.slots)) }
     }
 
     fn guarded<Output>(&self, run: impl FnOnce() -> Result<Output, Failures>) -> Result<Output, Failures> {
@@ -77,12 +78,14 @@ impl Queue {
 
     /// The numbers of the tickets a run holds; one nobody has locked is a killed run's, and goes.
     fn numbers_live(&self) -> Result<Vec<u64>, Failures> {
+        let directory_failure = |error| failure(&self.directory, &error);
         let mut live = Vec::new();
-        for entry in fs::read_dir(&self.directory).map_err(|error| failure(&self.directory, &error))? {
-            let path = entry.map_err(|error| failure(&self.directory, &error))?.path();
-            let number = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.parse().ok());
+        for entry in fs::read_dir(&self.directory).map_err(directory_failure)? {
+            let path = entry.map_err(directory_failure)?.path();
+            let name = path.file_name().and_then(|name| name.to_str());
+            let Some(number) = name.and_then(|name| name.parse().ok()) else { continue };
             // A run that ends removes its ticket without the guard, so one may be gone since it was listed.
-            let (Some(number), Ok(file)) = (number, File::open(&path)) else { continue };
+            let Ok(file) = File::open(&path) else { continue };
             match file.try_lock() {
                 Ok(()) => {
                     let _ = fs::remove_file(&path);

@@ -103,14 +103,22 @@ pub fn parent_commit(step: &str, root: &Path) -> Result<Parent, Failures> {
         return Err(Failures::one(step, LANDED_REF, "is missing beside a remote; run git fetch origin"));
     }
     let remote_missing = landed.is_none();
-    if let (Some(landed), Some(head)) = (landed, commit_resolve(step, root, "HEAD")?) {
+    if let Some(landed) = landed
+        && let Some(head) = commit_resolve(step, root, "HEAD")?
+    {
         let left = merge_base(step, root, &landed, &head)?;
         if left != head {
             return Ok(Parent { commit: Some(left), remote_missing });
         }
     }
-    let dirty = !git(step, &["status", "--porcelain", "--untracked-files=no"], root)?.trim().is_empty();
-    Ok(Parent { commit: commit_resolve(step, root, if dirty { "HEAD" } else { "HEAD^" })?, remote_missing })
+    let revision = if tracked_files_differ(step, root)? { "HEAD" } else { "HEAD^" };
+    Ok(Parent { commit: commit_resolve(step, root, revision)?, remote_missing })
+}
+
+/// Whether a tracked file differs from `HEAD`.
+fn tracked_files_differ(step: &str, root: &Path) -> Result<bool, Failures> {
+    let status = git(step, &["status", "--porcelain", "--untracked-files=no"], root)?;
+    Ok(!status.trim().is_empty())
 }
 
 /// The last commit both hold; git says nothing when there is none.
@@ -204,66 +212,107 @@ impl Change {
 
     fn against(step: &str, parent: Option<String>, root: &Path) -> Result<Self, Failures> {
         let head = commit_resolve(step, root, "HEAD")?;
-        let landed = match (commit_resolve(step, root, LANDED_REF)?, &head) {
-            (Some(landed), Some(head)) => merge_base(step, root, &landed, head)? == *head,
-            _ => false,
-        };
+        let landed = head_is_landed(step, root, head.as_deref())?;
         let base = if landed { head.clone() } else { parent.clone() };
-        let steps = match (&base, &head) {
-            (Some(base), Some(head)) if base != head => steps_list(step, root, base, head)?,
-            _ => Vec::new(),
-        };
+        let mut steps = Vec::new();
+        if let Some(base) = &base
+            && let Some(head) = &head
+            && base != head
+        {
+            steps = steps_list(step, root, base, head)?;
+        }
         Ok(Self { step: step.to_owned(), parent, base, landed, steps })
     }
 
     /// Runs `check` over the texts of `paths` before and after, a missing file an empty text, and whether the dated
     /// Decisions entries added between the two name a word. The whole change, its base against the working tree as its
-    /// files stand, is judged always. Each unlanded commit and the edits are judged beside it, by their own entries and
-    /// those of the commits before that the tree still holds, only for what a later one hides from the whole: a gate
-    /// test frozen in one and rewritten in the next is new to both. A failure of the whole is said once, without its
-    /// commit. Gives whether nothing differs from the trunk's remote, so that nothing was judged.
+    /// files stand, is judged always, and each step of it beside that. Gives whether nothing differs from the trunk's
+    /// remote, so that nothing was judged.
     pub fn check(
         &self,
         root: &Path,
         paths: &[&str],
         check: impl Fn(&[String], &[String], &dyn Fn(&str) -> bool) -> Result<(), Failures>,
     ) -> Result<bool, Failures> {
-        let step = self.step.as_str();
         let Some(base) = &self.base else { return Ok(false) };
-        let texts = |revision: Option<&str>| -> Result<Vec<String>, Failures> {
-            paths.iter().map(|path| Ok(text_at(step, root, revision, path)?.unwrap_or_default())).collect()
-        };
-        let decided = Decisions::between(step, root, base, None)?;
-        let (before, after) = (texts(Some(base))?, texts(None)?);
-        if self.landed
-            && before == after
-            && git(step, &["status", "--porcelain", "--untracked-files=no"], root)?.is_empty()
-        {
+        let decided = Decisions::between(&self.step, root, base, None)?;
+        let before = self.texts_at(root, paths, Some(base))?;
+        let after = self.texts_at(root, paths, None)?;
+        if self.landed && before == after && !tracked_files_differ(&self.step, root)? {
             return Ok(true);
         }
         let mut failures = check(&before, &after, &|name| decided.names(name)).err().unwrap_or_default();
-        let whole = failures.lines.clone();
-        let standing = dated_entries(&text_at(step, root, None, PROJECT_SPEC_PATH)?.unwrap_or_default());
-        let mut earlier = Vec::new();
+        let hidden = self.steps_check(root, paths, &failures.lines, check)?;
+        failures.lines.extend(hidden);
+        failures.into_result().map(|()| false)
+    }
+
+    /// The failures of each unlanded commit and of the edits that `whole`, those of the whole change, does not hold,
+    /// each naming its commit. They are judged by their own entries and those of the commits before that the tree still
+    /// holds, only for what a later one hides from the whole: a gate test frozen in one and rewritten in the next is
+    /// new to both.
+    fn steps_check(
+        &self,
+        root: &Path,
+        paths: &[&str],
+        whole: &[String],
+        check: impl Fn(&[String], &[String], &dyn Fn(&str) -> bool) -> Result<(), Failures>,
+    ) -> Result<Vec<String>, Failures> {
+        let entries_at = |revision: Option<&str>| -> Result<String, Failures> {
+            let specification = text_at(&self.step, root, revision, PROJECT_SPEC_PATH)?;
+            Ok(dated_entries(&specification.unwrap_or_default()))
+        };
+        let entries_now = entries_at(None)?;
+        let mut decided_so_far = Vec::new();
+        let mut hidden = Vec::new();
         for Step { before, after } in &self.steps {
-            let stood = dated_entries(&text_at(step, root, Some(before), PROJECT_SPEC_PATH)?.unwrap_or_default());
-            earlier.push((Decisions::between(step, root, before, after.as_deref())?, stood));
-            let (texts_before, texts_after) = (texts(Some(before))?, texts(after.as_deref())?);
+            let after = after.as_deref();
+            let entries_before = entries_at(Some(before))?;
+            let decisions = Decisions::between(&self.step, root, before, after)?;
+            decided_so_far.push(StepDecisions { decisions, entries_before });
+            let texts_before = self.texts_at(root, paths, Some(before))?;
+            let texts_after = self.texts_at(root, paths, after)?;
             if texts_before == texts_after {
                 continue;
             }
-            // An entry taken out again once it was used decides nothing: the tree still has to name the word more often
-            // than what stood before the entry did.
-            let decides = |name: &str| {
-                let stands = |stood: &str| names_count(&standing, name) > names_count(stood, name);
-                earlier.iter().any(|(decisions, stood)| decisions.names(name) && stands(stood))
-            };
-            let hidden = check(&texts_before, &texts_after, &decides).err().unwrap_or_default().lines;
-            let hidden = hidden.into_iter().filter(|line| !whole.contains(line));
-            let place = after.as_deref().map_or("the working tree", |commit| &commit[..12]);
-            failures.lines.extend(hidden.map(|line| format!("{line}, in {place}")));
+            let decides = |name: &str| decided_so_far.iter().any(|step| step.still_names(name, &entries_now));
+            let failures = check(&texts_before, &texts_after, &decides).err().unwrap_or_default();
+            let place = after.map_or("the working tree", |commit| &commit[..12]);
+            for line in failures.lines.iter().filter(|line| !whole.contains(line)) {
+                hidden.push(format!("{line}, in {place}"));
+            }
         }
-        failures.into_result().map(|()| false)
+        Ok(hidden)
+    }
+
+    /// The texts of `paths` at the revision, or in the working tree without one, a missing file an empty text.
+    fn texts_at(&self, root: &Path, paths: &[&str], revision: Option<&str>) -> Result<Vec<String>, Failures> {
+        let mut texts = Vec::new();
+        for path in paths {
+            texts.push(text_at(&self.step, root, revision, path)?.unwrap_or_default());
+        }
+        Ok(texts)
+    }
+}
+
+/// Whether the trunk's remote holds `head`.
+fn head_is_landed(step: &str, root: &Path, head: Option<&str>) -> Result<bool, Failures> {
+    let Some(landed) = commit_resolve(step, root, LANDED_REF)? else { return Ok(false) };
+    let Some(head) = head else { return Ok(false) };
+    Ok(merge_base(step, root, &landed, head)? == head)
+}
+
+/// What a step decides, and the dated entries that stood before it.
+struct StepDecisions {
+    decisions: Decisions,
+    entries_before: String,
+}
+
+impl StepDecisions {
+    /// Whether the step names the word and `entries_now`, the tree's, still does: an entry taken out again once it was
+    /// used decides nothing, so the tree has to name the word more often than what stood before the entry did.
+    fn still_names(&self, name: &str, entries_now: &str) -> bool {
+        self.decisions.names(name) && names_count(entries_now, name) > names_count(&self.entries_before, name)
     }
 }
 
@@ -286,12 +335,16 @@ pub fn names(text: &str, name: &str) -> bool {
 }
 
 fn names_count(text: &str, name: &str) -> usize {
-    let identifier = |character: char| character.is_alphanumeric() || character == '_';
-    text.match_indices(name)
-        .filter(|(start, _)| {
-            !text[..*start].ends_with(identifier) && !text[start + name.len()..].starts_with(identifier)
-        })
-        .count()
+    let continues_word = |character: char| character.is_alphanumeric() || character == '_';
+    let mut count = 0;
+    for (start, _) in text.match_indices(name) {
+        let before = &text[..start];
+        let after = &text[start + name.len()..];
+        if !before.ends_with(continues_word) && !after.starts_with(continues_word) {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// What a change adds to the dated Decisions entries, whole ones and lines of one that stood before, and what it takes
@@ -313,7 +366,8 @@ impl Decisions {
 
     /// An entry is a line `- YYYY-MM-DD, ...` with the lines indented under it.
     fn parse(diff: &str) -> Self {
-        let (mut added, mut removed) = (String::new(), String::new());
+        let mut added = String::new();
+        let mut removed = String::new();
         let mut dated = false;
         // Neither the header, whose `+++` is no added line, nor `\ No newline at end of file`.
         let lines = diff.lines().skip_while(|line| !line.starts_with("@@")).skip(1);
@@ -352,7 +406,10 @@ fn dated_entries(text: &str) -> String {
 
 /// Whether a line belongs to a dated entry, `dated` saying whether the line before it does.
 fn entry_continues(line: &str, dated: bool) -> bool {
-    line.strip_prefix("- ").map_or(dated && line.starts_with("  "), date_leads)
+    match line.strip_prefix("- ") {
+        Some(entry) => date_leads(entry),
+        None => dated && line.starts_with("  "),
+    }
 }
 
 /// Whether `text` starts with `YYYY-MM-DD,`.
@@ -367,50 +424,59 @@ fn date_leads(text: &str) -> bool {
 
 // ---------------------------------------------------------------------------------------------------------- budgets
 
-/// Every number of the table whose key is a budget's, by its row's dotted name and its key.
-fn budgets_collect(row: &str, table: &toml::Table, budgets: &mut BTreeMap<(String, String), f64>) {
+/// A budget's place: its row's dotted name and its key.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BudgetPlace {
+    row: String,
+    key: String,
+}
+
+/// Every number of the table whose key is a budget's.
+fn budgets_collect(row: &str, table: &toml::Table, budgets: &mut BTreeMap<BudgetPlace, f64>) {
     for (key, value) in table {
-        let number = value.as_float().or_else(|| value.as_integer().map(|integer| integer as f64));
         if let Some(inner) = value.as_table() {
             let name = if row.is_empty() { key.clone() } else { format!("{row}.{key}") };
             budgets_collect(&name, inner, budgets);
-        } else if let Some(number) = number
-            && (CEILINGS.contains(&key.as_str()) || FLOORS.contains(&key.as_str()))
-        {
-            budgets.insert((row.to_owned(), key.clone()), number);
+            continue;
+        }
+        let is_budget = CEILINGS.contains(&key.as_str()) || FLOORS.contains(&key.as_str());
+        let number = value.as_float().or_else(|| value.as_integer().map(|integer| integer as f64));
+        if is_budget && let Some(number) = number {
+            budgets.insert(BudgetPlace { row: row.to_owned(), key: key.clone() }, number);
         }
     }
 }
 
 /// How `now` loosens the budget `key` that stood at `before`, `None` when it does not.
 fn budget_loosened(key: &str, before: f64, now: Option<f64>) -> Option<String> {
-    let unmeasured = |value: f64| key == UNMEASURED_AT_ZERO && value == 0.0;
-    match now {
-        _ if unmeasured(before) => None,
-        None => Some(format!("dropped, {before} on the parent")),
-        Some(now) if unmeasured(now) => Some(format!("reset from {before} to 0")),
-        Some(now) if FLOORS.contains(&key) => (now < before).then(|| format!("lowered from {before} to {now}")),
-        Some(now) => (now > before).then(|| format!("raised from {before} to {now}")),
+    let is_unmeasured = |value: f64| key == UNMEASURED_AT_ZERO && value == 0.0;
+    if is_unmeasured(before) {
+        return None;
     }
+    let Some(now) = now else { return Some(format!("dropped, {before} on the parent")) };
+    if is_unmeasured(now) {
+        return Some(format!("reset from {before} to 0"));
+    }
+    if FLOORS.contains(&key) {
+        return (now < before).then(|| format!("lowered from {before} to {now}"));
+    }
+    (now > before).then(|| format!("raised from {before} to {now}"))
 }
 
 /// Fails every budget `parent` holds that `now` loosens and `decides` does not name.
 fn budgets_check(parent: &toml::Table, now: &toml::Table, decides: impl Fn(&str) -> bool) -> Failures {
-    let collect = |table| {
-        let mut budgets = BTreeMap::new();
-        budgets_collect("", table, &mut budgets);
-        budgets
-    };
-    let now = collect(now);
+    let mut budgets_before = BTreeMap::new();
+    budgets_collect("", parent, &mut budgets_before);
+    let mut budgets_now = BTreeMap::new();
+    budgets_collect("", now, &mut budgets_now);
     let mut failures = Failures::default();
-    for ((row, key), before) in collect(parent) {
-        let current = now.get(&(row.clone(), key.clone())).copied();
+    for (place, before) in &budgets_before {
+        let BudgetPlace { row, key } = place;
+        let Some(how) = budget_loosened(key, *before, budgets_now.get(place).copied()) else { continue };
         // A table that is itself one row, `[diagnostics]`, is too common a word to name it by.
-        let name = if row.contains('.') { &row } else { &key };
-        if let Some(how) = budget_loosened(&key, before, current)
-            && !decides(name)
-        {
-            failures.push("budgets", &row, format!("{key} {how} without a dated Decisions entry naming {name}"));
+        let name = if row.contains('.') { row } else { key };
+        if !decides(name) {
+            failures.push("budgets", row, format!("{key} {how} without a dated Decisions entry naming {name}"));
         }
     }
     failures
@@ -431,8 +497,9 @@ pub fn budgets_run(arguments: &[String]) -> Result<(), Failures> {
 
 fn budgets_change_check(change: &Change, root: &Path) -> Result<bool, Failures> {
     change.check(root, &[BUDGETS_PATH], |before, after, decides| {
-        let [before, after] = [before, after].map(|texts| toml_parse(BUDGETS_PATH, &texts[0]));
-        budgets_check(&before?, &after?, decides).into_result()
+        let before = toml_parse(BUDGETS_PATH, &before[0])?;
+        let after = toml_parse(BUDGETS_PATH, &after[0])?;
+        budgets_check(&before, &after, decides).into_result()
     })
 }
 

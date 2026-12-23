@@ -54,17 +54,14 @@ struct Shared {
 
 impl Shared {
     fn of_process(runner: &Path) -> Result<Self, String> {
+        let xtask = std::env::current_exe().map_err(|error| format!("the xtask executable has no path: {error}"))?;
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let valgrind = std::env::split_paths(&path).map(|directory| directory.join("valgrind"));
-        Ok(Self {
-            xtask: std::env::current_exe().map_err(|error| format!("the xtask executable has no path: {error}"))?,
-            valgrind: valgrind.into_iter().find(|file| file.is_file()).ok_or("valgrind is not on PATH")?,
-            runner: runner.to_path_buf(),
-            inputs: RUN_TIME_INPUTS.into(),
-            options: std::env::vars_os()
-                .filter(|(name, _)| name.as_encoded_bytes().starts_with(OPTION_PREFIX.as_bytes()))
-                .collect(),
-        })
+        let mut places = std::env::split_paths(&path).map(|directory| directory.join("valgrind"));
+        let valgrind = places.find(|file| file.is_file()).ok_or("valgrind is not on PATH")?;
+        let options = std::env::vars_os()
+            .filter(|(name, _)| name.as_encoded_bytes().starts_with(OPTION_PREFIX.as_bytes()))
+            .collect();
+        Ok(Self { xtask, valgrind, runner: runner.to_path_buf(), inputs: RUN_TIME_INPUTS.into(), options })
     }
 
     /// Of valgrind its version and where it is installed, which in Nix's store names one build of it.
@@ -94,9 +91,11 @@ impl Shared {
 
 /// Builds the gate benches and counts each of `benches`.
 pub fn counts_measure(benches: &[&RowBench], runner: &Path) -> Result<Counts, String> {
+    let gates: BTreeSet<String> = benches.iter().map(|bench| bench.gate_bench()).collect();
     let mut executables = BTreeMap::new();
-    for gate in benches.iter().map(|bench| bench.gate_bench()).collect::<BTreeSet<_>>() {
-        executables.insert(gate.clone(), executable_build(&gate));
+    for gate in gates {
+        let executable = executable_build(&gate);
+        executables.insert(gate, executable);
     }
     let shared = Shared::of_process(runner)?;
     let kept_path = target_directory().join(KEPT_FILE);
@@ -113,30 +112,31 @@ fn counts_take(
     kept_path: &Path,
     count: impl Fn(&Job) -> Counted + Sync,
 ) -> Result<Counts, String> {
-    let mut by_id = BTreeMap::new();
     let common = shared.hash()?;
+    let mut kept = kept_read(kept_path);
+    let mut counts = Counts::default();
     let mut jobs = Vec::new();
     // Two rows may name one bench, and two runs of it at once would share a summary.
-    let named: BTreeMap<String, &RowBench> = benches.iter().map(|bench| (bench_id(bench), *bench)).collect();
-    for (id, bench) in named {
-        let built = executables[&bench.gate_bench()].as_ref().map_err(String::clone);
-        match built.and_then(|executable| Ok((executable, key(&id, executable, common)?))) {
-            Ok((executable, key)) => jobs.push(Job { bench, id, executable, key }),
+    let benches_by_id: BTreeMap<String, &RowBench> = benches.iter().map(|bench| (bench_id(bench), *bench)).collect();
+    for (id, bench) in benches_by_id {
+        let job = match job_prepare(&id, bench, &executables[&bench.gate_bench()], common) {
+            Ok(job) => job,
             Err(reason) => {
-                by_id.insert(id, Err(reason));
+                counts.by_id.insert(id, Err(reason));
+                continue;
             }
+        };
+        match kept.get(&id) {
+            Some((key, count)) if *key == job.key => {
+                counts.by_id.insert(id, Ok(*count));
+                counts.reused += 1;
+            }
+            _ => jobs.push(job),
         }
     }
-    let mut kept = kept_read(kept_path);
-    let built = jobs.len();
-    jobs.retain(|job| match kept.get(&job.id) {
-        Some((key, count)) if *key == job.key => {
-            by_id.insert(job.id.clone(), Ok(*count));
-            false
-        }
-        _ => true,
-    });
-    let reused = built - jobs.len();
+    if jobs.is_empty() {
+        return Ok(counts);
+    }
     let measured = parallel_map(&jobs, jobs_at_once(), |job| {
         let counted = count(job)?;
         if shared.hash()? != common || key(&job.id, job.executable, common)? != job.key {
@@ -144,16 +144,26 @@ fn counts_take(
         }
         Ok(counted)
     });
-    for (job, counted) in jobs.iter().zip(measured) {
+    for (job, counted) in jobs.into_iter().zip(measured) {
         if let Ok(count) = counted {
-            kept.insert(job.id.clone(), (job.key.clone(), count));
+            kept.insert(job.id.clone(), (job.key, count));
         }
-        by_id.insert(job.id.clone(), counted);
+        counts.by_id.insert(job.id, counted);
     }
-    if !jobs.is_empty() {
-        kept_write(kept_path, &kept)?;
-    }
-    Ok(Counts { by_id, reused })
+    kept_write(kept_path, &kept)?;
+    Ok(counts)
+}
+
+/// The job of a bench whose gate `built` holds, or why it has none.
+fn job_prepare<'a>(
+    id: &str,
+    bench: &'a RowBench,
+    built: &'a Result<PathBuf, String>,
+    common: u128,
+) -> Result<Job<'a>, String> {
+    let executable = built.as_ref().map_err(String::clone)?;
+    let key = key(id, executable, common)?;
+    Ok(Job { bench, id: id.to_owned(), executable, key })
 }
 
 /// The bench's name in gungraun's filter, `<file>_ir::<file>::input::<input>`.
@@ -193,12 +203,15 @@ fn parallel_map<Item: Sync, Output: Send>(
 /// Builds `benches/<gate>.rs` and returns its executable.
 fn executable_build(gate: &str) -> Result<PathBuf, String> {
     let messages = cargo_run(&["bench", "--locked", "--bench", gate, "--no-run", "--message-format", "json"])?;
-    let executable = messages
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|message| message["target"]["name"] == gate)
-        .find_map(|message| message["executable"].as_str().map(PathBuf::from));
-    executable.ok_or_else(|| format!("cargo bench names no executable of {gate}"))
+    for line in messages.lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if message["target"]["name"] == gate
+            && let Some(executable) = message["executable"].as_str()
+        {
+            return Ok(PathBuf::from(executable));
+        }
+    }
+    Err(format!("cargo bench names no executable of {gate}"))
 }
 
 /// Adds the part and its length, so that two lists of parts never hash alike by running together.
@@ -233,22 +246,19 @@ fn files_list(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> 
 /// at each change. gungraun hands `LD_*` on to the bench, whose stack they move, and LLVM's count follows its addresses,
 /// so none is passed.
 fn gungraun_run(job: &Job, runner: &Path) -> Counted {
-    let gate = job.bench.gate_bench();
     let home = std::path::absolute(target_directory().join("gungraun")).map_err(|error| error.to_string())?;
-    let input = format!("input.{}", job.bench.input);
-    let summary = home.join(BENCH_PACKAGE).join(gate).join(&job.bench.file).join(input).join("summary.json");
-    let failure = |error| format!("{}: {error}", summary.display());
-    match fs::remove_file(&summary) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(failure(error)),
-        _ => {}
+    let bench_directory = home.join(BENCH_PACKAGE).join(job.bench.gate_bench()).join(&job.bench.file);
+    let summary = bench_directory.join(format!("input.{}", job.bench.input)).join("summary.json");
+    // One left by an earlier run must not be read as this one's.
+    if let Err(error) = fs::remove_file(&summary)
+        && error.kind() != ErrorKind::NotFound
+    {
+        return Err(format!("{}: {error}", summary.display()));
     }
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let directories = runner.parent().map(Path::to_path_buf).into_iter().chain(std::env::split_paths(&inherited));
-    let path = std::env::join_paths(directories).map_err(|error| error.to_string())?;
     let run = Command::new(job.executable)
         .args(["--bench", "--save-summary=json", &job.id])
-        .env("PATH", path)
+        .env("PATH", path_with_runner(runner)?)
         .env_remove("LD_LIBRARY_PATH")
         .env_remove("LD_PRELOAD")
         .env("GUNGRAUN_HOME", &home)
@@ -261,28 +271,44 @@ fn gungraun_run(job: &Job, runner: &Path) -> Counted {
         let reason = stderr.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or("no output");
         return Err(format!("{} failed: {reason}", job.id));
     }
-    let text = fs::read_to_string(&summary).map_err(failure)?;
-    let summary_json: serde_json::Value =
-        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", summary.display()))?;
-    summary_json["profiles"]
-        .as_array()
-        .and_then(|profiles| profiles.iter().find(|profile| profile["tool"] == "Callgrind"))
-        .and_then(|profile| profile["data"]["total"]["metrics"]["Ir"]["values"]["new"].as_u64())
-        .ok_or_else(|| format!("{} holds no callgrind Ir", summary.display()))
+    summary_count(&summary)
+}
+
+/// `PATH` with the runner's directory first.
+fn path_with_runner(runner: &Path) -> Result<OsString, String> {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let mut directories: Vec<PathBuf> = runner.parent().map(Path::to_path_buf).into_iter().collect();
+    directories.extend(std::env::split_paths(&inherited));
+    std::env::join_paths(directories).map_err(|error| error.to_string())
+}
+
+/// The callgrind `Ir` of a gungraun summary.
+fn summary_count(path: &Path) -> Counted {
+    let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let summary: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut profiles = summary["profiles"].as_array().into_iter().flatten();
+    let callgrind = profiles.find(|profile| profile["tool"] == "Callgrind");
+    let count = callgrind.and_then(|profile| profile["data"]["total"]["metrics"]["Ir"]["values"]["new"].as_u64());
+    count.ok_or_else(|| format!("{} holds no callgrind Ir", path.display()))
 }
 
 /// The kept counts, none when the file is missing or is not what `kept_write` writes: they are then measured.
 fn kept_read(path: &Path) -> BTreeMap<String, (String, u64)> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .and_then(kept_parse)
-        .unwrap_or_default()
+    let Ok(text) = fs::read_to_string(path) else { return BTreeMap::new() };
+    kept_parse(&text).unwrap_or_default()
 }
 
-fn kept_parse(value: serde_json::Value) -> Option<BTreeMap<String, (String, u64)>> {
-    let entries = value.as_object()?.iter();
-    entries.map(|(id, entry)| Some((id.clone(), (entry[0].as_str()?.to_owned(), entry[1].as_u64()?)))).collect()
+/// Each count and the key it was taken under, by bench id.
+fn kept_parse(text: &str) -> Option<BTreeMap<String, (String, u64)>> {
+    let entries: serde_json::Value = serde_json::from_str(text).ok()?;
+    let mut kept = BTreeMap::new();
+    for (id, entry) in entries.as_object()? {
+        let key = entry[0].as_str()?.to_owned();
+        let count = entry[1].as_u64()?;
+        kept.insert(id.clone(), (key, count));
+    }
+    Some(kept)
 }
 
 /// Writes the counts beside the file and renames them onto it, so no run reads half of them.

@@ -22,8 +22,8 @@ use std::process::{Command, ExitCode};
 use crate::change::{Change, Decisions, file_at, git};
 use crate::ci::{ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT, environment_enter, stderr_lines_last};
 use crate::trace::{
-    Arguments, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names,
-    rust_files, target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
+    Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names, rust_files,
+    target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
 };
 use crate::{Failures, ListedTest, file_read, requirements_listed_tests, target_directory, toml_parse};
 
@@ -52,14 +52,17 @@ pub fn tier_filter<Item>(
     items: Vec<Item>,
     test: impl Fn(&Item) -> &TestFunction,
 ) -> (Vec<Item>, usize) {
-    let before = items.len();
-    let judges = |full: bool| match tests {
-        Tests::Of(mode) => mode == Mode::Full || !full,
-        Tests::FullTier => full,
+    let is_judged = |item: &Item| {
+        let in_full_tier = target_is_full(targets, &test(item).target);
+        match tests {
+            Tests::Of(Mode::Full) => true,
+            Tests::Of(Mode::Fast) => !in_full_tier,
+            Tests::FullTier => in_full_tier,
+        }
     };
-    let kept: Vec<Item> =
-        items.into_iter().filter(|item| judges(target_is_full(targets, &test(item).target))).collect();
-    let left_out = before - kept.len();
+    let found = items.len();
+    let kept: Vec<Item> = items.into_iter().filter(is_judged).collect();
+    let left_out = found - kept.len();
     (kept, left_out)
 }
 
@@ -74,11 +77,15 @@ pub fn regressions_select(
 ) -> Vec<(String, TestFunction)> {
     let mut selected = Vec::new();
     for test in listed.iter().filter(|test| failing.contains(&test.id)) {
-        match listed_function(targets, test) {
-            Ok(function) => {
-                selected.extend(parent_function(&function, parent).map(|function| (test.id.clone(), function)));
+        let function = match listed_function(targets, test) {
+            Ok(function) => function,
+            Err(message) => {
+                failures.push("parent", &test.id, message);
+                continue;
             }
-            Err(message) => failures.push("parent", &test.id, message),
+        };
+        if let Some(function) = parent_function(&function, parent) {
+            selected.push((test.id.clone(), function));
         }
     }
     selected
@@ -106,13 +113,15 @@ pub fn tests_added(
 ) -> Vec<TestFunction> {
     let parent_names: BTreeSet<(&str, &str)> = parent.keys().map(|test| (test.target.as_str(), leaf(test))).collect();
     let parent_bodies: BTreeSet<&String> = parent.values().collect();
-    change
-        .iter()
-        .filter(|(test, body)| {
-            !parent_names.contains(&(test.target.as_str(), leaf(test))) && !parent_bodies.contains(body)
-        })
-        .map(|(test, _)| test.clone())
-        .collect()
+    let mut added = Vec::new();
+    for (test, body) in change {
+        let body_is_known = parent_bodies.contains(body);
+        let name_is_known = parent_names.contains(&(test.target.as_str(), leaf(test)));
+        if !body_is_known && !name_is_known {
+            added.push(test.clone());
+        }
+    }
+    added
 }
 
 /// Whether a changed path lies under a source root, outside `tests/`.
@@ -164,15 +173,17 @@ pub fn vacuous_push(
 /// what it writes to the console itself, a `ci: skip` line, stands between its name and its result.
 pub fn results_read(stdout: &str) -> BTreeMap<String, bool> {
     let mut results = BTreeMap::new();
-    let mut open = None;
+    let mut running = None;
     for line in stdout.lines() {
-        let started = line.strip_prefix("test ").and_then(|rest| rest.split_once(" ... "));
-        let result = started.map_or(line, |(_, result)| result);
-        if let Some((name, _)) = started {
-            open = Some(name.strip_suffix(" - should panic").unwrap_or(name));
+        let mut result = line;
+        if let Some((name, rest)) = line.strip_prefix("test ").and_then(|test| test.split_once(" ... ")) {
+            running = Some(name.strip_suffix(" - should panic").unwrap_or(name));
+            result = rest;
         }
-        if matches!(result, "ok" | "FAILED") {
-            results.extend(open.take().map(|name| (name.to_owned(), result == "ok")));
+        if matches!(result, "ok" | "FAILED")
+            && let Some(name) = running.take()
+        {
+            results.insert(name.to_owned(), result == "ok");
         }
     }
     results
@@ -186,68 +197,78 @@ fn parent_tests(root: &Path, parent: &str) -> Result<BTreeMap<TestFunction, Stri
     let manifest = toml_parse(MANIFEST_PATH, &manifest)?;
     let targets = test_targets_parse(&manifest).unwrap_or_default();
     let listing = git("parent", &["ls-tree", "-r", "--name-only", "-z", parent, "--", TESTS_PATH], root)?;
-    let paths: Vec<String> = listing.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
-    Ok(tests_found(
-        &targets,
-        &rust_files(&paths, |path| git("parent", &["show", &format!("{parent}:{path}")], root).ok()),
-    ))
+    let paths = listed_paths(&listing);
+    let text_of = |path: &str| git("parent", &["show", &format!("{parent}:{path}")], root).ok();
+    Ok(tests_found(&targets, &rust_files(&paths, text_of)))
+}
+
+/// The paths of git's output under `-z`.
+fn listed_paths(listing: &str) -> Vec<String> {
+    listing.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect()
 }
 
 /// The paths the change touches against the parent: tracked files that differ from it and untracked ones.
 fn changed_paths(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
     let tracked = git("parent", &["diff", "--name-only", "-z", parent], root)?;
     let untracked = git("parent", &["ls-files", "--others", "--exclude-standard", "-z"], root)?;
-    Ok(tracked.split('\0').chain(untracked.split('\0')).filter(|path| !path.is_empty()).map(str::to_owned).collect())
+    Ok([listed_paths(&tracked), listed_paths(&untracked)].concat())
 }
 
 /// Checks the parent out at `target/parent` of the root, adding the worktree or resetting the one there.
 fn worktree_prepare(root: &Path, parent: &str) -> Result<PathBuf, Failures> {
     let worktree = root.join(WORKTREE_PATH);
-    let registered = worktree.join(".git").is_file()
-        && git("parent", &["rev-parse", "--show-toplevel"], &worktree)
-            .ok()
-            .zip(fs::canonicalize(&worktree).ok())
-            .is_some_and(|(top, path)| Path::new(top.trim()) == path);
-    if registered {
+    if worktree_is_registered(&worktree) {
         git("parent", &["checkout", "--quiet", "--force", "--detach", parent], &worktree)?;
         git("parent", &["clean", "--quiet", "-fdx"], &worktree)?;
-    } else {
-        if worktree.exists() {
-            fs::remove_dir_all(&worktree).map_err(|error| Failures::one("parent", WORKTREE_PATH, error))?;
-        }
-        git("parent", &["worktree", "prune"], root)?;
-        git("parent", &["worktree", "add", "--quiet", "--force", "--detach", WORKTREE_PATH, parent], root)?;
+        return Ok(worktree);
     }
+    if worktree.exists() {
+        fs::remove_dir_all(&worktree).map_err(|error| Failures::one("parent", WORKTREE_PATH, error))?;
+    }
+    git("parent", &["worktree", "prune"], root)?;
+    git("parent", &["worktree", "add", "--quiet", "--force", "--detach", WORKTREE_PATH, parent], root)?;
     Ok(worktree)
+}
+
+/// Whether git takes the directory for a worktree of its own, and not for a part of the checkout around it.
+fn worktree_is_registered(worktree: &Path) -> bool {
+    if !worktree.join(".git").is_file() {
+        return false;
+    }
+    let Ok(top) = git("parent", &["rev-parse", "--show-toplevel"], worktree) else { return false };
+    let Ok(path) = fs::canonicalize(worktree) else { return false };
+    Path::new(top.trim()) == path
 }
 
 /// Lays the change's `tests/` and test targets over the parent's tree, so its tests run against the parent's code.
 fn change_tests_overlay(root: &Path, worktree: &Path, paths: &[String]) -> Result<(), Failures> {
-    let io = |path: &Path| {
-        let location = path.display().to_string();
-        move |error| Failures::one("parent", location, error)
-    };
     let tests = worktree.join(TESTS_PATH);
     if tests.exists() {
-        fs::remove_dir_all(&tests).map_err(io(&tests))?;
+        fs::remove_dir_all(&tests).map_err(|error| path_failure(&tests, &error))?;
     }
     for path in paths {
         let destination = worktree.join(path);
         if let Some(directory) = destination.parent() {
-            fs::create_dir_all(directory).map_err(io(directory))?;
+            fs::create_dir_all(directory).map_err(|error| path_failure(directory, &error))?;
         }
-        fs::copy(root.join(path), &destination).map_err(io(&destination))?;
+        fs::copy(root.join(path), &destination).map_err(|error| path_failure(&destination, &error))?;
     }
-    let change_manifest = root.join(MANIFEST_PATH);
-    let change_text = fs::read_to_string(&change_manifest).map_err(io(&change_manifest))?;
-    let change = toml_parse(MANIFEST_PATH, &change_text)?;
-    let parent_manifest = worktree.join(MANIFEST_PATH);
-    let text = fs::read_to_string(&parent_manifest).map_err(io(&parent_manifest))?;
-    let mut manifest = toml_parse(MANIFEST_PATH, &text)?;
-    if let Some(targets) = change.get("test") {
-        manifest.insert("test".to_owned(), targets.clone());
+    let change_manifest = manifest_read(&root.join(MANIFEST_PATH))?;
+    let parent_path = worktree.join(MANIFEST_PATH);
+    let mut parent_manifest = manifest_read(&parent_path)?;
+    if let Some(targets) = change_manifest.get("test") {
+        parent_manifest.insert("test".to_owned(), targets.clone());
     }
-    fs::write(&parent_manifest, manifest.to_string()).map_err(io(&parent_manifest))
+    fs::write(&parent_path, parent_manifest.to_string()).map_err(|error| path_failure(&parent_path, &error))
+}
+
+fn manifest_read(path: &Path) -> Result<toml::Table, Failures> {
+    let text = fs::read_to_string(path).map_err(|error| path_failure(path, &error))?;
+    toml_parse(MANIFEST_PATH, &text)
+}
+
+fn path_failure(path: &Path, error: &std::io::Error) -> Failures {
+    Failures::one("parent", path.display(), error)
 }
 
 /// How long the tests of a target may take together, and one alone.
@@ -274,13 +295,17 @@ impl Cargo<'_> {
         self.output(Command::new("cargo").args(arguments))
     }
 
-    /// `cargo` running built tests, killed with every process it started past the limit: a test that hangs on the
-    /// change may hang here too. `None` when it was.
-    fn run_limited(&self, limit: &str, arguments: &[&str]) -> Result<Option<std::process::Output>, Failures> {
-        let output =
-            self.output(Command::new("timeout").args(["--kill-after", "10s", limit, "cargo"]).args(arguments))?;
+    /// The standard output of `cargo` running built tests, killed with every process it started past the limit: a test
+    /// that hangs on the change may hang here too. `None` when it was.
+    fn run_limited(&self, limit: &str, arguments: &[&str]) -> Result<Option<String>, Failures> {
+        let mut command = Command::new("timeout");
+        command.args(["--kill-after", "10s", limit, "cargo"]).args(arguments);
+        let output = self.output(&mut command)?;
         // `timeout`'s own codes, the second when it had to kill; cargo ends with 101 whatever ended the test.
-        Ok(Some(output).filter(|output| !matches!(output.status.code(), None | Some(124 | 137))))
+        if matches!(output.status.code(), None | Some(124 | 137)) {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
     }
 
     fn output(&self, command: &mut Command) -> Result<std::process::Output, Failures> {
@@ -297,9 +322,14 @@ impl Cargo<'_> {
     }
 
     fn nya_build(&self, packages: &[&str]) -> Result<PathBuf, Failures> {
-        let (flags, profile): (&[&str], _) =
-            if self.mode == Mode::Full { (&["--release"], "release") } else { (&[], "debug") };
-        let output = self.run(&[&["build", "--bin", "nya"], flags, packages].concat())?;
+        let mut arguments = vec!["build", "--bin", "nya"];
+        let mut profile = "debug";
+        if self.mode == Mode::Full {
+            arguments.push("--release");
+            profile = "release";
+        }
+        arguments.extend(packages);
+        let output = self.run(&arguments)?;
         if output.status.success() {
             return Ok(self.target.join(profile).join("nya"));
         }
@@ -321,53 +351,78 @@ impl Cargo<'_> {
         overlaid: bool,
         failures: &mut Failures,
     ) -> Result<BTreeSet<TestFunction>, Failures> {
-        let [together, alone] = self.limits;
-        let mut groups: BTreeMap<&str, Vec<&TestFunction>> = BTreeMap::new();
+        let mut tests_by_target: BTreeMap<&str, Vec<&TestFunction>> = BTreeMap::new();
         for test in tests {
-            groups.entry(test.target.as_str()).or_default().push(test);
+            tests_by_target.entry(test.target.as_str()).or_default().push(test);
         }
         let mut passed = BTreeSet::new();
-        for (target, tests) in groups {
-            let mut arguments = vec!["test", "--package", "nya-tests", "--test", target];
-            if self.shuttle || self.mode == Mode::Full && target_is_full(targets, target) {
-                arguments.push("--release");
+        for (target, tests) in tests_by_target {
+            let in_release = self.shuttle || self.mode == Mode::Full && target_is_full(targets, target);
+            passed.extend(self.target_tests_run(target, &tests, in_release, overlaid, failures)?);
+        }
+        Ok(passed)
+    }
+
+    /// The tests of one target that passed.
+    fn target_tests_run(
+        &self,
+        target: &str,
+        tests: &[&TestFunction],
+        in_release: bool,
+        overlaid: bool,
+        failures: &mut Failures,
+    ) -> Result<Vec<TestFunction>, Failures> {
+        let mut command = vec!["test", "--package", "nya-tests", "--test", target];
+        if in_release {
+            command.push("--release");
+        }
+        let build = self.run(&[command.as_slice(), &["--no-run"]].concat())?;
+        if !build.status.success() {
+            if !overlaid {
+                failures.push("parent", target, "does not build on the parent, so no regression shows");
+                failures.lines.extend(stderr_lines_last("parent", &String::from_utf8_lossy(&build.stderr)));
             }
-            let built = self.run(&[arguments.as_slice(), &["--no-run"]].concat())?;
-            if !built.status.success() {
-                if !overlaid {
-                    failures.push("parent", target, "does not build on the parent, so no regression shows");
-                    failures.lines.extend(stderr_lines_last("parent", &String::from_utf8_lossy(&built.stderr)));
-                }
-                continue;
+            return Ok(Vec::new());
+        }
+        command.extend(["--", "--exact"]);
+        if self.alone.iter().any(|name| name == target) {
+            command.extend(["--test-threads", "1"]);
+        }
+        let names: Vec<&str> = tests.iter().map(|test| test.name.as_str()).collect();
+        let [together_limit, _] = self.limits;
+        let stdout = self.run_limited(together_limit, &[command.as_slice(), &names].concat())?;
+        let mut results = results_read(&stdout.unwrap_or_default());
+        let mut passed = Vec::new();
+        for test in tests {
+            if !results.contains_key(&test.name) {
+                results.extend(self.test_run_alone(test, &command, overlaid, failures)?);
             }
-            arguments.extend(["--", "--exact"]);
-            if self.alone.iter().any(|name| name == target) {
-                arguments.extend(["--test-threads", "1"]);
-            }
-            let stdout_of = |limit, names: &[&str]| -> Result<Option<String>, Failures> {
-                let output = self.run_limited(limit, &[arguments.as_slice(), names].concat())?;
-                Ok(output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()))
-            };
-            let names: Vec<&str> = tests.iter().map(|test| test.name.as_str()).collect();
-            let mut results = results_read(&stdout_of(together, &names)?.unwrap_or_default());
-            for test in tests {
-                if !results.contains_key(&test.name) {
-                    let Some(stdout) = stdout_of(alone, &[&test.name])? else {
-                        failures.push("parent", test, format!("did not end within {alone} on {}", self.tree));
-                        continue;
-                    };
-                    results.extend(results_read(&stdout));
-                    let ended = stdout.lines().any(|line| line.starts_with("test result: "));
-                    if ended && !overlaid && !results.contains_key(&test.name) {
-                        failures.push("parent", test, "has no result on the parent, so no regression shows");
-                    }
-                }
-                if results.get(&test.name) == Some(&true) {
-                    passed.insert(test.clone());
-                }
+            if results.get(&test.name) == Some(&true) {
+                passed.push((*test).clone());
             }
         }
         Ok(passed)
+    }
+
+    /// The results of running one test by itself, none when it ran out of time.
+    fn test_run_alone(
+        &self,
+        test: &TestFunction,
+        command: &[&str],
+        overlaid: bool,
+        failures: &mut Failures,
+    ) -> Result<BTreeMap<String, bool>, Failures> {
+        let [_, limit] = self.limits;
+        let Some(stdout) = self.run_limited(limit, &[command, &[test.name.as_str()]].concat())? else {
+            failures.push("parent", test, format!("did not end within {limit} on {}", self.tree));
+            return Ok(BTreeMap::new());
+        };
+        let results = results_read(&stdout);
+        let ended = stdout.lines().any(|line| line.starts_with("test result: "));
+        if ended && !overlaid && !results.contains_key(&test.name) {
+            failures.push("parent", test, "has no result on the parent, so no regression shows");
+        }
+        Ok(results)
     }
 }
 
@@ -384,6 +439,21 @@ fn parent_nya_build(parent: &Cargo, change: &Cargo) -> Result<PathBuf, Failures>
     fs::copy(built, &kept).map_err(io)?;
     change.nya_build(&["--package", "nya"])?;
     fs::canonicalize(&kept).map_err(io)
+}
+
+/// The tests a run compares with the parent.
+struct Candidates {
+    /// The listed tests that failed on the change, by id, with their function on the parent.
+    regressions: Vec<(String, TestFunction)>,
+    added: Vec<TestFunction>,
+    /// The functions of the listed shuttle tests.
+    shuttle: BTreeSet<TestFunction>,
+    /// How many another command checks.
+    left_out: usize,
+}
+
+fn commit_short(commit: &str) -> &str {
+    &commit[..commit.len().min(12)]
 }
 
 /// A run's change: its tree, what its tests are and how the run ended them.
@@ -408,84 +478,130 @@ struct Judged<'a> {
 impl Judged<'_> {
     /// Runs the listed tests of the full tier on the change and gives those that failed, by id.
     fn full_tier_failing(&self, change: Cargo, failures: &mut Failures) -> Result<BTreeSet<String>, Failures> {
-        let listed = self.listed.iter().filter(|test| !self.shuttle.contains(&test.id));
-        let tests = listed.filter_map(|test| Some((&test.id, listed_function(self.targets, test).ok()?))).collect();
-        let (tests, _) = tier_filter(Tests::FullTier, self.targets, tests, |(_, test)| test);
+        let mut function_of: BTreeMap<&String, TestFunction> = BTreeMap::new();
+        for test in self.listed.iter().filter(|test| !self.shuttle.contains(&test.id)) {
+            let Ok(function) = listed_function(self.targets, test) else { continue };
+            if target_is_full(self.targets, &function.target) {
+                function_of.insert(&test.id, function);
+            }
+        }
         let nya = change.nya_build(&["--package", "nya"])?;
-        let functions: Vec<&TestFunction> = tests.iter().map(|(_, test)| test).collect();
+        let functions: Vec<&TestFunction> = function_of.values().collect();
         let passed = Cargo { nya: Some(&nya), ..change }.tests_run(&functions, self.targets, true, failures)?;
-        Ok(tests.iter().filter(|(_, test)| !passed.contains(test)).map(|(id, _)| (*id).clone()).collect())
+        let failed = function_of.into_iter().filter(|(_, function)| !passed.contains(function));
+        Ok(failed.map(|(id, _)| id.clone()).collect())
     }
 
     /// Judges the change against the parent commit and gives the report lines that are no failure.
     fn against(&self, parent: &str, failures: &mut Failures) -> Result<Vec<String>, Failures> {
-        let Self { root, target, tests, targets, paths, limits, alone, .. } = *self;
-        let mode = if let Tests::Of(mode) = tests { mode } else { Mode::Fast };
-        let change =
-            Cargo { tree: "the change", directory: root, target, mode, nya: None, limits, alone, shuttle: false };
-        let full_tier_failing;
-        let failing = if tests == Tests::FullTier {
-            full_tier_failing = self.full_tier_failing(change, failures)?;
-            &full_tier_failing
-        } else {
-            self.failing
+        let change = Cargo {
+            tree: "the change",
+            directory: self.root,
+            target: self.target,
+            mode: if let Tests::Of(mode) = self.tests { mode } else { Mode::Fast },
+            nya: None,
+            limits: self.limits,
+            alone: self.alone,
+            shuttle: false,
         };
-        let short = &parent[..parent.len().min(12)];
-        let parent_found = parent_tests(root, parent)?;
-        let regressions = regressions_select(self.listed, failing, targets, &parent_found, failures);
-        let change_found = tests_found(targets, &rust_files(paths, |path| fs::read_to_string(root.join(path)).ok()));
-        let added = tests_added(&change_found, &parent_found);
-        let (mut regressions, regressions_left) = tier_filter(tests, targets, regressions, |(_, test)| test);
-        let (mut added, added_left) = tier_filter(tests, targets, added, |test| test);
-        // The shuttle tests run under `cargo xtask ci full` alone, whatever their target's tier.
-        let shuttle = self.listed.iter().filter(|test| self.shuttle.contains(&test.id));
-        let shuttle: BTreeSet<TestFunction> = shuttle.filter_map(|test| listed_function(targets, test).ok()).collect();
-        let kept = |shuttle: bool| tests == Tests::Of(Mode::Full) || !shuttle;
-        let shuttle_left = added.extract_if(.., |test| !kept(shuttle.contains(test))).count()
-            + regressions.extract_if(.., |(id, _)| !kept(self.shuttle.contains(id))).count();
+        let failing = match self.tests {
+            Tests::Of(_) => self.failing.clone(),
+            Tests::FullTier => self.full_tier_failing(change, failures)?,
+        };
+        let candidates = self.candidates_select(parent, &failing, failures)?;
         let mut lines = Vec::new();
-        let count = regressions_left + added_left + shuttle_left;
-        if count > 0 {
-            let left = match tests {
+        if candidates.left_out > 0 {
+            let left = match self.tests {
                 Tests::Of(_) => "tests of the full tier, which cargo xtask ci full checks",
                 Tests::FullTier => "added tests, which cargo xtask ci checks",
             };
-            lines.push(format!("ci: skip parent {count} {left}"));
+            lines.push(format!("ci: skip parent {} {left}", candidates.left_out));
         }
+        let Candidates { regressions, added, .. } = &candidates;
         if regressions.is_empty() && added.is_empty() {
             return Ok(lines);
         }
 
-        let worktree = worktree_prepare(root, parent)?;
-        let mut on_parent = Cargo { tree: "the parent", directory: &worktree, ..change };
-        let mut checked = regressions.iter().map(|(_, test)| test).chain(&added);
-        let full_tier = checked.any(|test| target_is_full(targets, &test.target));
-        let nya = if full_tier { Some(parent_nya_build(&on_parent, &change)?) } else { None };
-        on_parent.nya = nya.as_deref();
-
-        let on_parent = [on_parent, Cargo { shuttle: true, ..on_parent }];
+        let worktree = worktree_prepare(self.root, parent)?;
+        let on_parent = Cargo { tree: "the parent", directory: &worktree, ..change };
+        let mut functions = regressions.iter().map(|(_, function)| function).chain(added);
+        let needs_nya = functions.any(|function| target_is_full(self.targets, &function.target));
+        let nya = if needs_nya { Some(parent_nya_build(&on_parent, &change)?) } else { None };
+        let on_parent = Cargo { nya: nya.as_deref(), ..on_parent };
+        // In this order: the added tests run in a tree the overlay has changed.
         if !regressions.is_empty() {
-            let mut passed = BTreeSet::new();
-            for cargo in on_parent {
-                let candidates = regressions.iter().filter(|(id, _)| self.shuttle.contains(id) == cargo.shuttle);
-                let candidates: Vec<&TestFunction> = candidates.map(|(_, test)| test).collect();
-                passed.extend(cargo.tests_run(&candidates, targets, false, failures)?);
-            }
-            let decisions = Decisions::between("parent", root, parent, None)?;
-            lines.extend(regressions_push(short, &regressions, &passed, |name| decisions.names(name), failures));
+            lines.extend(self.regressions_judge(parent, regressions, on_parent, failures)?);
         }
         if !added.is_empty() {
-            change_tests_overlay(root, &worktree, paths)?;
-            let mut passed = BTreeSet::new();
-            for cargo in on_parent {
-                let tests: Vec<&TestFunction> =
-                    added.iter().filter(|test| shuttle.contains(test) == cargo.shuttle).collect();
-                passed.extend(cargo.tests_run(&tests, targets, true, failures)?);
-            }
-            let sources = sources_changed(&changed_paths(root, parent)?);
-            lines.extend(vacuous_push(short, &added, &passed, sources, failures));
+            lines.extend(self.added_judge(parent, &candidates, on_parent, failures)?);
         }
         Ok(lines)
+    }
+
+    /// The tests the run compares with the parent.
+    fn candidates_select(
+        &self,
+        parent: &str,
+        failing: &BTreeSet<String>,
+        failures: &mut Failures,
+    ) -> Result<Candidates, Failures> {
+        let Self { root, tests, targets, .. } = *self;
+        let parent_found = parent_tests(root, parent)?;
+        let regressions = regressions_select(self.listed, failing, targets, &parent_found, failures);
+        let change_files = rust_files(self.paths, |path| fs::read_to_string(root.join(path)).ok());
+        let added = tests_added(&tests_found(targets, &change_files), &parent_found);
+        let found = regressions.len() + added.len();
+
+        let (mut regressions, _) = tier_filter(tests, targets, regressions, |(_, function)| function);
+        let (mut added, _) = tier_filter(tests, targets, added, |function| function);
+        let shuttle_tests = self.listed.iter().filter(|test| self.shuttle.contains(&test.id));
+        let shuttle: BTreeSet<TestFunction> =
+            shuttle_tests.filter_map(|test| listed_function(targets, test).ok()).collect();
+        // The shuttle tests run under `cargo xtask ci full` alone, whatever their target's tier.
+        if tests != Tests::Of(Mode::Full) {
+            regressions.retain(|(id, _)| !self.shuttle.contains(id));
+            added.retain(|function| !shuttle.contains(function));
+        }
+        let left_out = found - regressions.len() - added.len();
+        Ok(Candidates { regressions, added, shuttle, left_out })
+    }
+
+    /// Runs the failing tests on the parent's own tree.
+    fn regressions_judge(
+        &self,
+        parent: &str,
+        regressions: &[(String, TestFunction)],
+        on_parent: Cargo,
+        failures: &mut Failures,
+    ) -> Result<Vec<String>, Failures> {
+        let mut passed = BTreeSet::new();
+        for shuttle in [false, true] {
+            let candidates = regressions.iter().filter(|(id, _)| self.shuttle.contains(id) == shuttle);
+            let functions: Vec<&TestFunction> = candidates.map(|(_, function)| function).collect();
+            passed.extend(Cargo { shuttle, ..on_parent }.tests_run(&functions, self.targets, false, failures)?);
+        }
+        let decisions = Decisions::between("parent", self.root, parent, None)?;
+        Ok(regressions_push(commit_short(parent), regressions, &passed, |name| decisions.names(name), failures))
+    }
+
+    /// Runs the added tests over the parent's code.
+    fn added_judge(
+        &self,
+        parent: &str,
+        candidates: &Candidates,
+        on_parent: Cargo,
+        failures: &mut Failures,
+    ) -> Result<Vec<String>, Failures> {
+        let Candidates { added, shuttle: shuttle_tests, .. } = candidates;
+        change_tests_overlay(self.root, on_parent.directory, self.paths)?;
+        let mut passed = BTreeSet::new();
+        for shuttle in [false, true] {
+            let functions: Vec<&TestFunction> =
+                added.iter().filter(|function| shuttle_tests.contains(function) == shuttle).collect();
+            passed.extend(Cargo { shuttle, ..on_parent }.tests_run(&functions, self.targets, true, failures)?);
+        }
+        let sources_changed = sources_changed(&changed_paths(self.root, parent)?);
+        Ok(vacuous_push(commit_short(parent), added, &passed, sources_changed, failures))
     }
 }
 
@@ -494,16 +610,17 @@ impl Judged<'_> {
 pub fn parent_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     let root = Path::new(".");
     let (change, rest) = Change::take("parent", arguments, root)?;
-    let full_tier = rest == ["--tier", "full"];
-    if full_tier && let Some(code) = environment_enter()? {
-        return Ok(code);
-    }
-    let (tests, failing) = if full_tier {
-        (Tests::FullTier, BTreeSet::new())
+    let mut tests = Tests::FullTier;
+    let mut failing = BTreeSet::new();
+    if rest == ["--tier", "full"] {
+        if let Some(code) = environment_enter()? {
+            return Ok(code);
+        }
     } else {
-        let Arguments { mode, failing } = arguments_parse("parent", &rest)?;
-        (Tests::Of(mode), failing)
-    };
+        let run = arguments_parse("parent", &rest)?;
+        tests = Tests::Of(run.mode);
+        failing = run.failing;
+    }
     let Some(parent) = change.parent else {
         line_print("ci: skip parent the change has no parent commit");
         return Ok(ExitCode::SUCCESS);
