@@ -567,9 +567,11 @@ pub(super) fn number_literal(view: &View<'_>, node: NodeIndex) -> Option<(bool, 
 /// Where a string literal at `span` goes wrong, and why.
 pub(super) fn string_problem_text(problem: &StringProblem, span: Span) -> (Span, &'static str) {
     let (offset, length, message) = match *problem {
-        StringProblem::UnknownEscape(offset, length) => {
-            (offset, length, "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`")
-        }
+        StringProblem::UnknownEscape(offset, length) => (
+            offset,
+            length,
+            "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`",
+        ),
         StringProblem::InvalidScalar(offset, length) => (offset, length, "`\\u{...}` takes a Unicode scalar value"),
         StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8"),
     };

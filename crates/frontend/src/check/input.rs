@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, file_broken, declaration_path, type_symbol};
+use super::{
+    CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, declaration_path, file_broken, type_symbol,
+};
 use crate::database::{self as queries, Declaration, declaration_index, declaration_name, name_text};
 use crate::lang::Scalar;
 use crate::layout::{LayoutKind, declarations_held, type_layout};

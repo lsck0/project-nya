@@ -19,7 +19,8 @@ use harness::log::Level;
 
 use crate::check::{self, Db};
 use crate::database::{
-    self as queries, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Program, ScopeTarget, SourceFile,
+    self as queries, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Program, ScopeTarget,
+    SourceFile,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};

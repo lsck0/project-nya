@@ -783,11 +783,8 @@ const CHECK_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -
 
 /// `files`, the first the root, and the checkout's `std/` loaded on `platform`, the simulated file system.
 fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8])]) -> frontend::loader::Loaded {
-    let std = [
-        ("/toolchain/std/core.nl", STD_CORE),
-        ("/toolchain/std/io.nl", STD_IO),
-        ("/toolchain/std/meta.nl", STD_META),
-    ];
+    let std =
+        [("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/io.nl", STD_IO), ("/toolchain/std/meta.nl", STD_META)];
     for &(path, bytes) in files.iter().chain(&std) {
         if platform.files.write(Path::new(path), bytes).is_err() {
             panic!("the simulated file system refused {path}");

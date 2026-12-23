@@ -51,9 +51,8 @@ pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
-    Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
-    import_scope, needs_ahead_build, needs_too_long_build, scope_diagnostics_build, scope_path_diagnostics,
-    scope_paths_build,
+    Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build, import_scope,
+    needs_ahead_build, needs_too_long_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
 };
 pub(crate) use signatures::signature_build;
 pub use signatures::{

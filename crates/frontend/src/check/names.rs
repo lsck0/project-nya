@@ -178,9 +178,8 @@ impl Found {
             }
             Self::Private(declaration) => {
                 let scope = scope_name(db, declaration.file(db));
-                let mut error =
-                    Diagnostic::error(Code::NameUnknown, format!("`{name}` is not `pub` in `{scope}`"))
-                        .with_primary(span, "seen only inside its scope");
+                let mut error = Diagnostic::error(Code::NameUnknown, format!("`{name}` is not `pub` in `{scope}`"))
+                    .with_primary(span, "seen only inside its scope");
                 if let Some(declared) = declaration_name_span(db, *declaration) {
                     error = error.with_secondary(declared, "declared here without `pub`");
                 }

@@ -370,8 +370,7 @@ impl<'checker> BodyChecker<'checker> {
         }
         if let Some(value) = value {
             if target.is_loop {
-                let message =
-                    "a `break` hands a value only to a labelled block, `block:name { ... }`".to_owned();
+                let message = "a `break` hands a value only to a labelled block, `block:name { ... }`".to_owned();
                 self.error(Code::JumpInvalid, message, self.view.token_span(value), "a loop has no value");
                 self.expression_check(value, None);
                 // The value the loop lacks is this error, so the loop's place does not miss it too, R-380.
