@@ -39,6 +39,23 @@ fn conversion_is_declared_by_a_scope_owning_one_of_its_types() {
 }
 
 #[test]
+fn a_boolean_literal_converts_into_b8_and_a_value_of_b8_does_not() {
+    let platform = platform_with_std(Seed(0));
+    let literals = b"scope main;\n\nconst set := fn() -> b8 {\n    let on: b8 = b8.(true);\n    \
+        let off: b8 = b8.((false));\n    return on != off;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, literals);
+    assert_eq!((code, diagnostics.len()), (0, 0), "an untyped boolean is typed as b8: {diagnostics:?}");
+    let value = b"scope main;\n\nconst same := fn(is_set: b8) -> b8 {\n    return b8.(is_set);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, value);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "std/core declares no b8.(b8)");
+    let number = b"scope main;\n\nconst one := fn() -> u32 {\n    return u32.(true);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, number);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "std/core declares no u32.(b8)");
+}
+
+#[test]
 fn scalar_conversion_operator_widens_only() {
     let platform = platform_with_std(Seed(0));
     let core_path = Path::new(STD_PATH).join("core.nl");

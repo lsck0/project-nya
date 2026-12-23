@@ -507,6 +507,10 @@ impl<'checker> BodyChecker<'checker> {
         if self.is_literal(value) {
             return self.literal_check(value, Some(target));
         }
+        // `b8.(true)` is the untyped boolean typed as `b8`, R-115.
+        if target.as_scalar() == Some(Scalar::B8) && self.view.kind(self.unwrapped(value)) == NodeKind::Boolean {
+            return self.expression_check(value, Some(target));
+        }
         let checked = self.expression_check(value, None);
         let source = self.type_of(checked);
         if target.is_error() || source.is_error() {
