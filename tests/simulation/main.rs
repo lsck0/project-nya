@@ -690,6 +690,79 @@ fn check_schedules() {
     failed_reads_assert(&test, failed);
 }
 
+const FOLD_SOURCE: &str = "scope main;\n\nconst ops := scope \"ops\";\n\n\
+    const clean := fn(left: u64, right: u64) -> b8 {\n    return left + right * 2 < left <+> 1;\n};\n\n\
+    const mixed := fn(left: u64, right: u64) -> b8 {\n    return left & right == 0;\n};\n";
+const FOLD_LIBRARY: &str = "scope ops;\n\n@precedence(.add)\n\
+    pub const (_ <+> _) := fn(left: u64, right: u64) -> u64 {\n    return left;\n};\n";
+
+/// A program with an operator of its own library, beside the checkout's `std/`, on `platform`.
+fn fold_write(platform: Platform) -> Platform {
+    let platform = std_write(platform);
+    for (path, text) in [(ROOT_PATH, FOLD_SOURCE), ("/project/ops.nl", FOLD_LIBRARY)] {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the file system writes");
+    }
+    platform
+}
+
+/// Per file under one seed's schedule: its path, its load's and its fold's diagnostics by code and position, and each
+/// chain's tree; or the crash.
+fn fold_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let executor = SimulatedExecutor::new(schedule);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+        let database = &loaded.database;
+        let mut lines = Vec::new();
+        for loaded_file in &loaded.files {
+            let file = loaded_file.file;
+            let mut line = format!("{}", database.path(file).display());
+            for diagnostic in loaded.diagnostics(file).iter().chain(&database.file_fold_diagnostics(file)) {
+                let start = diagnostic.primary().map_or(0, |label| label.span.start);
+                line.push_str(&format!(" | {} {start}", diagnostic.code));
+            }
+            for &declaration in &database.file_summary(file).declarations {
+                let Some(syntax) = database.declaration_syntax(declaration) else { continue };
+                let folded = database.expression_fold(declaration);
+                for root in folded.chains.iter().filter_map(|chain| chain.root) {
+                    line.push_str(&format!(" | {}", folded.text(&syntax, root)));
+                }
+            }
+            lines.push(line);
+        }
+        lines
+    }));
+    outcome.map_err(|_| format!("the fold crashed under schedule {schedule:?}"))
+}
+
+/// The fold over `std/` and a program under seeded schedules gives one outcome; under the standard faults it never
+/// crashes, and a program one of whose files failed to read gets no fold error but the one its own text holds, R-380.
+#[test]
+fn fold_schedules() {
+    let reference_platform = fold_write(Platform::simulated(Seed(0), Faults::NONE));
+    let reference = fold_outcome(&reference_platform, Seed(0)).expect("the fault-free fold runs");
+    let root = &reference[0];
+    assert!(root.contains("(left + (right * 2)) < (left <+> 1)"), "the library's operator folds: {root}");
+    assert_eq!(root.matches(" | N").count(), 1, "`&` beside `==` is one error: {root}");
+    let test = SeededTest::new("simulation", "fold_schedules", 100);
+    seeded_run(&test, |seed| {
+        if fold_outcome(&reference_platform, seed)? != reference {
+            return Err(format!("the fold differs under schedule {seed:?}"));
+        }
+        let outcome = fold_outcome(&fold_write(Platform::simulated(seed, Faults::STANDARD)), seed)?;
+        if !outcome.iter().any(|line| line.contains(&Code::ReadFailed.to_string())) {
+            return Ok(());
+        }
+        for line in &outcome {
+            let precedence = [Code::OperatorUnknown, Code::PrecedenceInvalid, Code::ChainInvalid];
+            if precedence.iter().any(|code| line.contains(&code.to_string())) {
+                return Err(format!("a failed read gives a fold error of its own under {seed:?}: {line}"));
+            }
+        }
+        Ok(())
+    });
+}
+
 /// Seeded modules of hello's shape: each function writes a text through `write`, sums and converts its parameters
 /// and calls the function before it; the first module holds the entry.
 fn codegen_corpus() -> Vec<Arc<Module>> {

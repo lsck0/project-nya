@@ -63,3 +63,10 @@ path = "fuzz_targets/check.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fold"
+path = "fuzz_targets/fold.rs"
+test = false
+doc = false
+bench = false

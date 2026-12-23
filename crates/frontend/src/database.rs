@@ -21,8 +21,9 @@ use harness::intern::{NameId, NameInterner};
 use salsa::{Durability, Setter as _};
 
 use crate::check::{self, CheckedBody, FunctionInput, LanguageItems, Operators, Signature};
-use crate::diagnostic::{Diagnostic, FileId, Span};
+use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::loader::Layout;
+use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
 use crate::syntax::{NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, parse};
 
 // ----------------------------------------------------------------------------------------------------------- inputs
@@ -255,6 +256,29 @@ pub(crate) fn operators(db: &dyn salsa::Database) -> Arc<Operators> {
     Arc::new(check::operators_build(db))
 }
 
+/// The groups and operator heads a file declares, from its declarations' copies: the firewall that keeps an edit
+/// changing neither from `precedence_table`, R-269.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn file_precedence(db: &dyn salsa::Database, file: SourceFile) -> Arc<FilePrecedence> {
+    let _span = harness::probe!("file_precedence");
+    Arc::new(precedence::file_precedence_build(db, file))
+}
+
+/// The program's graph of precedence groups and each operator symbol's group, from syntax alone, R-269.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn precedence_table(db: &dyn salsa::Database) -> Arc<PrecedenceTable> {
+    let _span = harness::probe!("precedence_table");
+    Arc::new(precedence::precedence_table_build(db))
+}
+
+/// The declaration's operator chains folded by the table, R-269; none once its file no longer declares it.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn expression_fold(db: &dyn salsa::Database, declaration: Declaration) -> Arc<FoldedChains> {
+    let _span = harness::probe!("expression_fold");
+    let Some(syntax) = declaration_syntax(db, declaration) else { return Arc::default() };
+    Arc::new(precedence::chains_fold(&syntax, &precedence_table(db)))
+}
+
 #[salsa::tracked(returns(clone))]
 pub(crate) fn body_check(db: &dyn salsa::Database, declaration: Declaration) -> Arc<CheckedBody> {
     let _span = harness::probe!("body_check");
@@ -434,6 +458,60 @@ impl Database {
         self.asked(|database| declaration_signature(database, declaration))
     }
 
+    pub fn precedence_table(&self) -> Arc<PrecedenceTable> {
+        self.asked(|database| precedence_table(database))
+    }
+
+    /// The declaration's operator chains as trees, beside its `declaration_syntax`: what the checker and the
+    /// expansion read of the precedence stage.
+    pub fn expression_fold(&self, declaration: Declaration) -> Arc<FoldedChains> {
+        self.asked(|database| expression_fold(database, declaration))
+    }
+
+    /// The precedence stage's diagnostics of a file, its groups' and operator heads' and its chains', in position
+    /// order; none for a file that did not read or parse, R-380.
+    pub fn file_fold_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        if check::file_broken(self, file) {
+            return Vec::new();
+        }
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        for problem in self.precedence_table().problems() {
+            if problem.place.declaration.file(self) == file {
+                diagnostics.push(self.precedence_diagnostic(problem));
+            }
+        }
+        for &declaration in &self.file_summary(file).declarations {
+            let folded = self.expression_fold(declaration);
+            let start = self.declaration_start(declaration).unwrap_or(0);
+            diagnostics.extend(folded.diagnostics.iter().map(|diagnostic| diagnostic_moved(diagnostic, start)));
+        }
+        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        diagnostics
+    }
+
+    /// A problem of the precedence table in its declaration's file; another file's place is named in a note, since a
+    /// file's diagnostics render over that file alone.
+    fn precedence_diagnostic(&self, problem: &precedence::Problem) -> Diagnostic {
+        let span_of = |place: precedence::Place| {
+            let start = self.declaration_start(place.declaration).unwrap_or(0);
+            Span::new(FileId(0), start + place.span[0], start + place.span[1])
+        };
+        let diagnostic = Diagnostic::error(Code::PrecedenceInvalid, problem.message.clone())
+            .with_primary(span_of(problem.place), problem.label);
+        match problem.other {
+            None => diagnostic,
+            Some(other) if other.declaration.file(self) == problem.place.declaration.file(self) => {
+                diagnostic.with_secondary(span_of(other), "the other one")
+            }
+            Some(other) => {
+                let file = other.declaration.file(self);
+                let before = file.text(self).bytes().iter().take(span_of(other).start as usize);
+                let line = before.filter(|&&byte| byte == b'\n').count() + 1;
+                diagnostic.with_note(format!("the other one is at `{}`, line {line}", file.path(self).display()))
+            }
+        }
+    }
+
     pub fn body_check(&self, declaration: Declaration) -> Arc<CheckedBody> {
         self.asked(|database| body_check(database, declaration))
     }
@@ -476,16 +554,7 @@ impl Database {
         let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
         let signature = self.declaration_signature(declaration);
         let body = self.body_check(declaration);
-        let moved = |diagnostic: &Diagnostic| {
-            let mut diagnostic = diagnostic.clone();
-            for label in &mut diagnostic.labels {
-                label.span = Span::new(label.span.file, label.span.start + start, label.span.end + start);
-            }
-            for edit in &mut diagnostic.edits {
-                edit.span = Span::new(edit.span.file, edit.span.start + start, edit.span.end + start);
-            }
-            diagnostic
-        };
+        let moved = |diagnostic: &Diagnostic| diagnostic_moved(diagnostic, start);
         signature.diagnostics.iter().chain(&body.diagnostics).map(moved).collect()
     }
 
@@ -670,6 +739,18 @@ impl Database {
             Durability::LOW
         }
     }
+}
+
+/// A diagnostic of a declaration's copy in its file, where the copy starts at `start`.
+fn diagnostic_moved(diagnostic: &Diagnostic, start: u32) -> Diagnostic {
+    let mut diagnostic = diagnostic.clone();
+    for label in &mut diagnostic.labels {
+        label.span = Span::new(label.span.file, label.span.start + start, label.span.end + start);
+    }
+    for edit in &mut diagnostic.edits {
+        edit.span = Span::new(edit.span.file, edit.span.start + start, edit.span.end + start);
+    }
+    diagnostic
 }
 
 /// A declaration with its copy, as an edit compares them.

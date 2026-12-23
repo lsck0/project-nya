@@ -347,3 +347,147 @@ pub fn hash_forms() -> Vec<HashForm> {
 pub fn hash_program_generate(_seed: Seed) -> HashProgram {
     not_supported("P6")
 }
+
+// ------------------------------------------------------------------------------------------- precedence climbing
+
+/// How two operators of one group beside each other group, R-269.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Associates {
+    Left,
+    Right,
+    None,
+}
+
+/// The group graph of a `fold` case: each group's associativity, and the pairs whose first binds tighter, each a
+/// relation of the group literal.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GroupGraph {
+    pub associativities: Vec<Associates>,
+    pub tighter: Vec<[usize; 2]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChainRole {
+    Operand,
+    Prefix,
+    Infix,
+    Postfix,
+}
+
+/// A token of a chain: its text, the byte it starts at in the chain, and an operator's group, `None` for one that
+/// joined none.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChainToken {
+    pub text: &'static str,
+    pub start: u32,
+    pub role: ChainRole,
+    pub group: Option<usize>,
+}
+const _: () = assert!(size_of::<ChainToken>() == 40);
+
+/// Why a chain has no tree, at the byte of the operator that shows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChainError {
+    /// A second operator of a group that does not chain.
+    NoChain(u32),
+    /// Two groups without a path, or a grouped prefix or postfix beside a tighter operator.
+    Parentheses(u32),
+}
+
+impl GroupGraph {
+    /// Whether a path of relations leads from `from` down to `to`.
+    fn above(&self, from: usize, to: usize) -> bool {
+        self.tighter.iter().any(|&[tighter, looser]| tighter == from && (looser == to || self.above(looser, to)))
+    }
+
+    /// Whether `left` takes the operand between it and `right`: `Err` when the groups do not say, `None` for two
+    /// operators of a group that does not chain.
+    fn left_takes(&self, left: Option<usize>, right: Option<usize>) -> Result<Option<bool>, ()> {
+        match (left, right) {
+            // Two ungrouped operators around an operand are a prefix and a postfix, and the postfix binds first.
+            (None, None) => Ok(Some(false)),
+            (None, Some(_)) => Ok(Some(true)),
+            (Some(_), None) => Ok(Some(false)),
+            (Some(left), Some(right)) if left == right => Ok(match self.associativities[left] {
+                Associates::Left => Some(true),
+                Associates::Right => Some(false),
+                Associates::None => None,
+            }),
+            (Some(left), Some(right)) if self.above(left, right) => Ok(Some(true)),
+            (Some(left), Some(right)) if self.above(right, left) => Ok(Some(false)),
+            _ => Err(()),
+        }
+    }
+}
+
+/// The reference of the `fold` target: textbook precedence climbing, one recursive call per operand, asking the graph
+/// by search. The tree is written with every pair of parentheses.
+pub fn precedence_climb(graph: &GroupGraph, tokens: &[ChainToken]) -> Result<String, ChainError> {
+    let mut climber = Climber { graph, tokens, position: 0 };
+    climber.expression(None)
+}
+
+struct Climber<'case> {
+    graph: &'case GroupGraph,
+    tokens: &'case [ChainToken],
+    position: usize,
+}
+
+impl Climber<'_> {
+    /// The operand of `outer`, the operator to its left, up to the operator that `outer` binds tighter than.
+    fn expression(&mut self, outer: Option<&ChainToken>) -> Result<String, ChainError> {
+        let tokens = self.tokens;
+        let first = &tokens[self.position];
+        self.position += 1;
+        let mut tree = first.text.to_owned();
+        if first.role == ChainRole::Prefix {
+            if let Some(outer) = outer {
+                self.prefix_stands(outer, first)?;
+            }
+            let space = if first.text.starts_with(char::is_alphabetic) { " " } else { "" };
+            tree = format!("({}{space}{})", first.text, self.expression(Some(first))?);
+        }
+        let mut postfix: Option<&ChainToken> = None;
+        while let Some(next) = tokens.get(self.position) {
+            if let Some(postfix) = postfix.take_if(|_| next.role == ChainRole::Infix) {
+                match self.graph.left_takes(postfix.group, next.group) {
+                    Err(()) => return Err(ChainError::Parentheses(next.start)),
+                    Ok(None) => return Err(ChainError::NoChain(next.start)),
+                    Ok(Some(false)) if postfix.group != next.group => {
+                        return Err(ChainError::Parentheses(postfix.start));
+                    }
+                    Ok(Some(_)) => {}
+                }
+            }
+            if let Some(outer) = outer {
+                match self.graph.left_takes(outer.group, next.group) {
+                    Err(()) => return Err(ChainError::Parentheses(next.start)),
+                    Ok(None) => return Err(ChainError::NoChain(next.start)),
+                    Ok(Some(true)) => break,
+                    Ok(Some(false)) => {}
+                }
+            }
+            self.position += 1;
+            if next.role == ChainRole::Postfix {
+                tree = format!("({tree}{})", next.text);
+                postfix = Some(next);
+            } else {
+                tree = format!("({tree} {} {})", next.text, self.expression(Some(next))?);
+            }
+        }
+        Ok(tree)
+    }
+
+    /// A prefix stands right of `outer` unless `outer` binds tighter or no path joins them, R-269.
+    fn prefix_stands(&self, outer: &ChainToken, prefix: &ChainToken) -> Result<(), ChainError> {
+        if prefix.group.is_none() {
+            return Ok(());
+        }
+        match self.graph.left_takes(outer.group, prefix.group) {
+            Ok(None) => Err(ChainError::NoChain(prefix.start)),
+            Ok(Some(true)) if outer.group != prefix.group => Err(ChainError::Parentheses(prefix.start)),
+            Err(()) => Err(ChainError::Parentheses(prefix.start)),
+            Ok(Some(_)) => Ok(()),
+        }
+    }
+}

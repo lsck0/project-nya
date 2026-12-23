@@ -16,7 +16,7 @@ use backend::link::executable_link;
 use backend::lower;
 
 use frontend::database::SourceText;
-use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, diagnostic_event};
+use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_event, span_json};
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
 use frontend::loader::{self, Layout, Loaded};
@@ -257,7 +257,7 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" | "build" | "run" => &["tokens", "syntax", "format", "load", "check", "codegen"],
+        "check" | "build" | "run" => &["tokens", "syntax", "format", "load", "fold", "check", "codegen"],
         "format" => &["tokens", "syntax", "format"],
         _ => &[],
     }
@@ -348,6 +348,7 @@ fn check(
     match invocation.text("compiler_dump") {
         Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
         Some("load") => load_dump(&loaded, output),
+        Some("fold") => fold_dump(&loaded, output),
         _ => {}
     }
     let mut outcome = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 0), ("warnings", 0)] };
@@ -657,6 +658,41 @@ fn load_dump(loaded: &Loaded, output: &Output<'_>) {
         fields.insert("declarations".to_owned(), Value::Array(declarations));
         fields.insert("imports".to_owned(), Value::Array(imports));
         output.event(&dump_event("load", fields, &line));
+    }
+}
+
+/// `-compiler_dump fold`: one event per operator chain of every file that parses, in load order, with its span and its
+/// tree written with every pair of parentheses, or the error that left it without one, R-269.
+fn fold_dump(loaded: &Loaded, output: &Output<'_>) {
+    let database = &loaded.database;
+    for loaded_file in &loaded.files {
+        let file = loaded_file.file;
+        if !database.file_diagnostics(file).is_empty() {
+            continue;
+        }
+        let path = database.path(file).to_string_lossy();
+        let source = database.text(file).bytes();
+        let lines = LineIndex::new(source);
+        let views = [SourceView { path: &path, source, lines: &lines }];
+        for &declaration in &database.file_summary(file).declarations {
+            let (Some(syntax), Some(start)) =
+                (database.declaration_syntax(declaration), database.declaration_start(declaration))
+            else {
+                continue;
+            };
+            let folded = database.expression_fold(declaration);
+            for chain in &folded.chains {
+                let range = syntax.tree.byte_range(chain.chain);
+                let span = span_json(&views, Span::new(FileId(0), start + range.start, start + range.end));
+                let tree = chain.root.map(|root| folded.text(&syntax, root));
+                let line = format!("{path}:{}:{} {}", span["line"], span["column"], tree.as_deref().unwrap_or("error"));
+                let mut fields = Map::new();
+                fields.insert("name".to_owned(), database.declaration_key(declaration).name.into());
+                fields.insert("span".to_owned(), Value::Object(span));
+                fields.insert("tree".to_owned(), tree.into());
+                output.event(&dump_event("fold", fields, &line));
+            }
+        }
     }
 }
 

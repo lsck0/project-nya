@@ -179,6 +179,11 @@ pub enum Code {
     EntryMissing = 21,
     /// A second operator of a precedence group that does not chain, `associativity = .none`, R-269.
     ChainInvalid = 22,
+    /// Two operators beside each other that only parentheses order: their groups have no path between them, or a
+    /// grouped prefix or postfix stands beside a tighter operator, R-269.
+    ParenthesesNeeded = 23,
+    /// A precedence group or an operator's group the program's graph refuses, R-269.
+    PrecedenceInvalid = 24,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -210,6 +215,8 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::FieldUnknown, summary: "unknown field" },
     CodeEntry { code: Code::EntryMissing, summary: "missing main" },
     CodeEntry { code: Code::ChainInvalid, summary: "operator does not chain" },
+    CodeEntry { code: Code::ParenthesesNeeded, summary: "operators need parentheses" },
+    CodeEntry { code: Code::PrecedenceInvalid, summary: "invalid precedence group" },
 ];
 
 impl Code {
@@ -648,7 +655,7 @@ pub fn render_short(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> String
 
 /// A span's fields of R-336, the same set for every span: a file without a `SourceView` gives `null` for the fields
 /// only its text could give.
-fn span_json(files: &[SourceView<'_>], span: Span) -> serde_json::Map<String, Value> {
+pub fn span_json(files: &[SourceView<'_>], span: Span) -> serde_json::Map<String, Value> {
     let file = view(files, span.file);
     let start = file.map(|file| file.lines.position(span.start));
     let end = file.map(|file| file.lines.position(span.end));

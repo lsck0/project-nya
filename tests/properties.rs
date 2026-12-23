@@ -914,3 +914,61 @@ fn check_literals_take_their_type_or_one_error() {
         Ok(())
     });
 }
+
+/// The infix operators `std/core` declares.
+const INFIXES: &[&str] = &["*", "/", "%", "+", "-", "<", "<=", ">", ">=", "==", "!=", "&", "^", "|"];
+const CHAIN_OPERANDS_MAX: u64 = 12;
+
+/// The first chain of `value`'s body, folded by the checkout's `std/core`, as its fully parenthesized text; `None`
+/// when it gives its one diagnostic instead.
+fn chain_folded(std: &(Vec<PathBuf>, Vec<SourceText>), chain: &str) -> Result<Option<String>, String> {
+    let source = format!("scope main;\n\nconst value := fn() {{\n    let value := {chain};\n}};\n");
+    let main = PathBuf::from("/project/main.nl");
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    let paths = [std.0.as_slice(), std::slice::from_ref(&main)].concat();
+    let texts = [std.1.as_slice(), &[SourceText::read(source.into_bytes())]].concat();
+    database.apply_edit(&paths, texts);
+    let file = database.file(&main).ok_or("main is held")?;
+    let declaration = database.file_summary(file).declarations[0];
+    let syntax = database.declaration_syntax(declaration).ok_or("the declaration has its copy")?;
+    let folded = database.expression_fold(declaration);
+    let outermost = folded.chains.iter().max_by_key(|folded| {
+        let range = syntax.tree.byte_range(folded.chain);
+        range.end - range.start
+    });
+    let root = outermost.ok_or_else(|| format!("`{chain}` holds no chain"))?.root;
+    match (root, database.file_fold_diagnostics(file).len()) {
+        (Some(root), 0) => Ok(Some(folded.text(&syntax, root))),
+        (None, 1) => Ok(None),
+        (root, count) => Err(format!("`{chain}` gives {root:?} and {count} diagnostics")),
+    }
+}
+
+/// A chain over `std/core`'s operators folds to a tree holding its operands and operators in their written order, or
+/// is one error, and the tree written with its parentheses folds to the same tree, R-269.
+#[test]
+fn fold_keeps_operands_in_order_and_refolds_to_itself() {
+    let test = SeededTest::new("properties", "fold_keeps_operands_in_order_and_refolds_to_itself", 300);
+    let std = std_texts();
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let mut chain = "a0".to_owned();
+        for index in 1..=1 + random.below(CHAIN_OPERANDS_MAX) {
+            let infix = INFIXES[random.below(INFIXES.len() as u64) as usize];
+            let prefix = if random.below(4) == 0 { "*" } else { "" };
+            chain.push_str(&format!(" {infix} {prefix}a{index}"));
+        }
+        let Some(tree) = chain_folded(&std, &chain)? else { return Ok(()) };
+        if tree.replace(['(', ')'], "") != chain {
+            return Err(format!("`{chain}` folds to `{tree}`, which reorders it"));
+        }
+        // The text around a whole chain is one pair more than the chain itself.
+        let inner = tree.strip_prefix('(').and_then(|tree| tree.strip_suffix(')')).ok_or("a tree has parentheses")?;
+        let again = chain_folded(&std, inner)?.ok_or_else(|| format!("`{inner}` does not fold"))?;
+        if again != tree {
+            return Err(format!("`{chain}` folds to `{tree}`, and that to `{again}`"));
+        }
+        Ok(())
+    });
+}

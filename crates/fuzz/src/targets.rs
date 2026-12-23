@@ -9,6 +9,7 @@ use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::VerifyError;
 use frontend::database::{Database, DeclarationSyntax, SourceFile, SourceText};
+use frontend::diagnostic::Code;
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout};
 use harness::crash::{NotSupported, not_supported};
@@ -19,6 +20,8 @@ use harness::jobs::ThreadExecutor;
 use harness::sim::Random;
 use harness::sim::Seed;
 use harness::sim::{Faults, FileSystem, Platform, RealFileSystem};
+
+use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, precedence_climb};
 
 #[cfg(feature = "backend")]
 use crate::executors::LoweringBug;
@@ -539,15 +542,193 @@ pub enum Plant {
 }
 
 /// Chains over a random group graph fold as precedence climbing over that graph does, R-269.
-pub fn fold(_bytes: &[u8]) {
-    not_supported("P1b")
+pub fn fold(bytes: &[u8]) {
+    if let Err(difference) = fold_compare(bytes, None) {
+        panic!("{difference}");
+    }
+}
+
+const FOLD_GROUPS_MAX: u64 = 6;
+const FOLD_CHAINS_MAX: u64 = 4;
+const FOLD_OPERANDS_MAX: u64 = 8;
+/// One infix symbol per group, and one that is both its prefix and its postfix.
+const FOLD_INFIXES: [&str; FOLD_GROUPS_MAX as usize] = ["<+>", "<*>", "<%>", "<&>", "<|>", "<^>"];
+const FOLD_UNARIES: [&str; FOLD_GROUPS_MAX as usize] = ["++", "**", "%%", "&&", "||", "^^"];
+const FOLD_OPERANDS: [&str; FOLD_OPERANDS_MAX as usize] = ["a", "b", "c", "d", "e", "f", "g", "h"];
+const FOLD_UNGROUPED_PREFIX: &str = "~";
+const FOLD_UNGROUPED_POSTFIX: &str = "!";
+
+/// The choices an input makes, one byte each, 0 past its end.
+struct Choices<'bytes>(std::slice::Iter<'bytes, u8>);
+
+impl Choices<'_> {
+    fn below(&mut self, bound: u64) -> usize {
+        (u64::from(self.0.next().copied().unwrap_or(0)) % bound) as usize
+    }
+}
+
+/// A graph whose relations all lead from an earlier group to a later one, so none closes a cycle.
+fn fold_graph(choices: &mut Choices<'_>) -> GroupGraph {
+    let count = 1 + choices.below(FOLD_GROUPS_MAX);
+    let associativities =
+        (0..count).map(|_| [Associates::Left, Associates::Right, Associates::None][choices.below(3)]).collect();
+    let pairs = (0..count).flat_map(|from| (from + 1..count).map(move |to| [from, to]));
+    let tighter = pairs.filter(|_| choices.below(2) == 0).collect();
+    GroupGraph { associativities, tighter }
+}
+
+/// A chain over the graph's operators, `not` in `not_group`, and its text, each token at its start.
+fn fold_chain(choices: &mut Choices<'_>, groups: usize, not_group: usize) -> (Vec<ChainToken>, String) {
+    let mut tokens = Vec::new();
+    let mut text = String::new();
+    let operands = 2 + choices.below(FOLD_OPERANDS_MAX - 1);
+    for (index, operand) in FOLD_OPERANDS.iter().enumerate().take(operands) {
+        let mut push = |written: &'static str, role: ChainRole, group: Option<usize>| {
+            tokens.push(ChainToken { text: written, start: text.len() as u32, role, group });
+            text.push_str(written);
+            if written == "not" {
+                text.push(' ');
+            }
+        };
+        if choices.below(8) == 1 {
+            push("not", ChainRole::Prefix, Some(not_group));
+        }
+        match choices.below(8) {
+            1 => {
+                let group = choices.below(groups as u64);
+                push(FOLD_UNARIES[group], ChainRole::Prefix, Some(group));
+            }
+            2 => push(FOLD_UNGROUPED_PREFIX, ChainRole::Prefix, None),
+            _ => {}
+        }
+        push(operand, ChainRole::Operand, None);
+        match choices.below(8) {
+            1 => {
+                let group = choices.below(groups as u64);
+                push(FOLD_UNARIES[group], ChainRole::Postfix, Some(group));
+            }
+            2 => push(FOLD_UNGROUPED_POSTFIX, ChainRole::Postfix, None),
+            _ => {}
+        }
+        if index + 1 < operands {
+            text.push(' ');
+            let group = choices.below(groups as u64);
+            tokens.push(ChainToken {
+                text: FOLD_INFIXES[group],
+                start: text.len() as u32,
+                role: ChainRole::Infix,
+                group: Some(group),
+            });
+            text.push_str(FOLD_INFIXES[group]);
+            text.push(' ');
+        }
+    }
+    (tokens, text)
+}
+
+/// The prelude that declares the graph's groups and their operators; `planted` is the graph its literal states.
+fn fold_prelude(planted: &GroupGraph, not_group: usize) -> String {
+    let mut text = "scope core;\n\nconst meta := scope \"std/meta\";\n\n".to_owned();
+    text.push_str("pub const PRECEDENCE := meta.precedence_groups(.{\n");
+    let mut heads = format!("@precedence(.g{not_group}) pub const (not _): fn(value: b8) -> b8;\n");
+    for (group, associates) in planted.associativities.iter().enumerate() {
+        // A relation of an even first group is written from below, so both fields are read.
+        let named = |higher: bool| -> String {
+            let [own, other] = if higher { [0, 1] } else { [1, 0] };
+            let relations = planted.tighter.iter().filter(|relation| (relation[0] % 2 == 1) == higher);
+            relations
+                .filter(|relation| relation[own] == group)
+                .map(|relation| format!(".g{}, ", relation[other]))
+                .collect()
+        };
+        let associativity = match associates {
+            Associates::Left => "left",
+            Associates::Right => "right",
+            Associates::None => "none",
+        };
+        text.push_str(&format!(
+            "    .g{group} = .{{ higher_than = .{{ {}}}, lower_than = .{{ {}}}, associativity = .{associativity} }},\n",
+            named(true),
+            named(false)
+        ));
+        let (infix, unary) = (FOLD_INFIXES[group], FOLD_UNARIES[group]);
+        for name in [format!("(_ {infix} _)"), format!("({unary} _)"), format!("(_ {unary})")] {
+            heads.push_str(&format!("@precedence(.g{group}) pub const {name}: fn(value: b8) -> b8;\n"));
+        }
+    }
+    text.push_str("});\n");
+    text + &heads
 }
 
 /// The fold target's comparison over the chains and group graph `bytes` generates, with `plant` put into the fold:
 /// the number of chains folded and checked against precedence climbing over the same graph, or the first chain whose
-/// trees differ, R-269.
-pub fn fold_compare(_bytes: &[u8], _plant: Option<Plant>) -> Result<u64, String> {
-    not_supported("P1b")
+/// trees differ, R-269. The fold reads the graph from the source of a prelude, so a plant is a literal stating
+/// another graph than the reference climbs.
+pub fn fold_compare(bytes: &[u8], plant: Option<Plant>) -> Result<u64, String> {
+    let mut choices = Choices(bytes.iter());
+    let graph = fold_graph(&mut choices);
+    let groups = graph.associativities.len();
+    let not_group = choices.below(groups as u64);
+    let mut planted = graph.clone();
+    match plant {
+        Some(Plant::FoldAssociativityFlipped) => {
+            for associates in &mut planted.associativities {
+                *associates = match associates {
+                    Associates::Left => Associates::Right,
+                    Associates::Right => Associates::Left,
+                    Associates::None => Associates::None,
+                };
+            }
+        }
+        Some(Plant::FoldGroupEdgeDropped) => {
+            planted.tighter.pop();
+        }
+        // The other plants are of the other targets.
+        Some(Plant::HygieneCallerCaptures | Plant::ExpansionAndEager) | None => {}
+    }
+    let prefix = "const value := fn() -> b8 { return ";
+    let chains: Vec<(Vec<ChainToken>, String)> =
+        (0..1 + choices.below(FOLD_CHAINS_MAX)).map(|_| fold_chain(&mut choices, groups, not_group)).collect();
+    let mut source = "scope main;\n\n".to_owned();
+    for (_, text) in &chains {
+        source.push_str(&format!("{prefix}{text}; }};\n"));
+    }
+    let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    let paths = ["core.nl", "meta.nl"].map(|name| Path::new(CHECK_STD_PATH).join(name));
+    let texts = [fold_prelude(&planted, not_group), "scope meta;\n".to_owned(), source];
+    let paths = [paths.to_vec(), vec![PathBuf::from(CHECK_PATH)]].concat();
+    database.apply_edit(&paths, texts.map(|text| SourceText::read(text.into_bytes())).to_vec());
+    for &file in database.files() {
+        let diagnostics = database.file_diagnostics(file);
+        assert!(diagnostics.is_empty(), "{} parses: {diagnostics:?}", database.path(file).display());
+    }
+    let problems = database.precedence_table().problems().to_vec();
+    assert!(problems.is_empty(), "the generated graph joins: {problems:?}");
+    let main = database.file(Path::new(CHECK_PATH)).expect("main.nl is held");
+    let declarations = database.file_summary(main).declarations.clone();
+    for ((tokens, text), &declaration) in chains.iter().zip(&declarations) {
+        let syntax = database.declaration_syntax(declaration).expect("the declaration is main.nl's");
+        let folded = database.expression_fold(declaration);
+        let root = folded.chains.first().and_then(|chain| chain.root);
+        let found = match (root, folded.diagnostics.as_slice()) {
+            (Some(root), []) => Ok(folded.text(&syntax, root)),
+            (None, [diagnostic]) => {
+                let start = diagnostic.primary().map_or(0, |label| label.span.start) - prefix.len() as u32;
+                match diagnostic.code {
+                    Code::ChainInvalid => Err(ChainError::NoChain(start)),
+                    Code::ParenthesesNeeded => Err(ChainError::Parentheses(start)),
+                    code => return Err(format!("`{text}` gives {code}: {diagnostic:?}")),
+                }
+            }
+            (root, diagnostics) => return Err(format!("`{text}` gives {root:?} and {diagnostics:?}")),
+        };
+        let climbed = precedence_climb(&graph, tokens);
+        if found != climbed {
+            return Err(format!("`{text}` over {graph:?} folds to {found:?}, precedence climbing gives {climbed:?}"));
+        }
+    }
+    Ok(chains.len() as u64)
 }
 
 /// The hygiene target's comparison over the templates and callers `bytes` generates, with `plant` put into the

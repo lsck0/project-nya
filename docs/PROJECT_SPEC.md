@@ -5936,3 +5936,17 @@ confirmed it. Requirement ids point to where the rule lives now.
   `crash.can_draw`, 2026-12-20 to 2026-12-22, and the viewer in the gates of P8 and P10. Rejected: a run time hook in
   the context (dropped before, R-200, since a trap may come from a broken context), and a viewer kept for the engine
   alone (the engine writes its own).
+
+- 2026-12-23, the fold's queries, names and errors, decided by the agent under the principles of R-269, R-258, R-257,
+  R-336 and R-380: `file_precedence(file)` stands between the declarations' copies and `precedence_table(program)`, so
+  a body edit reads no operator head again. A relation or a mark's `.name` means the file's own group, then
+  `std/core`'s, as every name resolves, and `scope.name` a `pub` literal's group in the imported scope. Two operators
+  only parentheses order, their groups unrelated or a grouped prefix or postfix beside a tighter operator, are
+  `N0023`; a group literal or an operator's group the graph refuses is `N0024`, a cycle at the entry whose relation
+  closes it. A chain gives one error at most, at the first operator that shows it, and has no tree. The parentheses of
+  a prefix or a postfix are a certain edit, since one placement parses, and those between unrelated groups a suggested
+  one, since two do. The fold reports an infix run nothing declares as `N0015`, with the certain edit that spaces
+  `x=-1` into `x = -1`; it stays silent where a file or an import failed. A second group of one symbol in another file
+  names that file and line in a note. `-compiler_dump fold` is one event per chain with its `name`, `span` and `tree`,
+  the chain written with every pair of parentheses, null for one that did not fold. Rejected: folding on past an error
+  with a guessed order, which types a tree the source does not state, and one diagnostic per pair of a chain.

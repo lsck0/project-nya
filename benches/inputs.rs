@@ -12,6 +12,7 @@ use backend::codegen_llvm::{CodegenOptions, modules_generate};
 use backend::link::executable_link;
 use backend::lower;
 use cli::LanguageServer;
+use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
 };
@@ -65,6 +66,7 @@ pub const INPUTS: &[Input] = &[
     },
     Input { name: "generate", run: generate, prepare: None, items: GENERATED_PROGRAMS },
     Input { name: "load", run: load, prepare: None, items: lines_count(HELLO) + lines_count(&GENERATED) },
+    Input { name: "fold", run: fold, prepare: Some(fold_prepare), items: lines_count(&CHAINS) },
     Input {
         name: "check",
         run: check,
@@ -143,6 +145,21 @@ const PROGRAM_INPUT: Generated = Generated {
         b"\n",
     ],
     lines: 2479,
+};
+
+/// The fold's input, chains of every group `std/core` declares an operator in, each folding clean.
+const CHAIN_INPUT: Generated = Generated {
+    header: b"scope generated;\n\n",
+    templates: &[
+        b"const value_#### := fn(left: u64, right: u64) -> b8 {\n",
+        b"    let sum := left + right * 0x2A - 1_000 / left;\n",
+        b"    let bits := (left & right ^ sum | ####) + left * left * right;\n",
+        b"    let same := sum - 1 < right + 2 * left == bits <= sum;\n",
+        b"    return left % ####;\n",
+        b"};\n",
+        b"\n",
+    ],
+    lines: 2_100,
 };
 const PLACEHOLDER: u8 = b'#';
 const PLACEHOLDER_DIGITS: [usize; 4] = [1000, 100, 10, 1];
@@ -649,6 +666,41 @@ pub fn load() {
     assert_eq!(loaded.files.len(), files.len(), "the load reaches both files");
     black_box(loaded);
 }
+
+// --------------------------------------------------------------------------------------------------------------- fold
+
+static CHAINS: [u8; generated_length(&CHAIN_INPUT)] = generated(&CHAIN_INPUT);
+
+/// Loads the chains beside the checkout's `std/core` and splits both into declarations; the measured part reads the
+/// group literal and every operator head, builds the table and folds each declaration's chains.
+fn fold_prepare() -> Measured {
+    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let mut database = Database::new(layout, 1);
+    let files = [(LOAD_ROOT, &CHAINS[..]), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
+    database.apply_edit(
+        &files.map(|(path, _)| path.into()),
+        files.map(|(_, bytes)| SourceText::read(bytes.to_vec())).to_vec(),
+    );
+    for &file in database.files() {
+        assert!(database.file_diagnostics(file).is_empty(), "the chains and std/ parse clean");
+        for &declaration in &database.file_summary(file).declarations {
+            black_box(database.declaration_syntax(declaration));
+            black_box(database.signature_syntax(declaration));
+        }
+    }
+    Box::new(move || {
+        for &file in database.files() {
+            assert!(database.file_fold_diagnostics(file).is_empty(), "the chains and std/ fold clean");
+        }
+        Box::new(database)
+    })
+}
+
+/// `fold_prepare` and its measured part, as `tests/checklist.rs` runs the input.
+pub fn fold() {
+    black_box(fold_prepare()());
+}
+
 // -------------------------------------------------------------------------------------------------------------- check
 
 const STD_CORE: &[u8] = include_bytes!("../std/core.nl");

@@ -36,6 +36,18 @@ log = ["load.round", "load.file"]
 counters = ["load.files", "load.bytes", "load.declarations", "load.rounds", "load.cache_hits", "load.trees_peak", "load.tree_bytes_peak"]
 dump = "load"
 
+[stage.fold]
+sources = ["crates/frontend/src/precedence.rs"]
+bench = "compile_frontend::fold"
+gate = "compile_frontend::fold"
+instructions = 6742832
+fuzz = "fold"
+tests = { unit = "crates/frontend/src/precedence.rs", property = "tests/properties.rs::fold_keeps_operands_in_order_and_refolds_to_itself", simulation = "tests/simulation/main.rs::fold_schedules" }
+probes = ["file_precedence", "precedence_table", "expression_fold"]
+log = ["fold.table"]
+counters = ["fold.groups", "fold.chains", "fold.nodes"]
+dump = "fold"
+
 [stage.check]
 sources = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/backend/src/lower.rs"]
 bench = "compile_frontend::check"

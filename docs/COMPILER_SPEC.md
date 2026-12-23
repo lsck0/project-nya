@@ -102,7 +102,7 @@ nya <command>
        checkout: write its tree under vendor/, no hooks, no escaping paths              R-292
   -> database (salsa), names resolved on demand in any order                             R-003 R-198
        SourceFile, EmbeddedFile (inputs) -> file_parse -> SyntaxTree, chains flat, + diagnostics
-       file_summary -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
+       file_precedence -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
        file_summary -> declaration_syntax -> signature_syntax -> declaration_signature -> constant_value
        file_summary -> scope_declarations, names resolved per scope
        body_check per instance, compile time interpreter called from checking            R-077 to R-081
@@ -126,7 +126,8 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
 | scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |
 | imports          | `import_graph(program)`              | edge list, cycles allowed, R-024, unused imports, R-124      | whole, cheap     |
-| precedence       | `precedence_table(program)`          | groups and `@precedence` from the summaries, syntax only     | whole, cheap     |
+| file precedence  | `file_precedence(file)`              | the file's group literals and operators' `@precedence`, syntax only | per file  |
+| precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |
 | fold             | `expression_fold(declaration)`       | folded chains, matched shapes, adjacency errors              | per declaration  |
 | signatures       | `declaration_signature(declaration)` | parameter and return `TypeId`s, defaults, `requires`, `limit`| per declaration  |
 | constants        | `constant_value(declaration, args)`  | `ConstValue`: bytes, relocations, compile time handles       | dependency order |
@@ -184,9 +185,9 @@ post-order array costs 9 bytes per node and folds bottom-up 2 times faster.
 
 The parser needs no types and no operator table. It keeps each operator chain flat, a list of operands and operators,
 and opens a form at a leading word, `retry` in `retry 3 { send() }`: a name where the expression cannot go on is a word
-and a `{` at depth zero a block, R-270. `precedence_table(program)` reads the group literal of
-`meta.precedence_groups` and each operator's `@precedence` from the file summaries, syntax only, firewalled so that only
-a change to an operator's head or a group invalidates it. Operator declarations stand at top level and never come from
+and a `{` at depth zero a block, R-270. `file_precedence(file)` reads the group literal of `meta.precedence_groups` and
+each operator's `@precedence` from the file's declaration copies, syntax only, and `precedence_table(program)` joins
+every file's, firewalled so that only a change to an operator's head or a group invalidates it. Operator declarations stand at top level and never come from
 a macro, so the table is never a fixed point. `expression_fold(declaration)` folds the chains by the groups, matches
 forms and composite names, the longest within one family, and reports adjacent operators with no path between their
 groups, R-269. A missing import or an import cycle leaves the tree whole, and the language server keeps each file's last

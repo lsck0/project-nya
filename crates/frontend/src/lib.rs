@@ -6,4 +6,5 @@ pub mod diagnostic;
 pub mod format;
 pub mod lang;
 pub mod loader;
+pub mod precedence;
 pub mod syntax;
