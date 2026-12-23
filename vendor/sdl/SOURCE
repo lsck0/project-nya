@@ -1,0 +1,215 @@
+# SDL3 as `nya` ships it, R-403, R-404: what `cargo xtask archives` builds libsdl.a from.
+name = "sdl"
+version = "3.5.0-dev, release-3.4.0-1486-gfef0d2440"
+upstream = "https://github.com/libsdl-org/SDL.git"
+commit = "fef0d2440f52789630d4bd28ee66270510310858"
+licence = "Zlib"
+# Upstream's directories, whole and unchanged: git's tree hashes at the commit, which the build compares.
+trees = { include = "800cded01d4697832b4d57e4100b5b93d0aa8ff1", src = "05da333a463e37cc01336b304264dc1ccca925df" }
+
+# What upstream's own build generates, checked in: `cmake` 4.5.0 with every option at its default but the static
+# library alone, over the headers of `devenv.nix`'s `archiveHeaders`, then `wayland-scanner` 1.26.0.
+generated = """
+cmake -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF -DSDL_INSTALL=OFF \
+-DSDL_REVISION=SDL-3.5.0-release-3.4.0-1486-gfef0d2440
+"""
+
+[[patches]]
+file = "patches/dynapi_off.patch"
+reason = """The dynamic API routes every call through a table that names every public function, so `--gc-sections` drops \
+almost nothing of SDL. Upstream refuses the switch on the command line. With it off, SDL3_DYNAMIC_API no longer puts \
+another SDL in the place of the linked one."""
+
+[[options]]
+name = "SDL_SHARED"
+value = "OFF"
+reason = "`nya` links the static archive alone, R-403."
+
+[[options]]
+name = "SDL_DYNAMIC_API"
+value = "0"
+reason = "patches/dynapi_off.patch"
+
+# The notice of every part compiled in, written beside a binary, R-404. `lines` are the first and last of a notice that
+# stands inside a source file.
+[[licences]]
+part = "SDL"
+licence = "Zlib"
+file = "LICENSE.txt"
+
+[[licences]]
+part = "HIDAPI"
+licence = "GPL-3.0-only OR BSD-3-Clause OR HIDAPI"
+taken = "BSD-3-Clause"
+file = "src/hidapi/LICENSE-bsd.txt"
+
+[[licences]]
+part = "yuv2rgb"
+licence = "BSD-3-Clause"
+file = "src/video/yuv2rgb/LICENSE"
+
+[[licences]]
+part = "stb_image"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/video/stb_image.h"
+lines = [8235, 8250]
+
+[[licences]]
+part = "miniz"
+licence = "Unlicense"
+file = "src/video/miniz.h"
+lines = [5075, 5098]
+
+[[licences]]
+part = "imKStoUCS"
+licence = "MIT"
+file = "src/events/imKStoUCS.c"
+lines = [2, 24]
+
+[[licences]]
+part = "edid-parse"
+licence = "MIT"
+file = "src/video/x11/edid-parse.c"
+lines = [2, 20]
+
+[[licences]]
+part = "xdg-user-dir-lookup"
+licence = "MIT"
+file = "src/filesystem/unix/SDL_sysfilesystem.c"
+lines = [383, 403]
+
+[[licences]]
+part = "fdlibm, through uClibc"
+licence = "SunPro"
+file = "src/libm/e_atan2.c"
+lines = [3, 10]
+
+[[licences]]
+part = "Wayland's protocols"
+licence = "MIT"
+file = "generated/x86_64-linux/wayland/LICENSE.txt"
+
+[targets.x86_64-linux-glibc]
+triple = "x86_64-unknown-linux-gnu"
+# The archives and then the system's libraries the link takes after this one, in order.
+archives = []
+system = ["m", "dl", "pthread"]
+flags = ["-fno-strict-aliasing"]
+defines = [
+    "NDEBUG",
+    "SDL_BUILD_MAJOR_VERSION=3",
+    "SDL_BUILD_MINOR_VERSION=5",
+    "SDL_BUILD_MICRO_VERSION=0",
+    "SDL_STATIC_LIB",
+    "USING_GENERATED_CONFIG_H",
+    "_REENTRANT",
+]
+includes = [
+    "generated/x86_64-linux/build_config",
+    "generated/x86_64-linux",
+    "include",
+    "src",
+    "generated/x86_64-linux/wayland",
+]
+# Under the prefix NYA_ARCHIVE_HEADERS names.
+system_includes = [
+    "include/pipewire-0.3",
+    "include/spa-0.2",
+    "include/fribidi",
+    "include/libdrm",
+    "include/libdecor-0",
+    "include/dbus-1.0",
+    "lib/dbus-1.0/include",
+    "include/glib-2.0",
+    "lib/glib-2.0/include",
+    "include/ibus-1.0",
+    "include/libusb-1.0",
+    "include",
+]
+# Searched after every other: the Khronos headers of the OpenGL, OpenXR and Vulkan the system may have newer.
+fallback_includes = ["src/video/khronos"]
+sources = [
+    "generated/x86_64-linux/wayland/*.c",
+    "src/*.c",
+    "src/atomic/*.c",
+    "src/audio/*.c",
+    "src/audio/alsa/*.c",
+    "src/audio/disk/*.c",
+    "src/audio/dummy/*.c",
+    "src/audio/jack/*.c",
+    "src/audio/pipewire/*.c",
+    "src/audio/pulseaudio/*.c",
+    "src/audio/sndio/*.c",
+    "src/camera/*.c",
+    "src/camera/dummy/*.c",
+    "src/camera/pipewire/*.c",
+    "src/camera/v4l2/*.c",
+    "src/core/*.c",
+    "src/core/linux/*.c",
+    "src/core/unix/*.c",
+    "src/cpuinfo/*.c",
+    "src/dialog/*.c",
+    "src/dialog/unix/*.c",
+    "src/dynapi/*.c",
+    "src/events/*.c",
+    "src/filesystem/*.c",
+    "src/filesystem/posix/*.c",
+    "src/filesystem/unix/*.c",
+    "src/gpu/*.c",
+    "src/gpu/vulkan/*.c",
+    "src/gpu/xr/*.c",
+    "src/haptic/*.c",
+    "src/haptic/hidapi/*.c",
+    "src/haptic/linux/*.c",
+    "src/hidapi/*.c",
+    "src/io/*.c",
+    "src/io/generic/*.c",
+    "src/io/io_uring/*.c",
+    "src/joystick/*.c",
+    "src/joystick/hidapi/*.c",
+    "src/joystick/linux/*.c",
+    "src/joystick/virtual/*.c",
+    "src/libm/*.c",
+    "src/loadso/dlopen/*.c",
+    "src/locale/*.c",
+    "src/locale/unix/*.c",
+    "src/main/*.c",
+    "src/main/generic/*.c",
+    "src/misc/*.c",
+    "src/misc/unix/*.c",
+    "src/notification/*.c",
+    "src/notification/unix/*.c",
+    "src/power/*.c",
+    "src/power/linux/*.c",
+    "src/process/*.c",
+    "src/process/posix/*.c",
+    "src/render/*.c",
+    "src/render/gpu/*.c",
+    "src/render/opengl/*.c",
+    "src/render/opengles/*.c",
+    "src/render/opengles2/*.c",
+    "src/render/software/*.c",
+    "src/render/vulkan/*.c",
+    "src/sensor/*.c",
+    "src/sensor/dummy/*.c",
+    "src/stdlib/*.c",
+    "src/storage/*.c",
+    "src/storage/generic/*.c",
+    "src/storage/steam/*.c",
+    "src/thread/*.c",
+    "src/thread/pthread/*.c",
+    "src/time/*.c",
+    "src/time/unix/*.c",
+    "src/timer/*.c",
+    "src/timer/unix/*.c",
+    "src/tray/*.c",
+    "src/tray/unix/*.c",
+    "src/video/*.c",
+    "src/video/dummy/*.c",
+    "src/video/kmsdrm/*.c",
+    "src/video/offscreen/*.c",
+    "src/video/wayland/*.c",
+    "src/video/x11/*.c",
+    "src/video/yuv2rgb/*.c",
+]
