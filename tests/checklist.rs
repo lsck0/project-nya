@@ -8,6 +8,7 @@ mod inputs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use fuzz::checkout::std_write;
 use harness::log::Level;
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment,
@@ -25,7 +26,6 @@ const REGRESSION_DIVISOR: f64 = 1.11;
 const WITHIN_BUDGET_DIVISOR: f64 = 1.09;
 const REGRESSION_BUDGETS_PATH: &str = "target/checklist/budgets_regressed.toml";
 const WITHIN_BUDGETS_PATH: &str = "target/checklist/budgets_within.toml";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const STD_SIMULATED_PATH: &str = "/toolchain/std";
 /// The stages hello reaches, each a stage row and never an infrastructure one, PROJECT_SPEC, Week 4.
 const HELLO_STAGES: &[&str] = &["lex", "parse", "load", "check", "codegen"];
@@ -206,13 +206,7 @@ fn dump_events(stage: &str) -> usize {
         environment: Arc::new(environment),
         ..Platform::simulated(Seed(0), Faults::NONE)
     };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).unwrap_or_default() {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        let target = Path::new(STD_SIMULATED_PATH).join(name);
-        platform.files.write(&target, &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_SIMULATED_PATH));
     let source = RealFileSystem::new().read(Path::new(DUMP_SOURCE_PATH)).expect("hello reads");
     platform.files.write(Path::new(DUMP_SIMULATED_PATH), &source).expect("the simulated file system writes");
     let arguments: Vec<String> =

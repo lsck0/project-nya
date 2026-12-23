@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment};
+use fuzz::checkout::std_write;
+use harness::sim::{Faults, FileSystem, Platform, Seed, SimulatedConsole, SimulatedEnvironment};
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const MAIN_PATH: &str = "/project/main.nl";
 const GEOMETRY_PATH: &str = "/project/geometry.nl";
 const DOC_DIRECTORY: &str = "/project/out/doc";
@@ -69,12 +69,7 @@ fn platform_with(sources: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, source) in sources {
         platform.files.write(Path::new(path), source.as_bytes()).expect("the simulated file system writes");
     }

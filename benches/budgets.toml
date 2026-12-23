@@ -279,7 +279,7 @@ tests = ["tests/fuzz/generate.rs"]
 cpu_hours = 2
 
 [gate.P0.tests]
-"tests/golden.rs::golden_document_cases_of_the_phase_pass" = "2114cbdcbde501603297de36d03da534"
+"tests/golden.rs::golden_document_cases_of_the_phase_pass" = "51a1565a0b99162892230d69ff237ecb"
 "tests/frontend/check.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer" = "5ca2df48e89ab5f5788db0443dfb83f8"
 "tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count" = "e9830e9a70493cba714c000ecba95d86"
 "tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic" = "6a5266742194cfd91982d20748f2dff3"
@@ -964,7 +964,7 @@ rename_candidate_rate = 0.0
 "tests/frontend/summary.rs::r256_c_import_without_a_value_is_no_forward_declaration_wherever_it_stands" = "5365a49176801985f5995bb63f7c76f3"
 "tests/frontend/summary.rs::r210_colon_form_alone_declares_ahead" = "819c33f64a3790dcc7ef4fb1e8dfe316"
 "tests/frontend/summary.rs::r198_header_block_changes_no_resolution" = "1e81c2243789c659af35f09ff00c9129"
-"tests/frontend/std_sources.rs::r248_std_declares_the_executable_root_as_a_language_item_by_mode" = "c1dcf0a2d3c97925501ca9675ac1b025"
+"tests/frontend/std_sources.rs::r248_std_declares_the_executable_root_as_a_language_item_by_mode" = "578d9a4929d70036527ae84a5e25251e"
 "tests/frontend/std_sources.rs::r248_std_core_declares_slice_as_the_slice_language_item" = "237badc9bcdf32a8277dde5d95bb9225"
 "tests/frontend/std_sources.rs::r247_std_meta_declares_every_meta_primitive_and_type_as_a_bodiless_intrinsic" = "69a8f03873b9af20b1bdfa2a9e30e2e2"
 "tests/frontend/meta.rs::r370_clause_returns_requires_entries_readable_anywhere_and_unchanged_by_a_body_edit" = "2c1fdb65d29c04151220884adcdea395"

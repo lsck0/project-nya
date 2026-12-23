@@ -6,13 +6,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cli::{CrashFrame, PatchedSymbol, Revisions, SlotCall, WatchEvent, WatchEventKind, WatchSession};
+use fuzz::checkout::std_write;
 use harness::sim::{
-    Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedClock, SimulatedConsole, SimulatedEnvironment,
-    SimulatedFileSystem,
+    Faults, Platform, Seed, SimulatedClock, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem,
 };
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const SOURCE_PATH: &str = "/project/main.nl";
 const MILLISECOND_NS: u64 = 1_000_000;
 
@@ -165,22 +164,8 @@ fn platform_with_std(seed: Seed) -> (Platform, Arc<SimulatedConsole>, Arc<Simula
         environment: Arc::new(environment),
         ..Platform::simulated(seed, Faults::NONE)
     };
-    std_copy(&platform, Path::new(STD_SOURCE_DIRECTORY), Path::new(STD_PATH));
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     (platform, console, clock)
-}
-
-/// Copies the checkout's directory `from` with its subdirectories to `to` on the platform.
-fn std_copy(platform: &Platform, from: &Path, to: &Path) {
-    let files = RealFileSystem::new();
-    for path in files.read_dir(from).expect("std/ lists") {
-        let target = to.join(path.file_name().expect("a std entry has a name"));
-        if files.read_dir(&path).is_ok() {
-            std_copy(platform, &path, &target);
-            continue;
-        }
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&target, &bytes).expect("the simulated file system writes");
-    }
 }
 
 /// `nya <command>` over `files`, each a path and its text, in `format`, started on the first file.

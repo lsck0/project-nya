@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment};
+use fuzz::checkout::std_write;
+use harness::sim::{Faults, Platform, Seed, SimulatedConsole, SimulatedEnvironment};
 use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
@@ -35,12 +36,7 @@ pub fn platform_with_std_faulted(seed: Seed, faults: Faults) -> Platform {
     let platform = Platform::simulated(seed, faults);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform
 }
 

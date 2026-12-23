@@ -27,9 +27,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use fuzz::checkout::std_write;
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Random, RealFileSystem, Seed, SeededTest,
-    SimulatedConsole, SimulatedEnvironment, directory_copy, seeded_run, wall_time_clause_runs,
+    SimulatedConsole, SimulatedEnvironment, seeded_run, wall_time_clause_runs,
 };
 
 use crate::lines::line_of;
@@ -62,13 +63,7 @@ pub fn platform_with_std(seed: Seed) -> Platform {
 pub fn std_install(platform: Platform) -> Platform {
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    directory_copy(
-        &RealFileSystem::new(),
-        Path::new(STD_SOURCE_DIRECTORY),
-        platform.files.as_ref(),
-        Path::new(STD_PATH),
-    )
-    .expect("std/ copies onto the simulated file system");
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform
 }
 

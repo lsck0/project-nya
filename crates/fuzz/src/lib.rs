@@ -1,7 +1,8 @@
 //! The program generator, its typed model, the differentials' processes, the mutator, the reducer, every fuzz
 //! target's body, the port probes' C twins, the executors P3's differentials compare, the oracle of
-//! `tests/oracle/` and the oracles outside the checker.
+//! `tests/oracle/`, the oracles outside the checker and the checkout's `std/`.
 
+pub mod checkout;
 pub mod differential;
 #[cfg(feature = "backend")]
 pub mod executors;

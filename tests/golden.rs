@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use fuzz::checkout::std_write;
 use harness::sim::{
     Console, Faults, FileSystem, Platform, ProcessCommand, Processes, RealConsole, RealFileSystem, RealProcesses, Seed,
     SimulatedConsole, SimulatedEnvironment,
@@ -769,29 +770,8 @@ fn diagnostic_from_event(event: &Value, project: &str) -> DiagnosticLine {
     }
 }
 
-/// The checkout's `std/`, every file under it with its path relative to it.
-fn std_files_read() -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
-    let files = RealFileSystem::new();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(STD_DIRECTORY);
-    let mut pending = vec![root.clone()];
-    let mut found = Vec::new();
-    while let Some(directory) = pending.pop() {
-        let entries = files.read_dir(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
-        for path in entries {
-            match files.read(&path) {
-                Ok(bytes) => {
-                    let relative = path.strip_prefix(&root).map_err(|error| error.to_string())?.to_path_buf();
-                    found.push((relative, bytes));
-                }
-                Err(_) => pending.push(path),
-            }
-        }
-    }
-    Ok(found)
-}
-
 /// Runs `arguments` through `cli::run` on a simulated platform holding the case's files under `/project` and std.
-fn simulated_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], arguments: &[String], json: bool) -> Observed {
+fn simulated_run(case: &Case, arguments: &[String], json: bool) -> Observed {
     let console = Arc::new(SimulatedConsole::with_input(case.expected.stdin.clone().unwrap_or_default().into_bytes()));
     let environment =
         SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), SIMULATED_STD_PATH.to_owned())], 1);
@@ -801,12 +781,10 @@ fn simulated_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], arguments: &[Stri
         ..Platform::simulated(SEED, Faults::NONE)
     };
     let mut observed = Observed::default();
-    let writes = standard
-        .iter()
-        .map(|(path, bytes)| (Path::new(SIMULATED_STD_PATH).join(path), bytes.as_slice()))
-        .chain(case.local_files().map(|file| (Path::new(PROJECT_DIRECTORY).join(&file.path), file.text.as_bytes())));
-    for (path, bytes) in writes {
-        if let Err(error) = platform.files.write(&path, bytes) {
+    std_write(platform.files.as_ref(), Path::new(SIMULATED_STD_PATH));
+    for file in case.local_files() {
+        let path = Path::new(PROJECT_DIRECTORY).join(&file.path);
+        if let Err(error) = platform.files.write(&path, file.text.as_bytes()) {
             observed.stderr = format!("the simulated file system does not write {}: {error}", path.display());
             return observed;
         }
@@ -910,7 +888,7 @@ fn command_with_target(case: &Case, command: &str) -> Vec<String> {
     words
 }
 
-fn case_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], nya: Option<&Path>) -> Vec<String> {
+fn case_run(case: &Case, nya: Option<&Path>) -> Vec<String> {
     let missing = case.setup_missing();
     if !missing.is_empty() {
         return missing
@@ -923,19 +901,17 @@ fn case_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], nya: Option<&Path>) ->
             Some(nya) => native_run(case, nya),
             None => return vec![format!("golden: FAIL {} nya_bin expected a path got unset", case.id)],
         },
-        Kind::Check | Kind::Error => {
-            simulated_run(case, standard, &json_arguments(command_with_target(case, "check")), true)
-        }
+        Kind::Check | Kind::Error => simulated_run(case, &json_arguments(command_with_target(case, "check")), true),
         Kind::Build => {
             let arguments = case.expected.command.clone().unwrap_or_else(|| command_with_target(case, "build"));
-            simulated_run(case, standard, &json_arguments(arguments), true)
+            simulated_run(case, &json_arguments(arguments), true)
         }
         Kind::Command => {
             let arguments = case.expected.command.clone().unwrap_or_default();
             if case.expected.diagnostics.is_some() || case.expected.counts.is_some() {
-                simulated_run(case, standard, &json_arguments(arguments), true)
+                simulated_run(case, &json_arguments(arguments), true)
             } else {
-                simulated_run(case, standard, &arguments, false)
+                simulated_run(case, &arguments, false)
             }
         }
     };
@@ -962,7 +938,6 @@ fn document_cases() -> Vec<Case> {
 fn golden_document_cases_of_the_phase_pass() {
     let cases = document_cases();
     let current = current_phase(&manifest_text(TODO_PATH)).expect("TODO.md's header names a phase of the Plan");
-    let standard = std_files_read().expect("std/ reads");
     let real = Platform::real();
     let nya = real.environment.variable("NYA_BIN").map(PathBuf::from);
     let console = RealConsole::new();
@@ -970,7 +945,7 @@ fn golden_document_cases_of_the_phase_pass() {
     let mut passed = 0;
     let mut failures = Vec::new();
     for case in &due {
-        let case_failures = case_run(case, &standard, nya.as_deref());
+        let case_failures = case_run(case, nya.as_deref());
         if case_failures.is_empty() {
             passed += 1;
         }
@@ -1239,7 +1214,7 @@ fn parser_reads_setup_fields_link_and_git_configuration_blocks_and_new_sections(
         case.setup_missing(),
         ["a simulated git remote", "a git repository holding submodules", "symlinks", "a user git configuration"]
     );
-    let failures = case_run(&case, &[], None);
+    let failures = case_run(&case, None);
     assert_eq!(failures.len(), 4, "{failures:?}");
     assert_eq!(failures[2], "golden: FAIL setup_reads setup expected symlinks got none in the runner");
 }

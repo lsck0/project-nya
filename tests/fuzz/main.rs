@@ -1,5 +1,6 @@
 //! The tests of `crates/fuzz`, one module per source file.
 
+mod checkout;
 mod differential;
 mod executors;
 mod fuzz;

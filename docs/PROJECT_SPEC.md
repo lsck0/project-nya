@@ -200,6 +200,8 @@ crates/
   nya/src/main.rs           the nya CLI, R-001, a package of its own that nothing depends on: its build.rs records the
                             commit and the state of the tree, R-010, so a commit or an edit links this alone again
   fuzz/
+    src/checkout.rs         the checkout's std/ for tests, benches and fuzz targets: a platform's copy, and the files a
+                            program reaches
     src/generate.rs         the seeded choice-sequence generator of valid P1a core programs, replayed from its choices
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
     src/model.rs            the generator's own typed model and the C twin clang builds, an oracle outside the checker
@@ -7502,3 +7504,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   line of the snippet and needs a lane per overlapping span), and control characters written as they are (a dependency's
   source could clear or rewrite the reader's terminal), and cutting to the terminal's own width (std gives none, so it
   takes a dependency or an own system call, and one input would print two texts).
+- 2026-12-23, the tests load of `std/` what a program reaches, decided by the agent, under the principles of R-021 and
+  R-378. The library holds files that wait for the language of later phases, in directories, and a program loads none of
+  them it does not import. `crates/fuzz/src/checkout.rs` reads the checkout's `std/` once a process, directories with
+  it: a platform gets every file, as a toolchain ships them, and its loader reads the reached ones; a database built by
+  hand, a bench and a fuzz input get the reached files alone, so what a test asserts of each loaded file it asserts of
+  the reached ones, and a bench's count moves only with what the prelude and its program reach. What the tokens alone
+  tell, the scope line and the marks, stays asserted of every nya file. No test is dropped and no assertion about a
+  reached file changes: `golden_document_cases_of_the_phase_pass` and
+  `r248_std_declares_the_executable_root_as_a_language_item_by_mode` differ only in how they read the files. Measured
+  over the library's 310 files, on a loaded machine: reading them takes 0.6 s, so once a process and not once a test,
+  and writing them 2 ms a platform, against 3 µs for the trunk's three. Rejected: the reached files for every platform,
+  which would hide from the loader what a toolchain holds beside them.

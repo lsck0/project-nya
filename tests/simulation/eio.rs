@@ -11,15 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use fuzz::checkout;
 use harness::sim::{
-    Faults, FileSystem, Platform, READ_ERROR_CODE, RealFileSystem, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, seeded_run,
+    Faults, FileSystem, Platform, READ_ERROR_CODE, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, seeded_run,
 };
 
 use super::{PART_COUNT, ROOT_PATH, part_imports, part_path, project_write, std_write};
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const MAIN_PATH: &str = "/project/main.nl";
 /// `std/tally` is imported twice, under two names, so a failing read of it is still one diagnostic.
 const MAIN: &[u8] = b"scope main;\n\nconst io := scope \"std/io\";\nconst tally := scope \"std/tally\";\nconst counting := scope \"std/tally\";\n\nconst main := fn() {\n    io.println(\"one\");\n    io.println(\"two\");\n    let total := tally.add(1, 2);\n    let doubled := counting.add(total, total);\n};\n";
@@ -83,12 +82,7 @@ impl FileSystem for RecordedReads {
 fn platform_faulty(seed: Seed, console: Arc<SimulatedConsole>) -> (Platform, Arc<RecordedReads>) {
     let platform = Platform::simulated(seed, FAULTS);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
-    let checkout = RealFileSystem::new();
-    for path in checkout.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = checkout.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    checkout::std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform.files.write(Path::new(TALLY_PATH), TALLY).expect("the simulated file system writes");
     platform.files.write(Path::new(MAIN_PATH), MAIN).expect("the simulated file system writes");
     let files = Arc::new(RecordedReads { inner: platform.files.clone(), reads: Mutex::new(Vec::new()) });

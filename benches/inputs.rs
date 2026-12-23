@@ -16,15 +16,14 @@ use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
 };
+use fuzz::checkout::std_reached;
 use fuzz::fuzz::Mutator;
 use fuzz::generate::{GenerateOptions, program_generate, program_replay};
 use fuzz::generate_ir::{hello_module, module_random};
 use harness::intern::{NameInterner, TypeId, TypePool};
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
-use harness::sim::{
-    Faults, Platform, Random, RealFileSystem, Seed, SimulatedClock, SimulatedEnvironment, directory_copy,
-};
+use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvironment};
 use harness::trace::{SessionOptions, session_begin};
 use lsp_server::{Message, Notification, Request, RequestId};
 use serde_json::{Value, json};
@@ -528,7 +527,6 @@ pub const FUNCTION_LINES: usize = 8;
 pub const OPEN_UNIT: usize = CORPUS_FILES / 2;
 pub const STD_PATH: &str = "/toolchain/std";
 pub const PROJECT_ROOT: &str = "/project";
-const STD_SOURCE_DIRECTORY: &str = "std";
 
 /// The `build.nl` of `benches/language_server_edit`'s project: its loop subscribes to every declaration of the corpus
 /// and reads each one's tags.
@@ -604,19 +602,16 @@ pub fn corpus_files(subscribed: bool) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files` under the
-/// project root.
+/// A simulated platform holding `files` under the project root and what they reach of the checkout's `std/` at
+/// `STD_PATH`, which `NYA_STD` names.
 pub fn project_platform(files: &[(String, Vec<u8>)]) -> Platform {
     let simulated = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..simulated };
-    directory_copy(
-        &RealFileSystem::new(),
-        Path::new(STD_SOURCE_DIRECTORY),
-        platform.files.as_ref(),
-        Path::new(STD_PATH),
-    )
-    .expect("std/ copies onto the simulated file system");
+    let sources: Vec<&[u8]> = files.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+    for (path, bytes) in std_reached(&sources) {
+        platform.files.write(&Path::new(STD_PATH).join(path), bytes).expect("the simulated file system writes");
+    }
     for (path, bytes) in files {
         platform.files.write(&Path::new(PROJECT_ROOT).join(path), bytes).expect("the simulated file system writes");
     }

@@ -18,12 +18,13 @@ use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
 use frontend::query::{definition, references, symbol_find};
 use frontend::syntax::{SyntaxTree, TokenKind, lex, parse};
+use fuzz::checkout::{std_reached, std_write};
 use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::grammar::{Agreement, parse_compare};
 use fuzz::model::first_light_case;
 use harness::sim::{
-    Faults, FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, seeded_run,
+    Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    seeded_run,
 };
 
 const INPUT_LENGTH_MAX: u64 = 256;
@@ -399,19 +400,12 @@ fn platform_with_std_core_added(core_added: &str) -> Platform {
     let environment =
         SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), "/toolchain/std".to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for path in files.read_dir(&root.join("std")).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let mut bytes = files.read(&path).expect("a std file reads");
-        if name == "core.nl" {
-            bytes.extend_from_slice(core_added.as_bytes());
-        }
-        platform
-            .files
-            .write(&Path::new("/toolchain/std").join(name), &bytes)
-            .expect("the simulated file system writes");
-    }
+    let std = Path::new("/toolchain/std");
+    std_write(platform.files.as_ref(), std);
+    let core = std.join("core.nl");
+    let mut bytes = platform.files.read(&core).expect("the simulated file system holds std/core.nl");
+    bytes.extend_from_slice(core_added.as_bytes());
+    platform.files.write(&core, &bytes).expect("the simulated file system writes");
     platform
 }
 
@@ -581,7 +575,6 @@ fn r004_generated_programs_format_idempotently_over_10k_seeds() {
 }
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const SOURCE_PATH: &str = "/project/main.nl";
 /// The most elements either array of a generated pair holds.
 const ELEMENT_COUNT_MAX: u64 = 4;
@@ -593,12 +586,7 @@ fn platform_with_std(seed: Seed) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform
 }
 
@@ -863,17 +851,11 @@ fn load_declarations_position_free() {
     });
 }
 
-/// The checkout's `std/` files as `/toolchain/std` holds them, and their texts.
+/// The files of the checkout's `std/` that a program without imports reaches, as `/toolchain/std` holds them, and their
+/// texts.
 fn std_texts() -> (Vec<PathBuf>, Vec<SourceText>) {
-    let files = RealFileSystem::new();
-    let mut paths = files.read_dir(std::path::Path::new("std")).expect("std/ lists");
-    paths.sort();
-    let texts = paths.iter().map(|path| SourceText::read(files.read(path).expect("a std file reads"))).collect();
-    let paths = paths
-        .iter()
-        .map(|path| PathBuf::from("/toolchain/std").join(path.file_name().expect("a std file has a name")))
-        .collect();
-    (paths, texts)
+    let reached = std_reached(&[]);
+    reached.iter().map(|(path, text)| (Path::new("/toolchain/std").join(path), SourceText::read(text.to_vec()))).unzip()
 }
 
 /// Whether a value lies in a scalar's range, from the bit width alone.

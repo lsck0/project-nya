@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use fuzz::checkout::std_write;
 use harness::jobs::{Executor, Job, SimulatedExecutor, Spawner, ThreadExecutor};
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Random, RealFileSystem, Seed, SeededTest,
@@ -25,7 +26,6 @@ const JOB_GRAPH_NODE_COUNT: usize = 64;
 const JOB_GRAPH_DEPENDENCY_COUNT_MAX: u64 = 3;
 const JOB_GRAPH_SEED: Seed = Seed(0x6a6f_6273);
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const CYCLE_SOURCE_PATH: &str = "/project/main.nl";
 /// Three structs holding each other by value in a ring, the one real cycle of R-198, each in its own file so the
 /// schedule decides which layout query meets it first.
@@ -615,12 +615,7 @@ fn platform_cycle(console: Arc<SimulatedConsole>) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), console, ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, source) in CYCLE_FILES {
         platform.files.write(Path::new(path), source).expect("the simulated file system writes");
     }

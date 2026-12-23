@@ -41,10 +41,8 @@ use backend::ir::module_verify;
 use backend::lower::{function_hash, module_lower};
 use frontend::database::{Database, SourceText};
 use frontend::loader::Layout;
-use harness::sim::{
-    FileSystem, Platform, ProcessCommand, ProcessOutput, Random, RealFileSystem, SeededTest, SimulatedConsole,
-    seeded_run,
-};
+use fuzz::checkout::std_reached;
+use harness::sim::{Platform, ProcessCommand, ProcessOutput, Random, SeededTest, SimulatedConsole, seeded_run};
 use serde_json::Value;
 
 use crate::lines::line_of;
@@ -4352,17 +4350,13 @@ const ROOT_PATH: &str = "/project/main.nl";
 
 const HELLO: &[u8] = include_bytes!("../../examples/hello/main.nl");
 
-/// A database holding the checkout's `std/` at `/toolchain/std` and `source` at `ROOT_PATH`.
+/// A database holding `source` at `ROOT_PATH` and the files of the checkout's `std/` it reaches at `/toolchain/std`.
 fn database_with(source: &[u8]) -> Database {
-    let files = RealFileSystem::new();
-    let mut std_paths = files.read_dir(Path::new("std")).expect("std/ lists");
-    std_paths.sort();
-    let mut paths: Vec<PathBuf> = std_paths
+    let reached = std_reached(&[source]);
+    let (mut paths, mut texts): (Vec<PathBuf>, Vec<SourceText>) = reached
         .iter()
-        .map(|path| Path::new("/toolchain/std").join(path.file_name().expect("a std file has a name")))
-        .collect();
-    let mut texts: Vec<SourceText> =
-        std_paths.iter().map(|path| SourceText::read(files.read(path).expect("a std file reads"))).collect();
+        .map(|(path, text)| (Path::new("/toolchain/std").join(path), SourceText::read(text.to_vec())))
+        .unzip();
     paths.push(PathBuf::from(ROOT_PATH));
     texts.push(SourceText::read(source.to_vec()));
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };

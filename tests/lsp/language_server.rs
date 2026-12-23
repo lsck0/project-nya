@@ -20,13 +20,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use fuzz::checkout::std_write;
 use harness::jobs::{Executor, Spawner, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
     Child, Clock, Environment, Faults, FileSystem, GitEntry, GitFaults, Platform, ProcessCommand, ProcessOutput,
-    Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealProcesses, Seed, SeededTest, SimulatedClock,
-    SimulatedConsole, SimulatedEnvironment, SimulatedGitRemote, directory_copy, directory_files, seeded_run,
-    wall_time_clause_runs,
+    Processes, Random, RealClock, RealEnvironment, RealProcesses, Seed, SeededTest, SimulatedClock, SimulatedConsole,
+    SimulatedEnvironment, SimulatedGitRemote, directory_files, seeded_run, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 use lsp_server::{Connection, Message, Notification, Request, RequestId};
@@ -2374,13 +2374,7 @@ fn platform_with_files(files: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    directory_copy(
-        &RealFileSystem::new(),
-        Path::new(STD_SOURCE_DIRECTORY),
-        platform.files.as_ref(),
-        Path::new(STD_PATH),
-    )
-    .expect("std/ copies onto the simulated file system");
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, text) in files {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     }

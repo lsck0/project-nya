@@ -13,16 +13,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use fuzz::checkout::std_write;
 use harness::jobs::{Executor, ThreadExecutor};
-use harness::sim::{
-    Faults, FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    seeded_run,
-};
+use harness::sim::{Faults, Platform, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, seeded_run};
 use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const ROOT_URI: &str = "file:///project";
 const SESSION_SEEDS: u64 = 10_000;
 const SESSION_STEPS: usize = 6;
@@ -155,12 +152,7 @@ fn platform_at(seed: Seed, state: &ProjectState) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (file, project_file) in PROJECT.iter().enumerate() {
         let path = Path::new(project_file.path);
         platform.files.write(path, state.text(file).as_bytes()).expect("the simulated file system writes");

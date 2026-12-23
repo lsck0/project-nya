@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Once};
 
 #[cfg(feature = "backend")]
 use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, modules_generate};
@@ -26,8 +26,9 @@ use harness::jobs::ThreadExecutor;
 #[cfg(feature = "backend")]
 use harness::sim::Random;
 use harness::sim::Seed;
-use harness::sim::{Faults, FileSystem, Platform, RealFileSystem};
+use harness::sim::{Faults, Platform};
 
+use crate::checkout::std_reached;
 use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, OperatorGroup, precedence_climb};
 
 #[cfg(feature = "backend")]
@@ -424,26 +425,6 @@ const CHECK_PATH: &str = "/project/main.nl";
 
 const CHECK_STD_PATH: &str = "/toolchain/std";
 
-/// The checkout's `std/` files, read once.
-fn std_files() -> &'static [(PathBuf, Vec<u8>)] {
-    static FILES: OnceLock<Vec<(PathBuf, Vec<u8>)>> = OnceLock::new();
-    FILES.get_or_init(|| {
-        let files = RealFileSystem::new();
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
-        let mut found: Vec<(PathBuf, Vec<u8>)> = files
-            .read_dir(&directory)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|path| {
-                let name = path.file_name()?.to_owned();
-                Some((Path::new(CHECK_STD_PATH).join(name), files.read(&path).ok()?))
-            })
-            .collect();
-        found.sort();
-        found
-    })
-}
-
 /// Lets a later phase's not supported yet unwind quietly to the target that catches it, every other panic still
 /// reaching the hook before it, libFuzzer's, which aborts: a wrapper whose target catches `NotSupported` calls this
 /// from its `init`, since libFuzzer's hook aborts before any `catch_unwind` sees the panic.
@@ -485,11 +466,11 @@ fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
     }
 }
 
-/// The input as `CHECK_PATH` beside the checkout's `std/`, loaded.
+/// The input as `CHECK_PATH` beside the files of the checkout's `std/` it reaches, loaded.
 fn input_load(bytes: &[u8]) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    for (path, text) in std_files() {
-        platform.files.write(path, text).expect("the simulated file system writes");
+    for (path, text) in std_reached(&[bytes]) {
+        platform.files.write(&Path::new(CHECK_STD_PATH).join(path), text).expect("the simulated file system writes");
     }
     platform.files.write(Path::new(CHECK_PATH), bytes).expect("the simulated file system writes");
     let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };

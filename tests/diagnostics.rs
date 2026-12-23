@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use frontend::diagnostic::{CODES, Code, LineIndex, Position};
 use frontend::syntax::{TokenKind, lex};
+use fuzz::checkout::std_write;
 use harness::sim::{
     FailingReads, Faults, FileSystem, Platform, Random, ReadFailure, RealFileSystem, Seed, SeededTest,
     SimulatedConsole, SimulatedEnvironment, seeds_pick,
@@ -22,7 +23,6 @@ const FIRST_CODE: &str = "N0001";
 const READ_FAILS_EXTENSION: &str = "read_fails";
 /// Where P2's runners place the checkout's `std/`, which `NYA_STD` names.
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 
 fn golden_render(path: &Path, source: &[u8]) -> Vec<u8> {
     let console = Arc::new(SimulatedConsole::new());
@@ -54,12 +54,7 @@ fn golden_check(path: &Path, source: &[u8], format: &str) -> (Vec<u8>, Arc<dyn F
         environment: Arc::new(environment),
         ..Platform::simulated(Seed(0), Faults::NONE)
     };
-    let checkout = RealFileSystem::new();
-    for std_path in checkout.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = std_path.file_name().expect("a std file has a name");
-        let bytes = checkout.read(&std_path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform.files.write(path, source).expect("the simulated file system writes");
     let files = platform.files.clone();
     let failing = golden_read_fails(path);
@@ -440,12 +435,7 @@ fn platform_with_std() -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform
 }
 

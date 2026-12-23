@@ -10,10 +10,10 @@ mod watch_session;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use fuzz::checkout::std_reached;
 use gungraun::{library_benchmark, library_benchmark_group, main};
 use harness::sim::{
-    AgentFaults, Faults, FileSystem, Platform, ProgramModel, RealFileSystem, Seed, SimulatedConsole,
-    SimulatedEnvironment, SimulatedSave,
+    AgentFaults, Faults, Platform, ProgramModel, Seed, SimulatedConsole, SimulatedEnvironment, SimulatedSave,
 };
 
 use watch_session::{GENERATION_PROGRAM, program};
@@ -42,13 +42,11 @@ fn session_platform() -> Platform {
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform =
         Platform { console: Arc::new(SimulatedConsole::new()), environment: Arc::new(environment), ..platform };
-    let real = RealFileSystem::new();
-    for path in real.read_dir(Path::new("std")).expect("std/ lists") {
-        let Some(name) = path.file_name() else { continue };
-        let bytes = real.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the std file is written");
+    let source = program(GENERATION_PROGRAM, 1);
+    for (path, bytes) in std_reached(&[source.as_bytes()]) {
+        platform.files.write(&Path::new(STD_PATH).join(path), bytes).expect("the std file is written");
     }
-    platform.files.write(Path::new(ENTRY_PATH), program(GENERATION_PROGRAM, 1).as_bytes()).expect("written");
+    platform.files.write(Path::new(ENTRY_PATH), source.as_bytes()).expect("written");
     platform
 }
 

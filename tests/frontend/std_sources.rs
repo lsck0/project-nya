@@ -6,6 +6,7 @@ use std::path::Path;
 
 use frontend::diagnostic::FileId;
 use frontend::syntax::{TokenKind, lex, scope_line_missing};
+use fuzz::checkout::std_sources;
 use harness::sim::{FileSystem, RealFileSystem};
 
 const STD_DIRECTORY: &str = "std";
@@ -47,20 +48,10 @@ const PRECEDENCE_BITWISE_GROUPS: &[&str] = &["bit_and", "bit_xor", "bit_or"];
 /// R-269's literal: `..` and `< > <= >= == !=` do not chain, and every other group is `.left`, the default.
 const PRECEDENCE_NONE_ASSOCIATIVE: &[&str] = &["range", "compare", "equal"];
 
-/// Every `std` file's stem and bytes.
-fn std_sources() -> Vec<(String, Vec<u8>)> {
-    let files = RealFileSystem::new();
-    let mut sources: Vec<(String, Vec<u8>)> = files
-        .read_dir(Path::new(STD_DIRECTORY))
-        .expect("std/ lists")
-        .into_iter()
-        .map(|path| {
-            let stem = path.file_stem().expect("a std file has a name").to_string_lossy().into_owned();
-            (stem, files.read(&path).expect("a std file reads"))
-        })
-        .collect();
-    sources.sort();
-    sources
+/// The name the scope line of a `std` file states, its directory's for an `index.nl`, R-021.
+fn scope_name(path: &Path) -> String {
+    let named = if path.ends_with("index.nl") { path.parent().expect("a file stands in a directory") } else { path };
+    named.file_stem().expect("a std file has a name").to_string_lossy().into_owned()
 }
 
 fn std_source(stem: &str) -> Vec<u8> {
@@ -109,17 +100,21 @@ fn operator_declaration(type_name: &str, (symbol, opcode, group): (&str, &str, &
 
 #[test]
 fn std_files_lex_without_error_tokens_under_their_scope_line() {
-    let sources = std_sources();
     for required in STD_FILES_REQUIRED {
-        assert!(sources.iter().any(|(stem, _)| stem == required), "std/{required}.nl exists");
+        let first = declarations(&std_source(required)).into_iter().next();
+        assert_eq!(first, Some(format!("scope {required}")), "std/{required}.nl's scope line takes no parameters");
     }
-    for (stem, source) in &sources {
+    for (path, source) in std_sources() {
+        let (stem, path) = (scope_name(path), path.display());
         let tokens = lex(source);
         let errors: Vec<&str> = tokens.kinds.iter().filter(|kind| kind.is_error()).map(|kind| kind.name()).collect();
-        assert!(errors.is_empty(), "std/{stem}.nl lexes without error tokens: {errors:?}");
-        assert!(scope_line_missing(&tokens, source, FileId(0), stem).is_none(), "std/{stem}.nl opens with its scope");
+        assert!(errors.is_empty(), "std/{path} lexes without error tokens: {errors:?}");
+        assert!(scope_line_missing(&tokens, source, FileId(0), &stem).is_none(), "std/{path} opens with its scope");
         let first = declarations(source).into_iter().next();
-        assert_eq!(first, Some(format!("scope {stem}")), "std/{stem}.nl's first declaration is its scope line");
+        let first = first.unwrap_or_default();
+        // A scope that takes parameters states them after its name.
+        let stated = first.split_once(" (").map_or(first.as_str(), |(stated, _)| stated);
+        assert_eq!(stated, format!("scope {stem}"), "std/{path}'s first declaration is its scope line");
     }
 }
 
@@ -147,14 +142,15 @@ fn language_item_row_names(rows: &[String], name: &str) -> bool {
 fn std_lang_marks_name_language_item_rows() {
     let rows = language_item_rows();
     assert!(language_item_row_names(&rows, "string"), "the rows hold `string`: {rows:?}");
-    for (stem, source) in std_sources() {
-        for declaration in declarations(&source) {
+    for (path, source) in std_sources() {
+        for declaration in declarations(source) {
             let mut rest = declaration.as_str();
             while let Some((_, after)) = rest.split_once("@ lang ( . ") {
                 let name = after.split_once(' ').map_or(after, |(name, _)| name);
                 assert!(
                     language_item_row_names(&rows, name),
-                    "std/{stem}.nl's mark `{name}` names a Language items row"
+                    "std/{}'s mark `{name}` names a Language items row",
+                    path.display()
                 );
                 rest = after;
             }
@@ -483,8 +479,7 @@ fn r247_std_meta_declares_every_meta_primitive_and_type_as_a_bodiless_intrinsic(
 #[test]
 fn r248_std_declares_the_executable_root_as_a_language_item_by_mode() {
     let roots: Vec<String> = std_sources()
-        .into_iter()
-        .flat_map(|(_, source)| declarations(&source))
+        .flat_map(|(_, source)| declarations(source))
         .filter(|text| text.contains("@ lang ( . root )"))
         .collect();
     assert_eq!(roots.len(), 1, "one std declaration is the root item: {roots:?}");

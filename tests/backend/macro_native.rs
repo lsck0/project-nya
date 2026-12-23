@@ -9,15 +9,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use fuzz::checkout::std_write;
 use fuzz::targets::{CompileTimeCheck, NativePlant, Tier, compile_time_check};
 use harness::sim::{
-    Faults, FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    Submodule, git_repository_write, seeded_run,
+    Faults, FileSystem, Platform, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, Submodule,
+    git_repository_write, seeded_run,
 };
 use serde_json::Value;
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const PROJECT_PATH: &str = "/project";
 const SOURCE_PATH: &str = "/project/main.nl";
 const TRACE_PATH: &str = "/project/trace.json";
@@ -33,12 +33,7 @@ fn platform_with_source(source: &str) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
     platform
 }

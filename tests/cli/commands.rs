@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use fuzz::checkout::std_write;
 use harness::jobs::{Executor, SIMULATED_JOB_NS, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::sim::{
     Clock, Console, Environment, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput,
@@ -631,7 +632,6 @@ const EXIT_SUCCESS: u8 = 0;
 const EXIT_PROGRAM: u8 = 1;
 const EXIT_ENVIRONMENT: u8 = 3;
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const EXECUTABLE_SIMULATED_PATH: &str = "/project/out/bin/main";
 /// The modes `nya run` builds ahead of time at P1a, R-002: `release` exists from P3.
 const MODES_P1A: &[&str] = &["debug", "dev"];
@@ -690,13 +690,7 @@ fn platform_simulated_with_std(console: Arc<dyn Console>) -> Platform {
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform =
         Platform { console, environment: Arc::new(environment), ..Platform::simulated(Seed(1), Faults::NONE) };
-    directory_copy(
-        &RealFileSystem::new(),
-        Path::new(STD_SOURCE_DIRECTORY),
-        platform.files.as_ref(),
-        Path::new(STD_PATH),
-    )
-    .expect("std/ copies onto the simulated file system");
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform
 }
 

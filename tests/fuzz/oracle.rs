@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use fuzz::checkout::std_write;
 use fuzz::executors::Executor;
 use fuzz::oracle::{
     Arm, Candidate, Coverage, Equality, OracleOptions, OverloadNode, OverloadSet, Pattern, PatternId, ProbeReport,
@@ -22,7 +23,7 @@ use fuzz::oracle::{
 };
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, RealFileSystem, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, directory_copy, seeded_run,
+    SimulatedEnvironment, seeded_run,
 };
 use serde_json::Value;
 
@@ -189,7 +190,6 @@ fn r191_moved_c_head_leaves_the_oracle_green() {
 // ------------------------------------------------------------------------------------------- P6's harness column
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const SOURCE_PATH: &str = "/project/main.nl";
 const NYA_BIN: &str = "NYA_BIN";
 const PROGRAM_DIRECTORY: &str = "target/fuzz/programs";
@@ -208,13 +208,7 @@ fn platform_with_std(seed: Seed) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    directory_copy(
-        &RealFileSystem::new(),
-        Path::new(STD_SOURCE_DIRECTORY),
-        platform.files.as_ref(),
-        Path::new(STD_PATH),
-    )
-    .expect("std/ copies onto the simulated file system");
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform
 }
 

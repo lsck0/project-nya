@@ -26,14 +26,14 @@ use frontend::format::{Refusal, format};
 use frontend::loader::{self, Layout};
 use frontend::query::names_dump;
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
+use fuzz::checkout;
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
     Environment, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, ProgramObservation,
-    ProgramStep, Random, RealClock, RealEnvironment, RealFileSystem, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, SimulatedProgram, failed_reads_assert, files_remove, seeded_run, seeds_pick,
-    wall_time_clause_runs,
+    ProgramStep, Random, RealClock, RealEnvironment, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    SimulatedProgram, failed_reads_assert, files_remove, seeded_run, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 use serde_json::Value;
@@ -435,7 +435,7 @@ pub fn part_imports(index: Option<usize>) -> Vec<usize> {
 
 /// The checkout's `std/` files on the platform at `STD_PATH`, and the platform's environment naming it.
 pub fn std_write(platform: Platform) -> Platform {
-    directory_copy_onto(&platform, Path::new("std"), Path::new(STD_PATH));
+    checkout::std_write(platform.files.as_ref(), Path::new(STD_PATH));
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     Platform { environment: Arc::new(environment), ..platform }
 }
@@ -1264,21 +1264,6 @@ const main := fn() {{\n    hot.safe_point();\n    step();\n    hot.safe_point();
     .into_bytes()
 }
 
-/// Copies the real directory `from` and everything under it to `to` on `platform`'s files.
-fn directory_copy_onto(platform: &Platform, from: &Path, to: &Path) {
-    let files = RealFileSystem::new();
-    for path in files.read_dir(from).expect("the directory lists") {
-        let target = to.join(path.file_name().expect("an entry has a name"));
-        match files.read_dir(&path) {
-            Ok(_) => directory_copy_onto(platform, &path, &target),
-            Err(_) => {
-                let bytes = files.read(&path).expect("a std file reads");
-                platform.files.write(&target, &bytes).expect("the simulated file system writes");
-            }
-        }
-    }
-}
-
 /// A simulated platform of `seed` holding the checkout's `std/` at `HOT_STD_PATH`, which `NYA_STD` names, the old
 /// program at `HOT_SOURCE_PATH`, its console captured and its agent link `program`.
 fn hot_platform(seed: Seed, program: Arc<SimulatedProgram>) -> (Platform, Arc<SimulatedConsole>) {
@@ -1287,7 +1272,7 @@ fn hot_platform(seed: Seed, program: Arc<SimulatedProgram>) -> (Platform, Arc<Si
     let console = Arc::new(SimulatedConsole::new());
     let platform =
         Platform { environment: Arc::new(environment), console: console.clone(), agent: program, ..platform };
-    directory_copy_onto(&platform, Path::new("std"), Path::new(HOT_STD_PATH));
+    checkout::std_write(platform.files.as_ref(), Path::new(HOT_STD_PATH));
     platform.files.write(Path::new(HOT_SOURCE_PATH), &hot_source("old")).expect("the simulated file system writes");
     (platform, console)
 }
@@ -1726,12 +1711,7 @@ fn watch_simulated(
     let environment =
         harness::sim::SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), WATCH_STD_PATH.to_owned())], 1);
     let platform = Platform { console: console.clone(), environment: Arc::new(environment), ..platform };
-    let real = harness::sim::RealFileSystem::new();
-    for path in real.read_dir(Path::new("std")).map_err(|error| format!("std/ lists: {error}"))? {
-        let name = path.file_name().ok_or("a std file has a name")?;
-        let bytes = real.read(&path).map_err(|error| error.to_string())?;
-        platform.files.write(&Path::new(WATCH_STD_PATH).join(name), &bytes).map_err(|error| error.to_string())?;
-    }
+    checkout::std_write(platform.files.as_ref(), Path::new(WATCH_STD_PATH));
     platform.files.write(Path::new(WATCH_ENTRY_PATH), &watch_program(1)).map_err(|error| error.to_string())?;
     let arguments = ["watch", WATCH_ENTRY_PATH, "-format", "json", "-compiler_trace", WATCH_TRACE_PATH];
     let exit_code = cli::run(&arguments.map(str::to_owned), &platform);
@@ -2619,9 +2599,7 @@ fn project_platform(files: &[(&str, &str)]) -> Platform {
     let environment =
         harness::sim::SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..simulated };
-    let checkout = harness::sim::RealFileSystem::new();
-    harness::sim::directory_copy(&checkout, Path::new("std"), platform.files.as_ref(), Path::new(STD_PATH))
-        .expect("std/ copies onto the simulated file system");
+    checkout::std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, text) in files {
         platform
             .files

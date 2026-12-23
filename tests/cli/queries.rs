@@ -8,15 +8,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use harness::sim::{
-    Faults, FileSystem, Platform, RealClock, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment,
-};
+use fuzz::checkout::std_write;
+use harness::sim::{Faults, Platform, RealClock, Seed, SimulatedConsole, SimulatedEnvironment};
 use serde_json::{Value, json};
 
 use super::commands::platform_with_std as platform_with;
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
 const SOURCE_PATH: &str = "/project/main.nl";
 /// Two overloads of `pick`, a function used twice, a local read inside an `if`, the prelude's expansion.
 const SOURCE: &str = "scope main;
@@ -59,12 +57,7 @@ fn platform_with_source() -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform.files.write(Path::new(SOURCE_PATH), SOURCE.as_bytes()).expect("the simulated file system writes");
     platform
 }
