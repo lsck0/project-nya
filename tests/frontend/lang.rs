@@ -229,6 +229,12 @@ fn r401_option_item_is_checked_against_its_row_and_missing_where_first_needed() 
 }
 
 #[test]
+fn an_option_item_names_none_before_some() {
+    let reordered = "@lang(.option) pub const Swapped := union(T: type) {\n    @implicit some: T;\n    none;\n};\n";
+    item_error_at_appended_declaration("@lang(.option)", true, reordered, "option", "an `option` with `some` first");
+}
+
+#[test]
 fn r401_slice_item_is_checked_against_its_row() {
     let mark = "@lang(.slice)";
     let mistyped = "@lang(.slice) pub const Span := struct(P: type) {\n    start: P;\n};\n";

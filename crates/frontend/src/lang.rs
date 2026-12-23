@@ -496,7 +496,7 @@ pub const ITEMS: &[ItemRow] = &[
     row("void", ItemKind::Type, "struct without fields", "P0"),
     row("noreturn", ItemKind::Type, "union without variants", "P0"),
     row("branch", ItemKind::Type, "union with `.proceed: T` and `.stop: R`", "P5"),
-    row("option", ItemKind::Type, "union `some` (`@implicit`), `none`", "P1b"),
+    row("option", ItemKind::Type, "union `none`, `some` (`@implicit`), in this order", "P1b"),
     row("result", ItemKind::Type, "union `value` (`@implicit`), `error`", "P5"),
     row("error", ItemKind::Type, "struct; every error union converts to it", "P6"),
     row("trace", ItemKind::Type, "struct of the ring index and generation, R-242", "P10"),

@@ -1815,6 +1815,7 @@ Three of them are right and wait for what the compiler or `std` lacks: `@opaque`
   R-266 write `?c_fn(...)`, so the case `meta.zero(?c_fn(...))` is `.none` is not written. Public syntax, so yours.
   Options: (a) `c_fn(fn(value: s32) -> s32)`; (b) `c_fn(value: s32) -> s32`. Recommended: (a), the signature written
   as a function type; then the case joins `r120_none_is_built_only_by_name_and_zero_only_for_a_pointer_optional`.
+  R-254 stays open until then: a `?*T` is one pointer, but two of its four gate tests need a `?c_fn(...)`.
 - P6's gate, R-046's coverage budget: "a fixed budget" of matrix rows has no number, no message wording and no counter
   name, and fixing one is a budget decision. `r046_a_switch_past_the_coverage_budget_...` sizes a pigeonhole table at
   13 pigeons and 12 holes and checks only that the message holds `budget`. Recommended: fix the row budget in

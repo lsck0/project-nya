@@ -27,7 +27,7 @@ pub enum Shape {
     Scalar(Scalar),
     /// A vector, R-045; a matrix is an aggregate of its columns.
     Vector(Lanes),
-    /// A pointer or a function value.
+    /// A pointer, a function value, or a `?*T`, whose `none` is the null address, R-254.
     Pointer,
     /// A struct or union by its index in `FunctionInput::aggregates`.
     Aggregate(u32),

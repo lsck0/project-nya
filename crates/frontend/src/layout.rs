@@ -30,7 +30,7 @@ pub enum LayoutKind {
     /// A type without a value, R-060: a union no variant of which can be built, or a struct holding such a type by value.
     Never,
     Scalar(Scalar),
-    /// A pointer or a function value.
+    /// A pointer, a function value, or a `?*T`, whose `none` is the null address, R-254.
     Pointer,
     /// Each field's offset, in declaration order.
     Struct {

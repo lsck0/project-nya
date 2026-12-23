@@ -2203,16 +2203,15 @@ impl SignatureReader<'_> {
                         name_text(self.db, field.name) == name && field.field_type == written
                     })
             }
+            // In this order: the null address of a `?*T` is variant 0, R-254.
             ("option", SignatureKind::Union(variants)) => {
                 let wanted = [("none", None, false), ("some", Some(Type::parameter(self.db, 0)), true)];
                 self.parameters.len() == 1
                     && variants.len() == 2
-                    && wanted.iter().all(|&(name, payload, implicit)| {
-                        variants.iter().any(|variant| {
-                            name_text(self.db, variant.name) == name
-                                && variant.payload == payload
-                                && variant.implicit == implicit
-                        })
+                    && variants.iter().zip(wanted).all(|(variant, (name, payload, implicit))| {
+                        name_text(self.db, variant.name) == name
+                            && variant.payload == payload
+                            && variant.implicit == implicit
                     })
             }
             ("branch" | "result", SignatureKind::Union(variants)) => {
