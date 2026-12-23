@@ -2011,9 +2011,9 @@ impl Parser<'_> {
             self.advance();
         }
         self.number_check(first, NumberPlace::Operand { dot_leads, dot_trails });
-        if dot_trails && self.line_goes_on() {
+        if dot_trails && self.line_goes_on() && self.operand_starts(0, NORMAL) {
             // In `5. y` the `.` is what is wrong, so nothing else is reported at the `y`, R-142; at the end of the line,
-            // the block or the file a missing `;` is an error of its own.
+            // the block or the file a missing `;` is an error of its own, as a `)` that closes nothing is.
             self.diagnosed_at = self.position;
         }
         self.node(if dot_leads || dot_trails { NodeKind::Error } else { NodeKind::Number }, first, [0, 0])
@@ -2031,6 +2031,13 @@ impl Parser<'_> {
             matches!(next, TokenKind::BraceOpen | TokenKind::ParenOpen | TokenKind::Identifier | TokenKind::Number)
                 || next.is_keyword();
         self.adjacent(offset) && !(suffix && self.adjacent(offset + 1))
+    }
+
+    /// Whether the last token is a `.` and what follows it, on the next line too, could be its field, conversion or
+    /// literal, `5. abs()`: the author may have meant a member of the number, so no edit there is certain.
+    fn member_may_follow(&self) -> bool {
+        self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Dot
+            && matches!(self.peek(), TokenKind::Identifier | TokenKind::Number | TokenKind::ParenOpen)
     }
 
     /// Reports the number from the token `first` to the last one consumed when it is no literal of R-262.
@@ -2058,6 +2065,7 @@ impl Parser<'_> {
         let text = format!("{}{}{}", zero(dot_leads), String::from_utf8_lossy(text), zero(dot_trails));
         let span = |start: u32, end: u32| Span::new(self.file, start, end);
         let literal = span(start, end);
+        let completed = if self.member_may_follow() { Applicability::Suggested } else { Applicability::Certain };
         let error = |message: &str, label: &str, primary: Span| {
             Diagnostic::error(Code::LiteralInvalid, message).with_primary(primary, label)
         };
@@ -2072,7 +2080,7 @@ impl Parser<'_> {
         let diagnostic = match number_fault(text.as_bytes()) {
             None => {
                 let (dot, at) = if dot_leads { (start, start) } else { (end - 1, end) };
-                dot_error(dot).with_help("write the `0`").with_edit(Applicability::Certain, span(at, at), "0")
+                dot_error(dot).with_help("write the `0`").with_edit(completed, span(at, at), "0")
             }
             Some(fault) if dot_leads => {
                 let fix = match fault {
@@ -2104,7 +2112,7 @@ impl Parser<'_> {
                 let message = "a hexadecimal float ends in its binary exponent, `p` and a decimal integer";
                 let fix = format!("{}p0", zero(dot_trails));
                 error(message, "no `p` exponent", literal).with_help(format!("append `{fix}`")).with_edit(
-                    Applicability::Certain,
+                    completed,
                     span(end, end),
                     fix,
                 )
@@ -2150,7 +2158,7 @@ impl Parser<'_> {
             TokenKind::Symbol => false,
             kind if kind.is_keyword() && self.statement_ends_after() => false,
             TokenKind::Pub | TokenKind::Const | TokenKind::Let | TokenKind::Defer => true,
-            _ => self.operand_starts(0, NORMAL),
+            _ => self.whole_starts(0, NORMAL) || self.operand_starts(0, NORMAL),
         }
     }
 
@@ -2224,7 +2232,8 @@ impl Parser<'_> {
         } else if goes_on && self.peek().is_keyword() && !self.statement_starts() {
             self.name_expected("`;`");
         } else if self.expected("`;`") {
-            let applicability = if goes_on { Applicability::Suggested } else { Applicability::Certain };
+            let applicability =
+                if goes_on || self.member_may_follow() { Applicability::Suggested } else { Applicability::Certain };
             let end = self.tree.tokens.range(TokenIndex(self.previous())).end;
             let after = Span::new(self.file, end, end);
             if let Some(mut diagnostic) = self.tree.diagnostics.pop() {
@@ -3814,6 +3823,7 @@ impl Parser<'_> {
         };
         self.items_place(items, ItemPlace::Pattern);
         if name == 0 {
+            self.expected("a parameter");
             return 0;
         }
         self.stack.push(name);
@@ -5295,6 +5305,20 @@ mod tests {
                 "{source:?} ends its statement"
             );
         }
+        // What follows the `.` could be its member, so nothing there is certain; after it nothing else could.
+        for (body, applicabilities) in [
+            ("let a := 5. abs();", vec![suggested]),
+            ("let a := 5.\n    abs();", vec![suggested, suggested]),
+            ("let a := 5. (y);", vec![suggested]),
+            ("let a := 0x1. y;", vec![suggested]),
+            ("let a := 5.\nlet b := 2;", vec![certain, certain]),
+        ] {
+            let tree = parse(body_source(body).as_bytes(), FileId(0), "main");
+            let found: Vec<Applicability> =
+                tree.diagnostics.iter().flat_map(|error| &error.edits).map(|edit| edit.applicability).collect();
+            assert_eq!(found, applicabilities, "{body:?}");
+        }
+        assert_eq!(codes_of(&body_source("let a := 5. );")), [Code::LiteralInvalid, Code::UnexpectedToken]);
         for body in ["const x := 5.abs();", "const x := 0..5;", "const x := pair.1.2;", "const x := s[5..];"] {
             assert_eq!(codes_of(&format!("scope main;\n{body}\n")), [], "{body}");
         }
@@ -5318,6 +5342,42 @@ mod tests {
         }
     }
 
+    /// Statements that open with a reserved word and hold no jump.
+    const WHOLE_STATEMENTS: &[&str] = &[
+        "if x { }",
+        "for y in z { }",
+        "while x { }",
+        "switch x { case 1 { } }",
+        "loop { }",
+        "block { }",
+        "return x;",
+        "defer f();",
+    ];
+
+    #[test]
+    fn a_missing_semicolon_before_a_statement_on_its_line_is_suggested() {
+        for next in WHOLE_STATEMENTS {
+            let source = body_source(&format!("let y: u32 = 1 {next}"));
+            let after = source.find("= 1").expect("the value") + 3;
+            let fixed = source.replacen("= 1", "= 1;", 1);
+            assert_eq!(one_fix(&source), (Code::UnexpectedToken, after, vec![Applicability::Suggested], fixed));
+        }
+    }
+
+    #[test]
+    fn a_parameter_of_marks_alone_is_an_error() {
+        for parameters in ["@noalias", "@noalias, a: u32", "a: u32, @noalias", "#tag"] {
+            let source = format!("scope main;\nconst f := fn({parameters}) {{ }};\n");
+            let messages: Vec<String> = parse(source.as_bytes(), FileId(0), "main")
+                .diagnostics
+                .into_iter()
+                .map(|error| error.message)
+                .collect();
+            assert_eq!(messages.len(), 1, "{source:?}: {messages:?}");
+            assert!(messages[0].starts_with("expected a parameter, found "), "{source:?}: {messages:?}");
+        }
+    }
+
     #[test]
     fn a_missing_semicolon_after_a_jump_keeps_the_next_statement() {
         for jump in ["break", "continue"] {
@@ -5332,8 +5392,10 @@ mod tests {
                 assert_eq!(edits, [(after as u32, ";")], "{source:?}");
                 assert_eq!(tree.diagnostics.len(), 1, "{source:?}: {:?}", tree.diagnostics);
             }
-            let on_line = format!("scope main;\nloop {{ {jump} let b := 2; }}\n");
-            assert_eq!(one_fix(&on_line).3, on_line.replace(jump, &format!("{jump};")));
+            for next in ["let b := 2;"].iter().chain(WHOLE_STATEMENTS) {
+                let on_line = format!("scope main;\nloop {{ {jump} {next} }}\n");
+                assert_eq!(one_fix(&on_line).3, on_line.replacen(jump, &format!("{jump};"), 1));
+            }
             for label in ["if", "limit", "loop"] {
                 let source = format!("scope main;\nloop {{ {jump} {label}; }}\n");
                 let at = source.find(&format!(" {label};")).unwrap_or_default() + 1;

@@ -176,9 +176,9 @@ const CHAIN_INPUT: Generated = Generated {
     templates: &[
         b"const value_#### := fn(left: u64, right: u64) -> b8 {\n",
         b"    let sum := left + right * 0x2A - 1_000 / left;\n",
-        b"    let bits := (left & right ^ sum | 1###) + left * left * right;\n",
+        b"    let bits := (left & right ^ sum | 1####) + left * left * right;\n",
         b"    let same := sum - 1 < right + 2 * left == bits <= sum;\n",
-        b"    return left % 1###;\n",
+        b"    return left % 1####;\n",
         b"};\n",
         b"\n",
     ],

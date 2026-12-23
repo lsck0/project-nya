@@ -7898,24 +7898,25 @@ confirmed it. Requirement ids point to where the rule lives now.
   missing `0` in place, so one with a second fault, `.5__0` or `1.5.`, is still one error, and an edit writes a literal
   or a conversion of one. A number that ends where a digit must follow, `0x` or `1e+`, has no wrong byte and stands at
   its first byte, as `0x1.8` does. A float's whole part takes no leading `0` either, `01.5`, R-262's text saying so now.
-  Fixes: `0755` writes `0o755`, `0x1.8` appends `p0`, `5.` and `.5` gain their `0`, all `certain`; digits no octal has,
-  `089`, floats, `01.5` and `0755.`, which writes `755.0`, and a tuple field `pair.01` drop their zeros, `suggested`,
-  since the author may have meant either; a suffix writes the conversion `km.(12)`, `f32.(0.5)` for `.5f32`, its name
-  read as a type's, `suggested`, since no such type need exist, and one on a `0x`, `0o` or `0b` number only when it is a
-  scalar's name, `0xFFu32`, since `0xFG` is a wrong digit. Whether `0X`, `0B`, `0O` and `E` are spellings stays the
-  designer's question in `TODO.md`; the parser takes them meanwhile, as the lexer and the formatter do. A reserved word
-  standing where a `const`, `let` or parameter states its name, after `$` or `mut` too, is one `N0003` at it naming it a
-  reserved word, passed over as an error node, so what follows still parses, and so is one standing as the label of a
-  `break` or `continue` or the value of a `return`, on its line, that ends the statement, before its `;` or `}`, or that
-  opens none, as `limit`; any other keyword there opens the next statement after a missing `;`. One that opens a
-  statement as a name, `limit := 3;`, takes its line with it, and one as the scope line's name, `scope if;`, is one
-  `N0003` at it and no `N0001`, since the line is there; `let true := f() else { ... }` matches a value, R-276, and
-  names nothing. Where a statement goes on on its line with a reserved word that opens none, `1 else;`, that word is
-  what is wrong, so the error stands at it, R-143, without a `;` to insert, as it does at a `limit`. Rejected: the
-  faults as token kinds of the lexer (a branch per form in its hottest loop, and tokens the formatter would have to
-  unify again), and a malformed number as `N0003` or `N0005` (its structure is whole, and the grammar, which judges no
-  number, R-007, accepts it, so the parser differential compares the two trees around one, and skips a bare `.` beside a
-  number, which the grammar reads as a member's).
+  Fixes: `0755` writes `0o755`, `0x1.8` appends `p0`, `5.` and `.5` gain their `0`, all `certain`, but `suggested` where
+  a name, a number or a `(` follows the `.`, on the next line too, `5. abs()`, as the missing `;` is there, since a
+  member may be meant; digits no octal has, `089`, floats, `01.5` and `0755.`, which writes `755.0`, and a tuple field
+  `pair.01` drop their zeros, `suggested`, since the author may have meant either; a suffix writes the conversion
+  `km.(12)`, `f32.(0.5)` for `.5f32`, its name read as a type's, `suggested`, since no such type need exist, and one on
+  a `0x`, `0o` or `0b` number only when it is a scalar's name, `0xFFu32`, since `0xFG` is a wrong digit. Whether `0X`,
+  `0B`, `0O` and `E` are spellings stays the designer's question in `TODO.md`; the parser takes them meanwhile, as the
+  lexer and the formatter do. A reserved word standing where a `const`, `let` or parameter states its name, after `$` or
+  `mut` too, is one `N0003` at it naming it a reserved word, passed over as an error node, so what follows still parses,
+  and so is one standing as the label of a `break` or `continue` or the value of a `return`, on its line, that ends the
+  statement, before its `;` or `}`, or that opens none, as `limit`; any other keyword there opens the next statement
+  after a missing `;`. One that opens a statement as a name, `limit := 3;`, takes its line with it, and one as the scope
+  line's name, `scope if;`, is one `N0003` at it and no `N0001`, since the line is there; `let true := f() else { ... }`
+  matches a value, R-276, and names nothing. Where a statement goes on on its line with a reserved word that opens none,
+  `1 else;`, that word is what is wrong, so the error stands at it, R-143, without a `;` to insert, as it does at a
+  `limit`. Rejected: the faults as token kinds of the lexer (a branch per form in its hottest loop, and tokens the
+  formatter would have to unify again), and a malformed number as `N0003` or `N0005` (its structure is whole, and the
+  grammar, which judges no number, R-007, accepts it, so the parser differential compares the two trees around one, and
+  skips a bare `.` beside a number, which the grammar reads as a member's).
 - 2026-12-23, three more test programs that broke R-122, changed under the designer's decision of the same day that such
   programs change and the rule stays: `quote` is reserved, so
   `r100_character_literal_is_an_untyped_scalar_value_defaulting_to_char` and
