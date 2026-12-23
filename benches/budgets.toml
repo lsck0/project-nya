@@ -1,4 +1,4 @@
-# The budgets per stage and component, PROJECT_SPEC, Development: a regression fails ./ci.
+# The budgets per stage and component, PROJECT_SPEC, Development: a regression fails cargo xtask ci.
 
 [reference_machine]
 cpu = "AMD Ryzen 9 9950X3D, 16 cores, 32 threads"
@@ -630,7 +630,7 @@ rename_candidate_rate = 0.0
 "tests/frontend/check.rs::r249_bitwise_operators_attach_to_a_type_like_the_rest" = "14f9f736b1cd437554d0853076096a32"
 "tests/frontend/check.rs::r144_warning_passes_check_fails_strict_and_is_silenced_only_by_its_form" = "7e366dd686a15a978729eaf1f456d101"
 "tests/frontend/check.rs::r144_warning_never_stops_a_build_in_any_mode" = "5d8aa401437a98a37aff3ebeaa8ed408"
-"tests/frontend/check.rs::r144_ci_runs_nya_check_strict_over_examples_and_std" = "6e0ed72a38430199191e2add100b5d74"
+"tests/frontend/check.rs::r144_ci_runs_nya_check_strict_over_examples_and_std" = "8a17716fdfec32ac131b0c65ebffa467"
 "tests/frontend/check.rs::r142_value_whose_type_failed_is_silent_downstream" = "54425e28a22e688909dae4d304f25a50"
 "tests/frontend/check.rs::r142_independent_errors_all_reported_in_one_run" = "2e7c983e0ed322eb9e726b4bb00537b5"
 "tests/frontend/check.rs::r116_integer_operators_check_by_their_rules" = "3b33246bded7881f380fe14e33bbc2aa"
@@ -660,7 +660,7 @@ rename_candidate_rate = 0.0
 "tests/cli/commands.rs::r116_math_names_every_rounding_and_its_edges" = "d3ef85824ea657dd11933ebf0b614e1d"
 "tests/cli/commands.rs::r116_division_by_zero_and_a_negated_minimum_trap" = "e4d06d85ec015636bd954b3730e03dc6"
 "tests/cli/commands.rs::r116_compound_assignment_evaluates_its_place_once_before_its_value" = "1fba302e8eb828f28a7ad9455b182bee"
-"tests/checklist.rs::r346_ci_full_fails_a_surviving_mutant_share_over_its_budget" = "0eab6929fa07110fed875f20a157bc43"
+"tests/checklist.rs::r346_ci_full_fails_a_surviving_mutant_share_over_its_budget" = "2570e7ff33691dbc6d64f252dfbeb381"
 "tests/checklist.rs::r014_frontend_stages_held_to_instruction_counts" = "d0f56a60b1d1ed665c25e3bfb905aab4"
 "tests/checklist.rs::r014_body_check_held_to_its_instruction_count" = "cbdafef21f048448930ccf223bf339ac"
 "tests/checklist.rs::r003_structure_finds_salsa_macros_only_in_database_rs" = "d0e53a108575fcfdfd8825cd77688f98"
@@ -1441,8 +1441,6 @@ rename_candidate_rate = 0.0
 
 [gate.P7.tests]
 "tests/backend/lower.rs::r277_an_underscore_index_in_a_body_is_a_hole" = "5f4143cd36f2f177ad5545471d214b92"
-"tests/frontend/layout.rs::r330_tuples_pack_b1_parts_from_bit_zero" = "e849b48bea0f17d0853508696e4c26dd"
-"tests/backend/lower.rs::r032_checked_math_returns_overflow_and_propagates" = "7169b53dd4ab9acbf9043b3530d37ac6"
 "tests/backend/lower.rs::r045_a_vector_shift_trap_names_the_first_failing_lane" = "89a47d752e8f8458bfcfa908a816bc72"
 "tests/backend/lower.rs::r032_a_vector_overflow_trap_names_the_first_overflowing_lane" = "e277f57679857a7ed3563d4c95cc7841"
 "tests/frontend/cache.rs::r017_key_holds_the_instrumentation" = "e676f58bb3c58196c96cac7ea619b725"

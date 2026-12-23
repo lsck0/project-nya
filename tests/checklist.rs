@@ -71,10 +71,10 @@ const BODY_STAGE: &str = "check";
 /// The lines of the generated corpus each R-014 row's bench input runs over, `nya develop corpus -lines 1000000`.
 const CORPUS_LINES: u64 = 1_000_000;
 const MUTANT_FILES: &[&str] = &["crates/frontend/src/check.rs", "crates/frontend/src/resolve.rs"];
-const CI_PATH: &str = "ci";
-/// The call of the mutants step `./ci full` makes, inside its `if $mode == full` block.
-const CI_MUTANTS_STEP: &str = "step_xtask mutants $commands --check";
-const CI_FULL_BLOCK: &str = "if $mode == full {";
+const CI_PATH: &str = "xtask/src/ci.rs";
+/// The call of the mutants step `cargo xtask ci full` makes, inside its block for that mode.
+const CI_MUTANTS_STEP: &str = r#"self.step_xtask(&["mutants", "--check"])"#;
+const CI_FULL_BLOCK: &str = "if self.mode == Mode::Full {";
 /// The scratch trees `cargo xtask mutants --check` runs over: one crate `frontend` whose `check.rs` and `resolve.rs`
 /// the row names, under a budget of no survivor; in the first a test kills every mutant of both, in the second
 /// `check.rs`'s test asserts nothing, so its mutants survive.
@@ -561,7 +561,8 @@ fn r014_body_check_held_to_its_instruction_count() {
     stages_held_over_the_corpus(&[BODY_STAGE]);
 }
 
-/// `cargo xtask mutants --check` over the tree at `root`, its working directory: the exit code and its `ci: FAIL` lines.
+/// `cargo xtask mutants --check` over the tree at `root`, its working directory: the exit code and its `ci: FAIL`
+/// lines.
 fn mutants_failures(platform: &Platform, root: &str) -> (Option<i32>, Vec<String>) {
     let repository = platform.environment.current_directory().expect("the test knows its directory");
     let manifest = repository.join("Cargo.toml").to_string_lossy().into_owned();
@@ -590,10 +591,10 @@ fn mutants_failures(platform: &Platform, root: &str) -> (Option<i32>, Vec<String
     (output.code, stdout.lines().filter(|line| line.starts_with("ci: FAIL")).map(str::to_owned).collect())
 }
 
-/// PROJECT_SPEC, Development: `cargo-mutants` runs in `./ci full` over the checker and resolver, and each crate's
-/// surviving mutant share is a budget that may not rise. The row records the share and names the two files,
-/// `./ci full` calls the step, and the step passes a tree whose mutants all die and fails one whose share rises past
-/// its budget with one `ci: FAIL mutants` line naming the crate.
+/// PROJECT_SPEC, Development: `cargo-mutants` runs in `cargo xtask ci full` over the checker and resolver, and each
+/// crate's surviving mutant share is a budget that may not rise. The row records the share and names the two files,
+/// `cargo xtask ci full` calls the step, and the step passes a tree whose mutants all die and fails one whose share
+/// rises past its budget with one `ci: FAIL mutants` line naming the crate.
 #[test]
 fn r346_ci_full_fails_a_surviving_mutant_share_over_its_budget() {
     let budgets = budgets_read();
@@ -617,8 +618,8 @@ fn r346_ci_full_fails_a_surviving_mutant_share_over_its_budget() {
     assert!(commands.lines().any(|line| line == "mutants"), "cargo xtask lists `mutants`:\n{commands}");
     let ci = String::from_utf8(RealFileSystem::new().read(Path::new(CI_PATH)).expect("ci reads")).expect("ci is text");
     let full = ci.find(CI_FULL_BLOCK).map(|start| &ci[start..]).expect("ci has its full block");
-    let full = &full[..full.find("\n    }\n").unwrap_or(full.len())];
-    assert!(full.contains(CI_MUTANTS_STEP), "./ci full runs `{CI_MUTANTS_STEP}`:\n{full}");
+    let full = &full[..full.find("\n        }\n").unwrap_or(full.len())];
+    assert!(full.contains(CI_MUTANTS_STEP), "the gate's full mode runs `{CI_MUTANTS_STEP}`:\n{full}");
     let files = RealFileSystem::new();
     for (root, check) in [(MUTANTS_KILLED, MUTANTS_CHECK_KILLED), (MUTANTS_SURVIVING, MUTANTS_CHECK_SURVIVING)] {
         let check_file = ("crates/frontend/src/check.rs", check);

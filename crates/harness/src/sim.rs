@@ -1398,7 +1398,7 @@ impl Platform {
 // ----------------------------------------------------------------------------------------------------- seeded tests
 
 /// A seeded test: its target and name print in the replay line, `seeds_full` is the fixed budget both modes of
-/// `./ci` run, `ci_budget` multiplying it at a phase gate.
+/// `cargo xtask ci` run, `ci_budget` multiplying it at a phase gate.
 pub struct SeededTest {
     pub target: &'static str,
     pub name: &'static str,
@@ -1416,7 +1416,8 @@ fn ci_misconfigured(value: &str) -> ! {
     panic!("NYA_CI is `{value}`, and it is one of fast and full")
 }
 
-/// Whether the run is `./ci full`, `NYA_CI=full`; unset reads `fast`. Panics on any other value, a misconfigured run.
+/// Whether the run is `cargo xtask ci full`, `NYA_CI=full`; unset reads `fast`. Panics on any other value, a
+/// misconfigured run.
 pub fn ci_full(environment: &dyn Environment) -> bool {
     match environment.variable("NYA_CI").as_deref() {
         None | Some("fast") => false,
@@ -1425,14 +1426,15 @@ pub fn ci_full(environment: &dyn Environment) -> bool {
     }
 }
 
-/// How many times its fixed budget a seeded test runs, and a fuzz test its input budget, in a phase gate's `./ci full`,
-/// the long run of PROJECT_SPEC, Development: at least the budgets of the removed nightly mode, R-378's million inputs
-/// becoming its ten million.
+/// How many times its fixed budget a seeded test runs, and a fuzz test its input budget, in a phase gate's `cargo xtask
+/// ci full`, the long run of PROJECT_SPEC, Development: at least the budgets of the removed nightly mode, R-378's
+/// million inputs becoming its ten million.
 pub const GATE_SEED_FACTOR: u64 = 100;
 pub const GATE_INPUT_FACTOR: u64 = 10;
 
-/// Whether the run is a phase gate's `./ci full`: `NYA_CI=full` with `NYA_GATE=1`, which `./ci full` exports when
-/// `TODO.md`'s header names the current phase as its `gate:`. Panics on a misconfigured `NYA_CI`, as `ci_full` does.
+/// Whether the run is a phase gate's `cargo xtask ci full`: `NYA_CI=full` with `NYA_GATE=1`, which `cargo xtask ci
+/// full` exports when `TODO.md`'s header names the current phase as its `gate:`. Panics on a misconfigured `NYA_CI`, as
+/// `ci_full` does.
 pub fn ci_gate(environment: &dyn Environment) -> bool {
     ci_full(environment) && environment.variable("NYA_GATE").as_deref() == Some("1")
 }
@@ -1498,9 +1500,9 @@ where
     }
 }
 
-/// Whether a wall-time clause runs: only in `./ci full` on the reference machine, `NYA_CI=full` with
-/// `NYA_REFERENCE=1`, which `./ci full` exports once the host's CPU is `[reference_machine]`'s; otherwise it writes
-/// `ci: skip <name> wall time` to the console and returns false.
+/// Whether a wall-time clause runs: only in `cargo xtask ci full` on the reference machine, `NYA_CI=full` with
+/// `NYA_REFERENCE=1`, which `cargo xtask ci full` exports once the host's CPU is `[reference_machine]`'s; otherwise it
+/// writes `ci: skip <name> wall time` to the console and returns false.
 pub fn wall_time_clause_runs(name: &str, platform: &Platform) -> bool {
     let environment = platform.environment.as_ref();
     if ci_full(environment) && environment.variable("NYA_REFERENCE").as_deref() == Some("1") {

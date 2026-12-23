@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 
 use syn::visit::Visit;
 
+use crate::change::{Change, git};
 use crate::{BUDGETS_PATH, Failures};
 
 const STEP: &str = "lines";
@@ -681,21 +682,9 @@ fn sources_walk(root: &Path) -> (Vec<Source>, Failures) {
     (sources, failures)
 }
 
-/// The output of `git <arguments>`, a failure when git does not start.
-fn git_output(arguments: &[&str]) -> Result<std::process::Output, Failures> {
-    Command::new("git").args(arguments).output().map_err(|error| Failures::one(STEP, "git", error))
-}
-
-/// A failure of the git command `command` that exited with `output`.
-fn git_failure(command: &str, output: &std::process::Output) -> Failures {
-    let message = String::from_utf8_lossy(&output.stderr);
-    let message = message.lines().next().unwrap_or("printed nothing");
-    Failures::one(STEP, format!("git {command}"), format!("exits with {}: {message}", output.status))
-}
-
-/// The counted paths of `git ls-tree -r -z HEAD`'s output, `<mode> <type> <object>\t<path>\0` each: regular files
+/// The counted paths of `git ls-tree -r -z <commit>`'s output, `<mode> <type> <object>\t<path>\0` each: regular files
 /// only, as the walk counts, so a symbolic link or a submodule is left to the walk to refuse.
-fn head_listing_paths(listing: &str) -> Result<Vec<String>, String> {
+fn tree_listing_paths(listing: &str) -> Result<Vec<String>, String> {
     let mut paths = Vec::new();
     for entry in listing.split('\0').filter(|entry| !entry.is_empty()) {
         let Some((mode, path)) = entry.split_once('\t').and_then(|(meta, path)| Some((meta.split_once(' ')?.0, path)))
@@ -709,32 +698,17 @@ fn head_listing_paths(listing: &str) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-/// Every counted source of the `HEAD` commit, or `None` outside a repository or before its first commit.
-fn sources_head() -> Result<Option<Vec<Source>>, Failures> {
-    if !git_output(&["rev-parse", "--git-dir"])?.status.success() {
-        return Ok(None);
-    }
-    let head = git_output(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
-    match head.status.code() {
-        Some(0) => {}
-        // `--verify --quiet` exits with 1, printing nothing, when the name resolves to no commit.
-        Some(1) => return Ok(None),
-        _ => return Err(git_failure("rev-parse", &head)),
-    }
+/// Every counted source of the change's parent commit.
+fn sources_at(commit: &str) -> Result<Vec<Source>, Failures> {
     let roots: Vec<&str> = COUNTED_ROOTS.iter().map(|(root, _)| *root).collect();
-    let listing = git_output(&[&["ls-tree", "-r", "-z", "HEAD", "--"][..], &roots].concat())?;
-    if !listing.status.success() {
-        return Err(git_failure("ls-tree", &listing));
-    }
-    let listing = String::from_utf8(listing.stdout)
-        .map_err(|_| Failures::one(STEP, "git ls-tree", "prints a path that is not UTF-8"))?;
-    let paths = head_listing_paths(&listing).map_err(|message| Failures::one(STEP, "git ls-tree", message))?;
-    let objects = head_objects_read(&paths)?;
-    head_objects_parse(paths, &objects).map(Some).map_err(|message| Failures::one(STEP, "git cat-file", message))
+    let listing = git(&[&["ls-tree", "-r", "-z", commit, "--"][..], &roots].concat(), Path::new("."))?;
+    let paths = tree_listing_paths(&listing).map_err(|message| Failures::one(STEP, "git ls-tree", message))?;
+    let objects = tree_objects_read(commit, &paths)?;
+    tree_objects_parse(paths, &objects).map_err(|message| Failures::one(STEP, "git cat-file", message))
 }
 
-/// `git cat-file --batch`'s output for each of `paths` at `HEAD`; the child is waited on whatever fails.
-fn head_objects_read(paths: &[String]) -> Result<Vec<u8>, Failures> {
+/// `git cat-file --batch`'s output for each of `paths` at `commit`; the child is waited on whatever fails.
+fn tree_objects_read(commit: &str, paths: &[String]) -> Result<Vec<u8>, Failures> {
     let failure = |message: String| Failures::one(STEP, "git cat-file", message);
     let mut batch = Command::new("git")
         .args(["cat-file", "--batch"])
@@ -742,7 +716,7 @@ fn head_objects_read(paths: &[String]) -> Result<Vec<u8>, Failures> {
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|error| failure(error.to_string()))?;
-    let requests: String = paths.iter().map(|path| format!("HEAD:{path}\n")).collect();
+    let requests: String = paths.iter().map(|path| format!("{commit}:{path}\n")).collect();
     let (input, stdout) = (batch.stdin.take(), batch.stdout.take());
     let mut output = Vec::new();
     // The requests are written while the objects are read, so neither pipe fills and stalls the other; the input
@@ -768,7 +742,7 @@ fn head_objects_read(paths: &[String]) -> Result<Vec<u8>, Failures> {
 }
 
 /// The sources of `git cat-file --batch`'s output, `<id> blob <size>\n<bytes>\n` for each path in order.
-fn head_objects_parse(paths: Vec<String>, mut output: &[u8]) -> Result<Vec<Source>, String> {
+fn tree_objects_parse(paths: Vec<String>, mut output: &[u8]) -> Result<Vec<Source>, String> {
     let mut sources = Vec::with_capacity(paths.len());
     for path in paths {
         let malformed = || format!("prints no blob for {path}");
@@ -842,17 +816,17 @@ fn components_count(components: &[Component], sources: &[Source]) -> (Vec<usize>
 }
 
 /// The report of `cargo xtask lines`: a line per component, and a `ci: lines` line for each component whose count
-/// differs from `head`'s; with a failure for each component past its budget.
-fn lines_report(components: &[Component], sources: &[Source], head: Option<&[Source]>) -> (String, Failures) {
+/// differs from `parent`'s; with a failure for each component past its budget.
+fn lines_report(components: &[Component], sources: &[Source], parent: Option<&[Source]>) -> (String, Failures) {
     let (counts, mut failures) = components_count(components, sources);
-    let head_counts = head.map(|head| components_count(components, head).0);
+    let parent_counts = parent.map(|parent| components_count(components, parent).0);
     let mut report = String::new();
     for (index, component) in components.iter().enumerate() {
         let (name, budget, count) = (&component.name, component.budget, counts[index]);
         // Writing to a String cannot fail.
         let _ = writeln!(report, "lines {name} {count} of {budget}");
         if let Some(before) =
-            head_counts.as_ref().map(|head_counts| head_counts[index]).filter(|before| *before != count)
+            parent_counts.as_ref().map(|parent_counts| parent_counts[index]).filter(|before| *before != count)
         {
             let _ = writeln!(report, "ci: lines {name} {before} to {count} of {budget}");
         }
@@ -863,8 +837,9 @@ fn lines_report(components: &[Component], sources: &[Source], head: Option<&[Sou
     (report, failures)
 }
 
-/// The report and failures of the tree at `root` against its `benches/budgets.toml`, the counts compared with `head`'s.
-fn lines_check(root: &Path, head: Option<&[Source]>) -> (String, Failures) {
+/// The report and failures of the tree at `root` against its `benches/budgets.toml`, the counts compared with
+/// `parent`'s.
+fn lines_check(root: &Path, parent: Option<&[Source]>) -> (String, Failures) {
     let components = fs::read_to_string(root.join(BUDGETS_PATH))
         .map_err(|error| Failures::one(STEP, BUDGETS_PATH, error))
         .and_then(|text| components_parse(&text));
@@ -873,22 +848,24 @@ fn lines_check(root: &Path, head: Option<&[Source]>) -> (String, Failures) {
         Err(failures) => return (String::new(), failures),
     };
     let (sources, mut failures) = sources_walk(root);
-    let (report, report_failures) = lines_report(&components, &sources, head);
+    let (report, report_failures) = lines_report(&components, &sources, parent);
     failures.lines.extend(report_failures.lines);
     (report, failures)
 }
 
-/// `lines` counts each component's code lines, fails each one past its budget and reports each change against `HEAD`.
+/// `lines [--parent <sha|none>]` counts each component's code lines, fails each one past its budget and reports each
+/// change against the parent.
 pub fn lines_run(arguments: &[String]) -> Result<(), Failures> {
-    if let Some(argument) = arguments.first() {
+    let (change, rest) = Change::take(STEP, arguments, Path::new("."))?;
+    if let Some(argument) = rest.first() {
         return Err(Failures::one("xtask", STEP, format!("unknown argument {argument}")));
     }
-    let (head, head_failures) = match sources_head() {
-        Ok(head) => (head, Failures::default()),
+    let (parent, parent_failures) = match change.parent.as_deref().map(sources_at).transpose() {
+        Ok(parent) => (parent, Failures::default()),
         Err(failures) => (None, failures),
     };
-    let (report, mut failures) = lines_check(Path::new("."), head.as_deref());
-    failures.lines.extend(head_failures.lines);
+    let (report, mut failures) = lines_check(Path::new("."), parent.as_deref());
+    failures.lines.extend(parent_failures.lines);
     std::io::stdout().lock().write_all(report.as_bytes()).map_err(|error| Failures::one("xtask", "stdout", error))?;
     failures.into_result()
 }
@@ -1160,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn head_listing_keeps_regular_files_only() {
+    fn tree_listing_keeps_regular_files_only() {
         let listing = [
             "100644 blob 1111\tcrates/a/src/lib.rs",
             "100755 blob 2222\tcrates/a/src/run.rs",
@@ -1172,10 +1149,10 @@ mod tests {
         .map(|entry| format!("{entry}\0"))
         .concat();
         assert_eq!(
-            head_listing_paths(&listing).as_deref(),
+            tree_listing_paths(&listing).as_deref(),
             Ok(&["crates/a/src/lib.rs", "crates/a/src/run.rs", "crates/a/src/tab\tname.rs"].map(str::to_owned)[..])
         );
-        assert!(head_listing_paths("crates/a/src/lib.rs\0").is_err());
+        assert!(tree_listing_paths("crates/a/src/lib.rs\0").is_err());
     }
 
     #[test]
@@ -1260,32 +1237,32 @@ mod tests {
     }
 
     #[test]
-    fn a_change_against_head_is_reported() {
+    fn a_change_against_the_parent_is_reported() {
         let rows = components(BUDGETS);
         let source = |text: &str| Source { path: "crates/harness/src/sim.rs".to_owned(), text: text.to_owned() };
-        let head = [source("fn a() {}\n")];
-        let (report, failures) = lines_report(&rows, &[source("fn a() {}\nfn b() {}\n")], Some(&head));
+        let parent = [source("fn a() {}\n")];
+        let (report, failures) = lines_report(&rows, &[source("fn a() {}\nfn b() {}\n")], Some(&parent));
         assert_eq!(report, "lines harness 2 of 3\nci: lines harness 1 to 2 of 3\n");
         assert!(failures.lines.is_empty());
-        let (unchanged, _) = lines_report(&rows, &head, Some(&head));
+        let (unchanged, _) = lines_report(&rows, &parent, Some(&parent));
         assert_eq!(unchanged, "lines harness 1 of 3\n");
     }
 
     #[test]
-    fn head_objects_parse_in_order() {
+    fn tree_objects_parse_in_order() {
         let output = b"1111 blob 3\nab\n\n2222 blob 0\n\n";
-        let sources = head_objects_parse(vec!["crates/a/src/a.rs".to_owned(), "crates/a/src/b.rs".to_owned()], output)
+        let sources = tree_objects_parse(vec!["crates/a/src/a.rs".to_owned(), "crates/a/src/b.rs".to_owned()], output)
             .expect("the batch output parses");
         assert_eq!(sources[0].text, "ab\n");
         assert_eq!(sources[1].text, "");
         let path = || vec!["crates/a/src/a.rs".to_owned()];
         assert_eq!(
-            head_objects_parse(path(), b"x missing\n").err().as_deref(),
+            tree_objects_parse(path(), b"x missing\n").err().as_deref(),
             Some("prints no blob for crates/a/src/a.rs")
         );
-        assert!(head_objects_parse(path(), b"1111 blob 9\nab\n").is_err());
-        assert!(head_objects_parse(path(), b"1111 blob 2\nab").is_err());
-        assert!(head_objects_parse(path(), b"1111 blob 1\n\xff\n").is_err());
+        assert!(tree_objects_parse(path(), b"1111 blob 9\nab\n").is_err());
+        assert!(tree_objects_parse(path(), b"1111 blob 2\nab").is_err());
+        assert!(tree_objects_parse(path(), b"1111 blob 1\n\xff\n").is_err());
     }
 
     #[test]

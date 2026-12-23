@@ -1,13 +1,15 @@
 //! Every fuzz target's body, one per row of COMPILER_SPEC, Fuzzing: a function over bytes that panics when its
 //! property breaks. `fuzz/fuzz_targets/<name>.rs` wraps the same function for `cargo fuzz`.
 
+use std::cell::Cell;
+use std::panic::UnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Once, OnceLock};
 
 #[cfg(feature = "backend")]
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 #[cfg(feature = "backend")]
-use backend::ir::VerifyError;
+use backend::ir::{Module, VerifyError};
 use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
@@ -357,12 +359,35 @@ pub fn not_supported_unwinds() {
 }
 
 /// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
-/// yet; every diagnostic points inside its file; and every function that checks clean lowers to IR the verifier
-/// accepts, one module per file.
+/// yet; every diagnostic points inside its file; and every function that checks clean lowers to IR nya's verifier
+/// accepts and LLVM's too, one module per file, COMPILER_SPEC, Fuzzing.
 pub fn check(bytes: &[u8]) {
-    let ran = std::panic::catch_unwind(|| check_run(bytes));
+    supported_run(|| check_run(bytes));
+}
+
+thread_local! {
+    /// Whether this thread is inside `supported_run`, whose `NotSupported` panics are no finding.
+    static SUPPORTED_RUN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `body` to its end or to what a later phase brings, `NotSupported`; any other panic goes on. libFuzzer's panic
+/// hook aborts before a panic unwinds, so the hook standing at the first call is kept from this function's
+/// `NotSupported` ones: caught alone, they would end the fuzzer at the first input a later phase reads.
+fn supported_run(body: impl FnOnce() + UnwindSafe) {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            if !(SUPPORTED_RUN.get() && panic.payload().is::<NotSupported>()) {
+                previous(panic);
+            }
+        }));
+    });
+    let outer = SUPPORTED_RUN.replace(true);
+    let ran = std::panic::catch_unwind(body);
+    SUPPORTED_RUN.set(outer);
     if let Err(payload) = ran
-        && payload.downcast_ref::<NotSupported>().is_none()
+        && !payload.is::<NotSupported>()
     {
         std::panic::resume_unwind(payload);
     }
@@ -386,6 +411,8 @@ fn check_run(bytes: &[u8]) {
         }
     }
     #[cfg(feature = "backend")]
+    let mut modules = Vec::new();
+    #[cfg(feature = "backend")]
     for &file in database.files() {
         let inputs: Vec<_> = database
             .file_summary(file)
@@ -393,11 +420,10 @@ fn check_run(bytes: &[u8]) {
             .iter()
             .filter_map(|&declaration| database.function_input(declaration))
             .collect();
-        let module = backend::lower::module_lower("check", &inputs, None);
-        if let Err(error) = backend::ir::module_verify(&module) {
-            panic!("a function that checked lowers to IR the verifier refuses: {error}");
-        }
+        modules.push(Arc::new(backend::lower::module_lower("check", &inputs, None)));
     }
+    #[cfg(feature = "backend")]
+    modules_verify(modules, "a function that checked");
 }
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving
@@ -412,12 +438,20 @@ pub fn codegen(bytes: &[u8]) {
     let function_count = u64::from(bytes.get(8).copied().unwrap_or(0) % CODEGEN_FUNCTIONS_MAX + 1);
     let generate = if bytes.get(8).is_some_and(|byte| byte >> 7 == 1) { module_random_blocks } else { module_random };
     let module = generate(&mut Random::from_seed(Seed(u64::from_le_bytes(seed))), "generated", function_count);
+    modules_verify(vec![Arc::new(module)], "generated IR");
+}
+
+/// Generates the objects of every module with nya's IR verifier and LLVM's on, panicking on the first module either
+/// refuses.
+#[cfg(feature = "backend")]
+fn modules_verify(modules: Vec<Arc<Module>>, source: &str) {
+    let count = modules.len();
     let options = CodegenOptions { verify: true, ..CodegenOptions::host() };
-    let results = modules_generate(&ThreadExecutor::new(1), vec![Arc::new(module)], &options);
-    assert_eq!(results.len(), 1, "one object for the module");
+    let results = modules_generate(&ThreadExecutor::new(1), modules, &options);
+    assert!(results.len() >= count, "an object for every module, a split one giving several");
     for result in results {
         if let Err(error) = result {
-            panic!("code generation failed on generated IR: {error}");
+            panic!("code generation failed on {source}: {error}");
         }
     }
 }
@@ -1065,4 +1099,26 @@ pub fn hygiene_compare(_bytes: &[u8], _plant: Option<Plant>) -> Result<u64, Stri
 /// the two runs differ.
 pub fn expansion_compare(_bytes: &[u8], _plant: Option<Plant>) -> Result<u64, String> {
     not_supported("P1b")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        static HOOK_CALLS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// The hook set here stands for libFuzzer's, which aborts the process in it.
+    #[test]
+    fn supported_run_keeps_only_a_later_phases_panic_from_the_hook() {
+        std::panic::set_hook(Box::new(|_| HOOK_CALLS.set(HOOK_CALLS.get() + 1)));
+        check(b"scope main;\nconst package := scope \"github.com/lsck0/sdl\";\n");
+        supported_run(|| not_supported("P1a"));
+        assert_eq!(HOOK_CALLS.get(), 0, "a later phase is no finding");
+        assert!(std::panic::catch_unwind(|| supported_run(|| panic!("a finding"))).is_err());
+        assert_eq!(HOOK_CALLS.get(), 1, "a finding reaches the hook");
+        assert!(std::panic::catch_unwind(|| not_supported("P1a")).is_err());
+        assert_eq!(HOOK_CALLS.get(), 2, "outside a target the hook sees every panic");
+    }
 }

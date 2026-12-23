@@ -55,13 +55,20 @@ const fn positional(name: &'static str, required: bool, repeated: bool) -> Posit
     Positional { name, required, repeated }
 }
 
+/// Flags and positionals, by name, of which a line gives at most one; a boolean set to false gives nothing.
+pub struct Choice {
+    pub names: &'static [&'static str],
+    /// One of them must be given.
+    pub required: bool,
+}
+
 pub struct Command {
     pub name: &'static str,
     pub summary: &'static str,
     pub positionals: &'static [Positional],
     pub flags: &'static [Flag],
-    /// Flags of which at most one may be given.
-    pub exclusive: &'static [&'static [&'static str]],
+    /// The choices R-001's table joins with `|`.
+    pub choices: &'static [Choice],
     /// Whether `--` passes the rest of the line to the program.
     pub program_arguments: bool,
     pub hidden: bool,
@@ -103,7 +110,7 @@ const TARGET: Flag =
 const ONLY: Flag = flag("only", FlagValue::Text("symbol"), "the one stable symbol to run, R-025");
 const MATCH: Flag = flag("match", FlagValue::Text("text"), "run those whose symbol contains the text");
 const PATH: Positional = positional("path", false, false);
-const ONLY_OR_MATCH: &[&[&str]] = &[&["only", "match"]];
+const ONLY_OR_MATCH: &[Choice] = &[Choice { names: &["only", "match"], required: false }];
 
 /// The command table of R-001, LANGUAGE_SPEC, The nya command, in its order.
 pub const COMMANDS: &[Command] = &[
@@ -112,7 +119,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "compile to out/bin/<name>",
         positionals: &[PATH],
         flags: &[MODE, TARGET],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: None,
@@ -129,7 +136,7 @@ pub const COMMANDS: &[Command] = &[
                 ..flag("record", FlagValue::Text("file"), "record every effect to the file, R-165")
             },
         ],
-        exclusive: &[],
+        choices: &[],
         program_arguments: true,
         hidden: false,
         phase: None,
@@ -139,7 +146,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "build, run and patch every saved change in debug and dev",
         positionals: &[PATH],
         flags: &[MODE, TARGET, flag("test", FlagValue::Boolean, "rerun the affected tests after each patch")],
-        exclusive: &[],
+        choices: &[],
         program_arguments: true,
         hidden: false,
         phase: Some("P4"),
@@ -153,7 +160,7 @@ pub const COMMANDS: &[Command] = &[
             Flag { phase: Some("P5"), ..flag("all_targets", FlagValue::Boolean, "check every target pair, R-081") },
             Flag { phase: Some("P5"), ..flag("context", FlagValue::Boolean, "list the context fields used, R-200") },
         ],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: None,
@@ -175,7 +182,7 @@ pub const COMMANDS: &[Command] = &[
             flag("reference", FlagValue::Boolean, "run under the interpreter's reference mode"),
             flag("mutants", FlagValue::Boolean, "run the mutation tests"),
         ],
-        exclusive: ONLY_OR_MATCH,
+        choices: ONLY_OR_MATCH,
         program_arguments: false,
         hidden: false,
         phase: Some("P7"),
@@ -189,7 +196,7 @@ pub const COMMANDS: &[Command] = &[
             flag("duration", FlagValue::Text("d"), "stop after this long"),
             flag("runs", FlagValue::Count("n"), "stop after this many runs"),
         ],
-        exclusive: &[&["duration", "runs"]],
+        choices: &[Choice { names: &["duration", "runs"], required: false }],
         program_arguments: false,
         hidden: false,
         phase: Some("P7"),
@@ -199,7 +206,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "run #bench functions against the last run, R-167",
         positionals: &[PATH],
         flags: &[ONLY, MATCH],
-        exclusive: ONLY_OR_MATCH,
+        choices: ONLY_OR_MATCH,
         program_arguments: false,
         hidden: false,
         phase: Some("P7"),
@@ -209,7 +216,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "format in place, or fail on a difference; - formats stdin to stdout",
         positionals: &[positional("paths", false, true)],
         flags: &[flag("check", FlagValue::Boolean, "fail on a difference instead of writing")],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: None,
@@ -219,7 +226,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "apply every certain edit, R-141",
         positionals: &[PATH],
         flags: &[],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P2"),
@@ -229,7 +236,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "answer a question about the checked program, R-340",
         positionals: &[positional("kind", true, false), positional("arguments", false, true)],
         flags: &[flag("at", FlagValue::Text("location"), "the file:line:column the question is about")],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P5"),
@@ -239,7 +246,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "evaluate one compile time expression in that file's scope, R-340",
         positionals: &[positional("expression", true, false)],
         flags: &[Flag { required: true, ..flag("in", FlagValue::Text("file"), "the file whose scope evaluates it") }],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P5"),
@@ -249,20 +256,17 @@ pub const COMMANDS: &[Command] = &[
         summary: "print a symbol's signature, documentation and examples, or write HTML to out/doc/",
         positionals: &[positional("symbol", false, false)],
         flags: &[flag("html", FlagValue::Boolean, "write one HTML page per module to out/doc/")],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P2"),
     },
     Command {
         name: "explain",
-        summary: "the long explanation of a diagnostic, every code, or shared instances",
+        summary: "the long explanation of a diagnostic, or every code",
         positionals: &[positional("code", false, false)],
-        flags: &[
-            flag("list", FlagValue::Boolean, "every code with its summary"),
-            flag("instances", FlagValue::Boolean, "count the shared instances"),
-        ],
-        exclusive: &[&["list", "instances"]],
+        flags: &[flag("list", FlagValue::Boolean, "every code with its summary")],
+        choices: &[Choice { names: &["code", "list"], required: true }],
         program_arguments: false,
         hidden: false,
         phase: Some("P7"),
@@ -272,7 +276,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "debug adapter, breakpoints, probes and replay",
         positionals: &[PATH],
         flags: &[flag("replay", FlagValue::Text("file"), "replay a recorded run")],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P10"),
@@ -282,7 +286,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "render a crash report's frames and locals from the debug file",
         positionals: &[positional("report", true, false)],
         flags: &[],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P10"),
@@ -292,7 +296,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "write the .ni interface of a C header",
         positionals: &[positional("header", true, false)],
         flags: &[],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P8"),
@@ -302,7 +306,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "move a git import's submodule to the commit its @ names now",
         positionals: &[positional("package", true, false)],
         flags: &[],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P5"),
@@ -312,7 +316,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "language server over stdio",
         positionals: &[],
         flags: &[],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P2"),
@@ -322,7 +326,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "the query table, check, test and fix over MCP on stdio, R-340",
         positionals: &[],
         flags: &[],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: Some("P5"),
@@ -332,7 +336,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "print the version and build metadata, or the shipped skill, R-324",
         positionals: &[],
         flags: &[Flag { phase: Some("P5"), ..flag("skill", FlagValue::Boolean, "print the shipped skill, R-324") }],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: false,
         phase: None,
@@ -345,7 +349,7 @@ pub const COMMANDS: &[Command] = &[
             Flag { required: true, ..flag("lines", FlagValue::Count("n"), "the corpus's line count") },
             Flag { required: true, ..flag("seed", FlagValue::Number("s"), "the generator's seed") },
         ],
-        exclusive: &[],
+        choices: &[],
         program_arguments: false,
         hidden: true,
         phase: Some("P0"),
@@ -516,6 +520,14 @@ impl Parser {
         value_check(flag, text).map_err(|message| self.usage(message))
     }
 
+    /// Whether the line gives the positional or flag `name`.
+    fn gives(&self, name: &str) -> bool {
+        match self.command.positionals.iter().position(|positional| positional.name == name) {
+            Some(index) => self.positionals.len() > index,
+            None => self.values.iter().any(|(known, value)| *known == name && *value != Value::Boolean(false)),
+        }
+    }
+
     fn value_set(&mut self, flag: &'static Flag, value: Value) -> Result<(), Usage> {
         if self.values.iter().any(|(known, _)| *known == flag.name) {
             return Err(self.usage(format!("-{} is given twice", flag.name)));
@@ -527,7 +539,7 @@ impl Parser {
         Ok(())
     }
 
-    /// Fills absent flags from their variables, then checks positionals, required flags and exclusive groups.
+    /// Fills absent flags from their variables, then checks positionals, required flags and choices.
     fn finish(mut self, environment: &dyn Environment, program_arguments: Vec<String>) -> Result<Invocation, Usage> {
         for flag in self.flags() {
             let Some(variable) = flag.environment else { continue };
@@ -552,11 +564,19 @@ impl Parser {
                 return Err(self.usage(format!("needs -{} {}", flag.name, value_shown(flag.value))));
             }
         }
-        for group in self.command.exclusive {
-            let given: Vec<&str> =
-                group.iter().copied().filter(|name| self.values.iter().any(|(known, _)| known == name)).collect();
+        for choice in self.command.choices {
+            let given: Vec<String> = choice
+                .names
+                .iter()
+                .filter(|name| self.gives(name))
+                .map(|name| member_written(self.command, name))
+                .collect();
             if given.len() > 1 {
-                return Err(self.usage(format!("takes at most one of -{}", given.join(" and -"))));
+                return Err(self.usage(format!("takes at most one of {}", given.join(" and "))));
+            }
+            if choice.required && given.is_empty() {
+                let names: Vec<String> = choice.names.iter().map(|name| member_written(self.command, name)).collect();
+                return Err(self.usage(format!("needs one of {}", names.join(" or "))));
             }
         }
         Ok(Invocation {
@@ -639,26 +659,40 @@ fn edit_distance(first: &str, second: &str) -> usize {
     row[second.len()]
 }
 
-/// `nya check [path] [+strict]`, the shown flags of the command alone.
+/// `nya check [path] [+strict]`, the shown flags of the command alone, the members of a choice joined by `|` where the
+/// first of them stands.
 pub fn usage_line(command: &Command) -> String {
     let mut line = format!("nya {}", command.name);
-    for positional in command.positionals {
+    let positionals = command.positionals.iter().map(|positional| {
         let dots = if positional.repeated { " ..." } else { "" };
-        let (open, close) = if positional.required { ('<', '>') } else { ('[', ']') };
-        let _ = write!(line, " {open}{}{close}{dots}", positional.name);
-    }
-    for flag in command.flags.iter().filter(|flag| !flag.hidden) {
-        let written = flag_written(flag);
-        if flag.required {
-            let _ = write!(line, " {written}");
-        } else {
-            let _ = write!(line, " [{written}]");
-        }
+        (positional.name, positional.required, positional.name.to_owned(), dots)
+    });
+    let shown = command.flags.iter().filter(|flag| !flag.hidden);
+    let flags = shown.map(|flag| (flag.name, flag.required, flag_written(flag), ""));
+    for (index, (name, required, written, dots)) in positionals.chain(flags).enumerate() {
+        let is_positional = index < command.positionals.len();
+        let _ = match command.choices.iter().find(|choice| choice.names.contains(&name)) {
+            Some(choice) if choice.names[0] != name => continue,
+            Some(choice) => {
+                let members: Vec<String> = choice.names.iter().map(|name| member_written(command, name)).collect();
+                let members = members.join(" | ");
+                if choice.required { write!(line, " {members}") } else { write!(line, " [{members}]") }
+            }
+            None if !required => write!(line, " [{written}]{dots}"),
+            None if is_positional => write!(line, " <{written}>{dots}"),
+            None => write!(line, " {written}"),
+        };
     }
     if command.program_arguments {
         line.push_str(" [-- arguments]");
     }
     line
+}
+
+/// A member of a choice as the line gives it, `<code>` or `+list`.
+fn member_written(command: &Command, name: &str) -> String {
+    let flag = command.flags.iter().find(|flag| flag.name == name);
+    flag.map_or_else(|| format!("<{name}>"), flag_written)
 }
 
 fn flag_written(flag: &Flag) -> String {
@@ -719,18 +753,39 @@ mod tests {
     fn table_declares_each_command_and_flag_once() {
         for (index, command) in COMMANDS.iter().enumerate() {
             assert!(COMMANDS[..index].iter().all(|earlier| earlier.name != command.name), "{}", command.name);
-            let flags: Vec<&str> = command.flags.iter().chain(COMMON_FLAGS).map(|flag| flag.name).collect();
-            for (position, name) in flags.iter().enumerate() {
-                assert!(!flags[..position].contains(name), "nya {} declares -{name} twice", command.name);
+            let positionals = command.positionals.iter().map(|positional| positional.name);
+            let flags = command.flags.iter().chain(COMMON_FLAGS).map(|flag| flag.name);
+            let names: Vec<&str> = positionals.chain(flags).collect();
+            for (position, name) in names.iter().enumerate() {
+                assert!(!names[..position].contains(name), "nya {} declares {name} twice", command.name);
             }
-            for group in command.exclusive {
-                assert!(
-                    group.iter().all(|name| flags.contains(name)),
-                    "nya {} groups an undeclared flag",
-                    command.name
-                );
+            for name in command.choices.iter().flat_map(|choice| choice.names) {
+                assert!(names.contains(name), "nya {} chooses the undeclared {name}", command.name);
             }
         }
+    }
+
+    #[test]
+    fn explain_takes_a_code_or_the_list_and_nothing_else() {
+        assert_eq!(parsed("explain N0001").expect("a code").positionals, ["N0001"]);
+        assert!(parsed("explain +list").expect("the list").boolean("list"));
+        assert_eq!(parsed("explain N0001 -list false").expect("no list").positionals, ["N0001"]);
+        for (line, message) in [
+            ("explain N0001 +list", "nya explain: takes at most one of <code> and +list\n"),
+            ("explain", "nya explain: needs one of <code> or +list\n"),
+            ("explain -list false", "nya explain: needs one of <code> or +list\n"),
+            ("explain +instances", "nya explain: unknown flag `instances`"),
+        ] {
+            let usage = parsed(line).err().unwrap_or_else(|| panic!("nya {line} is a usage error"));
+            assert!(usage.0.starts_with(message), "{}", usage.0);
+            assert!(usage.0.ends_with("\nusage: nya explain <code> | +list"), "{}", usage.0);
+        }
+        let choice = parsed("bench -only a -match b").err().expect("two of one choice");
+        assert_eq!(
+            choice.0,
+            "nya bench: takes at most one of -only <symbol> and -match <text>\n\
+             usage: nya bench [path] [-only <symbol> | -match <text>]"
+        );
     }
 
     #[test]

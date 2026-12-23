@@ -1,5 +1,5 @@
-//! The tooling `./ci` calls, `cargo xtask <command>`, outside the line budget. Every failure is one line,
-//! `ci: FAIL <step> <path or test> <message>`, and a command with failures exits 1.
+//! The project's commands, `cargo xtask <command>`, the gate `ci` and what it calls among them, outside the line
+//! budget. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, and a command with failures exits 1.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -12,30 +12,40 @@ use gungraun_runner as _;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
+mod change;
+mod ci;
 mod counts;
 mod fuzz_smoke;
 mod lines;
 mod parent;
 mod trace;
 
+use change::Change;
 use counts::{Counts, bench_id, counts_measure};
 
 const REQUIREMENTS_PATH: &str = "tests/requirements.toml";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 const PROJECT_SPEC_PATH: &str = "docs/PROJECT_SPEC.md";
 
-type CommandRun = fn(&[String]) -> Result<(), Failures>;
+type CommandRun = fn(&[String]) -> Result<ExitCode, Failures>;
 
 const COMMANDS: &[(&str, CommandRun)] = &[
-    ("bench", bench_run),
-    ("commands", commands_print),
-    ("fuzz-smoke", fuzz_smoke::fuzz_smoke_run),
-    ("hash", hash_run),
-    ("lines", lines::lines_run),
-    ("parent", parent::parent_run),
-    ("structure", structure_run),
-    ("trace", trace::trace_run),
+    ("bench", |arguments| succeeded(bench_run(arguments))),
+    ("budgets", |arguments| succeeded(change::budgets_run(arguments))),
+    ("ci", ci::ci_run),
+    ("commands", |arguments| succeeded(commands_run(arguments))),
+    ("fuzz", fuzz_smoke::fuzz_run),
+    ("fuzz-smoke", |arguments| succeeded(fuzz_smoke::fuzz_smoke_run(arguments))),
+    ("hash", |arguments| succeeded(hash_run(arguments))),
+    ("lines", |arguments| succeeded(lines::lines_run(arguments))),
+    ("parent", |arguments| succeeded(parent::parent_run(arguments))),
+    ("structure", |arguments| succeeded(structure_run(arguments))),
+    ("trace", |arguments| succeeded(trace::trace_run(arguments))),
 ];
+
+fn succeeded(result: Result<(), Failures>) -> Result<ExitCode, Failures> {
+    result.map(|()| ExitCode::SUCCESS)
+}
 
 // ---------------------------------------------------------------------------------------------------------- failures
 
@@ -87,7 +97,13 @@ fn toml_parse(path: &str, text: &str) -> Result<toml::Table, Failures> {
 }
 
 fn requirements_listed_tests() -> Result<Vec<ListedTest>, Failures> {
-    let table = toml_parse(REQUIREMENTS_PATH, &file_read(REQUIREMENTS_PATH)?)?;
+    listed_tests_parse(&file_read(REQUIREMENTS_PATH)?)
+}
+
+/// The tests a `requirements.toml` lists, once each, by id; one tagged with two phases is an error, since its gate
+/// is one.
+fn listed_tests_parse(text: &str) -> Result<Vec<ListedTest>, Failures> {
+    let table = toml_parse(REQUIREMENTS_PATH, text)?;
     let mut failures = Failures::default();
     let mut tests = Vec::new();
     for (requirement, entry) in &table {
@@ -114,8 +130,11 @@ fn requirements_listed_tests() -> Result<Vec<ListedTest>, Failures> {
             });
         }
     }
-    failures.into_result()?;
     tests.sort_by(|left, right| left.id.cmp(&right.id));
+    for pair in tests.windows(2).filter(|pair| pair[0].id == pair[1].id && pair[0].phase != pair[1].phase) {
+        failures.push("requirements", &pair[0].id, format!("is tagged {} and {}", pair[0].phase, pair[1].phase));
+    }
+    failures.into_result()?;
     tests.dedup_by(|left, right| left.id == right.id);
     Ok(tests)
 }
@@ -132,9 +151,23 @@ fn item_tokens_hash(text: &str, file: &syn::File, item: &syn::ItemFn) -> Result<
     Ok(format!("{:032x}", xxhash_rust::xxh3::xxh3_128(tokens.to_string().as_bytes())))
 }
 
-fn test_hash(test: &ListedTest) -> Result<String, Failures> {
-    let text = file_read(&test.path)?;
-    let file = syn::parse_file(&text).map_err(|error| Failures::one("frozen", &test.id, error))?;
+/// The sources of the listed tests, each read and parsed once: the tests are a hundred times the files.
+#[derive(Default)]
+struct TestSources(BTreeMap<String, (String, syn::File)>);
+
+impl TestSources {
+    fn hash(&mut self, test: &ListedTest) -> Result<String, Failures> {
+        if !self.0.contains_key(&test.path) {
+            let text = file_read(&test.path)?;
+            let file = syn::parse_file(&text).map_err(|error| Failures::one("frozen", &test.id, error))?;
+            self.0.insert(test.path.clone(), (text, file));
+        }
+        let (text, file) = &self.0[&test.path];
+        test_hash(test, text, file)
+    }
+}
+
+fn test_hash(test: &ListedTest, text: &str, file: &syn::File) -> Result<String, Failures> {
     file.items
         .iter()
         .find_map(|item| match item {
@@ -143,7 +176,7 @@ fn test_hash(test: &ListedTest) -> Result<String, Failures> {
         })
         .ok_or_else(|| Failures::one("frozen", &test.id, "the listed test function does not exist"))
         .and_then(|function| {
-            item_tokens_hash(&text, &file, function).map_err(|error| Failures::one("frozen", &test.id, error))
+            item_tokens_hash(text, file, function).map_err(|error| Failures::one("frozen", &test.id, error))
         })
 }
 
@@ -151,71 +184,87 @@ fn budgets_gate_hash(budgets: &toml::Table, phase: &str, id: &str) -> Option<Str
     budgets.get("gate")?.get(phase)?.get("tests")?.get(id)?.as_str().map(str::to_owned)
 }
 
-fn git_output(arguments: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(arguments).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+/// A `requirements.toml`'s tests with the `budgets.toml` freezing them.
+struct FrozenGate {
+    tests: Vec<ListedTest>,
+    budgets: toml::Table,
 }
 
-/// A dated Decisions entry the working tree adds over `HEAD` that names the test's function.
-fn decision_names(function: &str) -> bool {
-    git_output(&["diff", "HEAD", "--", PROJECT_SPEC_PATH])
-        .is_some_and(|diff| decisions_added(&diff).iter().any(|entry| entry.contains(function)))
-}
-
-/// The dated Decisions entries a diff adds, each its added line `- YYYY-MM-DD, ...` joined with the added lines
-/// indented under it, so an entry names a function on any of its lines.
-fn decisions_added(diff: &str) -> Vec<String> {
-    let mut entries: Vec<String> = Vec::new();
-    let mut open = false;
-    for line in diff.lines() {
-        let dated = line
-            .strip_prefix("+- ")
-            .filter(|added| added.len() > "YYYY-MM-DD".len() && added.as_bytes()[..4].iter().all(u8::is_ascii_digit));
-        if let Some(added) = dated {
-            entries.push(added.to_owned());
-            open = true;
-        } else if let (true, Some(continued), Some(entry)) = (open, line.strip_prefix("+  "), entries.last_mut()) {
-            entry.push(' ');
-            entry.push_str(continued.trim_start());
-        } else {
-            open = false;
-        }
-    }
-    entries
-}
-
-fn hash_check(tests: &[ListedTest]) -> Result<(), Failures> {
-    let budgets = toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)?;
-    let budgets_head = git_output(&["show", &format!("HEAD:{BUDGETS_PATH}")])
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .unwrap_or_default();
+/// The frozen gate tests of the working tree against their sources and against the change's parent: each listed test
+/// has its current hash under its phase, no hash stands for a test its phase does not list, and a test of the parent
+/// that the change drops, retags or rehashes carries a dated decision naming it.
+fn frozen_check(
+    now: &FrozenGate,
+    parent: Option<&FrozenGate>,
+    mut hash_of: impl FnMut(&ListedTest) -> Result<String, Failures>,
+    decides: impl Fn(&str) -> bool,
+) -> Failures {
     let mut failures = Failures::default();
-    for test in tests {
-        let current = match test_hash(test) {
+    for test in &now.tests {
+        let current = match hash_of(test) {
             Ok(current) => current,
             Err(test_failures) => {
                 failures.lines.extend(test_failures.lines);
                 continue;
             }
         };
-        let Some(stored) = budgets_gate_hash(&budgets, &test.phase, &test.id) else {
-            failures.push(
+        match budgets_gate_hash(&now.budgets, &test.phase, &test.id) {
+            None => failures.push(
                 "frozen",
                 &test.id,
                 format!("has no hash under [gate.{}.tests] in {BUDGETS_PATH}", test.phase),
-            );
-            continue;
-        };
-        if current != stored {
-            failures.push("frozen", &test.id, "changed: a gate test changes only with a dated decision");
-            continue;
-        }
-        let stored_head = budgets_gate_hash(&budgets_head, &test.phase, &test.id);
-        if stored_head.is_some_and(|head| head != stored) && !decision_names(&test.function) {
-            failures.push("frozen", &test.id, "rehashed without a dated Decisions entry naming it");
+            ),
+            Some(stored) if stored != current => {
+                failures.push("frozen", &test.id, "changed: a gate test changes only with a dated decision");
+            }
+            Some(_) => {}
         }
     }
-    failures.into_result()
+    let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
+    for (phase, gate) in now.budgets.get("gate").and_then(toml::Value::as_table).into_iter().flatten() {
+        for id in gate.get("tests").and_then(toml::Value::as_table).into_iter().flat_map(toml::Table::keys) {
+            if listed.get(id.as_str()).is_none_or(|test| test.phase != *phase) {
+                let message = format!(
+                    "is hashed under [gate.{phase}.tests], and {REQUIREMENTS_PATH} lists no {phase} test of it"
+                );
+                failures.push("frozen", id, message);
+            }
+        }
+    }
+    let Some(parent) = parent else { return failures };
+    for before in &parent.tests {
+        let change = match listed.get(before.id.as_str()) {
+            None => "dropped".to_owned(),
+            Some(test) if test.phase != before.phase => format!("retagged {} to {}", before.phase, test.phase),
+            Some(test) => {
+                let stored = budgets_gate_hash(&parent.budgets, &before.phase, &before.id);
+                let now_stored = budgets_gate_hash(&now.budgets, &test.phase, &test.id);
+                if stored.is_none() || stored == now_stored {
+                    continue;
+                }
+                "rehashed".to_owned()
+            }
+        };
+        if !decides(&before.function) {
+            failures.push("frozen", &before.id, format!("{change} without a dated Decisions entry naming it"));
+        }
+    }
+    failures
+}
+
+fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
+    let root = Path::new(".");
+    let now = FrozenGate { tests, budgets: toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)? };
+    let requirements = change.parent_file(root, REQUIREMENTS_PATH)?;
+    let budgets = change.parent_file(root, BUDGETS_PATH)?;
+    let parent = match requirements.zip(budgets) {
+        Some((requirements, budgets)) => {
+            Some(FrozenGate { tests: listed_tests_parse(&requirements)?, budgets: toml_parse(BUDGETS_PATH, &budgets)? })
+        }
+        None => None,
+    };
+    let mut sources = TestSources::default();
+    frozen_check(&now, parent.as_ref(), |test| sources.hash(test), |function| change.decides(function)).into_result()
 }
 
 /// A `[table]` or `[[array]]` header line of bare dotted keys, so no line of a multi-line array is one.
@@ -236,7 +285,7 @@ fn section_end(lines: &[String], header_index: usize) -> usize {
         .map_or(lines.len(), |offset| header_index + 1 + offset)
 }
 
-/// Sets `"<id>" = "<hash>"` under `[gate.<phase>.tests]`, keeping every other line of the file as written.
+/// Sets `"<id>" = "<hash>"` under `[gate.<phase>.tests]`, keeping its line's comment and every other line as written.
 fn budgets_text_hash_set(text: &str, phase: &str, id: &str, hash: &str) -> String {
     let header = format!("[gate.{phase}.tests]");
     let key = format!("\"{id}\" =");
@@ -252,7 +301,11 @@ fn budgets_text_hash_set(text: &str, phase: &str, id: &str, hash: &str) -> Strin
     };
     let section_end = section_end(&lines, header_index);
     match lines[header_index + 1..section_end].iter().position(|line| line.trim_start().starts_with(&key)) {
-        Some(offset) => lines[header_index + 1 + offset] = entry,
+        Some(offset) => {
+            let line = &mut lines[header_index + 1 + offset];
+            let comment = line.split_once(" #").map(|(_, comment)| format!(" #{comment}")).unwrap_or_default();
+            *line = entry + &comment;
+        }
         None => lines.insert(header_index + 1, entry),
     }
     lines.join("\n") + "\n"
@@ -260,20 +313,22 @@ fn budgets_text_hash_set(text: &str, phase: &str, id: &str, hash: &str) -> Strin
 
 fn hash_write(tests: &[ListedTest]) -> Result<(), Failures> {
     let mut text = if Path::new(BUDGETS_PATH).exists() { file_read(BUDGETS_PATH)? } else { String::new() };
+    let mut sources = TestSources::default();
     for test in tests {
-        text = budgets_text_hash_set(&text, &test.phase, &test.id, &test_hash(test)?);
+        text = budgets_text_hash_set(&text, &test.phase, &test.id, &sources.hash(test)?);
     }
     fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("frozen", BUDGETS_PATH, error))
 }
 
-/// `hash` prints each listed test's hash, `hash --check` compares them with the frozen ones in
-/// `benches/budgets.toml`, `hash --write` stores them there.
+/// `hash` prints each listed test's hash, `hash --check [--parent <sha|none>]` compares them with the frozen ones in
+/// `benches/budgets.toml` and those with the parent's, `hash --write` stores them there.
 fn hash_run(arguments: &[String]) -> Result<(), Failures> {
     let tests = requirements_listed_tests()?;
     match arguments.first().map(String::as_str) {
         None => {
+            let mut sources = TestSources::default();
             for test in &tests {
-                let hash = test_hash(test)?;
+                let hash = sources.hash(test)?;
                 let id = &test.id;
                 let mut stdout = std::io::stdout().lock();
                 std::io::Write::write_all(&mut stdout, format!("\"{id}\" = \"{hash}\"\n").as_bytes())
@@ -281,8 +336,13 @@ fn hash_run(arguments: &[String]) -> Result<(), Failures> {
             }
             Ok(())
         }
-        Some("--check") if tests.is_empty() => Ok(()),
-        Some("--check") => hash_check(&tests),
+        Some("--check") => {
+            let (change, rest) = Change::take("hash", &arguments[1..], Path::new("."))?;
+            match rest.first() {
+                None => hash_check(tests, &change),
+                Some(other) => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
+            }
+        }
         Some("--write") => hash_write(&tests),
         Some(other) => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
     }
@@ -443,7 +503,11 @@ fn budgets_text_instructions_set(text: &str, table: &str, row: &str, value: u64)
             .iter()
             .position(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == "instructions"));
         match existing {
-            Some(offset) => lines[header_index + 1 + offset] = entry,
+            Some(offset) => {
+                let line = &mut lines[header_index + 1 + offset];
+                let comment = line.split_once(" #").map(|(_, comment)| format!(" #{comment}")).unwrap_or_default();
+                *line = entry + &comment;
+            }
             None => lines.insert(header_index + 1, entry),
         }
     }
@@ -566,7 +630,7 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
         if let Some(next) = budget_next(row, count, budget, &mut failures)
             && options.budgets_path.is_none()
         {
-            report.push_str(&format!("bench {row} budget {budget} set to {next}\n"));
+            report.push_str(&format!("ci: bench {row} budget {budget} set to {next}, to commit\n"));
             budgets_next.push((table, row, next));
         }
     }
@@ -753,26 +817,31 @@ fn structure_run(arguments: &[String]) -> Result<(), Failures> {
     failures.into_result()
 }
 
-// ---------------------------------------------------------------------------------------------------------- commands
+// -------------------------------------------------------------------------------------------------------------- main
 
-fn commands_print(_arguments: &[String]) -> Result<(), Failures> {
-    let names: String = COMMANDS.iter().map(|(name, _)| format!("{name}\n")).collect();
-    std::io::Write::write_all(&mut std::io::stdout().lock(), names.as_bytes())
-        .map_err(|error| Failures::one("xtask", "stdout", error))
+/// `commands` prints the name of every command, one a line.
+fn commands_run(arguments: &[String]) -> Result<(), Failures> {
+    if let Some(argument) = arguments.first() {
+        return Err(Failures::one("xtask", "commands", format!("unknown argument {argument}")));
+    }
+    COMMANDS.iter().for_each(|(name, _)| trace::line_print(name));
+    Ok(())
+}
+
+fn usage() -> String {
+    let names: Vec<&str> = COMMANDS.iter().map(|(name, _)| *name).collect();
+    format!("usage: cargo xtask {}", names.join("|"))
 }
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let Some((name, rest)) = arguments.split_first() else {
-        return failures_report(Failures::one("xtask", "arguments", "usage: cargo xtask <command>, see commands"));
+        return failures_report(Failures::one("xtask", "arguments", usage()));
     };
     let Some((_, run)) = COMMANDS.iter().find(|(command, _)| command == name) else {
-        return failures_report(Failures::one("xtask", name, "is no command, see cargo xtask commands"));
+        return failures_report(Failures::one("xtask", name, format!("is no command, {}", usage())));
     };
-    match run(rest) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(failures) => failures_report(failures),
-    }
+    run(rest).unwrap_or_else(failures_report)
 }
 
 fn failures_report(failures: Failures) -> ExitCode {
@@ -801,18 +870,67 @@ mod tests {
         assert_eq!(hash(format!("\u{feff}#!/usr/bin/env run\n{body}")), plain);
     }
 
+    fn gate(rows: &[(&str, &str, &str)]) -> FrozenGate {
+        let listed: String = rows
+            .iter()
+            .enumerate()
+            .map(|(index, (id, phase, _))| {
+                format!("[R-{index:03}]\ntests = [{{ test = \"{id}\", phase = \"{phase}\" }}]\n")
+            })
+            .collect();
+        let Ok(tests) = listed_tests_parse(&listed) else { panic!("the rows parse") };
+        let text =
+            rows.iter().fold(String::new(), |text, (id, phase, hash)| budgets_text_hash_set(&text, phase, id, hash));
+        FrozenGate { tests, budgets: text.parse().expect("the hashes parse") }
+    }
+
+    /// The failures of `now`, its sources hashing as its budgets say, against `parent`, without their common prefix.
+    fn frozen_lines(now: &FrozenGate, parent: &FrozenGate, decided: &str) -> Vec<String> {
+        let hash_of = |test: &ListedTest| {
+            budgets_gate_hash(&now.budgets, &test.phase, &test.id)
+                .ok_or_else(|| Failures::one("frozen", &test.id, "is not hashed"))
+        };
+        let failures = frozen_check(now, Some(parent), hash_of, |function| function == decided);
+        failures.lines.iter().map(|line| line.trim_start_matches("ci: FAIL frozen ").to_owned()).collect()
+    }
+
     #[test]
-    fn decisions_added_joins_each_dated_entry_with_its_lines() {
-        let diff = "@@ -1,2 +1,7 @@\n context\n+- 2026-12-22, the gates, by the designer: `first_test`,\n\
-                    +  `second_test` and\n+    `third_test`.\n+- not dated `fourth_test`\n+  `fifth_test`\n\
-                    - 2026-01-01, removed `sixth_test`\n+  `seventh_test`\n";
-        let entries = decisions_added(diff);
-        assert_eq!(entries, ["2026-12-22, the gates, by the designer: `first_test`, `second_test` and `third_test`."]);
-        for (function, named) in
-            [("second_test", true), ("third_test", true), ("fifth_test", false), ("seventh_test", false)]
-        {
-            assert_eq!(entries.iter().any(|entry| entry.contains(function)), named, "{function}");
+    fn frozen_check_needs_a_decision_for_a_rehash_a_retag_and_a_drop() {
+        let parent = gate(&[("tests/a.rs::one", "P0", "1"), ("tests/a.rs::two", "P0", "2")]);
+        assert!(frozen_lines(&parent, &parent, "").is_empty());
+        let without = "without a dated Decisions entry naming it";
+        for (now, change) in [
+            (gate(&[("tests/a.rs::one", "P0", "9"), ("tests/a.rs::two", "P0", "2")]), "rehashed"),
+            (gate(&[("tests/a.rs::one", "P1a", "9"), ("tests/a.rs::two", "P0", "2")]), "retagged P0 to P1a"),
+            (gate(&[("tests/a.rs::two", "P0", "2")]), "dropped"),
+        ] {
+            assert_eq!(frozen_lines(&now, &parent, ""), [format!("tests/a.rs::one {change} {without}")]);
+            assert!(frozen_lines(&now, &parent, "one").is_empty(), "{change} with its decision");
+            assert_eq!(frozen_lines(&now, &parent, "two").len(), 1, "{change} with another test's decision");
         }
+        let grown =
+            gate(&[("tests/a.rs::one", "P0", "1"), ("tests/a.rs::two", "P0", "2"), ("tests/b.rs::x", "P2", "3")]);
+        assert!(frozen_lines(&grown, &parent, "").is_empty(), "a later phase adds tests freely");
+    }
+
+    #[test]
+    fn frozen_check_fails_a_hash_its_phase_does_not_list() {
+        let mut now = gate(&[("tests/a.rs::one", "P0", "1"), ("tests/a.rs::two", "P0", "2")]);
+        let parent = gate(&[("tests/a.rs::one", "P0", "1")]);
+        now.tests.retain(|test| test.function != "two");
+        assert_eq!(
+            frozen_lines(&now, &parent, ""),
+            ["tests/a.rs::two is hashed under [gate.P0.tests], and tests/requirements.toml lists no P0 test of it"]
+        );
+    }
+
+    #[test]
+    fn listed_tests_parse_fails_a_test_of_two_phases() {
+        let entry = |phase: &str| format!("tests = [{{ test = \"tests/a.rs::one\", phase = \"{phase}\" }}]\n");
+        let text = format!("[R-001]\n{}[R-002]\n{}", entry("P0"), entry("P2"));
+        let failures = listed_tests_parse(&text).err().expect("two phases are one too many");
+        assert_eq!(failures.lines, ["ci: FAIL requirements tests/a.rs::one is tagged P0 and P2"]);
+        assert_eq!(listed_tests_parse(&text.replace("P2", "P0")).ok().map(|tests| tests.len()), Some(1));
     }
 
     #[test]
@@ -883,6 +1001,8 @@ mod tests {
         assert_eq!(written, text.replace("instructions = 3", "instructions = 9"));
         let hashed = budgets_text_hash_set("[gate.P0.tests]\nlist = [\n    [\"x\"]\n]\n", "P0", "t", "h");
         assert_eq!(hashed, "[gate.P0.tests]\n\"t\" = \"h\"\nlist = [\n    [\"x\"]\n]\n");
+        let hashed = budgets_text_hash_set("[gate.P0.tests]\n\"t\" = \"h\" # kept\n", "P0", "t", "i");
+        assert_eq!(hashed, "[gate.P0.tests]\n\"t\" = \"i\" # kept\n");
     }
 
     #[test]

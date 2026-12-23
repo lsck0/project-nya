@@ -34,7 +34,7 @@ fn nya_path(platform: &Platform) -> String {
     platform
         .environment
         .variable(NYA_BIN)
-        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which ./ci builds before the tests"))
+        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which cargo xtask ci builds before the tests"))
 }
 
 /// Writes `source` as `target/cli/programs/<name>/main.nl` and runs it with `$NYA_BIN run -format json`.

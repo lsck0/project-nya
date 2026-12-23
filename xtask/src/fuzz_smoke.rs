@@ -1,27 +1,34 @@
 //! `cargo xtask fuzz-smoke`, COMPILER_SPEC, Fuzzing: every wrapper under `fuzz/fuzz_targets/` at once through
-//! cargo-fuzz on the pinned nightly through the devenv's `cargo-fuzz-nightly`, one libFuzzer process and so one core
-//! each, for a fixed budget of wall time, longer at a phase gate's `./ci full`. Build output, corpora, crash inputs and
-//! logs go under the target directory's `fuzz/`; `examples/` and `std/` seed each corpus. A failure is `ci: FAIL
-//! fuzz-smoke <target> <message>`, its message naming the input and the replay command.
+//! cargo-fuzz on the pinned nightly, one libFuzzer process and so one core each, for a fixed budget of wall time,
+//! longer at a phase gate's `cargo xtask ci full`; and `cargo xtask fuzz <target> [input]`, one wrapper by hand, until
+//! it finds an input or over the one given. Build output, corpora, crash inputs and logs go under the target
+//! directory's `fuzz/`; `examples/` and `std/` seed each corpus. A failure is `ci: FAIL fuzz-smoke <target> <message>`,
+//! its message naming the input and the replay command. The wrappers are held to `crates/fuzz/src/targets.rs`: a target
+//! with a body has one, a target still a gate stub has none, and each names the features its body reaches, so no part
+//! of a body is left out of the build.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use harness::sim::{Environment, RealEnvironment, ci_gate};
 
-use crate::Failures;
+use syn::visit::Visit;
+
+use crate::ci::environment_enter;
+use crate::{Failures, file_read, toml_parse};
 
 const STEP: &str = "fuzz-smoke";
-/// The fuzzing toolchain of COMPILER_SPEC, Fuzzing: the devenv's script running cargo-fuzz on it, the variable naming
-/// its `rustc`, and the version that `rustc` prints.
+/// The fuzzing toolchain of COMPILER_SPEC, Fuzzing: the devenv's variable naming its directory, and the version its
+/// `rustc` prints.
 const FUZZ_TOOLCHAIN: &str = "nightly-2026-12-19";
-const FUZZ_CARGO: &str = "cargo-fuzz-nightly";
-const FUZZ_RUSTC_VARIABLE: &str = "NYA_FUZZ_RUSTC";
+const FUZZ_TOOLCHAIN_VARIABLE: &str = "NYA_FUZZ_TOOLCHAIN";
 const FUZZ_RUSTC_VERSION: &str = "rustc 1.103.0-nightly";
 const MANIFEST_PATH: &str = "fuzz/Cargo.toml";
+const TARGETS_PATH: &str = "crates/fuzz/src/targets.rs";
 const WRAPPERS_PATH: &str = "fuzz/fuzz_targets";
 const SEED_CORPUS_PATHS: &[&str] = &["examples", "std"];
 /// cargo-fuzz passes its own `-artifact_prefix` naming `<this>/<target>/` before ours, and creates that directory;
@@ -37,6 +44,13 @@ const INPUT_SECONDS_LIMIT: u64 = 10;
 const RUN_SECONDS_GRACE: u64 = 60;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
+/// A wrapper and the features its `[[bin]]` requires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Wrapper {
+    name: String,
+    features: Vec<String>,
+}
+
 /// A wrapper being fuzzed: its name, its libFuzzer process, the log both cargo-fuzz and libFuzzer write, and the
 /// command that replays one input of it.
 struct Run {
@@ -51,25 +65,23 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
         return Err(Failures::one("xtask", STEP, format!("takes no argument, {argument} given")));
     }
     let environment = RealEnvironment::new();
-    let targets = wrappers_list()?;
-    let manifest = fs::read_to_string(MANIFEST_PATH).map_err(|error| Failures::one(STEP, MANIFEST_PATH, error))?;
-    manifest_check(&manifest, &targets)?;
-    let host = toolchain_host(&environment)?;
+    let wrappers = wrappers_read()?;
+    let toolchain = toolchain_read(STEP, &environment)?;
     let directory = output_directory(&environment);
     let mut failures = Failures::default();
     let mut built = Vec::new();
-    for target in &targets {
-        match target_build(target, &features_list(&manifest, target), &host, &directory) {
-            Ok(()) => built.push(target),
-            Err(message) => failures.push(STEP, target, message),
+    for wrapper in &wrappers {
+        match target_build(wrapper, &toolchain, &directory) {
+            Ok(()) => built.push(wrapper),
+            Err(message) => failures.push(STEP, &wrapper.name, message),
         }
     }
     let seconds = if ci_gate(&environment) { GATE_RUN_SECONDS } else { RUN_SECONDS };
     let mut runs = Vec::new();
-    for target in built {
-        match target_spawn(target, &features_list(&manifest, target), &host, &directory, seconds) {
+    for wrapper in built {
+        match target_spawn(wrapper, &toolchain, &directory, seconds) {
             Ok(run) => runs.push(run),
-            Err(message) => failures.push(STEP, target, message),
+            Err(message) => failures.push(STEP, &wrapper.name, message),
         }
     }
     let deadline = Instant::now() + Duration::from_secs(seconds + INPUT_SECONDS_LIMIT + RUN_SECONDS_GRACE);
@@ -84,6 +96,178 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
     }
     failures.into_result()
 }
+
+/// The wrappers of `fuzz/`, checked against its manifest and the targets' bodies.
+fn wrappers_read() -> Result<Vec<Wrapper>, Failures> {
+    let names = wrappers_list()?;
+    let wrappers = manifest_check(&file_read(MANIFEST_PATH)?, &names)?;
+    let targets = targets_parse(&file_read(TARGETS_PATH)?)?;
+    let failures = bodies_check(&targets, &wrappers);
+    failures.into_result().map(|()| wrappers)
+}
+
+// ---------------------------------------------------------------------------------------------------------- targets
+
+/// What a function of `targets.rs` calls and which features its text is compiled under.
+#[derive(Default)]
+struct Body {
+    calls: BTreeSet<String>,
+    /// The calls made whenever the function runs, outside every branch, loop and closure.
+    calls_certain: BTreeSet<String>,
+    features: BTreeSet<String>,
+    branch_depth: u32,
+}
+
+impl Body {
+    fn branch(&mut self, visit: impl FnOnce(&mut Self)) {
+        self.branch_depth += 1;
+        visit(self);
+        self.branch_depth -= 1;
+    }
+}
+
+impl Visit<'_> for Body {
+    fn visit_attribute(&mut self, attribute: &syn::Attribute) {
+        if let syn::Meta::List(list) = &attribute.meta
+            && list.path.is_ident("cfg")
+            && let Ok(feature) = syn::parse2::<syn::MetaNameValue>(list.tokens.clone())
+            && feature.path.is_ident("feature")
+            && let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) = &feature.value
+        {
+            self.features.insert(name.value());
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*call.func
+            && let Some(segment) = path.path.segments.last()
+        {
+            let name = segment.ident.to_string();
+            if self.branch_depth == 0 {
+                self.calls_certain.insert(name.clone());
+            }
+            self.calls.insert(name);
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_arm(&mut self, arm: &syn::Arm) {
+        self.branch(|body| syn::visit::visit_arm(body, arm));
+    }
+
+    fn visit_expr_closure(&mut self, closure: &syn::ExprClosure) {
+        self.branch(|body| syn::visit::visit_expr_closure(body, closure));
+    }
+
+    fn visit_expr_for_loop(&mut self, expression: &syn::ExprForLoop) {
+        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
+        self.visit_expr(&expression.expr);
+        self.branch(|body| body.visit_block(&expression.body));
+    }
+
+    fn visit_expr_while(&mut self, expression: &syn::ExprWhile) {
+        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
+        self.visit_expr(&expression.cond);
+        self.branch(|body| body.visit_block(&expression.body));
+    }
+
+    fn visit_expr_if(&mut self, expression: &syn::ExprIf) {
+        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
+        self.visit_expr(&expression.cond);
+        self.branch(|body| {
+            body.visit_block(&expression.then_branch);
+            if let Some((_, otherwise)) = &expression.else_branch {
+                body.visit_expr(otherwise);
+            }
+        });
+    }
+}
+
+/// A fuzz target, a public function of `targets.rs` over bytes alone.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    /// Whether it always ends in `not_supported`, itself or in a function of the file it always calls: a gate stub.
+    open: bool,
+    /// The features its body and the functions of the file it calls are compiled under.
+    features: Vec<String>,
+}
+
+fn targets_parse(text: &str) -> Result<BTreeMap<String, Target>, Failures> {
+    let file = syn::parse_file(text).map_err(|error| Failures::one(STEP, TARGETS_PATH, error))?;
+    let functions = || {
+        file.items.iter().filter_map(|item| match item {
+            syn::Item::Fn(function) => Some(function),
+            _ => None,
+        })
+    };
+    let mut bodies = BTreeMap::new();
+    for function in functions() {
+        let mut body = Body::default();
+        body.visit_item_fn(function);
+        bodies.insert(function.sig.ident.to_string(), body);
+    }
+    let reached = |name: &str, calls: fn(&Body) -> &BTreeSet<String>| {
+        let mut reached = BTreeSet::from([name.to_owned()]);
+        let mut pending = vec![name.to_owned()];
+        while let Some(body) = pending.pop().and_then(|name| bodies.get(&name)) {
+            pending.extend(calls(body).iter().filter(|name| reached.insert((*name).clone())).cloned());
+        }
+        reached
+    };
+    let is_bytes = |input: &syn::FnArg| {
+        matches!(input, syn::FnArg::Typed(input) if matches!(&*input.ty, syn::Type::Reference(reference)
+            if matches!(&*reference.elem, syn::Type::Slice(slice)
+                if matches!(&*slice.elem, syn::Type::Path(path) if path.path.is_ident("u8")))))
+    };
+    let targets = functions().filter(|function| {
+        matches!(function.vis, syn::Visibility::Public(_))
+            && function.sig.inputs.len() == 1
+            && function.sig.inputs.iter().all(is_bytes)
+    });
+    Ok(targets
+        .map(|function| {
+            let name = function.sig.ident.to_string();
+            let features: BTreeSet<&String> = reached(&name, |body| &body.calls)
+                .iter()
+                .filter_map(|name| bodies.get(name))
+                .flat_map(|body| &body.features)
+                .collect();
+            let open = reached(&name, |body| &body.calls_certain).contains("not_supported");
+            (name, Target { open, features: features.into_iter().cloned().collect() })
+        })
+        .collect())
+}
+
+/// Each target with a body is wrapped, no open one is, COMPILER_SPEC, Fuzzing, and a wrapper requires the features its
+/// target's body names, or the build leaves that part of it out.
+fn bodies_check(targets: &BTreeMap<String, Target>, wrappers: &[Wrapper]) -> Failures {
+    let mut failures = Failures::default();
+    for (name, target) in targets.iter().filter(|(_, target)| !target.open) {
+        match wrappers.iter().find(|wrapper| wrapper.name == *name) {
+            None => failures.push(STEP, name, format!("has a body and no wrapper {WRAPPERS_PATH}/{name}.rs")),
+            Some(wrapper) if wrapper.features != target.features => failures.push(
+                STEP,
+                name,
+                format!(
+                    "requires the features {:?} in {MANIFEST_PATH}, and its body reaches {:?}",
+                    wrapper.features, target.features
+                ),
+            ),
+            Some(_) => {}
+        }
+    }
+    for wrapper in wrappers {
+        let problem = match targets.get(&wrapper.name) {
+            None => "wraps no function over bytes of",
+            Some(target) if target.open => "wraps an open gate stub of",
+            Some(_) => continue,
+        };
+        failures.push(STEP, &wrapper.name, format!("{problem} {TARGETS_PATH}"));
+    }
+    failures
+}
+
+// --------------------------------------------------------------------------------------------------------- wrappers
 
 /// The wrappers' names, `fuzz/fuzz_targets/<name>.rs`, sorted.
 fn wrappers_list() -> Result<Vec<String>, Failures> {
@@ -101,72 +285,71 @@ fn wrappers_list() -> Result<Vec<String>, Failures> {
     Ok(targets)
 }
 
-/// Each wrapper is a `[[bin]]` of its own name and path, and each `[[bin]]` a wrapper, so cargo-fuzz builds them all.
-fn manifest_check(manifest: &str, targets: &[String]) -> Result<(), Failures> {
-    let table = crate::toml_parse(MANIFEST_PATH, manifest)?;
-    let bins: Vec<(Option<&str>, Option<&str>)> = table
-        .get("bin")
-        .and_then(toml::Value::as_array)
-        .map(|bins| {
-            bins.iter()
-                .map(|bin| {
-                    (bin.get("name").and_then(toml::Value::as_str), bin.get("path").and_then(toml::Value::as_str))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+/// Each wrapper is a `[[bin]]` of its own name and path, and each `[[bin]]` a wrapper, so cargo-fuzz builds them all;
+/// gives the wrappers with the features each requires, sorted.
+fn manifest_check(manifest: &str, targets: &[String]) -> Result<Vec<Wrapper>, Failures> {
+    let table = toml_parse(MANIFEST_PATH, manifest)?;
+    let bins = table.get("bin").and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let text = |bin: &toml::Value, key| bin.get(key).and_then(toml::Value::as_str).map(str::to_owned);
     let mut failures = Failures::default();
+    let mut wrappers = Vec::new();
     for target in targets {
         let path = format!("fuzz_targets/{target}.rs");
-        if !bins.iter().any(|(name, bin_path)| *name == Some(target.as_str()) && *bin_path == Some(path.as_str())) {
+        let bin = bins.iter().find(|bin| {
+            text(bin, "name").as_deref() == Some(target) && text(bin, "path").as_deref() == Some(path.as_str())
+        });
+        let Some(bin) = bin else {
             failures.push(STEP, target, format!("has no [[bin]] named {target} with path {path} in {MANIFEST_PATH}"));
-        }
+            continue;
+        };
+        let required = bin.get("required-features").and_then(toml::Value::as_array).into_iter().flatten();
+        let mut features: Vec<String> = required.filter_map(toml::Value::as_str).map(str::to_owned).collect();
+        features.sort();
+        wrappers.push(Wrapper { name: target.clone(), features });
     }
-    for (name, path) in &bins {
-        let wrapped = name.is_some_and(|name| targets.iter().any(|target| target == name));
-        if !wrapped {
-            let name = name.unwrap_or("a [[bin]] without a name");
-            let path = path.unwrap_or("no path");
+    for bin in bins {
+        let name = text(bin, "name");
+        if !name.as_ref().is_some_and(|name| targets.contains(name)) {
+            let name = name.unwrap_or_else(|| "a [[bin]] without a name".to_owned());
+            let path = text(bin, "path").unwrap_or_else(|| "no path".to_owned());
             failures.push(STEP, MANIFEST_PATH, format!("{name}, {path}, is no wrapper under {WRAPPERS_PATH}/"));
         }
     }
-    failures.into_result()
+    failures.into_result().map(|()| wrappers)
 }
 
-/// The `required-features` of `target`'s `[[bin]]`, split by `,`, without which cargo builds no such binary.
-fn features_list(manifest: &str, target: &str) -> String {
-    let table: toml::Table = manifest.parse().unwrap_or_default();
-    let bins = table.get("bin").and_then(toml::Value::as_array).cloned().unwrap_or_default();
-    let bin = bins.iter().find(|bin| bin.get("name").and_then(toml::Value::as_str) == Some(target));
-    let features = bin.and_then(|bin| bin.get("required-features")).and_then(toml::Value::as_array);
-    let names: Vec<&str> = features.into_iter().flatten().filter_map(toml::Value::as_str).collect();
-    names.join(",")
+/// The pinned nightly: the directory of its programs, and its host triple, the explicit `--target` that keeps the
+/// sanitizer flags out of build scripts.
+struct Toolchain {
+    programs: PathBuf,
+    host: String,
 }
 
-/// Checks the devenv names the pinned nightly's `rustc` and that it is the version the spec measured, and returns its
-/// host triple, the explicit `--target` that keeps the sanitizer flags out of build scripts.
-fn toolchain_host(environment: &dyn Environment) -> Result<String, Failures> {
-    let rustc = environment.variable(FUZZ_RUSTC_VARIABLE).filter(|path| !path.is_empty()).ok_or_else(|| {
-        Failures::one(STEP, "toolchain", format!("{FUZZ_RUSTC_VARIABLE} unset: enter the devenv, devenv shell"))
-    })?;
-    let output = Command::new(&rustc).arg("-vV").output().map_err(|error| {
-        Failures::one(STEP, "toolchain", format!("{FUZZ_TOOLCHAIN}'s rustc, {rustc}, does not run: {error}"))
-    })?;
+/// Checks the devenv names the pinned nightly and that its `rustc` is the version the spec measured.
+fn toolchain_read(step: &str, environment: &dyn Environment) -> Result<Toolchain, Failures> {
+    let failure = |message: String| Failures::one(step, "toolchain", message);
+    let directory = environment
+        .variable(FUZZ_TOOLCHAIN_VARIABLE)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| failure(format!("{FUZZ_TOOLCHAIN_VARIABLE} unset: enter the devenv, devenv shell")))?;
+    let programs = Path::new(&directory).join("bin");
+    let named = format!("{FUZZ_TOOLCHAIN}'s rustc, {}/rustc,", programs.display());
+    let output = Command::new(programs.join("rustc"))
+        .arg("-vV")
+        .output()
+        .map_err(|error| failure(format!("{named} does not run: {error}")))?;
     let text = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or_default().to_owned();
-        let message = format!("{FUZZ_TOOLCHAIN}'s rustc, {rustc}, fails: {reason}");
-        return Err(Failures::one(STEP, "toolchain", message));
+        return Err(failure(format!("{named} fails: {reason}")));
     }
     let version = text.lines().next().unwrap_or_default();
     if !version.starts_with(FUZZ_RUSTC_VERSION) {
-        let message = format!("{FUZZ_TOOLCHAIN} prints {version}, {FUZZ_RUSTC_VERSION} required");
-        return Err(Failures::one(STEP, "toolchain", message));
+        return Err(failure(format!("{FUZZ_TOOLCHAIN} prints {version}, {FUZZ_RUSTC_VERSION} required")));
     }
-    text.lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .map(str::to_owned)
-        .ok_or_else(|| Failures::one(STEP, "toolchain", format!("{rustc} -vV names no host")))
+    let host = text.lines().find_map(|line| line.strip_prefix("host: ")).map(str::to_owned);
+    let host = host.ok_or_else(|| failure(format!("{named} names no host under -vV")))?;
+    Ok(Toolchain { programs, host })
 }
 
 /// `fuzz/` under the target directory the workspace builds into.
@@ -175,20 +358,84 @@ fn output_directory(environment: &dyn Environment) -> PathBuf {
     Path::new(&target).join("fuzz")
 }
 
-/// `cargo-fuzz-nightly <command> <target>` with the flags every invocation shares. The `CARGO` that `cargo xtask`
-/// sets names the stable cargo, so it is removed: nothing under cargo-fuzz runs the stable one.
-fn cargo_fuzz(command: &str, target: &str, features: &str, host: &str, directory: &Path) -> Command {
-    let mut cargo = Command::new(FUZZ_CARGO);
+/// `cargo fuzz <command> <target>` on the nightly with the flags every invocation shares. The `CARGO` that `cargo
+/// xtask` sets names the stable cargo, so it is removed, and the nightly's programs come first on `PATH`: nothing under
+/// cargo-fuzz runs the stable one.
+fn cargo_fuzz(command: &str, wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Command {
+    let mut path = toolchain.programs.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let mut cargo = Command::new(toolchain.programs.join("cargo"));
     cargo
         .env_remove("CARGO")
-        .args([command, "--features", features, "--sanitizer", SANITIZER, "--target", host, "--target-dir"])
+        .env("PATH", path)
+        .env("RUSTC", toolchain.programs.join("rustc"))
+        .args(["fuzz", command, "--sanitizer", SANITIZER, "--target", &toolchain.host, "--target-dir"])
         .arg(directory.join("build"))
-        .arg(target);
+        .args(features_arguments(wrapper))
+        .arg(&wrapper.name);
     cargo
 }
 
-fn target_build(target: &str, features: &str, host: &str, directory: &Path) -> Result<(), String> {
-    let output = cargo_fuzz("build", target, features, host, directory)
+/// `cargo fuzz run` of a wrapper over its corpus and the seed inputs, ready for more libFuzzer flags.
+fn corpus_run(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Result<Command, String> {
+    let corpus = directory.join("corpus").join(&wrapper.name);
+    let artifacts = directory.join("artifacts").join(&wrapper.name);
+    for path in [&corpus, &artifacts] {
+        fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    let mut command = cargo_fuzz("run", wrapper, toolchain, directory);
+    command
+        .arg(&corpus)
+        .args(SEED_CORPUS_PATHS.iter().filter(|path| Path::new(path).is_dir()))
+        .arg("--")
+        .arg(format!("-timeout={INPUT_SECONDS_LIMIT}"))
+        .arg(format!("-artifact_prefix={}/", artifacts.display()));
+    Ok(command)
+}
+
+/// `fuzz <target> [input]`: fuzzes one wrapper under `fence` until it finds an input or is interrupted, or runs it over
+/// the one input, the replay a `fuzz-smoke` finding prints.
+pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
+    let (target, input) = match arguments {
+        [target] => (target, None),
+        [target, input] => (target, Some(input)),
+        _ => return Err(Failures::one("xtask", "fuzz", "usage: cargo xtask fuzz <target> [input]")),
+    };
+    let wrappers = wrappers_list()?;
+    if !wrappers.contains(target) {
+        return Err(Failures::one("fuzz", target, format!("is no wrapper, one of {}", wrappers.join(", "))));
+    }
+    if let Some(code) = environment_enter()? {
+        return Ok(code);
+    }
+    let environment = RealEnvironment::new();
+    let toolchain = toolchain_read("fuzz", &environment)?;
+    let directory = output_directory(&environment);
+    let wrappers = manifest_check(&file_read(MANIFEST_PATH)?, &wrappers)?;
+    let failure = |message: String| Failures::one("fuzz", target, message);
+    let wrapper = wrappers.iter().find(|wrapper| wrapper.name == *target);
+    let wrapper = wrapper.ok_or_else(|| failure(format!("has no [[bin]] in {MANIFEST_PATH}")))?;
+    let mut command = match input {
+        Some(input) => {
+            let mut command = cargo_fuzz("run", wrapper, &toolchain, &directory);
+            command.arg(input);
+            command
+        }
+        None => corpus_run(wrapper, &toolchain, &directory).map_err(failure)?,
+    };
+    let status = command.status().map_err(|error| failure(format!("cargo fuzz run does not start: {error}")))?;
+    artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), target).map_err(failure)?;
+    if status.success() { Ok(ExitCode::SUCCESS) } else { Err(failure(format!("cargo fuzz run exited with {status}"))) }
+}
+
+/// `--features <list>` for a wrapper that requires some.
+fn features_arguments(wrapper: &Wrapper) -> Vec<String> {
+    if wrapper.features.is_empty() { Vec::new() } else { vec!["--features".to_owned(), wrapper.features.join(",")] }
+}
+
+fn target_build(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Result<(), String> {
+    let output = cargo_fuzz("build", wrapper, toolchain, directory)
         .output()
         .map_err(|error| format!("cargo fuzz build does not run: {error}"))?;
     if output.status.success() {
@@ -203,31 +450,17 @@ fn target_build(target: &str, features: &str, host: &str, directory: &Path) -> R
     Err(format!("does not build: {reason}"))
 }
 
-fn target_spawn(target: &str, features: &str, host: &str, directory: &Path, seconds: u64) -> Result<Run, String> {
-    let corpus = directory.join("corpus").join(target);
-    let artifacts = directory.join("artifacts").join(target);
+fn target_spawn(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path, seconds: u64) -> Result<Run, String> {
+    let target = &wrapper.name;
     let logs = directory.join("logs");
-    for path in [&corpus, &artifacts, &logs] {
-        fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    }
+    fs::create_dir_all(&logs).map_err(|error| format!("{}: {error}", logs.display()))?;
     let log_path = logs.join(format!("{target}.log"));
     let log = fs::File::create(&log_path).map_err(|error| format!("{}: {error}", log_path.display()))?;
     let log_copy = log.try_clone().map_err(|error| format!("{}: {error}", log_path.display()))?;
-    let mut command = cargo_fuzz("run", target, features, host, directory);
-    command.arg(&corpus);
-    command.args(SEED_CORPUS_PATHS.iter().filter(|path| Path::new(path).is_dir()));
-    command
-        .arg("--")
-        .arg(format!("-max_total_time={seconds}"))
-        .arg(format!("-timeout={INPUT_SECONDS_LIMIT}"))
-        .arg(format!("-artifact_prefix={}/", artifacts.display()))
-        .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(log_copy);
+    let mut command = corpus_run(wrapper, toolchain, directory)?;
+    command.arg(format!("-max_total_time={seconds}")).stdin(Stdio::null()).stdout(log).stderr(log_copy);
     let child = command.spawn().map_err(|error| format!("cargo fuzz run does not start: {error}"))?;
-    let features = if features.is_empty() { String::new() } else { format!("--features {features} ") };
-    let replay = format!("{FUZZ_CARGO} run {features}--target-dir {} {target}", directory.join("build").display());
-    Ok(Run { target: target.to_owned(), child, log_path, replay })
+    Ok(Run { target: target.clone(), child, log_path, replay: format!("cargo xtask fuzz {target}") })
 }
 
 /// Waits for every run, killing those past `deadline`, and gives each target its summary or its failure.
@@ -257,7 +490,7 @@ fn runs_wait(mut runs: Vec<Run>, deadline: Instant) -> Vec<(String, Result<Strin
 }
 
 /// Kills cargo-fuzz and every process under it, the libFuzzer process among them, and reaps cargo-fuzz. The runs stay
-/// in xtask's process group, so an interrupt of `./ci` reaches them too.
+/// in xtask's process group, so an interrupt of `cargo xtask ci` reaches them too.
 fn run_kill(child: &mut Child) -> String {
     let budget = "ran past its budget, its input limit and the grace";
     let mut processes = vec![child.id().to_string()];
@@ -367,23 +600,90 @@ mod tests {
     const MANIFEST: &str =
         "[package]\nname = \"nya-fuzz\"\n\n[[bin]]\nname = \"lex\"\npath = \"fuzz_targets/lex.rs\"\n";
 
-    const REPLAY: &str = "cargo-fuzz-nightly run --target-dir target/fuzz/build lex";
+    const REPLAY: &str = "cargo xtask fuzz lex";
 
-    fn failure_lines(result: Result<(), Failures>) -> Vec<String> {
+    fn failure_lines<Value>(result: Result<Value, Failures>) -> Vec<String> {
         result.err().map(|failures| failures.lines).unwrap_or_default()
     }
 
+    fn wrapper(name: &str, features: &[&str]) -> Wrapper {
+        Wrapper { name: name.to_owned(), features: features.iter().map(|feature| (*feature).to_owned()).collect() }
+    }
+
+    /// Bodies as `targets.rs` writes them: a stub, a stub behind the function it always calls, a target whose stub is
+    /// one arm, one reaching the backend inside a function it catches, and functions that are no target.
+    const TARGETS: &str = "pub fn stub(_bytes: &[u8]) { not_supported(\"P2\") }\n\
+        pub fn stub_behind(bytes: &[u8]) -> u8 { match compare(bytes, 1) { Ok(one) => one, Err(_) => panic!() } }\n\
+        pub fn compare(_bytes: &[u8], _plant: u8) -> Result<u8, u8> { not_supported(\"P2\") }\n\
+        pub fn armed(bytes: &[u8]) { match bytes.len() { 0 => not_supported(\"P5\"), _ => {} } }\n\
+        pub fn check(bytes: &[u8]) { let ran = std::panic::catch_unwind(|| check_run(bytes)); }\n\
+        fn check_run(_bytes: &[u8]) { #[cfg(feature = \"backend\")] for file in files() { lower(file); } }\n\
+        #[cfg(feature = \"backend\")] pub fn codegen(bytes: &[u8]) { generate(bytes) }\n\
+        fn private(_bytes: &[u8]) {}\n";
+
     #[test]
-    fn manifest_check_accepts_a_bin_per_wrapper() {
-        assert!(manifest_check(MANIFEST, &["lex".to_owned()]).is_ok());
+    fn targets_parse_tells_a_body_from_a_stub_and_reads_its_features() {
+        let Ok(targets) = targets_parse(TARGETS) else { panic!("the targets parse") };
+        let seen: Vec<(&str, bool, Vec<&str>)> = targets
+            .iter()
+            .map(|(name, target)| (name.as_str(), target.open, target.features.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("armed", false, vec![]),
+                ("check", false, vec!["backend"]),
+                ("codegen", false, vec!["backend"]),
+                ("stub", true, vec![]),
+                ("stub_behind", true, vec![]),
+            ]
+        );
     }
 
     #[test]
-    fn features_list_gives_a_bins_required_features() {
-        assert_eq!(features_list(MANIFEST, "lex"), "");
-        let manifest = format!("{MANIFEST}required-features = [\"tree_sitter\", \"backend\"]\n");
-        assert_eq!(features_list(&manifest, "lex"), "tree_sitter,backend");
-        assert_eq!(features_list(&manifest, "parse"), "");
+    fn bodies_check_fails_a_body_unwrapped_or_built_without_its_features_and_a_wrapped_stub() {
+        let Ok(targets) = targets_parse(TARGETS) else { panic!("the targets parse") };
+        let whole = [wrapper("armed", &[]), wrapper("check", &["backend"]), wrapper("codegen", &["backend"])];
+        assert!(bodies_check(&targets, &whole).lines.is_empty());
+        let broken = [wrapper("armed", &[]), wrapper("check", &[]), wrapper("gone", &[]), wrapper("stub", &[])];
+        assert_eq!(
+            bodies_check(&targets, &broken).lines,
+            [
+                "ci: FAIL fuzz-smoke check requires the features [] in fuzz/Cargo.toml, and its body reaches \
+                 [\"backend\"]",
+                "ci: FAIL fuzz-smoke codegen has a body and no wrapper fuzz/fuzz_targets/codegen.rs",
+                "ci: FAIL fuzz-smoke gone wraps no function over bytes of crates/fuzz/src/targets.rs",
+                "ci: FAIL fuzz-smoke stub wraps an open gate stub of crates/fuzz/src/targets.rs",
+            ]
+        );
+    }
+
+    /// `cargo xtask ci fast` runs this too, so a body without its wrapper fails before the next `cargo xtask ci full`.
+    #[test]
+    fn the_repository_wraps_every_body_with_its_features() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |path: &str| fs::read_to_string(root.join(path)).expect("the repository's file reads");
+        let Ok(targets) = targets_parse(&read(TARGETS_PATH)) else { panic!("the targets parse") };
+        let mut names: Vec<String> = fs::read_dir(root.join(WRAPPERS_PATH))
+            .expect("the wrappers list")
+            .map(|entry| entry.expect("an entry reads").path())
+            .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+            .collect();
+        names.sort();
+        let wrappers =
+            manifest_check(&read(MANIFEST_PATH), &names).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+        let lines = bodies_check(&targets, &wrappers).lines;
+        assert!(lines.is_empty() && targets["codegen"].features == ["backend"], "{lines:?}");
+    }
+
+    #[test]
+    fn manifest_check_reads_each_wrapper_with_its_features() {
+        assert_eq!(manifest_check(MANIFEST, &["lex".to_owned()]).ok(), Some(vec![wrapper("lex", &[])]));
+        let manifest = format!("{MANIFEST}required-features = [\"backend\"]\n");
+        let wrappers = manifest_check(&manifest, &["lex".to_owned()]).ok();
+        assert_eq!(wrappers, Some(vec![wrapper("lex", &["backend"])]));
+        assert_eq!(features_arguments(&wrapper("lex", &["backend"])), ["--features", "backend"]);
+        assert!(features_arguments(&wrapper("lex", &[])).is_empty());
     }
 
     #[test]
@@ -493,7 +793,7 @@ mod tests {
             described,
             "libFuzzer: deadly signal; panicked at crates/fuzz/src/targets.rs:10:5 assertion `left == right` failed: \
              the tokens' texts concatenate to the input; input target/fuzz/artifacts/lex/crash-ab12, replay \
-             cargo-fuzz-nightly run --target-dir target/fuzz/build lex target/fuzz/artifacts/lex/crash-ab12"
+             cargo xtask fuzz lex target/fuzz/artifacts/lex/crash-ab12"
         );
     }
 

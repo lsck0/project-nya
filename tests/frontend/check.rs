@@ -1,16 +1,16 @@
-//! `nya check` over the simulated platform: week 4's integer conversions, scalar C imports and string literals,
-//! P1a's gate over it: fields, scalars and `b8`, `mut` on locals, fields and pointers, `&` and `&mut` over places, the
-//! pointer read, labelled blocks, returns only through `return`, `meta.element`, declarations in any order, `const`
-//! and `let`, unions in `switch`, brackets and cycles, number literals, visibility and stable symbols; P1b's: the
-//! boolean operators, R-101, generic instantiation, `Option` and the unions of `std`, arrays, slices, their type
-//! shorthands and `&` on an indexed element, `for` over ranges and slices and the functions attached to a type; P2's:
-//! every independent error once, R-142, `+strict` and `./ci` running it, R-144, and each known cascade one diagnostic,
-//! R-380; P5's generics, type constructors and `requires` clauses, marks and tags, `unroll for` and the purity check
-//! of `std/check`; P6's: unions, tuples, enums, implicit wraps and packed booleans, checked and built; patterns, `switch` and its
-//! coverage, `if` and `switch` as values, `noreturn`, the discard and `const _`; `Option`, `Result`, the postfix `!`
-//! and `?`, `from_residual` and the error union lattice; struct and constructor shapes and the induced members;
-//! indexing, `walk` and `next`, `std/iter`; the literals of R-219 and the prelude of R-258; the helpers the other
-//! parts share, `nya run`'s among them.
+//! `nya check` over the simulated platform: week 4's integer conversions, scalar C imports and string literals, P1a's
+//! gate over it: fields, scalars and `b8`, `mut` on locals, fields and pointers, `&` and `&mut` over places, the
+//! pointer read, labelled blocks, returns only through `return`, `meta.element`, declarations in any order, `const` and
+//! `let`, unions in `switch`, brackets and cycles, number literals, visibility and stable symbols; P1b's: the boolean
+//! operators, R-101, generic instantiation, `Option` and the unions of `std`, arrays, slices, their type shorthands and
+//! `&` on an indexed element, `for` over ranges and slices and the functions attached to a type; P2's: every
+//! independent error once, R-142, `+strict` and `cargo xtask ci` running it, R-144, and each known cascade one
+//! diagnostic, R-380; P5's generics, type constructors and `requires` clauses, marks and tags, `unroll for` and the
+//! purity check of `std/check`; P6's: unions, tuples, enums, implicit wraps and packed booleans, checked and built;
+//! patterns, `switch` and its coverage, `if` and `switch` as values, `noreturn`, the discard and `const _`; `Option`,
+//! `Result`, the postfix `!` and `?`, `from_residual` and the error union lattice; struct and constructor shapes and
+//! the induced members; indexing, `walk` and `next`, `std/iter`; the literals of R-219 and the prelude of R-258; the
+//! helpers the other parts share, `nya run`'s among them.
 
 mod calls;
 mod control;
@@ -1856,42 +1856,39 @@ fn r144_warning_never_stops_a_build_in_any_mode() {
     }
 }
 
-/// The gate script, `./ci`, a Nushell script of `def` steps and the `main` that runs them.
-const CI_PATH: &str = "ci";
+/// The gate, `cargo xtask ci`, a method of each step and `steps_run`, which runs them.
+const CI_PATH: &str = "xtask/src/ci.rs";
 
-/// Each `def` of the script with its name, the text from its line to the next `def`.
-fn ci_definitions(script: &str) -> Vec<(String, String)> {
-    let mut definitions: Vec<(String, String)> = Vec::new();
-    for line in script.lines() {
-        if let Some(rest) = line.strip_prefix("def ") {
-            let name = rest.split_whitespace().find(|word| !word.starts_with("--")).expect("a def has a name");
-            definitions.push((name.to_owned(), String::new()));
+/// Each method of the gate with its name, the text from its line to the next method.
+fn ci_methods(source: &str) -> Vec<(String, String)> {
+    let mut methods: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        if let Some((name, _)) = line.strip_prefix("    fn ").and_then(|rest| rest.split_once(['(', '<'])) {
+            methods.push((name.to_owned(), String::new()));
         }
-        if let Some((_, body)) = definitions.last_mut() {
+        if let Some((_, body)) = methods.last_mut() {
             body.push_str(line);
             body.push('\n');
         }
     }
-    definitions
+    methods
 }
 
 #[test]
 fn r144_ci_runs_nya_check_strict_over_examples_and_std() {
-    let script = RealFileSystem::new().read(Path::new(CI_PATH)).expect("./ci reads");
-    let definitions = ci_definitions(&String::from_utf8_lossy(&script));
+    let source = RealFileSystem::new().read(Path::new(CI_PATH)).expect("the gate reads");
+    let methods = ci_methods(&String::from_utf8_lossy(&source));
     let strict: Vec<&(String, String)> =
-        definitions.iter().filter(|(_, body)| body.lines().any(|line| line.contains(" check +strict"))).collect();
+        methods.iter().filter(|(_, body)| body.lines().any(|line| line.contains("check +strict"))).collect();
     let [(step, body)] = strict.as_slice() else {
-        panic!("one step of ./ci runs the built `nya check +strict`: {strict:?}")
+        panic!("one step of the gate runs the built `nya check +strict`: {strict:?}")
     };
     for sources in ["examples", "std"] {
         assert!(body.contains(sources), "`{step}` checks `{sources}/` under `+strict`: {body}");
     }
-    let (_, main) = definitions.iter().find(|(name, _)| name == "main").expect("./ci has a main");
-    assert!(
-        main.contains(&format!("$failures += ({step}")),
-        "`main` runs `{step}` and counts its failure, so a warning fails ./ci: {main}"
-    );
+    let (_, run) = methods.iter().find(|(name, _)| name == "steps_run").expect("the gate runs its steps");
+    assert!(run.contains(&format!("self.{step}(")), "`steps_run` runs `{step}`, so a warning fails the gate: {run}");
+    assert!(body.contains("self.fail("), "`{step}` counts a warning as a failure: {body}");
 }
 
 #[test]

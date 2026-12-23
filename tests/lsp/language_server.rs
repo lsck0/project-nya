@@ -5,13 +5,13 @@
 //! request, R-255; an edit expands again only the uses its key reaches, R-274; and a native macro that traps or never
 //! ends, run in the macro host, is a diagnostic at its use while the server answers on, R-345. Each such session runs
 //! inside one trace session, so the executions of `expansion` and `macro_code` are counted from its span beginnings,
-//! COMPILER_SPEC, Tracing. P5's harness column: compile time code evaluated as `nya build` evaluates it, the macro
-//! host process of R-081, completion inside a macro operand, R-255, `build.nl` fixtures alike in the server and the
-//! build, a git import it never fetches, R-286, and the latency of R-312 in the simulated session suite. P5's gate for
-//! the server: compile time code evaluated as `nya build` does with no `Builder` request carried out, no fetch and one
-//! active target, R-081, and `nya check` attached to its database, R-351. A wall-time clause runs only in `./ci full`
-//! on the reference machine; off it the same session runs on a smaller corpus, so every test still fails while the
-//! server does not answer.
+//! COMPILER_SPEC, Tracing. P5's harness column: compile time code evaluated as `nya build` evaluates it, the macro host
+//! process of R-081, completion inside a macro operand, R-255, `build.nl` fixtures alike in the server and the build, a
+//! git import it never fetches, R-286, and the latency of R-312 in the simulated session suite. P5's gate for the
+//! server: compile time code evaluated as `nya build` does with no `Builder` request carried out, no fetch and one
+//! active target, R-081, and `nya check` attached to its database, R-351. A wall-time clause runs only in `cargo xtask
+//! ci full` on the reference machine; off it the same session runs on a smaller corpus, so every test still fails while
+//! the server does not answer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -745,7 +745,7 @@ fn stale_flagged(events: &[Value]) -> bool {
 /// Runs `ATTACHED_SCRIPT` over `PRICES` in `name` under the target's temporary directory and returns its sections.
 fn attached_run(name: &str) -> BTreeMap<String, Vec<String>> {
     let platform = Platform::real();
-    let nya = platform.environment.variable("NYA_BIN").expect("./ci builds nya into NYA_BIN");
+    let nya = platform.environment.variable("NYA_BIN").expect("cargo xtask ci builds nya into NYA_BIN");
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let source = directory.join("main.nl");
     let uri = format!("file://{}", source.display());
@@ -1657,9 +1657,9 @@ fn r312_body_edit_with_build_loop_subscribed_to_every_declaration_under_50_ms() 
 
 // ------------------------------------------------------------------------------------------- the macro host process
 
-/// Processes that start each child the server asks for as the real `nya` that `NYA_BIN` names, which `./ci` builds,
-/// record every start, and kill a child just before the `kill_at`th write to any child, counted from 1, as a crash
-/// would, COMPILER_SPEC, Failure modes, macro host death.
+/// Processes that start each child the server asks for as the real `nya` that `NYA_BIN` names, which `cargo xtask ci`
+/// builds, record every start, and kill a child just before the `kill_at`th write to any child, counted from 1, as a
+/// crash would, COMPILER_SPEC, Failure modes, macro host death.
 struct HostProcesses {
     nya: PathBuf,
     kill_at: Option<u64>,
@@ -1670,7 +1670,7 @@ struct HostProcesses {
 
 impl HostProcesses {
     fn new(kill_at: Option<u64>) -> Self {
-        let nya = RealEnvironment::new().variable("NYA_BIN").expect("NYA_BIN names the nya that ./ci builds");
+        let nya = RealEnvironment::new().variable("NYA_BIN").expect("NYA_BIN names the nya that cargo xtask ci builds");
         Self {
             nya: PathBuf::from(nya),
             kill_at,

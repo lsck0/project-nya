@@ -1,11 +1,11 @@
-//! `cargo xtask trace`: traceability through `tests/requirements.toml`, PROJECT_SPEC, Development. Every listed id is
-//! a requirement of the three specs and every listed test a `#[test]` function of a declared target; a tick holds
-//! only while each of its tests passes, a test of the full tier holding it only in `./ci full`; every requirement a
-//! phase's row closes, up to the current phase, names a test of that phase, and no test is tagged with a phase whose
+//! `cargo xtask trace`: traceability through `tests/requirements.toml`, PROJECT_SPEC, Development. Every listed id is a
+//! requirement of the three specs and every listed test a `#[test]` function of a declared target; a tick holds only
+//! while each of its tests passes, a test of the full tier holding it only in `cargo xtask ci full`; every requirement
+//! a phase's row closes, up to the current phase, names a test of that phase, and no test is tagged with a phase whose
 //! row does not close its requirement; no exit gate up to the current phase names a harness item, a bench, test, fuzz
-//! target or xtask command, that only a later row adds; and a file under `tests/` naming `NYA_BIN` or `nya-sim`
-//! belongs to a target of the full tier. The modes, the test targets, their tiers and the test functions found in a
-//! tree live here too, since `cargo xtask parent` reads the same.
+//! target or xtask command, that only a later row adds; and a file under `tests/` naming `NYA_BIN` or `nya-sim` belongs
+//! to a target of the full tier. The modes, the test targets, their tiers and the test functions found in a tree live
+//! here too, since `cargo xtask parent` reads the same.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
@@ -14,8 +14,9 @@ use std::path::Path;
 
 use syn::spanned::Spanned;
 
+use crate::change::git;
 use crate::{
-    Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, TODO_PATH, file_read, git_output, phase_index,
+    Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, TODO_PATH, file_read, phase_index,
     requirements_listed_tests, toml_parse,
 };
 
@@ -40,7 +41,7 @@ pub fn current_phase() -> Result<String, Failures> {
     Ok(phase)
 }
 
-/// The mode of `./ci` a command runs under, PROJECT_SPEC, Development.
+/// The mode of `cargo xtask ci` a command runs under, PROJECT_SPEC, Development.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Fast,
@@ -48,7 +49,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         match text {
             "fast" => Some(Self::Fast),
             "full" => Some(Self::Full),
@@ -64,8 +65,8 @@ impl Mode {
     }
 }
 
-/// `<command> --mode <fast|full> [--failing <id>...]`, the ids being the listed tests that ran in this `./ci` run and
-/// failed.
+/// `<command> --mode <fast|full> [--failing <id>...]`, the ids being the listed tests that ran in this `cargo xtask ci`
+/// run and failed.
 pub struct Arguments {
     pub mode: Mode,
     pub failing: BTreeSet<String>,
@@ -93,7 +94,8 @@ pub fn line_print(line: &str) {
 
 // ------------------------------------------------------------------------------------------------------ test targets
 
-/// A `[[test]]` target of the root package and whether `./ci full` alone runs it, `[package.metadata.ci] full`.
+/// A `[[test]]` target of the root package and whether `cargo xtask ci full` alone runs it, `[package.metadata.ci]
+/// full`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestTarget {
     pub name: String,
@@ -126,13 +128,15 @@ impl TestTarget {
     }
 }
 
+/// The names `[package.metadata.ci] <key>` lists.
+pub fn manifest_names(manifest: &toml::Table, key: &str) -> Vec<String> {
+    let ci = manifest.get("package").and_then(|package| package.get("metadata")?.get("ci"));
+    let names = ci.and_then(|ci| ci.get(key)?.as_array()).map(Vec::as_slice).unwrap_or_default();
+    names.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect()
+}
+
 pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Failures> {
-    let named = |key: &str| -> Vec<&str> {
-        let ci = manifest.get("package").and_then(|package| package.get("metadata")?.get("ci"));
-        let names = ci.and_then(|ci| ci.get(key)?.as_array()).map(Vec::as_slice).unwrap_or_default();
-        names.iter().filter_map(toml::Value::as_str).collect()
-    };
-    let full = named("full");
+    let full = manifest_names(manifest, "full");
     let mut failures = Failures::default();
     let mut targets = Vec::new();
     for entry in manifest.get("test").and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default() {
@@ -142,9 +146,13 @@ pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Fai
             failures.push("trace", MANIFEST_PATH, "a [[test]] target lacks its name or path");
             continue;
         };
-        targets.push(TestTarget { name: name.to_owned(), path: path.to_owned(), full: full.contains(&name) });
+        targets.push(TestTarget {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            full: full.iter().any(|full| full == name),
+        });
     }
-    for (key, names) in [("full", &full), ("alone", &named("alone"))] {
+    for (key, names) in [("full", &full), ("alone", &manifest_names(manifest, "alone"))] {
         for name in names.iter().filter(|name| !targets.iter().any(|target| target.name == **name)) {
             failures.push("trace", MANIFEST_PATH, format!("[package.metadata.ci] {key} names {name}, no test target"));
         }
@@ -162,7 +170,7 @@ pub fn target_owning<'a>(targets: &'a [TestTarget], path: &str) -> Option<&'a Te
     targets.iter().find(|target| target.owns(path))
 }
 
-/// Whether `./ci full` alone runs a target's tests.
+/// Whether `cargo xtask ci full` alone runs a target's tests.
 pub fn target_is_full(targets: &[TestTarget], name: &str) -> bool {
     targets.iter().any(|target| target.name == name && target.full)
 }
@@ -170,8 +178,7 @@ pub fn target_is_full(targets: &[TestTarget], name: &str) -> bool {
 /// The working tree's files under `tests/`, tracked and untracked, ignored ones left out.
 pub fn test_paths() -> Result<Vec<String>, Failures> {
     let arguments = ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", TESTS_PATH];
-    let listing =
-        git_output(&arguments).ok_or_else(|| Failures::one("trace", TESTS_PATH, "git ls-files does not list it"))?;
+    let listing = git(&arguments, Path::new("."))?;
     Ok(listing.split('\0').filter(|path| !path.is_empty() && Path::new(path).is_file()).map(str::to_owned).collect())
 }
 
@@ -326,7 +333,7 @@ pub struct PhaseRow {
 }
 
 /// A table row's cells, split at each `|` that no backslash escapes.
-fn cells_split(line: &str) -> Vec<String> {
+pub fn cells_split(line: &str) -> Vec<String> {
     let mut cells = Vec::new();
     let mut cell = String::new();
     let mut characters = line.trim().trim_start_matches('|').chars().peekable();
@@ -412,14 +419,14 @@ fn harness_items(text: &str) -> BTreeSet<&str> {
 
 pub struct Traceability<'a> {
     pub current: &'a str,
-    /// Under `fast` the full tier's tests did not run, so a tick they hold is left to `./ci full`.
+    /// Under `fast` the full tier's tests did not run, so a tick they hold is left to `cargo xtask ci full`.
     pub mode: Mode,
     pub listed: &'a [ListedTest],
     pub requirements: &'a toml::Table,
     pub definitions: &'a [Definition],
     pub rows: &'a [PhaseRow],
     pub targets: &'a [TestTarget],
-    /// The listed tests that ran in this `./ci` run and failed, by id.
+    /// The listed tests that ran in this `cargo xtask ci` run and failed, by id.
     pub failing: &'a BTreeSet<String>,
 }
 
@@ -440,7 +447,7 @@ fn tests_by_requirement<'a>(
     held
 }
 
-/// Pushes every failure of the checks and returns the `ci: skip` lines of the ticks left to `./ci full`.
+/// Pushes every failure of the checks and returns the `ci: skip` lines of the ticks left to `cargo xtask ci full`.
 pub fn traceability_check(trace: &Traceability, failures: &mut Failures) -> Vec<String> {
     let mut skipped = Vec::new();
     let current = phase_index(trace.current).unwrap_or(0);
@@ -489,7 +496,7 @@ pub fn traceability_check(trace: &Traceability, failures: &mut Failures) -> Vec<
                 .is_ok_and(|function| target_is_full(trace.targets, &function.target));
             if trace.mode == Mode::Fast && full_tier {
                 skipped.push(format!(
-                    "ci: skip trace {} ticks {}, and {} runs in ./ci full",
+                    "ci: skip trace {} ticks {}, and {} runs in cargo xtask ci full",
                     definition.location, definition.id, test.id
                 ));
             } else if trace.failing.contains(&test.id) {
@@ -567,12 +574,15 @@ pub fn trace_run(arguments: &[String]) -> Result<(), Failures> {
     for line in traceability_check(&trace, &mut failures) {
         line_print(&line);
     }
+    // Each file parsed once: the listed tests are a hundred times the files.
+    let mut files = BTreeMap::new();
     for test in &listed {
-        let missing = match fs::read_to_string(&test.path) {
-            Ok(text) => listed_test_missing(&targets, test, &text),
-            Err(error) => Some(format!("its file does not read: {error}")),
-        };
-        if let Some(message) = missing {
+        let found = files.entry(&test.path).or_insert_with(|| {
+            let text = fs::read_to_string(&test.path)
+                .map_err(|error| FileUnread::Read(format!("its file does not read: {error}")))?;
+            file_tests(&targets, &test.path, &text)
+        });
+        if let Some(message) = listed_test_missing(&targets, test, found) {
             failures.push("trace", &test.id, message);
         }
     }
@@ -580,15 +590,35 @@ pub fn trace_run(arguments: &[String]) -> Result<(), Failures> {
     failures.into_result()
 }
 
-/// Why a listed test is no `#[test]` function of its file's text, found under its target's module path, if it is
-/// not; a test whose file belongs to no target is the traceability check's to report.
-fn listed_test_missing(targets: &[TestTarget], test: &ListedTest, text: &str) -> Option<String> {
-    let function = listed_function(targets, test).ok()?;
+/// Why the tests of a file cannot be found.
+enum FileUnread {
+    Read(String),
+    Parse(String),
+}
+
+/// The test functions of the text of the file at `path`.
+fn file_tests(targets: &[TestTarget], path: &str, text: &str) -> Result<BTreeMap<TestFunction, String>, FileUnread> {
     if let Err(error) = syn::parse_file(text) {
-        return Some(format!("its file does not parse: {error}"));
+        return Err(FileUnread::Parse(format!("its file does not parse: {error}")));
     }
-    let found = tests_found(targets, &[(test.path.clone(), text.to_owned())]);
-    (!found.contains_key(&function)).then(|| "is no #[test] function of its file".to_owned())
+    Ok(tests_found(targets, &[(path.to_owned(), text.to_owned())]))
+}
+
+/// Why a listed test is none of the `#[test]` functions `found` in its file under its target's module path, if it is
+/// not; a test whose file reads but belongs to no target is the traceability check's to report.
+fn listed_test_missing(
+    targets: &[TestTarget],
+    test: &ListedTest,
+    found: &Result<BTreeMap<TestFunction, String>, FileUnread>,
+) -> Option<String> {
+    if let Err(FileUnread::Read(message)) = found {
+        return Some(message.clone());
+    }
+    let function = listed_function(targets, test).ok()?;
+    match found {
+        Err(FileUnread::Read(message) | FileUnread::Parse(message)) => Some(message.clone()),
+        Ok(found) => (!found.contains_key(&function)).then(|| "is no #[test] function of its file".to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -863,7 +893,7 @@ mod tests {
                 vec![
                     concat!(
                         "ci: skip trace docs/A.md:1 ticks R-010, ",
-                        "and tests/simulation/schedule.rs::r010_a runs in ./ci full"
+                        "and tests/simulation/schedule.rs::r010_a runs in cargo xtask ci full"
                     )
                     .to_owned()
                 ]
@@ -890,7 +920,8 @@ mod tests {
             (
                 Vec::new(),
                 vec![
-                    "ci: skip trace docs/A.md:2 ticks R-020, and tests/simulation/main.rs::r020_b runs in ./ci full"
+                    "ci: skip trace docs/A.md:2 ticks R-020, and tests/simulation/main.rs::r020_b runs in cargo xtask \
+                     ci full"
                         .to_owned()
                 ]
             )
@@ -929,7 +960,11 @@ mod tests {
     fn listed_test_missing_finds_a_test_inside_an_inline_module() {
         let text =
             "#[test]\nfn r010_top() {}\nmod nested {\n    #[test]\n    fn r010_inner() {}\n}\nfn r010_plain() {}\n";
-        let missing = |id: &str| listed_test_missing(&targets(), &listed(id, "P0"), text);
+        let missing_from = |id: &str, text: &str| {
+            let test = listed(id, "P0");
+            listed_test_missing(&targets(), &test, &file_tests(&targets(), &test.path, text))
+        };
+        let missing = |id: &str| missing_from(id, text);
         assert_eq!(missing("tests/cli/commands.rs::r010_top"), None);
         assert_eq!(missing("tests/cli/commands.rs::nested::r010_inner"), None);
         assert_eq!(missing("tests/cli/commands.rs::r010_plain").as_deref(), Some("is no #[test] function of its file"));
@@ -938,8 +973,9 @@ mod tests {
             Some("is no #[test] function of its file")
         );
         assert_eq!(missing("tests/examples.rs::r010_top"), None, "a file outside every target is traceability's");
-        let broken = listed_test_missing(&targets(), &listed("tests/cli/commands.rs::r010_top", "P0"), "fn (");
+        let broken = missing_from("tests/cli/commands.rs::r010_top", "fn (");
         assert!(broken.is_some_and(|message| message.starts_with("its file does not parse")));
+        assert_eq!(missing_from("tests/examples.rs::r010_top", "fn ("), None);
     }
 
     #[test]

@@ -517,9 +517,9 @@ fn checkout(platform: &Platform) -> PathBuf {
     platform.environment.current_directory().expect("the working directory is the checkout")
 }
 
-/// The built `nya` that `./ci` exports, absolute.
+/// The built `nya` that `cargo xtask ci` exports, absolute.
 fn nya_bin(platform: &Platform) -> PathBuf {
-    let path = PathBuf::from(platform.environment.variable("NYA_BIN").expect("./ci exports NYA_BIN"));
+    let path = PathBuf::from(platform.environment.variable("NYA_BIN").expect("cargo xtask ci exports NYA_BIN"));
     if path.is_absolute() { path } else { checkout(platform).join(path) }
 }
 

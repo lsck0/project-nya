@@ -1,5 +1,5 @@
 //! The oracle of `engine/oracle/`, `crates/fuzz/src/oracle.rs`, R-191 from P3: every port probe so far runs against
-//! its C twin built from its pinned commit by the clang linked in the `nya` `./ci` builds, `$NYA_BIN`, with
+//! its C twin built from its pinned commit by the clang linked in the `nya` `cargo xtask ci` builds, `$NYA_BIN`, with
 //! `-ffp-contract=off` and never `-ffast-math`, each report naming that commit, the interpreter comparing before
 //! LLVM; P3's own probe, an arena and a pool, agrees for 100 seeds; and a C head moved past the pins, even one that no
 //! longer compiles, leaves every result as it was.
@@ -74,10 +74,10 @@ fn llvm_pinned() -> String {
     pinned.expect("budgets.toml pins llvm").to_owned()
 }
 
-/// The `nya` executable `./ci` builds, `$NYA_BIN`.
+/// The `nya` executable `cargo xtask ci` builds, `$NYA_BIN`.
 fn nya_executable(platform: &Platform) -> PathBuf {
     let nya = platform.environment.variable("NYA_BIN").map(PathBuf::from);
-    nya.expect("NYA_BIN names the nya executable ./ci builds")
+    nya.expect("NYA_BIN names the nya executable cargo xtask ci builds")
 }
 
 fn oracle_reports(platform: &Platform, repository: &Path, work: &str) -> Vec<ProbeReport> {
@@ -264,7 +264,7 @@ fn program_run(name: &str, source: &str) -> Result<Run, String> {
     let nya = platform
         .environment
         .variable(NYA_BIN)
-        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which ./ci builds before the tests"));
+        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which cargo xtask ci builds before the tests"));
     let path = Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
     let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();

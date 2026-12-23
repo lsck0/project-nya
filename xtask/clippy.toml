@@ -1,2 +1,3 @@
-# xtask is the tooling ./ci calls and touches files, processes and the clock directly: the disallowed lists of the
-# root .clippy.toml are left out, COMPILER_SPEC, Deterministic simulation with seeds and faults.
+# xtask holds the gate and the project's other commands and touches files, processes and the clock directly: the
+# disallowed lists of the root .clippy.toml are left out, COMPILER_SPEC, Deterministic simulation with seeds and
+# faults.

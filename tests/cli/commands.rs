@@ -754,9 +754,10 @@ fn json_run_check(line: &[&str], code: u8, console: &SimulatedConsole) -> Vec<se
     events
 }
 
-/// The `nya` executable `./ci` builds and exports as `NYA_BIN`, run in `directory`.
+/// The `nya` executable `cargo xtask ci` builds and exports as `NYA_BIN`, run in `directory`.
 fn nya_bin_run(platform: &Platform, directory: &str, words: &[&str]) -> ProcessOutput {
-    let program = platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya executable ./ci builds");
+    let program =
+        platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya executable cargo xtask ci builds");
     platform
         .processes
         .run(&ProcessCommand {

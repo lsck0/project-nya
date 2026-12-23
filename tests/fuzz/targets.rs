@@ -253,6 +253,12 @@ const CHECK_INPUTS: &[&[u8]] = &[
     b"scope main;\nconst LIMIT := 7;\nconst f := fn() -> u16 { return LIMIT; };\n",
     b"scope main;\nconst f := fn() -> String { return \"a\\q\"; };\n",
     b"scope main;\nconst f := fn() { if 1 { } };\n",
+    // A file that does not parse reports no missing name, so a type or a callee's type is the silent error type.
+    b"scope main;\nconst f := fn(a: Missing) {};\nconst broken := ;\n",
+    b"scope main;\nconst f := fn() -> Missing { return 1; };\nconst broken := ;\n",
+    b"scope main;\nconst S := struct { a: Missing; };\nconst f := fn(s: S) {};\nconst broken := ;\n",
+    b"scope main;\nconst f := fn(a: Missing) {};\nconst g := fn() { f(1); };\nconst broken := ;\n",
+    b"scope main;\nconst f := fn() {};\nconst f := fn() {};\nconst broken := ;\n",
 ];
 
 #[test]

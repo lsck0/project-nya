@@ -5295,14 +5295,14 @@ const cycles_read := fn() -> u64 {
       or import what R-011 does not allow. `nya` writes the licence texts of what an executable links to
       `out/bin/<name>.licenses.txt`, since most of these licences ask for their notice beside a binary. The archives are
       built from `vendor/`, shipped as the headers of R-011 are, compressed and outside the `nya` binary, and not
-      checked in; `./ci full` builds them twice, in two directories, and compares the bytes with each other and with the
-      hashes recorded in `vendor/archives.toml`. The compile maps its directory away and no source reads the clock, so a
-      hash moves only with a pin, an option or the LLVM release. Linux has two archives per architecture, one against
-      glibc's headers at the default floor of R-011 and one against musl's, since a C file compiled against one libc
-      does not link against the other: glibc's headers turn `strtol` into `__isoc23_strtol`. SDL, its three companions
-      and raylib have only the first. Copyleft is refused, so SDL_mixer ships without mpg123, libgme and FluidSynth, all
-      LGPL-2.1, and without its MIDI, whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and stb_vorbis decode in their
-      place.
+      checked in; `cargo xtask ci full` builds them twice, in two directories, and compares the bytes with each other
+      and with the hashes recorded in `vendor/archives.toml`. The compile maps its directory away and no source reads
+      the clock, so a hash moves only with a pin, an option or the LLVM release. Linux has two archives per
+      architecture, one against glibc's headers at the default floor of R-011 and one against musl's, since a C file
+      compiled against one libc does not link against the other: glibc's headers turn `strtol` into `__isoc23_strtol`.
+      SDL, its three companions and raylib have only the first. Copyleft is refused, so SDL_mixer ships without mpg123,
+      libgme and FluidSynth, all LGPL-2.1, and without its MIDI, whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and
+      stb_vorbis decode in their place.
 - [ ] **R-405** Steam's library never comes with `nya`. The Steamworks SDK Access Agreement, section 1.1, lets a
       licensee "use and locally reproduce the SDK in source code form, solely to develop the Licensee Software", and
       distribute only `redistributable_bin`, "along with the Licensee Software". A program names its developer's own
@@ -6458,18 +6458,17 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
       `.error` the current value on failure, a spurious failure of `compare_exchange_weak` being `.error` with the
       unchanged value. `Atomic(T).{}` starts at `meta.default(T)`, R-277, 0 for an integer and `.none` for a `?*U`; a
       bare pointer `T` offers no `.{}`, since `meta.zero` of a bare pointer is an error. A plain field is never accessed
-      atomically, and an `Atomic` field
-      only through these calls. `Atomic(T)` exists only for a `T` up to the target's widest lock-free compare and
-      exchange; a wider `T` is a compile error, never a hidden lock, and a misaligned `Atomic` field is a compile error
-      through R-232. Under `std/sim` each `Atomic` location keeps its last stores, 8 by default, with their
-      happens-before clocks from R-297, and a `.relaxed` or `.acquire` load reads any of them the C11 coherence and
-      happens-before rules allow, chosen from `context.random`, while `.sequential` operations read the latest store of
-      one total order: C11Tester's operational model, not exhaustive model checking, so a missing `.release` shows on
-      x86 hosts as it would on `aarch64`. A litmus suite of message passing, store buffering, load buffering, IRIW and
-      2+2W is `std/atomic`'s own test, listed for R-202 in `tests/requirements.toml` and run by `./ci`: each weak
-      outcome the C11 model allows appears within its seed budget and none it forbids does. On `wasm64-web` a relaxed
-      atomic is sequentially consistent, so the weak outcomes are expected there absent and in the host simulation
-      present. That it needs nothing more is the acceptance test of R-247 and R-250.
+      atomically, and an `Atomic` field only through these calls. `Atomic(T)` exists only for a `T` up to the target's
+      widest lock-free compare and exchange; a wider `T` is a compile error, never a hidden lock, and a misaligned
+      `Atomic` field is a compile error through R-232. Under `std/sim` each `Atomic` location keeps its last stores, 8
+      by default, with their happens-before clocks from R-297, and a `.relaxed` or `.acquire` load reads any of them the
+      C11 coherence and happens-before rules allow, chosen from `context.random`, while `.sequential` operations read
+      the latest store of one total order: C11Tester's operational model, not exhaustive model checking, so a missing
+      `.release` shows on x86 hosts as it would on `aarch64`. A litmus suite of message passing, store buffering, load
+      buffering, IRIW and 2+2W is `std/atomic`'s own test, listed for R-202 in `tests/requirements.toml` and run by
+      `cargo xtask ci`: each weak outcome the C11 model allows appears within its seed budget and none it forbids does.
+      On `wasm64-web` a relaxed atomic is sequentially consistent, so the weak outcomes are expected there absent and in
+      the host simulation present. That it needs nothing more is the acceptance test of R-247 and R-250.
 
 ### Startup and shutdown
 

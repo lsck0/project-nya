@@ -266,11 +266,11 @@ A reader never locks: a `Vec` that grows moves, so names live in chunks of doubl
 the interner: a slot is a `OnceLock<Box<str>>` owning its name's bytes, copied once on the shard miss inserting the
 name, so a name lives as long as its interner, immortal for the session as every interned kind is, and is freed with it,
 however many sessions a process runs. The interner's memory in the budget table of R-003 counts its shards' tables, its
-chunks, the names' bytes and the thread caches serving it. `./ci full` gates the parallel parse speedup at 8 threads as
-`speedup_8` in `benches/budgets.toml`, written by its first run on the reference machine less 10% and ratcheted as
-instruction budgets are. Measured 2026-12-22 on 110k lines (design repo: `experiments/mini-a/`): `RwLock` reads made
-parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 ms, 4.5 times faster, 3.6 times the
-one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
+chunks, the names' bytes and the thread caches serving it. `cargo xtask ci full` gates the parallel parse speedup at 8
+threads as `speedup_8` in `benches/budgets.toml`, written by its first run on the reference machine less 10% and
+ratcheted as instruction budgets are. Measured 2026-12-22 on 110k lines (design repo: `experiments/mini-a/`): `RwLock`
+reads made parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 ms, 4.5 times faster, 3.6
+times the one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
 
 The `TypeId` pool interns lock-free as well, since the checker interns from every thread: a type's key is hashed once,
 its slot in a hash trie claimed by compare-and-swap, its node in the same never-moving chunks, and a thread losing the
@@ -346,23 +346,23 @@ reducer and every fuzz target's body in `targets.rs`), each tool depending only 
 beside them is the only crate where `unsafe_code` is allowed: the safe LLVM facade over `inkwell`, `llvm_sys::orc2` and
 the C++ shims for ORC's out-of-process executor control and `lldMain`, clang for C sources, the signal handler, and,
 behind its `tree_sitter` feature, the loader of the tree-sitter grammar's C parser, R-007; its LLVM parts stand behind a
-feature of their own, so a build that needs only the loader links no LLVM;
-every other crate is `unsafe_code = "forbid"`, and `crates/backend` reaches LLVM only through that facade. No other
-crate names an LLVM type, `inkwell` and `llvm_sys` included, which a CI check over `crates/` holds from P1a, so the
-facade is the whole diff of an LLVM upgrade. ORC's executor side, which maps memory, applies relocations and runs
-wrapper calls inside the program, is `std/hot`, written in nya and speaking ORC's simple remote executor protocol, so a
-program links no LLVM, R-011; its safe points, slot swap and token check are nya from P4, and until P10 its memory
-mapping and relocation are LLVM's `OrcTargetProcess`, Hot reload (compiler side). Each crate holds one file per stage,
-listed under The toolchain repository, in File system structure. The simulation driver is the `nya-sim` binary of
-`crates/cli`, behind the `simulation` feature. `crates/cli` is a library, `src/lib.rs`, with `cli::run(arguments,
-&Platform) -> u8` over the traits of `sim.rs`, which `main.rs` and `bin/nya-sim.rs` call; tests drive the compiler
-through it in process, real or simulated. A test that needs the process itself, an exit code from a panic or a built
-executable run, spawns `target/<profile>/nya` through `Processes`, which `./ci fast` builds first with `cargo build
---package cli --bin nya` and `./ci full` with `--release`, and finds it through `NYA_BIN`; such a test's target is of
-the full tier, PROJECT_SPEC, Development. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one
-`Arc<dyn Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor, `files`, `clock`,
-`budget`, `git`, `processes`, `environment`, `sockets`, `console` and `entropy`, each field joining with its trait and
-its first user, and the seed; a job and the database each hold a clone. The simulated implementations, which run on the
+feature of their own, so a build that needs only the loader links no LLVM; every other crate is `unsafe_code =
+"forbid"`, and `crates/backend` reaches LLVM only through that facade. No other crate names an LLVM type, `inkwell` and
+`llvm_sys` included, which a CI check over `crates/` holds from P1a, so the facade is the whole diff of an LLVM upgrade.
+ORC's executor side, which maps memory, applies relocations and runs wrapper calls inside the program, is `std/hot`,
+written in nya and speaking ORC's simple remote executor protocol, so a program links no LLVM, R-011; its safe points,
+slot swap and token check are nya from P4, and until P10 its memory mapping and relocation are LLVM's
+`OrcTargetProcess`, Hot reload (compiler side). Each crate holds one file per stage, listed under The toolchain
+repository, in File system structure. The simulation driver is the `nya-sim` binary of `crates/cli`, behind the
+`simulation` feature. `crates/cli` is a library, `src/lib.rs`, with `cli::run(arguments, &Platform) -> u8` over the
+traits of `sim.rs`, which `main.rs` and `bin/nya-sim.rs` call; tests drive the compiler through it in process, real or
+simulated. A test that needs the process itself, an exit code from a panic or a built executable run, spawns
+`target/<profile>/nya` through `Processes`, which `cargo xtask ci fast` builds first with `cargo build --package cli
+--bin nya` and `cargo xtask ci full` with `--release`, and finds it through `NYA_BIN`; such a test's target is of the
+full tier, PROJECT_SPEC, Development. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one `Arc<dyn
+Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor, `files`, `clock`, `budget`, `git`,
+`processes`, `environment`, `sockets`, `console` and `entropy`, each field joining with its trait and its first user,
+and the seed; a job and the database each hold a clone. The simulated implementations, which run on the
 `SimulatedExecutor`'s one thread, keep their state behind a `Mutex` for the bound. The executor is no field: `cli::run`
 builds it after parsing its flags, a `SimulatedExecutor` seeded by `-compiler_seed` when that flag is given, else by the
 platform's seed when the platform is simulated, else a `ThreadExecutor` of `-compiler_threads` workers, the
@@ -1679,13 +1679,13 @@ depend on load; wall times are taken one after the other. A count is kept in `ta
 of the bench's executable, its id, `valgrind --version`, the runner, xtask's executable, `std/`, which a bench may read
 while it runs, and any `GUNGRAUN_*` variable; `--check` takes a kept count only when that hash is the same, printing
 `ci: bench <n> of <m> counts reused`, and `cargo xtask bench` alone always counts. Every gungraun gate runs its stage on
-a one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `./ci full` on the reference machine, never
-a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds it from the
-lock file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs it. Wall time
-is measured on the reference machine of Development and reported beside the counts, never gated per change. Measured
-2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up to 145% (design
-repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark reports
-interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
+a one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `cargo xtask ci full` on the reference
+machine, never a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds
+it from the lock file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs
+it. Wall time is measured on the reference machine of Development and reported beside the counts, never gated per
+change. Measured 2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up
+to 145% (design repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark
+reports interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
 regression past 10 percent fails the change.
 
 A stage's first budget, until its own first count replaces it, is a prototype's count per line,
@@ -1733,19 +1733,21 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 Each fuzz target is a function over bytes in `crates/fuzz/src/targets.rs`; `cargo test` on the stable toolchain runs it
 over a seeded generator and mutator for a fixed count, which the R-378 checklist runs, and `fuzz/fuzz_targets/<name>.rs`
 wraps the same function for `cargo fuzz`. A wrapper is added in the change that gives its target a body, never over an
-open gate stub, and `cargo xtask fuzz-smoke` runs every wrapper under `fuzz/fuzz_targets/`. `cargo-fuzz` drives them
-with libFuzzer, from `fuzz/`, the package `nya-fuzz` outside the workspace, which depends on `crates/fuzz` by path, its
-bodies reaching the backend or tree-sitter under `#[cfg(feature = "backend")]` and `#[cfg(feature = "tree_sitter")]`,
-each such binary's `required-features` naming them, so a target that reaches no backend builds without LLVM: measured
-2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `./ci full` runs `cargo xtask fuzz-smoke`,
-every wrapper at once, one core each, 30 s of wall in all, counted as one heavy process, so none bitrots, the fate of
-rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s, and `codegen`
-makes 20 and `implicit_relations` 21, unmeasured until the next `./ci full` fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`,
-1.103.0, with cargo-fuzz's flags, SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out
-of build scripts, reached only through the devenv script `cargo-fuzz-nightly`; everything else builds on the devenv's
-stable 1.100.1, edition 2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most
-inputs reach deep parser states. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k
-executions/s without ASan, 13k with it.
+open gate stub, and `cargo xtask fuzz-smoke` runs every wrapper under `fuzz/fuzz_targets/` with the features it
+requires, failing a target with a body and no wrapper and a wrapper whose features are not its body's. `cargo-fuzz`
+drives them with libFuzzer, from `fuzz/`, the package `nya-fuzz` outside the workspace, which depends on `crates/fuzz`
+by path, its bodies reaching the backend or tree-sitter under `#[cfg(feature = "backend")]` and `#[cfg(feature =
+"tree_sitter")]`, each such binary's `required-features` naming them, so a target that reaches no backend builds without
+LLVM: measured 2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `cargo xtask ci full` runs
+`cargo xtask fuzz-smoke`, every wrapper at once, one core each, 30 s of wall in all, counted as one heavy process, so
+none bitrots, the fate of rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take
+those 30 s, and `codegen` makes 20 and `implicit_relations` 21, unmeasured until the next `cargo xtask ci full`
+fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags,
+SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out of build scripts, reached only
+through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`; everything else builds on the devenv's stable 1.100.1, edition
+2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most inputs reach deep parser
+states. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k executions/s without ASan, 13k with
+it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
 phase's features. Its programs run three ways, through the interpreter, the `debug` build and the `release` build, and
@@ -1779,11 +1781,11 @@ executors that agree on it.
 
 `cargo test` builds and runs every example and compares its output; formats every file and checks nothing changes;
 checks that parse, format, parse gives the same tree and that `nya format` is idempotent; and parses every file with the
-tree-sitter grammar, `./ci` having checked the pinned CLI first. Every diagnostic code has a golden test, R-145. From P8
-on every example builds for every target and runs through each runner the CI host has, R-012, R-287. From P10 on every
-shader in the examples runs on the CPU against expected output, R-095. From P7 on `nya test` runs the language's own
-test suite written in nya. Each property and simulation runs in `cargo test` with a fixed seed budget, a property in
-`./ci fast` and `./ci full`, a simulation in `./ci full`, in release.
+tree-sitter grammar, `cargo xtask ci` having checked the pinned CLI first. Every diagnostic code has a golden test,
+R-145. From P8 on every example builds for every target and runs through each runner the CI host has, R-012, R-287. From
+P10 on every shader in the examples runs on the CPU against expected output, R-095. From P7 on `nya test` runs the
+language's own test suite written in nya. Each property and simulation runs in `cargo test` with a fixed seed budget, a
+property in `cargo xtask ci fast` and `cargo xtask ci full`, a simulation in `cargo xtask ci full`, in release.
 
 ### The crash funnel
 
@@ -1869,18 +1871,18 @@ and P4 sets the peak from it:
 
 The compiler stays small by rule: each component has a line budget, counted by `cargo xtask lines` as `tokei` counts
 code: no comment, doc comment or blank line, no `#[cfg(test)]` item, nothing under `tests/`, `benches/`, `fuzz/`,
-`xtask/`, `std/`, `editors/tree-sitter-nya/`, `editors/nvim/test/` or the `ci` script; Rust and C++ under `crates/`, a
-crate's `build.rs`, and its root `src/lib.rs` when no row names it, in the first row listing a path of its crate, and
-Lua and query files under `editors/nvim/` count. The budgets are kept in `benches/budgets.toml` beside the speed
-budgets, one `[component.<name>]` per row below with the row's paths as its map from source path to component. A change
-that pushes a component past its budget fails CI until a dated decision raises it. The v1 budgets, for a Rust compiler
-over LLVM and its own SPIR-V writer, are the review's table scaled to 100k lines, less the 2.5k the type checker no
-longer spends on move, destroy and alias checks, plus the rows for the LLVM facade and `nya bind` added 2026-12-20,
-which raised the total to 100.5k. Moving control flow, arrays and slices into `std` and adding expansion raise it to
-102.5k, and moving every target, shaders, bare metal and the debugger into v1 raises it to 110.5k. Writing the five
-research notes of 2026-12-20 into the spec raises it to 130k, the generator's typed model of 2026-12-22, R-346, to
-131.5k, and its re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k. Each
-raise is a dated decision in Decisions.
+`xtask/`, `std/`, `editors/tree-sitter-nya/`, or `editors/nvim/test/`; Rust and C++ under `crates/`, a crate's
+`build.rs`, and its root `src/lib.rs` when no row names it, in the first row listing a path of its crate, and Lua and
+query files under `editors/nvim/` count. The budgets are kept in `benches/budgets.toml` beside the speed budgets, one
+`[component.<name>]` per row below with the row's paths as its map from source path to component. A change that pushes a
+component past its budget fails CI until a dated decision raises it. The v1 budgets, for a Rust compiler over LLVM and
+its own SPIR-V writer, are the review's table scaled to 100k lines, less the 2.5k the type checker no longer spends on
+move, destroy and alias checks, plus the rows for the LLVM facade and `nya bind` added 2026-12-20, which raised the
+total to 100.5k. Moving control flow, arrays and slices into `std` and adding expansion raise it to 102.5k, and moving
+every target, shaders, bare metal and the debugger into v1 raises it to 110.5k. Writing the five research notes of
+2026-12-20 into the spec raises it to 130k, the generator's typed model of 2026-12-22, R-346, to 131.5k, and its
+re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k. Each raise is a
+dated decision in Decisions.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -1917,8 +1919,8 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
-tree-sitter grammar, `./ci`, `xtask`, the checklist test and every other test stand outside the budget; the executor
-side of hot reload, `std/hot`, is nya and counts under `std`.
+tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
+reload, `std/hot`, is nya and counts under `std`.
 
 The total aims at 100k lines; a little past it is fine, and 143.5k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
@@ -2072,20 +2074,20 @@ with the shared `libLLVM` and every LLVM, clang and lld component also as a stat
 `LLVM_SYS_231_PREFIX`, one prefix holding `bin/llvm-config` and the archives. `crates/nya_native/build.rs`, when the
 feature of the crate's LLVM parts is on, reads `llvm-config` from that prefix, never from `PATH`, and stops with
 `LLVM_SYS_231_PREFIX unset: enter the devenv, devenv shell` without it and with `LLVM <found> found, 23.1.7 required:
-the devenv's LLVM, PROJECT_SPEC Week 1` on any other version, and `./ci` checks it with the tools. Development links the
-shared library; from P8, where lld and clang move into `nya`, and for any `nya` built for someone else, `nya` links the
-static archives. Using `nya` needs none of it. They are audited in the linking phase. The LLVM major moves at most once
-a year, by a dated decision gated by P8's cross-target examples and P10's three-way differential, since each upgrade
-touches code generation, debug info and ORC at once and `inkwell` may trail a new major, though 0.11.0 shipped two
-months after LLVM 23.1.0; the LLVM build is a Nix store path cached by the pin, never rebuilt per change. Running a
+the devenv's LLVM, PROJECT_SPEC Week 1` on any other version, and `cargo xtask ci` checks it with the tools. Development
+links the shared library; from P8, where lld and clang move into `nya`, and for any `nya` built for someone else, `nya`
+links the static archives. Using `nya` needs none of it. They are audited in the linking phase. The LLVM major moves at
+most once a year, by a dated decision gated by P8's cross-target examples and P10's three-way differential, since each
+upgrade touches code generation, debug info and ORC at once and `inkwell` may trail a new major, though 0.11.0 shipped
+two months after LLVM 23.1.0; the LLVM build is a Nix store path cached by the pin, never rebuilt per change. Running a
 program on another target needs that target's runner on the host, R-287: `qemu-user`, `qemu-system`, Wine, `adb` or a
 headless browser, which `nya` finds and never ships; the devenv gains them before P8. The tools come from the devenv
-too, their versions in `benches/budgets.toml [tools]` and checked by `./ci`: Rust stable 1.100.1 with `clippy`,
-`rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly `nightly-2026-12-19` through the script
-`cargo-fuzz-nightly`, its `rustc` named in `NYA_FUZZ_RUSTC`, the `tree-sitter` CLI 0.26.9, `cargo-fuzz` 0.13.2,
-`cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs' `neovim-unwrapped`, for
-the plugin's headless test in `./ci` from P0, R-402, PROJECT_SPEC, Decisions, mold, nushell, ripgrep and git. There is
-no rustup and no `rust-toolchain.toml`, and no tool comes from the machine.
+too, their versions in `benches/budgets.toml [tools]` and checked by `cargo xtask ci`: Rust stable 1.100.1 with
+`clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly `nightly-2026-12-19` through `cargo xtask fuzz`
+and `cargo xtask fuzz-smoke`, its directory named in `NYA_FUZZ_TOOLCHAIN`, the `tree-sitter` CLI 0.26.9, `cargo-fuzz`
+0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs'
+`neovim-unwrapped`, for the plugin's headless test in `cargo xtask ci` from P0, R-402, PROJECT_SPEC, Decisions, mold,
+ripgrep and git. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine.
 
 Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
 the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown`

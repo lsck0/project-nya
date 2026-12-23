@@ -1,0 +1,1286 @@
+//! `cargo xtask ci <fast|full>`, the gate, PROJECT_SPEC, Development: `fast` before every commit, every check but the
+//! simulation and fuzz tiers on the development build; `full` at a finished feature, every few hours and at each gate,
+//! fast's checks and then a release build with the simulation, fuzz and bench tiers against it. Every failure is one
+//! line, `ci: FAIL <step> <path or test> <message>`; the last lines are the timebox's days remaining and `ci: PASS` or
+//! `ci: FAIL <count>`. A step the Plan brings later prints `ci: skip <step>`; one that cannot run fails.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+use crate::change::{PARENT_NONE, names, parent_commit};
+use crate::trace::{
+    Mode, TestFunction, TestTarget, cells_split, line_print, listed_function, manifest_names, test_targets_parse,
+};
+use crate::{
+    BUDGETS_PATH, Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, TODO_PATH, listed_tests_parse,
+    phase_index, toml_parse,
+};
+
+const USAGE: &str = "usage: cargo xtask ci fast | cargo xtask ci full";
+const EXIT_USAGE: u8 = 2;
+/// What `devenv shell` exports, PROJECT_SPEC, Development: outside it no step has its tools.
+const DEVENV_VARIABLES: &[&str] = &["DEVENV_ROOT", "LLVM_SYS_231_PREFIX"];
+/// Set in the environment of a command xtask put under `fence`.
+const FENCED_VARIABLE: &str = "NYA_FENCED";
+/// Set for the shell `devenv shell` starts, which exports `DEVENV_VARIABLES` or is broken.
+const DEVENV_ENTERED_VARIABLE: &str = "NYA_CI_DEVENV";
+/// The libraries of the cargo that started xtask, which another toolchain's rustc must not load.
+const LIBRARY_PATH_VARIABLE: &str = "LD_LIBRARY_PATH";
+/// The variables that change what a step tests, builds or records, by the start of their names, which the gate clears
+/// when it inherits them: `NYA_SEED` cuts a seed budget to one seed and `NYA_BLESS` rewrites what a test compares with,
+/// cargo, rustc and clippy read flags, profiles, wrappers and aliases that silence a lint or drop the debug assertions,
+/// and libtest its own.
+const VARIABLES_CLEARED: &[&str] = &[
+    "NYA_",
+    "CARGO_ALIAS",
+    "CARGO_BUILD",
+    "CARGO_ENCODED",
+    "CARGO_INCREMENTAL",
+    "CARGO_PROFILE",
+    "CARGO_TARGET",
+    "CARGO_UNSTABLE",
+    "RUSTC",
+    "RUSTDOC",
+    "RUSTFLAGS",
+    "RUST_MIN_STACK",
+    "RUST_TEST",
+    "CLIPPY_",
+    "SOURCE_DATE_EPOCH",
+    // Set by `cargo xtask` for xtask alone, and it moves what valgrind counts, COMPILER_SPEC, Benchmarks and budgets.
+    LIBRARY_PATH_VARIABLE,
+];
+/// Those kept: the devenv's, xtask's own re-entry's, and where cargo builds, which every step reads.
+const VARIABLES_KEPT: &[&str] = &["NYA_FUZZ_TOOLCHAIN", FENCED_VARIABLE, DEVENV_ENTERED_VARIABLE, "CARGO_TARGET_DIR"];
+const MANIFEST_PATH: &str = "Cargo.toml";
+const NYA_SIM_PATH: &str = "crates/cli/src/bin/nya-sim.rs";
+const NVIM_TEST_PATH: &str = "editors/nvim/test/run.lua";
+const SHUTTLE_TARGET_PATH: &str = "target/shuttle";
+/// How long the listed tests of one target run together, past which the batch is killed and each test without a verdict
+/// runs alone, and how long a test runs alone, past which it has failed: a hanging test hides no other.
+const TOGETHER_LIMIT: &str = "20m";
+const ALONE_LIMIT: &str = "2h";
+const MARKER_ROOTS: &[&str] = &["crates", "tests", "xtask", "std"];
+/// The markers no source may hold, spelled here so that the search does not find its own words.
+const MARKERS: [&str; 4] = [concat!("TO", "DO"), concat!("FIX", "ME"), concat!("XX", "X"), concat!("HA", "CK")];
+const TEMPORARY: &str = concat!("temporary", "(");
+const IGNORED: &str = concat!("#[", "ignore");
+const MARKER_PATTERN: &str = r"\b(TO[D]O|FIX[M]E|XX[X]|HA[C]K)\b|\btemporary\([^)]*\)|#\[[i]gnore";
+const NOT_SUPPORTED_PATTERN: &str = r#"not_supported\("(P\d+[ab]?)"\)"#;
+
+/// How the version `[tools]` pins is read: the first word after `before` in what the command prints.
+struct ToolProbe {
+    name: &'static str,
+    /// The variable whose directory holds the program, for a tool the build never takes from `PATH`.
+    prefix: Option<&'static str>,
+    command: &'static [&'static str],
+    before: &'static str,
+}
+
+const TOOL_PROBES: &[ToolProbe] = &[
+    ToolProbe { name: "tree_sitter", prefix: None, command: &["tree-sitter", "--version"], before: "tree-sitter " },
+    ToolProbe { name: "cargo_fuzz", prefix: None, command: &["cargo", "fuzz", "--version"], before: "cargo-fuzz " },
+    ToolProbe {
+        name: "cargo_mutants",
+        prefix: None,
+        command: &["cargo", "mutants", "--version"],
+        before: "cargo-mutants ",
+    },
+    ToolProbe { name: "valgrind", prefix: None, command: &["valgrind", "--version"], before: "valgrind-" },
+    // The build reads llvm-config from the devenv's prefix, never from PATH, COMPILER_SPEC, Dependencies.
+    ToolProbe {
+        name: "llvm",
+        prefix: Some("LLVM_SYS_231_PREFIX"),
+        command: &["bin/llvm-config", "--version"],
+        before: "",
+    },
+    ToolProbe { name: "neovim", prefix: None, command: &["nvim", "--version"], before: "NVIM v" },
+];
+
+// ------------------------------------------------------------------------------------------------------------- entry
+
+/// Runs this `cargo xtask` command again inside the devenv and under `fence`'s memory, CPU and IO caps, whichever it is
+/// not in yet, and gives its exit code; `None` when it runs in both. A machine without `fence` fails it: an uncapped
+/// gate takes the machine down with it.
+pub fn environment_enter() -> Result<Option<ExitCode>, Failures> {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let inside_devenv = DEVENV_VARIABLES.iter().all(|name| set(name));
+    if !inside_devenv && set(DEVENV_ENTERED_VARIABLE) {
+        let message = format!("{} unset inside `devenv shell`", DEVENV_VARIABLES.join(" or "));
+        return Err(Failures::one("ci", "devenv", message));
+    }
+    let fenced = set(FENCED_VARIABLE);
+    if inside_devenv && fenced {
+        return Ok(None);
+    }
+    let program = std::env::current_exe().map_err(|error| Failures::one("ci", "xtask", error))?;
+    let program = inside_devenv.then_some(program.as_path());
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut command = reentry_command(program, !fenced, &arguments, variables_inherited());
+    let status = command.status().map_err(|error| {
+        let started = command.get_program().to_string_lossy();
+        Failures::one("ci", &started, format!("does not start: {error}"))
+    })?;
+    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    Ok(Some(code.map_or(ExitCode::FAILURE, ExitCode::from)))
+}
+
+/// `program`, this executable, with the arguments, or, without one, `cargo xtask` in the devenv, whose cargo builds
+/// xtask again: another shell's cargo built this one, and what that cargo and its toolchain choice set for it would
+/// reach the devenv's rustc, as would whatever else steers a build.
+fn reentry_command(
+    program: Option<&Path>,
+    capped: bool,
+    arguments: &[OsString],
+    inherited: impl Iterator<Item = String>,
+) -> Command {
+    let mut words: Vec<OsString> = if capped { vec!["fence".into()] } else { Vec::new() };
+    match program {
+        Some(program) => words.push(program.into()),
+        None => words.extend(["devenv", "shell", "--", "cargo", "xtask"].map(OsString::from)),
+    }
+    let mut command = Command::new(&words[0]);
+    command.args(&words[1..]).args(arguments).env(FENCED_VARIABLE, "1").env(DEVENV_ENTERED_VARIABLE, "1");
+    if program.is_none() {
+        command.env_remove("RUSTUP_TOOLCHAIN");
+        inherited.filter(|name| variable_is_cleared(name)).for_each(|name| {
+            command.env_remove(name);
+        });
+    }
+    command
+}
+
+fn variables_inherited() -> impl Iterator<Item = String> {
+    std::env::vars_os().filter_map(|(name, _)| name.into_string().ok())
+}
+
+fn variable_is_cleared(name: &str) -> bool {
+    VARIABLES_CLEARED.iter().any(|start| name.starts_with(start)) && !VARIABLES_KEPT.contains(&name)
+}
+
+/// `ci <fast|full>`: 0 on `ci: PASS`, 1 on a failure, 2 on any other argument.
+pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
+    let mode = match arguments {
+        [mode] => Mode::parse(mode),
+        _ => None,
+    };
+    let Some(mode) = mode else {
+        line_print(USAGE);
+        return Ok(ExitCode::from(EXIT_USAGE));
+    };
+    if let Some(code) = environment_enter()? {
+        return Ok(code);
+    }
+    let xtask = std::env::current_exe().map_err(|error| Failures::one("ci", "xtask", error))?;
+    // `cargo xtask` runs from any directory of the checkout and names this package's; the steps run from its root.
+    let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let root = match package.as_deref().and_then(Path::parent) {
+        Some(root) => root.to_path_buf(),
+        None => std::env::current_dir().map_err(|error| Failures::one("ci", "directory", error))?,
+    };
+    let mut ci = Ci::new(root, "cargo".into(), xtask, mode, variables_inherited());
+    Ok(if ci.run() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+// --------------------------------------------------------------------------------------------------------------- run
+
+struct Ci {
+    root: PathBuf,
+    cargo: PathBuf,
+    /// This executable, which each step that is an xtask command runs as a process of its own, so that a panic there is
+    /// that step's failure.
+    xtask: PathBuf,
+    mode: Mode,
+    /// What every process of the run gets beside the inherited environment, `None` a variable taken out of it.
+    environment: BTreeMap<String, Option<String>>,
+    failures: usize,
+    /// The listed tests that ran and failed, by id.
+    failing: Vec<String>,
+    /// The `ci: skip <test> wall time` lines printed, each once.
+    clauses_skipped: BTreeSet<String>,
+    /// Every line the run would print, for the tests of this file.
+    #[cfg(test)]
+    printed: Vec<String>,
+}
+
+/// A process run to its end; `code` is `None` when a signal ended it or it did not start, `stderr` then the reason.
+struct Outcome {
+    code: Option<i32>,
+    started: bool,
+    stdout: String,
+    stderr: String,
+}
+
+impl Outcome {
+    fn succeeded(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// A listed test, its phase and the function `cargo test` runs it by.
+#[derive(Clone)]
+struct GateTest {
+    id: String,
+    phase: String,
+    function: TestFunction,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Verdict {
+    Passed,
+    Failed,
+    /// Its run exits 0 without running it: it does not exist or is ignored.
+    Missing,
+}
+
+/// What the test steps read once: the phase, the targets and which of them run their listed tests one at a time.
+struct Plan {
+    current: usize,
+    targets: Vec<TestTarget>,
+    alone: Vec<String>,
+}
+
+/// The test targets one step runs and how.
+struct TestRun<'a> {
+    step: &'a str,
+    release: bool,
+    /// The workspace's unit tests run with the targets' unlisted ones.
+    units: bool,
+    targets: Vec<&'a TestTarget>,
+    listed: &'a [GateTest],
+    /// Listed tests that stay out of the bulk run without a run of their own: another step judges them.
+    skipped: &'a [GateTest],
+}
+
+impl Ci {
+    fn new(root: PathBuf, cargo: PathBuf, xtask: PathBuf, mode: Mode, inherited: impl Iterator<Item = String>) -> Self {
+        let cleared = inherited.filter(|name| variable_is_cleared(name));
+        let mut environment: BTreeMap<String, Option<String>> = cleared.map(|name| (name, None)).collect();
+        environment.insert("NYA_CI".to_owned(), Some(mode.name().to_owned()));
+        Self {
+            root,
+            cargo,
+            xtask,
+            mode,
+            environment,
+            failures: 0,
+            failing: Vec::new(),
+            clauses_skipped: BTreeSet::new(),
+            #[cfg(test)]
+            printed: Vec::new(),
+        }
+    }
+
+    /// Runs every step in order; an error is a file the whole run rests on, which ends it.
+    fn steps_run(&mut self) -> Result<(), Failures> {
+        // Resolved before any step runs, since the bench step's ratchet or cargo's lock files leave a clean tree dirty,
+        // whose parent would be the change itself; the `xtask` alias passes `--locked`, so building this command wrote
+        // no lock file either.
+        let parent = parent_commit(&self.root)?.unwrap_or_else(|| PARENT_NONE.to_owned());
+        self.print(&format!("ci: parent {parent}"));
+        let header = todo_header(&self.file_read(TODO_PATH)?);
+        let phase = header.get("phase").cloned().unwrap_or_default();
+        let current = phase_index(&phase).ok_or_else(|| {
+            Failures::one("ci", TODO_PATH, format!("phase {phase:?} is not one of {}", PHASES.join(", ")))
+        })?;
+        // A phase gate's run, PROJECT_SPEC, Development: `full` while the header's `gate:` names the current phase runs
+        // the gate's seed and input budgets and the hour of fuzzing; a `gate:` naming another phase is stale.
+        if self.mode == Mode::Full && header.get("gate") == Some(&phase) {
+            self.environment_set("NYA_GATE", "1");
+            self.print(&format!("ci: gate {phase}, the gate's seed and input budgets and an hour of fuzzing run"));
+        }
+        let manifest = toml_parse(MANIFEST_PATH, &self.file_read(MANIFEST_PATH)?)?;
+        let targets = test_targets_parse(&manifest)?;
+        let plan = Plan { current, alone: manifest_names(&manifest, "alone"), targets };
+        let shuttle = manifest_names(&manifest, "shuttle");
+        let listed = gate_tests(&plan.targets, &listed_tests_parse(&self.file_read(REQUIREMENTS_PATH)?)?);
+        let (shuttle_tests, tests): (Vec<GateTest>, Vec<GateTest>) =
+            listed.into_iter().partition(|test| shuttle.contains(&test.id));
+        let budgets = toml_parse(BUDGETS_PATH, &self.file_read(BUDGETS_PATH)?)?;
+        let temporaries = temporaries_allowed(&self.file_read(PROJECT_SPEC_PATH)?, current);
+        let tier = |release| TestRun {
+            step: "test",
+            release,
+            units: !release,
+            targets: plan.targets.iter().filter(|target| target.full == release).collect(),
+            listed: &tests,
+            skipped: &[],
+        };
+
+        self.step_fmt();
+        self.step_clippy();
+        self.step_build(false);
+        self.tests_run(&tier(false), &plan);
+        self.step_xtask(&["lines", "--parent", &parent]);
+        self.step_xtask(&["hash", "--check", "--parent", &parent]);
+        self.step_xtask(&["budgets", "--parent", &parent]);
+        self.step_honesty(current, &tests);
+        self.step_markers(&temporaries);
+        self.step_tools(&budgets);
+        self.step_xtask(&["structure"]);
+        self.step_nvim();
+        if self.mode == Mode::Full {
+            self.step_build(true);
+            self.step_reference(&budgets);
+            self.tests_run(&tier(true), &plan);
+            self.step_shuttle(&shuttle, &shuttle_tests, &tests, &plan);
+            self.step_nya_sim();
+            self.step_xtask(&["fuzz-smoke"]);
+            self.step_xtask(&["bench", "--check"]);
+            if Some(current) >= phase_index("P2") {
+                let message = "cargo-mutants over the checker, resolver, expansion and lowering lands with P2";
+                self.fail("mutants", "crates", message);
+            } else {
+                self.print("ci: skip mutants");
+            }
+        }
+        let failing = std::mem::take(&mut self.failing);
+        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+        let judged = ["--mode", self.mode.name(), "--failing"];
+        self.step_xtask(&[&["trace"], judged.as_slice(), &failing].concat());
+        self.step_xtask(&[&["parent", "--parent", &parent], judged.as_slice(), &failing].concat());
+        let today = self.output("date", &["+%Y-%m-%d"]).stdout;
+        self.step_days(&phase, &header, today.trim());
+        Ok(())
+    }
+
+    /// Every step, then the last line: whether the run passed.
+    fn run(&mut self) -> bool {
+        if let Err(failures) = self.steps_run() {
+            self.failures_add(failures);
+        }
+        let passed = self.failures == 0;
+        let last = if passed { "ci: PASS".to_owned() } else { format!("ci: FAIL {}", self.failures) };
+        self.print(&last);
+        passed
+    }
+
+    fn print(&mut self, line: &str) {
+        // A gate running these tests would relay the lines as its own.
+        #[cfg(test)]
+        self.printed.push(line.to_owned());
+        #[cfg(not(test))]
+        line_print(line);
+    }
+
+    fn fail(&mut self, step: &str, location: &str, message: impl std::fmt::Display) {
+        self.failures_add(Failures::one(step, location, message));
+    }
+
+    fn failures_add(&mut self, failures: Failures) {
+        self.failures += failures.lines.len();
+        for line in failures.lines {
+            self.print(&line);
+        }
+    }
+
+    fn file_read(&self, path: &str) -> Result<String, Failures> {
+        fs::read_to_string(self.root.join(path)).map_err(|error| Failures::one("read", path, error))
+    }
+
+    fn environment_set(&mut self, name: &str, value: &str) {
+        self.environment.insert(name.to_owned(), Some(value.to_owned()));
+    }
+
+    fn environment_holds(&self, name: &str) -> bool {
+        self.environment.get(name).is_some_and(Option::is_some)
+    }
+
+    fn output(&self, program: impl AsRef<Path>, arguments: &[&str]) -> Outcome {
+        let mut command = Command::new(program.as_ref());
+        command.args(arguments).current_dir(&self.root).stdin(Stdio::null());
+        for (name, value) in &self.environment {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        match command.output() {
+            Ok(output) => Outcome {
+                code: output.status.code(),
+                started: true,
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            },
+            Err(error) => {
+                let stderr = format!("{} does not start: {error}", program.as_ref().display());
+                Outcome { code: None, started: false, stdout: String::new(), stderr }
+            }
+        }
+    }
+
+    fn cargo(&self, arguments: &[&str]) -> Outcome {
+        self.output(&self.cargo, arguments)
+    }
+
+    // -------------------------------------------------------------------------------------------------------- tests
+
+    /// Runs the targets, with the workspace's unit tests when `units` is set, passing `--exact --skip` for every listed
+    /// test, then the listed tests of each target.
+    fn tests_run(&mut self, run: &TestRun, plan: &Plan) {
+        if run.units || !run.targets.is_empty() {
+            self.tests_unlisted_run(run);
+        }
+        for target in &run.targets {
+            let listed: Vec<&GateTest> = run.listed.iter().filter(|test| test.function.target == target.name).collect();
+            // A clause measured beside other tests is wrong, and a test may pass on what another left in its process,
+            // which a phase gate's run does not accept.
+            let alone = plan.alone.contains(&target.name)
+                || self.environment_holds("NYA_REFERENCE")
+                || self.environment_holds("NYA_GATE");
+            for (test, verdict) in listed.iter().zip(self.tests_judge(run.release, &target.name, &listed, alone)) {
+                match verdict {
+                    Verdict::Passed => {}
+                    Verdict::Missing => self.fail(run.step, &test.id, "is listed but does not exist"),
+                    Verdict::Failed => {
+                        self.failing.push(test.id.clone());
+                        if phase_index(&test.phase) >= Some(plan.current) {
+                            self.print(&format!("ci: open {}", test.id));
+                        } else {
+                            self.fail(run.step, &test.id, format!("fails, and {} has passed", test.phase));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn tests_unlisted_run(&mut self, run: &TestRun) {
+        let flags = release_flags(run.release);
+        let selection: &[&str] =
+            if run.units { &["--workspace", "--lib", "--bins"] } else { &["--package", "nya-tests"] };
+        let mut arguments = [&["test"], flags, selection].concat();
+        arguments.extend(run.targets.iter().flat_map(|target| ["--test", target.name.as_str()]));
+        arguments.extend(["--", "--exact"]);
+        arguments.extend(run.listed.iter().chain(run.skipped).flat_map(|test| ["--skip", test.function.name.as_str()]));
+        let outcome = self.cargo(&arguments);
+        self.clauses_skipped_print(&outcome.stdout);
+        if outcome.succeeded() {
+            return;
+        }
+        let results = outcome.stdout.lines().filter_map(result_line_parse);
+        let failed: Vec<&str> = results.filter(|(_, passed)| !passed).map(|(name, _)| name).collect();
+        if failed.is_empty() {
+            let message = format!("cargo test {} failed to build or run", flags.join(" "));
+            self.fail(run.step, "workspace", message);
+        }
+        for name in failed {
+            self.fail(run.step, name, "failed");
+        }
+    }
+
+    /// The verdict of each listed test of a target, in order; one that does not build fails its own tests only. Those
+    /// without a verdict from running together run alone, all of them when `alone` is set.
+    fn tests_judge(&mut self, release: bool, target: &str, listed: &[&GateTest], alone: bool) -> Vec<Verdict> {
+        if listed.is_empty() {
+            return Vec::new();
+        }
+        let test = [&["test"], release_flags(release), &["--test", target]].concat();
+        if !self.cargo(&[test.as_slice(), &["--no-run"]].concat()).succeeded() {
+            return vec![Verdict::Failed; listed.len()];
+        }
+        let names: Vec<&str> = listed.iter().map(|test| test.function.name.as_str()).collect();
+        let together = if alone { BTreeMap::new() } else { self.tests_together(&test, &names) };
+        names
+            .into_iter()
+            .map(|name| together.get(name).copied().unwrap_or_else(|| self.test_alone(&test, name)))
+            .collect()
+    }
+
+    /// The verdicts that running a target's listed tests together settles. A pass counts only from a process that
+    /// exited 0, as it does for a test alone, so the tests that passed beside a failure run together once more without
+    /// it.
+    fn tests_together(&mut self, test: &[&str], names: &[&str]) -> BTreeMap<String, Verdict> {
+        let (ended, mut verdicts) = self.batch_run(test, names);
+        if ended {
+            return verdicts;
+        }
+        let passed: Vec<String> =
+            verdicts.extract_if(.., |_, verdict| *verdict == Verdict::Passed).map(|(name, _)| name).collect();
+        if !passed.is_empty() {
+            let (ended, confirmed) = self.batch_run(test, &passed.iter().map(String::as_str).collect::<Vec<_>>());
+            if ended {
+                verdicts.extend(confirmed);
+            }
+        }
+        verdicts
+    }
+
+    /// The tests run together in one process: whether it exited 0, and the verdict of each with one exact result line. A
+    /// test without one is missing or ignored, it ended or hung the process, another did before it finished, or another
+    /// process printed its line too.
+    fn batch_run(&mut self, test: &[&str], names: &[&str]) -> (bool, BTreeMap<String, Verdict>) {
+        let outcome = self.cargo_limited(TOGETHER_LIMIT, test, names);
+        let mut results: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
+        // Every result line comes before `failures:`, under which libtest repeats what the failed tests printed.
+        let lines = outcome.stdout.lines().take_while(|line| *line != "failures:");
+        for (name, passed) in lines.filter_map(result_line_parse).filter(|(name, _)| names.contains(name)) {
+            results.entry(name).or_default().push(passed);
+        }
+        let verdicts = results.into_iter().filter_map(|(name, passed)| match passed.as_slice() {
+            [true] => Some((name.to_owned(), Verdict::Passed)),
+            [false] => Some((name.to_owned(), Verdict::Failed)),
+            _ => None,
+        });
+        (outcome.succeeded(), verdicts.collect())
+    }
+
+    fn test_alone(&mut self, test: &[&str], name: &str) -> Verdict {
+        let outcome = self.cargo_limited(ALONE_LIMIT, test, &[name]);
+        if !outcome.succeeded() {
+            Verdict::Failed
+        } else if outcome.stdout.contains("1 passed") {
+            Verdict::Passed
+        } else {
+            Verdict::Missing
+        }
+    }
+
+    /// `cargo test ... -- --exact <name>...`, killed with every process of its group past the limit.
+    fn cargo_limited(&mut self, limit: &str, test: &[&str], names: &[&str]) -> Outcome {
+        let cargo = self.cargo.display().to_string();
+        let limited = ["--kill-after", "10s", limit, cargo.as_str()];
+        let outcome = self.output("timeout", &[limited.as_slice(), test, &["--", "--exact"], names].concat());
+        self.clauses_skipped_print(&outcome.stdout);
+        outcome
+    }
+
+    /// Prints the `ci: skip <test> wall time` line of each clause a test left out, once a run; libtest may have started
+    /// it on the line of the test's name.
+    fn clauses_skipped_print(&mut self, stdout: &str) {
+        for line in stdout.lines() {
+            let Some(clause) = line.split_once("ci: skip ").and_then(|(_, rest)| rest.split_once(" wall time")) else {
+                continue;
+            };
+            let line = format!("ci: skip {} wall time", clause.0);
+            if !clause.0.contains(' ') && self.clauses_skipped.insert(line.clone()) {
+                self.print(&line);
+            }
+        }
+    }
+
+    /// The listed tests under `--cfg shuttle`, which maps the `sync` facade to the `shuttle` crate, COMPILER_SPEC,
+    /// Deterministic simulation with seeds and faults, built in release into a target directory of their own. A name in
+    /// `[package.metadata.ci] shuttle` that `tests/requirements.toml` does not list fails, so no shuttle test skips
+    /// unseen.
+    fn step_shuttle(&mut self, names: &[String], tests: &[GateTest], others: &[GateTest], plan: &Plan) {
+        let unlisted: Vec<&String> = names.iter().filter(|name| !tests.iter().any(|test| test.id == **name)).collect();
+        if !unlisted.is_empty() {
+            for name in unlisted {
+                self.fail("shuttle", name, "is in [package.metadata.ci] shuttle but no requirement lists it");
+            }
+            return;
+        }
+        if tests.is_empty() {
+            return self.print("ci: skip shuttle");
+        }
+        let holds = |target: &str| tests.iter().any(|test| test.function.target == target);
+        let skipped: Vec<GateTest> = others.iter().filter(|test| holds(&test.function.target)).cloned().collect();
+        let run = TestRun {
+            step: "shuttle",
+            release: true,
+            units: false,
+            targets: plan.targets.iter().filter(|target| holds(&target.name)).collect(),
+            listed: tests,
+            skipped: &skipped,
+        };
+        let environment = self.environment.clone();
+        self.environment_set("RUSTFLAGS", "--cfg shuttle");
+        self.environment_set("CARGO_TARGET_DIR", SHUTTLE_TARGET_PATH);
+        self.tests_run(&run, plan);
+        self.environment = environment;
+    }
+
+    // -------------------------------------------------------------------------------------------------------- steps
+
+    fn step_fmt(&mut self) {
+        let outcome = self.cargo(&["fmt", "--all", "--check"]);
+        if outcome.succeeded() {
+            return;
+        }
+        let root = format!("{}/", self.root.display());
+        let places = outcome.stdout.lines().filter_map(|line| line.split_once("Diff in ")?.1.split_whitespace().next());
+        let places: BTreeSet<&str> = places.map(|place| place.strip_prefix(&root).unwrap_or(place)).collect();
+        if places.is_empty() {
+            self.fail("fmt", "workspace", outcome.stderr.lines().next().unwrap_or("no output"));
+        }
+        for place in places {
+            self.fail("fmt", place, "is not formatted");
+        }
+    }
+
+    fn step_clippy(&mut self) {
+        let command = "clippy --workspace --all-targets --message-format short -- -D warnings";
+        let outcome = self.cargo(&command.split(' ').collect::<Vec<_>>());
+        if outcome.succeeded() {
+            return;
+        }
+        let findings: Vec<(&str, &str)> = outcome.stderr.lines().filter_map(clippy_finding_parse).collect();
+        if findings.is_empty() {
+            self.fail("clippy", "workspace", format!("failed without a finding: {}", reason_last(&outcome.stderr)));
+        }
+        for (location, message) in findings {
+            self.fail("clippy", location, message);
+        }
+    }
+
+    /// Builds `nya` and exports the path cargo says it built, wherever its target directory is, as `NYA_BIN`.
+    fn step_build(&mut self, release: bool) {
+        let (step, flag) = if release { ("build-release", "--release ") } else { ("build-debug", "") };
+        let command = format!("build {flag}--package cli --bin nya");
+        let arguments: Vec<&str> = command.split(' ').chain(["--message-format", "json-render-diagnostics"]).collect();
+        let outcome = self.cargo(&arguments);
+        if !outcome.succeeded() {
+            return self.fail(step, "crates/cli", format!("cargo {command} failed"));
+        }
+        match executable_built(&outcome.stdout) {
+            Some(nya) => self.environment_set("NYA_BIN", &nya),
+            None => self.fail(step, "crates/cli", "cargo build names no nya executable"),
+        }
+    }
+
+    /// The simulation driver in release, so the replay line a full-tier failure prints runs the shipped build. Skipped
+    /// while the driver has no source.
+    fn step_nya_sim(&mut self) {
+        if !self.root.join(NYA_SIM_PATH).exists() {
+            return self.print("ci: skip nya-sim");
+        }
+        let command = "build --release --package cli --features simulation --bin nya-sim";
+        if !self.cargo(&command.split(' ').collect::<Vec<_>>()).succeeded() {
+            self.fail("nya-sim", NYA_SIM_PATH, format!("cargo {command} failed"));
+        }
+    }
+
+    /// An xtask command as a process of its own, whose `ci: ` lines are the step's.
+    fn step_xtask(&mut self, arguments: &[&str]) {
+        let outcome = self.output(&self.xtask, arguments);
+        let mut failures = 0;
+        for line in outcome.stdout.lines().filter(|line| line.starts_with("ci: ")) {
+            failures += usize::from(line.starts_with("ci: FAIL"));
+            self.print(line);
+        }
+        if outcome.succeeded() {
+            return;
+        }
+        self.failures += failures;
+        if failures == 0 {
+            self.fail(arguments[0], "xtask", reason_last(&outcome.stderr));
+        }
+    }
+
+    /// The Neovim plugin's headless test, R-402, from P0 by the designer's decision: a missing `nvim` fails, never
+    /// skips; each `FAIL <check>` line the test prints is one failure, and a failing run that prints none is one.
+    fn step_nvim(&mut self) {
+        let arguments = ["--headless", "--clean", "--cmd", "set rtp^=editors/nvim", "-l", NVIM_TEST_PATH];
+        let outcome = self.output("nvim", &arguments);
+        if !outcome.started {
+            return self.fail("nvim", "editors/nvim", "nvim missing");
+        }
+        if outcome.succeeded() {
+            return;
+        }
+        let printed = format!("{}\n{}", outcome.stdout, outcome.stderr);
+        let checks = printed.lines().filter_map(|line| line.strip_prefix("FAIL "));
+        let checks: Vec<&str> = checks.filter(|check| !nvim_total_is(check)).collect();
+        if checks.is_empty() {
+            let code = outcome.code.map_or_else(|| "by a signal".to_owned(), |code| code.to_string());
+            self.fail("nvim", NVIM_TEST_PATH, format!("exit {code}: {}", reason_last(&printed)));
+        }
+        for check in checks {
+            self.fail("nvim", NVIM_TEST_PATH, check);
+        }
+    }
+
+    /// The lines under `paths` matching `rg`'s `pattern`, as `(<path>:<line>, <text>)`.
+    fn search(&mut self, step: &str, pattern: &str, paths: &[&str]) -> Vec<(String, String)> {
+        let options = ["--line-number", "--no-heading", "--with-filename", "--sort", "path", pattern];
+        let outcome = self.output("rg", &[options.as_slice(), paths].concat());
+        // `rg` exits with 1 when nothing matches.
+        if !matches!(outcome.code, Some(0 | 1)) {
+            let reason = outcome.stderr.lines().next().unwrap_or("no message");
+            // It searched less than it was told to, whatever it found.
+            self.fail(step, paths[0], format!("rg failed: {reason}"));
+            return Vec::new();
+        }
+        let found = outcome.stdout.lines().filter_map(|line| {
+            let (path, rest) = line.split_once(':')?;
+            let (number, text) = rest.split_once(':')?;
+            Some((format!("{path}:{number}"), text.to_owned()))
+        });
+        found.collect()
+    }
+
+    /// The honesty check of Development a search decides: no `harness::not_supported` call under `crates/` or in a
+    /// listed gate test's file names a passed phase. A test of the mechanism itself lives in neither, so it never trips
+    /// it.
+    fn step_honesty(&mut self, current: usize, tests: &[GateTest]) {
+        let files: BTreeSet<&str> = tests.iter().filter_map(|test| test.id.split("::").next()).collect();
+        let files = files.into_iter().filter(|path| self.root.join(path).exists());
+        let paths: Vec<&str> = ["crates"].into_iter().chain(files).collect();
+        for (place, text) in self.search("honesty", NOT_SUPPORTED_PATTERN, &paths) {
+            for (phase, _) in text.split("not_supported(\"").skip(1).filter_map(|rest| rest.split_once("\")")) {
+                if phase_index(phase) < Some(current) {
+                    self.fail("honesty", &place, format!("calls not_supported for {phase}, which has passed"));
+                }
+            }
+        }
+    }
+
+    fn step_markers(&mut self, temporaries: &BTreeMap<String, String>) {
+        for (place, text) in self.search("markers", MARKER_PATTERN, MARKER_ROOTS) {
+            if let Some(message) = marker_problem(&text, temporaries) {
+                self.fail("markers", &place, message);
+            }
+        }
+    }
+
+    fn step_tools(&mut self, budgets: &toml::Table) {
+        let Some(tools) = budgets.get("tools").and_then(toml::Value::as_table) else {
+            return self.fail("tools", BUDGETS_PATH, "has no [tools] table");
+        };
+        for probe in TOOL_PROBES.iter().filter(|probe| !tools.contains_key(probe.name)) {
+            self.fail("tools", probe.name, format!("is not in [tools] of {BUDGETS_PATH}"));
+        }
+        for (name, required) in tools {
+            let Some(probe) = TOOL_PROBES.iter().find(|probe| probe.name == name) else {
+                self.fail("tools", name, "has no version probe in ci");
+                continue;
+            };
+            let mut program = PathBuf::from(probe.command[0]);
+            if let Some(prefix) = probe.prefix {
+                let Some(directory) = std::env::var_os(prefix).filter(|directory| !directory.is_empty()) else {
+                    self.fail("tools", name, format!("{prefix} unset"));
+                    continue;
+                };
+                program = Path::new(&directory).join(program);
+            }
+            let outcome = self.output(program, &probe.command[1..]);
+            let mut printed = outcome.stdout.lines().chain(outcome.stderr.lines());
+            let found = printed.find_map(|line| line.split_once(probe.before)?.1.split_whitespace().next());
+            let found = if outcome.started { found.unwrap_or("none") } else { "none" };
+            let required = required.as_str().unwrap_or_default();
+            if found != required {
+                self.fail("tools", name, format!("{found} found, {required} required"));
+            }
+        }
+    }
+
+    /// `full`'s wall-time clauses hold only on the idle reference machine of `benches/budgets.toml`: its CPU, and no
+    /// other session's `fence` job running. There `NYA_REFERENCE=1` lets them run; elsewhere they print `ci: skip
+    /// <test> wall time` and the rest of the run holds. Load that bypasses `fence` is the operator's to keep off.
+    fn step_reference(&mut self, budgets: &toml::Table) {
+        let cpu = budgets.get("reference_machine").and_then(|machine| machine.get("cpu")?.as_str());
+        let Some(cpu) = cpu else {
+            return self.fail("reference", BUDGETS_PATH, "[reference_machine] has no cpu");
+        };
+        let model = cpu.split(',').next().unwrap_or_default().trim();
+        let information = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        let host = information.lines().find(|line| line.starts_with("model name")).unwrap_or_default();
+        let host = host.rsplit(':').next().unwrap_or_default().trim();
+        let reason = if !host.starts_with(model) {
+            format!("{host} is not {model}")
+        } else {
+            match self.fence_jobs_other() {
+                None => "cannot list fence jobs".to_owned(),
+                Some(0) => return self.environment_set("NYA_REFERENCE", "1"),
+                Some(others) => format!("{others} other fence jobs run"),
+            }
+        };
+        self.print(&format!("ci: skip reference {reason}, so the wall-time clauses do not run"));
+    }
+
+    /// The `fence` jobs running beside this run: the scopes `fence` starts, whose command begins `choom -n 1000`, but
+    /// the ones this run's own process chain sits in; `None` when they cannot be listed.
+    fn fence_jobs_other(&self) -> Option<usize> {
+        let mut own = BTreeSet::new();
+        let mut process: u32 = std::process::id();
+        while process > 1 {
+            let groups = fs::read_to_string(format!("/proc/{process}/cgroup")).ok()?;
+            own.extend(groups.lines().next().and_then(|line| line.rsplit('/').next()).map(str::to_owned));
+            // `<pid> (<name>) <state> <ppid> ...`, the name free to hold spaces and parentheses.
+            let status = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+            process = status.rsplit_once(") ")?.1.split(' ').nth(1)?.parse().ok()?;
+        }
+        let command = "--user list-units --type=scope --state=running --no-legend --plain run-*";
+        let units = self.output("systemctl", &command.split(' ').collect::<Vec<_>>());
+        let others = units.stdout.lines().filter(|line| {
+            line.contains("choom -n 1000 ") && line.split_whitespace().next().is_some_and(|unit| !own.contains(unit))
+        });
+        units.succeeded().then(|| others.count())
+    }
+
+    /// The days remaining of the phase's timebox. At twice the timebox the phase stops for a dated decision that cuts,
+    /// splits or extends it, and the run fails until the header's `timebox_decision` is dated on or after that day.
+    fn step_days(&mut self, phase: &str, header: &BTreeMap<String, String>, today: &str) {
+        let started = header.get("started").and_then(|day| day_parse(day));
+        let timebox = header.get("timebox_days").and_then(|days| days.parse::<i64>().ok());
+        let (Some(started), Some(timebox), Some(today)) = (started, timebox, day_parse(today)) else {
+            return self.fail("timebox", TODO_PATH, "its header's started or timebox_days, or `date`, does not read");
+        };
+        let elapsed = today - started;
+        let remaining = timebox - elapsed;
+        let designer = header.get("designer_days").map_or("0", String::as_str);
+        self.print(&format!("ci: {phase} days remaining {remaining} of {timebox}, designer days {designer}"));
+        let stop = started + 2 * timebox;
+        let decided = header.get("timebox_decision").and_then(|day| day_parse(day)).is_some_and(|day| day >= stop);
+        if today >= stop && !decided {
+            let message = format!(
+                "{phase} ran {elapsed} days, twice its timebox, and needs `timebox_decision:` dated {} or later, \
+                 cutting, splitting or extending it",
+                day_format(stop)
+            );
+            self.fail("timebox", TODO_PATH, message);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------------------------------- parsing
+
+fn release_flags(release: bool) -> &'static [&'static str] {
+    if release { &["--release"] } else { &[] }
+}
+
+/// The `<key>: <value>` lines of `TODO.md` up to its first empty line.
+fn todo_header(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(": "))
+        .map(|(key, value)| (key.to_owned(), value.trim().to_owned()))
+        .collect()
+}
+
+/// The listed tests a declared target owns; `cargo xtask trace` fails every other.
+fn gate_tests(targets: &[TestTarget], listed: &[ListedTest]) -> Vec<GateTest> {
+    let gate_test = |test: &ListedTest| {
+        let function = listed_function(targets, test).ok()?;
+        Some(GateTest { id: test.id.clone(), phase: test.phase.clone(), function })
+    };
+    listed.iter().filter_map(gate_test).collect()
+}
+
+/// libtest's `test <name> ... ok` or `... FAILED`: the name and whether it passed.
+fn result_line_parse(line: &str) -> Option<(&str, bool)> {
+    let (name, result) = line.strip_prefix("test ")?.split_once(" ... ")?;
+    let name = name.strip_suffix(" - should panic").unwrap_or(name);
+    match result {
+        "ok" => Some((name, true)),
+        "FAILED" => Some((name, false)),
+        _ => None,
+    }
+}
+
+/// A short-format compiler message, `<file>:<line>:<column>: error[E0277]: <message>`, its code optional: the location
+/// and the message.
+fn clippy_finding_parse(line: &str) -> Option<(&str, &str)> {
+    let (location, rest) = line.split_once(": ")?;
+    let mut parts = location.rsplitn(3, ':');
+    let (column, row, file) = (parts.next()?, parts.next()?, parts.next()?);
+    let (level, message) = rest.split_once(": ")?;
+    let placed = [column, row].iter().all(|part| part.parse::<u32>().is_ok()) && !file.contains([' ', ':']);
+    let level = level.split('[').next()?;
+    (placed && matches!(level, "error" | "warning")).then_some((location, message))
+}
+
+/// The last executable cargo's JSON messages name.
+fn executable_built(stdout: &str) -> Option<String> {
+    let messages = stdout.lines().rev().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    messages
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .find_map(|message| message["executable"].as_str().map(str::to_owned))
+}
+
+/// The last line that says something, for a command that failed without a finding of its own.
+fn reason_last(text: &str) -> &str {
+    text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("no output")
+}
+
+/// Whether what follows `FAIL ` is the Neovim test's closing `<n> checks, <m> failed`.
+fn nvim_total_is(check: &str) -> bool {
+    check.split_once(" checks, ").is_some_and(|(count, _)| count.parse::<u32>().is_ok())
+}
+
+/// The rows of PROJECT_SPEC's temporaries table whose phase has not passed or come, each name with its phase.
+fn temporaries_allowed(specification: &str, current: usize) -> BTreeMap<String, String> {
+    let row = |line: &str| {
+        let cells = cells_split(line);
+        let name = cells.first()?.strip_prefix('`')?.strip_suffix('`')?;
+        let phase = cells.get(1)?;
+        let named = name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
+        (named && phase_index(phase) > Some(current)).then(|| (name.to_owned(), phase.clone()))
+    };
+    specification.lines().filter(|line| line.starts_with("| `")).filter_map(row).collect()
+}
+
+/// Why a line `MARKER_PATTERN` matched fails; `None` for a temporary its open row allows and for a line whose only
+/// marker is the name of `TODO.md`, the file that holds where work stands.
+fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<String> {
+    let line = line.replace(TODO_PATH, "");
+    if line.contains(IGNORED) {
+        return Some("an ignored test".to_owned());
+    }
+    let marked = line.split(TEMPORARY).skip(1).find_map(|rest| {
+        let (name, rest) = rest.split_once(')')?;
+        let phase =
+            rest.strip_prefix(": until ")?.split(|character: char| !character.is_ascii_alphanumeric()).next()?;
+        phase_index(phase).map(|_| (name, phase))
+    });
+    let Some((name, phase)) = marked else {
+        if names(&line, "temporary") && line.contains(TEMPORARY) {
+            return Some(format!("a temporary marker is `// {TEMPORARY}<name>): until P<n>`"));
+        }
+        let marker = MARKERS.iter().any(|marker| names(&line, marker));
+        let [first, second, third, last] = MARKERS;
+        return marker.then(|| format!("a {first}, {second}, {third} or {last} marker"));
+    };
+    match temporaries.get(name) {
+        None => Some(format!("{TEMPORARY}{name}) has no open row in the temporaries table")),
+        Some(row) if row != phase => Some(format!("{TEMPORARY}{name}) is removed at {row}")),
+        Some(_) => None,
+    }
+}
+
+/// The days from 1970-01-01 to a `YYYY-MM-DD` of the Gregorian calendar.
+fn day_parse(text: &str) -> Option<i64> {
+    let parts: Vec<i64> = text.split('-').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+    let [year, month, day] = parts.as_slice() else { return None };
+    if text.len() != 10 || !(1..=12).contains(month) || !(1..=31).contains(day) {
+        return None;
+    }
+    // Years start in March, so a leap day is a year's last, and each five months from there hold 153 days.
+    let year = if *month <= 2 { year - 1 } else { *year };
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    Some(365 * year + year / 4 - year / 100 + year / 400 + day_of_year - 719_468)
+}
+
+/// The `YYYY-MM-DD` of a day from 1970-01-01 on.
+fn day_format(day: i64) -> String {
+    let started = |year: i64, month: i64| day_parse(&format!("{year:04}-{month:02}-01")).filter(|first| *first <= day);
+    let year = (1970..=1970 + day / 365).rev().find(|year| started(*year, 1).is_some()).unwrap_or(1970);
+    let (month, first) = (1..=12).rev().find_map(|month| Some((month, started(year, month)?))).unwrap_or((1, day));
+    format!("{year:04}-{month:02}-{:02}", day - first + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::change::scratch::{Scratch, write};
+
+    /// A run over a scratch tree, its `cargo` and `xtask` shell scripts that append their arguments to `cargo.log` and
+    /// `xtask.log` before their body.
+    fn stand_in(name: &str, mode: Mode, cargo: &str, xtask: &str) -> (Scratch, Ci) {
+        let scratch = Scratch::new(name);
+        let root = fs::canonicalize(&scratch.0).expect("the scratch directory exists");
+        for (program, body) in [("cargo", cargo), ("xtask", xtask)] {
+            write(&root, &format!("bin/{program}"), &format!("#!/bin/sh\necho \"$*\" >> {program}.log\n{body}\n"));
+            fs::set_permissions(root.join("bin").join(program), fs::Permissions::from_mode(0o755)).expect("executable");
+        }
+        let ci = Ci::new(root.clone(), root.join("bin/cargo"), root.join("bin/xtask"), mode, std::iter::empty());
+        (scratch, ci)
+    }
+
+    fn calls(ci: &Ci, program: &str) -> Vec<String> {
+        ci.file_read(&format!("{program}.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    fn gate_test(name: &str, phase: &str) -> GateTest {
+        let function = TestFunction { target: "t".to_owned(), name: name.to_owned() };
+        GateTest { id: format!("tests/t.rs::{name}"), phase: phase.to_owned(), function }
+    }
+
+    fn plan(alone: &[&str]) -> Plan {
+        let targets = vec![TestTarget { name: "t".to_owned(), path: "tests/t.rs".to_owned(), full: false }];
+        Plan { current: 1, targets, alone: alone.iter().map(|name| (*name).to_owned()).collect() }
+    }
+
+    fn listed_run(ci: &mut Ci, listed: &[GateTest], plan: &Plan) {
+        let targets = plan.targets.iter().collect();
+        let run = TestRun { step: "test", release: false, units: false, targets, listed, skipped: &[] };
+        ci.tests_run(&run, plan);
+    }
+
+    #[test]
+    fn new_clears_every_variable_that_steers_a_test_or_a_build() {
+        let kept = ["CARGO_TARGET_DIR", "NYA_CI_DEVENV", "NYA_FENCED", "NYA_FUZZ_TOOLCHAIN", "PATH", "RUST_BACKTRACE"];
+        let steering = [
+            "CARGO_ALIAS_XTASK",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_INCREMENTAL",
+            "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "CLIPPY_CONF_DIR",
+            "LD_LIBRARY_PATH",
+            "NYA_BLESS",
+            "NYA_COMPILER_LOG",
+            "NYA_GATE",
+            "NYA_SEED",
+            "RUSTC_WRAPPER",
+            "RUSTDOCFLAGS",
+            "RUSTFLAGS",
+            "RUST_MIN_STACK",
+            "RUST_TEST_THREADS",
+            "SOURCE_DATE_EPOCH",
+        ];
+        let inherited = kept.iter().chain(&steering).chain(&["NYA_CI"]).map(|name| (*name).to_owned());
+        let ci = Ci::new(".".into(), "cargo".into(), "xtask".into(), Mode::Fast, inherited);
+        let cleared: Vec<&String> =
+            ci.environment.iter().filter(|(_, value)| value.is_none()).map(|(n, _)| n).collect();
+        assert_eq!(cleared, steering);
+        assert_eq!(ci.environment.get("NYA_CI"), Some(&Some("fast".to_owned())));
+        assert!(kept.iter().all(|name| !ci.environment.contains_key(*name)));
+    }
+
+    /// Nix's shell exports 1980-01-01 as `SOURCE_DATE_EPOCH`, which `crates/cli/build.rs` would record as every build's
+    /// time, R-010; the gate clears the variable, so only the shell's own definition shows what a build by hand sees.
+    #[test]
+    fn the_devenv_leaves_a_build_its_commits_time_and_runs_no_script() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../devenv.nix");
+        let shell = fs::read_to_string(path).expect("devenv.nix reads");
+        assert!(shell.lines().any(|line| line.trim() == "enterShell = \"unset SOURCE_DATE_EPOCH\";"), "{shell}");
+        assert!(!shell.lines().any(|line| line.trim_start().starts_with("scripts")), "{shell}");
+    }
+
+    #[test]
+    fn step_nya_sim_builds_the_driver_once_it_has_a_source() {
+        let (_scratch, mut ci) = stand_in("ci-nya-sim", Mode::Full, "exit 1", "");
+        ci.step_nya_sim();
+        assert_eq!(ci.printed, ["ci: skip nya-sim"]);
+        assert!(calls(&ci, "cargo").is_empty());
+        write(&ci.root, NYA_SIM_PATH, "fn main() {}\n");
+        ci.step_nya_sim();
+        assert_eq!(ci.failures, 1);
+        assert_eq!(calls(&ci, "cargo"), ["build --release --package cli --features simulation --bin nya-sim"]);
+    }
+
+    #[test]
+    fn step_build_exports_the_executable_cargo_names() {
+        let body = "echo '{\"reason\":\"compiler-artifact\",\"executable\":\"/elsewhere/debug/nya\"}'\n\
+                    echo '{\"reason\":\"compiler-artifact\",\"executable\":null}'\n\
+                    echo '{\"reason\":\"build-finished\",\"success\":true}'";
+        let (_scratch, mut ci) = stand_in("ci-build", Mode::Fast, body, "");
+        ci.step_build(false);
+        assert_eq!(ci.environment.get("NYA_BIN"), Some(&Some("/elsewhere/debug/nya".to_owned())));
+        assert!(ci.printed.is_empty(), "{:?}", ci.printed);
+        let (_scratch, mut ci) = stand_in("ci-build-none", Mode::Fast, "", "");
+        ci.step_build(true);
+        assert_eq!(ci.printed, ["ci: FAIL build-release crates/cli cargo build names no nya executable"]);
+    }
+
+    #[test]
+    fn step_xtask_fails_a_command_that_cannot_run_and_counts_its_failures() {
+        let (_scratch, mut ci) = stand_in("ci-step", Mode::Fast, "", "exit 101");
+        ci.step_xtask(&["lines", "--parent", "none"]);
+        assert_eq!((ci.failures, ci.printed.as_slice()), (1, ["ci: FAIL lines xtask no output".to_owned()].as_slice()));
+        let body = "echo 'ci: FAIL trace a b'; echo 'ci: skip trace c'; echo note; echo 'ci: FAIL trace d e'; exit 1";
+        let (_scratch, mut ci) = stand_in("ci-step-lines", Mode::Fast, "", body);
+        ci.step_xtask(&["trace"]);
+        assert_eq!(ci.printed, ["ci: FAIL trace a b", "ci: skip trace c", "ci: FAIL trace d e"]);
+        assert_eq!(ci.failures, 2);
+    }
+
+    /// `cargo xtask` sets `LD_LIBRARY_PATH` to the libraries of the toolchain that built it, with which the devenv's rustc
+    /// does not start.
+    #[test]
+    fn reentry_command_keeps_the_arguments_and_drops_the_calling_cargos_libraries() {
+        let arguments = ["ci", "fast"].map(OsString::from);
+        let words = |command: &Command| {
+            let words = [command.get_program()].into_iter().chain(command.get_args());
+            words.map(|word| word.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        let removed = |command: &Command| {
+            let removed = command.get_envs().filter(|(_, value)| value.is_none());
+            removed.map(|(name, _)| name.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        let inherited = || ["CARGO_TARGET_DIR", "LD_LIBRARY_PATH", "PATH", "RUSTFLAGS"].map(str::to_owned).into_iter();
+        let program = Some(Path::new("/x/xtask"));
+        let entering = reentry_command(None, true, &arguments, inherited());
+        assert_eq!(words(&entering), "fence devenv shell -- cargo xtask ci fast");
+        assert_eq!(removed(&entering), ["LD_LIBRARY_PATH", "RUSTFLAGS", "RUSTUP_TOOLCHAIN"]);
+        for command in [&entering, &reentry_command(program, true, &arguments, inherited())] {
+            for name in [FENCED_VARIABLE, DEVENV_ENTERED_VARIABLE] {
+                assert!(command.get_envs().any(|(set, value)| set == name && value.is_some()), "{name}");
+            }
+        }
+        assert_eq!(words(&reentry_command(program, true, &arguments, inherited())), "fence /x/xtask ci fast");
+        assert_eq!(
+            words(&reentry_command(None, false, &arguments, inherited())),
+            "devenv shell -- cargo xtask ci fast"
+        );
+    }
+
+    /// A tree git cannot read has no parent commit, so no check of the change can run.
+    #[test]
+    fn run_ends_with_the_failure_count_when_the_parent_does_not_resolve() {
+        let (_scratch, mut ci) = stand_in("ci-no-parent", Mode::Fast, "", "");
+        fs::remove_dir_all(ci.root.join(".git")).expect("the scratch repository is there");
+        write(&ci.root, ".git", "gitdir: gone\n");
+        assert!(!ci.run());
+        assert!(ci.printed[0].starts_with("ci: FAIL parent "), "{:?}", ci.printed);
+        assert_eq!(ci.printed.last().map(String::as_str), Some("ci: FAIL 1"));
+        assert!(calls(&ci, "cargo").is_empty() && calls(&ci, "xtask").is_empty());
+    }
+
+    /// `rg` fails on a tree without every searched directory, whatever it found in the others, and a version neither listed nor probed goes unchecked.
+    #[test]
+    fn a_search_that_errors_and_a_tool_not_listed_fail() {
+        let (_scratch, mut ci) = stand_in("ci-search", Mode::Fast, "", "");
+        write(&ci.root, "crates/a.rs", &format!("// {}: x\n", MARKERS[0]));
+        ci.step_markers(&BTreeMap::new());
+        assert!(ci.printed[0].starts_with("ci: FAIL markers crates rg failed: rg: tests: "), "{:?}", ci.printed);
+        assert_eq!(ci.failures, 1);
+        let (_scratch, mut ci) = stand_in("ci-tools", Mode::Fast, "", "");
+        ci.step_tools(&toml::Table::new());
+        assert_eq!(ci.printed, ["ci: FAIL tools benches/budgets.toml has no [tools] table"]);
+        ci.step_tools(&"[tools]\nneovim = \"0\"\n".parse().expect("parses"));
+        for tool in ["tree_sitter", "cargo_fuzz", "cargo_mutants", "valgrind", "llvm"] {
+            let failure = format!("ci: FAIL tools {tool} is not in [tools] of benches/budgets.toml");
+            assert!(ci.printed.contains(&failure), "{:?}", ci.printed);
+        }
+    }
+
+    #[test]
+    fn tests_run_judges_each_listed_test_by_its_own_result() {
+        let body = "case \"$*\" in\n\
+            *--no-run) ;;\n\
+            *'--exact good bad past gone dies') echo 'test good ... ok'; echo 'test bad ... FAILED'\n\
+                echo 'test past - should panic ... FAILED'; echo 'failures:'; echo 'test gone ... FAILED'; exit 101 ;;\n\
+            *'--exact good') echo 'test good ... ci: skip b wall time'; echo ok; echo 'test result: ok. 1 passed' ;;\n\
+            *'--exact gone') echo 'test result: ok. 0 passed' ;;\n\
+            *'--exact dies') exit 101 ;;\n\
+            *--skip*) echo 'test a ... ci: skip a wall time'; echo ok ;;\n\
+            *) exit 1 ;;\nesac";
+        let (_scratch, mut ci) = stand_in("ci-verdicts", Mode::Fast, body, "");
+        let listed = [("good", "P0"), ("bad", "P1a"), ("past", "P0"), ("gone", "P13"), ("dies", "P2")];
+        let listed = listed.map(|(name, phase)| gate_test(name, phase));
+        listed_run(&mut ci, &listed, &plan(&[]));
+        assert_eq!(
+            ci.printed,
+            [
+                "ci: skip a wall time",
+                "ci: skip b wall time",
+                "ci: open tests/t.rs::bad",
+                "ci: FAIL test tests/t.rs::past fails, and P0 has passed",
+                "ci: FAIL test tests/t.rs::gone is listed but does not exist",
+                "ci: open tests/t.rs::dies",
+            ]
+        );
+        assert_eq!(ci.failures, 2);
+        assert_eq!(ci.failing, ["tests/t.rs::bad", "tests/t.rs::past", "tests/t.rs::dies"]);
+    }
+
+    /// The batch reports both tests as passed and exits badly, so neither line counts and each runs alone, as every
+    /// test does in a target named `alone`; a target that does not build fails its listed tests.
+    #[test]
+    fn tests_run_trusts_no_pass_of_a_process_that_ends_badly() {
+        let body = "case \"$*\" in\n\
+            *--no-run) ;;\n\
+            *'--exact a b') echo 'test a ... ok'; echo 'test b ... ok'; exit 101 ;;\n\
+            *'--exact a') echo 'test result: ok. 1 passed' ;;\n\
+            *'--exact b') exit 101 ;;\nesac";
+        let listed = [gate_test("a", "P0"), gate_test("b", "P0")];
+        let failed = ["ci: FAIL test tests/t.rs::b fails, and P0 has passed"];
+        for (alone, batches) in [(&[][..], 2), (&["t"][..], 0)] {
+            let (_scratch, mut ci) = stand_in(&format!("ci-crash-{batches}"), Mode::Fast, body, "");
+            listed_run(&mut ci, &listed, &plan(alone));
+            assert_eq!(ci.printed, failed);
+            assert_eq!(calls(&ci, "cargo").iter().filter(|call| call.ends_with("--exact a b")).count(), batches);
+        }
+        let (_scratch, mut ci) = stand_in("ci-no-build", Mode::Fast, "case \"$*\" in *--no-run) exit 101 ;; esac", "");
+        listed_run(&mut ci, &[gate_test("a", "P1a"), gate_test("b", "P0")], &plan(&[]));
+        assert_eq!(ci.printed, ["ci: open tests/t.rs::a", failed[0]]);
+    }
+
+    /// A whole `full` run whose every cargo and xtask call a stand-in answers: the parent is resolved before a step
+    /// may write a tracked file, and every check of the change is handed it.
+    #[test]
+    fn steps_run_resolves_the_parent_before_any_step_and_hands_it_to_each_check() {
+        let (scratch, mut ci) = stand_in("ci-full", Mode::Full, "echo x >> TODO.md", "");
+        let root = ci.root.clone();
+        write(&root, ".gitignore", "*.log\nbin/\n");
+        write(&root, TODO_PATH, "phase: P0\nstarted: 2026-12-22\ntimebox_days: 100000\ngate: P0\n\n");
+        write(&root, MANIFEST_PATH, "[package]\nname = \"scratch\"\n");
+        write(&root, REQUIREMENTS_PATH, "[R-001]\ntests = []\n");
+        write(&root, BUDGETS_PATH, "[tools]\n[reference_machine]\ncpu = \"no such machine\"\n");
+        write(&root, PROJECT_SPEC_PATH, "");
+        let parent = scratch.commit("first");
+        write(&root, "file", "");
+        scratch.commit("second");
+        assert!(ci.steps_run().is_ok());
+        assert_eq!(ci.printed[0], format!("ci: parent {parent}"));
+        assert_eq!(ci.printed[1], "ci: gate P0, the gate's seed and input budgets and an hour of fuzzing run");
+        let calls = calls(&ci, "xtask");
+        let expected = [
+            format!("lines --parent {parent}"),
+            format!("hash --check --parent {parent}"),
+            format!("budgets --parent {parent}"),
+            "structure".to_owned(),
+            "fuzz-smoke".to_owned(),
+            "bench --check".to_owned(),
+            "trace --mode full --failing".to_owned(),
+            format!("parent --parent {parent} --mode full --failing"),
+        ];
+        assert_eq!(calls, expected);
+    }
+
+    #[test]
+    fn findings_and_results_parse_only_their_own_form() {
+        let finding = "crates/a/src/b.rs:3:14: error[E0277]: no: `x`";
+        assert_eq!(clippy_finding_parse(finding), Some(("crates/a/src/b.rs:3:14", "no: `x`")));
+        assert_eq!(clippy_finding_parse("a.rs:1:2: warning: w"), Some(("a.rs:1:2", "w")));
+        for line in ["error: could not compile `a`", "a.rs:1:2: note: n", "a b.rs:1:2: error: e", "a.rs:1: error: e"] {
+            assert_eq!(clippy_finding_parse(line), None, "{line}");
+        }
+        assert_eq!(result_line_parse("test a::b ... ok"), Some(("a::b", true)));
+        assert_eq!(result_line_parse("test a - should panic ... FAILED"), Some(("a", false)));
+        for line in ["test a ... ignored", "test a ... ci: skip a wall time", "test result: ok. 1 passed", "a ... ok"] {
+            assert_eq!(result_line_parse(line), None, "{line}");
+        }
+        assert!(nvim_total_is("3 checks, 1 failed") && !nvim_total_is("opens 3 checks, late"));
+    }
+
+    #[test]
+    fn marker_problem_allows_only_an_open_row() {
+        let table = "| `first_one` | P5 | x |\n| `passed` | P0 | y |\n| P2 | `no_row` | z |\n";
+        let rows = temporaries_allowed(table, 1);
+        assert_eq!(rows, BTreeMap::from([("first_one".to_owned(), "P5".to_owned())]));
+        // Spelled with an `@`, so that the gate does not find them in this file.
+        for (line, message) in [
+            ("// temporary@(first_one): until P5", None),
+            ("// temporary@(first_one): until P6", Some("temporary@(first_one) is removed at P5")),
+            ("// temporary@(passed): until P0", Some("temporary@(passed) has no open row in the temporaries table")),
+            ("// temporary@(first_one)", Some("a temporary marker is `// temporary@(<name>): until P<n>`")),
+            ("see TODO.md", None),
+            ("// TO@DO: x", Some("a TO@DO, FIX@ME, XX@X or HA@CK marker")),
+            ("#@[ignore]", Some("an ignored test")),
+        ] {
+            let (line, message) = (line.replace('@', ""), message.map(|message| message.replace('@', "")));
+            assert_eq!(marker_problem(&line, &rows), message, "{line}");
+        }
+    }
+
+    #[test]
+    fn step_days_stops_at_twice_the_timebox_without_its_decision() {
+        assert_eq!(day_parse("1970-01-01"), Some(0));
+        assert_eq!(day_parse("2026-12-23"), Some(20_810));
+        assert_eq!(day_parse("2026-13-01"), None);
+        for day in ["1970-01-01", "2024-02-29", "2026-12-31", "2027-01-01", "2028-03-01"] {
+            assert_eq!(day_parse(day).map(day_format).as_deref(), Some(day));
+        }
+        let header = "phase: P0\nstarted: 2026-12-22\ntimebox_days: 28\ndesigner_days: 2\n";
+        let ran = |header: &str, today: &str| {
+            let (_scratch, mut ci) = stand_in(&format!("ci-days-{today}-{}", header.len()), Mode::Fast, "", "");
+            ci.step_days("P0", &todo_header(header), today);
+            ci.printed
+        };
+        assert_eq!(ran(header, "2027-02-15"), ["ci: P0 days remaining -27 of 28, designer days 2"]);
+        let stopped = ran(header, "2027-02-16");
+        assert!(stopped[1].starts_with("ci: FAIL timebox TODO.md P0 ran 56 days, twice its timebox"), "{stopped:?}");
+        assert!(stopped[1].contains("dated 2027-02-16 or later"), "{stopped:?}");
+        assert_eq!(ran(&format!("{header}timebox_decision: 2027-02-16\n"), "2027-02-20").len(), 1);
+        assert_eq!(ran(&format!("{header}timebox_decision: 2027-02-15\n"), "2027-02-20").len(), 2);
+    }
+}

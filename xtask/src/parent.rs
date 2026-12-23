@@ -1,18 +1,20 @@
-//! `cargo xtask parent`: red on the parent, PROJECT_SPEC, Development. The parent is `HEAD` while the working tree
-//! holds the change, else `HEAD^`; it is checked out in a worktree under `target/` and built with the trunk's
-//! `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed test of the current phase that fails on the change and
-//! passes on the parent is a regression. A test the change adds under `tests/` runs against the parent's code, the
-//! change's `tests/` and test targets laid over the parent's tree, and one that passes there is vacuous: it fails the
-//! run when the change also touches a source outside `tests/`, a fix or feature whose test never failed, and is
-//! reported, `ci: vacuous <test>`, when the change touches only tests; a unit test inside a source file changes with
-//! its code, so it has no parent to run against. `./ci fast` checks the tests outside the full tier on the development
-//! build, `./ci full` every test, the full tier's in release against the parent's own release `nya`.
+//! `cargo xtask parent`: red on the parent, PROJECT_SPEC, Development. The parent is the change's, the last commit
+//! of `origin/master` before it, as `cargo xtask ci` resolved it at its start; it is checked out in a
+//! worktree under `target/` and built with the trunk's `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed
+//! test of the current phase that fails on the change and passes on the parent is a regression. A test the change adds
+//! under `tests/` runs against the parent's code, the change's `tests/` and test targets laid over the parent's tree,
+//! and one that passes there is vacuous: it fails the run when the change also touches a source outside `tests/`, a fix
+//! or feature whose test never failed, and is reported, `ci: vacuous <test>`, when the change touches only tests; a
+//! unit test inside a source file changes with its code, so it has no parent to run against. `cargo xtask ci fast`
+//! checks the tests outside the full tier on the development build, `cargo xtask ci full` every test, the full tier's
+//! in release against the parent's own release `nya`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::change::{Change, file_at, git};
 use crate::trace::{
     Mode, TestFunction, TestTarget, arguments_parse, current_phase, line_print, listed_function, rust_files,
     target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
@@ -30,7 +32,7 @@ const SOURCE_ROOTS: &[&str] = &["crates", "std", "xtask", "fuzz", "editors"];
 
 // ---------------------------------------------------------------------------------------------------- classification
 
-/// The tests a mode checks, and how many of the full tier it leaves to `./ci full`.
+/// The tests a mode checks, and how many of the full tier it leaves to `cargo xtask ci full`.
 pub fn tier_filter<Item>(
     mode: Mode,
     targets: &[TestTarget],
@@ -113,49 +115,36 @@ pub fn verdicts_push(
     vacuous.map(|test| format!("ci: vacuous {test} passes on the parent {parent}")).collect()
 }
 
-/// The names `cargo test` reported as `ok` in its output.
+/// The names `cargo test` reported as `ok` in its output. A test run alone has its name printed before it runs, so what
+/// it writes to the console itself, a `ci: skip` line, stands between its name and its `ok`.
 pub fn passed_names(stdout: &str) -> BTreeSet<String> {
-    stdout.lines().filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... ok")).map(str::to_owned).collect()
+    let mut passed = BTreeSet::new();
+    let mut open = None;
+    for line in stdout.lines() {
+        let started = line.strip_prefix("test ").and_then(|rest| rest.split_once(" ... "));
+        if let Some((name, result)) = started {
+            open = Some(name);
+            if result != "ok" {
+                continue;
+            }
+        } else if line != "ok" {
+            continue;
+        }
+        passed.extend(open.take().map(str::to_owned));
+    }
+    passed
 }
 
 // ----------------------------------------------------------------------------------------------------------- trees
 
-fn git(arguments: &[&str], directory: &Path) -> Result<String, Failures> {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(directory)
-        .output()
-        .map_err(|error| Failures::one("parent", "git", error))?;
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or_default().to_owned();
-        return Err(Failures::one("parent", format!("git_{}", arguments.first().unwrap_or(&"")), message));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// The commit the change is measured against: `HEAD` while the working tree differs from it, else `HEAD^`; `None`
-/// only when that commit does not exist. A failing `git status` is an error, never a skip.
-fn parent_commit(root: &Path) -> Result<Option<String>, Failures> {
-    let dirty = !git(&["status", "--porcelain"], root)?.trim().is_empty();
-    let revision = if dirty { "HEAD^{commit}" } else { "HEAD^^{commit}" };
-    let output = Command::new("git")
-        .args(["rev-parse", "--verify", "--quiet", revision])
-        .current_dir(root)
-        .output()
-        .map_err(|error| Failures::one("parent", "git", error))?;
-    Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
-}
-
 /// The tests of the parent commit, read through `git show`, with the parent's own targets and their body hashes.
 fn parent_tests(root: &Path, parent: &str) -> Result<BTreeMap<TestFunction, String>, Failures> {
-    let show = |path: &str| git(&["show", &format!("{parent}:{path}")], root).ok();
-    let Some(manifest) = show(MANIFEST_PATH).and_then(|text| text.parse::<toml::Table>().ok()) else {
-        return Ok(BTreeMap::new());
-    };
+    let Some(manifest) = file_at(root, parent, MANIFEST_PATH)? else { return Ok(BTreeMap::new()) };
+    let manifest = toml_parse(MANIFEST_PATH, &manifest)?;
     let targets = test_targets_parse(&manifest).unwrap_or_default();
     let listing = git(&["ls-tree", "-r", "--name-only", "-z", parent, "--", TESTS_PATH], root)?;
     let paths: Vec<String> = listing.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
-    Ok(tests_found(&targets, &rust_files(&paths, show)))
+    Ok(tests_found(&targets, &rust_files(&paths, |path| git(&["show", &format!("{parent}:{path}")], root).ok())))
 }
 
 /// The paths the change touches against the parent: tracked files that differ from it and untracked ones.
@@ -230,7 +219,7 @@ impl Cargo<'_> {
             .current_dir(self.directory)
             .env("CARGO_TARGET_DIR", self.target)
             .env("NYA_CI", self.mode.name());
-        // Without a parent `nya`, the change's own binary that `./ci` exported must not stand in for it.
+        // Without a parent `nya`, the change's own binary that `cargo xtask ci` exported must not stand in for it.
         match self.nya {
             Some(nya) => command.env("NYA_BIN", nya),
             None => command.env_remove("NYA_BIN"),
@@ -246,8 +235,8 @@ impl Cargo<'_> {
         Err(Failures::one("parent", self.directory.display(), "cargo build --release --package cli --bin nya failed"))
     }
 
-    /// Runs the tests, one `cargo test` per target, the full tier's in release under `./ci full`, and returns those
-    /// that passed. A test the tree cannot build or does not have is red there.
+    /// Runs the tests, one `cargo test` per target, the full tier's in release under `cargo xtask ci full`, and returns
+    /// those that passed. A test the tree cannot build or does not have is red there.
     fn tests_run(&self, tests: &[&TestFunction], targets: &[TestTarget]) -> Result<BTreeSet<TestFunction>, Failures> {
         let mut groups: BTreeMap<&str, Vec<&TestFunction>> = BTreeMap::new();
         for test in tests {
@@ -286,9 +275,10 @@ fn parent_nya_build(parent: &Cargo, change: &Cargo) -> Result<Option<PathBuf>, F
 }
 
 pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
-    let arguments = arguments_parse("parent", arguments)?;
     let root = Path::new(".");
-    let Some(parent) = parent_commit(root)? else {
+    let (change, rest) = Change::take("parent", arguments, root)?;
+    let arguments = arguments_parse("parent", &rest)?;
+    let Some(parent) = change.parent else {
         line_print("ci: skip parent the change has no parent commit");
         return Ok(());
     };
@@ -305,7 +295,7 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
     let (added, added_left) = tier_filter(arguments.mode, &targets, added, |test| test);
     if regressions_left + added_left > 0 {
         let count = regressions_left + added_left;
-        line_print(&format!("ci: skip parent {count} tests of the full tier, which ./ci full checks"));
+        line_print(&format!("ci: skip parent {count} tests of the full tier, which cargo xtask ci full checks"));
     }
     if regressions.is_empty() && added.is_empty() {
         return failures.into_result();
@@ -341,6 +331,7 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change::scratch::{Scratch, git_in, write};
 
     fn function(target: &str, name: &str) -> TestFunction {
         TestFunction { target: target.to_owned(), name: name.to_owned() }
@@ -375,6 +366,10 @@ mod tests {
     fn passed_names_reads_only_ok_lines() {
         let stdout = "running 3 tests\ntest a ... ok\ntest b::c ... FAILED\ntest d ... ignored\ntest e::f ... ok\n";
         assert_eq!(passed_names(stdout).into_iter().collect::<Vec<_>>(), ["a", "e::f"]);
+        let alone = "running 1 test\ntest a ... ci: skip a wall time\nok\n\ntest result: ok. 1 passed\n";
+        assert_eq!(passed_names(alone).into_iter().collect::<Vec<_>>(), ["a"]);
+        let failed = "running 1 test\ntest a ... ci: skip a wall time\nFAILED\n\nfailures:\n";
+        assert!(passed_names(failed).is_empty());
     }
 
     #[test]
@@ -458,93 +453,39 @@ mod tests {
         }
     }
 
-    /// A scratch repository under the workspace's `target/`, removed when dropped.
-    struct Scratch(PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-            // The shared directory goes once no other scratch repository is left in it.
-            if let Some(parent) = self.0.parent() {
-                let _ = fs::remove_dir(parent);
-            }
-        }
-    }
-
-    fn scratch_git(root: &Path, arguments: &[&str]) {
-        let status = Command::new("git")
-            .args(["-c", "user.name=xtask", "-c", "user.email=xtask@localhost", "-c", "commit.gpgsign=false"])
-            .args(arguments)
-            .current_dir(root)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {arguments:?} fails");
-    }
-
-    fn scratch_write(root: &Path, path: &str, text: &str) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().expect("a file has a directory")).expect("the directory is made");
-        fs::write(path, text).expect("the file is written");
-    }
-
     #[test]
-    fn parent_commit_worktree_and_overlay_follow_the_change() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../target/xtask-tests")
-            .join(format!("parent-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("the scratch directory is made");
-        let scratch = Scratch(root.clone());
+    fn worktree_and_overlay_follow_the_change() {
+        let scratch = Scratch::new("parent");
+        let root = &scratch.0;
         let manifest = |name: &str| {
             format!("[package]\nname = \"scratch\"\n\n[[test]]\nname = \"{name}\"\npath = \"tests/{name}.rs\"\n")
         };
-        scratch_git(&root, &["init", "--quiet", "--initial-branch=master", "--template="]);
-        // The calls under test read the user's configuration; the repository's own keeps its hooks from them.
-        scratch_git(&root, &["config", "core.hooksPath", "/dev/null"]);
-        scratch_write(&root, ".gitignore", "target/\n");
-        scratch_write(&root, MANIFEST_PATH, &manifest("first"));
-        scratch_write(&root, "tests/first.rs", "#[test]\nfn one() {}\n");
-        scratch_git(&root, &["add", "--all"]);
-        scratch_git(&root, &["commit", "--quiet", "--message", "first"]);
-        let Ok(None) = parent_commit(&root) else { panic!("a lone commit has no parent") };
-        let first = git(&["rev-parse", "HEAD"], &root).map(|sha| sha.trim().to_owned()).unwrap_or_default();
+        write(root, ".gitignore", "target/\n");
+        write(root, MANIFEST_PATH, &manifest("first"));
+        write(root, "tests/first.rs", "#[test]\nfn one() {}\n");
+        let first = scratch.commit("first");
+        write(root, MANIFEST_PATH, &manifest("second"));
+        write(root, "tests/second.rs", "#[test]\nfn two() { assert!(true); }\n");
+        scratch.commit("second");
 
-        scratch_write(&root, MANIFEST_PATH, &manifest("second"));
-        scratch_write(&root, "tests/second.rs", "#[test]\nfn two() { assert!(true); }\n");
-        let Ok(Some(dirty)) = parent_commit(&root) else { panic!("a dirty tree has HEAD as its parent") };
-        assert_eq!(dirty, first);
-        scratch_git(&root, &["add", "--all"]);
-        scratch_git(&root, &["commit", "--quiet", "--message", "second"]);
-        let Ok(Some(clean)) = parent_commit(&root) else { panic!("a clean tree has HEAD^ as its parent") };
-        assert_eq!(clean, first);
-
-        let Ok(parent_found) = parent_tests(&root, &first) else { panic!("the parent's tests read") };
+        let Ok(parent_found) = parent_tests(root, &first) else { panic!("the parent's tests read") };
         assert_eq!(parent_found.keys().cloned().collect::<Vec<_>>(), [function("first", "one")]);
 
         for _ in 0..2 {
-            let Ok(worktree) = worktree_prepare(&root, &first) else { panic!("the worktree is prepared") };
+            let Ok(worktree) = worktree_prepare(root, &first) else { panic!("the worktree is prepared") };
             assert_eq!(worktree, root.join(WORKTREE_PATH));
             assert!(worktree.join("tests/first.rs").is_file() && !worktree.join("tests/second.rs").exists());
             assert!(!worktree.join("stray.txt").exists(), "a reset worktree is cleaned");
             let paths = ["tests/second.rs".to_owned()];
-            let Ok(()) = change_tests_overlay(&root, &worktree, &paths) else { panic!("the overlay is laid") };
+            let Ok(()) = change_tests_overlay(root, &worktree, &paths) else { panic!("the overlay is laid") };
             assert!(worktree.join("tests/second.rs").is_file() && !worktree.join("tests/first.rs").exists());
             let text = fs::read_to_string(worktree.join(MANIFEST_PATH)).expect("the manifest reads");
             assert!(text.contains("second") && !text.contains("first"), "{text}");
             let Ok(head) = git(&["rev-parse", "HEAD"], &worktree) else { panic!("the worktree has a HEAD") };
             assert_eq!(head.trim(), first);
-            scratch_write(&worktree, "stray.txt", "left by a run");
+            write(&worktree, "stray.txt", "left by a run");
         }
-
         fs::remove_dir_all(root.join("target")).expect("the worktree is removed");
-        let Err(failures) = parent_commit(&root.join("absent")) else { panic!("git status fails outside a tree") };
-        assert_eq!(failures.lines.len(), 1);
-        drop(scratch);
     }
 
     /// `crates/cli/build.rs` runs again for every move of the checked out branch, loose or packed, logged or not, from
@@ -581,17 +522,17 @@ mod tests {
             let main = root.join(format!("{format}-{logged}"));
             fs::create_dir_all(&main).expect("the repository's directory is made");
             let format = format!("--ref-format={format}");
-            scratch_git(&main, &["init", "--quiet", "--initial-branch=trunk", "--template=", &format]);
-            scratch_git(&main, &["config", "core.hooksPath", "/dev/null"]);
-            scratch_git(&main, &["config", "core.logAllRefUpdates", logged]);
-            scratch_write(&main, "file", "");
-            scratch_git(&main, &["add", "--all"]);
+            git_in(&main, &["init", "--quiet", "--initial-branch=trunk", "--template=", &format]);
+            git_in(&main, &["config", "core.hooksPath", "/dev/null"]);
+            git_in(&main, &["config", "core.logAllRefUpdates", logged]);
+            write(&main, "file", "");
+            git_in(&main, &["add", "--all"]);
             for message in ["first", "second", "third", "fourth"] {
-                scratch_git(&main, &["commit", "--quiet", "--allow-empty", "--message", message]);
+                git_in(&main, &["commit", "--quiet", "--allow-empty", "--message", message]);
             }
             let linked = root.join(format!("{format}-{logged}-linked"));
             let linked_name = linked.to_str().expect("a UTF-8 path").to_owned();
-            scratch_git(&main, &["worktree", "add", "--quiet", "-b", "side", &linked_name]);
+            git_in(&main, &["worktree", "add", "--quiet", "-b", "side", &linked_name]);
             for (tree, other, branch) in [(&main, &linked, "refs/heads/trunk"), (&linked, &main, "refs/heads/side")] {
                 let moves: [(&Path, &[&str]); 7] = [
                     (tree, &["commit", "--quiet", "--allow-empty", "--message", "loose"]),
@@ -605,26 +546,26 @@ mod tests {
                 for (index, (from, arguments)) in moves.into_iter().enumerate() {
                     // The first move finds a loose branch, each later one a packed branch.
                     if index > 0 {
-                        scratch_git(&main, &["pack-refs", "--all"]);
+                        git_in(&main, &["pack-refs", "--all"]);
                     }
                     let before = watched(tree);
-                    scratch_git(from, arguments);
+                    git_in(from, arguments);
                     let written = |(time, path): &(std::time::SystemTime, PathBuf)| {
                         fs::metadata(path).and_then(|now| now.modified()).map_or(true, |now| now != *time)
                     };
                     assert!(before.iter().any(written), "{format} {logged} {arguments:?} writes none of {before:?}");
                 }
-                scratch_git(tree, &["checkout", "--quiet", branch.trim_start_matches("refs/heads/")]);
+                git_in(tree, &["checkout", "--quiet", branch.trim_start_matches("refs/heads/")]);
             }
             if format == "--ref-format=files" && logged == "true" {
                 for packed in [false, true] {
                     if packed {
-                        scratch_git(&main, &["pack-refs", "--all"]);
+                        git_in(&main, &["pack-refs", "--all"]);
                     }
                     let before = watched(&main);
-                    scratch_git(&linked, &["commit", "--quiet", "--allow-empty", "--message", "elsewhere"]);
-                    scratch_git(&main, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
-                    scratch_git(&main, &["update-ref", "refs/tags/tag", "HEAD"]);
+                    git_in(&linked, &["commit", "--quiet", "--allow-empty", "--message", "elsewhere"]);
+                    git_in(&main, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+                    git_in(&main, &["update-ref", "refs/tags/tag", "HEAD"]);
                     assert_eq!(watched(&main), before, "another ref's move writes a watched file, packed {packed}");
                 }
             }

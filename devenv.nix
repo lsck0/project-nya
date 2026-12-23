@@ -3,7 +3,7 @@
 let
   rustBin = (pkgs.extend inputs.rust-overlay.overlays.default).rust-bin;
 
-  # The fuzzing nightly of COMPILER_SPEC, reached only through `cargo-fuzz-nightly`.
+  # The fuzzing nightly of COMPILER_SPEC, reached only through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`.
   fuzzNightly = rustBin.nightly."2026-12-19".minimal.override {
     extensions = [ "rust-src" "llvm-tools-preview" ];
   };
@@ -79,26 +79,24 @@ in
     # mold behind Nix's ld wrapper, so the binaries it links get the rpaths of the shell's libraries.
     pkgs.mold-wrapped
     treeSitter
-    # Neovim 0.13.0 for the plugin's headless test in ./ci, R-402; nixpkgs carries exactly the pinned release.
+    # Neovim 0.13.0 for the plugin's headless test in cargo xtask ci, R-402; nixpkgs carries exactly the pinned release.
     pkgs.neovim-unwrapped
     pkgs.cargo-fuzz
     pkgs.cargo-mutants
     valgrind
-    pkgs.nushell
     pkgs.ripgrep
     pkgs.git
   ];
 
   env = {
     LLVM_SYS_231_PREFIX = "${llvmPrefix}";
-    # The fuzzing nightly's rustc, whose version `cargo xtask fuzz-smoke` checks; cargo-fuzz-nightly runs it.
-    NYA_FUZZ_RUSTC = "${fuzzNightly}/bin/rustc";
+    # The fuzzing nightly, whose version `cargo xtask fuzz` and `cargo xtask fuzz-smoke` check.
+    NYA_FUZZ_TOOLCHAIN = "${fuzzNightly}";
     # Nix's linker wrapper keeps rustc's response file instead of expanding it into an oversized argument list.
     NIX_LD_USE_RESPONSE_FILE = "1";
   };
 
-  scripts.cargo-fuzz-nightly = {
-    description = "cargo fuzz on the pinned fuzzing nightly, nightly-2026-12-19";
-    exec = ''PATH="${fuzzNightly}/bin:$PATH" RUSTC="${fuzzNightly}/bin/rustc" exec cargo fuzz "$@"'';
-  };
+  # Nix's shell exports 1980-01-01 as SOURCE_DATE_EPOCH, which would be every build's time, R-010; a build takes the
+  # commit's unless its caller sets one.
+  enterShell = "unset SOURCE_DATE_EPOCH";
 }

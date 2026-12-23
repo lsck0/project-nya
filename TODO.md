@@ -35,18 +35,18 @@ withdrawn.
 Week 1's command, `cargo test --test determinism --test checklist -- --skip hello`, passes all but the tests that need
 weeks 2 to 4: `r378_checklist_passes_over_every_crate` fails only on the missing `load`, `check` and `codegen` stage
 rows, and `r106_literal_has_a_zero_byte_after_its_count` needs `nya run`, week 4. The devenv brings every tool and LLVM,
-clang and lld 23.1.7 with static archives; `./ci` runs inside `devenv shell`.
+clang and lld 23.1.7 with static archives; `cargo xtask ci` runs inside `devenv shell`.
 
-Landed on 2026-12-22 from reviewed branches: `cargo xtask lines` with the 24 component rows; `./ci fast` and `./ci
-full` with `cargo xtask parent` and `cargo xtask trace`, `./ci` re-entering `fence devenv shell` from any shell and
-reading LLVM's version from `$LLVM_SYS_231_PREFIX/bin/llvm-config`; the `fuzz/` package with the `lex` wrapper and
-`cargo xtask fuzz-smoke` through the devenv's `cargo-fuzz-nightly` (every wrapper each run; `names_pick` dropped with
-the sample mode); the reducer, `crates/fuzz/src/reduce.rs`; week 4's `std/core.nl`, `std/io.nl` and `std/meta.nl`;
-week 4's backend, `crates/backend` and `crates/nya_native`, its `nya_native/build.rs` reading LLVM only from the
-devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate tests stay `ci: open`:
-`r044`, `r057`, `r106_string_literal_*` and both `r401_*` wait for `check.rs`, the three `r106_hello_*` and
-`r106_literal_*` for `nya build` and `nya run`, `r145` for `N0001`'s golden, `r378_checklist_*` for the `parse`,
-`load` and `check` rows and `-compiler_dump codegen`.
+Landed on 2026-12-22 from reviewed branches: `cargo xtask lines` with the 24 component rows; `cargo xtask ci fast` and
+`cargo xtask ci full` with `cargo xtask parent` and `cargo xtask trace`, `cargo xtask ci` re-entering `fence devenv
+shell` from any shell and reading LLVM's version from `$LLVM_SYS_231_PREFIX/bin/llvm-config`; the `fuzz/` package with
+the `lex` wrapper and `cargo xtask fuzz-smoke` on the devenv's fuzzing nightly (every wrapper each run;
+`names_pick` dropped with the sample mode); the reducer, `crates/fuzz/src/reduce.rs`; week 4's `std/core.nl`,
+`std/io.nl` and `std/meta.nl`; week 4's backend, `crates/backend` and `crates/nya_native`, its `nya_native/build.rs`
+reading LLVM only from the devenv's prefix. `cargo xtask ci fast` and `cargo xtask ci full` print `ci: PASS`; 10 listed
+gate tests stay `ci: open`: `r044`, `r057`, `r106_string_literal_*` and both `r401_*` wait for `check.rs`, the three
+`r106_hello_*` and `r106_literal_*` for `nya build` and `nya run`, `r145` for `N0001`'s golden, `r378_checklist_*` for
+the `parse`, `load` and `check` rows and `-compiler_dump codegen`.
 
 Week 2, landed ahead of week 1's last items: `crates/harness/src/intern.rs`, the sharded name interner, `NameId(u32)`
 dense first come, names in never-moving chunks read without a lock, each slot owning its name's bytes so a dropped
@@ -70,9 +70,10 @@ Decisions. Open: the lexing question.
 
 Week 2's program generator and the Neovim plugin landed on 2026-12-22 too: `crates/fuzz/src/generate.rs`, the seeded
 choice-sequence generator of valid P1a core programs, which the parse and format properties and the reducer test use;
-`editors/nvim/`, R-402's plugin built from P0 by the designer's decision, its headless test a `./ci fast` step, `nvim`
-from the devenv's `neovim-unwrapped` 0.13.0, `PASS 88 checks, 0 failed`. `./ci fast` passes on master `8b420c5`;
-`./ci full` there fails only on two P4 gate tests, `r016_watcher_folds_each_save_into_one_change_and_watches_on` and
+`editors/nvim/`, R-402's plugin built from P0 by the designer's decision, its headless test a `cargo xtask ci fast`
+step, `nvim` from the devenv's `neovim-unwrapped` 0.13.0, `PASS 88 checks, 0 failed`. `cargo xtask ci fast` passes on
+master `8b420c5`; `cargo xtask ci full` there fails only on two P4 gate tests,
+`r016_watcher_folds_each_save_into_one_change_and_watches_on` and
 `r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached`: its shuttle step runs the `harness` target
 under `--cfg shuttle` skipping only the shuttle-listed test, so the open gate tests beside it report `ci: FAIL` there
 instead of `ci: open`. Open: that step's skips, the f-string hole's injection.
@@ -121,12 +122,7 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
-  The `codegen` target's `cargo fuzz` wrapper is still to land beside `lex.rs` and `parse.rs` in
-  `fuzz/fuzz_targets/`. A P0 gap beside it: the `check` wrapper is built without the fuzz crate's `backend` feature,
-  so libFuzzer fuzzes the checker but never the lowering or the verifier, though COMPILER_SPEC, Fuzzing, lowers a
-  success too, and only the `cargo test` target runs them; to land, a `backend = ["fuzz/backend"]` feature in
-  `fuzz/Cargo.toml` and `required-features` on the `check` and `codegen` bins, which `fuzz-smoke` passes on since
-  `b91a66b`. Open around it: the diagnostic code a `LinkError` becomes when `nya build` reports it,
+  Open around it: the diagnostic code a `LinkError` becomes when `nya build` reports it,
   COMPILER_SPEC's failed spawn naming the tool, `nya build` printing it as an error line meanwhile; FastISel fallbacks
   counted, R-294; the trap kind reaching the crash handler, R-158.
 - `r378_checklist_passes_over_every_crate` stays open until the `load`, `check` and `codegen` stage rows pass,
@@ -188,9 +184,9 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 - 2026-12-22, the two modes' mechanics: the full tier in `[package.metadata.ci] full` and its check in `cargo xtask
   trace`, `NYA_CI` `fast` or `full` and `NYA_COMMIT` dropped, wall-time clauses only on the reference machine through
   `NYA_REFERENCE=1`, where nightly's work went, red on the parent over the change's `tests/` laid on the parent, vacuous
-  tests reported (failing since the designer's answer when the change touches sources) and twice the timebox failing the run until `timebox_decision:` dates the decision, the traceability
-  checks with full-tier ticks left to `./ci full`, and the poison-flag rule left to P1a's backend test; PROJECT_SPEC,
-  Decisions.
+  tests reported (failing since the designer's answer when the change touches sources) and twice the timebox failing the
+  run until `timebox_decision:` dates the decision, the traceability checks with full-tier ticks left to `cargo xtask ci
+  full`, and the poison-flag rule left to P1a's backend test; PROJECT_SPEC, Decisions.
 - 2026-12-22, the cargo-fuzz package and `cargo xtask fuzz-smoke`: the manifest's own `[workspace]`, the toolchain
   check through the devenv, every wrapper each run, the 10 s hang limit and the outputs under `target/fuzz/`;
   PROJECT_SPEC, Decisions.
@@ -232,11 +228,11 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   R-232, R-263 and R-290 (generic and `type`-handle parts P5), R-330 (tuples P6, anonymous unions P10), and R-191's
   oracle runner and arena and pool probe named in P3's row; PROJECT_SPEC, Decisions and Phases.
 
-- 2026-12-22, the long run at a gate: `gate: <phase>` in this header naming the current phase makes `./ci full` the
-  gate's run, `NYA_GATE=1`, a hundred times the seed budgets, ten times the input budgets, fuzz-smoke an hour each;
+- 2026-12-22, the long run at a gate: `gate: <phase>` in this header naming the current phase makes `cargo xtask ci
+  full` the gate's run, `NYA_GATE=1`, a hundred times the seed budgets, ten times the input budgets, fuzz-smoke an hour
+  each; PROJECT_SPEC, Decisions.
+- 2026-12-22, `nya-sim` in `cargo xtask ci full`: run through the simulation tier's tests that spawn it, no flag;
   PROJECT_SPEC, Decisions.
-- 2026-12-22, `nya-sim` in `./ci full`: run through the simulation tier's tests that spawn it, no flag; PROJECT_SPEC,
-  Decisions.
 
 - 2026-12-22, P4's gate: ORC under `nya run` and per-file modules, R-002, R-069; cold, warm and stage budgets read from
   `benches/budgets.toml`, R-014; the watch session's revisions and events, R-018, R-352, with R-018's and R-352's
@@ -266,8 +262,8 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   stale tagged-set error at its `build.add_scope`, R-260; PROJECT_SPEC, Decisions.
 
 - 2026-12-22, the Neovim plugin's edges: its own rpc client reading the frames and keeping the tail of `nya lsp`'s
-  standard error, the quickfix item and summary line, `:Nya watch`'s list per `watch` event, the parser's version
-  check; PROJECT_SPEC, Decisions. The plugin and its headless test in `./ci fast` start at P0 by the designer's
+  standard error, the quickfix item and summary line, `:Nya watch`'s list per `watch` event, the parser's version check;
+  PROJECT_SPEC, Decisions. The plugin and its headless test in `cargo xtask ci fast` start at P0 by the designer's
   decisions of the same day, R-402 staying a P4 requirement.
 - 2026-12-22, the loader's and the database's edges: explicit imports only, `N0007`, a failed read as an empty file,
   per-file `FileId(0)`, the declaration key, the LRU of one tree per thread enforced per batch of jobs, the root's path
@@ -678,16 +674,16 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   bumps no revision, salsa's equal-value set skipped; (b) the trace marks a cancelled query's span, and the counters
   skip it; (c) the client opens only `main.nl` and the counts exclude std's and other files' queries by a span
   argument naming the file. Recommended: (a), which also saves an editor's reopen a revision.
-- The `shuttle` gate of R-003. P2's harness column names "salsa's `shuttle` feature under `--cfg shuttle` for readers
-  on clones", but no spec names how `./ci` builds and runs a `--cfg shuttle` target, which tests run under it, or what
-  readers on clones run at P2, the executor's threads staying off shuttle until P4. Options: (a) `./ci full` runs
-  `RUSTFLAGS="--cfg shuttle" cargo test --test simulation shuttle_` into `target/shuttle/`, salsa's `shuttle` feature
-  and `shuttle` 0.9.12 behind `[target.'cfg(shuttle)'.dependencies]`, its one test
+- The `shuttle` gate of R-003. P2's harness column names "salsa's `shuttle` feature under `--cfg shuttle` for readers on
+  clones", but no spec names how `cargo xtask ci` builds and runs a `--cfg shuttle` target, which tests run under it, or
+  what readers on clones run at P2, the executor's threads staying off shuttle until P4. Options: (a) `cargo xtask ci
+  full` runs `RUSTFLAGS="--cfg shuttle" cargo test --test simulation shuttle_` into `target/shuttle/`, salsa's `shuttle`
+  feature and `shuttle` 0.9.12 behind `[target.'cfg(shuttle)'.dependencies]`, its one test
   `r003_readers_on_clones_under_shuttle` running hovers on database clones against a change for 300 schedules of
-  `check_random_with_seed` and comparing them with a fresh database; (b) a gate test spawning that `cargo test`
-  itself, as the checklist spawns `cargo xtask`. Recommended: (a), with the cancelling-writer case left to output
-  hashes until salsa's poison fix lands, as COMPILER_SPEC, Deterministic simulation with seeds and faults, says. P2's
-  gate has no test of it until then.
+  `check_random_with_seed` and comparing them with a fresh database; (b) a gate test spawning that `cargo test` itself,
+  as the checklist spawns `cargo xtask`. Recommended: (a), with the cancelling-writer case left to output hashes until
+  salsa's poison fix lands, as COMPILER_SPEC, Deterministic simulation with seeds and faults, says. P2's gate has no
+  test of it until then.
 
 - `cargo-mutants`' reach at P2. P2's harness column runs it "over the checker and resolver", PROJECT_SPEC
   Development "over the checker, resolver, expansion and lowering from P2". P2's gate test
@@ -733,9 +729,9 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   reserving `infrastructure = true` for the harness, the driver and the generator. Options: (a) a `[stage.render]`
   infrastructure row, `instructions = 0` until `render_terminal` lands; (b) a full stage row with fuzz, probes and
   dump; (c) a second bench under `[stage.lex]`. Recommendation: (a). The input stays unmeasured until a row names it.
-- P2's gate CPU hours. Development has each later gate's CPU hours "written with its gate tests and reviewed with
-  them", and no spec states P2's; `[gate.P2]` has no `cpu_hours` yet. Options: (a) the designer states a figure now;
-  (b) the first passing `./ci full` at P2's gate measures it and records it there by a dated decision. Recommendation:
+- P2's gate CPU hours. Development has each later gate's CPU hours "written with its gate tests and reviewed with them",
+  and no spec states P2's; `[gate.P2]` has no `cpu_hours` yet. Options: (a) the designer states a figure now; (b) the
+  first passing `cargo xtask ci full` at P2's gate measures it and records it there by a dated decision. Recommendation:
   (b), since P2's 100k overload, 10k mutation, 10k session and 1M-line runs have no measurement yet.
 - Overlapping P2 gate tests from parallel groups, each listed: R-003's salsa-macro fence
   (`r003_structure_finds_salsa_macros_only_in_database_rs`, `r003_salsa_macros_only_in_the_database_module`), R-014's
@@ -746,8 +742,8 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   each pair; (b) a dated decision retires the narrower of each pair, rehashing the gate. Recommendation: (b) once P2's
   implementation shows which body is the stronger, the full run otherwise paying each seed budget twice. The shuttle
   Question above is answered in part by `r003_salsa_readers_on_clones_under_shuttle`, which takes its option (b).
-- Seed budgets read in every mode. New P2 tests set `seeds_full` to their whole budget, `r401_native_widen_...` 1M,
-  and `seeds_pick` reads `seeds_full` in both modes, so `./ci fast` would pay it once the native mirrors exist.
+- Seed budgets read in every mode. New P2 tests set `seeds_full` to their whole budget, `r401_native_widen_...` 1M, and
+  `seeds_pick` reads `seeds_full` in both modes, so `cargo xtask ci fast` would pay it once the native mirrors exist.
   Options: (a) the designer's "nightly budgets at each gate's full run" applied by fast running a fixed slice; (b) fast
   skips these targets, as it skips the full tier. Recommendation: (a), in the change removing `seeds_nightly`.
 - R-257 at P1b: its clause "an operator touching only its left operand, or followed by `.`, is postfix", shown by
@@ -766,11 +762,11 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   reversing three phase placements; (b) port another pure leaf of nyangine that needs only P1b's operators, if one
   exists, and rewrite the probe; (c) move the first probe, its exit criterion and the gate test to P5, where every
   operator it needs has landed. Recommended: (c), no phase order reversed and the probe kept on the file the Plan names.
-- P1b's gate CPU hours. PROJECT_SPEC, Development, writes each later gate's CPU hours with its gate tests, and the
-  spec states none for P1b, so `[gate.P1b]` has no `cpu_hours` yet; a budget is the designer's. P1b's gate runs 10k
-  fold and 10k hygiene seeds, 1k generated programs each built and run twice, and about 60 single program builds.
-  Options: (a) 2, as P0; (b) 4, for the 2k builds of the differential; (c) measure at P1b's first `./ci full` and
-  write that. Recommended: (c), then (b) if the first run is not yet possible.
+- P1b's gate CPU hours. PROJECT_SPEC, Development, writes each later gate's CPU hours with its gate tests, and the spec
+  states none for P1b, so `[gate.P1b]` has no `cpu_hours` yet; a budget is the designer's. P1b's gate runs 10k fold and
+  10k hygiene seeds, 1k generated programs each built and run twice, and about 60 single program builds. Options: (a) 2,
+  as P0; (b) 4, for the 2k builds of the differential; (c) measure at P1b's first `cargo xtask ci full` and write that.
+  Recommended: (c), then (b) if the first run is not yet possible.
 - R-257 and `nya format` on an infix `..` touching both operands, `values[1..3]`: "spaces every infix operator on both
   sides" respaces it to `values[1 .. 3]`, but R-257's own example writes `[1..3]`. P1b's format test checks only the
   postfix `[1..]`, the prefix `[..3]` and the nullary `[..]`, each unchanged. Options: (a) respace, the example
@@ -957,9 +953,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   the literal itself, R-289 amended; (b) R-065's stability excludes instances keyed by a `$` literal, R-065 amended;
   (c) keep both, the symbol stable only while the literal does not move. Recommended: (a), one name for the literal
   and its instances. Meanwhile `lower::r065_*` leaves `apply`'s instances out of the stability comparison.
-- P5's gate, R-085's `nya explain +instances counts the shared bodies`: `explain` lands at P7, PROJECT_SPEC
-  Decisions, the week-1 CLI. Options: (a) move that clause to P7 as R-085 (`+instances`); (b) bring
-  `nya explain +instances` alone to P5. Recommended: (a); P5's gate counts instances through the codegen dump.
 - P5's gate, R-240's "except in `debug`, `test` and `fuzz` builds, which ignore `checks = .off`": an executable's root
   in a `test` or `fuzz` build calls the test root, R-248, which only `nya test` and `nya fuzz` run, both P7. Options:
   (a) gate the `test` and `fuzz` half at P7 with those commands; (b) bring `nya test` to P5. Recommended: (a); P5
@@ -1228,6 +1221,13 @@ draws from `first_light_case`, which P1a brings.
 `crates/nya_native`, its code on `wip/tree-sitter-loader`; a core loop's label before its `limit`; `limit` reserved
 everywhere, the hand parser refusing it as a name; `print_line`'s own exits at P7. P1a's gate gains three tests, two of
 R-284 and one of R-122, and eleven gate tests that named something `limit` are rehashed.
+
+2026-12-23: closed what `./ci` could pass unseen, PROJECT_SPEC, Decisions, "what `./ci` could pass unseen": one parent
+commit per run, frozen gates and budgets held to it (`cargo xtask budgets`, new), every inherited variable that steers a
+build or a test cleared, `NYA_BIN` from cargo's messages, no step skipped because its tool failed, wall-time skips
+relayed (`tests/ci.rs`, new). `check` and `codegen` are fuzzed with the backend, which found functions lowered over the
+error type and out of files that did not parse, now `None` from `function_input`; `nya explain` takes a code or `+list`,
+and a build in the devenv carries its commit's time.
 
 2026-12-22: landed P4's gate commit, `test(p4): add the p4 gate tests and the public api they call`: 91 tests listed
 with their phases in `tests/requirements.toml`, 85 at P4, and hashed under `[gate.P4.tests]` and the later gates'
