@@ -2119,7 +2119,8 @@ total to 100.5k. Moving control flow, arrays and slices into `std` and adding ex
 every target, shaders, bare metal and the debugger into v1 raises it to 110.5k. Writing the five research notes of
 2026-12-20 into the spec raises it to 130k, the generator's typed model of 2026-12-22, R-346, to 131.5k, and its
 re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k, and the
-generator's row of 2026-12-23 to 147.5k. Each raise is a dated decision in Decisions.
+generator's row of 2026-12-23 to 147.5k and `nya_native`'s of the same day to 147.7k. Each raise is a dated decision in
+Decisions.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2145,21 +2146,21 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | SPIR-V backend | `crates/backend/src/codegen_spirv.rs` | 5k | unmeasured; reset after P3's compute shader spike |
 | linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 12k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
 | `nya bind`, C headers to `.ni` | `crates/backend/src/bind.rs` | 1.5k | unmeasured; reset after P3's SDL3 spike |
-| `nya_native`: LLVM facade, C++ shims, signal handler | `crates/nya_native/**` | 3.5k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess` |
+| `nya_native`: LLVM facade, C++ shims, signal handler | `crates/nya_native/**` | 3.7k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess` |
 | debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |
 | debug adapter, record and replay | `crates/backend/src/debug_adapter.rs` | 4k | unmeasured; reset at P10 |
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |
 | language server | `crates/lsp/src/**` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
-| total, Rust and C++ | | 147.5k | |
+| total, Rust and C++ | | 147.7k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
 reload, `std/hot`, is nya and counts under `std`.
 
-The total aims at 100k lines; a little past it is fine, and 147.5k of Rust and C++ with 1k for the Neovim plugin is
+The total aims at 100k lines; a little past it is fine, and 147.7k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
 
 ## Security

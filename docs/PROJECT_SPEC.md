@@ -8081,8 +8081,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   missing, under a text that says it has not landed).
 - 2026-12-23, `wasm64`'s copies and checked arithmetic without an intrinsic, decided by the agent under the principles
   of R-294 and COMPILER_SPEC, Source layout: `crates/backend/src/codegen_llvm/wasm.rs` writes them over the facade's own
-  calls, since neither names an LLVM type, and `crates/nya_native`, whose budget is 3,500 lines, keeps what needs one:
-  the narrow operations at `i32` and the trap. The code emitted is the same. Rejected: a higher budget for the facade.
+  calls, since neither names an LLVM type, and `crates/nya_native`, whose budget was 3,500 lines until the raise of the
+  same day below, keeps what needs one: the narrow operations at `i32` and the trap. The code emitted is the same.
+  Rejected: a higher budget for the facade.
 - 2026-12-23, the scalar C differential runs its seeds side by side, decided by the agent under the principle that a gate
   runs before every commit: `harness::sim::seeded_run_parallel` gives each seed a job of its own on the
   `ThreadExecutor` and tells the lowest failing seed, as `seeded_run` does.
@@ -8154,3 +8155,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   `landed_simulated` and the test is rehashed: over an empty input `nya lsp -format json` ends with 0 and writes its
   one summary. Nothing the test asked before is dropped. Rejected: an exception for `lsp`, whose output is the
   protocol's, since the requirement says every command.
+- 2026-12-23, the line budget of the LLVM facade, decided by the designer: `component.nya_native` rises from 3,500 to
+  3,700 lines, COMPILER_SPEC, Line budgets, and with it the total from 147.5k to 147.7k; no other row rises. The reason
+  put to the designer: C values passed and returned by value, R-303, name LLVM's and clang's types, so that they can
+  stand in no other crate. The trap report, ORC and lld each come back to the designer with a measured number; the row
+  reserves no room for them. Added by the agent: the crate goes from 3,453 lines to 3,651 with what lands beside the C
+  values, 24 of the 198 lines being the target machine that each thread keeps from one module to the next.
