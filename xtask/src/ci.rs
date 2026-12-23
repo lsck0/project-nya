@@ -163,18 +163,17 @@ const TOOL_PROBES: &[ToolProbe] = &[
 /// not in yet, and gives its exit code; `None` when it runs in both. A machine without `fence` fails it: an uncapped
 /// gate takes the machine down with it.
 pub fn environment_enter() -> Result<Option<ExitCode>, Failures> {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let inside_devenv = DEVENV_VARIABLES.iter().all(|name| set(name));
-    if !inside_devenv && set(DEVENV_ENTERED_VARIABLE) {
+    let inside_devenv = DEVENV_VARIABLES.iter().all(|name| variable_is_set(name));
+    if !inside_devenv && variable_is_set(DEVENV_ENTERED_VARIABLE) {
         let message = format!("{} unset inside `devenv shell`", DEVENV_VARIABLES.join(" or "));
         return Err(Failures::one("ci", "devenv", message));
     }
-    let fenced = set(FENCED_VARIABLE);
+    let fenced = variable_is_set(FENCED_VARIABLE);
     if inside_devenv && fenced {
         return Ok(None);
     }
-    let program = std::env::current_exe().map_err(|error| Failures::one("ci", "xtask", error))?;
-    let program = inside_devenv.then_some(program.as_path());
+    let xtask = xtask_path()?;
+    let program = inside_devenv.then_some(xtask.as_path());
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut command = reentry_command(program, !fenced, &arguments, variables_inherited());
     let status = command.status().map_err(|error| {
@@ -183,6 +182,15 @@ pub fn environment_enter() -> Result<Option<ExitCode>, Failures> {
     })?;
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     Ok(Some(code.map_or(ExitCode::FAILURE, ExitCode::from)))
+}
+
+fn variable_is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
+/// This executable.
+fn xtask_path() -> Result<PathBuf, Failures> {
+    std::env::current_exe().map_err(|error| Failures::one("ci", "xtask", error))
 }
 
 /// `program`, this executable, with the arguments, or, without one, `cargo xtask` in the devenv, whose cargo builds
@@ -194,18 +202,22 @@ fn reentry_command(
     arguments: &[OsString],
     inherited: impl Iterator<Item = String>,
 ) -> Command {
-    let mut words: Vec<OsString> = if capped { vec!["fence".into()] } else { Vec::new() };
+    let mut words: Vec<OsString> = Vec::new();
+    if capped {
+        words.push("fence".into());
+    }
     match program {
         Some(program) => words.push(program.into()),
         None => words.extend(["devenv", "shell", "--", "cargo", "xtask"].map(OsString::from)),
     }
     let mut command = Command::new(&words[0]);
-    command.args(&words[1..]).args(arguments).env(FENCED_VARIABLE, "1").env(DEVENV_ENTERED_VARIABLE, "1");
+    command.args(&words[1..]).args(arguments);
+    command.env(FENCED_VARIABLE, "1").env(DEVENV_ENTERED_VARIABLE, "1");
     if program.is_none() {
         command.env_remove("RUSTUP_TOOLCHAIN");
-        inherited.filter(|name| variable_is_cleared(name)).for_each(|name| {
+        for name in inherited.filter(|name| variable_is_cleared(name)) {
             command.env_remove(name);
-        });
+        }
     }
     command
 }
@@ -234,20 +246,24 @@ pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     if let Some(code) = environment_enter()? {
         return Ok(code);
     }
-    let xtask = std::env::current_exe().map_err(|error| Failures::one("ci", "xtask", error))?;
-    // `cargo xtask` runs from any directory of the checkout and names this package's; the steps run from its root.
-    let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
-    let root = match package.as_deref().and_then(Path::parent) {
-        Some(root) => root.to_path_buf(),
-        None => std::env::current_dir().map_err(|error| Failures::one("ci", "directory", error))?,
-    };
+    let xtask = xtask_path()?;
+    let root = checkout_root()?;
     let mut ci = Ci::new(root, "cargo".into(), xtask, mode, None, variables_inherited());
     Ok(if ci.run() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
+/// `cargo xtask` runs from any directory of the checkout and names this package's; the steps run from its root.
+fn checkout_root() -> Result<PathBuf, Failures> {
+    let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    if let Some(root) = package.as_deref().and_then(Path::parent) {
+        return Ok(root.to_path_buf());
+    }
+    std::env::current_dir().map_err(|error| Failures::one("ci", "directory", error))
+}
+
 // --------------------------------------------------------------------------------------------------------------- run
 
-/// Has cargo print a line before each test process it starts, which `targets_ended` reads.
+/// Has cargo print a line before each test process it starts, which `targets_started` reads.
 const TARGET_RUNNER: &str = concat!(
     r#"target.'cfg(all())'.runner = ["sh", "-c", "#,
     r#"'''printf '\nci: ran %s %s\n' "$CARGO_PKG_NAME" "${0##*/}"; exec "$0" "$@"''']"#,
@@ -255,16 +271,24 @@ const TARGET_RUNNER: &str = concat!(
 /// The package of the `[[test]]` targets.
 const TESTS_PACKAGE: &str = "nya-tests";
 
-/// The package and target of each test process that started, and whether it printed its summary. A package's library and
-/// binary may share a name.
-fn targets_ended(stdout: &str) -> Vec<(&str, &str, bool)> {
-    let mut targets: Vec<(&str, &str, bool)> = Vec::new();
+/// A test process that started. A package's library and binary may share a name.
+struct StartedTarget<'a> {
+    package: &'a str,
+    name: &'a str,
+    /// Whether it printed its summary.
+    ended: bool,
+}
+
+/// The test processes that started, in order.
+fn targets_started(stdout: &str) -> Vec<StartedTarget<'_>> {
+    let mut targets: Vec<StartedTarget> = Vec::new();
     for line in stdout.lines() {
         if let Some((package, executable)) = line.strip_prefix("ci: ran ").and_then(|rest| rest.split_once(' ')) {
             // Cargo ends the name of the executable with `-<hash>`.
-            targets.push((package, executable.rsplit_once('-').map_or(executable, |(target, _)| target), false));
-        } else if let Some((_, _, ended)) = targets.last_mut() {
-            *ended |= line.starts_with("test result: ");
+            let name = executable.rsplit_once('-').map_or(executable, |(name, _hash)| name);
+            targets.push(StartedTarget { package, name, ended: false });
+        } else if let Some(running) = targets.last_mut() {
+            running.ended |= line.starts_with("test result: ");
         }
     }
     targets
@@ -276,10 +300,13 @@ fn not_run_line<'a>(targets: impl Iterator<Item = &'a str>) -> Option<String> {
     for target in targets {
         *counts.entry(target).or_default() += 1;
     }
+    if counts.is_empty() {
+        return None;
+    }
     let total: usize = counts.values().sum();
     let counts: Vec<String> = counts.iter().map(|(target, count)| format!("{target} {count}")).collect();
     let judged = "cargo xtask parent --tier full compares the full tier with the parent";
-    (total > 0).then(|| format!("ci: not run {total} listed tests, {}; {judged}", counts.join(", ")))
+    Some(format!("ci: not run {total} listed tests, {}; {judged}", counts.join(", ")))
 }
 
 struct Ci {
@@ -345,6 +372,38 @@ struct Plan {
     alone: Vec<String>,
 }
 
+/// What a run reads before its first step.
+struct RunInputs {
+    /// The commit the change is measured against, or `PARENT_NONE`.
+    parent: String,
+    /// The current phase, by name; the plan holds its index.
+    phase: String,
+    /// `TODO.md`'s header.
+    header: BTreeMap<String, String>,
+    plan: Plan,
+    /// The listed tests but the shuttle ones.
+    tests: Vec<GateTest>,
+    /// The names `[package.metadata.ci] shuttle` holds, and the listed tests among them.
+    shuttle_names: Vec<String>,
+    shuttle_tests: Vec<GateTest>,
+    budgets: toml::Table,
+    temporaries: BTreeMap<String, String>,
+}
+
+impl RunInputs {
+    /// The tests of the targets the tier runs: the full tier's in release, every other target's in debug.
+    fn tier(&self, release: bool) -> TestRun<'_> {
+        TestRun {
+            step: "test",
+            release,
+            units: !release,
+            targets: self.plan.targets.iter().filter(|target| target.full == release).collect(),
+            listed: &self.tests,
+            skipped: &[],
+        }
+    }
+}
+
 /// The test targets one step runs and how.
 struct TestRun<'a> {
     step: &'a str,
@@ -355,6 +414,19 @@ struct TestRun<'a> {
     listed: &'a [GateTest],
     /// Listed tests that stay out of the bulk run without a run of their own: another step judges them.
     skipped: &'a [GateTest],
+}
+
+/// What running a target's tests in one process settled.
+struct Batch {
+    /// Whether the process exited 0.
+    succeeded: bool,
+    verdicts: BTreeMap<String, Verdict>,
+}
+
+/// A line `rg` found: `<path>:<line>` and its text.
+struct FoundLine {
+    place: String,
+    text: String,
 }
 
 impl Ci {
@@ -389,15 +461,21 @@ impl Ci {
 
     /// Runs every step in order; an error is a file the whole run rests on, which ends it.
     fn steps_run(&mut self) -> Result<(), Failures> {
-        // Resolved before any step runs, since the bench step's ratchet or cargo's lock files leave a clean tree dirty,
-        // whose parent would be the change itself; the `xtask` alias passes `--locked`, so building this command wrote
-        // no lock file either.
-        let Parent { commit, remote_missing } = parent_commit("ci", &self.root)?;
-        let parent = commit.unwrap_or_else(|| PARENT_NONE.to_owned());
-        self.print(&format!("ci: parent {parent}"));
-        if remote_missing {
-            self.print(REMOTE_MISSING_LINE);
+        let inputs = self.inputs_read()?;
+        self.steps_without_build(&inputs);
+        // Held until every step has run.
+        let _slot = self.slot_take()?;
+        self.steps_development(&inputs);
+        if self.mode == Mode::Full {
+            self.steps_full_tier(&inputs);
         }
+        self.steps_of_change(&inputs);
+        self.run_summarize(&inputs);
+        Ok(())
+    }
+
+    fn inputs_read(&mut self) -> Result<RunInputs, Failures> {
+        let parent = self.parent_resolve()?;
         let header = todo_header(&self.file_read(TODO_PATH)?);
         let phase = header.get("phase").cloned().unwrap_or_default();
         let current = phase_index(&phase).ok_or_else(|| {
@@ -409,78 +487,102 @@ impl Ci {
             self.environment_set("NYA_GATE", "1");
             self.print(&format!("ci: gate {phase}, the gate's seed and input budgets and an hour of fuzzing run"));
         }
+
         let manifest = toml_parse(MANIFEST_PATH, &self.file_read(MANIFEST_PATH)?)?;
         let targets = test_targets_parse(&manifest)?;
-        let plan = Plan { current, alone: manifest_names(&manifest, "alone"), targets };
-        let shuttle = manifest_names(&manifest, "shuttle");
-        let listed = gate_tests(&plan.targets, &listed_tests_parse(&self.file_read(REQUIREMENTS_PATH)?)?);
+        let listed = gate_tests(&targets, &listed_tests_parse(&self.file_read(REQUIREMENTS_PATH)?)?);
+        let shuttle_names = manifest_names(&manifest, "shuttle");
         let (shuttle_tests, tests): (Vec<GateTest>, Vec<GateTest>) =
-            listed.into_iter().partition(|test| shuttle.contains(&test.id));
+            listed.into_iter().partition(|test| shuttle_names.contains(&test.id));
         let budgets = toml_parse(BUDGETS_PATH, &self.file_read(BUDGETS_PATH)?)?;
         let temporaries = temporaries_allowed(&self.file_read(PROJECT_SPEC_PATH)?, current);
-        let tier = |release| TestRun {
-            step: "test",
-            release,
-            units: !release,
-            targets: plan.targets.iter().filter(|target| target.full == release).collect(),
-            listed: &tests,
-            skipped: &[],
-        };
+        let plan = Plan { current, targets, alone: manifest_names(&manifest, "alone") };
+        Ok(RunInputs { parent, phase, header, plan, tests, shuttle_names, shuttle_tests, budgets, temporaries })
+    }
 
+    /// The commit the change is measured against, resolved before any step runs, since the bench step's ratchet or
+    /// cargo's lock files leave a clean tree dirty, whose parent would be the change itself; the `xtask` alias passes
+    /// `--locked`, so building this command wrote no lock file either.
+    fn parent_resolve(&mut self) -> Result<String, Failures> {
+        let Parent { commit, remote_missing } = parent_commit("ci", &self.root)?;
+        let parent = commit.unwrap_or_else(|| PARENT_NONE.to_owned());
+        self.print(&format!("ci: parent {parent}"));
+        if remote_missing {
+            self.print(REMOTE_MISSING_LINE);
+        }
+        Ok(parent)
+    }
+
+    fn steps_without_build(&mut self, inputs: &RunInputs) {
         self.step_fmt();
-        self.step_xtask(&["lines", "--parent", &parent]);
-        self.step_change(&parent);
-        self.step_honesty(current, &tests);
-        self.step_markers(&temporaries);
-        self.step_tools(&budgets);
+        self.step_xtask(&["lines", "--parent", &inputs.parent]);
+        self.step_change(&inputs.parent);
+        self.step_honesty(inputs.plan.current, &inputs.tests);
+        self.step_markers(&inputs.temporaries);
+        self.step_tools(&inputs.budgets);
         self.step_xtask(&["structure"]);
         self.lap_end("checks");
-        // Held until every step has run.
-        let _slot = self.slot_take()?;
+    }
+
+    fn steps_development(&mut self, inputs: &RunInputs) {
         self.step_clippy();
         self.lap_end("clippy");
         self.step_build(false);
         self.lap_end("build");
-        self.tests_run(&tier(false), &plan);
+        self.tests_run(&inputs.tier(false), &inputs.plan);
         self.step_nvim();
         self.lap_end("nvim");
-        if self.mode == Mode::Full {
-            self.step_build(true);
-            self.lap_end("build release");
-            self.step_reference(&budgets);
-            self.tests_run(&tier(true), &plan);
-            self.step_shuttle(&shuttle, &shuttle_tests, &tests, &plan);
-            self.step_nya_sim();
-            self.lap_end("nya-sim");
-            self.step_xtask(&["fuzz-smoke"]);
-            self.lap_end("fuzz-smoke");
-            self.step_xtask(&["bench", "--check"]);
-            self.lap_end("bench");
-            if Some(current) >= phase_index("P2") {
-                let message = "cargo-mutants over the checker, resolver, expansion and lowering lands with P2";
-                self.fail("mutants", "crates", message);
-            } else {
-                self.print("ci: skip mutants");
-            }
+    }
+
+    fn steps_full_tier(&mut self, inputs: &RunInputs) {
+        self.step_build(true);
+        self.lap_end("build release");
+        self.step_reference(&inputs.budgets);
+        self.tests_run(&inputs.tier(true), &inputs.plan);
+        self.step_shuttle(&inputs.shuttle_names, &inputs.shuttle_tests, &inputs.tests, &inputs.plan);
+        self.step_nya_sim();
+        self.lap_end("nya-sim");
+        self.step_xtask(&["fuzz-smoke"]);
+        self.lap_end("fuzz-smoke");
+        self.step_xtask(&["bench", "--check"]);
+        self.lap_end("bench");
+        self.step_mutants(inputs.plan.current);
+    }
+
+    fn step_mutants(&mut self, current: usize) {
+        if Some(current) < phase_index("P2") {
+            return self.print("ci: skip mutants");
         }
+        let message = "cargo-mutants over the checker, resolver, expansion and lowering lands with P2";
+        self.fail("mutants", "crates", message);
+    }
+
+    /// The steps that judge the change by the listed tests that failed.
+    fn steps_of_change(&mut self, inputs: &RunInputs) {
         let failing = std::mem::take(&mut self.failing);
-        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
-        let judged = ["--mode", self.mode.name(), "--failing"];
-        self.step_xtask(&[&["trace"], judged.as_slice(), &failing].concat());
+        let mut judged = vec!["--mode", self.mode.name(), "--failing"];
+        judged.extend(failing.iter().map(String::as_str));
+        self.step_xtask(&[&["trace"], judged.as_slice()].concat());
         self.lap_end("trace");
-        self.step_xtask(&[&["parent", "--parent", &parent], judged.as_slice(), &failing].concat());
+        self.step_xtask(&[&["parent", "--parent", &inputs.parent], judged.as_slice()].concat());
         // Again: the tree the steps read may have changed since, while the run waited or worked.
-        self.step_change(&parent);
+        self.step_change(&inputs.parent);
         self.lap_end("parent");
+    }
+
+    /// The days left, the times and what a fast run left out.
+    fn run_summarize(&mut self, inputs: &RunInputs) {
         let today = self.output("date", &["+%Y-%m-%d"]).stdout;
-        self.step_days(&phase, &header, today.trim());
+        self.step_days(&inputs.phase, &inputs.header, today.trim());
         self.times_print();
-        if self.mode == Mode::Fast {
-            let full = tests.iter().filter(|test| target_is_full(&plan.targets, &test.function.target));
-            let line = not_run_line(full.chain(&shuttle_tests).map(|test| test.function.target.as_str()));
-            line.into_iter().for_each(|line| self.print(&line));
+        if self.mode == Mode::Full {
+            return;
         }
-        Ok(())
+        let full_tier = inputs.tests.iter().filter(|test| target_is_full(&inputs.plan.targets, &test.function.target));
+        let left_out = full_tier.chain(&inputs.shuttle_tests);
+        if let Some(line) = not_run_line(left_out.map(|test| test.function.target.as_str())) {
+            self.print(&line);
+        }
     }
 
     /// The budgets and the gate tests the change loosens.
@@ -492,7 +594,10 @@ impl Ci {
     /// Waits for one of the machine's slots. No step's limit runs yet and no part's time counts the wait.
     fn slot_take(&mut self) -> Result<Ticket, Failures> {
         // Resolved only here, so that a machine without a place for it has run the checks before it fails.
-        let queue = self.queue.take().map_or_else(Queue::machine, Ok)?;
+        let queue = match self.queue.take() {
+            Some(queue) => queue,
+            None => Queue::machine()?,
+        };
         let ticket = queue.ticket_take()?;
         let mut told = false;
         while let Some(runs) = queue.runs_before(&ticket)? {
@@ -551,6 +656,10 @@ impl Ci {
     /// A failure of a command that names no finding of its own, then the last lines it wrote to standard error.
     fn fail_told(&mut self, step: &str, location: &str, message: impl std::fmt::Display, stderr: &str) {
         self.fail(step, location, message);
+        self.stderr_tell(step, stderr);
+    }
+
+    fn stderr_tell(&mut self, step: &str, stderr: &str) {
         for line in stderr_lines_last(step, stderr) {
             self.print(&line);
         }
@@ -618,58 +727,52 @@ impl Ci {
             let alone = plan.alone.contains(&target.name)
                 || self.environment_holds("NYA_REFERENCE")
                 || self.environment_holds("NYA_GATE");
-            for (test, verdict) in listed.iter().zip(self.tests_judge(run.release, &target.name, &listed, alone)) {
-                match verdict {
-                    Verdict::Passed => {}
-                    Verdict::Missing => self.fail(run.step, &test.id, "is listed but does not exist"),
-                    Verdict::Failed => {
-                        self.failing.push(test.id.clone());
-                        if phase_index(&test.phase) >= Some(plan.current) {
-                            self.print(&format!("ci: open {}", test.id));
-                        } else {
-                            self.fail(run.step, &test.id, format!("fails, and {} has passed", test.phase));
-                        }
-                    }
-                }
+            let verdicts = self.tests_judge(run.release, &target.name, &listed, alone);
+            for (test, verdict) in listed.iter().zip(verdicts) {
+                self.verdict_report(run.step, test, verdict, plan.current);
             }
             self.lap_end(&format!("{} {}", run.step, target.name));
         }
     }
 
-    /// The unlisted tests of every target in one call, a target that fails hiding none behind it. A target without its
-    /// summary line ended early, whatever its exit code, and what it had left to run is not run.
+    /// Fails a listed test that is missing, or that fails though its phase has passed; one of a later phase is open.
+    fn verdict_report(&mut self, step: &str, test: &GateTest, verdict: Verdict, current: usize) {
+        match verdict {
+            Verdict::Passed => {}
+            Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
+            Verdict::Failed => {
+                self.failing.push(test.id.clone());
+                if phase_index(&test.phase) >= Some(current) {
+                    self.print(&format!("ci: open {}", test.id));
+                } else {
+                    self.fail(step, &test.id, format!("fails, and {} has passed", test.phase));
+                }
+            }
+        }
+    }
+
+    /// The unlisted tests of every target in one call, a target that fails hiding none behind it.
     fn tests_unlisted_run(&mut self, run: &TestRun) {
-        let flags = release_flags(run.release);
-        let selection: &[&str] =
-            if run.units { &["--workspace", "--lib", "--bins"] } else { &["--package", TESTS_PACKAGE] };
-        let mut arguments = [&["test", "--no-fail-fast", "--config", TARGET_RUNNER], flags, selection].concat();
-        arguments.extend(run.targets.iter().flat_map(|target| ["--test", target.name.as_str()]));
-        arguments.extend(["--", "--exact"]);
-        arguments.extend(run.listed.iter().chain(run.skipped).flat_map(|test| ["--skip", test.function.name.as_str()]));
-        let outcome = self.cargo(&arguments);
+        let outcome = self.cargo(&unlisted_arguments(run));
         self.clauses_skipped_print(&outcome.stdout);
-        let ended = targets_ended(&outcome.stdout);
-        let mut failed: Vec<(String, &str)> = Vec::new();
+        let started = targets_started(&outcome.stdout);
+        let mut failures = Failures::default();
         if !outcome.succeeded() {
-            let results = outcome.stdout.lines().filter_map(result_line_parse);
-            failed.extend(results.filter(|(_, passed)| !passed).map(|(name, _)| (name.to_owned(), "failed")));
+            for result in outcome.stdout.lines().filter_map(result_line_parse) {
+                if let (name, false) = result {
+                    failures.push(run.step, name, "failed");
+                }
+            }
         }
-        if !ended.is_empty() {
-            let started =
-                |name: &str| ended.iter().any(|&(package, target, _)| (package, target) == (TESTS_PACKAGE, name));
-            let unstarted = run.targets.iter().filter(|target| !started(&target.name));
-            failed.extend(unstarted.map(|target| (format!("{TESTS_PACKAGE} {}", target.name), "was not run")));
-            let early = ended.iter().filter(|(_, _, ended)| !ended);
-            let message = "ended without results, so some of its unlisted tests did not run";
-            failed.extend(early.map(|(package, target, _)| (format!("{package} {target}"), message)));
+        // Without one no target was built, which is one failure and not one for each.
+        if !started.is_empty() {
+            targets_unfinished_push(run, &started, &mut failures);
         }
-        if failed.is_empty() && (ended.is_empty() || !outcome.succeeded()) {
-            let message = format!("{} failed to build or run", [&["cargo test"], flags].concat().join(" "));
-            self.fail_told(run.step, "workspace", message, &outcome.stderr);
+        if failures.lines.is_empty() && (started.is_empty() || !outcome.succeeded()) {
+            let command = [&["cargo test"], release_flags(run.release)].concat().join(" ");
+            self.fail_told(run.step, "workspace", format!("{command} failed to build or run"), &outcome.stderr);
         }
-        for (name, message) in failed {
-            self.fail(run.step, &name, message);
-        }
+        self.failures_add(failures);
     }
 
     /// The verdict of each listed test of a target, in order; one that does not build fails its own tests only. Those
@@ -679,68 +782,70 @@ impl Ci {
             return Vec::new();
         }
         let test = [&["test"], release_flags(release), &["--test", target]].concat();
-        let built = self.cargo(&[test.as_slice(), &["--no-run"]].concat());
-        if !built.succeeded() {
-            for line in stderr_lines_last(&format!("test {target}"), &built.stderr) {
-                self.print(&line);
-            }
+        let build = self.cargo(&[test.as_slice(), &["--no-run"]].concat());
+        if !build.succeeded() {
+            self.stderr_tell(&format!("test {target}"), &build.stderr);
             return vec![Verdict::Failed; listed.len()];
         }
         let names: Vec<&str> = listed.iter().map(|test| test.function.name.as_str()).collect();
         let together = if alone { BTreeMap::new() } else { self.tests_together(&test, &names) };
-        names
-            .into_iter()
-            .map(|name| together.get(name).copied().unwrap_or_else(|| self.test_alone(&test, name)))
-            .collect()
+        let mut verdicts = Vec::new();
+        for name in names {
+            let settled = together.get(name).copied();
+            verdicts.push(settled.unwrap_or_else(|| self.test_alone(&test, name)));
+        }
+        verdicts
     }
 
     /// The verdicts that running a target's listed tests together settles. A pass counts only from a process that
     /// exited 0, as it does for a test alone, so the tests that passed beside a failure run together once more without
     /// it.
     fn tests_together(&mut self, test: &[&str], names: &[&str]) -> BTreeMap<String, Verdict> {
-        let (ended, mut verdicts) = self.batch_run(test, names);
-        if ended {
-            return verdicts;
+        let first = self.batch_run(test, names);
+        if first.succeeded {
+            return first.verdicts;
         }
-        let passed: Vec<String> =
-            verdicts.extract_if(.., |_, verdict| *verdict == Verdict::Passed).map(|(name, _)| name).collect();
-        if !passed.is_empty() {
-            let (ended, confirmed) = self.batch_run(test, &passed.iter().map(String::as_str).collect::<Vec<_>>());
-            if ended {
-                verdicts.extend(confirmed);
-            }
+        let (passed, mut settled): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            first.verdicts.into_iter().partition(|(_, verdict)| *verdict == Verdict::Passed);
+        if passed.is_empty() {
+            return settled;
         }
-        verdicts
+        let passed: Vec<&str> = passed.keys().map(String::as_str).collect();
+        let second = self.batch_run(test, &passed);
+        if second.succeeded {
+            settled.extend(second.verdicts);
+        }
+        settled
     }
 
-    /// The tests run together in one process: whether it exited 0, and the verdict of each with one exact result line. A
-    /// test without one is missing or ignored, it ended or hung the process, another did before it finished, or another
-    /// process printed its line too.
-    fn batch_run(&mut self, test: &[&str], names: &[&str]) -> (bool, BTreeMap<String, Verdict>) {
+    /// Runs the tests together in one process. A test has a verdict when it has exactly one result line: one without is
+    /// missing or ignored, it ended or hung the process, or another did before it finished; one with more shares its
+    /// lines with another process.
+    fn batch_run(&mut self, test: &[&str], names: &[&str]) -> Batch {
         let outcome = self.cargo_limited(TOGETHER_LIMIT, test, names);
         let mut results: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
         // Every result line comes before `failures:`, under which libtest repeats what the failed tests printed.
         let lines = outcome.stdout.lines().take_while(|line| *line != "failures:");
-        for (name, passed) in lines.filter_map(result_line_parse).filter(|(name, _)| names.contains(name)) {
-            results.entry(name).or_default().push(passed);
+        for (name, passed) in lines.filter_map(result_line_parse) {
+            if names.contains(&name) {
+                results.entry(name).or_default().push(passed);
+            }
         }
-        let verdicts = results.into_iter().filter_map(|(name, passed)| match passed.as_slice() {
-            [true] => Some((name.to_owned(), Verdict::Passed)),
-            [false] => Some((name.to_owned(), Verdict::Failed)),
-            _ => None,
-        });
-        (outcome.succeeded(), verdicts.collect())
+        let mut verdicts = BTreeMap::new();
+        for (name, passes) in results {
+            if let [passed] = passes[..] {
+                verdicts.insert(name.to_owned(), if passed { Verdict::Passed } else { Verdict::Failed });
+            }
+        }
+        Batch { succeeded: outcome.succeeded(), verdicts }
     }
 
     fn test_alone(&mut self, test: &[&str], name: &str) -> Verdict {
         let outcome = self.cargo_limited(ALONE_LIMIT, test, &[name]);
         if !outcome.succeeded() {
-            Verdict::Failed
-        } else if outcome.stdout.contains("1 passed") {
-            Verdict::Passed
-        } else {
-            Verdict::Missing
+            return Verdict::Failed;
         }
+        if outcome.stdout.contains("1 passed") { Verdict::Passed } else { Verdict::Missing }
     }
 
     /// `cargo test ... -- --exact <name>...`, killed with every process of its group past the limit.
@@ -756,11 +861,13 @@ impl Ci {
     /// it on the line of the test's name.
     fn clauses_skipped_print(&mut self, stdout: &str) {
         for line in stdout.lines() {
-            let Some(clause) = line.split_once("ci: skip ").and_then(|(_, rest)| rest.split_once(" wall time")) else {
+            let Some((_, skipped)) = line.split_once("ci: skip ") else { continue };
+            let Some((test, _)) = skipped.split_once(" wall time") else { continue };
+            if test.contains(' ') {
                 continue;
-            };
-            let line = format!("ci: skip {} wall time", clause.0);
-            if !clause.0.contains(' ') && self.clauses_skipped.insert(line.clone()) {
+            }
+            let line = format!("ci: skip {test} wall time");
+            if self.clauses_skipped.insert(line.clone()) {
                 self.print(&line);
             }
         }
@@ -781,16 +888,11 @@ impl Ci {
         if tests.is_empty() {
             return self.print("ci: skip shuttle");
         }
-        let holds = |target: &str| tests.iter().any(|test| test.function.target == target);
-        let skipped: Vec<GateTest> = others.iter().filter(|test| holds(&test.function.target)).cloned().collect();
-        let run = TestRun {
-            step: "shuttle",
-            release: true,
-            units: false,
-            targets: plan.targets.iter().filter(|target| holds(&target.name)).collect(),
-            listed: tests,
-            skipped: &skipped,
-        };
+        let holds_shuttle_test = |target: &str| tests.iter().any(|test| test.function.target == target);
+        let targets = plan.targets.iter().filter(|target| holds_shuttle_test(&target.name)).collect();
+        let skipped: Vec<GateTest> =
+            others.iter().filter(|test| holds_shuttle_test(&test.function.target)).cloned().collect();
+        let run = TestRun { step: "shuttle", release: true, units: false, targets, listed: tests, skipped: &skipped };
         let environment = self.environment.clone();
         self.environment_set("RUSTFLAGS", SHUTTLE_FLAGS);
         self.environment_set("CARGO_TARGET_DIR", SHUTTLE_TARGET_PATH);
@@ -806,45 +908,50 @@ impl Ci {
             return;
         }
         let root = format!("{}/", self.root.display());
-        let places = outcome.stdout.lines().filter_map(|line| line.split_once("Diff in ")?.1.split_whitespace().next());
-        let places: BTreeSet<&str> = places.map(|place| place.strip_prefix(&root).unwrap_or(place)).collect();
-        if places.is_empty() {
+        let mut files: BTreeSet<&str> = BTreeSet::new();
+        for line in outcome.stdout.lines() {
+            let Some((_, difference)) = line.split_once("Diff in ") else { continue };
+            let Some(file) = difference.split_whitespace().next() else { continue };
+            files.insert(file.strip_prefix(&root).unwrap_or(file));
+        }
+        if files.is_empty() {
             self.fail_told("fmt", "workspace", "failed without naming a file", &outcome.stderr);
         }
-        for place in places {
-            self.fail("fmt", place, "is not formatted");
+        for file in files {
+            self.fail("fmt", file, "is not formatted");
         }
     }
 
     /// The workspace, whose tests turn every feature of `crates/fuzz` on, and that crate without one, as a fuzz wrapper
     /// that reaches no backend builds it.
     fn step_clippy(&mut self) {
-        for (subject, selection) in
-            [("workspace", "--workspace --all-targets"), ("crates/fuzz", "--package fuzz --lib")]
-        {
-            let command = format!("clippy {selection} --message-format short -- -D warnings");
-            let outcome = self.cargo(&command.split(' ').collect::<Vec<_>>());
-            if outcome.succeeded() {
-                continue;
-            }
-            let findings: Vec<(&str, &str)> = outcome.stderr.lines().filter_map(clippy_finding_parse).collect();
-            if findings.is_empty() {
-                self.fail_told("clippy", subject, "failed without a finding", &outcome.stderr);
-            }
-            for (location, message) in findings {
-                self.fail("clippy", location, message);
-            }
+        self.clippy_run("workspace", &["--workspace", "--all-targets"]);
+        self.clippy_run("crates/fuzz", &["--package", "fuzz", "--lib"]);
+    }
+
+    fn clippy_run(&mut self, subject: &str, selection: &[&str]) {
+        let options = ["--message-format", "short", "--", "-D", "warnings"];
+        let outcome = self.cargo(&[&["clippy"], selection, &options].concat());
+        if outcome.succeeded() {
+            return;
+        }
+        let findings: Vec<(&str, &str)> = outcome.stderr.lines().filter_map(clippy_finding_parse).collect();
+        if findings.is_empty() {
+            self.fail_told("clippy", subject, "failed without a finding", &outcome.stderr);
+        }
+        for (location, message) in findings {
+            self.fail("clippy", location, message);
         }
     }
 
     /// Builds `nya` and exports the path cargo says it built, wherever its target directory is, as `NYA_BIN`.
     fn step_build(&mut self, release: bool) {
-        let (step, flag) = if release { ("build-release", "--release ") } else { ("build-debug", "") };
-        let command = format!("build {flag}--package nya --bin nya");
-        let arguments: Vec<&str> = command.split(' ').chain(["--message-format", "json-render-diagnostics"]).collect();
-        let outcome = self.cargo(&arguments);
+        let step = if release { "build-release" } else { "build-debug" };
+        let build = [&["build"], release_flags(release), &["--package", "nya", "--bin", "nya"]].concat();
+        let outcome = self.cargo(&[build.as_slice(), &["--message-format", "json-render-diagnostics"]].concat());
         if !outcome.succeeded() {
-            return self.fail_told(step, "crates/nya", format!("cargo {command} failed"), &outcome.stderr);
+            let message = format!("cargo {} failed", build.join(" "));
+            return self.fail_told(step, "crates/nya", message, &outcome.stderr);
         }
         match executable_built(&outcome.stdout) {
             Some(nya) => self.environment_set("NYA_BIN", &nya),
@@ -858,10 +965,11 @@ impl Ci {
         if !self.root.join(NYA_SIM_PATH).exists() {
             return self.print("ci: skip nya-sim");
         }
-        let command = "build --release --package cli --features simulation --bin nya-sim";
-        let outcome = self.cargo(&command.split(' ').collect::<Vec<_>>());
+        let build = ["build", "--release", "--package", "cli", "--features", "simulation", "--bin", "nya-sim"];
+        let outcome = self.cargo(&build);
         if !outcome.succeeded() {
-            self.fail_told("nya-sim", NYA_SIM_PATH, format!("cargo {command} failed"), &outcome.stderr);
+            let message = format!("cargo {} failed", build.join(" "));
+            self.fail_told("nya-sim", NYA_SIM_PATH, message, &outcome.stderr);
         }
     }
 
@@ -895,8 +1003,8 @@ impl Ci {
             return;
         }
         let printed = format!("{}\n{}", outcome.stdout, outcome.stderr);
-        let checks = printed.lines().filter_map(|line| line.strip_prefix("FAIL "));
-        let checks: Vec<&str> = checks.filter(|check| !nvim_total_is(check)).collect();
+        let failed = printed.lines().filter_map(|line| line.strip_prefix("FAIL "));
+        let checks: Vec<&str> = failed.filter(|check| !nvim_total_is(check)).collect();
         if checks.is_empty() {
             let code = outcome.code.map_or_else(|| "by a signal".to_owned(), |code| code.to_string());
             self.fail("nvim", NVIM_TEST_PATH, format!("exit {code}: {}", reason_last(&printed)));
@@ -906,8 +1014,8 @@ impl Ci {
         }
     }
 
-    /// The lines under `paths` matching `rg`'s `pattern`, as `(<path>:<line>, <text>)`.
-    fn search(&mut self, step: &str, pattern: &str, paths: &[&str]) -> Vec<(String, String)> {
+    /// The lines under `paths` that match `rg`'s `pattern`.
+    fn search(&mut self, step: &str, pattern: &str, paths: &[&str]) -> Vec<FoundLine> {
         let shown = ["--line-number", "--no-heading", "--with-filename", "--sort", "path"];
         let options = [shown.as_slice(), &["--glob", THIRD_PARTY_GLOB, pattern]].concat();
         let outcome = self.output("rg", &[options.as_slice(), paths].concat());
@@ -918,34 +1026,30 @@ impl Ci {
             self.fail(step, paths[0], format!("rg failed: {reason}"));
             return Vec::new();
         }
-        let found = outcome.stdout.lines().filter_map(|line| {
-            let (path, rest) = line.split_once(':')?;
-            let (number, text) = rest.split_once(':')?;
-            Some((format!("{path}:{number}"), text.to_owned()))
-        });
-        found.collect()
+        outcome.stdout.lines().filter_map(found_line_parse).collect()
     }
 
     /// The honesty check of Development a search decides: no `harness::not_supported` call under `crates/` or in a
     /// listed gate test's file names a passed phase. A test of the mechanism itself lives in neither, so it never trips
     /// it.
     fn step_honesty(&mut self, current: usize, tests: &[GateTest]) {
-        let files: BTreeSet<&str> = tests.iter().filter_map(|test| test.id.split("::").next()).collect();
-        let files = files.into_iter().filter(|path| self.root.join(path).exists());
-        let paths: Vec<&str> = ["crates"].into_iter().chain(files).collect();
-        for (place, text) in self.search("honesty", NOT_SUPPORTED_PATTERN, &paths) {
-            for (phase, _) in text.split("not_supported(\"").skip(1).filter_map(|rest| rest.split_once("\")")) {
+        let test_files: BTreeSet<&str> = tests.iter().filter_map(|test| test.id.split("::").next()).collect();
+        let mut paths = vec!["crates"];
+        paths.extend(test_files.into_iter().filter(|path| self.root.join(path).exists()));
+        for found in self.search("honesty", NOT_SUPPORTED_PATTERN, &paths) {
+            for call in found.text.split("not_supported(\"").skip(1) {
+                let Some((phase, _)) = call.split_once("\")") else { continue };
                 if phase_index(phase) < Some(current) {
-                    self.fail("honesty", &place, format!("calls not_supported for {phase}, which has passed"));
+                    self.fail("honesty", &found.place, format!("calls not_supported for {phase}, which has passed"));
                 }
             }
         }
     }
 
     fn step_markers(&mut self, temporaries: &BTreeMap<String, String>) {
-        for (place, text) in self.search("markers", MARKER_PATTERN, MARKER_ROOTS) {
-            if let Some(message) = marker_problem(&text, temporaries) {
-                self.fail("markers", &place, message);
+        for found in self.search("markers", MARKER_PATTERN, MARKER_ROOTS) {
+            if let Some(message) = marker_problem(&found.text, temporaries) {
+                self.fail("markers", &found.place, message);
             }
         }
     }
@@ -958,27 +1062,25 @@ impl Ci {
             self.fail("tools", probe.name, format!("is not in [tools] of {BUDGETS_PATH}"));
         }
         for (name, required) in tools {
-            let Some(probe) = TOOL_PROBES.iter().find(|probe| probe.name == name) else {
-                self.fail("tools", name, "has no version probe in ci");
-                continue;
-            };
-            let mut program = PathBuf::from(probe.command[0]);
-            if let Some(prefix) = probe.prefix {
-                let Some(directory) = std::env::var_os(prefix).filter(|directory| !directory.is_empty()) else {
-                    self.fail("tools", name, format!("{prefix} unset"));
-                    continue;
-                };
-                program = Path::new(&directory).join(program);
-            }
-            let outcome = self.output(program, &probe.command[1..]);
-            let mut printed = outcome.stdout.lines().chain(outcome.stderr.lines());
-            let found = printed.find_map(|line| version_after(line, probe.before));
-            let found = if outcome.started { found.unwrap_or("none") } else { "none" };
-            let required = required.as_str().unwrap_or_default();
-            if found != required {
-                self.fail("tools", name, format!("{found} found, {required} required"));
+            if let Err(message) = self.tool_check(name, required.as_str().unwrap_or_default()) {
+                self.fail("tools", name, message);
             }
         }
+    }
+
+    /// Whether the tool on this machine is the version required, or else what is wrong.
+    fn tool_check(&self, name: &str, required: &str) -> Result<(), String> {
+        let probe = TOOL_PROBES.iter().find(|probe| probe.name == name).ok_or("has no version probe in ci")?;
+        let mut program = PathBuf::from(probe.command[0]);
+        if let Some(prefix) = probe.prefix {
+            let directory = std::env::var_os(prefix).filter(|directory| !directory.is_empty());
+            let directory = directory.ok_or_else(|| format!("{prefix} unset"))?;
+            program = Path::new(&directory).join(program);
+        }
+        let outcome = self.output(program, &probe.command[1..]);
+        let found = if outcome.started { version_find(&outcome, probe.before) } else { None };
+        let found = found.unwrap_or("none");
+        if found == required { Ok(()) } else { Err(format!("{found} found, {required} required")) }
     }
 
     /// `full`'s wall-time clauses hold only on the idle reference machine of `benches/budgets.toml`: its CPU, and no
@@ -990,47 +1092,49 @@ impl Ci {
             return self.fail("reference", BUDGETS_PATH, "[reference_machine] has no cpu");
         };
         let model = cpu.split(',').next().unwrap_or_default().trim();
+        match self.reference_problem(model) {
+            None => self.environment_set("NYA_REFERENCE", "1"),
+            Some(problem) => {
+                self.print(&format!("ci: skip reference {problem}, so the wall-time clauses do not run"));
+            }
+        }
+    }
+
+    /// Why this machine is not the idle one whose CPU is `model`.
+    fn reference_problem(&self, model: &str) -> Option<String> {
         let information = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let host = information.lines().find(|line| line.starts_with("model name")).unwrap_or_default();
         let host = host.rsplit(':').next().unwrap_or_default().trim();
-        let reason = if !host.starts_with(model) {
-            format!("{host} is not {model}")
-        } else {
-            match self.fence_jobs_other() {
-                None => "cannot list fence jobs".to_owned(),
-                Some(0) => return self.environment_set("NYA_REFERENCE", "1"),
-                Some(others) => format!("{others} other fence jobs run"),
-            }
-        };
-        self.print(&format!("ci: skip reference {reason}, so the wall-time clauses do not run"));
+        if !host.starts_with(model) {
+            return Some(format!("{host} is not {model}"));
+        }
+        match self.fence_jobs_other() {
+            None => Some("cannot list fence jobs".to_owned()),
+            Some(0) => None,
+            Some(others) => Some(format!("{others} other fence jobs run")),
+        }
     }
 
     /// The `fence` jobs running beside this run: the scopes `fence` starts, whose command begins `choom -n 1000`, but
     /// the ones this run's own process chain sits in; `None` when they cannot be listed.
     fn fence_jobs_other(&self) -> Option<usize> {
-        let mut own = BTreeSet::new();
-        let mut process: u32 = std::process::id();
-        while process > 1 {
-            let groups = fs::read_to_string(format!("/proc/{process}/cgroup")).ok()?;
-            own.extend(groups.lines().next().and_then(|line| line.rsplit('/').next()).map(str::to_owned));
-            // `<pid> (<name>) <state> <ppid> ...`, the name free to hold spaces and parentheses.
-            let status = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
-            process = status.rsplit_once(") ")?.1.split(' ').nth(1)?.parse().ok()?;
+        let own_units = own_units_list()?;
+        let list = ["--user", "list-units", "--type=scope", "--state=running", "--no-legend", "--plain", "run-*"];
+        let listed = self.output("systemctl", &list);
+        if !listed.succeeded() {
+            return None;
         }
-        let command = "--user list-units --type=scope --state=running --no-legend --plain run-*";
-        let units = self.output("systemctl", &command.split(' ').collect::<Vec<_>>());
-        let others = units.stdout.lines().filter(|line| {
-            line.contains("choom -n 1000 ") && line.split_whitespace().next().is_some_and(|unit| !own.contains(unit))
-        });
-        units.succeeded().then(|| others.count())
+        let jobs = listed.stdout.lines().filter(|line| line.contains("choom -n 1000 "));
+        let units = jobs.filter_map(|line| line.split_whitespace().next());
+        Some(units.filter(|unit| !own_units.contains(*unit)).count())
     }
 
     /// The days remaining of the phase's timebox. At twice the timebox the phase stops for a dated decision that cuts,
     /// splits or extends it, and the run fails until the header's `timebox_decision` is dated on or after that day.
     fn step_days(&mut self, phase: &str, header: &BTreeMap<String, String>, today: &str) {
-        let started = header.get("started").and_then(|day| day_parse(day));
+        let header_day = |key: &str| header.get(key).and_then(|day| day_parse(day));
         let timebox = header.get("timebox_days").and_then(|days| days.parse::<i64>().ok());
-        let (Some(started), Some(timebox), Some(today)) = (started, timebox, day_parse(today)) else {
+        let (Some(started), Some(timebox), Some(today)) = (header_day("started"), timebox, day_parse(today)) else {
             return self.fail("timebox", TODO_PATH, "its header's started or timebox_days, or `date`, does not read");
         };
         let elapsed = today - started;
@@ -1038,15 +1142,16 @@ impl Ci {
         let designer = header.get("designer_days").map_or("0", String::as_str);
         self.print(&format!("ci: {phase} days remaining {remaining} of {timebox}, designer days {designer}"));
         let stop = started + 2 * timebox;
-        let decided = header.get("timebox_decision").and_then(|day| day_parse(day)).is_some_and(|day| day >= stop);
-        if today >= stop && !decided {
-            let message = format!(
-                "{phase} ran {elapsed} days, twice its timebox, and needs `timebox_decision:` dated {} or later, \
-                 cutting, splitting or extending it",
-                day_format(stop)
-            );
-            self.fail("timebox", TODO_PATH, message);
+        let decided = header_day("timebox_decision").is_some_and(|day| day >= stop);
+        if today < stop || decided {
+            return;
         }
+        let message = format!(
+            "{phase} ran {elapsed} days, twice its timebox, and needs `timebox_decision:` dated {} or later, \
+             cutting, splitting or extending it",
+            day_format(stop)
+        );
+        self.fail("timebox", TODO_PATH, message);
     }
 }
 
@@ -1074,6 +1179,39 @@ fn gate_tests(targets: &[TestTarget], listed: &[ListedTest]) -> Vec<GateTest> {
     listed.iter().filter_map(gate_test).collect()
 }
 
+/// The arguments that have cargo run every test of the run's targets but the listed ones.
+fn unlisted_arguments<'a>(run: &'a TestRun) -> Vec<&'a str> {
+    let mut arguments = vec!["test", "--no-fail-fast", "--config", TARGET_RUNNER];
+    arguments.extend(release_flags(run.release));
+    if run.units {
+        arguments.extend(["--workspace", "--lib", "--bins"]);
+    } else {
+        arguments.extend(["--package", TESTS_PACKAGE]);
+    }
+    for target in &run.targets {
+        arguments.extend(["--test", &target.name]);
+    }
+    arguments.extend(["--", "--exact"]);
+    for test in run.listed.iter().chain(run.skipped) {
+        arguments.extend(["--skip", &test.function.name]);
+    }
+    arguments
+}
+
+/// Fails each target of the run that never started, and each that started and printed no summary line: it ended early,
+/// whatever its exit code, and what it had left to run is not run.
+fn targets_unfinished_push(run: &TestRun, started: &[StartedTarget], failures: &mut Failures) {
+    for target in &run.targets {
+        if !started.iter().any(|started| started.package == TESTS_PACKAGE && started.name == target.name) {
+            failures.push(run.step, format!("{TESTS_PACKAGE} {}", target.name), "was not run");
+        }
+    }
+    for target in started.iter().filter(|target| !target.ended) {
+        let message = "ended without results, so some of its unlisted tests did not run";
+        failures.push(run.step, format!("{} {}", target.package, target.name), message);
+    }
+}
+
 /// libtest's `test <name> ... ok` or `... FAILED`: the name and whether it passed.
 fn result_line_parse(line: &str) -> Option<(&str, bool)> {
     let (name, result) = line.strip_prefix("test ")?.split_once(" ... ")?;
@@ -1088,21 +1226,64 @@ fn result_line_parse(line: &str) -> Option<(&str, bool)> {
 /// A short-format compiler message, `<file>:<line>:<column>: error[E0277]: <message>`, its code optional: the location
 /// and the message.
 fn clippy_finding_parse(line: &str) -> Option<(&str, &str)> {
-    let (location, rest) = line.split_once(": ")?;
-    let mut parts = location.rsplitn(3, ':');
-    let (column, row, file) = (parts.next()?, parts.next()?, parts.next()?);
-    let (level, message) = rest.split_once(": ")?;
-    let placed = [column, row].iter().all(|part| part.parse::<u32>().is_ok()) && !file.contains([' ', ':']);
-    let level = level.split('[').next()?;
-    (placed && matches!(level, "error" | "warning")).then_some((location, message))
+    let (location, finding) = line.split_once(": ")?;
+    let (file_and_row, column) = location.rsplit_once(':')?;
+    let (file, row) = file_and_row.rsplit_once(':')?;
+    let is_number = |text: &str| text.parse::<u32>().is_ok();
+    if file.contains([' ', ':']) || !is_number(row) || !is_number(column) {
+        return None;
+    }
+    let (level_and_code, message) = finding.split_once(": ")?;
+    let level = level_and_code.split('[').next()?;
+    matches!(level, "error" | "warning").then_some((location, message))
+}
+
+/// A line of `rg`, `<path>:<line>:<text>`.
+fn found_line_parse(line: &str) -> Option<FoundLine> {
+    let (path, rest) = line.split_once(':')?;
+    let (number, text) = rest.split_once(':')?;
+    Some(FoundLine { place: format!("{path}:{number}"), text: text.to_owned() })
+}
+
+/// The version after `before` in what a tool printed.
+fn version_find<'a>(outcome: &'a Outcome, before: &str) -> Option<&'a str> {
+    let mut printed = outcome.stdout.lines().chain(outcome.stderr.lines());
+    printed.find_map(|line| version_after(line, before))
+}
+
+/// The version that stands after `before` in a line, up to a space or a `/`.
+fn version_after<'line>(line: &'line str, before: &str) -> Option<&'line str> {
+    let (_, version) = line.split_once(before)?;
+    version.trim_start().split(|character: char| character.is_whitespace() || character == '/').next()
+}
+
+/// The systemd units this process and those above it sit in; `None` when `/proc` does not say.
+fn own_units_list() -> Option<BTreeSet<String>> {
+    let mut units = BTreeSet::new();
+    let mut process: u32 = std::process::id();
+    while process > 1 {
+        let groups = fs::read_to_string(format!("/proc/{process}/cgroup")).ok()?;
+        let unit = groups.lines().next().and_then(|line| line.rsplit('/').next());
+        units.extend(unit.map(str::to_owned));
+        // `<pid> (<name>) <state> <ppid> ...`, the name free to hold spaces and parentheses.
+        let status = fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+        let (_, after_name) = status.rsplit_once(") ")?;
+        process = after_name.split(' ').nth(1)?.parse().ok()?;
+    }
+    Some(units)
 }
 
 /// The last executable cargo's JSON messages name.
 fn executable_built(stdout: &str) -> Option<String> {
-    let messages = stdout.lines().rev().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
-    messages
-        .filter(|message| message["reason"] == "compiler-artifact")
-        .find_map(|message| message["executable"].as_str().map(str::to_owned))
+    for line in stdout.lines().rev() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if message["reason"] == "compiler-artifact"
+            && let Some(executable) = message["executable"].as_str()
+        {
+            return Some(executable.to_owned());
+        }
+    }
+    None
 }
 
 /// How many of a command's last lines a failure shows, and how many characters of each.
@@ -1112,10 +1293,14 @@ const STDERR_LINE_LENGTH_MAX: usize = 300;
 /// The last lines a failed command wrote to standard error that say something, each marked as `step`'s, so that none
 /// reads as a failure of its own.
 pub fn stderr_lines_last(step: &str, stderr: &str) -> Vec<String> {
-    let lines: Vec<&str> = stderr.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
-    let last = lines[lines.len().saturating_sub(STDERR_LINES_MAX)..].iter();
-    last.map(|line| format!("ci: stderr {step}: {}", line.chars().take(STDERR_LINE_LENGTH_MAX).collect::<String>()))
-        .collect()
+    let written: Vec<&str> = stderr.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
+    let last = &written[written.len().saturating_sub(STDERR_LINES_MAX)..];
+    let mut marked = Vec::new();
+    for line in last {
+        let shown: String = line.chars().take(STDERR_LINE_LENGTH_MAX).collect();
+        marked.push(format!("ci: stderr {step}: {shown}"));
+    }
+    marked
 }
 
 /// The last line that says something, for a command that failed without a finding of its own.
@@ -1130,20 +1315,33 @@ fn nvim_total_is(check: &str) -> bool {
 
 /// The rows of PROJECT_SPEC's temporaries table whose phase has not passed or come, each name with its phase.
 fn temporaries_allowed(specification: &str, current: usize) -> BTreeMap<String, String> {
-    let row = |line: &str| {
+    let mut allowed = BTreeMap::new();
+    for line in specification.lines().filter(|line| line.starts_with("| `")) {
         let cells = cells_split(line);
-        let name = cells.first()?.strip_prefix('`')?.strip_suffix('`')?;
-        let phase = cells.get(1)?;
-        let named = name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
-        (named && phase_index(phase) > Some(current)).then(|| (name.to_owned(), phase.clone()))
-    };
-    specification.lines().filter(|line| line.starts_with("| `")).filter_map(row).collect()
+        let [name, phase, ..] = cells.as_slice() else { continue };
+        let Some(name) = name.strip_prefix('`').and_then(|name| name.strip_suffix('`')) else { continue };
+        let is_marker_name = name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
+        if is_marker_name && phase_index(phase) > Some(current) {
+            allowed.insert(name.to_owned(), phase.clone());
+        }
+    }
+    allowed
 }
 
-/// The version that stands after `before` in a line, up to a space or a `/`.
-fn version_after<'line>(line: &'line str, before: &str) -> Option<&'line str> {
-    let (_, version) = line.split_once(before)?;
-    version.trim_start().split(|character: char| character.is_whitespace() || character == '/').next()
+/// A `temporary(<name>): until P<n>` marker.
+struct TemporaryMarker<'a> {
+    name: &'a str,
+    phase: &'a str,
+}
+
+/// The first well-formed marker of the line.
+fn temporary_marker_parse(line: &str) -> Option<TemporaryMarker<'_>> {
+    line.split(TEMPORARY).skip(1).find_map(|rest| {
+        let (name, after) = rest.split_once(')')?;
+        let until = after.strip_prefix(": until ")?;
+        let phase = until.split(|character: char| !character.is_ascii_alphanumeric()).next()?;
+        phase_index(phase).is_some().then_some(TemporaryMarker { name, phase })
+    })
 }
 
 /// Why a line `MARKER_PATTERN` matched fails; `None` for a temporary its open row allows and for a line whose only
@@ -1153,25 +1351,21 @@ fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<
     if line.contains(IGNORED) {
         return Some("an ignored test".to_owned());
     }
-    let marked = line.split(TEMPORARY).skip(1).find_map(|rest| {
-        let (name, rest) = rest.split_once(')')?;
-        let phase =
-            rest.strip_prefix(": until ")?.split(|character: char| !character.is_ascii_alphanumeric()).next()?;
-        phase_index(phase).map(|_| (name, phase))
-    });
-    let Some((name, phase)) = marked else {
-        if names(&line, "temporary") && line.contains(TEMPORARY) {
-            return Some(format!("a temporary marker is `// {TEMPORARY}<name>): until P<n>`"));
-        }
-        let marker = MARKERS.iter().any(|marker| names(&line, marker));
-        let [first, second, third, last] = MARKERS;
-        return marker.then(|| format!("a {first}, {second}, {third} or {last} marker"));
-    };
-    match temporaries.get(name) {
-        None => Some(format!("{TEMPORARY}{name}) has no open row in the temporaries table")),
-        Some(row) if row != phase => Some(format!("{TEMPORARY}{name}) is removed at {row}")),
-        Some(_) => None,
+    if let Some(TemporaryMarker { name, phase }) = temporary_marker_parse(&line) {
+        return match temporaries.get(name) {
+            None => Some(format!("{TEMPORARY}{name}) has no open row in the temporaries table")),
+            Some(row) if row != phase => Some(format!("{TEMPORARY}{name}) is removed at {row}")),
+            Some(_) => None,
+        };
     }
+    if names(&line, "temporary") && line.contains(TEMPORARY) {
+        return Some(format!("a temporary marker is `// {TEMPORARY}<name>): until P<n>`"));
+    }
+    if MARKERS.iter().any(|marker| names(&line, marker)) {
+        let [first, second, third, last] = MARKERS;
+        return Some(format!("a {first}, {second}, {third} or {last} marker"));
+    }
+    None
 }
 
 /// The days from 1970-01-01 to a `YYYY-MM-DD` of the Gregorian calendar.
@@ -1189,10 +1383,12 @@ fn day_parse(text: &str) -> Option<i64> {
 
 /// The `YYYY-MM-DD` of a day from 1970-01-01 on.
 fn day_format(day: i64) -> String {
-    let started = |year: i64, month: i64| day_parse(&format!("{year:04}-{month:02}-01")).filter(|first| *first <= day);
-    let year = (1970..=1970 + day / 365).rev().find(|year| started(*year, 1).is_some()).unwrap_or(1970);
-    let (month, first) = (1..=12).rev().find_map(|month| Some((month, started(year, month)?))).unwrap_or((1, day));
-    format!("{year:04}-{month:02}-{:02}", day - first + 1)
+    let first_of = |year: i64, month: i64| day_parse(&format!("{year:04}-{month:02}-01"));
+    let has_begun = |year: i64, month: i64| first_of(year, month).is_some_and(|first| first <= day);
+    let year = (1970..=1970 + day / 365).rev().find(|year| has_begun(*year, 1)).unwrap_or(1970);
+    let month = (1..=12).rev().find(|month| has_begun(year, *month)).unwrap_or(1);
+    let day_of_month = day - first_of(year, month).unwrap_or(day) + 1;
+    format!("{year:04}-{month:02}-{day_of_month:02}")
 }
 
 #[cfg(test)]
