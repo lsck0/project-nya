@@ -123,13 +123,8 @@ corpus waits for the question on where its table is printed, Questions.
 - The phases of the gate tests and golden cases of R-408 and R-177, and of the golden cases of R-035, R-036 and R-060,
   in `tests/requirements.toml` and in `benches/budgets.toml`'s `[gate.P5.tests]` and `[gate.P6.tests]`, follow the
   Phases table in the change that lands them: the last three P5, the text writer and the refusal of a secret P6.
-- Four gate tests of P5 need what P6 brings, so P5's gate cannot pass with them as they stand:
-  `r036_question_mark_on_a_result_drops_the_error_and_returns_none` and
-  `r036_bang_or_question_mark_on_a_failure_in_a_constant_initializer_fails_the_build` use `?`;
-  `r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does` needs the coverage check,
-  R-046 and R-276, and tuples, R-213; `r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero` uses a
-  tuple type. Before P5, the Phases table splits R-036 and R-060 into a part at P5 and a rest at P6, and these four go
-  with the rest.
+- P5's row closes parts of R-046, R-120, R-211, R-212, R-236 and R-253, which list no P5 test yet. They are written with
+  P5's gate tests, before its first item, or `cargo xtask trace` fails once P5 is the current phase.
 - Golden cases that the eleven decisions of 2026-12-23 name and that join `tests/golden/language.md` in the change that
   lands what they show. With the binder, R-304, P8: `s22_r304_bound_struct_fields_default_to_zero` and
   `s22_r304_bound_union_field_has_no_default_error`. With the shader backend, R-092, P10: `s31_texture_load_on_the_cpu`,

@@ -423,8 +423,8 @@ tests = [
     { test = "tests/frontend/check.rs::r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not", phase = "P5" },
     { test = "tests/frontend/check.rs::r060_return_break_and_continue_are_noreturn_values", phase = "P5" },
     { test = "tests/frontend/check.rs::r060_a_call_returning_noreturn_ends_its_path_for_initialization", phase = "P5" },
-    { test = "tests/frontend/check.rs::r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero", phase = "P5" },
-    { test = "tests/frontend/check.rs::r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does", phase = "P5" },
+    { test = "tests/frontend/check.rs::r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero", phase = "P6" },
+    { test = "tests/frontend/check.rs::r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does", phase = "P6" },
 ]
 
 [R-061]
