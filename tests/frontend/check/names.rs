@@ -331,7 +331,7 @@ fn a_local_may_take_a_name_of_the_prelude() {
         "const f := fn() -> u8 { let mut void: u8 = 1; void = 2; return void; };",
         "const f := fn(PRECEDENCE: u8) -> u8 { return PRECEDENCE; };",
         "const f := fn() -> String { { let String: u8 = 1; } let text: String = \"x\"; return text; };",
-        "const f := fn() -> u8 {\n    let String: u8 = 1;\n    const g := fn() -> String { return \"x\"; };\n    \
+        "const f := fn() -> u8 {\n    let String: u8 = 1;\n    const g := fn() -> u8 { let text: String = \"x\"; return 2; };\n    \
          return String;\n};",
     ];
     for text in clean {
@@ -369,6 +369,49 @@ fn a_local_with_a_prelude_s_name_is_what_its_block_names() {
     }
     let typed = "scope main;\nconst f := fn() {\n    let String: u8 = 1;\n    const other: u8 = String;\n};\n";
     assert_eq!(errors(typed), [("N0017".to_owned(), 4)]);
+}
+
+/// A constant of a body is checked on its own, and still every name it writes outside a function's body means the local.
+#[test]
+fn a_body_constant_s_type_signature_and_value_see_the_locals_of_the_block() {
+    let forms = [
+        "const other: NAME = \"x\";",
+        "const other: NAME = 1;",
+        "const other: *NAME = 1;",
+        "const other := struct { s: NAME; };",
+        "const other := struct { s: *NAME; };",
+        "const other := struct { s: fn(NAME) -> u8; };",
+        "const other := union { a: NAME; };",
+        "const other := fn() -> NAME { return 1; };",
+        "const other := fn(value: NAME) { };",
+        "const other := fn(value: fn() -> NAME) { };",
+        "const other := NAME;",
+        "const other := NAME.x;",
+        "const other: u8 = NAME.x;",
+        "const other: NAME.x = 1;",
+        "const .{ other } := NAME;",
+    ];
+    for name in ["String", "size"] {
+        for form in forms {
+            let line = form.replace("NAME", name);
+            for source in [
+                format!("scope main;\nconst f := fn() {{\n    let {name}: u8 = 1;\n    {line}\n}};\n"),
+                format!("scope main;\nconst f := fn(\n    {name}: u8) {{\n    {{ {line} }}\n}};\n"),
+            ] {
+                let wanted = vec![(4, name.to_owned()), (3, name.to_owned())];
+                assert_eq!(one_error(&source), ("N0017".to_owned(), wanted), "{line}");
+            }
+        }
+    }
+    // Each place that names the local is an error, and the constant's own check, which knows no local, says nothing.
+    let source = "scope main;\nconst f := fn(String: u8) {\n    const P := struct {\n        a: String;\n        \
+        b: missing;\n        c: String;\n    };\n};\n";
+    let wanted = [("N0017", 4), ("N0017", 6)].map(|(code, line)| (code.to_owned(), line));
+    assert_eq!(errors(source), wanted);
+    // Out of the local's block, and in a file, the name is the prelude's.
+    let clean = "scope main;\nconst P := struct { s: String; };\nconst f := fn() {\n    { let String: u8 = 1; }\n    \
+        const other: String = \"x\";\n};\n";
+    assert_eq!(errors(clean), []);
 }
 
 #[test]

@@ -628,6 +628,8 @@ pub struct CheckedBody {
     pub integers: Vec<u128>,
     pub text: Vec<u8>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The constants of the body that name a local, R-210, which this body's diagnostics say in place of their own.
+    pub refused: Vec<Declaration>,
 }
 
 impl CheckedBody {

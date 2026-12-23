@@ -13,7 +13,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -800,10 +800,16 @@ impl Database {
         if check::file_broken(self, file) {
             return Vec::new();
         }
+        let mut refused: BTreeSet<u32> = BTreeSet::new();
         let mut diagnostics: Vec<Diagnostic> = self
             .declarations(file)
             .into_iter()
-            .flat_map(|declaration| self.declaration_diagnostics(declaration))
+            .flat_map(|declaration| {
+                // A body comes before its constants, so what refuses one is known when its own check is asked for.
+                refused.extend(self.body_check(declaration).refused.iter().copied().map(declaration_index));
+                let is_refused = !refused.is_empty() && refused.contains(&declaration_index(declaration));
+                if is_refused { Vec::new() } else { self.declaration_diagnostics(declaration) }
+            })
             .collect();
         let named_twice = self.asked(|database| scope_diagnostics(database, file));
         diagnostics.extend(named_twice.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));

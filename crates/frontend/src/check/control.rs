@@ -321,7 +321,7 @@ impl<'checker> BodyChecker<'checker> {
                     _ => Some(statement),
                 };
                 if let Some(item) = item {
-                    self.constant_locals_check(item);
+                    self.constant_locals_check(statement, item);
                 }
                 None
             }

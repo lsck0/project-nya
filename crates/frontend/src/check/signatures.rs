@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::integers::{number_literal, number_problem_describe, string_problem_text};
-use super::names::{Bound, Found, Scope, local_named, name_find, path_names, path_walk, target_walk};
+use super::names::{Bound, Found, Scope, local_named, local_type_error, path_names, path_walk, target_walk};
 use super::scopes::import_scope;
 use super::{
     C_LIBRARY, Db, Type, TypeKey, View, binding_spans, declaration_kind, declaration_table, file_is_std, marks,
@@ -290,9 +290,7 @@ impl SignatureReader<'_> {
                 let Some(names) = path_names(view, node) else { harness::not_supported("P1a") };
                 let (first, span) = names[0];
                 if let Some(bound) = local_named(self.db, self.scope, self.locals, first) {
-                    let message = format!("`{first}` is a local, no type");
-                    let error = Diagnostic::error(Code::KindWrong, message).with_primary(span, "a type goes here");
-                    self.diagnostics.push(error.with_secondary(bound.span, "bound here"));
+                    self.diagnostics.push(local_type_error(bound, span));
                     return Type::ERROR;
                 }
                 match self.path_find(&names, "type") {
@@ -395,21 +393,8 @@ impl SignatureReader<'_> {
         None
     }
 
-    /// Whether a constant of a body starts from a name nothing declares, which the check of that body reports, since it
-    /// knows whether the name is a local.
-    fn body_reports(&self, declaration: Declaration, path: &[(&str, Span)]) -> bool {
-        declaration.owner(self.db).is_some()
-            && path
-                .first()
-                .is_some_and(|(name, _)| name_find(self.db, self.scope, name) == Found::Nothing { silent: false })
-    }
-
     /// An alias, its path checked to its end, so its uses need not report what it names, R-380.
     fn alias_read(&mut self, declaration: Declaration, node: NodeIndex) -> SignatureKind {
-        let path = self.view.slot(node, 2).and_then(|value| path_names(&self.view, value));
-        if path.is_some_and(|path| self.body_reports(declaration, &path)) {
-            return SignatureKind::Error;
-        }
         let names = declaration_table(self.db, declaration);
         let entry = names.entry(declaration_name(self.db, declaration), declaration);
         let Some((entry, spans)) = entry.zip(binding_spans(self.db, &self.view, node, declaration)) else {
@@ -445,9 +430,6 @@ impl SignatureReader<'_> {
         declared: NodeIndex,
     ) -> SignatureKind {
         let declared = self.type_read(declared);
-        if self.body_reports(declaration, names) {
-            return SignatureKind::Error;
-        }
         let Some(found) = self.path_find(names, "constant") else { return SignatureKind::Error };
         let (name, span) = names[names.len() - 1];
         if let Some(error) = found.missing(self.db, "constant", name, span) {
