@@ -26,6 +26,14 @@ pub fn not_supported(phase: &'static str) -> ! {
     std::panic::panic_any(NotSupported(phase))
 }
 
+/// Runs `work` and returns the phase it stopped at when it reached `not_supported`; any other panic goes on.
+pub fn not_supported_catch<Output>(work: impl FnOnce() -> Output) -> Result<Output, NotSupported> {
+    panic_catch(work).map_err(|caught| match caught {
+        Caught::NotSupported(phase) => phase,
+        Caught::Panic(record) => panic_resume(record),
+    })
+}
+
 /// What a crash report records about the run.
 #[derive(Clone)]
 pub struct CrashContext {

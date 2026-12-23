@@ -7117,3 +7117,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   refused, since clang passes each otherwise than a record of the same layout without it on some target. Rejected:
   parsing generated C text (a second writer of C, with names to escape), and LLVM's own ABI library (it does not cover
   every target of R-012 in the pinned release, R-303).
+- 2026-12-23, `nya fix` where a later phase stops the program, decided by the agent under the principles of R-141 (an
+  edit is `certain` where the fix is certain). Amends the `nya fix` entry of 2026-12-23, whose "a run that fails leaves
+  the files as they were" now excepts this stop: most of `std` waits for a phase still, and an old spelling, as a
+  pattern's `=` for `as`, has to be movable in it today.
+  - A program that does not load or check for want of a later phase has its named file fixed alone, by the certain edits
+    of its own diagnostics, those its text decides without an import: syntax and a pattern's new names, R-212. No other
+    file is touched, and the rounds, the file that goes back when an edit gives it more syntax errors and the write that
+    is whole or not at all stay as they are.
+  - The run says on standard error which file it changed, then names the phase, and exits 2 as it did. Its summary
+    counts `changed` and `edits`. Nothing is said of the rest of the program, which was not checked.
+  - Every phase that lands leaves fewer programs to stop, so the exception ends by itself. Rejected: an option for it (a
+    second way to run one command, needed only until the phases are in), and exit 0 or 1 (either claims a program that
+    was checked).

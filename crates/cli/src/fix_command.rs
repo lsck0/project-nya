@@ -13,8 +13,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, LineIndex, Severity, SourceView, Span};
 use frontend::loader::{self, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY};
+use harness::crash::{self, NotSupported};
 use harness::jobs::Executor;
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replace};
@@ -59,16 +61,65 @@ pub(crate) fn fix(
     }
     output.counts.name(&["errors", "warnings", "changed", "edits"]);
     let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project: project.clone() };
+    // Loading or checking the program may stop at what a later phase brings, before a file is written: what the named
+    // file's text alone decides is fixed all the same, and the phase reported.
+    let settle = |depth| rounds_settle(platform, executor, &layout, root, depth);
+    let (settled, stopped) = match crash::not_supported_catch(|| settle(Depth::Program)) {
+        Ok(settled) => (settled, None),
+        Err(phase) => (settle(Depth::File), Some(phase)),
+    };
+    let Settled { round, originals, held } = settled;
+    let (replacements, edits) = replacements_find(originals, &held);
+    harness::counter!("fix.edits", edits);
+    if let Err(failed) = files_replace(platform.files.as_ref(), &replacements) {
+        write_failure_report(&failed, &replacements, output);
+        return EXIT_ENVIRONMENT;
+    }
+    output.counts.add("changed", replacements.len() as u64);
+    output.counts.add("edits", edits);
+    if let Some(NotSupported(phase)) = stopped {
+        if !replacements.is_empty() {
+            output.error(&format!("nya fix: changed `{}` before it stopped, edits {edits}", root.display()));
+        }
+        harness::not_supported(phase);
+    }
+    let database = &round.loaded.database;
+    let mut exit_code = EXIT_SUCCESS;
+    for (&file, diagnostics) in database.files().iter().zip(&round.diagnostics) {
+        exit_code = exit_code.max(file_report(database, file, diagnostics, output));
+    }
+    exit_code
+}
+
+/// What a round asks of the program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    /// The named file's own diagnostics, those its text alone gives, no import loaded.
+    File,
+    /// Every file's diagnostics, the checker's among them.
+    Program,
+}
+
+/// Where the rounds ended.
+struct Settled {
+    round: Round,
+    /// Each edited file as it stood before.
+    originals: BTreeMap<PathBuf, Original>,
+    held: Arc<HeldFiles>,
+}
+
+/// Checks to `depth` and applies the certain edits to files held in memory until none is left.
+fn rounds_settle(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path, depth: Depth) -> Settled {
     let held = Arc::new(HeldFiles { files: platform.files.clone(), texts: Mutex::default() });
     let checked = Platform { files: held.clone(), ..platform.clone() };
-    let check = || Round::check(&checked, executor, &layout, root);
+    let check = || Round::check(&checked, executor, layout, root, depth);
     let mut originals: BTreeMap<PathBuf, Original> = BTreeMap::new();
     let mut round = check();
     // The files whose edits made them worse.
     let mut kept: BTreeSet<PathBuf> = BTreeSet::new();
     let mut rounds = 0;
     loop {
-        let fixes = round.fixes(&layout, root, &held, &kept);
+        let fixes = round.fixes(layout, root, &held, &kept);
         if fixes.is_empty() {
             break;
         }
@@ -98,25 +149,13 @@ pub(crate) fn fix(
     }
     harness::counter!("fix.rounds", rounds as u64);
     // As `nya check` refuses it: once nothing else is wrong, and here before anything is written.
-    if !round.has_errors()
+    if depth == Depth::Program
+        && !round.has_errors()
         && let Some(phase) = round.loaded.database.phase_awaited()
     {
         harness::not_supported(phase);
     }
-    let (replacements, edits) = replacements_find(originals, &held);
-    harness::counter!("fix.edits", edits);
-    if let Err(failed) = files_replace(platform.files.as_ref(), &replacements) {
-        write_failure_report(&failed, &replacements, output);
-        return EXIT_ENVIRONMENT;
-    }
-    let database = &round.loaded.database;
-    let mut exit_code = EXIT_SUCCESS;
-    for (&file, diagnostics) in database.files().iter().zip(&round.diagnostics) {
-        exit_code = exit_code.max(file_report(database, file, diagnostics, output));
-    }
-    output.counts.add("changed", replacements.len() as u64);
-    output.counts.add("edits", edits);
-    exit_code
+    Settled { round, originals, held }
 }
 
 /// An edited file's text before the run and the edits applied to it.
@@ -175,10 +214,25 @@ struct Fix {
 }
 
 impl Round {
-    fn check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Self {
+    fn check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path, depth: Depth) -> Self {
         let _span = harness::probe!("fix.round");
-        let loaded = loader::load(platform, executor, layout.clone(), root);
-        let diagnostics = loaded.database.files().iter().map(|&file| program_diagnostics(&loaded, file)).collect();
+        let loaded = match depth {
+            Depth::File => {
+                let mut database = Database::new(layout.clone(), executor.thread_count());
+                let text = match platform.files.read(root) {
+                    Ok(bytes) => SourceText::read(bytes),
+                    Err(error) => SourceText::Failed(error.to_string()),
+                };
+                database.apply_edit(&[root.to_path_buf()], vec![text]);
+                Loaded { database, files: Vec::new(), import_diagnostics: Vec::new() }
+            }
+            Depth::Program => loader::load(platform, executor, layout.clone(), root),
+        };
+        let diagnostics = |&file| match depth {
+            Depth::File => loaded.database.file_diagnostics(file).to_vec(),
+            Depth::Program => program_diagnostics(&loaded, file),
+        };
+        let diagnostics = loaded.database.files().iter().map(diagnostics).collect();
         Self { loaded, diagnostics }
     }
 

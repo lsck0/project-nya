@@ -361,3 +361,30 @@ fn fix_undoes_a_rename_that_took_effect_and_reported_an_error() {
     assert_eq!(plain.files.read(&kept).expect("the old text stands"), BROKEN.as_bytes());
     assert_eq!(text_of(&plain, "helper.nl"), HELPER_BROKEN);
 }
+
+/// What the file's text alone decides is fixed though its program does not load yet, here for an import of the whole
+/// `std`, P5's, and a phase that stops the run stays reported.
+#[test]
+fn fix_writes_new_names_with_as_where_the_program_stops_at_a_later_phase() {
+    let source = |word| {
+        format!(
+            "scope main;\n\nconst std := scope \"std\";\n\nconst main := fn() {{\n    let .{{ width{word}w }} := size;\n}};\n"
+        )
+    };
+    let platform = project(&[("main.nl", &source(" = "))]);
+    let run = nya(&platform, &["fix", "/project/main.nl"]);
+    let reported = "nya fix: changed `/project/main.nl` before it stopped, edits 1\nnya fix: not supported yet: P5\n";
+    assert_eq!((run.code, run.stderr.as_str()), (2, reported), "{}", run.stdout);
+    assert_eq!(text_of(&platform, "main.nl"), source(" as "));
+
+    let platform = project(&[("main.nl", &source(" = "))]);
+    let counts = |run: &Run| {
+        let last = run.stdout.lines().last().expect("a run ends in its summary");
+        let summary: serde_json::Value = serde_json::from_str(last).expect("the summary is one JSON event");
+        (summary["counts"]["changed"].clone(), summary["counts"]["edits"].clone())
+    };
+    let run = nya(&platform, &["fix", "/project/main.nl", "-format", "json"]);
+    assert_eq!((run.code, counts(&run)), (2, (1.into(), 1.into())), "{}", run.stdout);
+    let again = nya(&platform, &["fix", "/project/main.nl", "-format", "json"]);
+    assert_eq!((again.code, counts(&again)), (2, (0.into(), 0.into())), "{}", again.stdout);
+}
