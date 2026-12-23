@@ -7292,3 +7292,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   and at `push`. New golden cases: `s32_workflow_signature_checks`, `s32_workflow_without_a_result_error`. Rejected:
   that form with `run.argument(T)` and `run.fail(reason)` (a wrong argument type is found only at run time), and no
   jobs, a job being a workflow of one step.
+- 2026-12-23, how a durable workflow takes back a finished step, decided by the designer: "`run.undo(name, target,
+  argument)` takes back finished steps, last first." R-224, P11. No spec said that a run could. `target` is a tagged
+  function, R-175, with an argument stored through `std/serde`, R-177, and the undos run last first, as `defer` does,
+  R-056. Taken with it by the agent, under the principles of R-224's replay: one at a time, since each may rest on what
+  an earlier step did; undos wait until the run's children have ended, since a child may still use what an undo takes
+  back; and an undo that does not get done stops the rest until a person decides. Rejected: a closure in place of the
+  tagged function (its environment ends with the call it was passed into, R-053, while a run may be taken back after its
+  process ended), and no undos (a program that catches the failure itself does nothing where the workflow's code changed
+  or a person cancelled the run).

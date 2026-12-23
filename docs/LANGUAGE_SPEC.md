@@ -6127,10 +6127,14 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       steps, a `fn(attempt: *mut workflow.Attempt, argument: T) -> Result(R, error.Error)` tagged `#workflow.Job`. The
       argument is left out where there is none, `R` is `void` where there is no result, both are stored through
       `std/serde`, R-177, and any other signature is an error at the tag, R-175. `workflow.Queue.push` enqueues either
-      and checks the argument's type against the target. `std/job` stays the thread pool, so the two names never differ
-      by one letter. `context.environment` is a read-only pointer, `*Environment`: a store through it is R-047's store
-      through a reading pointer, at the assignment's target place, and `with context.environment = &other` replaces the
-      pointer for a block, which only `testing.main` and the test runner use.
+      and checks the argument's type against the target. `run.undo(name, target, argument)` registers a job that takes
+      back a finished step: when the run fails or is cancelled, its undos run as jobs of the same queue once its
+      children have ended, one at a time, the last registered first, and one that does not get done stops the rest until
+      a person decides. Its test, at P11: over seeded failures, cancellations and restarts at every step, each
+      registered undo gets done in that order, or the run says which one stopped it. `std/job` stays the thread pool, so
+      the two names never differ by one letter. `context.environment` is a read-only pointer, `*Environment`: a store
+      through it is R-047's store through a reading pointer, at the assignment's target place, and `with
+      context.environment = &other` replaces the pointer for a block, which only `testing.main` and the test runner use.
 - [ ] **R-263** A function value of a type other than `c_fn` comes at run time only from naming a function, so
       a call through a value of type `F` reaches every function the program names as an `F` value, `$` arguments
       excluded, R-053. A library, `std/registry`, not the language, builds on that: `registry.Entry(F)` is
