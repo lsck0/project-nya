@@ -195,13 +195,14 @@ post-order array costs 9 bytes per node and folds bottom-up 2 times faster.
 The parser needs no types and no operator table. It keeps each operator chain flat, a list of operands and operators,
 and opens a form at a leading word, `retry` in `retry 3 { send() }`: a name where the expression cannot go on is a word
 and a `{` at depth zero a block, R-270. `file_precedence(file)` reads the group literal of `meta.precedence_groups` and
-each operator's `@precedence` from the file's declaration copies, syntax only, and `precedence_table(program)` joins
-every file's, firewalled so that only a change to an operator's head or a group invalidates it. Operator declarations
-stand at top level and never come from a macro, so the table is never a fixed point. `expression_fold(declaration)`
-folds the chains by the groups, matches forms and composite names, the longest within one family, and reports adjacent
-operators with no path between their groups, R-269. A missing import or an import cycle leaves the tree whole, and the
-language server keeps each file's last good table. `nya format`, R-004, and the tree-sitter grammar, R-007, read the
-unfolded chain.
+each operator's `@precedence` from the file's declaration copies, syntax only, and declares nothing for a file that did
+not read or whose syntax error could have lost a declaration, one inside a function's body that swallowed none aside,
+and `precedence_table(program)` joins every file's, firewalled so that only a change to an operator's head or a group
+invalidates it. Operator declarations stand at top level and never come from a macro, so the table is never a fixed
+point. `expression_fold(declaration)` folds the chains by the groups, matches forms and composite names, the longest
+within one family, and reports adjacent operators with no path between their groups, R-269. A missing import or an
+import cycle leaves the tree whole, and the language server keeps each file's last good table. `nya format`, R-004, and
+the tree-sitter grammar, R-007, read the unfolded chain.
 
 The parser never fails: it returns the tree and its diagnostics, rust-analyzer's rule. The tree-sitter grammar in
 `editors/tree-sitter-nya/` is its differential fuzzing oracle, the method Zig used after its two parsers "did not agree
@@ -446,7 +447,12 @@ per line, a 2.2 GB peak to about 1.7 GB.
 
 Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query: a
 body's operators and conversions are looked up in `file_operators(file)` of `std/core` and of the scopes declaring its
-operands' types, never in an index of the program. The
+operands' types, never in an index of the program. A body's chains fold by `precedence_table(program)`, which reads
+every file, so a program that stays open for edits holds what each file declares of precedence as one input of high
+durability: `precedence_hold` writes it between the load and the first check, and `apply_edit` writes it again only when
+an edited or added file's `file_precedence` differs from the held one. A body edit then visits the table's memo and no
+file's, and a memo of `std` that folds a chain verifies in O(1) after a project edit. Without the hold, as in a command
+that checks once, the table asks each file's query and holds the same. The
 scheduler asks the edited files' declaration queries and, through its reverse index of `callees` and resolutions, the
 dependants of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off
 the edit path. The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads

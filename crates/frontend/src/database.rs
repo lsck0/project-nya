@@ -251,6 +251,24 @@ pub fn name_text(db: &dyn salsa::Database, name: NameId) -> &str {
     Names::get(db).interner(db).name(name)
 }
 
+/// Every file's `file_precedence` in the order of `Program::files`, held once `Database::precedence_hold` has run and
+/// `None` before it. `apply_edit` alone writes it after that, and only where an edit changed what a file declares, so
+/// `precedence_table`, which every body's chains read, asks no query of a file on the edit path and keeps the `HIGH`
+/// durability `std`'s bodies are verified by.
+#[salsa::input(singleton)]
+struct PrecedenceHeld {
+    #[returns(ref)]
+    files: Option<Vec<Arc<FilePrecedence>>>,
+}
+
+/// Every file's groups and operator heads in the order of `Program::files`, the held ones where they are held.
+pub(crate) fn program_precedence(db: &dyn salsa::Database) -> Vec<Arc<FilePrecedence>> {
+    match PrecedenceHeld::get(db).files(db) {
+        Some(held) => held.clone(),
+        None => Program::get(db).files(db).iter().map(|&file| file_precedence(db, file)).collect(),
+    }
+}
+
 /// The declaration's name, as the database's interner spells it.
 pub fn declaration_name(db: &dyn salsa::Database, declaration: Declaration) -> &str {
     name_text(db, declaration.name(db))
@@ -920,6 +938,7 @@ impl Database {
         let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
+        let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
         file_parse::set_lru_capacity(&mut database, threads.max(1));
         database
     }
@@ -1505,17 +1524,60 @@ impl Database {
                     .new(self)
             })
             .collect();
+        let files_before = if added.is_empty() { Vec::new() } else { self.files().to_vec() };
         if !added.is_empty() {
-            let mut files = self.files().to_vec();
+            let mut files = files_before.clone();
             files.extend_from_slice(&added);
             files.sort_by(|left, right| left.path(self).cmp(right.path(self)));
             Program::get(self).set_files(self).with_durability(Durability::HIGH).to(files);
         }
+        let written: Vec<SourceFile> = changed_files.iter().map(|&(file, ..)| file).collect();
+        self.precedence_refresh(&files_before, &written, !added.is_empty());
         let mut changed = Vec::new();
         for (file, _, before) in changed_files {
             changed.extend(declarations_changed(self, before, self.declarations_with_syntax(file)));
         }
         Edit { added, changed }
+    }
+
+    /// Holds what each file declares of precedence as an input from here on, for a program that will be edited: called
+    /// between its load and its first check, since each file is read here that no query has read yet. A program that is
+    /// checked once and never edited needs none of it.
+    pub fn precedence_hold(&mut self) {
+        let _span = harness::probe!("precedence_hold");
+        let read = program_precedence(self);
+        if PrecedenceHeld::get(self).files(self).is_none() {
+            PrecedenceHeld::get(self).set_files(self).with_durability(Durability::HIGH).to(Some(read));
+        }
+    }
+
+    /// Brings the held precedence, when it is held, to the program after an edit that wrote the texts of `written` and,
+    /// when it `grew`, added files to `before`: writes nothing unless a file declares other groups or operators.
+    fn precedence_refresh(&mut self, before: &[SourceFile], written: &[SourceFile], grew: bool) {
+        let Some(held) = PrecedenceHeld::get(self).files(self) else { return };
+        let files = self.files();
+        let before = if grew { before } else { files };
+        assert_eq!(before.len(), held.len(), "the held precedence is one entry a file");
+        let mut read = held.clone();
+        let mut differs = grew;
+        for &file in written {
+            let path = file.path(self);
+            let at = before.binary_search_by(|held| held.path(self).cmp(path)).expect("a written file was loaded");
+            let now = file_precedence(self, file);
+            differs |= now != read[at];
+            read[at] = now;
+        }
+        if !differs {
+            return;
+        }
+        // Both lists are in path order, so an added file is one the old list does not go on with.
+        let mut kept = before.iter().zip(read).peekable();
+        let read = files.iter().map(|&file| match kept.next_if(|&(&known, _)| known == file) {
+            Some((_, read)) => read,
+            None => file_precedence(self, file),
+        });
+        let read = read.collect();
+        PrecedenceHeld::get(self).set_files(self).with_durability(Durability::HIGH).to(Some(read));
     }
 
     /// The file's declarations with their copies, in stable key order.
@@ -2890,6 +2952,7 @@ mod tests {
         let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =
             files.iter().map(|(path, text)| (PathBuf::from(path), read(text))).unzip();
         database.apply_edit(&paths, texts);
+        database.precedence_hold();
         before(&database);
         database.apply_edit(&[PathBuf::from(MAIN)], vec![read(edited)]);
         visited.lock().expect("no test thread panicked").clear();

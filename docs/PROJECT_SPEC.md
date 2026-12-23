@@ -8347,3 +8347,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   only scopes and declares no operator itself, so both spellings of one import show the same forms. A name that a file
   binds to a scope, its own import made `pub`, imports nothing further. Rejected: importing only the scope the path
   names, under which `const .{ io } := scope "std";` would lose the operators that `const io := scope "std/io";` gives.
+- 2026-12-23, the precedence table on the edit path, decided by the agent under the principles of R-003, R-269, R-380 and
+  R-381: a body's check folds its chains by `precedence_table(program)`, which asked `file_precedence` of every file, so
+  a body edit visited memos in proportion to the program, and every body of `std` with a chain lost the high durability
+  that verifies it in O(1). What each file declares of precedence is now an input of high durability once
+  `precedence_hold` has run, which whatever keeps a program open for edits calls between its load and its first check;
+  `apply_edit` compares the edited and the added files' `file_precedence` with it and writes only a difference. The input
+  holds the files' parts and not the joined table, so `precedence_table` stays the one query that joins them, a program
+  that is held, one that is not and one loaded afresh all read their groups by the same code, and a change of the file
+  set or of an import joins them again. A syntax error inside a function's body that swallowed no declaration no longer
+  takes the file's operators from the table: before, each unfinished line in a body would have changed the table twice
+  and folded every body of the program again, and other files lost the errors of their own chains meanwhile. A command
+  that checks once holds nothing and pays nothing. Rejected: holding the table from the first `apply_edit` on (each round
+  of a load would read every file again, one after another, before the parallel check), holding it at the first edit of a
+  loaded file (the write then ends the durability of every checked body of `std` once, at the first key pressed), and the
+  joined table as the input (a second place to join it, whose imports would be compared by hand).

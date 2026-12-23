@@ -134,7 +134,9 @@ const _: () = assert!(size_of::<Problem>() == 72);
 /// What a file declares of precedence, position-free, so a body edit leaves it equal and the table unread.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FilePrecedence {
-    /// The file did not read or parse; it declares nothing here and what it would declare is not missed aloud, R-380.
+    /// The file did not read, or a syntax error in it could have lost a declaration; it declares nothing here and what
+    /// it would declare is not missed aloud, R-380. An error inside a function's body that swallowed no declaration
+    /// leaves the file whole here, so writing a body never takes its operators from the program.
     broken: bool,
     /// An entry or a whole literal did not read as far as its name, so a group missing here may be the one it declares.
     partial: bool,
@@ -494,7 +496,8 @@ fn text_push(text: &mut String, pushed: &str) -> TextRange {
 
 /// `file_precedence`'s body.
 pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecedence {
-    let mut read = FilePrecedence { broken: check::file_broken(db, file), ..FilePrecedence::default() };
+    let broken = check::file_broken(db, file) && !queries::names_lost(db, file).is_empty();
+    let mut read = FilePrecedence { broken, ..FilePrecedence::default() };
     let summary = queries::file_summary(db, file);
     read.scope = text_push(&mut read.text, summary.scope_name());
     if read.broken {
@@ -1303,11 +1306,12 @@ impl Edge {
 pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     let program = Program::get(db);
     let prelude = check::prelude(db);
-    let others = program.files(db).iter().copied().filter(|&file| Some(file) != prelude);
-    let order: Vec<SourceFile> = prelude.into_iter().chain(others).collect();
+    let reads = queries::program_precedence(db);
+    let (core, others): (Vec<_>, Vec<_>) =
+        program.files(db).iter().copied().zip(reads).partition(|&(file, _)| Some(file) == prelude);
+    let (order, files): (Vec<SourceFile>, Vec<Arc<FilePrecedence>>) = core.into_iter().chain(others).unzip();
     let positions: BTreeMap<_, usize> =
         order.iter().enumerate().map(|(position, &file)| (file.path(db).as_path(), position)).collect();
-    let files: Vec<Arc<FilePrecedence>> = order.iter().map(|&file| queries::file_precedence(db, file)).collect();
     let import_find = |path: &str| match check::import_scope(db, path)? {
         ScopeTarget::File(file) => positions.get(file.path(db).as_path()).copied().map(Imported::File),
         ScopeTarget::Directory(_) => Some(Imported::Directory),
@@ -2017,6 +2021,16 @@ mod tests {
 
     /// A program of `core`, `std/meta` and `files`, each parsed clean.
     fn program(core: &str, files: &[(&str, &str)]) -> Database {
+        let database = program_faulty(core, files);
+        for &file in database.files() {
+            let diagnostics = database.file_diagnostics(file);
+            assert!(diagnostics.is_empty(), "{} parses: {diagnostics:?}", database.path(file).display());
+        }
+        database
+    }
+
+    /// A program of `core`, `std/meta` and `files`, whose texts may hold syntax errors.
+    fn program_faulty(core: &str, files: &[(&str, &str)]) -> Database {
         let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
         let mut database = Database::new(layout, 1);
         let mut paths = vec![PathBuf::from(CORE), PathBuf::from("/toolchain/std/meta.nl")];
@@ -2026,10 +2040,6 @@ mod tests {
             texts.push((*text).to_owned());
         }
         database.apply_edit(&paths, texts.into_iter().map(|text| SourceText::read(text.into_bytes())).collect());
-        for &file in database.files() {
-            let diagnostics = database.file_diagnostics(file);
-            assert!(diagnostics.is_empty(), "{} parses: {diagnostics:?}", database.path(file).display());
-        }
         database
     }
 
@@ -2479,6 +2489,71 @@ mod tests {
         assert_eq!(tree(&database, "value").as_deref(), Some("((a * b) + c)"));
         let (hit, after) = hits(&database);
         assert!(hit == 1 && Arc::ptr_eq(&before, &after), "the table is the one built before the edit");
+    }
+
+    #[test]
+    fn a_held_table_follows_every_edit_as_a_fresh_program_reads_it() {
+        const OPERATORS: &str = "/project/operators.nl";
+        let core = core();
+        let main = function("a + b <+> c");
+        let grouped = |group: &str| format!("scope operators;\n\n@precedence(.{group}) {INFIX}");
+        let added = grouped("add");
+        // An error in the function's body, one in its mark, and one that ends the group literal early.
+        let body_faulty = added.replace("return left;", "return left +;");
+        let head_faulty = added.replace("(.add)", "(.add");
+        let literal = "\nconst meta := scope \"std/meta\";\nconst GROUPS := meta.precedence_groups(.{\n    \
+                       .merge = .{ higher_than = .{ .add } },\n});\n";
+        let declared = grouped("merge") + literal;
+        let literal_faulty = declared.replace("});", "");
+        for faulty in [&body_faulty, &head_faulty, &literal_faulty] {
+            let database = program_faulty(&core, &[(MAIN, &main), (OPERATORS, faulty)]);
+            let file = database.file(std::path::Path::new(OPERATORS)).expect("the file is held");
+            assert!(!database.file_diagnostics(file).is_empty(), "a syntax error stands in {faulty}");
+        }
+        let read = |database: &Database, paths: &[&str]| {
+            let messages = |path: &&str| -> Vec<String> {
+                problems(database, path).into_iter().map(|problem| problem.message).collect()
+            };
+            (tree(database, "value"), paths.iter().map(messages).collect::<Vec<_>>())
+        };
+        let mut database = program(&core, &[(MAIN, &main)]);
+        database.precedence_hold();
+        assert_eq!(read(&database, &[MAIN]), read(&program(&core, &[(MAIN, &main)]), &[MAIN]));
+        // The first adds the file; each text then follows each other one, so every group and head appears and vanishes.
+        let none = "scope operators;\n".to_owned();
+        let texts = [&none, &added, &body_faulty, &head_faulty, &declared, &literal_faulty, &grouped("multiply")];
+        for from in texts {
+            for to in texts {
+                for text in [from, to] {
+                    database.apply_edit(&[PathBuf::from(OPERATORS)], vec![SourceText::read(text.clone().into_bytes())]);
+                }
+                let fresh = program_faulty(&core, &[(MAIN, &main), (OPERATORS, to)]);
+                let paths = [MAIN, OPERATORS];
+                assert_eq!(read(&database, &paths), read(&fresh, &paths), "from {from} to {to}");
+            }
+        }
+        // A file before every other one by path moves each file's place in the held list.
+        let first = "/project/a.nl";
+        let unrelated = format!("scope a;\n\n@precedence(.shift) {}", INFIX.replace("<+>", "<->"));
+        database.apply_edit(
+            &[PathBuf::from(first), PathBuf::from(OPERATORS)],
+            [&unrelated, &added].map(|text| SourceText::read(text.clone().into_bytes())).to_vec(),
+        );
+        let fresh = program(&core, &[(MAIN, &main), (OPERATORS, &added), (first, &unrelated)]);
+        let paths = [MAIN, OPERATORS, first];
+        assert_eq!(read(&database, &paths), read(&fresh, &paths));
+    }
+
+    #[test]
+    fn an_error_written_into_a_body_leaves_the_held_table() {
+        let core = core();
+        let mut database = program(&core, &[(MAIN, &function("a + b * c"))]);
+        database.precedence_hold();
+        let before = database.precedence_table();
+        for expression in ["a +", "a * b + c"] {
+            database.apply_edit(&[PathBuf::from(MAIN)], vec![SourceText::read(function(expression).into_bytes())]);
+            assert!(Arc::ptr_eq(&before, &database.precedence_table()), "`{expression}` declares no other operator");
+        }
     }
 
     #[test]
