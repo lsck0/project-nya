@@ -16,7 +16,7 @@ neovim = "0.13.0"
 sources = ["crates/frontend/src/syntax.rs", "crates/frontend/src/diagnostic.rs"]
 bench = "compile_frontend::lex"
 gate = "compile_frontend::lex"
-instructions = 1924748
+instructions = 1656076
 fuzz = "lex"
 tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::lex_lossless", simulation = "tests/simulation/main.rs::lex_schedules" }
 probes = ["lex"]
@@ -71,7 +71,7 @@ tests = ["tests/cli/main.rs"]
 
 [stage.generator]
 infrastructure = true
-sources = ["crates/fuzz/src/**", "crates/fuzz/build.rs"]
+sources = ["crates/fuzz/src/**"]
 bench = "compile_frontend::mutate"
 instructions = 826950461
 tests = ["tests/fuzz/main.rs"]
@@ -207,7 +207,7 @@ target_ms = 100
 sources = ["crates/frontend/src/syntax.rs", "crates/frontend/src/diagnostic.rs"]
 bench = "compile_frontend::parse"
 gate = "compile_frontend::parse"
-instructions = 9746731
+instructions = 9700798
 fuzz = "parse"
 tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::parse_print_parse_equal", simulation = "tests/simulation/main.rs::parse_schedules" }
 probes = ["parse"]

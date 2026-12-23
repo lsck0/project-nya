@@ -631,6 +631,10 @@ impl<'tree> Layout<'tree> {
             NodeKind::ScopeLine | NodeKind::Struct | NodeKind::Union | NodeKind::Enum | NodeKind::Distinct => {
                 let parameters = if kind == NodeKind::ScopeLine { 1 } else { 0 };
                 self.opener_touch(tree.slot(node, parameters));
+                if let Some(limit) = tree.children(node).last().filter(|&child| tree.kind(child) == NodeKind::Limit) {
+                    let token = self.first(limit);
+                    self.role(token).flags |= JOIN;
+                }
             }
             NodeKind::Asm => {
                 self.opener_touch(tree.slot(node, 0));
@@ -1354,6 +1358,22 @@ mod tests {
             stable("scope main;\nconst f := fn() {\n loop:outer   limit  iterations 3{ continue outer ; }\n};\n"),
             "scope main;\nconst f := fn() {\n    loop:outer limit iterations 3 { continue outer; }\n};\n"
         );
+    }
+
+    #[test]
+    fn a_types_limit_stays_on_the_line_of_its_requires() {
+        for kept in [
+            "scope main;\nconst S := struct(T: type) { a: T; } requires a > 0 limit depth 3;\n",
+            "scope main;\nconst D := distinct(T: type) T requires value > 0 limit depth 3;\n",
+        ] {
+            assert_eq!(stable(kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_forms_block_keeps_its_captures_after_a_space() {
+        let source = "scope main;\nconst f := fn() {\n    if ready [total,mut x]{ go(); }\n};\n";
+        assert_eq!(stable(source), "scope main;\nconst f := fn() {\n    if ready [total, mut x] { go(); }\n};\n");
     }
 
     #[test]
