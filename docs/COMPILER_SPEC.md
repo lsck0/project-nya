@@ -1139,10 +1139,12 @@ modules, with no ThinLTO, so P3's and P9's gates measure an optimized build; P10
 The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits,
 `codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and `codegen.fastisel_fallbacks_apart`,
 those reported apart, Windows' argument lowering and the `musttail` blocks of tail calls. Beside its row's dump, it
-prints `-compiler_dump llvm`: one `dump` event per LLVM module it hands to LLVM, before any pass runs, carrying `file`,
-the source file the module lowers, `target`, the target row as `-target` names it, `fast_isel` and `global_isel`, the
-instruction selection set on that module's TargetMachine, and `text`, the module's LLVM IR, so a backend test reads
-the emitted shape of R-294, R-315 and R-348 through `cli::run`.
+prints `-compiler_dump llvm`: one `dump` event per LLVM module it hands to LLVM's pass manager or to ORC, before any
+pass runs, `nya build` and `nya run` alike, carrying `file`, the source file the module lowers, `target`, the target
+row as `-target` names it, `fast_isel` and `global_isel`, the instruction selection set on that module's
+TargetMachine, `level`, the optimization level the build's mode runs the module's passes at, 0, 1 or 2, and `text`,
+the module's LLVM IR, so a backend test reads the emitted shape of R-294, R-315 and R-348 through `cli::run`, at every
+level and for the modules `nya run` hands ORC in `debug` and `dev`.
 
 No mode emits `noalias`, `nocapture` or another unaliased-pointer parameter attribute on a nya function; the one
 aliasing fact the backend states is R-087's scoped `!alias.scope` and `!noalias` metadata among a call's checked
@@ -1652,7 +1654,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `canonical_encoding`         | a value graph and a relabelled copy | both encode equally, R-289             |
 | `memo_identity`              | generated program             | memo on, off and randomly evicted give the same type identities, constant bytes and diagnostics, R-071 |
 | `language_item` | generated types and literals | each `mirror` of Language items equals its oracle: the hand-written one from the phase the native lands, the interpreted `std` body from P5, R-401 |
-| `overload`                   | generated overload sets       | the brute-force resolver's answer, a unique fit or an error naming candidates, R-346 |
+| `overload`                   | generated overload sets, by return type too from P6 | the brute-force resolver's answer, a unique fit or an error naming candidates, R-346 |
 | `implicit_relations`         | generated type pairs and values | `types.subtype` holding implies `types.converts` holds, and `widen` twice equals `widen` once, the native mirrors from P2, the `std` bodies through the interpreter from P5, R-279, R-401 |
 | `build_loop`                 | generated program, job orders | message order equals canonical order         |
 | `incremental_edit`           | program plus edit script      | incremental equals fresh                     |
@@ -1702,7 +1704,13 @@ executors that agree on it.
       runs 10k seeds of `first_light`-shaped programs through both. The brute-force overload resolver of P2 stays the
       `overload` target's oracle in CI, not only a gate. Beside them stand the hand-written expected output of every
       example, the tree-sitter grammar for the parser, R-007, and the C nyangine per seed, R-191. A new semantic rule
-      without an independent oracle names that in its requirement. There is no second checker.
+      without an independent oracle names that in its requirement. There is no second checker. There is one brute-force
+      resolver, `overload_resolve` in `crates/fuzz/src/oracle.rs`, drawing its sets from `overload_generate`: P2's
+      `overload` target holds the two-pass resolver to it, and P6 extends both to return types, R-186, R-282, its gate
+      also holding `nya check` and `nya run` over each set's program to its answer. There is one exhaustiveness
+      enumerator, `switch_enumerate` beside it, drawing its switches from `switch_generate`, R-046. Every target and
+      test that needs a brute-force overload answer or a coverage verdict takes it from these, never from a resolver or
+      an enumerator of its own.
 
 ### The test suite
 

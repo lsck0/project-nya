@@ -193,7 +193,20 @@ pub fn llvm_dump(
     path: &str,
     extra: &[&str],
 ) -> (u8, Vec<serde_json::Value>) {
-    let mut line = vec!["build", path, "-mode", "debug", "-compiler_dump", "llvm", "-format", "json"];
+    llvm_dump_of(platform, console, &["build", path, "-mode", "debug"], extra)
+}
+
+/// `nya <command> -compiler_dump llvm -format json`, `command` being the command word, the path and the mode, with
+/// `extra` appended: the exit code and the `llvm` dump events, one per LLVM module handed to LLVM's pass manager or to
+/// ORC.
+pub fn llvm_dump_of(
+    platform: &Platform,
+    console: &SimulatedConsole,
+    command: &[&str],
+    extra: &[&str],
+) -> (u8, Vec<serde_json::Value>) {
+    let mut line = command.to_vec();
+    line.extend_from_slice(&["-compiler_dump", "llvm", "-format", "json"]);
     line.extend_from_slice(extra);
     let code = cli::run(&arguments(&line), platform);
     let dumps = console_events(console)

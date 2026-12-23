@@ -6,7 +6,11 @@
 //! shorthands and `&` on an indexed element, `for` over ranges and slices and the functions attached to a type; P2's:
 //! every independent error once, R-142, `+strict` and `./ci` running it, R-144, and each known cascade one diagnostic,
 //! R-380; P5's generics, type constructors and `requires` clauses, marks and tags, `unroll for` and the purity check
-//! of `std/check`; the helpers the other parts share, `nya run`'s among them.
+//! of `std/check`; P6's: unions, tuples, enums, implicit wraps and packed booleans, checked and built; patterns, `switch` and its
+//! coverage, `if` and `switch` as values, `noreturn`, the discard and `const _`; `Option`, `Result`, the postfix `!`
+//! and `?`, `from_residual` and the error union lattice; struct and constructor shapes and the induced members;
+//! indexing, `walk` and `next`, `std/iter`; the literals of R-219 and the prelude of R-258; the helpers the other
+//! parts share, `nya run`'s among them.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -239,6 +243,37 @@ pub fn report_program(declarations: &str, locals: &str, cases: &[(&str, &str)]) 
     }
     source.push_str("};\n");
     (source, expected)
+}
+
+/// A source of `lines`, each ended by a newline, so a line's index plus one is its line number.
+pub fn program(lines: &[&str]) -> Vec<u8> {
+    lines.iter().flat_map(|line| line.bytes().chain(std::iter::once(b'\n'))).collect()
+}
+
+/// A diagnostic's primary span: its line, its column and the text it covers.
+pub fn primary_site(diagnostic: &serde_json::Value) -> (u64, u64, String) {
+    let spans = diagnostic["spans"].as_array().expect("a diagnostic has spans");
+    let primary = spans.iter().find(|span| span["primary"] == true).expect("a diagnostic has a primary span");
+    let text = primary["text"].as_str().expect("a span carries its text").to_owned();
+    (primary["line"].as_u64().expect("a line"), primary["column"].as_u64().expect("a column"), text)
+}
+
+/// Every line a reader sees of a diagnostic: its message, each span's label and covered text, and each note.
+pub fn diagnostic_lines(diagnostic: &serde_json::Value) -> Vec<String> {
+    let mut texts: Vec<&str> = vec![diagnostic["message"].as_str().unwrap_or_default()];
+    for span in diagnostic["spans"].as_array().into_iter().flatten() {
+        texts.extend([span["label"].as_str().unwrap_or_default(), span["text"].as_str().unwrap_or_default()]);
+    }
+    for note in diagnostic["notes"].as_array().into_iter().flatten() {
+        texts.push(note["text"].as_str().unwrap_or_default());
+    }
+    texts.iter().flat_map(|text| text.lines()).map(str::to_owned).collect()
+}
+
+/// Whether a line of the diagnostic holds every one of `words`.
+pub fn names_all(diagnostic: &serde_json::Value, words: &[&str]) -> bool {
+    let lines = diagnostic_lines(diagnostic);
+    words.iter().all(|word| lines.iter().any(|line| line.contains(word)))
 }
 
 #[test]
@@ -1839,6 +1874,146 @@ fn r380_missing_path_imported_twice_is_reported_once() {
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!((code, diagnostics.len()), (1, 1), "one path, one diagnostic: {diagnostics:?}");
     assert_eq!(primary_line_and_text(&diagnostics[0]).0, Some(3), "at the path's first import");
+}
+
+/// `apply` over a `u32` and a step whose signature it states, lines 1 to 5, then `main` from line 7.
+const APPLY_DECLARATION: &[&str] = &[
+    "scope main;",
+    "",
+    "const apply := fn(value: u32, step: fn(value: u32) -> u32) -> u32 {",
+    "    return step(value);",
+    "};",
+];
+
+/// The declarations, then `const main := fn() { <statements> };` after a blank line, each line ended by a newline.
+pub fn with_main(declarations: &[&str], statements: &[&str]) -> String {
+    let mut lines: Vec<&str> = declarations.to_vec();
+    lines.extend(["", "const main := fn() {"]);
+    lines.extend(statements);
+    lines.push("};");
+    lines.iter().flat_map(|line| [line, "\n"]).collect()
+}
+
+#[test]
+fn r219_literal_without_types_takes_them_from_the_parameter_signature() {
+    let platform = platform_with_std(Seed(0));
+    let typed = with_main(
+        APPLY_DECLARATION,
+        &[
+            "    let offset: u32 = 2;",
+            "    let next := apply(3, fn(value) value + 1);",
+            "    let shifted := apply(3, fn[offset](value) value + offset);",
+            "    let braced := apply(3, fn(value) {",
+            "        return value * 2;",
+            "    });",
+        ],
+    );
+    let (_, code, diagnostics) = check_run(&platform, typed.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "each literal takes `fn(value: u32) -> u32`: {diagnostics:?}");
+    let placeless = with_main(APPLY_DECLARATION, &["    let step := fn(value) value + 1;"]);
+    let (_, code, diagnostics) = check_run(&platform, placeless.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "nothing gives the literal its types: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (8, 17, "fn(value) value + 1"), "the error is at the literal");
+    let uncaptured = with_main(
+        APPLY_DECLARATION,
+        &["    let offset: u32 = 2;", "    let shifted := apply(3, fn(value) value + offset);"],
+    );
+    let (_, code, diagnostics) = check_run(&platform, uncaptured.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "captures stay explicit: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (9, 47, "offset"), "the error is at the uncaptured name");
+}
+
+#[test]
+fn r219_literal_at_an_overloaded_callee_takes_the_types_of_the_chosen_candidate() {
+    let platform = platform_with_std(Seed(0));
+    let mut declarations: Vec<&str> = APPLY_DECLARATION.to_vec();
+    declarations.extend([
+        "",
+        "const apply := fn(value: String, step: fn(value: String) -> String) -> String {",
+        "    return step(value);",
+        "};",
+    ]);
+    let chosen = with_main(
+        &declarations,
+        &["    let next := apply(3, fn(value) value + 1);", "    let same := apply(\"cat\", fn(value) value);"],
+    );
+    let (_, code, diagnostics) = check_run(&platform, chosen.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "the first argument chooses, the literal follows: {diagnostics:?}");
+    let mistyped = with_main(&declarations, &["    let next := apply(\"cat\", fn(value) value + 1);"]);
+    let (_, code, diagnostics) = check_run(&platform, mistyped.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "the literal checks once, as `fn(value: String)`: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!(
+        (line, column, text.as_str()),
+        (12, 40, "value + 1"),
+        "the error is in the literal's body, never at the call: no `String + 1` exists"
+    );
+}
+
+/// `Result`, `?`, `!`, `|>` and `f"..."` in a file that imports nothing, lines 1 to 30.
+const PRELUDE_USES: &[&str] = &[
+    "scope main;",
+    "",
+    "const half := fn(value: u32) -> ?u32 {",
+    "    if value % 2 == 1 {",
+    "        return .none;",
+    "    }",
+    "    return value / 2;",
+    "};",
+    "",
+    "const parse := fn(value: u32) -> Result(u32, union { odd; }) {",
+    "    if value % 2 == 1 {",
+    "        return .error(.odd);",
+    "    }",
+    "    return value / 2;",
+    "};",
+    "",
+    "const quarter := fn(value: u32) -> ?u32 {",
+    "    let halved := half(value)?;",
+    "    return halved |> half()?;",
+    "};",
+    "",
+    "const eighth := fn(value: u32) -> Result(u32, union { odd; }) {",
+    "    let halved := parse(value)!;",
+    "    let quartered := halved |> parse()!;",
+    "    return parse(quartered)!;",
+    "};",
+    "",
+    "const describe := fn(value: u32) -> String {",
+    "    return f\"value {value}\";",
+    "};",
+];
+
+#[test]
+fn r258_prelude_gives_result_propagation_unwrap_pipe_and_format_without_import() {
+    let platform = platform_with_std(Seed(0));
+    let (_, code, diagnostics) = check_run(&platform, &program(PRELUDE_USES));
+    assert_eq!((code, diagnostics.len()), (0, 0), "the prelude needs no import: {diagnostics:?}");
+    for (shadowing, name) in [
+        (["scope main;", "", "const Result := struct {", "    value: u32;", "};"], "Result"),
+        (["scope main;", "", "const f := fn() -> u32 {", "    return 1;", "};"], "f"),
+    ] {
+        let (_, code, diagnostics) = check_run(&platform, &program(&shadowing));
+        assert_eq!((code, diagnostics.len()), (1, 1), "binding `{name}` shadows the prelude: {diagnostics:?}");
+        let (line, column, text) = primary_site(&diagnostics[0]);
+        assert_eq!((line, column, text.as_str()), (3, 7, name), "the error is at the file's binding");
+        let mut places = span_places(&diagnostics[0]);
+        places.sort();
+        let prelude = ("core.nl".to_owned(), core_line_declaring(name));
+        assert_eq!(places, vec![prelude, (MAIN.to_owned(), 3)], "it names both bindings, R-210: {diagnostics:?}");
+    }
+}
+
+/// The 1-based line of the checkout's std/core.nl that declares `pub const <name> :=`.
+fn core_line_declaring(name: &str) -> u64 {
+    let core = RealFileSystem::new().read(&Path::new(STD_SOURCE_DIRECTORY).join("core.nl")).expect("std/core.nl reads");
+    let core = String::from_utf8(core).expect("std/core.nl is UTF-8");
+    let declaration = format!("pub const {name} :=");
+    let index = core.lines().position(|line| line.trim_start().starts_with(&declaration));
+    let index = index.unwrap_or_else(|| panic!("std/core.nl declares `{declaration}`"));
+    u64::try_from(index + 1).expect("a line number fits u64")
 }
 
 const PROJECT_DIRECTORY: &str = "/project";
@@ -8896,4 +9071,7485 @@ fn r197_dead_branch_fixtures_with_a_windows_only_requires() {
             diagnostics.iter().filter_map(|diagnostic| diagnostic["spans"][0]["line"].as_u64()).collect();
         assert_eq!((code, lines.as_slice()), (fixture.code, fixture.lines), "{}: {diagnostics:?}", fixture.name);
     }
+}
+
+// ------------------------------------------------------------------------------------------- P6's algebraic types
+
+/// The diagnostics of `nya check` over `source` on the simulated platform holding `std/`.
+fn algebraic_check(source: &str) -> (u8, Vec<serde_json::Value>) {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    (code, diagnostics)
+}
+
+/// `source` checks with no diagnostic at all.
+pub fn algebraic_checks_clean(source: &str, what: &str) {
+    let (code, diagnostics) = algebraic_check(source);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{what}: checks clean: {diagnostics:?}");
+}
+
+/// The 1-based line of the last `needle` in `source`, so a case appended to shared declarations is found.
+fn algebraic_line_of(source: &str, needle: &str) -> u64 {
+    let offset = source.rfind(needle).unwrap_or_else(|| panic!("`{needle}` is in the source"));
+    source[..offset].bytes().filter(|byte| *byte == b'\n').count() as u64 + 1
+}
+
+/// Every string a diagnostic event holds: its message, its spans' labels and texts, its notes.
+fn algebraic_strings(value: &serde_json::Value, strings: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => strings.push(text.clone()),
+        serde_json::Value::Array(items) => items.iter().for_each(|item| algebraic_strings(item, strings)),
+        serde_json::Value::Object(fields) => fields.values().for_each(|field| algebraic_strings(field, strings)),
+        _ => {}
+    }
+}
+
+/// `source` is exactly one error, exit 1, at the line of `needle` when one is given, its text naming each of `names`
+/// as a whole word.
+pub fn algebraic_one_error(source: &str, needle: Option<&str>, names: &[&str], what: &str) {
+    let (code, diagnostics) = algebraic_check(source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{what}: one error: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error", "{what}: {diagnostics:?}");
+    if let Some(needle) = needle {
+        let line = primary_span_line(&diagnostics[0]);
+        assert_eq!(line, Some(algebraic_line_of(source, needle)), "{what}: the error is at `{needle}`");
+    }
+    let mut strings = Vec::new();
+    algebraic_strings(&diagnostics[0], &mut strings);
+    for name in names {
+        let named = strings.iter().any(|text| {
+            text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+                .any(|word| word == *name)
+        });
+        assert!(named, "{what}: the error names `{name}`: {diagnostics:?}");
+    }
+}
+
+/// The line of a diagnostic's primary span, or of its first span when none is marked.
+fn primary_span_line(diagnostic: &serde_json::Value) -> Option<u64> {
+    let spans = diagnostic["spans"].as_array()?;
+    let primary = spans.iter().find(|span| span["primary"] == true).or(spans.first())?;
+    primary["line"].as_u64()
+}
+
+/// `nya build` of `source` as `<CARGO_TARGET_TMPDIR>/algebraic/<name>/main.nl` on the real platform, then its
+/// executable run to its end.
+pub fn algebraic_build_run(name: &str, source: &str) -> ProcessOutput {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("algebraic").join(name);
+    let source_path = directory.join("main.nl");
+    let executable_path = directory.join("out").join("bin").join("main");
+    platform.files.write(&source_path, source.as_bytes()).expect("the program writes");
+    if platform.files.exists(&executable_path) {
+        platform.files.remove_file(&executable_path).expect("the last executable is removed");
+    }
+    let path_text = source_path.to_str().expect("the target directory is UTF-8").to_owned();
+    let code = cli::run(&["build".to_owned(), path_text, "-format".to_owned(), "json".to_owned()], &platform);
+    assert_eq!(code, 0, "nya build of {name}: {}", String::from_utf8_lossy(&console.output()));
+    let command = ProcessCommand {
+        program: executable_path,
+        arguments: Vec::new(),
+        directory: Some(directory),
+        environment: Vec::new(),
+    };
+    platform.processes.run(&command).expect("the executable runs")
+}
+
+/// `source` builds, runs to exit 0 and writes exactly `labels`, one line each: every case a program reports holds.
+pub fn algebraic_reports(name: &str, source: &str, labels: &[&str]) {
+    let output = algebraic_build_run(name, source);
+    let expected: String = labels.iter().map(|label| format!("{label}\n")).collect();
+    assert_eq!(output.code, Some(0), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{name}: every case holds, in order");
+}
+
+#[test]
+fn r211_payload_is_any_type_and_meta_variant_names_the_current_one() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Shape := union {
+    circle: f32;
+    box: struct { width: u32; height: u32; };
+    pair: (u32, u32);
+    maybe: ?u32;
+    point;
+};
+
+const measure := fn(shape: Shape) -> u32 {
+    return switch shape {
+        case .circle(_) { 0 }
+        case .box(.{ width, height }) { width * height }
+        case .pair((first, second)) { first + second }
+        case .maybe(.some(count)) { count }
+        case .maybe(.none) { 1 }
+        case .point { 2 }
+    };
+};
+
+const counted := fn(count: u32) -> Result(u32, union { empty; }) {
+    if count == 0 {
+        return .error(.empty);
+    }
+    return .value(count);
+};
+
+const or_zero := fn(result: Result(u32, union { empty; })) -> u32 {
+    return switch result {
+        case .value(count) { count }
+        case .error(.empty) { 0 }
+    };
+};
+
+const main := fn() {
+    report(measure(.box(.{ width = 3, height = 4 })) == 12, "an anonymous struct payload");
+    report(measure(.pair((5, 6))) == 11, "a tuple payload");
+    report(measure(.maybe(.some(7))) == 7, "an optional payload");
+    report(measure(.maybe(.none)) == 1, "an optional payload's none");
+    report(measure(.point) == 2, "a variant without payload");
+    let shape: Shape = .circle(2.0);
+    report(meta.variant(shape) == .circle, "meta.variant is the current variant");
+    report(meta.variant(Shape.point) == meta.Variant(Shape).point, "meta.Variant names the variants");
+    report(meta.values(meta.Variant(Shape)).count == 5, "meta.Variant is a closed enum of every variant");
+    report(meta.values(meta.Variant(Shape))[1] == .box, "in declaration order");
+    report(or_zero(counted(4)) == 4 and or_zero(counted(0)) == 0, "a Result is read by pattern");
+    report(meta.variant(counted(0)) == .error, "a Result is an ordinary union");
+};
+"#;
+    algebraic_reports(
+        "r211_payloads",
+        source,
+        &[
+            "an anonymous struct payload",
+            "a tuple payload",
+            "an optional payload",
+            "an optional payload's none",
+            "a variant without payload",
+            "meta.variant is the current variant",
+            "meta.Variant names the variants",
+            "meta.Variant is a closed enum of every variant",
+            "in declaration order",
+            "a Result is read by pattern",
+            "a Result is an ordinary union",
+        ],
+    );
+}
+
+#[test]
+fn r213_tuple_is_a_structural_product_built_read_and_destructured() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const bounds := fn() -> (u32, u32) {
+    return (2, 7);
+};
+
+const width := fn(span: (u32, u32)) -> u32 {
+    return span.1 - span.0;
+};
+
+const extent := fn() -> struct { low: u32; high: u32; } {
+    return .{ low = 3, high = 9 };
+};
+
+const Box := struct {
+    size: struct { width: u32; height: u32; };
+};
+
+const main := fn() {
+    let (low, high) := bounds();
+    report(low == 2 and high == 7, "a tuple destructures by position");
+    let pair := (4, 1);
+    report(pair.0 == 4 and pair.1 == 1, "a tuple is read by .0 and .1");
+    report(width(bounds()) == 5, "two tuples of the same types are one type");
+    let .{ low = start, high = end } := extent();
+    report(end - start == 6, "an anonymous struct return type is built and destructured");
+    let box: Box = .{ size = .{ width = 4, height = 5 } };
+    report(box.size.width * box.size.height == 20, "an anonymous struct field is built and read");
+};
+"#;
+    algebraic_reports(
+        "r213_tuples",
+        source,
+        &[
+            "a tuple destructures by position",
+            "a tuple is read by .0 and .1",
+            "two tuples of the same types are one type",
+            "an anonymous struct return type is built and destructured",
+            "an anonymous struct field is built and read",
+        ],
+    );
+}
+
+#[test]
+fn r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_nominal() {
+    let single = "scope main;\n\nconst first := fn() -> s32 {\n    let single := (3);\n    return single.0;\n};\n";
+    algebraic_one_error(single, Some("single.0"), &[], "(3) is no tuple, so it has no .0");
+    let unit = "scope main;\n\nconst nothing := fn() -> () {\n};\n";
+    algebraic_one_error(unit, Some("-> ()"), &[], "() is no type");
+    let void = "scope main;\n\nconst nothing := fn() -> void {\n};\n";
+    algebraic_checks_clean(void, "void is the empty product");
+    let places = "scope main;
+
+const Box := struct {
+    size: struct { width: u32; };
+};
+
+const Crate := struct {
+    size: struct { width: u32; };
+};
+
+const repack := fn(box: Box) -> Crate {
+    return .{ size = box.size };
+};
+";
+    algebraic_one_error(places, Some("size = box.size"), &[], "an anonymous struct is a nominal type of its place");
+    let same_place = "scope main;
+
+const Box := struct {
+    size: struct { width: u32; };
+};
+
+const resize := fn(width: u32) -> Box {
+    return .{ size = .{ width = width } };
+};
+
+const copy := fn(box: Box) -> Box {
+    return .{ size = box.size };
+};
+";
+    algebraic_checks_clean(same_place, "a field's anonymous struct is built like any struct");
+}
+
+#[test]
+fn r213_anonymous_union_is_structural_and_holds_a_trace_handle() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Exhausted := union {
+    out_of_memory;
+};
+
+const flip := fn(up: b8) -> union { beta; alpha; } {
+    if up {
+        return .alpha;
+    }
+    return .beta;
+};
+
+const reserve := fn(count: u32) -> Result(u32, union { full; out_of_memory; }) {
+    if count > 8 {
+        let failure: Exhausted = .out_of_memory;
+        return .error(failure);
+    }
+    return .value(count);
+};
+
+const main := fn() {
+    let turned: union { alpha; beta; } = flip(true);
+    report(turned is .alpha, "two anonymous unions with the same variants are one type");
+    report(reserve(9) is .error(.out_of_memory), "a const-bound union converts by variant name");
+    report(reserve(3) is .value(3), "the value passes");
+    report(meta.is_structural(union { full; }), "an anonymous union is structural");
+    report(not meta.is_structural(Exhausted), "a const-bound union is nominal");
+};
+"#;
+    algebraic_reports(
+        "r213_anonymous_unions",
+        source,
+        &[
+            "two anonymous unions with the same variants are one type",
+            "a const-bound union converts by variant name",
+            "the value passes",
+            "an anonymous union is structural",
+            "a const-bound union is nominal",
+        ],
+    );
+    let structural = "scope main;
+
+const meta := scope \"std/meta\";
+const error := scope \"std/error\";
+
+const trace_of := fn(failure: *union { full; }) -> error.Trace {
+    return meta.trace(failure);
+};
+
+const trace_moved := fn(failure: *mut union { full; }, trace: error.Trace) {
+    meta.trace_set(failure, trace);
+};
+";
+    algebraic_checks_clean(structural, "meta.trace and meta.trace_set over an anonymous union");
+    let nominal = "scope main;
+
+const meta := scope \"std/meta\";
+const error := scope \"std/error\";
+
+const Exhausted := union {
+    out_of_memory;
+};
+
+const trace_of := fn(failure: *Exhausted) -> error.Trace {
+    return meta.trace(failure);
+};
+";
+    algebraic_one_error(
+        nominal,
+        Some("meta.trace(failure)"),
+        &[],
+        "meta.trace over a const-bound union errs at the call",
+    );
+}
+
+#[test]
+fn r214_type_holds_itself_through_a_pointer_or_a_slice() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Expr := union {
+    number: s64;
+    negate: *Expr;
+    add: struct { left: *Expr; right: *Expr; };
+};
+
+const evaluate := fn(expression: *Expr) -> s64 {
+    return switch *expression {
+        case .number(value) { value }
+        case .negate(inner) { -evaluate(inner) }
+        case .add(.{ left, right }) { evaluate(left) + evaluate(right) }
+    };
+};
+
+const Tree := struct {
+    weight: u32;
+    children: Slice(*Tree);
+};
+
+const total := fn(tree: *Tree) -> u32 {
+    let mut sum: u32 = tree.weight;
+    for child in tree.children {
+        sum += total(child);
+    }
+    return sum;
+};
+
+const main := fn() {
+    let two: Expr = .number(2);
+    let five: Expr = .number(5);
+    let negated: Expr = .negate(&five);
+    let sum: Expr = .add(.{ left = &two, right = &negated });
+    report(evaluate(&sum) == -3, "a union holds itself through pointers");
+    let leaves: Tree[2] = .{ .{ weight = 2, children = .{} }, .{ weight = 3, children = .{} } };
+    let root: Tree = .{ weight = 1, children = leaves[0..2] };
+    report(total(&root) == 6, "a struct holds itself through a slice");
+};
+"#;
+    algebraic_reports(
+        "r214_recursive_types",
+        source,
+        &["a union holds itself through pointers", "a struct holds itself through a slice"],
+    );
+}
+
+#[test]
+fn r214_type_holding_itself_by_value_is_an_error_naming_the_cycle() {
+    let pointer = "scope main;
+
+const Node := struct {
+    value: u32;
+    next: ?*Node;
+};
+";
+    algebraic_checks_clean(pointer, "a struct holds itself through an optional pointer");
+    let direct = "scope main;
+
+const Node := struct {
+    value: u32;
+    next: Node;
+};
+";
+    algebraic_one_error(direct, None, &["Node"], "a struct holding itself by value");
+    let optional = "scope main;
+
+const Chain := struct {
+    value: u32;
+    next: ?Chain;
+};
+";
+    algebraic_one_error(optional, None, &["Chain"], "an optional holds its payload by value");
+    let mutual = "scope main;
+
+const Branch := struct {
+    leaf: Leaf;
+};
+
+const Leaf := union {
+    end;
+    again: Branch;
+};
+";
+    algebraic_one_error(mutual, None, &["Branch", "Leaf"], "a cycle through two types is one error naming both");
+}
+
+#[test]
+fn r215_generic_and_empty_unions() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Either := union(L: type, R: type) {
+    left: L;
+    right: R;
+};
+
+const describe := fn(value: Either(u32, String)) -> String {
+    return switch value {
+        case .left(_) { "left" }
+        case .right(text) { text }
+    };
+};
+
+const Outcome := union {
+    done: u32;
+    never: noreturn;
+    nothing: union {};
+};
+
+const finished := fn(outcome: Outcome) -> u32 {
+    return switch outcome {
+        case .done(count) { count }
+    };
+};
+
+const always := fn(count: u32) -> Result(u32, noreturn) {
+    return .value(count);
+};
+
+const read := fn(result: Result(u32, noreturn)) -> u32 {
+    return switch result {
+        case .value(count) { count }
+    };
+};
+
+const doubled := fn(count: u32) -> u32 {
+    return always(count)! * 2;
+};
+
+const announce := fn(count: u32) {
+    let checked := always(count)!;
+    report(checked == count, "a void function takes a noreturn residual");
+};
+
+const main := fn() {
+    report(describe(.left(3)) == "left", "a generic union's first instance variant");
+    report(describe(.right("named")) == "named", "a generic union's second instance variant");
+    report(finished(.done(4)) == 4, "a noreturn payload and a union {} payload need no arm");
+    report(read(always(5)) == 5, "Result(T, noreturn) needs no error arm");
+    report(doubled(6) == 12, "! on Result(T, noreturn) is the value whatever the function returns");
+    announce(7);
+};
+"#;
+    algebraic_reports(
+        "r215_generic_and_empty_unions",
+        source,
+        &[
+            "a generic union's first instance variant",
+            "a generic union's second instance variant",
+            "a noreturn payload and a union {} payload need no arm",
+            "Result(T, noreturn) needs no error arm",
+            "! on Result(T, noreturn) is the value whatever the function returns",
+            "a void function takes a noreturn residual",
+        ],
+    );
+    let missing = "scope main;
+
+const Either := union(L: type, R: type) {
+    left: L;
+    right: R;
+};
+
+const left_only := fn(value: Either(u32, u8)) -> u32 {
+    return switch value {
+        case .left(count) { count }
+    };
+};
+";
+    algebraic_one_error(missing, Some("switch value"), &["right"], "a generic union's arms cover its variants");
+    let empty_payloads = "scope main;
+
+const Outcome := union {
+    done: u32;
+    never: noreturn;
+    nothing: union {};
+};
+
+const stop := fn() -> noreturn {
+    loop {}
+};
+";
+    algebraic_checks_clean(empty_payloads, "a union with empty payloads declares");
+    let never = format!("{empty_payloads}\nconst built := fn() -> Outcome {{\n    return .never(stop());\n}};\n");
+    algebraic_one_error(&never, Some(".never(stop())"), &["never"], "a noreturn payload cannot be built");
+    let nothing = format!("{empty_payloads}\nconst built := fn() -> Outcome {{\n    return .nothing(stop());\n}};\n");
+    algebraic_one_error(&nothing, Some(".nothing(stop())"), &["nothing"], "a union {} payload cannot be built");
+}
+
+#[test]
+fn r120_implicit_variant_wraps_at_every_site() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Settings := struct {
+    port: ?u16;
+};
+
+const limit_of := fn(given: b8) -> ?u32 {
+    if given {
+        return 3;
+    }
+    return .none;
+};
+
+const count_or_zero := fn(limit: ?u32) -> u32 {
+    return switch limit {
+        case .some(count) { count }
+        case .none { 0 }
+    };
+};
+
+const halved := fn(count: u32) -> Result(u32, union { odd; }) {
+    if count % 2 == 1 {
+        return .error(.odd);
+    }
+    return count / 2;
+};
+
+const halved_again := fn(count: u32) -> Result(u32, union { odd; }) {
+    return halved(count);
+};
+
+const checked := fn(count: u32) -> Result(void, union { zero; }) {
+    if count == 0 {
+        return .error(.zero);
+    }
+};
+
+const negative := fn() -> ?s64 {
+    return -2;
+};
+
+const main := fn() {
+    let limit: ?u32 = 3;
+    report(limit is .some(3), "an initializer wraps");
+    report(count_or_zero(4) == 4, "an argument wraps");
+    report(limit_of(true) is .some(3), "a return wraps");
+    report(limit_of(false) is .none, "none is written out");
+    let mut changed: ?u32 = .none;
+    changed = 5;
+    report(changed is .some(5), "an assignment wraps");
+    let settings: Settings = .{ port = 8080 };
+    report(settings.port is .some(8080), "a field of a literal wraps");
+    report(limit == 3, "an operand wraps");
+    let flag := count_or_zero(limit) == 3;
+    let chosen: ?u32 = if flag { 7 } else { .none };
+    report(chosen is .some(7), "the expected type reaches the arms of an if");
+    let picked: ?u32 = switch flag {
+        case true { 7 }
+        case false { .none }
+    };
+    report(picked is .some(7), "the expected type reaches the arms of a switch");
+    let count: u32 = 9;
+    let found := if flag { count } else { .none };
+    report(found is .some(9), "a bare none arm takes ?T from the other arms");
+    report(halved(8) is .value(4), "return x returns .value(x)");
+    report(halved(3) is .error(.odd), "an error is built by name");
+    report(halved_again(3) is .error(.odd), "a returned Result passes through unchanged");
+    report(checked(1) is .value(_), "the end of a Result(void, E) function returns success");
+    report(checked(0) is .error(.zero), "the error still returns");
+    report(negative() is .some(-2), "a generic result binds from the payload, then wraps");
+};
+"#;
+    algebraic_reports(
+        "r120_wrap_sites",
+        source,
+        &[
+            "an initializer wraps",
+            "an argument wraps",
+            "a return wraps",
+            "none is written out",
+            "an assignment wraps",
+            "a field of a literal wraps",
+            "an operand wraps",
+            "the expected type reaches the arms of an if",
+            "the expected type reaches the arms of a switch",
+            "a bare none arm takes ?T from the other arms",
+            "return x returns .value(x)",
+            "an error is built by name",
+            "a returned Result passes through unchanged",
+            "the end of a Result(void, E) function returns success",
+            "the error still returns",
+            "a generic result binds from the payload, then wraps",
+        ],
+    );
+}
+
+#[test]
+fn r120_union_is_built_by_name_except_through_an_implicit_variant() {
+    let named = "scope main;
+
+const Shape := union {
+    circle: u32;
+    point;
+};
+
+const made := fn(radius: u32) -> Shape {
+    return .circle(radius);
+};
+";
+    algebraic_checks_clean(named, "a union built by its variant");
+    let bare = "scope main;
+
+const Shape := union {
+    circle: u32;
+    point;
+};
+
+const made := fn(radius: u32) -> Shape {
+    return radius;
+};
+";
+    algebraic_one_error(bare, Some("return radius"), &[], "a variant without @implicit builds only by name");
+    let error_bare = "scope main;
+
+const parsed := fn(count: u32) -> Result(u32, union { empty; }) {
+    if count == 0 {
+        return .empty;
+    }
+    return count;
+};
+";
+    algebraic_one_error(error_bare, Some("return .empty"), &[], "an error is always built by name, .error(...)");
+    let missing_default = "scope main;
+
+const Settings := struct {
+    port: ?u16;
+};
+
+const settings := fn() -> Settings {
+    return .{};
+};
+";
+    algebraic_one_error(
+        missing_default,
+        Some("return .{}"),
+        &["port"],
+        "no optional field defaults to .none unwritten",
+    );
+    let written_default = "scope main;
+
+const Settings := struct {
+    port: ?u16 = .none;
+};
+
+const settings := fn() -> Settings {
+    return .{};
+};
+";
+    algebraic_checks_clean(written_default, "a field defaults to .none written out");
+}
+
+#[test]
+fn r120_ambiguous_wrap_is_an_error_at_the_use_naming_both() {
+    let declarations = "scope main;
+
+const Measure := union {
+    @implicit small: u16;
+    @implicit wide: u32;
+};
+
+const Outer := union {
+    @implicit inner: Measure;
+};
+
+const exact := fn(count: u16) -> Measure {
+    return count;
+};
+
+const nested := fn(count: u32) -> Outer {
+    return count;
+};
+";
+    algebraic_checks_clean(declarations, "two implicit variants are no error at the declaration");
+    let converted = format!("{declarations}\nconst widened := fn(count: u8) -> Measure {{\n    return count;\n}};\n");
+    algebraic_one_error(&converted, Some("return count"), &["small", "wide"], "a u8 converts into both payloads");
+    let inner = format!("{declarations}\nconst inner := fn(count: u8) -> Outer {{\n    return count;\n}};\n");
+    algebraic_one_error(
+        &inner,
+        Some("return count"),
+        &["small", "wide"],
+        "an ambiguous inner wrap names the inner pair",
+    );
+    let two_ways = "scope main;
+
+const doubled := fn(inner: ?u8) -> ??u32 {
+    return inner;
+};
+";
+    algebraic_one_error(
+        two_ways,
+        Some("return inner"),
+        &["none", "some"],
+        "?u8 into ??u32 converts two ways with two values, the error naming both",
+    );
+}
+
+#[test]
+fn r120_wrap_chains_outer_first_and_type_parameters_bind_through_the_payload() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Mode := enum u8 {
+    none;
+    fast;
+};
+
+const first_even := fn(count: u32) -> Result(?u32, union { empty; }) {
+    if count == 0 {
+        return .error(.empty);
+    }
+    if count % 2 == 0 {
+        return count;
+    }
+    return .none;
+};
+
+const or_default := fn(value: ?$T, fallback: T) -> T {
+    return switch value {
+        case .some(item) { item }
+        case .none { fallback }
+    };
+};
+
+const payload_size := fn(given: Result(?$T, union { empty; })) -> u64 {
+    return meta.size_of(T);
+};
+
+const wrapped_none := fn(given: Result(?$T, union { empty; })) -> b8 {
+    return given is .value(.none);
+};
+
+const main := fn() {
+    report(first_even(4) is .value(.some(4)), "the wrap chains outer first");
+    report(first_even(3) is .value(.none), "an inferred literal resolves against the payload when the union has none");
+    report(first_even(0) is .error(.empty), "the error is built by name");
+    let kept: ?u32 = 6;
+    let passed: Result(?u32, union { empty; }) = kept;
+    report(passed is .value(.some(6)), "a value of the payload's type wraps once");
+    let again: ?u32 = kept;
+    report(again is .some(6), "a value of the expected type passes through");
+    let present: ?u32 = 5;
+    report(or_default(present, 1) == 5, "?$T given a ?u32 binds T = u32 and passes it through");
+    let bare: u32 = 6;
+    report(or_default(bare, 1) == 6, "?$T given a u32 binds T = u32 and wraps");
+    let unset: ?Mode = .none;
+    report(unset is .none and not (unset is .some(_)), "none is always the optional's");
+    let quick: ?Mode = .fast;
+    report(quick is .some(.fast), "a literal the union lacks resolves against the payload");
+    report(payload_size(present) == meta.size_of(u32), "Result(?$T, E) given a ?u32 binds T = u32 at the outer payload");
+    let absent: ?u32 = .none;
+    report(wrapped_none(absent), "the ?u32 wraps once into .value, never as T = ?u32 into .value(.some(...))");
+};
+"#;
+    algebraic_reports(
+        "r120_wrap_chain_and_binding",
+        source,
+        &[
+            "the wrap chains outer first",
+            "an inferred literal resolves against the payload when the union has none",
+            "the error is built by name",
+            "a value of the payload's type wraps once",
+            "a value of the expected type passes through",
+            "?$T given a ?u32 binds T = u32 and passes it through",
+            "?$T given a u32 binds T = u32 and wraps",
+            "none is always the optional's",
+            "a literal the union lacks resolves against the payload",
+            "Result(?$T, E) given a ?u32 binds T = u32 at the outer payload",
+            "the ?u32 wraps once into .value, never as T = ?u32 into .value(.some(...))",
+        ],
+    );
+}
+
+#[test]
+fn r120_type_parameter_binds_by_equality_never_by_conversion() {
+    let pick = "scope main;
+
+const pick := fn(first: $T, second: $T) -> T {
+    return first;
+};
+
+const same := fn(left: u32, right: u32) -> u32 {
+    return pick(left, right);
+};
+";
+    algebraic_checks_clean(pick, "two arguments of one type bind $T");
+    let mixed =
+        format!("{pick}\nconst chosen := fn(small: u8, wide: u32) -> u32 {{\n    return pick(small, wide);\n}};\n");
+    algebraic_one_error(&mixed, Some("pick(small, wide)"), &[], "a u8 and a u32 for one $T called by name");
+    let constructor = "scope main;
+
+const meta := scope \"std/meta\";
+
+const payload_size := fn(value: $M($A)) -> u64 {
+    return meta.size_of(A);
+};
+
+const plain := fn(count: u32) -> u64 {
+    return payload_size(count);
+};
+";
+    algebraic_one_error(
+        constructor,
+        Some("payload_size(count)"),
+        &["count"],
+        "an argument that is no generic instance",
+    );
+    let written = "scope main;
+
+const tagged := fn(value: $M(u32)) -> b8 {
+    return true;
+};
+
+const narrow := fn(count: ?u16) -> b8 {
+    return tagged(count);
+};
+";
+    algebraic_one_error(
+        written,
+        Some("tagged(count)"),
+        &[],
+        "$M(u32) given a ?u16: an argument written out must be equal",
+    );
+}
+
+#[test]
+fn r120_one_of_builds_a_union_of_implicit_variants_named_by_type() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const token_size := fn(token: OneOf(String, s64)) -> u64 {
+    return switch token {
+        case .String(text) { text.count }
+        case .s64(_) { 8 }
+    };
+};
+
+const main := fn() {
+    let word: String = "four";
+    let number: s64 = -3;
+    report(token_size(word) == 4, "a String wraps into .String");
+    report(token_size(number) == 8, "an s64 wraps into .s64");
+    let nested: OneOf(s64, OneOf(String, s64)) = number;
+    let flat: OneOf(String, s64) = nested;
+    report(flat is .s64(-3), "nested OneOfs flatten, repeats and order ignored");
+    let named: OneOf(.{ bytes = Slice(*u8), count = u64 }) = word.count;
+    report(named is .count(4), "a payload without a plain name takes one in the named form");
+};
+"#;
+    algebraic_reports(
+        "r120_one_of",
+        source,
+        &[
+            "a String wraps into .String",
+            "an s64 wraps into .s64",
+            "nested OneOfs flatten, repeats and order ignored",
+            "a payload without a plain name takes one in the named form",
+        ],
+    );
+    let converting = "scope main;
+
+const wide := fn(value: OneOf(u32, u64)) -> b8 {
+    return value is .u32(_);
+};
+";
+    algebraic_one_error(converting, Some("OneOf(u32, u64)"), &[], "a payload that converts into another");
+    let asserted = "scope main;
+
+const text_of := fn(token: OneOf(String, s64)) -> String {
+    return token as String;
+};
+";
+    algebraic_one_error(asserted, Some("token as String"), &[], "a OneOf is narrowed by patterns, never by as");
+    let generic = "scope main;
+
+const either := fn(value: OneOf($T, String)) -> b8 {
+    return value is .String(_);
+};
+";
+    algebraic_one_error(generic, Some("OneOf($T, String)"), &[], "a $T inside a OneOf parameter");
+    let shared = "scope main;
+
+const counted := fn(value: OneOf(u32, OneOf(.{ u32 = String }))) -> b8 {
+    return value is .u32(_);
+};
+";
+    algebraic_one_error(
+        shared,
+        Some("OneOf(u32, OneOf("),
+        &["u32"],
+        "two payloads sharing a name once the nested OneOf flattens",
+    );
+}
+
+#[test]
+fn r037_enum_values_number_from_zero_and_convert_both_ways() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Direction := enum u8 {
+    north;
+    east;
+    south;
+    west;
+};
+
+const Step := enum u8 {
+    first;
+    jump = 5;
+    after;
+};
+
+const Offset := enum s8 {
+    below = -1;
+    level;
+};
+
+const Code := enum open u16 {
+    ok;
+    missing = 404;
+};
+
+const DIRECTION_COUNT := meta.values(Direction).count;
+
+const code_text := fn(code: Code) -> String {
+    return switch code {
+        case .ok { "ok" }
+        case .missing { "missing" }
+        case _ { "other" }
+    };
+};
+
+const keyed := fn(key: $K) -> b8
+requires K: Hashable and K: Equatable
+{
+    return key == key;
+};
+
+const main := fn() {
+    report(meta.enum_value(Step.first) == 0, "the first value is 0");
+    report(meta.enum_value(Step.jump) == 5, "= n states a value");
+    report(meta.enum_value(Step.after) == 6, "a value without = n is the previous plus one");
+    report(meta.enum_value(Offset.below) == -1 and meta.enum_value(Offset.level) == 0, "a signed backing type holds negatives");
+    report(Direction.from_value(2) is .some(.south), "from_value finds a named value");
+    report(Direction.from_value(9) is .none, "a closed enum holds only the values it lists");
+    report(code_text(Code.missing) == "missing", "an open enum names its values");
+    if let .some(code) := Code.from_value(500) {
+        report(meta.enum_value(code) == 500 and code_text(code) == "other", "an open enum holds a value it does not name");
+    } else {
+        report(false, "an open enum holds a value it does not name");
+    }
+    report(meta.size_of(u32[DIRECTION_COUNT]) == 16, "meta.values is known while compiling");
+    report(meta.values(Direction)[0] == .north and meta.values(Direction)[3] == .west, "meta.values is in declaration order");
+    report(Direction.east == meta.values(Direction)[1] and Direction.east != .west, "an enum is Equatable by value");
+    report(keyed(Direction.west), "an enum is Hashable by value");
+};
+"#;
+    algebraic_reports(
+        "r037_enum_values",
+        source,
+        &[
+            "the first value is 0",
+            "= n states a value",
+            "a value without = n is the previous plus one",
+            "a signed backing type holds negatives",
+            "from_value finds a named value",
+            "a closed enum holds only the values it lists",
+            "an open enum names its values",
+            "an open enum holds a value it does not name",
+            "meta.values is known while compiling",
+            "meta.values is in declaration order",
+            "an enum is Equatable by value",
+            "an enum is Hashable by value",
+        ],
+    );
+}
+
+#[test]
+fn r037_enum_is_ordered_only_where_its_scope_attaches_compare() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Level := enum u8 {
+    low;
+    middle;
+    high;
+};
+
+const Level.compare := fn(left: *Level, right: *Level) -> Order {
+    let left_value := meta.enum_value(left);
+    let right_value := meta.enum_value(right);
+    return left_value.compare(&right_value);
+};
+
+const main := fn() {
+    report(Level.low < Level.high and not (Level.high < Level.middle), "compare attached gives the order");
+};
+"#;
+    algebraic_reports("r037_enum_order", source, &["compare attached gives the order"]);
+    let unordered = "scope main;
+
+const Direction := enum u8 {
+    north;
+    east;
+};
+
+const before := fn() -> b8 {
+    return Direction.north < Direction.east;
+};
+";
+    algebraic_one_error(unordered, Some("Direction.north < Direction.east"), &[], "an enum is not Ordered by itself");
+    let required = "scope main;
+
+const Direction := enum u8 {
+    north;
+    east;
+};
+
+const ordered := fn(first: $K, second: K) -> b8
+requires K: Ordered
+{
+    return first < second;
+};
+
+const before := fn() -> b8 {
+    return ordered(Direction.north, Direction.east);
+};
+";
+    algebraic_one_error(
+        required,
+        Some("ordered(Direction.north"),
+        &["Ordered"],
+        "an enum without compare meets no Ordered",
+    );
+}
+
+#[test]
+fn r037_open_enum_states_its_type_and_values_are_non_negative_unless_signed() {
+    let open = "scope main;
+
+const Code := enum open {
+    ok;
+    missing = 404;
+};
+";
+    algebraic_one_error(open, Some("enum open {"), &[], "an open enum states its backing type");
+    let stated = "scope main;
+
+const Code := enum open u16 {
+    ok;
+    missing = 404;
+};
+";
+    algebraic_checks_clean(stated, "an open enum with its type");
+    let negative = "scope main;
+
+const Offset := enum u8 {
+    below = -1;
+    level;
+};
+";
+    algebraic_one_error(negative, Some("below = -1"), &[], "a negative value over an unsigned backing type");
+    let signed = "scope main;
+
+const Offset := enum s8 {
+    below = -1;
+    level;
+};
+";
+    algebraic_checks_clean(signed, "a negative value over a signed backing type");
+}
+
+#[test]
+fn r239_b1_is_read_and_written_by_value_and_widens_to_b8() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Tile := struct {
+    visible: b1;
+    solid: b1;
+    selected: b1;
+    height: u8;
+};
+
+const reveal := fn(tile: *mut Tile) {
+    tile.visible = true;
+    tile.selected = true;
+};
+
+const passes := fn(open: b8) -> b8 {
+    return open;
+};
+
+const main := fn() {
+    let mut tile: Tile = .{ visible = false, solid = true, selected = false, height = 3 };
+    reveal(&mut tile);
+    report(tile.visible and tile.selected, "a *mut to its struct writes a b1");
+    report(tile.solid and tile.height == 3, "the other fields keep their values");
+    report(passes(tile.solid), "a b1 passes for a b8");
+    let wide: b8 = tile.visible;
+    report(wide, "a b1 widens to b8 in an initializer");
+    if tile.visible and not tile.solid {
+        report(false, "if, and, or and not read a b1");
+    } else {
+        report(tile.visible or tile.solid, "if, and, or and not read a b1");
+    }
+    let mut flags := meta.zero(b1[192]);
+    flags[3] = true;
+    flags[63] = true;
+    flags[64] = true;
+    flags[130] = true;
+    let copied := flags[3];
+    flags[3] = false;
+    report(copied and not flags[3], "an element of b1[N] is read by value");
+    report(flags[63] and not flags[0] and not flags[62], "each element is its own bit");
+    report(flags[64] and flags[130] and not flags[65] and not flags[129] and not flags[131], "bits past a word read");
+};
+"#;
+    algebraic_reports(
+        "r239_b1_values",
+        source,
+        &[
+            "a *mut to its struct writes a b1",
+            "the other fields keep their values",
+            "a b1 passes for a b8",
+            "a b1 widens to b8 in an initializer",
+            "if, and, or and not read a b1",
+            "an element of b1[N] is read by value",
+            "each element is its own bit",
+            "bits past a word read",
+        ],
+    );
+}
+
+#[test]
+fn r239_b1_has_no_address() {
+    let whole = "scope main;
+
+const Tile := struct {
+    visible: b1;
+    height: u8;
+};
+
+const height_of := fn(tile: *Tile) -> u8 {
+    return tile.height;
+};
+
+const raised := fn(given: Tile) -> u8 {
+    let tile := given;
+    let height := &tile.height;
+    return height_of(&tile) + *height;
+};
+";
+    algebraic_checks_clean(whole, "& takes the struct and its other fields");
+    let field = "scope main;
+
+const Tile := struct {
+    visible: b1;
+    height: u8;
+};
+
+const shown := fn(tile: *Tile) -> b8 {
+    let visible := &tile.visible;
+    return *visible;
+};
+";
+    algebraic_one_error(field, Some("&tile.visible"), &[], "& on a b1 field");
+    let element = "scope main;
+
+const meta := scope \"std/meta\";
+
+const flipped := fn() -> b8 {
+    let mut flags := meta.zero(b1[8]);
+    let flag := &mut flags[2];
+    *flag = true;
+    return flags[2];
+};
+";
+    algebraic_one_error(element, Some("&mut flags[2]"), &[], "&mut on an element of b1[N]");
+}
+
+#[test]
+fn r213_struct_literal_given_to_a_type_parameter_is_structural() {
+    let structural = "scope main;
+
+const width_of := fn(value: $T) -> u32 {
+    return value.x;
+};
+
+const same := fn(first: $T, second: T) -> b8 {
+    return true;
+};
+
+const measured := fn(x: u32) -> u32 {
+    let other: u32 = 2;
+    if same(.{ x }, .{ x = other }) {
+        return width_of(.{ x });
+    }
+    return 0;
+};
+";
+    algebraic_checks_clean(structural, "two .{ x } literals given to $T parameters are one structural type");
+    let nominal = "scope main;
+
+const Point := struct {
+    x: u32;
+};
+
+const pointed := fn(value: $T) -> Point {
+    return value;
+};
+
+const made := fn(x: u32) -> Point {
+    return pointed(.{ x });
+};
+";
+    algebraic_one_error(
+        nominal,
+        None,
+        &["Point"],
+        "the structural struct a $T binds never converts to a nominal one with the same fields",
+    );
+}
+
+#[test]
+fn r213_trace_handle_is_empty_until_recorded_and_no_part_of_the_value() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+const error := scope "std/error";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Exhausted := union {
+    out_of_memory;
+};
+
+const Full := union {
+    full;
+};
+
+const reserve := fn(count: u32) -> Result(u32, error.Error) {
+    if count > 8 {
+        let failure: Exhausted = .out_of_memory;
+        return .error(failure);
+    }
+    return .value(count);
+};
+
+const main := fn() {
+    let empty := meta.default(error.Trace);
+    let built: union { full; } = .full;
+    report(meta.trace(&built) == empty, "a literal builds the empty trace");
+    let number: s64 = 4;
+    let token: OneOf(String, s64) = number;
+    report(meta.trace(&token) == empty, "a wrap builds the empty trace");
+    report(meta.size_of(Exhausted) < meta.size_of(union { out_of_memory; }), "a const-bound union carries no trace handle");
+    let structural := meta.type_info(union { full; });
+    let nominal := meta.type_info(Full);
+    report(meta.variants(union { full; }).count == meta.variants(Full).count, "meta.variants leaves the handle out");
+    report(structural.fields.count == nominal.fields.count, "meta.type_info's fields leave the handle out");
+    report(structural.variants.count == nominal.variants.count, "meta.type_info's variants leave the handle out");
+    if let .error(failure) := reserve(9) {
+        report(failure.name == "out_of_memory", "a const-bound error converts into error.Error by variant name");
+    } else {
+        report(false, "a const-bound error converts into error.Error by variant name");
+    }
+};
+"#;
+    algebraic_reports(
+        "r213_trace_handle",
+        source,
+        &[
+            "a literal builds the empty trace",
+            "a wrap builds the empty trace",
+            "a const-bound union carries no trace handle",
+            "meta.variants leaves the handle out",
+            "meta.type_info's fields leave the handle out",
+            "meta.type_info's variants leave the handle out",
+            "a const-bound error converts into error.Error by variant name",
+        ],
+    );
+}
+
+#[test]
+fn r214_tree_in_an_arena_clones_deep_into_another_arena() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+const arena := scope "std/arena";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Expr := struct {
+    value: s64 = 0;
+    operands: Slice(*mut Expr) = .{};
+};
+
+const total := fn(tree: *Expr) -> s64 {
+    let mut sum: s64 = tree.value;
+    for operand in tree.operands {
+        sum += total(operand);
+    }
+    return sum;
+};
+
+const tree_build := fn(memory: *mut arena.Arena) -> Result(Expr, arena.OutOfMemory) {
+    let leaves := memory.push_slice(Expr, 2)!;
+    leaves[0].value = 2;
+    leaves[1].value = 5;
+    return .{ value = 1, operands = leaves };
+};
+
+const Copies := struct {
+    copied: s64;
+    original: s64;
+    separate: b8;
+};
+
+const copies_made := fn() -> Result(Copies, arena.OutOfMemory) {
+    let mut first := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    let mut second := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    let tree := tree_build(&mut first)!;
+    let copied := meta.clone_deep(tree, &mut second)!;
+    tree.operands[0].value = 100;
+    tree.operands[1].value = 100;
+    let separate := not meta.same(&copied.operands[0], &tree.operands[0])
+        and not meta.same(&copied.operands[1], &tree.operands[1]);
+    let original := total(&tree);
+    first.destroy();
+    let sum := total(&copied);
+    second.destroy();
+    return .{ copied = sum, original = original, separate = separate };
+};
+
+const main := fn() {
+    if let .value(copies) := copies_made() {
+        report(copies.original == 201, "the original tree takes the new values");
+        report(copies.copied == 8, "the copy keeps the values it was made with and outlives the first arena");
+        report(copies.separate, "the copy's nodes are new nodes, not the original's");
+    } else {
+        report(false, "the arenas reserve");
+    }
+};
+"#;
+    algebraic_reports(
+        "r214_clone_deep",
+        source,
+        &[
+            "the original tree takes the new values",
+            "the copy keeps the values it was made with and outlives the first arena",
+            "the copy's nodes are new nodes, not the original's",
+        ],
+    );
+}
+
+#[test]
+fn r120_mismatch_names_the_binding_an_earlier_argument_made() {
+    let source = "scope main;
+
+const apply := fn(value: $A, transform: fn(item: A) -> A) -> A {
+    return transform(value);
+};
+
+const halve := fn(item: u16) -> u16 {
+    return item / 2;
+};
+
+const used := fn(count: u32) -> u32 {
+    return apply(count, halve);
+};
+";
+    algebraic_one_error(
+        source,
+        Some("apply(count, halve)"),
+        &["A", "u32", "value", "transform"],
+        "`A` is `u32` from `value`, so `transform` must take a `u32`",
+    );
+}
+
+#[test]
+fn r120_type_parameters_bind_pointees_constructors_and_operand_joins() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const Either := union(L: type, R: type) {
+    left: L;
+    right: R;
+};
+
+const Triple := union(A: type, B: type, C: type) {
+    first: A;
+    second: B;
+    third: C;
+};
+
+const read := fn(value: $T) -> T {
+    return value;
+};
+
+const through := fn(pointer: *$T) -> T {
+    return *pointer;
+};
+
+const pair_size := fn(value: $M($A, $B)) -> u64 {
+    return meta.size_of(A) * 100 + meta.size_of(B);
+};
+
+const rest_fixed := fn(value: $M($A, $B)) -> u64 {
+    return meta.size_of(M(u8, u8));
+};
+
+const rebuilt_size := fn(value: $M($A)) -> u64 {
+    return meta.size_of(M(u64));
+};
+
+const payload_size := fn(value: $M($A)) -> u64 {
+    return meta.size_of(A);
+};
+
+const main := fn() {
+    let mut count: u32 = 7;
+    report(read(&count) == 7, "a bare $T given a *u32 binds T = u32 and reads");
+    report(through(&mut count) == 7, "*$T given a *mut u32 binds T = u32");
+    let pair: Either(u8, u32) = .left(1);
+    report(pair_size(pair) == 104, "$M($A, $B) binds the first two type parameters in order");
+    let triple: Triple(u8, u8, u64) = .first(1);
+    report(rest_fixed(triple) == meta.size_of(Triple(u8, u8, u64)), "M fixes the rest");
+    let maybe: ?u16 = 2;
+    report(payload_size(maybe) == 2, "$M($A) binds Option and its payload");
+    let result: Result(u64, union { empty; }) = 3;
+    report(payload_size(result) == 8, "$M($A) binds the first type parameter of a Result");
+    let fixed: u32[4] = .{ 1, 2, 3, 4 };
+    report(payload_size(fixed) == 4, "$M($A) binds Array(u32, 4) as A = u32");
+    report(rebuilt_size(maybe) == meta.size_of(?u64), "a bound M applies as M(u64)");
+    let small: u8 = 200;
+    let wide: u32 = 100;
+    report(small + wide == 300, "(_ + _) over $T given a u8 and a u32 binds T = u32");
+};
+"#;
+    algebraic_reports(
+        "r120_binding_forms",
+        source,
+        &[
+            "a bare $T given a *u32 binds T = u32 and reads",
+            "*$T given a *mut u32 binds T = u32",
+            "$M($A, $B) binds the first two type parameters in order",
+            "M fixes the rest",
+            "$M($A) binds Option and its payload",
+            "$M($A) binds the first type parameter of a Result",
+            "$M($A) binds Array(u32, 4) as A = u32",
+            "a bound M applies as M(u64)",
+            "(_ + _) over $T given a u8 and a u32 binds T = u32",
+        ],
+    );
+}
+
+#[test]
+fn r120_binding_fails_through_two_implicit_variants_or_too_few_type_parameters() {
+    let single = "scope main;
+
+const Single := union(T: type) {
+    @implicit only: T;
+    empty;
+};
+
+const held := fn(value: Single($T)) -> b8 {
+    return value is .only(_);
+};
+
+const used := fn(count: u32) -> b8 {
+    return held(count);
+};
+";
+    algebraic_checks_clean(single, "$T binds through one implicit variant's payload");
+    let choice = "scope main;
+
+const Choice := union(T: type) {
+    @implicit first: T;
+    @implicit second: T;
+};
+
+const chosen := fn(value: Choice($T)) -> b8 {
+    return value is .first(_);
+};
+
+const used := fn(count: u32) -> b8 {
+    return chosen(count);
+};
+";
+    algebraic_one_error(
+        choice,
+        Some("chosen(count)"),
+        &["first", "second"],
+        "two implicit variants of one union binding $T",
+    );
+    let fewer = "scope main;
+
+const meta := scope \"std/meta\";
+
+const pair_size := fn(value: $M($A, $B)) -> u64 {
+    return meta.size_of(A) + meta.size_of(B);
+};
+
+const single := fn(maybe: ?u16) -> u64 {
+    return pair_size(maybe);
+};
+";
+    algebraic_one_error(
+        fewer,
+        Some("pair_size(maybe)"),
+        &["maybe"],
+        "$M($A, $B) given an instance with one type parameter fails to bind",
+    );
+}
+
+#[test]
+fn r120_declared_conversion_never_chains() {
+    let declarations = "scope main;
+
+const Feet := struct {
+    value: u32;
+};
+
+const Meters := struct {
+    value: u32;
+};
+
+const Yards := struct {
+    value: u32;
+};
+
+@implicit
+const meters_of := fn(feet: Feet) -> Meters {
+    return .{ value = feet.value };
+};
+
+@implicit
+const yards_of := fn(meters: Meters) -> Yards {
+    return .{ value = meters.value };
+};
+
+const as_meters := fn(feet: Feet) -> Meters {
+    return feet;
+};
+";
+    algebraic_checks_clean(declarations, "one declared conversion applies at a return");
+    let chained = format!("{declarations}\nconst as_yards := fn(feet: Feet) -> Yards {{\n    return feet;\n}};\n");
+    algebraic_one_error(&chained, Some("return feet"), &[], "two declared conversions never chain");
+}
+
+#[test]
+fn r120_none_is_built_only_by_name_and_zero_only_for_a_pointer_optional() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {
+    if holds {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const main := fn() {
+    let address := meta.zero(?*u8);
+    report(address is .none, "meta.zero of ?*u8 is .none, the null address");
+    let inner: ?u32 = .none;
+    let outer: ??u32 = inner;
+    report(outer is .some(.none), "a wrap of an inner .none never yields the outer .none");
+    report(meta.default(?u32) is .none, "the default of every optional is .none");
+};
+"#;
+    algebraic_reports(
+        "r120_zero_none",
+        source,
+        &[
+            "meta.zero of ?*u8 is .none, the null address",
+            "a wrap of an inner .none never yields the outer .none",
+            "the default of every optional is .none",
+        ],
+    );
+    let tagged = "scope main;
+
+const meta := scope \"std/meta\";
+
+const absent := fn() -> b8 {
+    let count := meta.zero(?u32);
+    return count is .none;
+};
+";
+    let null = "scope main;
+
+const absent := fn() -> b8 {
+    let address: ?*u8 = null;
+    return address is .none;
+};
+";
+    algebraic_one_error(null, Some("= null"), &["null"], "there is no null: nothing builds .none but .none");
+    algebraic_one_error(
+        tagged,
+        Some("meta.zero(?u32)"),
+        &[],
+        "meta.zero refuses a tagged optional, so zero bytes never read as .none",
+    );
+}
+
+#[test]
+fn r120_nya_fix_drops_a_written_wrap_where_the_wrap_applies() {
+    let source = "scope main;
+
+const found := fn(count: u32) -> Result(u32, union { empty; }) {
+    if count == 0 {
+        return .error(.empty);
+    }
+    return .value(count);
+};
+
+const limit := fn(count: u32) -> ?u32 {
+    let wrapped: ?u32 = .some(count);
+    return wrapped;
+};
+
+const present := fn(limit: ?u32) -> b8 {
+    return limit is .some(_);
+};
+";
+    let fixed = "scope main;
+
+const found := fn(count: u32) -> Result(u32, union { empty; }) {
+    if count == 0 {
+        return .error(.empty);
+    }
+    return count;
+};
+
+const limit := fn(count: u32) -> ?u32 {
+    let wrapped: ?u32 = count;
+    return wrapped;
+};
+
+const present := fn(limit: ?u32) -> b8 {
+    return limit is .some(_);
+};
+";
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform_with_std(Seed(0)) };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let code = cli::run(&["fix".to_owned(), SOURCE_PATH.to_owned()], &platform);
+    assert_eq!(code, 0, "nya fix: {}", String::from_utf8_lossy(&console.output()));
+    let rewritten = platform.files.read(Path::new(SOURCE_PATH)).expect("the fixed file reads");
+    assert_eq!(String::from_utf8_lossy(&rewritten), fixed, "return .value(x) and .some(x) lose their written wrap");
+}
+
+#[test]
+fn r037_c_layout_enum_states_its_type() {
+    let unstated = "scope main;
+
+@c_layout
+const Mode := enum {
+    off;
+    on;
+};
+";
+    algebraic_one_error(unstated, Some("enum {"), &[], "a @c_layout enum without a backing type");
+    let stated = "scope main;
+
+@c_layout
+const Mode := enum u32 {
+    off;
+    on;
+};
+";
+    algebraic_checks_clean(stated, "a @c_layout enum stating u32");
+}
+
+#[test]
+fn r239_bit_views_are_std_bits_and_slice_of_b1_cannot_exist() {
+    let views = "scope main;
+
+const bits := scope \"std/bits\";
+const iter := scope \"std/iter\";
+
+const solid_count := fn(walls: bits.BitSlice) -> u64 {
+    return bits.ones(walls) |> iter.count();
+};
+
+const both_set := fn(walls: bits.BitSlice, flags: bits.BitSet, index: u64) -> b8 {
+    return walls[index] and flags[index];
+};
+";
+    algebraic_checks_clean(views, "BitSlice and BitSet index, and bits.ones walks the set bits");
+    let slice = "scope main;
+
+const first := fn(flags: Slice(*b1)) -> b8 {
+    return flags[0];
+};
+";
+    algebraic_one_error(slice, Some("Slice(*b1)"), &[], "Slice(*b1) cannot exist");
+}
+
+// P6: patterns, `switch` and its coverage, `if` and `switch` as values, `noreturn`, the discard and `const _`.
+
+/// `nya check -format json` over `source` with `arguments` after it, on a platform holding `std/`: the exit code and
+/// every event.
+fn program_check_events(source: &str, arguments: &[&str]) -> (u8, Vec<serde_json::Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform_with_std(Seed(0)) };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let mut line: Vec<String> = ["check", SOURCE_PATH, "-format", "json"].map(str::to_owned).to_vec();
+    line.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+    let code = cli::run(&line, &platform);
+    let events = String::from_utf8_lossy(&console.output())
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("every line is one JSON event: {line}")))
+        .collect();
+    (code, events)
+}
+
+/// `nya check` over one program: the exit code and its diagnostics.
+fn program_check(source: &str) -> (u8, Vec<serde_json::Value>) {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    (code, diagnostics)
+}
+
+/// The 1-based line of the one line of `source` holding `needle`.
+fn line_holding(source: &str, needle: &str) -> u64 {
+    let lines: Vec<usize> =
+        source.lines().enumerate().filter(|(_, line)| line.contains(needle)).map(|(index, _)| index + 1).collect();
+    assert_eq!(lines.len(), 1, "`{needle}` stands on exactly one line of the program:\n{source}");
+    u64::try_from(lines[0]).expect("a line number fits")
+}
+
+/// `source` with its one occurrence of `from` replaced by `to`.
+fn variant(source: &str, from: &str, to: &str) -> String {
+    assert_eq!(source.matches(from).count(), 1, "`{from}` stands once in the program:\n{source}");
+    source.replacen(from, to, 1)
+}
+
+/// Asserts `source` checks with no diagnostic.
+fn assert_program_checks(source: &str, what: &str) {
+    let (code, diagnostics) = program_check(source);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{what} checks: {diagnostics:?}\n{source}");
+}
+
+/// Asserts `source` fails with exactly one diagnostic, an error, and returns it.
+fn one_error(source: &str, what: &str) -> serde_json::Value {
+    let (code, diagnostics) = program_check(source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{what} is one error: {diagnostics:?}\n{source}");
+    let diagnostic = diagnostics.into_iter().next().expect("one diagnostic");
+    assert_eq!(diagnostic["severity"], "error", "{what} is an error");
+    diagnostic
+}
+
+/// Asserts `source` fails with exactly one error whose primary span stands on the line holding `needle`.
+fn program_one_error_at(source: &str, needle: &str, what: &str) -> serde_json::Value {
+    let expected = line_holding(source, needle);
+    let diagnostic = one_error(source, what);
+    let line = primary_of(&diagnostic)["line"].as_u64();
+    assert_eq!(line, Some(expected), "{what}: the error is at `{needle}`");
+    diagnostic
+}
+
+/// Asserts `source` fails with exactly one error whose primary span lies inside the text that starts at `start` and
+/// ends with the first `end` after it, where the specs place it no closer.
+fn one_error_within(source: &str, start: &str, end: &str, what: &str) -> serde_json::Value {
+    assert_eq!(source.matches(start).count(), 1, "`{start}` stands once in the program:\n{source}");
+    let from = source.find(start).expect("the start stands");
+    let to = from + source[from..].find(end).expect("the end follows the start") + end.len();
+    let diagnostic = one_error(source, what);
+    let primary = primary_of(&diagnostic);
+    let range = (primary["byte_start"].as_u64(), primary["byte_end"].as_u64());
+    let (from, to) = (u64::try_from(from).expect("an offset fits"), u64::try_from(to).expect("an offset fits"));
+    assert!(
+        matches!(range, (Some(start), Some(end)) if from <= start && end <= to),
+        "{what}: the error lies in bytes {from}..{to}: {diagnostic}"
+    );
+    diagnostic
+}
+
+/// Asserts some span of `diagnostic` covers the byte at `offset` of the source.
+fn assert_names(diagnostic: &serde_json::Value, offset: usize, what: &str) {
+    let spans = diagnostic["spans"].as_array().expect("a diagnostic carries its spans");
+    let offset = u64::try_from(offset).expect("an offset fits");
+    let covered = spans.iter().any(|span| {
+        let (start, end) = (span["byte_start"].as_u64(), span["byte_end"].as_u64());
+        matches!((start, end), (Some(start), Some(end)) if start <= offset && offset < end)
+    });
+    assert!(covered, "{what}: a span names byte {offset}: {diagnostic}");
+}
+
+/// `source` with every edit `diagnostic` offers applied, by its byte range.
+fn edits_applied(source: &str, diagnostic: &serde_json::Value) -> String {
+    let mut edits: Vec<(usize, usize, String)> = diagnostic["edits"]
+        .as_array()
+        .expect("a diagnostic carries its edits")
+        .iter()
+        .map(|edit| {
+            let offset = |field: &str| {
+                usize::try_from(edit["span"][field].as_u64().expect("an edit's span has its byte range"))
+                    .expect("an offset fits")
+            };
+            let text = edit["text"].as_str().expect("an edit has its text").to_owned();
+            (offset("byte_start"), offset("byte_end"), text)
+        })
+        .collect();
+    assert!(!edits.is_empty(), "the diagnostic offers its fix as an edit: {diagnostic}");
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+    let mut fixed = source.to_owned();
+    for (start, end, text) in edits {
+        fixed.replace_range(start..end, &text);
+    }
+    fixed
+}
+
+const CONSTANT_PATTERNS: &str = r#"scope main;
+
+const Direction := enum u8 {
+    north;
+    east;
+    south;
+    west;
+};
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const LIMIT: u8 = 9;
+const ENABLED: b8 = true;
+const QUIT_KEY: char = 'q';
+const HOME: Direction = .north;
+const QUIT := "quit";
+const ORIGIN := Point.{ x = 0, y = 0 };
+
+const count_kind := fn(count: u8) -> u8 {
+    return switch count {
+        case 0 { 0 }
+        case LIMIT { 2 }
+        case _ { 1 }
+    };
+};
+
+const flag_kind := fn(flag: b8) -> u8 {
+    return switch flag {
+        case ENABLED { 1 }
+        case false { 0 }
+    };
+};
+
+const key_kind := fn(key: char) -> u8 {
+    return switch key {
+        case QUIT_KEY { 1 }
+        case 'h' { 2 }
+        case _ { 0 }
+    };
+};
+
+const direction_kind := fn(direction: Direction) -> u8 {
+    return switch direction {
+        case HOME { 1 }
+        case .east, .south, .west { 0 }
+    };
+};
+
+const word_kind := fn(word: String) -> u8 {
+    return switch word {
+        case QUIT { 1 }
+        case "help" { 2 }
+        case _ { 0 }
+    };
+};
+"#;
+
+const ORIGIN_SWITCH: &str = "
+const at_origin := fn(point: Point) -> b8 {
+    return switch point {
+        case ORIGIN { true }
+        case _ { false }
+    };
+};
+";
+
+#[test]
+fn r212_constant_patterns_match_by_value_and_any_other_constant_offers_a_guard() {
+    assert_program_checks(CONSTANT_PATTERNS, "constants of an integer, b8, char, enum and String type as patterns");
+    let by_value = variant(CONSTANT_PATTERNS, "case .east, .south, .west { 0 }", "case .east, .south { 0 }");
+    program_one_error_at(&by_value, "switch direction", "HOME matches .north alone, so .west is missing");
+    let struct_constant = format!("{CONSTANT_PATTERNS}{ORIGIN_SWITCH}");
+    let diagnostic = program_one_error_at(&struct_constant, "case ORIGIN", "a struct constant as a pattern");
+    assert_program_checks(&edits_applied(&struct_constant, &diagnostic), "the offered guard");
+}
+
+const RANGE_PATTERNS: &str = r#"scope main;
+
+const LIMIT: u8 = 9;
+
+const grade := fn(score: u8) -> u8 {
+    return switch score {
+        case 0 { 0 }
+        case 1..5 { 1 }
+        case 5..=LIMIT { 2 }
+        case _ { 3 }
+    };
+};
+
+const letter := fn(character: char) -> u8 {
+    return switch character {
+        case 'a'..='z' { 1 }
+        case 'A'..'[' { 2 }
+        case _ { 0 }
+    };
+};
+
+const sign := fn(ratio: f32) -> u8 {
+    return switch ratio {
+        case negative if negative < 0.0 { 1 }
+        case _ { 0 }
+    };
+};
+
+const Span := struct(T: type) {
+    start: T;
+    end: T;
+};
+
+const (_ in _) := fn(value: $T, span: *Span(T)) -> b8
+requires T: Ordered
+{
+    return value >= span.start and value < span.end;
+};
+
+const within := fn(score: u32, span: *Span(u32)) -> u8 {
+    return switch score {
+        case inside if inside in span { 1 }
+        case _ { 0 }
+    };
+};
+
+const FIRST := "a";
+const LAST := "m";
+
+const word_rank := fn(word: String) -> u8 {
+    return switch word {
+        case early if early == FIRST { 1 }
+        case late if late == LAST { 2 }
+        case _ { 0 }
+    };
+};
+"#;
+
+const FLOAT_GUARD: &str = "        case negative if negative < 0.0 { 1 }";
+
+#[test]
+fn r212_ranges_match_integer_and_character_constants_and_no_float_is_a_pattern() {
+    assert_program_checks(
+        RANGE_PATTERNS,
+        "a..b and a..=b over integer and character constants, a float and a library type through a guard",
+    );
+    let literal = variant(RANGE_PATTERNS, FLOAT_GUARD, "        case 0.0 { 1 }");
+    program_one_error_at(&literal, "case 0.0", "a float literal as a pattern");
+    let constant = variant(
+        &variant(RANGE_PATTERNS, FLOAT_GUARD, "        case HALF { 1 }"),
+        "const LIMIT: u8 = 9;\n",
+        "const LIMIT: u8 = 9;\nconst HALF: f32 = 0.5;\n",
+    );
+    program_one_error_at(&constant, "case HALF", "a float constant as a pattern");
+    let range = variant(RANGE_PATTERNS, FLOAT_GUARD, "        case 0.0..1.0 { 1 }");
+    program_one_error_at(&range, "case 0.0..1.0", "a float range as a pattern");
+    let bound = format!(
+        "{RANGE_PATTERNS}\nconst below := fn(score: u8, bound: u8) -> u8 {{\n    return switch score {{\n        case 0..bound {{ 1 }}\n        case _ {{ 0 }}\n    }};\n}};\n"
+    );
+    program_one_error_at(&bound, "case 0..bound", "a range pattern over a bound that is no constant");
+    let library = variant(RANGE_PATTERNS, "case early if early == FIRST { 1 }", "case FIRST..LAST { 1 }");
+    program_one_error_at(
+        &library,
+        "case FIRST..LAST",
+        "a String, a library type, matched by a range pattern of its constants",
+    );
+}
+
+const RANGE_ENDS: &str = r#"scope main;
+
+const ends := fn(score: u8, letter: char) {
+    switch score {
+        case 1..5 { }
+        case 5 { }
+        case _ { }
+    }
+    switch letter {
+        case 'a'..'e' { }
+        case 'e' { }
+        case _ { }
+    }
+};
+"#;
+
+#[test]
+fn r212_a_range_excludes_its_end_and_an_inclusive_range_holds_it() {
+    assert_program_checks(RANGE_ENDS, "5 after 1..5 and 'e' after 'a'..'e', each end left to the next arm");
+    let integer = variant(RANGE_ENDS, "case 1..5 { }", "case 1..=5 { }");
+    program_one_error_at(&integer, "case 5 { }", "5 after 1..=5, which already holds it");
+    let character = variant(RANGE_ENDS, "case 'a'..'e' { }", "case 'a'..='e' { }");
+    program_one_error_at(&character, "case 'e' { }", "'e' after 'a'..='e', which already holds it");
+}
+
+#[test]
+fn r212_a_slice_is_never_taken_apart_by_a_pattern() {
+    let sliced = format!(
+        "{RANGE_PATTERNS}\nconst head := fn(values: Slice(*u32)) -> u32 {{\n    return switch values {{\n        case [first, ..] {{ first }}\n        case _ {{ 0 }}\n    }};\n}};\n"
+    );
+    program_one_error_at(&sliced, "case [first, ..]", "a slice-shaped pattern over a Slice(*u32)");
+}
+
+const SHAPE_PATTERNS: &str = r#"scope main;
+
+const .{ print_line = say } := scope "std/io";
+
+const Circle := struct {
+    radius: f32;
+};
+
+const Shape := union {
+    circle: Circle;
+    rectangle: struct { width: f32; height: f32; };
+    point;
+};
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const extent := fn(shape: Shape) -> f32 {
+    return switch shape {
+        case .circle(.{ radius }) { radius }
+        case .rectangle(.{ width, .. }) { width }
+        case .point { 0.0 }
+    };
+};
+
+const has_area := fn(shape: Shape) -> b8 {
+    return switch shape {
+        case .circle, .rectangle(_) { true }
+        case .point { false }
+    };
+};
+
+const column := fn(point: Point) -> s32 {
+    return switch point {
+        case .{ x = 0, y } { y }
+        case .{ x = across, .. } { across }
+    };
+};
+
+const bounds := fn() -> (u32, u32) {
+    return (1, 9);
+};
+
+const span := fn() -> u32 {
+    let (low, high) := bounds();
+    return high - low;
+};
+
+const greet := fn() {
+    say("hello");
+};
+"#;
+
+#[test]
+fn r212_variant_struct_scope_and_tuple_patterns_bind_names() {
+    assert_program_checks(SHAPE_PATTERNS, ".variant, .variant(pattern), .{ } over a struct and a scope, and (a, b)");
+    let unnamed = variant(SHAPE_PATTERNS, "case .{ x = across, .. }", "case .{ x = across }");
+    program_one_error_at(&unnamed, "case .{ x = across }", "a struct pattern without `..` names every field");
+    let rest = variant(SHAPE_PATTERNS, "const .{ print_line = say } :=", "const .{ print_line = say, .. } :=");
+    program_one_error_at(&rest, "print_line = say, ..", "a scope pattern takes no `..`");
+    let payload = variant(SHAPE_PATTERNS, "case .circle(.{ radius }) { radius }", "case .circle(whole) { whole }");
+    program_one_error_at(
+        &payload,
+        "case .circle(whole)",
+        "a payload binds with the payload's type, Circle and not f32",
+    );
+    let tuple = variant(SHAPE_PATTERNS, "let (low, high) := bounds();", "let (low, high, extra) := bounds();");
+    program_one_error_at(&tuple, "let (low, high, extra)", "a tuple pattern of three over a pair");
+    let field = format!(
+        "{SHAPE_PATTERNS}\nconst circle_read := fn(shape: Shape) -> Circle {{\n    return shape.circle;\n}};\n"
+    );
+    program_one_error_at(&field, "shape.circle;", "reading a union field by name does not exist");
+}
+
+const ALTERNATIVE_PATTERNS: &str = r#"scope main;
+
+const Reading := union {
+    celsius: s32;
+    kelvin: s32;
+    label: String;
+};
+
+const Slot := union {
+    shared: *u32;
+    owned: *mut u32;
+};
+
+const degrees := fn(reading: Reading) -> s32 {
+    return switch reading {
+        case .celsius(amount), .kelvin(amount) { amount }
+        case .label(_) { 0 }
+    };
+};
+
+const slot_read := fn(slot: Slot) -> u32 {
+    return switch slot {
+        case .shared(target) { target }
+        case .owned(target) { target }
+    };
+};
+"#;
+
+#[test]
+fn r212_alternatives_bind_only_names_both_bind_each_of_one_type_and_mutability() {
+    assert_program_checks(ALTERNATIVE_PATTERNS, "case p1, p2 binding one name of one type in both");
+    let one_side = variant(ALTERNATIVE_PATTERNS, ".kelvin(amount) { amount }", ".kelvin(_) { amount }");
+    program_one_error_at(&one_side, ".kelvin(_) { amount }", "a name only one alternative binds");
+    let types = variant(
+        ALTERNATIVE_PATTERNS,
+        "        case .celsius(amount), .kelvin(amount) { amount }\n        case .label(_) { 0 }",
+        "        case .celsius(amount), .label(amount) { 0 }\n        case .kelvin(_) { 0 }",
+    );
+    let diagnostic = program_one_error_at(&types, ".label(amount)", "a name bound as an s32 and as a String");
+    for binding in [".celsius(amount)", ".label(amount)"] {
+        let offset = types.find(binding).expect("the alternative stands") + binding.len() - "amount)".len();
+        assert_names(&diagnostic, offset, "the error names both bindings");
+    }
+    let mutability = variant(
+        ALTERNATIVE_PATTERNS,
+        "        case .shared(target) { target }\n        case .owned(target) { target }",
+        "        case .shared(target), .owned(target) { target }",
+    );
+    let diagnostic = program_one_error_at(&mutability, ".owned(target)", "a name bound as a *u32 and as a *mut u32");
+    for binding in [".shared(target)", ".owned(target)"] {
+        let offset = mutability.find(binding).expect("the alternative stands") + binding.len() - "target)".len();
+        assert_names(&diagnostic, offset, "the error names both bindings");
+    }
+}
+
+const SLOT_BUMP: &str = "
+const slot_bump := fn(slot: Slot) {
+    switch &slot {
+        case .owned(target) { *target += 1; }
+        case _ { }
+    }
+};
+";
+
+#[test]
+fn r212_a_pointer_payload_binds_as_itself_through_a_pointer_never_as_a_pointer_to_a_pointer() {
+    let bump = format!("{ALTERNATIVE_PATTERNS}{SLOT_BUMP}");
+    assert_program_checks(&bump, "a write through a *mut u32 payload bound through a read-only *Slot");
+    let shared = variant(&bump, "case .owned(target) { *target += 1; }", "case .shared(target) { *target += 1; }");
+    program_one_error_at(&shared, "*target += 1;", "a write through a *u32 payload");
+}
+
+#[test]
+fn r212_a_guard_is_ignored_by_the_coverage_check() {
+    let guarded = "scope main;
+
+const size := fn(found: ?u32) -> u32 {
+    return switch found {
+        case .some(count) if count > 3 { count }
+        case .some(_) { 3 }
+        case .none { 0 }
+    };
+};
+";
+    assert_program_checks(guarded, "a guarded arm and an unguarded one over .some");
+    let only_guarded = variant(guarded, "        case .some(_) { 3 }\n", "");
+    program_one_error_at(&only_guarded, "switch found", ".some covered only under a guard");
+}
+
+const PATTERN_SITES: &str = r#"scope main;
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const Cursor := struct {
+    remaining: u32;
+};
+
+const find := fn(key: u32) -> ?u32 {
+    if key == 0 {
+        return .none;
+    }
+    return key;
+};
+
+const cursor_next := fn(cursor: *mut Cursor) -> ?u32 {
+    if cursor.remaining == 0 {
+        return .none;
+    }
+    cursor.remaining -= 1;
+    return cursor.remaining;
+};
+
+const digit_value := fn(byte: u8) -> ?u32 {
+    if byte < 48 or byte > 57 {
+        return .none;
+    }
+    return u32.(byte - 48);
+};
+
+const found_or_two := fn(key: u32) -> u32 {
+    let mut result: u32 = 1;
+    if let .some(found) := find(key) {
+        result = found;
+    } else {
+        result = 2;
+    }
+    return result;
+};
+
+const drained := fn(start: u32) -> u32 {
+    let mut cursor: Cursor = .{ remaining = start };
+    let mut sum: u32 = 0;
+    while let .some(step) := cursor_next(&mut cursor) limit iterations 100 {
+        sum += step;
+    }
+    return sum;
+};
+
+const spread := fn(points: Slice(*Point)) -> s32 {
+    let mut sum: s32 = 0;
+    for .{ x, y } in points {
+        sum += x;
+        sum -= y;
+    }
+    return sum;
+};
+
+const first_digit := fn(text: String) -> u32 {
+    for byte in text.bytes() {
+        let .some(digit) := digit_value(byte) else {
+            continue;
+        };
+        return digit;
+    }
+    return 0;
+};
+
+const present := fn(key: u32) -> b8 {
+    return find(key) is .some(_);
+};
+"#;
+
+#[test]
+fn r212_patterns_stand_in_if_let_while_let_for_let_else_and_is() {
+    assert_program_checks(PATTERN_SITES, "patterns in if let, while let, for, let ... else and is");
+    let refutable = format!(
+        "{PATTERN_SITES}\nconst strict := fn(key: u32) -> u32 {{\n    let .some(exact) := find(key);\n    return exact;\n}};\n"
+    );
+    program_one_error_at(&refutable, "let .some(exact)", "a pattern that can fail in a plain let");
+    let open_else = format!(
+        "{PATTERN_SITES}\nconst loose := fn(key: u32) -> u32 {{\n    let .some(near) := find(key) else {{ }};\n    return near;\n}};\n"
+    );
+    program_one_error_at(&open_else, "let .some(near)", "a let ... else whose else does not end its path");
+    let parenthesized = format!(
+        "{PATTERN_SITES}\nconst settled := fn(flag: b8) -> u32 {{\n    let .some(count) := (switch flag {{\n        case true {{ find(1) }}\n        case false {{ find(0) }}\n    }}) else {{\n        return 0;\n    }};\n    return count;\n}};\n"
+    );
+    assert_program_checks(&parenthesized, "a let ... else value ending in `}` inside parentheses");
+    let bare = variant(&variant(&parenthesized, ":= (switch flag", ":= switch flag"), "    }) else {", "    } else {");
+    one_error_within(&bare, "const settled", "\n};\n", "a let ... else value ending in `}` outside parentheses");
+    let test = format!(
+        "{PATTERN_SITES}\nconst tested := fn(key: u32) -> u32 {{\n    if find(key) is .some(bound) {{ return bound; }}\n    return 0;\n}};\n"
+    );
+    program_one_error_at(&test, "is .some(bound)", "`is` binds nothing");
+}
+
+const POINTER_PATTERNS: &str = r#"scope main;
+
+const Circle := struct {
+    radius: f32;
+};
+
+const Shape := union {
+    circle: Circle;
+    point;
+};
+
+const Expr := union {
+    number: f64;
+    negate: *Expr;
+    add: struct { left: *Expr; right: *Expr; };
+};
+
+const grow := fn(shape: *mut Shape) {
+    switch shape {
+        case .circle(circle) { circle.radius *= 2.0; }
+        case _ {}
+    }
+};
+
+const evaluate := fn(expr: *Expr) -> f64
+limit depth 64
+{
+    return switch expr {
+        case .number(number) { number }
+        case .negate(inner) { 0.0 - evaluate(inner) }
+        case .add(.{ left = .number(first), right = .number(second) }) { first + second }
+        case .add(.{ left, right }) { evaluate(left) + evaluate(right) }
+    };
+};
+"#;
+
+#[test]
+fn r212_matching_through_a_pointer_binds_pointers_of_its_mutability_and_looks_through_payload_pointers() {
+    assert_program_checks(POINTER_PATTERNS, "a write through a *mut binding, nested patterns through *Expr payloads");
+    let read_only = variant(POINTER_PATTERNS, "fn(shape: *mut Shape)", "fn(shape: *Shape)");
+    program_one_error_at(&read_only, "circle.radius *= 2.0", "matching through a *Shape binds a *Circle");
+}
+
+const CLOSED_SWITCHES: &str = r#"scope main;
+
+const Direction := enum u8 {
+    north;
+    east;
+    south;
+    west;
+};
+
+const Signal := struct {
+    ready: b8;
+    urgent: b8;
+};
+
+const turned := fn(direction: Direction) -> Direction {
+    return switch direction {
+        case .north { .east }
+        case .east { .south }
+        case .south { .west }
+        case .west { .north }
+    };
+};
+
+const heading := fn(found: ?Direction) -> u8 {
+    return switch found {
+        case .some(.north), .some(.south) { 1 }
+        case .some(.east) { 2 }
+        case .some(.west) { 3 }
+        case .none { 0 }
+    };
+};
+
+const priority := fn(signal: Signal) -> u8 {
+    return switch signal {
+        case .{ ready = true, urgent = true } { 3 }
+        case .{ ready = true, urgent = false } { 2 }
+        case .{ ready = false, .. } { 0 }
+    };
+};
+
+const flag_value := fn(flag: b8) -> u8 {
+    return switch flag {
+        case true { 1 }
+        case false { 0 }
+    };
+};
+"#;
+
+#[test]
+fn r046_switch_over_a_closed_enum_union_or_b8_covers_every_value_through_nested_patterns() {
+    assert_program_checks(CLOSED_SWITCHES, "switches covering a closed enum, ?Direction, a struct of b8 and a b8");
+    let missing = [
+        ("        case .west { .north }\n", "switch direction", "a closed enum missing .west"),
+        ("        case .some(.west) { 3 }\n", "switch found", "a union missing .some(.west) under nesting"),
+        ("        case .{ ready = true, urgent = false } { 2 }\n", "switch signal", "struct fields missing a pair"),
+        ("        case false { 0 }\n", "switch flag", "a b8 missing false"),
+    ];
+    for (arm, needle, what) in missing {
+        program_one_error_at(&variant(CLOSED_SWITCHES, arm, ""), needle, what);
+    }
+    let after_every_value = variant(
+        CLOSED_SWITCHES,
+        "        case .west { .north }\n",
+        "        case .west { .north }\n        case _ { .north }\n",
+    );
+    program_one_error_at(&after_every_value, "case _ { .north }", "a `case _` no value of a closed enum reaches");
+    let repeated = variant(
+        CLOSED_SWITCHES,
+        "        case .some(.west) { 3 }\n",
+        "        case .some(.west) { 3 }\n        case .some(.east) { 4 }\n",
+    );
+    program_one_error_at(&repeated, "case .some(.east) { 4 }", "an arm an earlier arm already takes");
+}
+
+#[test]
+fn r046_arms_are_tried_in_order() {
+    let ordered = "scope main;
+
+const bucket := fn(count: u8) -> u8 {
+    return switch count {
+        case 5 { 2 }
+        case 1..10 { 1 }
+        case _ { 0 }
+    };
+};
+";
+    assert_program_checks(ordered, "5 before the range holding it");
+    let shadowed = variant(
+        ordered,
+        "        case 5 { 2 }\n        case 1..10 { 1 }\n",
+        "        case 1..10 { 1 }\n        case 5 { 2 }\n",
+    );
+    program_one_error_at(&shadowed, "case 5 { 2 }", "5 after the range that takes it first");
+}
+
+/// `bucket(5)` evaluated at compile time, R-210, and checked by an `assert` over that constant, which fails the build
+/// when false, R-121: 2 when the first arm that matches runs alone, 1 when another arm runs first, 3 on a fallthrough.
+const ARM_ORDER: &str = "scope main;
+
+const bucket := fn(count: u8) -> u8 {
+    let mut result: u8 = 0;
+    switch count {
+        case 5 { result += 2; }
+        case 1..10 { result += 1; }
+        case _ { }
+    }
+    return result;
+};
+
+const BUCKET := bucket(5);
+
+const main := fn() {
+    assert BUCKET == 2;
+};
+";
+
+#[test]
+fn r046_the_first_matching_arm_runs_alone_and_no_arm_falls_through() {
+    assert_program_checks(ARM_ORDER, "bucket(5) is 2: the arm of 5 runs, before the range and without falling into it");
+    for other in ["assert BUCKET == 1;", "assert BUCKET == 3;"] {
+        program_one_error_at(&variant(ARM_ORDER, "assert BUCKET == 2;", other), other, "bucket(5) is no other value");
+    }
+    let arrow = variant(ARM_ORDER, "        case _ { }\n", "        case _ => { }\n");
+    program_one_error_at(&arrow, "case _ => { }", "a switch arm written with an arrow");
+}
+
+const OPEN_SWITCHES: &str = r#"scope main;
+
+const Key := enum open u8 {
+    escape = 27;
+    space = 32;
+};
+
+const byte_kind := fn(count: u8) -> u8 {
+    return switch count {
+        case 0..=127 { 1 }
+        case 128..=255 { 2 }
+        case _ { 0 }
+    };
+};
+
+const letter_kind := fn(letter: char) -> u8 {
+    return switch letter {
+        case 'a'..='z' { 1 }
+        case _ { 3 }
+    };
+};
+
+const word_kind := fn(word: String) -> u8 {
+    return switch word {
+        case "quit" { 1 }
+        case _ { 4 }
+    };
+};
+
+const key_kind := fn(key: Key) -> u8 {
+    return switch key {
+        case .escape { 1 }
+        case .space { 2 }
+        case _ { 5 }
+    };
+};
+"#;
+
+#[test]
+fn r046_switch_over_an_open_enum_integer_char_or_string_ends_in_exactly_one_case_underscore() {
+    assert_program_checks(OPEN_SWITCHES, "open switches ending in `case _`, one of them left unreachable over u8");
+    let missing = [
+        ("        case _ { 0 }\n", "switch count", "an integer switch without `case _`, every value covered"),
+        ("        case _ { 3 }\n", "switch letter", "a char switch without `case _`"),
+        ("        case _ { 4 }\n", "switch word", "a String switch without `case _`"),
+        ("        case _ { 5 }\n", "switch key", "an open enum switch naming every value without `case _`"),
+    ];
+    for (arm, needle, what) in missing {
+        program_one_error_at(&variant(OPEN_SWITCHES, arm, ""), needle, what);
+    }
+    let twice = variant(OPEN_SWITCHES, "        case _ { 3 }\n", "        case _ { 3 }\n        case _ { 6 }\n");
+    program_one_error_at(&twice, "case _ { 6 }", "a second `case _`");
+    let default = variant(OPEN_SWITCHES, "        case _ { 4 }\n", "        default { 4 }\n");
+    program_one_error_at(&default, "default { 4 }", "there is no `default`");
+}
+
+/// A switch over a struct of 30 `b8` columns: one arm per column taking it set, then, unless `open`, the arm with
+/// every column clear.
+fn columns_program(open: bool) -> String {
+    const COLUMNS: u32 = 30;
+    let fields: String = (0..COLUMNS).map(|column| format!("    c{column:02}: b8;\n")).collect();
+    let arms: String =
+        (0..COLUMNS).map(|column| format!("        case .{{ c{column:02} = true, .. }} {{ {column} }}\n")).collect();
+    let clear: Vec<String> = (0..COLUMNS).map(|column| format!("c{column:02} = false")).collect();
+    let last = if open { String::new() } else { format!("        case .{{ {} }} {{ {COLUMNS} }}\n", clear.join(", ")) };
+    format!(
+        "scope main;\n\nconst Columns := struct {{\n{fields}}};\n\nconst first_set := fn(columns: Columns) -> u8 {{\n    return switch columns {{\n{arms}{last}    }};\n}};\n"
+    )
+}
+
+#[test]
+fn r046_switch_over_thirty_boolean_columns_checks_inside_the_coverage_budget() {
+    assert_program_checks(&columns_program(false), "30 boolean columns, each arm reachable, every value covered");
+    let open = columns_program(true);
+    program_one_error_at(&open, "switch columns", "30 boolean columns missing the row with every column clear");
+}
+
+/// A generated table past any row budget: a switch over a struct of `p<pigeon>_<hole>` flags, 13 pigeons and 12 holes,
+/// whose arms are the pigeonhole principle's clauses, one per pigeon that sits in no hole and one per two pigeons that
+/// share a hole. No value escapes every arm, every arm takes a value the arms before it leave, and proving it walks a
+/// matrix of `2^Ω(n log n)` rows in any column order, since tree resolution refutes the pigeonhole principle no
+/// faster.
+fn pigeonhole_program() -> String {
+    const PIGEONS: u32 = 13;
+    const HOLES: u32 = PIGEONS - 1;
+    let flag = |pigeon: u32, hole: u32| format!("p{pigeon:02}_{hole:02}");
+    let fields: String = (0..PIGEONS)
+        .flat_map(|pigeon| (0..HOLES).map(move |hole| format!("    {}: b8;\n", flag(pigeon, hole))))
+        .collect();
+    let mut arms = String::new();
+    let mut value = 0;
+    for pigeon in 0..PIGEONS {
+        let clear: Vec<String> = (0..HOLES).map(|hole| format!("{} = false", flag(pigeon, hole))).collect();
+        arms.push_str(&format!("        case .{{ {}, .. }} {{ {value} }}\n", clear.join(", ")));
+        value += 1;
+    }
+    for hole in 0..HOLES {
+        for first in 0..PIGEONS {
+            for second in first + 1..PIGEONS {
+                let (first, second) = (flag(first, hole), flag(second, hole));
+                arms.push_str(&format!("        case .{{ {first} = true, {second} = true, .. }} {{ {value} }}\n"));
+                value += 1;
+            }
+        }
+    }
+    format!(
+        "scope main;\n\nconst Seating := struct {{\n{fields}}};\n\nconst clause := fn(seating: Seating) -> u32 {{\n    return switch seating {{\n{arms}    }};\n}};\n"
+    )
+}
+
+#[test]
+fn r046_a_switch_past_the_coverage_budget_is_an_error_at_the_switch_naming_the_budget() {
+    let table = pigeonhole_program();
+    let diagnostic =
+        program_one_error_at(&table, "switch seating", "a generated table whose coverage walk passes the budget");
+    let message = diagnostic["message"].as_str().expect("a diagnostic has a message");
+    assert!(message.contains("budget"), "the error names the coverage budget: {diagnostic}");
+}
+
+const PER_INSTANCE_SWITCHES: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Readings := struct {
+    sure: Result(u32, noreturn);
+    risky: Result(u32, union { empty; });
+};
+
+const value_or_zero := fn(T: type, result: T) -> u32 {
+    return switch result {
+        case .value(found) { found }
+        case .error(_) { 0 }
+    };
+};
+
+const readings_total := fn(T: type, readings: T) -> u32 {
+    let mut total: u32 = 0;
+    unroll for field in meta.fields(T) {
+        total += switch meta.field_get(readings, field) {
+            case .value(found) { found }
+            case .error(_) { 0 }
+        };
+    }
+    return total;
+};
+
+const never_fails := fn() -> Result(u32, noreturn) {
+    return 7;
+};
+
+const totals := fn(readings: Readings) -> u32 {
+    return value_or_zero(Result(u32, noreturn), never_fails()) + readings_total(Readings, readings);
+};
+"#;
+
+#[test]
+fn r046_an_arm_unreachable_in_a_copy_checked_per_instance_never_errors() {
+    assert_program_checks(
+        PER_INSTANCE_SWITCHES,
+        "error arms that the noreturn instance and the noreturn field copy leave dead",
+    );
+    let concrete = format!(
+        "{PER_INSTANCE_SWITCHES}\nconst direct := fn() -> u32 {{\n    return switch never_fails() {{\n        case .value(found) {{ found }}\n        case .error(_) {{ 0 }}\n    }};\n}};\n"
+    );
+    let dead_offset = concrete.rfind("case .error(_) { 0 }").expect("the dead arm stands");
+    let dead = u64::try_from(concrete[..dead_offset].matches('\n').count() + 1).expect("a line fits");
+    let diagnostic = one_error(&concrete, "the same error arm in a body checked once over Result(u32, noreturn)");
+    assert_eq!(primary_of(&diagnostic)["line"].as_u64(), Some(dead), "the error is at the dead arm of `direct`");
+}
+
+const EMPTY_PAYLOAD_SWITCHES: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Outcome := union {
+    done: u32;
+    stuck: noreturn;
+};
+
+const value_or := fn(result: Result($T, $E), fallback: T) -> T {
+    return switch result {
+        case .value(found) { found }
+        case .error(_) { fallback }
+    };
+};
+
+const never_fails := fn() -> Result(u32, noreturn) {
+    return 7;
+};
+
+const generic_read := fn() -> u32 {
+    return value_or(never_fails(), 0);
+};
+
+const direct_read := fn() -> u32 {
+    return switch never_fails() {
+        case .value(found) { found }
+    };
+};
+
+const finished := fn(outcome: Outcome) -> u32 {
+    return switch outcome {
+        case .done(count) { count }
+    };
+};
+
+const foreign := fn(any: meta.Any) -> u32 {
+    if let .some(cast) := meta.cast(Outcome, any) {
+        return switch cast {
+            case .done(count) { count }
+            case .stuck(_) { 0 }
+        };
+    }
+    return 1;
+};
+
+@c_import const outcome_current: fn() -> ?*Outcome;
+
+const imported := fn() -> u32 {
+    if let .some(current) := outcome_current() {
+        return switch current {
+            case .done(count) { count }
+            case .stuck(_) { 2 }
+        };
+    }
+    return 3;
+};
+"#;
+
+#[test]
+fn r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition() {
+    assert_program_checks(
+        EMPTY_PAYLOAD_SWITCHES,
+        "a generic error arm dead for E = noreturn, noreturn payloads without arms on built values",
+    );
+    let foreign = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_) { 0 }\n", "");
+    program_one_error_at(
+        &foreign,
+        "switch cast",
+        "an empty payload behind a pointer from meta.cast still needs its arm",
+    );
+    let imported = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_) { 2 }\n", "");
+    program_one_error_at(
+        &imported,
+        "switch current",
+        "an empty payload behind a pointer from @c_import still needs its arm",
+    );
+}
+
+const EXPRESSION_BRANCHES: &str = r#"scope main;
+
+const label := fn(flag: b8) -> String {
+    let text := if flag { "on" } else { "off" };
+    return text;
+};
+
+const sign := fn(amount: s32) -> s32 {
+    return if amount < 0 { 0 - 1 } else if amount == 0 { 0 } else { 1 };
+};
+
+const size := fn(found: ?u32, other: ?u32) -> u32 {
+    return if let .some(count) := found { count } else if let .some(count) := other { count } else { 0 };
+};
+
+const parity := fn(count: u32) -> String {
+    let name: String = switch count % 2 {
+        case 0 { "even" }
+        case _ { "odd" }
+    };
+    return name;
+};
+"#;
+
+#[test]
+fn r061_if_and_switch_used_as_values_end_every_branch_in_an_expression_without_semicolon() {
+    assert_program_checks(EXPRESSION_BRANCHES, "if, else if, else if let and switch used as values");
+    let missing_else = variant(
+        EXPRESSION_BRANCHES,
+        r#"let text := if flag { "on" } else { "off" };"#,
+        r#"let text := if flag { "on" };"#,
+    );
+    let diagnostic = program_one_error_at(&missing_else, "let text := if flag", "an if used as a value without else");
+    let written = primary_of(&diagnostic)["text"].as_str().unwrap_or_default();
+    assert!(written.starts_with("if flag"), "the error names the `if` as written, not its expansion: {written}");
+    let semicolon = variant(EXPRESSION_BRANCHES, r#"{ "on" } else { "off" }"#, r#"{ "on"; } else { "off" }"#);
+    program_one_error_at(&semicolon, r#"{ "on"; }"#, "a branch used as a value ending in `;`");
+    let unreturned =
+        format!("{EXPRESSION_BRANCHES}\nconst pick := fn(flag: b8) -> u32 {{ if flag {{ 1 }} else {{ 2 }} }};\n");
+    program_one_error_at(&unreturned, "const pick", "a function returns an if's value only through return");
+}
+
+#[test]
+fn r061_else_takes_a_block_or_another_if_and_a_chain_used_as_a_value_needs_its_final_else() {
+    let bare = variant(EXPRESSION_BRANCHES, "else if amount == 0 { 0 } else { 1 };", "else 1;");
+    program_one_error_at(&bare, "else 1;", "`else` followed by neither a block nor an if");
+    let open_chain =
+        variant(EXPRESSION_BRANCHES, "else if amount == 0 { 0 } else { 1 };", "else if amount == 0 { 0 };");
+    program_one_error_at(
+        &open_chain,
+        "else if amount == 0 { 0 };",
+        "an else-if chain used as a value without its final else",
+    );
+}
+
+const NORETURN_PATHS: &str = r#"scope main;
+
+const Never := union {};
+
+const halt := fn() -> noreturn {
+    loop limit none {
+    }
+};
+
+const stall := fn() -> Never {
+    loop limit none {
+    }
+};
+
+const rest := fn() {
+};
+
+const pick := fn(flag: b8) -> u32 {
+    if flag {
+        return 1;
+    }
+    halt();
+};
+
+const choose := fn(flag: b8) -> u32 {
+    if flag {
+        return 2;
+    }
+    stall();
+};
+"#;
+
+#[test]
+fn r060_a_call_returning_a_union_without_variants_ends_its_path() {
+    assert_program_checks(NORETURN_PATHS, "bodies ended by calls returning noreturn and another empty union");
+    let returning = variant(NORETURN_PATHS, "    halt();\n", "    rest();\n");
+    one_error_within(&returning, "const pick", "\n};\n", "a u32 function whose end a void call reaches");
+}
+
+#[test]
+fn r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not() {
+    let left = variant(
+        NORETURN_PATHS,
+        "const halt := fn() -> noreturn {\n    loop limit none {\n    }\n};",
+        "const halt := fn() -> noreturn {\n    loop limit none {\n        break;\n    }\n};",
+    );
+    one_error_within(&left, "const halt", "\n};\n", "a noreturn function whose loop a break leaves");
+}
+
+const NORETURN_VALUES: &str = r#"scope main;
+
+const rest := fn() {
+};
+
+const size := fn(flag: b8) -> u32 {
+    let chosen: u32 = if flag { 1 } else { return 0 };
+    return chosen;
+};
+
+const total := fn(bound: u32) -> u32 {
+    let mut sum: u32 = 0;
+    let mut index: u32 = 0;
+    loop limit iterations 100 {
+        index += 1;
+        let step: u32 = if index < bound { index } else { break };
+        let odd: u32 = if step % 2 == 1 { step } else { continue };
+        sum += odd;
+    }
+    return sum;
+};
+"#;
+
+#[test]
+fn r060_return_break_and_continue_are_noreturn_values() {
+    assert_program_checks(NORETURN_VALUES, "return, break and continue as the value of a u32 branch");
+    for (written, what) in [
+        ("{ return 0 }", "a void call in place of return"),
+        ("{ break }", "a void call in place of break"),
+        ("{ continue }", "a void call in place of continue"),
+    ] {
+        let voided = variant(NORETURN_VALUES, written, "{ rest() }");
+        program_one_error_at(&voided, "{ rest() }", what);
+    }
+}
+
+#[test]
+fn r060_a_call_returning_noreturn_ends_its_path_for_initialization() {
+    let settled = format!(
+        "{NORETURN_PATHS}\nconst settled := fn(found: ?u32) -> u32 {{\n    let .some(count) := found else {{\n        halt();\n    }};\n    return count;\n}};\n"
+    );
+    assert_program_checks(&settled, "a let ... else whose else ends in a noreturn call binds its name");
+    let open = variant(&settled, "        halt();\n    };", "        rest();\n    };");
+    program_one_error_at(&open, "let .some(count)", "a let ... else whose else ends in a void call");
+}
+
+const EMPTY_SIZES: &str = r#"scope main;
+
+const Blocked := struct {
+    reason: noreturn;
+};
+
+const empty_only := fn(T: type)
+requires T: Sized(0)
+{
+};
+
+const sizes := fn() {
+    empty_only(noreturn);
+    empty_only(Blocked);
+    empty_only((u32, noreturn));
+    empty_only(noreturn[2]);
+    empty_only(noreturn[0]);
+};
+"#;
+
+#[test]
+fn r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero() {
+    assert_program_checks(EMPTY_SIZES, "noreturn, a struct, a tuple and arrays holding it by value meet Sized(0)");
+    let sized =
+        variant(EMPTY_SIZES, "    empty_only(noreturn[0]);\n", "    empty_only(noreturn[0]);\n    empty_only(u32);\n");
+    program_one_error_at(&sized, "empty_only(u32);", "a u32 is no empty type");
+}
+
+#[test]
+fn r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does() {
+    let empty = "scope main;
+
+const Outcome := union {
+    done: u32;
+    never: noreturn;
+    blocked: struct { reason: noreturn; };
+    pair: (u32, noreturn);
+    stuck: noreturn[2];
+    idle: noreturn[0];
+};
+
+const finish := fn(outcome: Outcome) -> u32 {
+    return switch outcome {
+        case .done(count) { count }
+        case .idle(_) { 0 }
+    };
+};
+";
+    assert_program_checks(empty, "payloads with an empty by-value part left out of coverage");
+    let idle = variant(empty, "        case .idle(_) { 0 }\n", "");
+    program_one_error_at(&idle, "switch outcome", "noreturn[0] holds one value, as void does, and needs its arm");
+}
+
+const DISCARDS: &str = r#"scope main;
+
+const parse := fn(text: String) -> Result(u32, union { empty; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    return 1;
+};
+
+@must_use
+const area := fn(width: u32, height: u32) -> u32 {
+    return width * height;
+};
+
+const doubled := fn(count: u32) -> u32 {
+    return count * 2;
+};
+
+const ignore := fn(_: u32, count: u32) -> u32 {
+    return count;
+};
+
+const run := fn(text: String) -> u32 {
+    _ = parse(text);
+    _ = area(2, 3);
+    doubled(4);
+    return ignore(5, 6);
+};
+"#;
+
+#[test]
+fn r064_a_result_or_must_use_value_is_used_or_discarded_with_underscore_assignment() {
+    assert_program_checks(DISCARDS, "`_ =` over a Result and a @must_use result, another result dropped");
+    let result = variant(DISCARDS, "    _ = parse(text);", "    parse(text);");
+    program_one_error_at(&result, "    parse(text);", "a Result dropped without `_ =`");
+    let must_use = variant(DISCARDS, "    _ = area(2, 3);", "    area(2, 3);");
+    program_one_error_at(&must_use, "    area(2, 3);", "a @must_use result dropped without `_ =`");
+    let let_discard = variant(DISCARDS, "    _ = parse(text);", "    let _ := parse(text);");
+    program_one_error_at(&let_discard, "let _ := parse(text);", "`let _ :=` is no discard form");
+}
+
+#[test]
+fn r064_a_parameter_named_underscore_takes_its_argument_without_a_name() {
+    assert_program_checks(DISCARDS, "a parameter named `_` given an argument");
+    let named = variant(DISCARDS, "    return count;\n", "    return _;\n");
+    program_one_error_at(&named, "return _;", "a `_` parameter has no name to read");
+}
+
+const COMMAND_TAG: &str = r#"scope main;
+
+const Command := struct {
+    #tag.Key
+    name: String;
+    summary: String = "";
+};
+"#;
+
+const TAGGED_COMMANDS: &str = r#"
+#Command.{ name = "quit", summary = "leave the program" }
+const _ := fn() {};
+
+#Command.{ name = "help", summary = "list the commands" }
+const _ := fn() {};
+"#;
+
+#[test]
+fn r064_const_underscore_needs_a_tag_and_a_key_no_other_underscore_of_its_scope_has() {
+    let tagged = format!("{COMMAND_TAG}{TAGGED_COMMANDS}");
+    assert_program_checks(&tagged, "two tagged `const _` with distinct keys in one scope");
+    let equal_keys = variant(&tagged, r#"name = "help""#, r#"name = "quit""#);
+    let diagnostic = one_error(&equal_keys, "two `const _` whose key fields are equal, their summaries apart");
+    let declarations: Vec<usize> = equal_keys.match_indices("const _ := fn() {};").map(|(offset, _)| offset).collect();
+    assert_eq!(declarations.len(), 2, "the program holds two `const _`");
+    let second_line = equal_keys[..declarations[1]].matches('\n').count() + 1;
+    let line = primary_of(&diagnostic)["line"].as_u64();
+    assert_eq!(line, u64::try_from(second_line).ok(), "the error is at the second `const _`");
+    assert_names(&diagnostic, declarations[0], "the error names the first `const _`");
+    let untagged = format!("{tagged}\nconst _ := 7;\n");
+    program_one_error_at(&untagged, "const _ := 7;", "a `const _` without a tag");
+}
+
+const COMMAND_RUN: &str = r#"
+const meta := scope "std/meta";
+
+const COMMANDS := meta.tagged(Command);
+
+const command_run := fn(name: String) -> b8 {
+    unroll for command in COMMANDS {
+        if command.tag.name == name {
+            command.target();
+            return true;
+        }
+    }
+    return false;
+};
+"#;
+
+/// The stable symbols of every item `nya check` lowers from `source`, read from the `symbol` field of its `codegen`
+/// dump, PROJECT_SPEC, Decisions, 2026-12-22, the codegen dump's items.
+fn lowered_symbols(source: &str) -> BTreeSet<String> {
+    let (code, events) = program_check_events(source, &["-compiler_dump", "codegen"]);
+    assert_eq!(code, 0, "the program checks and lowers: {events:?}\n{source}");
+    let symbols: BTreeSet<String> = events
+        .iter()
+        .filter(|event| event["event"] == "dump" && event["stage"] == "codegen")
+        .filter_map(|event| event["symbol"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!symbols.is_empty(), "the codegen dump names the lowered functions: {events:?}");
+    symbols
+}
+
+#[test]
+fn r064_const_underscore_keeps_its_symbol_while_moved_or_its_other_fields_edited() {
+    let written = format!("{COMMAND_TAG}{TAGGED_COMMANDS}{COMMAND_RUN}");
+    let moved = format!(
+        "{COMMAND_TAG}{}{COMMAND_RUN}",
+        r#"
+#Command.{ name = "help", summary = "print every command" }
+const _ := fn() {};
+
+#Command.{ name = "quit", summary = "exit at once" }
+const _ := fn() {};
+"#
+    );
+    let renamed = variant(&written, r#"name = "quit""#, r#"name = "exit""#);
+    let symbols = lowered_symbols(&written);
+    assert_eq!(lowered_symbols(&moved), symbols, "moving a `const _` or editing its summary renames nothing");
+    assert_ne!(lowered_symbols(&renamed), symbols, "a changed key field is a changed identity");
+}
+
+const ROUTE_TAGGED: &str = r#"
+const Route := struct {
+    #tag.Key
+    name: String;
+};
+
+#Command.{ name = "quit", summary = "leave the program" }
+const _ := fn() {};
+
+#Route.{ name = "quit" }
+const _ := fn() {};
+
+const meta := scope "std/meta";
+
+const COMMANDS := meta.tagged(Command);
+const ROUTES := meta.tagged(Route);
+
+const tagged_run := fn() {
+    unroll for command in COMMANDS {
+        command.target();
+    }
+    unroll for route in ROUTES {
+        route.target();
+    }
+};
+"#;
+
+#[test]
+fn r064_const_underscore_identity_holds_the_tag_type_beside_its_key_values() {
+    let both = format!("{COMMAND_TAG}{ROUTE_TAGGED}");
+    assert_program_checks(&both, "two `const _` of equal key values under two tag types");
+    let command_only = variant(&both, "#Route.{ name = \"quit\" }\nconst _ := fn() {};\n", "");
+    let (with_route, without_route) = (lowered_symbols(&both), lowered_symbols(&command_only));
+    assert!(without_route.is_subset(&with_route), "the route's `const _` renames nothing else: {with_route:?}");
+    assert_eq!(with_route.len(), without_route.len() + 1, "the route's `const _` has its own symbol: {with_route:?}");
+}
+
+const COMMAND_LABEL: &str = r#"
+const Command.label := fn(command: *Command) -> String {
+    return command.name;
+};
+"#;
+
+#[test]
+fn r064_a_tag_attaches_label_for_traces_and_crashes_without_changing_the_identity() {
+    let labelled = format!("{COMMAND_TAG}{COMMAND_LABEL}{TAGGED_COMMANDS}{COMMAND_RUN}");
+    assert_program_checks(&labelled, "a tag type attaching `label` over two tagged `const _`");
+    let relabelled = variant(&labelled, "    return command.name;\n", "    return command.summary;\n");
+    assert_program_checks(&relabelled, "a `label` reading another field");
+    assert_eq!(lowered_symbols(&relabelled), lowered_symbols(&labelled), "a changed label renames nothing");
+}
+
+#[test]
+fn r210_const_underscore_is_the_one_name_bound_twice_in_a_scope() {
+    let tagged = format!("{COMMAND_TAG}{TAGGED_COMMANDS}\nconst LIMIT: u32 = 1;\n");
+    assert_program_checks(&tagged, "two `const _` in one file scope");
+    let twice = format!("{tagged}const LIMIT: u32 = 2;\n");
+    let diagnostic = program_one_error_at(&twice, "const LIMIT: u32 = 2;", "a constant bound twice in one scope");
+    let lines: Vec<Option<u64>> = diagnostic["spans"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|span| span["line"].as_u64())
+        .collect();
+    let first = line_holding(&twice, "const LIMIT: u32 = 1;");
+    assert!(lines.contains(&Some(first)), "the error names both declarations: {diagnostic}");
+}
+
+/// The checker's verdict on generated switches equals the brute-force enumeration of `fuzz::oracle`, the one
+/// exhaustiveness enumerator, COMPILER_SPEC, Fuzzing: an error at each arm no value reaches, then one at the `switch`
+/// when some value reaches no arm, and nothing else.
+#[test]
+fn r046_coverage_verdict_equals_a_brute_force_enumeration_over_generated_switches() {
+    let test = SeededTest::new(
+        "frontend",
+        "r046_coverage_verdict_equals_a_brute_force_enumeration_over_generated_switches",
+        100_000,
+    );
+    seeded_run(&test, |seed: Seed| {
+        let generated = fuzz::oracle::switch_generate(seed, fuzz::oracle::SwitchShape::Concrete);
+        let coverage = fuzz::oracle::switch_enumerate(&generated.switch);
+        let mut expected: Vec<u64> =
+            coverage.unreachable.iter().map(|arm| u64::from(generated.arm_lines[*arm as usize])).collect();
+        if coverage.missing.is_some() {
+            expected.push(u64::from(generated.switch_line));
+        }
+        expected.sort_unstable();
+        let (code, diagnostics) = program_check(&generated.source);
+        let mut lines: Vec<u64> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["severity"] == "error")
+            .filter_map(|diagnostic| primary_of(diagnostic)["line"].as_u64())
+            .collect();
+        lines.sort_unstable();
+        let expected_code = u8::from(!expected.is_empty());
+        let count = diagnostics.len();
+        if (code, lines.len(), &lines) != (expected_code, count, &expected) {
+            return Err(format!(
+                "exit {code}, errors on lines {lines:?} of {count} diagnostics; the enumeration expects exit \
+                 {expected_code} and errors on lines {expected:?}:\n{}",
+                generated.source
+            ));
+        }
+        Ok(())
+    });
+}
+
+// ----------------------------------------------------------- P6's gate: absence and errors, R-034 to R-036, R-236, R-253
+
+/// Where the programs of P6's absence and error gate are built and run, one directory each so its `out/` stays apart.
+const ERRORS_PROGRAM_DIRECTORY: &str = "target/frontend_tests/p6_errors";
+
+/// The exit code of a program that is wrong, R-337.
+const ERRORS_EXIT_PROGRAM_WRONG: u8 = 1;
+
+/// `nya <command> -format json` over `source`, written to `ERRORS_PROGRAM_DIRECTORY/<name>/main.nl` on the real
+/// platform: the exit code, the program's standard output joined from its `output` events, and the diagnostics.
+fn errors_program(command: &str, name: &str, source: &str) -> (u8, String, Vec<serde_json::Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let path = Path::new(ERRORS_PROGRAM_DIRECTORY).join(name).join("main.nl");
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let arguments = [command, &path.to_string_lossy(), "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    let stdout = events
+        .iter()
+        .filter(|event| event["event"] == "output" && event["stream"] == "stdout")
+        .filter_map(|event| event["text"].as_str())
+        .collect();
+    let diagnostics = events.into_iter().filter(|event| event["event"] == "diagnostic").collect();
+    (code, stdout, diagnostics)
+}
+
+/// The diagnostics among `diagnostics` that are errors.
+fn errors_only(diagnostics: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == "error").cloned().collect()
+}
+
+/// `nya run` over `source`: exit 0, no error, and exactly `expected` on standard output.
+fn errors_run_prints(name: &str, source: &str, expected: &str) {
+    let (code, stdout, diagnostics) = errors_program("run", name, source);
+    assert_eq!((code, errors_only(&diagnostics).len()), (0, 0), "{name} builds and runs: {diagnostics:?}");
+    assert_eq!(stdout, expected, "{name} prints");
+}
+
+/// The 1-based line of the one occurrence of `needle` in `source`.
+fn errors_line(source: &str, needle: &str) -> u64 {
+    assert_eq!(source.matches(needle).count(), 1, "`{needle}` stands once in the program");
+    let offset = source.find(needle).expect("the needle stands in the program");
+    source[..offset].bytes().filter(|byte| *byte == b'\n').count() as u64 + 1
+}
+
+/// The line of a diagnostic's primary span.
+fn errors_primary_line(diagnostic: &serde_json::Value) -> Option<u64> {
+    let spans = diagnostic["spans"].as_array().expect("a diagnostic carries its spans");
+    spans.iter().find(|span| span["primary"] == true).and_then(|span| span["line"].as_u64())
+}
+
+/// Every text a diagnostic shows: its message, its span labels and its notes.
+fn errors_diagnostic_text(diagnostic: &serde_json::Value) -> String {
+    let mut text = diagnostic["message"].as_str().unwrap_or_default().to_owned();
+    for span in diagnostic["spans"].as_array().into_iter().flatten() {
+        text.push('\n');
+        text.push_str(span["label"].as_str().unwrap_or_default());
+    }
+    for note in diagnostic["notes"].as_array().into_iter().flatten() {
+        text.push('\n');
+        text.push_str(note["text"].as_str().unwrap_or_default());
+    }
+    text
+}
+
+/// `nya check` over `source` on the simulated platform: exit 0 and no diagnostic at all.
+fn errors_checks_clean(source: &str, what: &str) {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{what}: {diagnostics:?}");
+}
+
+/// `nya check` over `source`: exactly one error, whose primary span is on `needle`'s line and whose texts name each
+/// of `words`; the diagnostic returned.
+fn errors_one_error_at(source: &str, needle: &str, words: &[&str], what: &str) -> serde_json::Value {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    let errors = errors_only(&diagnostics);
+    assert_eq!((code, errors.len()), (ERRORS_EXIT_PROGRAM_WRONG, 1), "{what}: one error: {diagnostics:?}");
+    let diagnostic = errors[0].clone();
+    assert_eq!(errors_primary_line(&diagnostic), Some(errors_line(source, needle)), "{what}: at `{needle}`");
+    let text = errors_diagnostic_text(&diagnostic);
+    for word in words {
+        assert!(text.contains(word), "{what}: the error names `{word}`: {text}");
+    }
+    diagnostic
+}
+
+/// `source` with every edit of `diagnostic` applied, last first so the earlier byte offsets hold.
+fn errors_edits_apply(source: &str, diagnostic: &serde_json::Value) -> String {
+    let mut edits: Vec<(usize, usize, String)> = diagnostic["edits"]
+        .as_array()
+        .expect("a diagnostic carries its edits")
+        .iter()
+        .map(|edit| {
+            let start = edit["span"]["byte_start"].as_u64().expect("an edit's start") as usize;
+            let end = edit["span"]["byte_end"].as_u64().expect("an edit's end") as usize;
+            (start, end, edit["text"].as_str().expect("an edit's text").to_owned())
+        })
+        .collect();
+    assert!(!edits.is_empty(), "the diagnostic carries a fix: {diagnostic}");
+    edits.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+    let mut edited = source.to_owned();
+    for (start, end, text) in edits {
+        edited.replace_range(start..end, &text);
+    }
+    edited
+}
+
+const OPTION_WRAPPED: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const halve := fn(count: u32) -> ?u32 {
+    if count % 2 == 1 {
+        return .none;
+    }
+    return count / 2;
+};
+
+const describe := fn(found: ?u32) {
+    switch found {
+        case .some(value) {
+            if value == 3 {
+                io.print_line("some 3");
+            } else {
+                io.print_line("some other");
+            }
+        }
+        case .none {
+            io.print_line("none");
+        }
+    }
+};
+
+const main := fn() {
+    let limit: ?u32 = 3;
+    describe(limit);
+    describe(4);
+    describe(halve(6));
+    describe(halve(7));
+};
+"#;
+
+/// A `T` given where a `?T` is expected builds `.some`: an initializer, an argument and a `return`, R-034, R-120.
+#[test]
+fn r034_a_payload_wraps_into_some_wherever_an_option_is_expected() {
+    errors_run_prints("r034_wrapped", OPTION_WRAPPED, "some 3\nsome other\nsome 3\nnone\n");
+}
+
+const OPTION_IS_OPTION: &str = r#"scope main;
+
+const as_shorthand := fn(pointer: *Option(u32)) -> *(?u32) {
+    return pointer;
+};
+
+const as_library := fn(pointer: *(?u32)) -> *Option(u32) {
+    return pointer;
+};
+"#;
+
+const OPTION_POINTER_OTHER_PAYLOAD: &str = r#"scope main;
+
+const as_shorthand := fn(pointer: *Option(u64)) -> *(?u32) {
+    return pointer;
+};
+"#;
+
+/// `?T` is `Option(T)` itself, the prefix type operator `(?_)` of `std/core`: a pointer to the one is a pointer to the
+/// other both ways, which no conversion gives, and `?u32` is not `Option(u64)`, R-034, R-236.
+#[test]
+fn r034_option_shorthand_is_option_through_the_prefix_type_operator() {
+    errors_checks_clean(OPTION_IS_OPTION, "`*Option(u32)` and `*(?u32)` are one type");
+    errors_one_error_at(OPTION_POINTER_OTHER_PAYLOAD, "return pointer;", &[], "`*Option(u64)` is not `*(?u32)`");
+}
+
+const OPTION_OR: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const fallback := fn() -> u32 {
+    io.print_line("default evaluated");
+    return 9;
+};
+
+const report := fn(label: String, actual: u32, expected: u32) {
+    if actual == expected {
+        io.print_line(label);
+    } else {
+        io.print_line("wrong");
+    }
+};
+
+const main := fn() {
+    let found: ?u32 = 4;
+    let missing: ?u32 = .none;
+    let parsed: Result(u32, union { empty; }) = 5;
+    let failed: Result(u32, union { empty; }) = .error(.empty);
+    report("or on some gives the payload", found.or(7), 4);
+    report("or on none gives the default", missing.or(7), 7);
+    report("or on a value gives the payload", parsed.or(7), 5);
+    report("or on an error drops it for the default", failed.or(7), 7);
+    report("the default ran before the call", found.or(fallback()), 4);
+};
+"#;
+
+/// `x.or(default)` gives the payload or the default, on `?T` and on `Result(T, E)`, whose error it drops; the default
+/// is evaluated before the call even when the payload is there, R-034.
+#[test]
+fn r034_or_gives_the_payload_or_the_default_evaluated_before_the_call() {
+    errors_run_prints(
+        "r034_or",
+        OPTION_OR,
+        "or on some gives the payload\nor on none gives the default\nor on a value gives the payload\n\
+         or on an error drops it for the default\ndefault evaluated\nthe default ran before the call\n",
+    );
+}
+
+const OR_DEFAULT_CALL: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const fallback := fn() -> u32 {
+    io.print_line("default evaluated");
+    return 9;
+};
+
+const eager := fn(found: ?u32) -> u32 {
+    return found.or(fallback());
+};
+
+const defaulted := fn(found: ?u32) -> u32 {
+    return found.or(7);
+};
+"#;
+
+/// `std/check`'s check warns where the default to `.or` is a call that is not constant, and only there: a constant
+/// default warns not, R-034, R-246.
+#[test]
+fn r034_std_check_warns_at_an_or_default_that_is_a_call_not_constant() {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), OR_DEFAULT_CALL.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 1), "one diagnostic and the program checks: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "warning", "the diagnostic is a warning: {diagnostics:?}");
+    let line = errors_line(OR_DEFAULT_CALL, "found.or(fallback())");
+    assert_eq!(errors_primary_line(&diagnostics[0]), Some(line), "the warning is at the call default");
+}
+
+const OR_REWRITTEN: &str = r#"scope main;
+
+const seven_unless := fn(found: ?u32) -> u32 {
+    return if let .some(value) := found { value } else { 7 };
+};
+"#;
+
+/// The `if let .some(v) := x { v } else { d }` the rewrite to `x.or(d)` replaces.
+const OR_REWRITTEN_FORM: &str = "if let .some(value) := found { value } else { 7 }";
+
+/// `nya check` reports `if let .some(v) := x { v } else { d }` with the fix the library registers, R-246, whose edits
+/// write `x.or(d)` and nothing else; the program checks, and so does the rewritten one, R-034.
+#[test]
+fn r034_check_offers_the_or_rewrite_of_if_let_some_else() {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), OR_REWRITTEN.as_bytes());
+    assert_eq!((code, diagnostics.len(), errors_only(&diagnostics).len()), (0, 1, 0), "one fix: {diagnostics:?}");
+    assert_eq!(errors_primary_line(&diagnostics[0]), Some(errors_line(OR_REWRITTEN, OR_REWRITTEN_FORM)), "at the form");
+    let expected = OR_REWRITTEN.replace(OR_REWRITTEN_FORM, "found.or(7)");
+    assert_eq!(errors_edits_apply(OR_REWRITTEN, &diagnostics[0]), expected, "the fix writes `found.or(7)` alone");
+    errors_checks_clean(&expected, "the rewritten program checks");
+}
+
+/// `nya fix` applies that registered rewrite to the file, R-034, R-246.
+#[test]
+fn r034_nya_fix_rewrites_if_let_some_else_to_or() {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform_with_std(Seed(0)) };
+    platform.files.write(Path::new(SOURCE_PATH), OR_REWRITTEN.as_bytes()).expect("the simulated file system writes");
+    let arguments = ["fix", SOURCE_PATH, "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    assert_eq!(code, 0, "nya fix applies: {}", String::from_utf8_lossy(&console.output()));
+    let fixed = platform.files.read(Path::new(SOURCE_PATH)).expect("the fixed file reads");
+    let expected = OR_REWRITTEN.replace(OR_REWRITTEN_FORM, "found.or(7)");
+    assert_eq!(String::from_utf8_lossy(&fixed), expected, "the fix writes `found.or(7)` and nothing else");
+    errors_checks_clean(&expected, "the rewritten program checks");
+}
+
+const NONE_OVER_POINTERS: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const main := fn() {
+    let absent := meta.zero(?*u32);
+    switch absent {
+        case .some(_) {
+            io.print_line("wrong");
+        }
+        case .none {
+            io.print_line("the zero of ?*u32 is none");
+        }
+    }
+    if meta.size_of(?*u32) == meta.size_of(*u32) {
+        io.print_line("?*u32 carries no tag");
+    } else {
+        io.print_line("wrong");
+    }
+    if meta.size_of(?u32) > meta.size_of(u32) {
+        io.print_line("?u32 carries a tag");
+    } else {
+        io.print_line("wrong");
+    }
+};
+"#;
+
+const NONE_NOT_ZERO: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const absent := fn() -> ?u32 {
+    return meta.zero(?u32);
+};
+"#;
+
+/// `.none` is never a zero value except over a pointer, where it is the null address: `meta.zero(?*u32)` is `.none`
+/// and `?*u32` is as large as `*u32`, no tag beside the address, while `?u32` carries a tag and has no zero, R-034,
+/// R-266.
+#[test]
+fn r034_none_is_the_null_address_over_a_pointer_and_never_a_zero_otherwise() {
+    errors_run_prints(
+        "r034_none_pointer",
+        NONE_OVER_POINTERS,
+        "the zero of ?*u32 is none\n?*u32 carries no tag\n?u32 carries a tag\n",
+    );
+    errors_one_error_at(NONE_NOT_ZERO, "return meta.zero(?u32);", &[], "`?u32` has no zero");
+}
+
+const NONE_AT_THE_END: &str = r#"scope main;
+
+const halve := fn(count: u32) -> ?u32 {
+    if count % 2 == 0 {
+        return count / 2;
+    }
+};
+"#;
+
+const NONE_BARE_RETURN: &str = r#"scope main;
+
+const halve := fn(count: u32) -> ?u32 {
+    if count % 2 == 1 {
+        return;
+    }
+    return count / 2;
+};
+"#;
+
+/// `.none` is written out every time: a `?u32` function reaching the end of its body is a compile error, unlike a
+/// `Result(void, E)` one, and so is a bare `return;` in it, R-034.
+#[test]
+fn r034_none_is_written_out_and_never_implied() {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), NONE_AT_THE_END.as_bytes());
+    let errors = errors_only(&diagnostics);
+    assert_eq!((code, errors.len()), (ERRORS_EXIT_PROGRAM_WRONG, 1), "the end implies no `.none`: {diagnostics:?}");
+    errors_one_error_at(NONE_BARE_RETURN, "return;", &[], "a bare `return;` implies no `.none`");
+}
+
+const OR_NORETURN_DEFAULT: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const required := fn(found: ?u32) -> u32 {
+    let value := found.or(meta.trap(.unreachable, "no value"));
+    return value;
+};
+"#;
+
+const OR_ELSE_ABSENT: &str = r#"scope main;
+
+const fallback := fn() -> u32 {
+    return 9;
+};
+
+const lazy := fn(found: ?u32) -> u32 {
+    return found.or_else(fallback);
+};
+"#;
+
+/// A `noreturn` default to `.or` is a compile error whose fix writes the lazy `let .some(v) := x else { ... };`, and
+/// the fixed program checks; there is no `or_else`, R-034.
+#[test]
+fn r034_a_noreturn_default_is_an_error_whose_fix_writes_let_else_and_there_is_no_or_else() {
+    let needle = "found.or(meta.trap";
+    let diagnostic = errors_one_error_at(OR_NORETURN_DEFAULT, needle, &[], "a noreturn default to `.or`");
+    let fixed = errors_edits_apply(OR_NORETURN_DEFAULT, &diagnostic);
+    assert!(fixed.contains("let .some(") && fixed.contains(" else {"), "the fix writes `let ... else`: {fixed}");
+    assert!(!fixed.contains(".or("), "the fix drops the eager `.or`: {fixed}");
+    errors_checks_clean(&fixed, "the fixed program checks");
+    errors_one_error_at(OR_ELSE_ABSENT, "found.or_else(", &["or_else"], "`Option` attaches no `or_else`");
+}
+
+const QUESTION_VOID_RESIDUAL: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Pair := struct {
+    first: u32;
+    second: u32;
+};
+
+const first_of := fn(pair: ?Pair) -> ?u32 {
+    return pair?.first;
+};
+
+const Lookup := union {
+    found: u32;
+    absent;
+};
+
+const Lookup.from_residual := fn(residual: void) -> Lookup {
+    return .absent;
+};
+
+const lookup := fn(key: ?u32) -> Lookup {
+    let found := key?;
+    return .found(found);
+};
+
+const main := fn() {
+    let pair: Pair = .{ first = 3, second = 4 };
+    switch first_of(pair) {
+        case .some(first) {
+            if first == 3 {
+                io.print_line("first 3");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .none {
+            io.print_line("wrong");
+        }
+    }
+    switch first_of(.none) {
+        case .some(_) {
+            io.print_line("wrong");
+        }
+        case .none {
+            io.print_line("none");
+        }
+    }
+    switch lookup(5) {
+        case .found(_) {
+            io.print_line("found");
+        }
+        case .absent {
+            io.print_line("wrong");
+        }
+    }
+    switch lookup(.none) {
+        case .found(_) {
+            io.print_line("wrong");
+        }
+        case .absent {
+            io.print_line("absent");
+        }
+    }
+};
+"#;
+
+const QUESTION_NO_RESIDUAL: &str = r#"scope main;
+
+const first_or_zero := fn(found: ?u32) -> u32 {
+    return found?;
+};
+"#;
+
+/// `?` stands in a function returning `?T`, where it returns `.none`, or a type attaching `from_residual` over
+/// `void`, and nowhere else: `std/core`'s `Option.from_residual` needs nothing more, R-034.
+#[test]
+fn r034_question_mark_stands_only_where_the_return_type_accepts_a_void_residual() {
+    errors_run_prints("r034_question", QUESTION_VOID_RESIDUAL, "first 3\nnone\nfound\nabsent\n");
+    errors_one_error_at(QUESTION_NO_RESIDUAL, "return found?;", &[], "`u32` accepts no `void` residual");
+}
+
+const QUESTION_IN_RESULT: &str = r#"scope main;
+
+const positive := fn(found: ?u32) -> Result(u32, union { missing; }) {
+    return found?;
+};
+"#;
+
+const OR_ERROR_IN_RESULT: &str = r#"scope main;
+
+const positive := fn(found: ?u32) -> Result(u32, union { missing; }) {
+    return found.or_error(.missing)!;
+};
+"#;
+
+/// A `?` in a function returning `Result(T, E)` is a compile error whose help writes `x.or_error(.missing)!`, and that
+/// form checks, `or_error` being `Option`'s attached function to a `Result`, R-034.
+#[test]
+fn r034_question_mark_in_a_result_function_is_an_error_whose_help_writes_or_error() {
+    let diagnostic = errors_one_error_at(QUESTION_IN_RESULT, "return found?;", &[], "`?` in a `Result` function");
+    let helps: Vec<&str> = diagnostic["notes"]
+        .as_array()
+        .expect("a diagnostic carries its notes")
+        .iter()
+        .filter(|note| note["kind"] == "help")
+        .filter_map(|note| note["text"].as_str())
+        .collect();
+    assert!(
+        helps.iter().any(|help| help.contains("found.or_error(.missing)!")),
+        "the help writes `found.or_error(.missing)!`: {helps:?}"
+    );
+    errors_checks_clean(OR_ERROR_IN_RESULT, "`found.or_error(.missing)!` checks");
+}
+
+const RESULT_READ: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Failure := union {
+    empty;
+    too_long: u64;
+};
+
+const checked_count := fn(text: String) -> Result(u64, Failure) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    if text.count > 8 {
+        return .error(.too_long(text.count));
+    }
+    return text.count;
+};
+
+const require_short := fn(text: String) -> Result(void, Failure) {
+    if text.count > 8 {
+        return .error(.too_long(text.count));
+    }
+};
+
+const present := fn(text: String) -> Result(u64, union { empty; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    return text.count;
+};
+
+const widened := fn(text: String) -> Result(u64, union { empty; too_long: u64; }) {
+    return present(text)!;
+};
+
+const describe := fn(result: Result(u64, Failure)) {
+    switch result {
+        case .value(count) {
+            if count == 5 {
+                io.print_line("value 5");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .error(.empty) {
+            io.print_line("error empty");
+        }
+        case .error(.too_long(count)) {
+            if count == 11 {
+                io.print_line("error too_long 11");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+    }
+};
+
+const confirm := fn(result: Result(void, Failure)) {
+    switch result {
+        case .value(_) {
+            io.print_line("void value");
+        }
+        case .error(_) {
+            io.print_line("void error");
+        }
+    }
+};
+
+const main := fn() {
+    describe(checked_count("hello"));
+    describe(checked_count(""));
+    describe(checked_count("hello world"));
+    confirm(require_short("hi"));
+    confirm(require_short("hello world"));
+    switch widened("") {
+        case .value(_) {
+            io.print_line("wrong");
+        }
+        case .error(.empty) {
+            io.print_line("widened empty");
+        }
+        case .error(.too_long(_)) {
+            io.print_line("wrong");
+        }
+    }
+};
+"#;
+
+/// `Result(T, E)` is an ordinary union read by pattern; `return x;` builds `.value(x)`, a `Result(void, E)` function
+/// reaching its end returns `.value(.{})`, and `from_residual`'s `.error(residual)` widens into the caller's union at
+/// the wrap site, R-035, R-120.
+#[test]
+fn r035_result_is_a_union_read_by_pattern_its_value_implicit_and_a_void_end_success() {
+    errors_run_prints(
+        "r035_result",
+        RESULT_READ,
+        "value 5\nerror empty\nerror too_long 11\nvoid value\nvoid error\nwidened empty\n",
+    );
+}
+
+const RESULT_SHORTHAND: &str = r#"scope main;
+
+const length := fn(text: String) -> u64 ! union { empty; } {
+    return text.count;
+};
+"#;
+
+/// `T ! E` does not exist: `!` is only the postfix unwrap, R-035.
+#[test]
+fn r035_result_has_no_type_shorthand() {
+    errors_one_error_at(RESULT_SHORTHAND, "-> u64 ! union", &[], "`T ! E` is no type");
+}
+
+const BANG_CHAINED: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Pair := struct {
+    first: u64;
+    second: u64;
+};
+
+const pair_of := fn(text: String) -> Result(Pair, union { empty; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    let pair: Pair = .{ first = text.count, second = 0 };
+    return pair;
+};
+
+const first_doubled := fn(text: String) -> Result(u64, union { empty; }) {
+    let first := pair_of(text)!.first;
+    io.print_line("proceeded past the bang");
+    return first * 2;
+};
+
+const main := fn() {
+    switch first_doubled("abc") {
+        case .value(doubled) {
+            if doubled == 6 {
+                io.print_line("value 6");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .error(.empty) {
+            io.print_line("wrong");
+        }
+    }
+    switch first_doubled("") {
+        case .value(_) {
+            io.print_line("wrong");
+        }
+        case .error(.empty) {
+            io.print_line("stopped with empty");
+        }
+    }
+};
+"#;
+
+/// A postfix `!` binds as tightly as a field and chains; on `.proceed(v)` the function goes on with `v`, on
+/// `.stop(r)` it returns `from_residual(r)` of its return type at once, R-036.
+#[test]
+fn r036_bang_proceeds_with_the_value_and_stops_through_from_residual_and_chains() {
+    errors_run_prints("r036_bang", BANG_CHAINED, "proceeded past the bang\nvalue 6\nstopped with empty\n");
+}
+
+const QUESTION_ON_RESULT: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const parsed := fn(text: String) -> Result(u64, union { empty; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    return text.count;
+};
+
+const length := fn(text: String) -> ?u64 {
+    return parsed(text)?;
+};
+
+const main := fn() {
+    switch length("abc") {
+        case .some(count) {
+            if count == 3 {
+                io.print_line("some 3");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .none {
+            io.print_line("wrong");
+        }
+    }
+    switch length("") {
+        case .some(_) {
+            io.print_line("wrong");
+        }
+        case .none {
+            io.print_line("none");
+        }
+    }
+};
+"#;
+
+/// `Result`'s `(_?)` drops the error and stops with a `void` residual, so in a function returning `?T` it returns
+/// `.none`, R-036, R-034.
+#[test]
+fn r036_question_mark_on_a_result_drops_the_error_and_returns_none() {
+    errors_run_prints("r036_question", QUESTION_ON_RESULT, "some 3\nnone\n");
+}
+
+const BANG_PROPAGATED: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Trail := struct {
+    passes: u32;
+    middle: b8;
+    outer: b8;
+};
+
+const Fault := union {
+    broken: Trail;
+};
+
+const Fault.propagated := fn(error: *mut Fault, site: meta.Location) {
+    switch error {
+        case .broken(trail) {
+            trail.passes += 1;
+            if site.line == 38 {
+                trail.middle = true;
+            }
+            if site.line == 42 {
+                trail.outer = true;
+            }
+        }
+    }
+};
+
+const inner := fn(count: u32) -> Result(u32, Fault) {
+    if count == 0 {
+        return .error(.broken(.{ passes = 0, middle = false, outer = false }));
+    }
+    return count;
+};
+
+const middle := fn(count: u32) -> Result(u32, Fault) {
+    return inner(count)! + 1;
+};
+
+const outer := fn(count: u32) -> Result(u32, Fault) {
+    return middle(count)! + 1;
+};
+
+const main := fn() {
+    switch outer(0) {
+        case .value(_) {
+            io.print_line("wrong");
+        }
+        case .error(.broken(trail)) {
+            if trail.passes == 2 {
+                io.print_line("broken after 2 passes");
+            } else {
+                io.print_line("wrong");
+            }
+            if trail.middle {
+                io.print_line("passed the bang in middle");
+            }
+            if trail.outer {
+                io.print_line("passed the bang in outer");
+            }
+        }
+    }
+    switch outer(1) {
+        case .value(total) {
+            if total == 3 {
+                io.print_line("value 3");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .error(_) {
+            io.print_line("wrong");
+        }
+    }
+};
+"#;
+
+/// On `.error(failure)` `std`'s `!` copies the error into a local, calls `propagated(&mut copy, site)` on it, `site`
+/// being the `!`'s own location, and stops with the copy, so each `!` a failure passes reaches the error's own
+/// `propagated` with its line, R-036, R-063.
+#[test]
+fn r036_bang_calls_propagated_on_a_copy_with_its_site_and_stops_with_the_copy() {
+    assert_eq!(errors_line(BANG_PROPAGATED, "return inner(count)! + 1;"), 38, "`propagated` names the middle `!`");
+    assert_eq!(errors_line(BANG_PROPAGATED, "return middle(count)! + 1;"), 42, "`propagated` names the outer `!`");
+    errors_run_prints(
+        "r036_propagated",
+        BANG_PROPAGATED,
+        "broken after 2 passes\npassed the bang in middle\npassed the bang in outer\nvalue 3\n",
+    );
+}
+
+const BANG_NOT_IN_LATTICE: &str = r#"scope main;
+
+const small := fn(count: u32) -> Result(u32, u8) {
+    if count > 9 {
+        return .error(1);
+    }
+    return count;
+};
+
+const doubled := fn(count: u32) -> Result(u32, u8) {
+    return small(count)! * 2;
+};
+"#;
+
+const BANG_NORETURN: &str = r#"scope main;
+
+const always := fn(count: u32) -> Result(u32, noreturn) {
+    return count;
+};
+
+const doubled := fn() -> u32 {
+    return always(3)! * 2;
+};
+"#;
+
+const BANG_RESIDUAL_REFUSED: &str = r#"scope main;
+
+const parsed := fn(text: String) -> Result(u64, union { empty; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    return text.count;
+};
+
+const length := fn(text: String) -> ?u64 {
+    return parsed(text)!;
+};
+"#;
+
+/// A `Result` whose error is neither a union, `error.Error` nor `noreturn` takes no `!`, the error at the `!` naming
+/// the type; `noreturn` is a member, and a `noreturn` residual needs no `from_residual`, so `!` on
+/// `Result(T, noreturn)` is the value in any function, R-215; and the enclosing return type must accept the residual,
+/// R-036.
+#[test]
+fn r036_bang_needs_a_lattice_error_and_a_return_type_accepting_its_residual() {
+    errors_one_error_at(BANG_NOT_IN_LATTICE, "return small(count)!", &["u8"], "a `u8` error takes no `!`");
+    errors_checks_clean(BANG_NORETURN, "`!` on `Result(u32, noreturn)` in a `u32` function");
+    errors_one_error_at(BANG_RESIDUAL_REFUSED, "return parsed(text)!;", &[], "`?u64` accepts no union residual");
+}
+
+const CONSTANT_BANG_SUCCEEDS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const digit := fn(value: u32) -> Result(u32, union { too_large; }) {
+    if value > 9 {
+        return .error(.too_large);
+    }
+    return value;
+};
+
+const SEVEN := digit(7)!;
+
+const main := fn() {
+    if SEVEN == 7 {
+        io.print_line("seven");
+    } else {
+        io.print_line("wrong");
+    }
+};
+"#;
+
+const CONSTANT_BANG_FAILS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const digit := fn(value: u32) -> Result(u32, union { too_large; }) {
+    if value > 9 {
+        return .error(.too_large);
+    }
+    return value;
+};
+
+const TWELVE := digit(12)!;
+
+const main := fn() {
+    if TWELVE == 12 {
+        io.print_line("twelve");
+    }
+};
+"#;
+
+const CONSTANT_QUESTION_FAILS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const halve := fn(count: u32) -> ?u32 {
+    if count % 2 == 1 {
+        return .none;
+    }
+    return count / 2;
+};
+
+const HALF := halve(3)?;
+
+const main := fn() {
+    if HALF == 1 {
+        io.print_line("half");
+    }
+};
+"#;
+
+/// At compile time, in a constant's initializer, a `!` or `?` on a success gives the value and on a failure fails the
+/// build, the error at that initializer, R-036. The trace the failure carries is R-242's ring, which the Plan places at
+/// P10; which phase checks that clause is a question to the designer, and this test asserts the failed build alone.
+#[test]
+fn r036_bang_or_question_mark_on_a_failure_in_a_constant_initializer_fails_the_build() {
+    errors_run_prints("r036_constant_success", CONSTANT_BANG_SUCCEEDS, "seven\n");
+    for (name, source, needle) in [
+        ("r036_constant_bang", CONSTANT_BANG_FAILS, "const TWELVE := digit(12)!;"),
+        ("r036_constant_question", CONSTANT_QUESTION_FAILS, "const HALF := halve(3)?;"),
+    ] {
+        let (code, _, diagnostics) = errors_program("build", name, source);
+        assert_eq!(code, ERRORS_EXIT_PROGRAM_WRONG, "{name}: the build fails: {diagnostics:?}");
+        let errors = errors_only(&diagnostics);
+        assert_eq!(errors.len(), 1, "{name}: one error: {diagnostics:?}");
+        assert_eq!(errors_primary_line(&errors[0]), Some(errors_line(source, needle)), "{name}: at `{needle}`");
+    }
+}
+
+const STRUCTURAL_SAME: &str = r#"scope main;
+
+const reordered := fn(error: *union { b; a; }) -> *union { a; b; } {
+    return error;
+};
+
+const widened := fn(error: union { a; b; }) -> union { a; b; c; } {
+    return error;
+};
+"#;
+
+const STRUCTURAL_POINTER_WIDER: &str = r#"scope main;
+
+const wider := fn(error: *union { a; b; }) -> *union { a; b; c; } {
+    return error;
+};
+"#;
+
+const STRUCTURAL_OTHER_PAYLOAD: &str = r#"scope main;
+
+const other_payload := fn(error: union { a: u8; }) -> union { a: u32; b; } {
+    return error;
+};
+"#;
+
+/// Anonymous unions are structural: the same variants in any order are one type of one layout, so a pointer to one is
+/// a pointer to the other, and a union converts at a wrap site only into a union holding all its variants with the same
+/// payloads, R-253.
+#[test]
+fn r253_error_unions_are_structural_one_type_in_any_order_and_widen_by_variants() {
+    errors_one_error_at(STRUCTURAL_POINTER_WIDER, "return error;", &[], "a wider union is another pointee type");
+    errors_one_error_at(STRUCTURAL_OTHER_PAYLOAD, "return error;", &[], "`a: u8` is not `a: u32`");
+    errors_checks_clean(STRUCTURAL_SAME, "one type in either order, widened by its variants at a return");
+}
+
+const LATTICE_BELOW: &str = r#"scope main;
+
+const error := scope "std/error";
+
+const parse := fn(text: String) -> Result(u64, union { empty; too_long: u64; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    if text.count > 8 {
+        return .error(.too_long(text.count));
+    }
+    return text.count;
+};
+
+const handled := fn(text: String) -> Result(u64, union { empty; }) {
+    return switch parse(text) {
+        case .value(count) { count }
+        case .error(.empty) { .error(.empty) }
+        case .error(.too_long(_)) { 8 }
+    };
+};
+
+const listed := fn(text: String) -> Result(u64, union { empty; too_long: u64; not_ascii; }) {
+    return parse(text)!;
+};
+
+const reported := fn(text: String) -> Result(u64, error.Error) {
+    return parse(text)!;
+};
+"#;
+
+/// `LATTICE_BELOW` with one more function, whose `!` meets a callee error the caller's union does not lie above.
+fn lattice_with(function: &str) -> String {
+    format!("{LATTICE_BELOW}\n{function}")
+}
+
+/// A `!` needs the callee's error below the caller's: a caller lacking a variant is a compile error naming it, so it
+/// either handles it in a `switch` or lists it, and a callee failing with `error.Error` under a caller listing its
+/// union in full is the same error, R-253.
+#[test]
+fn r253_bang_needs_the_callee_error_below_the_callers_naming_the_missing_variant() {
+    let narrow = lattice_with(
+        "const narrow := fn(text: String) -> Result(u64, union { empty; }) {\n    let count := parse(text)!;\n    \
+         return count;\n};\n",
+    );
+    errors_one_error_at(&narrow, "let count := parse(text)!;", &["too_long"], "the caller lacks `too_long`");
+    let from_error = lattice_with(
+        "const unlisted := fn(text: String) -> Result(u64, union { empty; too_long: u64; }) {\n    \
+         let count := reported(text)!;\n    return count;\n};\n",
+    );
+    errors_one_error_at(&from_error, "let count := reported(text)!;", &[], "`error.Error` lies above every union");
+    errors_checks_clean(LATTICE_BELOW, "handled in a `switch`, listed, or reported as `error.Error`");
+}
+
+const ERROR_SWITCH_PARSE: &str = r#"scope main;
+
+const parse := fn(text: String) -> Result(u64, union { empty; too_long: u64; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    if text.count > 8 {
+        return .error(.too_long(text.count));
+    }
+    return text.count;
+};
+
+const failure_code := fn(failure: union { empty; too_long: u64; }) -> u64 {
+    return switch failure {
+        case .empty { 0 }
+        case .too_long(count) { count }
+    };
+};
+
+const any_failure := fn(text: String) -> u64 {
+    return switch parse(text) {
+        case .value(count) { count }
+        case .error(failure) { failure_code(failure) }
+    };
+};
+"#;
+
+/// A `switch` over an error union names every variant, the error naming the one left out, and an arm
+/// `.error(failure)` binds the whole union and covers every variant, R-253.
+#[test]
+fn r253_switch_over_an_error_union_names_every_variant_and_an_error_arm_covers_all() {
+    let partial = format!(
+        "{ERROR_SWITCH_PARSE}\nconst partial := fn(text: String) -> u64 {{\n    let code := switch parse(text) {{\n        \
+         case .value(count) {{ count }}\n        case .error(.empty) {{ 0 }}\n    }};\n    return code;\n}};\n"
+    );
+    let needle = "let code := switch parse(text) {";
+    errors_one_error_at(&partial, needle, &["too_long"], "the switch leaves out `too_long`");
+    errors_checks_clean(ERROR_SWITCH_PARSE, "`.error(failure)` covers every variant");
+}
+
+const INFERRED_JOIN: &str = r#"scope main;
+
+const digit := fn(byte: u8) -> Result(u8, _) {
+    if byte < 48 {
+        return .error(.below(byte));
+    }
+    if byte > 57 {
+        return .error(.above(byte));
+    }
+    return byte - 48;
+};
+
+const two_digits := fn(high: u8, low: u8) -> Result(u8, _) {
+    if high == 48 {
+        return .error(.leading_zero);
+    }
+    return digit(high)! * 10 + digit(low)!;
+};
+
+pub const listed := fn(high: u8, low: u8) -> Result(u8, union { above: u8; below: u8; leading_zero; }) {
+    return two_digits(high, low)!;
+};
+"#;
+
+/// A function that is not `pub` writes `Result(T, _)` and its error union is the join of everything its body
+/// returns, its own `.error(...)` variants and every `!` it passes, R-253.
+#[test]
+fn r253_an_inferred_error_union_is_the_join_of_what_the_body_returns() {
+    let short = format!(
+        "{INFERRED_JOIN}\npub const short := fn(high: u8, low: u8) -> Result(u8, union {{ above: u8; below: u8; }}) {{\n    \
+         let number := two_digits(high, low)!;\n    return number;\n}};\n"
+    );
+    let needle = "let number := two_digits(high, low)!;";
+    errors_one_error_at(&short, needle, &["leading_zero"], "the inferred join holds `leading_zero`");
+    errors_checks_clean(INFERRED_JOIN, "the inferred join is `above`, `below` and `leading_zero`");
+}
+
+const INFERRED_WITH_ERROR: &str = r#"scope main;
+
+const error := scope "std/error";
+
+const opened := fn(code: u32) -> Result(u32, _) {
+    if code == 2 {
+        return .error(.locked);
+    }
+    if code == 0 {
+        return 1;
+    }
+    return .error(error.create(.box_missing, "the box is missing"));
+};
+
+const opened_twice := fn(code: u32) -> Result(u32, error.Error) {
+    return opened(code)! + opened(code)!;
+};
+"#;
+
+const INFERRED_TWO_PAYLOADS: &str = r#"scope main;
+
+const mixed := fn(count: u32) -> Result(u32, _) {
+    if count == 0 {
+        return .error(.bad(count));
+    }
+    if count > 9 {
+        return .error(.bad("too large"));
+    }
+    return count;
+};
+"#;
+
+/// An `error.Error` among what an inferred body returns makes its error `error.Error`, which no listed union lies
+/// above, and one variant name with two payload types is an error naming both, R-253.
+#[test]
+fn r253_an_inferred_join_with_error_error_is_error_error_and_one_name_with_two_payloads_errors() {
+    let listed = format!(
+        "{INFERRED_WITH_ERROR}\nconst listed := fn(code: u32) -> Result(u32, union {{ locked; box_missing; }}) {{\n    \
+         let count := opened(code)!;\n    return count;\n}};\n"
+    );
+    let needle = "let count := opened(code)!;";
+    errors_one_error_at(&listed, needle, &[], "the join is `error.Error`, above every listed union");
+    errors_checks_clean(INFERRED_WITH_ERROR, "the join is `error.Error`");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), INFERRED_TWO_PAYLOADS.as_bytes());
+    let errors = errors_only(&diagnostics);
+    assert_eq!((code, errors.len()), (ERRORS_EXIT_PROGRAM_WRONG, 1), "`bad` with two payloads: {diagnostics:?}");
+    let text = errors_diagnostic_text(&errors[0]);
+    for word in ["bad", "u32", "String"] {
+        assert!(text.contains(word), "the error names `{word}`: {text}");
+    }
+}
+
+const UNDERSCORE_PUB: &str = r#"scope main;
+
+pub const parse := fn(text: String) -> Result(u64, _) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    return text.count;
+};
+"#;
+
+const UNDERSCORE_FUNCTION_TYPE: &str = r#"scope main;
+
+const each := fn(text: String, handler: fn(text: String) -> Result(void, _)) {
+    _ = handler(text);
+};
+"#;
+
+const UNDERSCORE_FIELD: &str = r#"scope main;
+
+const Job := struct {
+    outcome: Result(u32, _);
+};
+"#;
+
+const UNDERSCORE_GENERIC_ARGUMENT: &str = r#"scope main;
+
+const first := fn(count: u32) -> Option(Result(u32, _)) {
+    if count == 0 {
+        return .none;
+    }
+    let outcome: Result(u32, union { empty; }) = .error(.empty);
+    return outcome;
+};
+"#;
+
+const UNDERSCORE_CYCLE: &str = r#"scope main;
+
+const countdown := fn(count: u32) -> Result(u32, _)
+limit depth 16
+{
+    if count == 0 {
+        return .error(.exhausted);
+    }
+    if count == 1 {
+        return 1;
+    }
+    return countdown(count - 1)!;
+};
+"#;
+
+/// `_` stands only in the signature of a declared function that is not `pub` and on no call cycle: a `pub` function
+/// spells its union out, a function value's type, a generic type's argument and a field type write it in full, the
+/// argument refused even in a return type whose body returns one union to infer, and a function on a cycle is an error
+/// offering the inferred union, whose fix checks, R-253.
+#[test]
+fn r253_underscore_stands_only_in_a_non_pub_acyclic_declared_signature() {
+    errors_one_error_at(UNDERSCORE_PUB, "pub const parse", &[], "a `pub` function spells its union out");
+    errors_one_error_at(UNDERSCORE_FUNCTION_TYPE, "handler: fn(", &[], "a function value's type writes its union");
+    let needle = "-> Option(Result(u32, _))";
+    errors_one_error_at(UNDERSCORE_GENERIC_ARGUMENT, needle, &[], "a generic type's argument writes its union");
+    errors_one_error_at(UNDERSCORE_FIELD, "outcome: Result", &[], "a field type writes its union");
+    let diagnostic = errors_one_error_at(UNDERSCORE_CYCLE, "const countdown", &[], "a function on a cycle");
+    let fixed = errors_edits_apply(UNDERSCORE_CYCLE, &diagnostic);
+    assert!(!fixed.contains("Result(u32, _)"), "the fix writes the inferred union: {fixed}");
+    errors_checks_clean(&fixed, "the union the error offers checks");
+}
+
+const INTO_ERROR_ERROR: &str = r#"scope main;
+
+const io := scope "std/io";
+const error := scope "std/error";
+
+const Malformed := struct {
+    offset: u32;
+};
+
+const Malformed.exit_code: u8 = 65;
+
+const unsealed := fn(step: u32) -> Result(void, union { sealed; }) {
+    if step == 1 {
+        return .error(.sealed);
+    }
+};
+
+const box_open := fn(step: u32) -> Result(void, error.Error) {
+    if step == 2 {
+        return .error(.box_missing);
+    }
+};
+
+const lid_open := fn(step: u32) -> Result(void, error.Error) {
+    if step == 3 {
+        return .error(error.create(.lid_stuck, "the lid is stuck"));
+    }
+};
+
+const label_read := fn(step: u32) -> Result(void, union { malformed: Malformed; too_long: u64; }) {
+    if step == 4 {
+        return .error(.malformed(.{ offset = 7 }));
+    }
+    if step == 5 {
+        return .error(.too_long(300));
+    }
+};
+
+const opened := fn(step: u32) -> Result(void, error.Error) {
+    unsealed(step)!;
+    box_open(step)!;
+    lid_open(step)!;
+    label_read(step)!;
+};
+
+const report := fn(outcome: Result(void, error.Error)) {
+    switch outcome {
+        case .value(_) {
+            io.print_line("opened");
+        }
+        case .error(failure) {
+            io.print_line(failure.name);
+            switch failure.exit_code {
+                case 1 {
+                    io.print_line("exit code 1");
+                }
+                case 65 {
+                    io.print_line("exit code 65");
+                }
+                case _ {
+                    io.print_line("wrong");
+                }
+            }
+        }
+    }
+};
+
+const main := fn() {
+    report(opened(0));
+    report(opened(1));
+    report(opened(2));
+    report(opened(3));
+    report(opened(4));
+    report(opened(5));
+    switch opened(3) {
+        case .value(_) {
+            io.print_line("wrong");
+        }
+        case .error(failure) {
+            io.print_line(failure.message);
+        }
+    }
+};
+"#;
+
+/// Every error union converts to `error.Error` at a wrap site keeping its variant's static `name`, a function
+/// returning `error.Error` builds `.error(.box_missing)` directly, and `error.create(.name, message)` builds one with
+/// that name and message; its `exit_code` is the failing variant's payload type's, 65 for `Malformed`, and 1 for a
+/// variant without a payload or whose payload, `u64`, attaches none, R-253, R-242.
+#[test]
+fn r253_every_error_union_converts_to_error_error_and_error_create_builds_one() {
+    errors_run_prints(
+        "r253_error_error",
+        INTO_ERROR_ERROR,
+        "opened\nsealed\nexit code 1\nbox_missing\nexit code 1\nlid_stuck\nexit code 1\nmalformed\nexit code 65\n\
+         too_long\nexit code 1\nthe lid is stuck\n",
+    );
+}
+
+const VALIDATED: &str = r#"const Validated := union(T: type) {
+    @implicit valid: T;
+    invalid: String;
+};
+
+const Validated.(_!) := fn(checked: Validated($T)) -> Branch(T, String) {
+    return switch checked {
+        case .valid(value) { .proceed(value) }
+        case .invalid(reason) { .stop(reason) }
+    };
+};
+
+const Validated.from_residual := fn(reason: String) -> Validated($T) {
+    return .invalid(reason);
+};
+
+const age_check := fn(age: u32) -> Validated(u32) {
+    if age > 150 {
+        return .invalid("age past 150");
+    }
+    return age;
+};
+"#;
+
+/// A program of the scope line, `imports`, `VALIDATED` and `rest`.
+fn validated_program(imports: &str, rest: &str) -> String {
+    format!("scope main;\n\n{imports}{VALIDATED}\n{rest}")
+}
+
+/// The import of `std/io` the programs printing their outcome make.
+const IO_IMPORT: &str = "const io := scope \"std/io\";\n\n";
+
+const VALIDATED_MAIN: &str = r#"const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
+    return age_check(first)! + age_check(second)!;
+};
+
+const report := fn(checked: Validated(u32)) {
+    switch checked {
+        case .valid(total) {
+            if total == 70 {
+                io.print_line("valid 70");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .invalid(reason) {
+            io.print_line(reason);
+        }
+    }
+};
+
+const main := fn() {
+    report(ages_sum(30, 40));
+    report(ages_sum(30, 200));
+};
+"#;
+
+/// A program's own `Validated(T)` attaches `(_!)` returning a `Branch` and `from_residual`, and reads, wraps by its
+/// `@implicit` variant and propagates exactly as `Result(T, E)` does, R-236.
+#[test]
+fn r236_a_programs_own_validated_reads_wraps_and_propagates_as_result_does() {
+    errors_run_prints("r236_validated", &validated_program(IO_IMPORT, VALIDATED_MAIN), "valid 70\nage past 150\n");
+}
+
+const OUTCOME: &str = r#"const Outcome := union(T: type) {
+    @implicit done: T;
+    missing;
+    failed: String;
+};
+
+const Outcome.from_residual := fn(residual: void) -> Outcome($T) {
+    return .missing;
+};
+
+const Outcome.from_residual := fn(residual: String) -> Outcome($T) {
+    return .failed(residual);
+};
+
+const checked_age := fn(age: ?u32) -> Outcome(u32) {
+    let present := age?;
+    let checked := age_check(present)!;
+    return checked;
+};
+
+const report := fn(outcome: Outcome(u32)) {
+    switch outcome {
+        case .done(age) {
+            if age == 30 {
+                io.print_line("done 30");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .missing {
+            io.print_line("missing");
+        }
+        case .failed(reason) {
+            io.print_line(reason);
+        }
+    }
+};
+
+const main := fn() {
+    report(checked_age(30));
+    report(checked_age(.none));
+    report(checked_age(200));
+};
+"#;
+
+const OUTCOME_RESIDUAL_REFUSED: &str = r#"const parsed := fn(text: String) -> Result(u64, union { empty; }) {
+    if text.count == 0 {
+        return .error(.empty);
+    }
+    return text.count;
+};
+
+const Outcome := union(T: type) {
+    @implicit done: T;
+    failed: String;
+};
+
+const Outcome.from_residual := fn(residual: String) -> Outcome($T) {
+    return .failed(residual);
+};
+
+const length := fn(text: String) -> Outcome(u64) {
+    let count := parsed(text)!;
+    return count;
+};
+
+const main := fn() {
+    switch length("abc") {
+        case .done(_) {
+            io.print_line("done");
+        }
+        case .failed(reason) {
+            io.print_line(reason);
+        }
+    }
+};
+"#;
+
+/// The early return calls `from_residual` of the enclosing function's return type, resolved over the residual's type
+/// like any overloaded call: one overload per residual it accepts, and a residual no overload takes is an error at the
+/// operator, R-236.
+#[test]
+fn r236_from_residual_resolves_over_the_residual_type_one_overload_per_residual() {
+    errors_run_prints("r236_overloads", &validated_program(IO_IMPORT, OUTCOME), "done 30\nmissing\nage past 150\n");
+    let refused = validated_program(IO_IMPORT, OUTCOME_RESIDUAL_REFUSED);
+    errors_one_error_at(&refused, "let count := parsed(text)!;", &[], "`Outcome` takes no union residual");
+}
+
+const TALLY: &str = r#"const Coded := union(T: type) {
+    @implicit fine: T;
+    code: u8;
+};
+
+const Coded.(_!) := fn(coded: Coded($T)) -> Branch(T, u8) {
+    return switch coded {
+        case .fine(value) { .proceed(value) }
+        case .code(code) { .stop(code) }
+    };
+};
+
+const Tally := union(T: type) {
+    @implicit counted: T;
+    failed;
+};
+
+const Tally.from_residual := fn(residual: $R) -> Tally($T)
+requires R: Integer
+{
+    return .failed;
+};
+
+const coded_age := fn(age: u32) -> Coded(u32) {
+    if age > 150 {
+        return .code(1);
+    }
+    return age;
+};
+
+const tallied := fn(age: u32) -> Tally(u32) {
+    let checked := coded_age(age)!;
+    return checked;
+};
+"#;
+
+/// One `from_residual` generic in `$R` accepts every residual meeting what it states, and a residual that fails its
+/// `requires` is an error at the operator, R-236.
+#[test]
+fn r236_a_generic_from_residual_states_what_its_residual_must_be() {
+    let refused = validated_program(
+        "",
+        &format!(
+            "{TALLY}\nconst refused := fn(age: u32) -> Tally(u32) {{\n    let validated := age_check(age)!;\n    \
+         return validated;\n}};\n"
+        ),
+    );
+    errors_one_error_at(&refused, "let validated := age_check(age)!;", &["Integer"], "a `String` residual");
+    let accepted = format!("scope main;\n\n{TALLY}");
+    errors_checks_clean(&accepted, "a `u8` residual meets `Integer`");
+}
+
+const OWN_TYPE_OPERATOR: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Checked := union(T: type) {
+    @implicit fine: T;
+    rejected;
+};
+
+const type.(~_) := fn(T: type) -> type {
+    return Checked(T);
+};
+
+const as_shorthand := fn(pointer: *Checked(s32)) -> *(~s32) {
+    return pointer;
+};
+
+const positive := fn(value: s32) -> ~s32 {
+    if value < 0 {
+        return .rejected;
+    }
+    return value;
+};
+
+const report := fn(checked: ~s32) {
+    switch checked {
+        case .fine(value) {
+            if value == 4 {
+                io.print_line("fine 4");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .rejected {
+            io.print_line("rejected");
+        }
+    }
+};
+
+const main := fn() {
+    let held: Checked(s32) = 4;
+    report(as_shorthand(&held));
+    report(positive(4));
+    report(positive(-3));
+};
+"#;
+
+const OWN_TYPE_OPERATOR_OTHER: &str = r#"scope main;
+
+const Checked := union(T: type) {
+    @implicit fine: T;
+    rejected;
+};
+
+const type.(~_) := fn(T: type) -> type {
+    return Checked(T);
+};
+
+const as_shorthand := fn(pointer: *Checked(u64)) -> *(~s32) {
+    return pointer;
+};
+"#;
+
+/// A program writes its own prefix type operator as `std/core` writes `(?_)`: `type.(~_)` returning `Checked(T)`
+/// makes `~T` that type itself, wrapped by its `@implicit` variant and read by pattern, and `~s32` is not
+/// `Checked(u64)`, R-236.
+#[test]
+fn r236_a_program_declares_its_own_prefix_type_operator() {
+    errors_run_prints("r236_type_operator", OWN_TYPE_OPERATOR, "fine 4\nfine 4\nrejected\n");
+    errors_one_error_at(OWN_TYPE_OPERATOR_OTHER, "return pointer;", &[], "`*Checked(u64)` is not `*(~s32)`");
+}
+
+const RANGES: &str = r#"scope main;
+
+const bytes := fn() -> RangeInclusive(u8) {
+    return 0..=255;
+};
+
+const counts := fn(end: u64) -> Range(u64) {
+    return 0..end;
+};
+
+const lanes := fn(low: f32x4, high: f32x4) -> Range(f32x4) {
+    return low..high;
+};
+
+const letters := fn() -> u32 {
+    let mut total: u32 = 0;
+    for letter in 'a'..='z' {
+        total = total + 1;
+    }
+    return total;
+};
+"#;
+
+const RANGE_CHARACTER_EXCLUSIVE: &str = r#"scope main;
+
+const letters := fn() -> u32 {
+    let mut total: u32 = 0;
+    for letter in 'a'..'z' {
+        total = total + 1;
+    }
+    return total;
+};
+"#;
+
+const RANGE_TEXT: &str = r#"scope main;
+
+const words := fn() -> Range(String) {
+    return "a".."b";
+};
+"#;
+
+const RANGE_FLOAT_INDEX: &str = r#"scope main;
+
+const front := fn(values: Slice(*u32)) -> Slice(*u32) {
+    return values[0.0..1.0];
+};
+"#;
+
+/// `a..b` and `a..=b` are `std/core`'s generic operators over `Addable` types, the numbers and the vectors, returning
+/// `Range(T)` and `RangeInclusive(T)`, so `0..=255` over `u8` is a value and `f32x4` makes a range; `walk` takes an `Integer` range, or a `char` one only
+/// through `..=`, and indexing over a range requires `Integer`, R-236.
+#[test]
+fn r236_ranges_are_std_generic_operators_over_addable_types() {
+    errors_one_error_at(RANGE_CHARACTER_EXCLUSIVE, "for letter in 'a'..'z'", &[], "`..` over `char` walks not");
+    errors_one_error_at(RANGE_TEXT, "return \"a\"..\"b\";", &["Addable"], "`String` is not `Addable`");
+    errors_one_error_at(RANGE_FLOAT_INDEX, "values[0.0..1.0]", &["Integer"], "an `f64` range indexes not");
+    errors_checks_clean(RANGES, "ranges over `u8`, `u64`, `f32x4` and `char`");
+}
+
+const OWN_WALK_AND_PIPE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Countdown := struct {
+    remaining: u32;
+};
+
+const Countdown.walk := fn(countdown: Countdown) -> Countdown {
+    return countdown;
+};
+
+const Countdown.next := fn(state: *mut Countdown) -> ?u32 {
+    if state.remaining == 0 {
+        return .none;
+    }
+    state.remaining = state.remaining - 1;
+    return state.remaining;
+};
+
+const doubled := fn(value: u32) -> u32 {
+    return value * 2;
+};
+
+const added := fn(value: u32, amount: u32) -> u32 {
+    return value + amount;
+};
+
+const main := fn() {
+    let start: Countdown = .{ remaining = 3 };
+    let mut total: u32 = 0;
+    for left in start {
+        total = total + left;
+    }
+    let piped := total |> doubled |> added(1);
+    if piped == 7 {
+        io.print_line("walked 2, 1, 0 and piped to 7");
+    } else {
+        io.print_line("wrong");
+    }
+};
+"#;
+
+/// `for` takes any type that attaches `walk`, a program's own `Countdown` among them, and `|>` any call, a program's
+/// own functions among them, a bare step called with the piped value alone, R-236, R-194, R-218.
+#[test]
+fn r236_for_takes_any_type_attaching_walk_and_pipe_any_call() {
+    errors_run_prints("r236_own_walk", OWN_WALK_AND_PIPE, "walked 2, 1, 0 and piped to 7\n");
+}
+
+// P6: shapes, constructor shapes and the members `std` induces, R-223, R-373, R-237, R-226, R-030.
+
+/// Where the shape tests write the programs they run, under the build's own directory.
+const SHAPE_PROGRAM_DIRECTORY: &str = "target/frontend_tests/shapes";
+const SHAPE_TRACE_PATH: &str = "/project/out/trace.json";
+/// The name of the memoized membership query, COMPILER_SPEC, Overload resolution: one span per execution.
+const MEMBERSHIP_QUERY: &str = "type_meets";
+
+/// Three probes a program calls to ask whether a type meets a shape: each checks only its `requires` clause.
+const SHAPE_PROBES: &str = r"
+const equatable_probe := fn(T: type) -> u32
+requires T: Equatable
+{
+    return 0;
+};
+
+const hashable_probe := fn(T: type) -> u32
+requires T: Hashable
+{
+    return 0;
+};
+
+const ordered_probe := fn(T: type) -> u32
+requires T: Ordered
+{
+    return 0;
+};
+";
+
+/// A program's way to print a comparison's outcome.
+const SHAPE_VERDICT: &str = r#"
+const verdict := fn(holds: b8) -> String {
+    if holds {
+        return "equal";
+    }
+    return "apart";
+};
+"#;
+
+/// The 1-based line of the first line of `source` holding `needle`.
+fn shape_line(source: &str, needle: &str) -> u64 {
+    let index = source.lines().position(|line| line.contains(needle));
+    let index = index.unwrap_or_else(|| panic!("`{needle}` stands in the program"));
+    u64::try_from(index + 1).expect("a line number fits")
+}
+
+/// The 1-based lines of every line of `source` holding `needle`, in order.
+fn shape_lines(source: &str, needle: &str) -> Vec<u64> {
+    let lines = source.lines().enumerate().filter(|(_, line)| line.contains(needle));
+    lines.map(|(index, _)| u64::try_from(index + 1).expect("a line number fits")).collect()
+}
+
+/// The line an error without a primary span reports, so it never drops out of the lines a test compares.
+const SHAPE_NO_LINE: u64 = 0;
+
+/// `nya check -format json` over `source` on the simulated platform: the exit code, each error's line, in order, and
+/// the errors.
+fn shape_check(source: &str) -> (u8, Vec<u64>, Vec<serde_json::Value>) {
+    shape_check_files(&[], source)
+}
+
+/// `shape_check` with `files`, each a path and its text, written beside the program first.
+fn shape_check_files(files: &[(&str, &str)], source: &str) -> (u8, Vec<u64>, Vec<serde_json::Value>) {
+    let platform = platform_with_std(Seed(0));
+    for (path, text) in files {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    let errors: Vec<serde_json::Value> =
+        diagnostics.into_iter().filter(|diagnostic| diagnostic["severity"] == "error").collect();
+    let line = |error: &serde_json::Value| error["spans"][0]["line"].as_u64().unwrap_or(SHAPE_NO_LINE);
+    let lines = errors.iter().map(line).collect();
+    (code, lines, errors)
+}
+
+/// `nya check -format json` over `source` on the simulated platform: the exit code and every event it writes.
+fn shape_check_events(source: &str) -> (u8, Vec<serde_json::Value>) {
+    let platform = platform_with_std(Seed(0));
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let arguments = ["check", SOURCE_PATH, "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let events = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    (code, events)
+}
+
+/// `nya check -compiler_trace` over `source` on the simulated platform: the exit code, the diagnostic count and the
+/// executions of the membership query the trace holds.
+fn shape_membership_queries(source: &str) -> (u8, usize, usize) {
+    let platform = platform_with_std(Seed(0));
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let arguments = ["check", SOURCE_PATH, "-format", "json", "-compiler_trace", SHAPE_TRACE_PATH].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let diagnostics = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "diagnostic")
+        .count();
+    let trace = platform.files.read(Path::new(SHAPE_TRACE_PATH)).expect("the trace is written");
+    let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
+    let events = trace["traceEvents"].as_array().expect("the trace holds traceEvents");
+    let queries = events.iter().filter(|event| event["name"] == MEMBERSHIP_QUERY && event["ph"] == "B").count();
+    (code, diagnostics, queries)
+}
+
+/// `nya run -format json` over `source`, written as the program `name` on the real platform: the exit code and the
+/// program's standard output.
+fn shape_run(name: &str, source: &str) -> (u8, String) {
+    shape_run_files(name, &[], source)
+}
+
+/// `shape_run` with `files`, each a file name and its text, written beside the program's `main.nl` first.
+fn shape_run_files(name: &str, files: &[(&str, &str)], source: &str) -> (u8, String) {
+    shape_run_arguments(name, files, &[], source)
+}
+
+/// `shape_run` built in the build mode `mode`, `nya run -mode <mode>`.
+fn shape_run_mode(name: &str, mode: &str, source: &str) -> (u8, String) {
+    shape_run_arguments(name, &[], &["-mode", mode], source)
+}
+
+/// `shape_run_files` with `extra` arguments after the program's path.
+fn shape_run_arguments(name: &str, files: &[(&str, &str)], extra: &[&str], source: &str) -> (u8, String) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let directory = Path::new(SHAPE_PROGRAM_DIRECTORY).join(name);
+    for (file, text) in files {
+        platform.files.write(&directory.join(file), text.as_bytes()).expect("the program's file writes");
+    }
+    let path = directory.join("main.nl");
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let path = path.to_str().expect("the program's path is UTF-8").to_owned();
+    let mut arguments = vec!["run".to_owned(), path, "-format".to_owned(), "json".to_owned()];
+    arguments.extend(extra.iter().map(|argument| (*argument).to_owned()));
+    let code = cli::run(&arguments, &platform);
+    let stdout = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "output" && event["stream"] == "stdout")
+        .filter_map(|event| event["text"].as_str().map(str::to_owned))
+        .collect();
+    (code, stdout)
+}
+
+#[test]
+fn r223_shape_met_by_fields_and_attachments_never_declared() {
+    let shape = r#"scope main;
+
+const Named := struct {
+    name: String;
+};
+const Named.label: fn(item: *Self) -> String;
+
+const label_of := fn(item: *$T) -> String
+requires T: Named
+{
+    let name := item.name;
+    return item.label();
+};
+
+const Player := struct {
+    name: String;
+    level: u32;
+};
+const Player.label := fn(player: *Player) -> String {
+    return player.name;
+};
+"#;
+    let met = [
+        shape,
+        r#"
+const main := fn() {
+    let player: Player = .{ name = "ada", level = 3 };
+    let label := label_of(&player);
+};
+"#,
+    ]
+    .concat();
+    let (code, lines, diagnostics) = shape_check(&met);
+    assert_eq!(
+        (code, lines),
+        (0, vec![]),
+        "a type with the fields and the attachment meets the shape: {diagnostics:?}"
+    );
+    let missed = [
+        shape,
+        r#"
+const Rock := struct {
+    name: String;
+};
+
+const Tag := struct {
+    name: u32;
+};
+const Tag.label := fn(tag: *Tag) -> String {
+    return "tag";
+};
+
+const Loose := struct {
+    name: String;
+};
+const loose_label := fn(item: *Loose) -> String {
+    return item.name;
+};
+
+const main := fn() {
+    let rock: Rock = .{ name = "granite" };
+    let tag: Tag = .{ name = 7 };
+    let loose: Loose = .{ name = "free" };
+    let rock_label := label_of(&rock);
+    let tag_label := label_of(&tag);
+    let loose_label_text := label_of(&loose);
+};
+"#,
+    ]
+    .concat();
+    let expected = vec![
+        shape_line(&missed, "label_of(&rock)"),
+        shape_line(&missed, "label_of(&tag)"),
+        shape_line(&missed, "label_of(&loose)"),
+    ];
+    let (code, lines, diagnostics) = shape_check(&missed);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "a missing attachment, a field of another type and a free function each miss the shape at the call: \
+         {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r223_member_writing_through_mut_fails_a_reading_requirement() {
+    let program = r"scope main;
+
+const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+
+const Resized := struct {};
+const Resized.grow: fn(item: *mut Self) -> u32;
+
+const Viewed := struct {};
+const Viewed.view: fn(item: *mut Self) -> *Self;
+
+const weight_of := fn(item: *$T) -> u32
+requires T: Weighted
+{
+    return item.weight();
+};
+
+const grown := fn(item: *mut $T) -> u32
+requires T: Resized
+{
+    return item.grow();
+};
+
+const viewed := fn(item: *mut $T) -> *T
+requires T: Viewed
+{
+    return item.view();
+};
+
+const Stone := struct {
+    mass: u32;
+};
+const Stone.weight := fn(stone: Stone) -> u32 {
+    return stone.mass;
+};
+
+const Brick := struct {
+    mass: u32;
+};
+const Brick.weight := fn(brick: *Brick) -> u32 {
+    return brick.mass;
+};
+const Brick.grow := fn(brick: *Brick) -> u32 {
+    return brick.mass;
+};
+
+const Chest := struct {
+    mass: u32;
+};
+const Chest.weight := fn(chest: *mut Chest) -> u32 {
+    chest.mass = chest.mass + 1;
+    return chest.mass;
+};
+const Chest.grow := fn(chest: *mut Chest) -> u32 {
+    chest.mass = chest.mass + 1;
+    return chest.mass;
+};
+
+const Mirror := struct {
+    mass: u32;
+};
+const Mirror.view := fn(mirror: *mut Mirror) -> *mut Mirror {
+    return mirror;
+};
+
+const main := fn() {
+    let mut stone: Stone = .{ mass = 1 };
+    let mut brick: Brick = .{ mass = 2 };
+    let mut chest: Chest = .{ mass = 3 };
+    let mut mirror: Mirror = .{ mass = 4 };
+    let stone_weight := weight_of(&stone);
+    let brick_weight := weight_of(&brick);
+    let brick_grown := grown(&mut brick);
+    let chest_grown := grown(&mut chest);
+    let mirror_view := viewed(&mut mirror);
+};
+";
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (0, vec![]),
+        "by value and `*T` meet `*Self`, `*T` and `*mut T` meet `*mut Self`, a returned `*mut T` meets `*T`: \
+         {diagnostics:?}"
+    );
+    let writing =
+        program.replace("    let mirror_view", "    let chest_weight := weight_of(&chest);\n    let mirror_view");
+    let (code, lines, diagnostics) = shape_check(&writing);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(&writing, "weight_of(&chest)")]),
+        "a member taking `*mut T` never meets `fn(item: *Self)`: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r223_own_attachment_wins_over_shape_default() {
+    let program = r#"scope main;
+
+const io := scope "std/io";
+
+const Greeter := struct {};
+const Greeter.name: fn(item: *Self) -> String;
+const Greeter.greeting := fn(item: *Self) -> String {
+    return item.name();
+};
+
+const greet := fn(item: *$T) -> String
+requires T: Greeter
+{
+    return item.greeting();
+};
+
+const Cat := struct {
+    lives: u8;
+};
+const Cat.name := fn(cat: *Cat) -> String {
+    return "cat";
+};
+
+const Dog := struct {
+    age: u8;
+};
+const Dog.name := fn(dog: *Dog) -> String {
+    return "dog";
+};
+const Dog.greeting := fn(dog: *Dog) -> String {
+    return "woof";
+};
+
+const main := fn() {
+    let cat: Cat = .{ lives = 9 };
+    let dog: Dog = .{ age = 3 };
+    io.print_line(cat.greeting());
+    io.print_line(dog.greeting());
+    io.print_line(greet(&cat));
+    io.print_line(greet(&dog));
+};
+"#;
+    assert_eq!(
+        shape_run("r223_default", program),
+        (0, "cat\nwoof\ncat\nwoof\n".to_owned()),
+        "the default supplies `greeting` to a member without one, and a member's own attachment wins"
+    );
+}
+
+#[test]
+fn r223_two_defaults_at_one_step_error_at_each_use() {
+    let shapes = r#"scope main;
+
+const Loud := struct {};
+const Loud.size: fn(item: *Self) -> u32;
+const Loud.label := fn(item: *Self) -> String {
+    return "loud";
+};
+
+const Quiet := struct {};
+const Quiet.size: fn(item: *Self) -> u32;
+const Quiet.label := fn(item: *Self) -> String {
+    return "quiet";
+};
+
+const Bell := struct {
+    mass: u32;
+};
+const Bell.size := fn(bell: *Bell) -> u32 {
+    return bell.mass;
+};
+"#;
+    let declared = [shapes, "\nconst main := fn() {\n    let bell: Bell = .{ mass = 2 };\n};\n"].concat();
+    let (code, lines, diagnostics) = shape_check(&declared);
+    assert_eq!(
+        (code, lines),
+        (0, vec![]),
+        "two shapes defaulting one name are no error at the declarations: {diagnostics:?}"
+    );
+    let used = [
+        shapes,
+        r"
+const main := fn() {
+    let bell: Bell = .{ mass = 2 };
+    let first := bell.label();
+    let second := bell.label();
+};
+",
+    ]
+    .concat();
+    let (code, lines, diagnostics) = shape_check(&used);
+    assert_eq!(
+        (code, lines),
+        (1, shape_lines(&used, "bell.label()")),
+        "each use needing the function is an error: {diagnostics:?}"
+    );
+    for diagnostic in &diagnostics {
+        let text = diagnostic.to_string();
+        assert!(text.contains("Loud") && text.contains("Quiet"), "the error names both defaults: {text}");
+    }
+    let own = used.replace(
+        "\nconst main",
+        "const Bell.label := fn(bell: *Bell) -> String {\n    return \"bell\";\n};\n\nconst main",
+    );
+    let (code, lines, diagnostics) = shape_check(&own);
+    assert_eq!((code, lines), (0, vec![]), "the member's own attachment wins over both defaults: {diagnostics:?}");
+}
+
+#[test]
+fn r223_generic_body_takes_defaults_only_from_required_shapes() {
+    let program = r"scope main;
+
+const Measurable := struct {};
+const Measurable.size: fn(item: *Self) -> u32;
+
+const Loud := struct {};
+const Loud.size: fn(item: *Self) -> u32;
+const Loud.shout := fn(item: *Self) -> u32 {
+    return item.size() * 2;
+};
+
+const Bell := struct {
+    mass: u32;
+};
+const Bell.size := fn(bell: *Bell) -> u32 {
+    return bell.mass;
+};
+
+const doubled_loud := fn(item: *$T) -> u32
+requires T: Loud
+{
+    let shouted := item.shout();
+    return shouted;
+};
+
+const doubled_measurable := fn(item: *$T) -> u32
+requires T: Measurable
+{
+    return item.shout();
+};
+
+const main := fn() {
+    let bell: Bell = .{ mass = 2 };
+    let concrete := bell.shout();
+    let through_loud := doubled_loud(&bell);
+};
+";
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(program, "return item.shout();")]),
+        "a concrete type takes the default, a generic body only from the shapes its `requires` names: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r223_included_shapes_and_associated_types_are_required() {
+    let shapes = r"scope main;
+
+const Combinable := struct {};
+const Combinable.combine: fn(left: *Self, right: *Self) -> Self;
+
+const Collapsible := struct {} requires Self: Combinable;
+const Collapsible.empty: fn() -> Self;
+
+const doubled := fn(item: *$T) -> T
+requires T: Collapsible
+{
+    return item.combine(item);
+};
+
+const Container := struct {};
+const Container.Item: type;
+const Container.first: fn(container: *Self) -> Self.Item;
+
+const first_of := fn(container: *$T) -> T.Item
+requires T: Container
+{
+    return container.first();
+};
+
+const Total := struct {
+    amount: u32;
+};
+const Total.combine := fn(left: *Total, right: *Total) -> Total {
+    return .{ amount = left.amount + right.amount };
+};
+const Total.empty := fn() -> Total {
+    return .{ amount = 0 };
+};
+
+const Countdown := struct {
+    start: u32;
+};
+const Countdown.Item := u32;
+const Countdown.first := fn(countdown: *Countdown) -> u32 {
+    return countdown.start;
+};
+";
+    let met = [
+        shapes,
+        r"
+const main := fn() {
+    let total: Total = .{ amount = 2 };
+    let countdown: Countdown = .{ start = 3 };
+    let twice := doubled(&total);
+    let first := first_of(&countdown);
+};
+",
+    ]
+    .concat();
+    let (code, lines, diagnostics) = shape_check(&met);
+    assert_eq!(
+        (code, lines),
+        (0, vec![]),
+        "the included shape's names are required without restating, the associated type through `Self.Item`: \
+         {diagnostics:?}"
+    );
+    let missed = [
+        shapes,
+        r"
+const Emptied := struct {
+    amount: u32;
+};
+const Emptied.empty := fn() -> Emptied {
+    return .{ amount = 0 };
+};
+
+const Bare := struct {
+    start: u32;
+};
+const Bare.first := fn(bare: *Bare) -> u32 {
+    return bare.start;
+};
+
+const Narrow := struct {
+    start: u32;
+};
+const Narrow.Item := u8;
+const Narrow.first := fn(narrow: *Narrow) -> u32 {
+    return narrow.start;
+};
+
+const main := fn() {
+    let emptied: Emptied = .{ amount = 2 };
+    let bare: Bare = .{ start = 3 };
+    let narrow: Narrow = .{ start = 4 };
+    let twice := doubled(&emptied);
+    let bare_first := first_of(&bare);
+    let narrow_first := first_of(&narrow);
+};
+",
+    ]
+    .concat();
+    let expected = vec![
+        shape_line(&missed, "doubled(&emptied)"),
+        shape_line(&missed, "first_of(&bare)"),
+        shape_line(&missed, "first_of(&narrow)"),
+    ];
+    let (code, lines, diagnostics) = shape_check(&missed);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "a type missing the included shape, the associated type, or matching it wrongly misses at the call: \
+         {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r223_shape_whose_defaults_reach_each_other_is_an_error() {
+    let program = r"scope main;
+
+const Looping := struct {};
+const Looping.size: fn(item: *Self) -> u32;
+const Looping.first := fn(item: *Self) -> u32 {
+    return item.second();
+};
+const Looping.second := fn(item: *Self) -> u32 {
+    return item.first();
+};
+";
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(program, "const Looping := struct {};")]),
+        "defaults reaching each other with no requirement between them are one error at the shape: {diagnostics:?}"
+    );
+    let text = diagnostics[0].to_string();
+    assert!(text.contains("first") && text.contains("second"), "the error names the cycle: {text}");
+    let broken = program.replace(
+        "const Looping := struct {};\n",
+        "const Looping := struct {};\nconst Looping.second: fn(item: *Self) -> u32;\n",
+    );
+    let broken = broken.replace("const Looping.second := fn(item: *Self) -> u32 {\n    return item.first();\n};\n", "");
+    let (code, lines, diagnostics) = shape_check(&broken);
+    assert_eq!((code, lines), (0, vec![]), "a requirement between the defaults breaks the cycle: {diagnostics:?}");
+}
+
+#[test]
+fn r223_float_is_outside_the_shapes_and_total_order_is_inside() {
+    let program = [
+        "scope main;\n",
+        SHAPE_PROBES,
+        r"
+const compared := fn(left: f32, right: f32) -> b8 {
+    return left == right or left < right;
+};
+
+const main := fn() {
+    let total_ordered := ordered_probe(Ordered.total(f32));
+    let total_equatable := equatable_probe(Ordered.total(f32));
+    let float_equatable := equatable_probe(f32);
+    let float_ordered := ordered_probe(f32);
+    let float_hashable := hashable_probe(f32);
+    let double_equatable := equatable_probe(f64);
+};
+",
+    ]
+    .concat();
+    let expected = vec![
+        shape_line(&program, "probe(f32)"),
+        shape_line(&program, "ordered_probe(f32)"),
+        shape_line(&program, "hashable_probe(f32)"),
+        shape_line(&program, "probe(f64)"),
+    ];
+    let (code, lines, diagnostics) = shape_check(&program);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "a float keeps `==` and `<` but meets no `Equatable`, `Ordered` or `Hashable`; `Ordered.total(f32)` meets \
+         `Ordered` and `Equatable`: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r223_total_order_of_f32_tells_zeros_apart_and_a_nan_equal() {
+    let program = [
+        "scope main;\n\nconst io := scope \"std/io\";\n",
+        SHAPE_VERDICT,
+        r"
+const Total := Ordered.total(f32);
+
+const main := fn() {
+    let zero: f32 = 0.0;
+    let negative_zero: f32 = -0.0;
+    let total_zero: Total = 0.0;
+    let total_negative_zero: Total = -0.0;
+    io.print_line(verdict(negative_zero == zero));
+    io.print_line(verdict(f32.nan == f32.nan));
+    io.print_line(verdict(total_negative_zero == total_zero));
+    io.print_line(verdict(Total.nan == Total.nan));
+};
+",
+    ]
+    .concat();
+    assert_eq!(
+        shape_run("r223_total_order", &program),
+        (0, "equal\napart\napart\nequal\n".to_owned()),
+        "a plain `f32` `==` is IEEE 754's, while `Ordered.total(f32)`'s own `(_ == _)` tells `-0.0` from `0.0` and \
+         finds a NaN equal to itself"
+    );
+}
+
+/// The integer types of R-223's table, each with whether it is signed.
+const CORE_INTEGERS: [(&str, bool); 10] = [
+    ("u8", false),
+    ("u16", false),
+    ("u32", false),
+    ("u64", false),
+    ("u128", false),
+    ("s8", true),
+    ("s16", true),
+    ("s32", true),
+    ("s64", true),
+    ("s128", true),
+];
+
+/// The `std/core` shapes of R-223's table that `r223_core_shapes_hold_for_exactly_the_types_their_table_lists` asks
+/// about, each with its probe's name.
+const CORE_SHAPES: [(&str, &str); 10] = [
+    ("addable", "Addable"),
+    ("numeric", "Numeric"),
+    ("integer", "Integer"),
+    ("signed", "Signed"),
+    ("unsigned", "Unsigned"),
+    ("float", "Float"),
+    ("ordered", "Ordered"),
+    ("enumeration", "Enumeration"),
+    ("structure", "Structure"),
+    ("four_bytes", "Sized(4)"),
+];
+
+#[test]
+fn r223_core_shapes_hold_for_exactly_the_types_their_table_lists() {
+    // Each probe: a probe of `CORE_SHAPES`, a type, and whether the table makes the type a member.
+    let mut probes: Vec<(&str, &str, bool)> = Vec::new();
+    for (integer, signed) in CORE_INTEGERS {
+        let four_bytes = integer == "u32" || integer == "s32";
+        let shapes = [
+            ("addable", true),
+            ("numeric", true),
+            ("integer", true),
+            ("ordered", true),
+            ("signed", signed),
+            ("unsigned", !signed),
+            ("float", false),
+            ("four_bytes", four_bytes),
+        ];
+        probes.extend(shapes.map(|(probe, meets)| (probe, integer, meets)));
+    }
+    for float in ["f32", "f64"] {
+        let shapes = [
+            ("addable", true),
+            ("numeric", true),
+            ("float", true),
+            ("integer", false),
+            ("signed", false),
+            ("unsigned", false),
+            ("four_bytes", float == "f32"),
+        ];
+        probes.extend(shapes.map(|(probe, meets)| (probe, float, meets)));
+    }
+    probes.extend([("addable", "b8", false), ("numeric", "b8", false), ("integer", "b8", false)]);
+    probes.extend([("addable", "u32x4", true), ("four_bytes", "u32x4", false)]);
+    probes.extend([("enumeration", "Suit", true), ("structure", "Suit", false)]);
+    probes.extend([("structure", "Cell", true), ("enumeration", "Cell", false), ("four_bytes", "Cell", false)]);
+
+    let mut program = r"scope main;
+
+const Suit := enum u8 {
+    hearts;
+    spades;
+};
+
+const Cell := struct {
+    row: u8;
+};
+"
+    .to_owned();
+    for (probe, shape) in CORE_SHAPES {
+        program.push_str(&format!(
+            "\nconst {probe}_probe := fn(T: type) -> u32\nrequires T: {shape}\n{{\n    return 0;\n}};\n"
+        ));
+    }
+    program.push_str("\nconst lane_of := fn(V: type) -> type\nrequires V: Vector\n{\n    return V.Lane;\n};\n");
+    program.push_str("\nconst main := fn() {\n");
+    let mut expected = Vec::new();
+    for (index, (probe, type_name, meets)) in probes.iter().enumerate() {
+        let line = format!("    let probe{index} := {probe}_probe({type_name});\n");
+        program.push_str(&line);
+        if !meets {
+            expected.push(line);
+        }
+    }
+    for (integer, _) in CORE_INTEGERS {
+        program.push_str(&format!(
+            "    let low_{integer}: {integer} = 1;\n    let high_{integer}: {integer} = 2;\n    let order_{integer}: Order = \
+             {integer}.compare(&low_{integer}, &high_{integer});\n"
+        ));
+    }
+    program.push_str("    let lane: lane_of(u32x4) = 7;\n    let lane_word: u32 = lane;\n");
+    let scalar_lane = "    let scalar_lane: lane_of(u32) = 7;\n";
+    program.push_str(scalar_lane);
+    expected.push(scalar_lane.to_owned());
+    program.push_str("};\n");
+    let expected: Vec<u64> = expected.iter().map(|line| shape_line(&program, line.trim())).collect();
+    let (code, lines, diagnostics) = shape_check(&program);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "every integer is `Integer`, `Numeric`, `Addable` and `Ordered` through the `compare` `std` attaches, only the \
+         signed ones `Signed` and the unsigned `Unsigned`; a float is `Float` and `Numeric` but no `Integer`; `b8` is \
+         not `Numeric`; a vector is `Addable` and `Vector` with its `Lane`; an enum is `Enumeration` and a struct \
+         `Structure`; `Sized(4)` holds for 4 bytes only: {diagnostics:?}"
+    );
+}
+
+/// The scope declaring the shape `Labelled` and its probe, for
+/// `r223_type_meets_a_shape_only_through_attachments_in_a_scope_that_counts`.
+const SHAPE_LABELLED_PATH: &str = "/project/shapes.nl";
+const SHAPE_LABELLED: &str = r"scope shapes;
+
+pub const Labelled := struct {};
+pub const Labelled.label: fn(item: *Self) -> String;
+
+pub const labelled_probe := fn(T: type) -> u32
+requires T: Labelled
+{
+    return 0;
+};
+";
+
+/// The scope declaring `Card` with a `pub` `label`, `Badge` with a non-`pub` one and `Token` with none.
+const SHAPE_CARDS_PATH: &str = "/project/library.nl";
+const SHAPE_CARDS: &str = r#"scope library;
+
+const shapes := scope "shapes";
+
+pub const Card := struct {
+    number: u32;
+};
+pub const Card.label := fn(card: *Card) -> String {
+    return "card";
+};
+
+pub const Badge := struct {
+    number: u32;
+};
+const Badge.label := fn(badge: *Badge) -> String {
+    return "badge";
+};
+
+pub const Token := struct {
+    number: u32;
+};
+
+pub const BADGE_LABELLED := shapes.labelled_probe(Badge);
+"#;
+
+#[test]
+fn r223_type_meets_a_shape_only_through_attachments_in_a_scope_that_counts() {
+    let program = r#"scope main;
+
+const shapes := scope "shapes";
+const library := scope "library";
+
+const library.Token.label := fn(token: *library.Token) -> String {
+    return "token";
+};
+
+const main := fn() {
+    let token: library.Token = .{ number = 1 };
+    let served := token.label();
+    let card_labelled := shapes.labelled_probe(library.Card);
+    let badge_labelled := shapes.labelled_probe(library.Badge);
+    let token_labelled := shapes.labelled_probe(library.Token);
+};
+"#;
+    let expected = vec![
+        shape_line(program, "shapes.labelled_probe(library.Badge)"),
+        shape_line(program, "shapes.labelled_probe(library.Token)"),
+    ];
+    let files = [(SHAPE_LABELLED_PATH, SHAPE_LABELLED), (SHAPE_CARDS_PATH, SHAPE_CARDS)];
+    let (code, lines, diagnostics) = shape_check_files(&files, program);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "a `pub` attachment of the declaring scope counts everywhere, a non-`pub` one only where it is seen, and a \
+         foreign one serves the call but never makes `Token` meet `Labelled`: {diagnostics:?}"
+    );
+}
+
+/// A program comparing two `Point`s with `<`, `<=` and `>`, beside `count` shapes that each require `compare` and
+/// default a name of their own, so `Point` meets every one of them.
+fn shape_unrelated_program(count: u32) -> String {
+    let mut program = r"scope main;
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+const Point.compare := Ordered.lexicographic(Point);
+"
+    .to_owned();
+    for index in 0..count {
+        program.push_str(&format!(
+            r"
+const Extra{index} := struct {{}};
+const Extra{index}.compare: fn(left: *Self, right: *Self) -> Order;
+const Extra{index}.extra{index} := fn(item: *Self) -> u32 {{
+    return {index};
+}};
+"
+        ));
+    }
+    program.push_str(
+        r"
+const main := fn() {
+    let first: Point = .{ x = 1, y = 2 };
+    let second: Point = .{ x = 1, y = 3 };
+    let less := first < second;
+    let at_most := first <= second;
+    let greater := first > second;
+};
+",
+    );
+    program
+}
+
+#[test]
+fn r223_operator_on_concrete_type_never_iterates_every_shape() {
+    let (code, diagnostics, one) = shape_membership_queries(&shape_unrelated_program(1));
+    assert_eq!((code, diagnostics), (0, 0), "`Ordered`'s defaults give `Point` its comparisons");
+    assert!(one > 0, "resolving `<` through a default asks the membership query: {one} executions");
+    let (code, diagnostics, many) = shape_membership_queries(&shape_unrelated_program(64));
+    assert_eq!((code, diagnostics), (0, 0), "64 more shapes `Point` meets change nothing");
+    assert_eq!(many, one, "the index from `(_ < _)` to the shapes defaulting it leaves the other shapes unasked");
+}
+
+#[test]
+fn r223_dollar_requirement_met_by_overloads_together_per_residual() {
+    let program = r"scope main;
+
+const Recovering := struct {};
+const Recovering.from_residual: fn(residual: $R) -> Self;
+const Recovering.made: fn(item: u32) -> Self;
+
+const unwrapped := fn(T: type, value: ?u32) -> T
+requires T: Recovering
+{
+    let item := value?;
+    return T.made(item);
+};
+
+const resolved := fn(T: type, value: Result(u32, union { broken; })) -> T
+requires T: Recovering
+{
+    let item := value!;
+    return T.made(item);
+};
+
+const Outcome := struct {
+    item: u32;
+};
+const Outcome.from_residual := fn(residual: void) -> Outcome {
+    return .{ item = 0 };
+};
+const Outcome.from_residual := fn(residual: union { broken; }) -> Outcome {
+    return .{ item = 1 };
+};
+const Outcome.made := fn(item: u32) -> Outcome {
+    return .{ item = item };
+};
+
+const Partial := struct {
+    item: u32;
+};
+const Partial.from_residual := fn(residual: union { broken; }) -> Partial {
+    return .{ item = 1 };
+};
+const Partial.made := fn(item: u32) -> Partial {
+    return .{ item = item };
+};
+
+const main := fn() {
+    let missing: ?u32 = .none;
+    let failed: Result(u32, union { broken; }) = .error(.broken);
+    let whole := unwrapped(Outcome, missing);
+    let whole_resolved := resolved(Outcome, failed);
+    let partial_resolved := resolved(Partial, failed);
+    let partial := unwrapped(Partial, missing);
+};
+";
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(program, "unwrapped(Partial, missing)")]),
+        "both overloads together meet the `$R` requirement; the `void` residual `Partial` lacks is one error at the \
+         call binding it, never at the generic body's `?`: {diagnostics:?}"
+    );
+    let text = diagnostics[0].to_string();
+    assert!(
+        text.contains("from_residual") && text.contains("Partial"),
+        "the error names the residual's overload: {text}"
+    );
+}
+
+#[test]
+fn r223_check_lists_types_meeting_two_shapes_defaulting_one_name() {
+    let program = r#"scope main;
+
+const Loud := struct {};
+const Loud.size: fn(item: *Self) -> u32;
+const Loud.label := fn(item: *Self) -> String {
+    return "loud";
+};
+
+const Quiet := struct {};
+const Quiet.size: fn(item: *Self) -> u32;
+const Quiet.label := fn(item: *Self) -> String {
+    return "quiet";
+};
+
+const Bell := struct {
+    mass: u32;
+};
+const Bell.size := fn(bell: *Bell) -> u32 {
+    return bell.mass;
+};
+
+const Drum := struct {
+    skin: u32;
+};
+"#;
+    let (code, events) = shape_check_events(program);
+    assert_eq!(code, 0, "meeting two shapes that default one name is no error: {events:?}");
+    let listing = events.iter().map(serde_json::Value::to_string).find(|event| {
+        ["Bell", "label", "Loud", "Quiet"].iter().all(|name| event.contains(name)) && !event.contains("Drum")
+    });
+    assert!(listing.is_some(), "`nya check` lists `Bell` with the name and both shapes defaulting it: {events:?}");
+}
+
+#[test]
+fn r223_bodiless_attachment_without_self_is_a_forward_declaration() {
+    let program = r#"scope main;
+
+const Versioned.revision: fn() -> u32;
+
+const Versioned := struct {};
+const Versioned.label: fn(item: *Self) -> String;
+
+const labelled := fn(item: *$T) -> String
+requires T: Versioned
+{
+    return item.label();
+};
+
+const Plaque := struct {
+    text: String;
+};
+const Plaque.label := fn(plaque: *Plaque) -> String {
+    return plaque.text;
+};
+
+const Versioned.revision := fn() -> u32 {
+    return 2;
+};
+
+const main := fn() {
+    let plaque: Plaque = .{ text = "brass" };
+    let label := labelled(&plaque);
+};
+"#;
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (0, vec![]),
+        "`revision` mentions no `Self`, so it is no requirement and `Plaque` meets `Versioned` with `label` alone: \
+         {diagnostics:?}"
+    );
+    let undefined = program.replace("const Versioned.revision := fn() -> u32 {\n    return 2;\n};\n\n", "");
+    let (code, lines, diagnostics) = shape_check(&undefined);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(&undefined, "const Versioned.revision: fn() -> u32;")]),
+        "a forward declaration without its definition is one error naming it: {diagnostics:?}"
+    );
+    assert!(diagnostics[0].to_string().contains("revision"), "the error names `revision`: {diagnostics:?}");
+}
+
+#[test]
+fn r223_struct_holding_a_requirement_is_never_a_value() {
+    let program = r#"scope main;
+
+const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+
+const Named := struct {
+    name: String;
+};
+const Named.label: fn(item: *Self) -> String;
+
+const Empty := struct {};
+
+const main := fn() {
+    let empty: Empty = .{};
+    let weighted: Weighted = .{};
+    let named: Named = .{ name = "ada" };
+};
+"#;
+    let expected = vec![shape_line(program, "let weighted: Weighted"), shape_line(program, "let named: Named")];
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "a struct with no requirement is a value, one holding a requirement is a shape and none: {diagnostics:?}"
+    );
+}
+
+/// A scope declaring the shape `Named`, which `r223_only_declaring_scope_gives_requirements_and_defaults` imports.
+const SHAPE_TRAITS_PATH: &str = "/project/traits.nl";
+const SHAPE_TRAITS: &str = r"scope traits;
+
+pub const Named := struct {
+    name: String;
+};
+pub const Named.label: fn(item: *Self) -> String;
+";
+
+#[test]
+fn r223_only_declaring_scope_gives_requirements_and_defaults() {
+    let program = r#"scope main;
+
+const traits := scope "traits";
+
+const traits.Named.badge: fn(item: *Self) -> u32;
+const traits.Named.shout := fn(item: *Self) -> String {
+    return item.label();
+};
+
+const Player := struct {
+    name: String;
+};
+const Player.label := fn(player: *Player) -> String {
+    return player.name;
+};
+
+const main := fn() {
+    let player: Player = .{ name = "ada" };
+    let shouted := player.shout();
+};
+"#;
+    let expected = vec![shape_line(program, "const traits.Named.badge"), shape_line(program, "player.shout()")];
+    let (code, lines, diagnostics) = shape_check_files(&[(SHAPE_TRAITS_PATH, SHAPE_TRAITS)], program);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "another scope gives `Named` neither a requirement, an error at the bodiless attachment, nor a default, so \
+         `Player`'s use of `shout` errs: {diagnostics:?}"
+    );
+}
+
+/// A scope declaring `Badge` and the shape `Titled`, which defaults `title`, for
+/// `r223_subject_scope_shapes_tried_before_caller_shapes`.
+const SHAPE_LIBRARY: &str = r#"scope library;
+
+pub const Badge := struct {
+    number: u32;
+};
+pub const Badge.number_of := fn(badge: *Badge) -> u32 {
+    return badge.number;
+};
+
+pub const Titled := struct {};
+pub const Titled.number_of: fn(item: *Self) -> u32;
+pub const Titled.title := fn(item: *Self) -> String {
+    return "library";
+};
+"#;
+
+#[test]
+fn r223_subject_scope_shapes_tried_before_caller_shapes() {
+    let program = r#"scope main;
+
+const io := scope "std/io";
+const library := scope "library";
+
+const Captioned := struct {};
+const Captioned.number_of: fn(item: *Self) -> u32;
+const Captioned.title := fn(item: *Self) -> String {
+    return "program";
+};
+
+const titled := fn(item: *$T) -> String
+requires T: library.Titled and T: Captioned
+{
+    return item.title();
+};
+
+const main := fn() {
+    let badge: library.Badge = .{ number = 7 };
+    io.print_line(titled(&badge));
+};
+"#;
+    assert_eq!(
+        shape_run_files("r223_subject_scope", &[("library.nl", SHAPE_LIBRARY)], program),
+        (0, "library\n".to_owned()),
+        "the default of the shape in `Badge`'s declaring scope is tried before the caller's, so no two defaults meet"
+    );
+}
+
+#[test]
+fn r223_constructor_associated_constant_names_its_parameters() {
+    let program = r"scope main;
+
+const Container := struct {};
+const Container.Item: type;
+const Container.first: fn(container: *Self) -> Self.Item;
+
+const first_of := fn(container: *$T) -> T.Item
+requires T: Container
+{
+    return container.first();
+};
+
+const Mapped := struct(A: type, B: type) {
+    source: A;
+    target: B;
+};
+const Mapped.Item := B;
+const Mapped.first := fn(mapped: *Mapped($S, $U)) -> U {
+    return mapped.target;
+};
+
+const Swapped := struct(A: type, B: type) {
+    source: A;
+    target: B;
+};
+const Swapped.Item := A;
+const Swapped.first := fn(swapped: *Swapped($S, $U)) -> U {
+    return swapped.target;
+};
+
+const main := fn() {
+    let mapped: Mapped(u8, u32) = .{ source = 1, target = 2 };
+    let swapped: Swapped(u8, u32) = .{ source = 1, target = 2 };
+    let target: u32 = first_of(&mapped);
+    let wrong := first_of(&swapped);
+};
+";
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(program, "first_of(&swapped)")]),
+        "`Mapped.Item := B` names the constructor's `B`, so `Mapped(u8, u32)` meets `Container` with `Item` `u32` and \
+         `Swapped(u8, u32)`, whose `Item` is `u8`, misses: {diagnostics:?}"
+    );
+}
+
+/// A constructor shape and two members: `Box(_)`, and `Tagged(_, E)` with `E` fixed.
+const CONSTRUCTOR_SHAPE: &str = r"scope main;
+
+const Mappable := struct {};
+const Mappable.map: fn(value: Self($A), $transform: fn(item: A) -> $B) -> Self(B);
+
+const incremented := fn(value: $M(u32)) -> M(u32)
+requires M: Mappable
+{
+    return value.map(fn(item) item + 1);
+};
+
+const Box := struct(T: type) {
+    item: T;
+};
+const Box.map := fn(value: Box($A), $transform: fn(item: A) -> $B) -> Box(B) {
+    return .{ item = transform(value.item) };
+};
+
+const Tagged := struct(T: type, E: type) {
+    item: T;
+    tag: E;
+};
+const Tagged.map := fn(value: Tagged($A, $E), $transform: fn(item: A) -> $B) -> Tagged(B, E) {
+    return .{ item = transform(value.item), tag = value.tag };
+};
+";
+
+#[test]
+fn r373_constructor_shape_met_by_attachments_and_called_as_method() {
+    let program = [
+        CONSTRUCTOR_SHAPE,
+        "\nconst io := scope \"std/io\";\n",
+        SHAPE_VERDICT,
+        r"
+const Crate := struct(T: type) {
+    item: T;
+};
+const Crate.map := fn(value: Crate($A), transform: fn(item: A) -> $B) -> Crate(B) {
+    return .{ item = transform(value.item) };
+};
+
+const main := fn() {
+    let boxed: Box(u32) = .{ item = 41 };
+    let tagged: Tagged(u32, u8) = .{ item = 6, tag = 9 };
+    let crated: Crate(u32) = .{ item = 9 };
+    let boxed_next := incremented(boxed);
+    let tagged_next := incremented(tagged);
+    let crated_next := incremented(crated);
+    let doubled := boxed.map(fn(item) item * 2);
+    io.print_line(verdict(boxed_next.item == 42));
+    io.print_line(verdict(tagged_next.item == 7 and tagged_next.tag == 9));
+    io.print_line(verdict(crated_next.item == 10));
+    io.print_line(verdict(doubled.item == 82));
+};
+",
+    ]
+    .concat();
+    assert_eq!(
+        shape_run("r373_constructor", &program),
+        (0, "equal\nequal\nequal\nequal\n".to_owned()),
+        "`Box(_)`, `Tagged(_, u8)` and `Crate(_)`, whose `transform` is plain where `Mappable`'s is `$`, meet \
+         `Mappable` through their attachments, called as methods"
+    );
+}
+
+#[test]
+fn r373_constructor_missing_a_shape_is_reported_with_the_attachment_to_write() {
+    let program = [
+        CONSTRUCTOR_SHAPE,
+        r"
+const Parser := struct(T: type) {
+    item: T;
+};
+
+const main := fn() {
+    let parsed: Parser(u32) = .{ item = 1 };
+    let parsed_next := incremented(parsed);
+};
+",
+    ]
+    .concat();
+    let (code, lines, diagnostics) = shape_check(&program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(&program, "incremented(parsed)")]),
+        "a constructor without `map` misses `Mappable` at the use: {diagnostics:?}"
+    );
+    let text = diagnostics[0]["message"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("`Parser(_)` does not meet `Mappable`: missing")
+            && text.contains("`const Parser.map := fn(value: Parser($A), $transform: fn(item: A) -> $B) -> Parser(B)`"),
+        "the error states the attachment to write: {text}"
+    );
+}
+
+#[test]
+fn r373_member_bindings_match_the_requirement_one_way() {
+    let program = [
+        CONSTRUCTOR_SHAPE,
+        r"
+const Pinned := struct(T: type) {
+    item: T;
+};
+const Pinned.map := fn(value: Pinned(u32), $transform: fn(item: u32) -> $B) -> Pinned(B) {
+    return .{ item = transform(value.item) };
+};
+
+const Stuck := struct(T: type) {
+    item: T;
+};
+const Stuck.map := fn(value: Stuck($A), $transform: fn(item: A) -> $B) -> Stuck(u32) {
+    return .{ item = 0 };
+};
+
+const main := fn() {
+    let pinned: Pinned(u32) = .{ item = 1 };
+    let stuck: Stuck(u32) = .{ item = 1 };
+    let pinned_next := incremented(pinned);
+    let stuck_next := incremented(stuck);
+};
+",
+    ]
+    .concat();
+    let (code, lines, diagnostics) = shape_check(&program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(&program, "incremented(pinned)"), shape_line(&program, "incremented(stuck)")]),
+        "a `map` fixing the requirement's `$A` to `u32`, or its result to `Stuck(u32)`, is less general than \
+         `Mappable.map` and misses it, though both unify with it at `u32`: {diagnostics:?}"
+    );
+    for diagnostic in &diagnostics {
+        let text = diagnostic["message"].as_str().unwrap_or_default();
+        assert!(text.contains("does not meet `Mappable`"), "each error is the missed shape: {text}");
+    }
+}
+
+#[test]
+fn r373_constructor_generic_body_checked_once_at_its_definition() {
+    let program = [
+        CONSTRUCTOR_SHAPE,
+        r"
+const Box.bind := fn(value: Box($A), $next: fn(item: A) -> Box($B)) -> Box(B) {
+    return next(value.item);
+};
+
+const bound := fn(value: $M(u32)) -> M(u32)
+requires M: Mappable
+{
+    return value.bind(fn(item) value);
+};
+
+const main := fn() {
+    let boxed: Box(u32) = .{ item = 1 };
+    let boxed_next := bound(boxed);
+};
+",
+    ]
+    .concat();
+    let (code, lines, diagnostics) = shape_check(&program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(&program, "return value.bind(")]),
+        "`bind` is no name `Mappable` requires, so the body errs once at its definition, though the one instance, \
+         `Box`, attaches a `bind` it would check against, and the call does not err: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r373_generic_function_passes_only_to_a_dollar_parameter() {
+    let program = r"scope main;
+
+const identity := fn(item: $T) -> T {
+    return item;
+};
+
+const apply_known := fn($step: fn(item: u32) -> u32, item: u32) -> u32 {
+    return step(item);
+};
+
+const apply_later := fn(step: fn(item: u32) -> u32, item: u32) -> u32 {
+    return step(item);
+};
+
+const main := fn() {
+    let known := apply_known(identity, 3);
+    let later := apply_later(identity, 3);
+};
+";
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(program, "apply_later(identity")]),
+        "a generic function is instantiated per use for a `$` parameter and is never a run time value: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r373_dollar_constructor_binds_a_constructor_never_a_function_returning_a_type() {
+    let program = r"scope main;
+
+const Box := struct(T: type) {
+    item: T;
+};
+
+const Doubled := fn(T: type) -> type {
+    return Box(Box(T));
+};
+
+const holding := fn(value: $M($A), inner: A) -> u32 {
+    return 0;
+};
+
+const main := fn() {
+    let nested: Doubled(u32) = .{ item = .{ item = 2 } };
+    let inner: Box(u32) = .{ item = 2 };
+    let count: u32 = 2;
+    let outer := holding(nested, inner);
+    let wrong := holding(nested, count);
+};
+";
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(program, "holding(nested, count)")]),
+        "`$M($A)` over a `Doubled(u32)` binds the constructor `Box` and `A` to `Box(u32)`, never `Doubled` and `u32`: \
+         {diagnostics:?}"
+    );
+    let text = diagnostics[0]["message"].as_str().unwrap_or_default();
+    assert!(text.contains("Box(u32)"), "the error names the `A` that `Box` binds: {text}");
+}
+
+#[test]
+fn r373_dollar_member_parameter_meets_only_in_compile_time_code() {
+    let program = r"scope main;
+
+const Applying := struct {};
+const Applying.apply: fn(value: Self($A), step: fn(item: A) -> A) -> Self(A);
+
+const stepped := fn(value: $M(u32), step: fn(item: u32) -> u32) -> M(u32)
+requires M: Applying
+{
+    return value.apply(step);
+};
+
+const Cell := struct(T: type) {
+    item: T;
+};
+const Cell.apply := fn(value: Cell($A), $step: fn(item: A) -> A) -> Cell(A) {
+    return .{ item = step(value.item) };
+};
+
+const main := fn() {
+    let cell: Cell(u32) = .{ item = 1 };
+    let next := stepped(cell, fn(item) item + 1);
+};
+";
+    // The body of `stepped` is checked once at its definition against `Applying`, R-084, where `step` is plain; only
+    // the run time call that binds `M` to `Cell` uses `Cell.apply` through the shape, so the error stands at that call,
+    // PROJECT_SPEC, Decisions, 2026-12-22.
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(program, "stepped(cell,")]),
+        "a run time use through the shape is one error at the use: {diagnostics:?}"
+    );
+    let text = diagnostics[0].to_string();
+    assert!(text.contains("`step`"), "the error names the `$` parameter: {text}");
+    let known = program.replace(
+        r"const main := fn() {
+    let cell: Cell(u32) = .{ item = 1 };
+    let next := stepped(cell, fn(item) item + 1);
+};
+",
+        "const NEXT := stepped(Cell(u32).{ item = 1 }, fn(item) item + 1);\n",
+    );
+    let (code, lines, diagnostics) = shape_check(&known);
+    assert_eq!(
+        (code, lines),
+        (0, vec![]),
+        "in compile time code, every argument known, the member meets: {diagnostics:?}"
+    );
+}
+
+/// What every membership program adds to `CONSTRUCTOR_SHAPE`: a generic over any `$M($A)`, a function returning a
+/// type, and a probe that asks whether a constructor meets `Mappable`.
+const CONSTRUCTOR_MEMBERSHIP: &str = r"
+const kept := fn(value: $M($A)) -> M(A)
+requires M: Mappable
+{
+    return value.map(fn(item) item);
+};
+
+const Lift := fn(M: fn(T: type) -> type, A: type) -> type {
+    return M(A);
+};
+
+const mappable_probe := fn(M: fn(T: type) -> type) -> u32
+requires M: Mappable
+{
+    return 0;
+};
+";
+
+/// One entry of a membership program: a function passing a value of a type to `kept`, or a probe of a constructor.
+enum MembershipUse {
+    Kept(&'static str),
+    Probe(&'static str),
+}
+
+/// `CONSTRUCTOR_SHAPE` and `CONSTRUCTOR_MEMBERSHIP` with one declaration per entry of `uses`.
+fn constructor_membership_program(uses: &[MembershipUse]) -> String {
+    let mut program = [CONSTRUCTOR_SHAPE, CONSTRUCTOR_MEMBERSHIP].concat();
+    for (index, used) in uses.iter().enumerate() {
+        let declaration = match used {
+            MembershipUse::Kept(applied) => {
+                format!("\nconst step{index} := fn(value: {applied}) -> {applied} {{\n    return kept(value);\n}};\n")
+            }
+            MembershipUse::Probe(constructor) => format!("\nconst PROBE{index} := mappable_probe({constructor});\n"),
+        };
+        program.push_str(&declaration);
+    }
+    program
+}
+
+#[test]
+fn r373_membership_memoized_per_constructor_and_fixed_arguments() {
+    use MembershipUse::{Kept, Probe};
+    let executions = |uses: &[MembershipUse], what: &str| {
+        let (code, diagnostics, executions) = shape_membership_queries(&constructor_membership_program(uses));
+        assert_eq!((code, diagnostics), (0, 0), "{what} checks");
+        executions
+    };
+    let one = executions(&[Kept("Tagged(u32, u8)")], "`Tagged(_, u8)` meeting `Mappable`");
+    assert!(one > 0, "the call asks the membership query: {one} executions");
+    let same = executions(&[Kept("Tagged(u32, u8)"), Kept("Tagged(u32, u8)")], "two uses of `Tagged(u32, u8)`");
+    assert_eq!(same, one, "a second use of the same type is a memo hit");
+    let applied = executions(&[Kept("Tagged(u32, u8)"), Kept("Tagged(u64, u8)")], "`Tagged(u64, u8)` beside it");
+    assert_eq!(applied, one, "the key is the constructor and its fixed arguments, never the applied type");
+    let two = executions(&[Kept("Tagged(u32, u8)"), Kept("Tagged(u32, u16)")], "`Tagged(_, u16)` beside it");
+    assert_eq!(two, one + 1, "`Tagged(_, u8)` and `Tagged(_, u16)` are two keys");
+    let boxed = executions(&[Kept("Box(u32)")], "`Box(_)` meeting `Mappable`");
+    let lifted = executions(&[Kept("Box(u32)"), Probe("Lift(Box, _)")], "`Lift(Box, _)` beside it");
+    assert_eq!(lifted, boxed, "`Lift(Box, _)` is `Box`'s key, since what `Lift` returns has `meta.generic` `Box`");
+}
+
+#[test]
+fn r237_equatable_and_hashable_induced_over_products_sums_and_enums() {
+    let program = [
+        r#"scope main;
+
+const io := scope "std/io";
+const hash := scope "std/hash";
+
+const Cell := struct {
+    row: u8;
+    column: u32;
+    open: b8;
+};
+
+const Suit := enum u8 {
+    hearts;
+    spades;
+};
+
+const Move := union {
+    stay;
+    step: Cell;
+    jump: u32;
+};
+"#,
+        SHAPE_VERDICT,
+        r"
+const main := fn() {
+    let first: Cell = .{ row = 1, column = 2, open = true };
+    let twin: Cell = .{ row = 1, column = 2, open = true };
+    let other: Cell = .{ row = 1, column = 3, open = true };
+    io.print_line(verdict(first == twin));
+    io.print_line(verdict(first == other));
+    io.print_line(verdict(hash.of(first) == hash.of(twin)));
+    let pair: (u8, Suit) = (1, .hearts);
+    let pair_twin: (u8, Suit) = (1, .hearts);
+    let pair_other: (u8, Suit) = (1, .spades);
+    io.print_line(verdict(pair == pair_twin));
+    io.print_line(verdict(pair == pair_other));
+    io.print_line(verdict(hash.of(pair) == hash.of(pair_twin)));
+    let digits: u8[3] = .{ 1, 2, 3 };
+    let digits_twin: u8[3] = .{ 1, 2, 3 };
+    let digits_other: u8[3] = .{ 1, 2, 4 };
+    io.print_line(verdict(digits == digits_twin));
+    io.print_line(verdict(digits == digits_other));
+    io.print_line(verdict(hash.of(digits) == hash.of(digits_twin)));
+    let stepped: Move = .step(first);
+    let stepped_twin: Move = .step(twin);
+    let stepped_other: Move = .step(other);
+    let jumped: Move = .jump(2);
+    let stayed: Move = .stay;
+    io.print_line(verdict(stepped == stepped_twin));
+    io.print_line(verdict(stepped == stepped_other));
+    io.print_line(verdict(stepped == jumped));
+    io.print_line(verdict(stayed == Move.stay));
+    io.print_line(verdict(hash.of(stepped) == hash.of(stepped_twin)));
+    io.print_line(verdict(Suit.spades == Suit.spades));
+    io.print_line(verdict(Suit.spades == Suit.hearts));
+};
+",
+    ]
+    .concat();
+    let expected = [
+        "equal", "apart", "equal", // a struct, part by part
+        "equal", "apart", "equal", // a tuple with an enum part
+        "equal", "apart", "equal", // an array
+        "equal", "apart", "apart", "equal", "equal", // a union: the same variant with equal payloads
+        "equal", "apart", // an enum, by value
+    ];
+    let expected: String = expected.iter().map(|line| format!("{line}\n")).collect();
+    assert_eq!(
+        shape_run("r237_induced", &program),
+        (0, expected),
+        "`==` and `hash` are induced over a struct, a tuple, an array, a union and an enum"
+    );
+}
+
+/// A program's own shape with an attached `induced` summing its parts' weights, over the leaf `u64`.
+const WEIGHED_SHAPE: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Weighed := struct {};
+const Weighed.weight: fn(value: *Self) -> u64;
+const Weighed.induced := fn(value: *$T) -> u64 {
+    let mut total: u64 = 0;
+    unroll for field in meta.fields(T) {
+        let part := meta.field_get(*value, field);
+        total += part.weight();
+    }
+    return total;
+};
+const u64.weight := fn(value: *u64) -> u64 {
+    return *value;
+};
+
+const total_weight := fn(value: *$T) -> u64
+requires T: Weighed
+{
+    return value.weight();
+};
+
+const Crate := struct {
+    count: u64;
+    extra: u64;
+};
+
+const Shelf := struct {
+    crate: Crate;
+    spare: u64;
+};
+
+const Sealed := struct {
+    count: u64;
+    extra: u64;
+};
+const Sealed.weight := fn(value: *Sealed) -> u64 {
+    return 100;
+};
+
+const Labelled := struct {
+    count: u64;
+    label: String;
+};
+"#;
+
+#[test]
+fn r237_program_shape_induced_over_parts() {
+    let program = [
+        WEIGHED_SHAPE,
+        r#"
+const main := fn() {
+    let crate: Crate = .{ count = 3, extra = 4 };
+    let shelf: Shelf = .{ crate = crate, spare = 5 };
+    let pair: (u64, Crate) = (1, crate);
+    let sealed: Sealed = .{ count = 3, extra = 4 };
+    io.print_line(f"{total_weight(&crate)}");
+    io.print_line(f"{total_weight(&shelf)}");
+    io.print_line(f"{total_weight(&pair)}");
+    io.print_line(f"{total_weight(&sealed)}");
+    io.print_line(f"{crate.weight()}");
+};
+"#,
+    ]
+    .concat();
+    assert_eq!(
+        shape_run("r237_program_shape", &program),
+        (0, "7\n12\n8\n100\n7\n".to_owned()),
+        "`Weighed.induced` supplies `weight` to a struct, a struct of an induced struct and a tuple whose parts are all \
+         members, and `Sealed`, whose scope attaches its own, keeps it"
+    );
+    let non_member = [
+        WEIGHED_SHAPE,
+        r#"
+const main := fn() {
+    let crate: Crate = .{ count = 3, extra = 4 };
+    let labelled: Labelled = .{ count = 3, label = "box" };
+    let counted := total_weight(&crate);
+    let unweighed := total_weight(&labelled);
+};
+"#,
+    ]
+    .concat();
+    let (code, lines, diagnostics) = shape_check(&non_member);
+    assert_eq!(
+        (code, lines),
+        (1, vec![shape_line(&non_member, "total_weight(&labelled)")]),
+        "a struct with a `String` part, which meets no `Weighed`, is not induced one: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r237_induced_shapes_leave_float_pointer_and_marked_types() {
+    let program = [
+        "scope main;\n\nconst hash := scope \"std/hash\";\n",
+        SHAPE_PROBES,
+        r"
+const Flagged := struct {
+    count: u32;
+    flag: b8;
+};
+
+const Measured := struct {
+    count: u32;
+    length: f32;
+};
+
+const Linked := struct {
+    count: u32;
+    next: *Linked;
+};
+
+@not(Equatable)
+const Opaque := struct {
+    count: u32;
+};
+
+const Keyed := struct {
+    count: u32;
+    ignored: u32;
+};
+const Keyed.(_ == _) := fn(left: *Keyed, right: *Keyed) -> b8 {
+    return left.count == right.count;
+};
+const Keyed.hash := fn(value: *Keyed, hasher: *mut hash.Hasher) {
+    value.count.hash(hasher);
+};
+
+@not(Hashable)
+const Unkeyed := struct {
+    count: u32;
+    ignored: u32;
+};
+const Unkeyed.(_ == _) := fn(left: *Unkeyed, right: *Unkeyed) -> b8 {
+    return left.count == right.count;
+};
+
+const Loose := struct {
+    count: u32;
+    ignored: u32;
+};
+const Loose.(_ == _) := fn(left: *Loose, right: *Loose) -> b8 {
+    return left.count == right.count;
+};
+
+const Ranked := struct {
+    count: u32;
+};
+const Ranked.compare := Ordered.lexicographic(Ranked);
+
+const measured_same := fn(left: Measured, right: Measured) -> b8 {
+    return left == right;
+};
+
+const main := fn() {
+    let flagged_equatable := equatable_probe(Flagged);
+    let flagged_hashable := hashable_probe(Flagged);
+    let flagged_ordered := ordered_probe(Flagged);
+    let measured_equatable := equatable_probe(Measured);
+    let measured_hashable := hashable_probe(Measured);
+    let linked_equatable := equatable_probe(Linked);
+    let linked_hashable := hashable_probe(Linked);
+    let opaque_equatable := equatable_probe(Opaque);
+    let keyed_equatable := equatable_probe(Keyed);
+    let keyed_hashable := hashable_probe(Keyed);
+    let unkeyed_equatable := equatable_probe(Unkeyed);
+    let unkeyed_hashable := hashable_probe(Unkeyed);
+    let loose_equatable := equatable_probe(Loose);
+    let loose_hashable := hashable_probe(Loose);
+    let ranked_ordered := ordered_probe(Ranked);
+};
+",
+    ]
+    .concat();
+    let expected = vec![
+        shape_line(&program, "const Loose.(_ == _)"),
+        shape_line(&program, "return left == right;"),
+        shape_line(&program, "ordered_probe(Flagged)"),
+        shape_line(&program, "equatable_probe(Measured)"),
+        shape_line(&program, "hashable_probe(Measured)"),
+        shape_line(&program, "equatable_probe(Linked)"),
+        shape_line(&program, "hashable_probe(Linked)"),
+        shape_line(&program, "equatable_probe(Opaque)"),
+        shape_line(&program, "hashable_probe(Unkeyed)"),
+        shape_line(&program, "hashable_probe(Loose)"),
+    ];
+    let (code, lines, diagnostics) = shape_check(&program);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "`Ordered` is never induced; a float or pointer part and `@not` leave the induced shapes; an own `==` with \
+         its own `hash` stays hashable, and one with neither a `hash` nor `@not(Hashable)` errs at the `==` and is \
+         not hashable: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r237_induced_hash_walks_parts_never_padding_or_packed_bits() {
+    let program = [
+        r#"scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const io := scope "std/io";
+const hash := scope "std/hash";
+const meta := scope "std/meta";
+
+const Switches := struct {
+    first: b1;
+    second: b1;
+    third: b1;
+};
+
+const Padded := struct {
+    small: u8;
+    large: u64;
+};
+
+const SWITCHES_HASH := hash.of(Switches.{ first = true, second = false, third = true });
+const PADDED_HASH := hash.of(Padded.{ small = 1, large = 2 });
+"#,
+        SHAPE_VERDICT,
+        r"
+const main := fn() -> Result(void, error.Error) {
+    let mut switches: Switches = .{ first = false, second = true, third = false };
+    switches.first = true;
+    switches.second = false;
+    switches.third = true;
+    io.print_line(verdict(hash.of(switches) == SWITCHES_HASH));
+    let mut padded: Padded = meta.zero(Padded);
+    padded.small = 1;
+    padded.large = 2;
+    io.print_line(verdict(hash.of(padded) == PADDED_HASH));
+    let built: Padded = .{ small = 1, large = 2 };
+    io.print_line(verdict(hash.of(built) == hash.of(padded)));
+    let narrow: Switches = .{ first = true, second = false, third = false };
+    io.print_line(verdict(hash.of(narrow) == SWITCHES_HASH));
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 4096 })!;
+    defer memory.destroy();
+    let dirty_padded := memory.push_uninitialized(Padded, 1)!;
+    dirty_padded[0].small = 1;
+    dirty_padded[0].large = 2;
+    io.print_line(verdict(hash.of(dirty_padded[0]) == hash.of(padded)));
+    let dirty_switches := memory.push_uninitialized(Switches, 1)!;
+    dirty_switches[0].first = true;
+    dirty_switches[0].second = false;
+    dirty_switches[0].third = true;
+    io.print_line(verdict(hash.of(dirty_switches[0]) == hash.of(switches)));
+};
+",
+    ]
+    .concat();
+    // In a `debug` build an uninitialized push holds `0xaa` in every byte until written, R-328: after the fields are
+    // set, `dirty_padded`'s seven padding bytes stay `0xaa` and so do the five unused bits of `dirty_switches`' `u8`
+    // word, bits 3, 5 and 7 set, R-330, where `meta.zero`, a literal and a constant leave both zero. A hash over the
+    // bytes prints `apart` on the last two lines; one walking the parts prints `equal`.
+    assert_eq!(
+        shape_run_mode("r237_hash_parts", "debug", &program),
+        (0, "equal\nequal\nequal\napart\nequal\nequal\n".to_owned()),
+        "equal values hash equal however their padding and packed words were filled, and each `b1` reaches the hash"
+    );
+}
+
+#[test]
+fn r237_formattable_and_defaultable_induced_print_the_debug_form_and_the_declared_default() {
+    let program = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Cell := struct {
+    row: u8;
+    open: b8;
+};
+
+const Settings := struct {
+    volume: u8 = 3;
+    muted: b8 = false;
+};
+
+const shown := fn(value: $T) -> String
+requires T: Formattable
+{
+    return f"{value}";
+};
+
+const filled := fn(T: type) -> T
+requires T: Defaultable
+{
+    return meta.default(T);
+};
+
+const main := fn() {
+    let cell: Cell = .{ row = 1, open = true };
+    io.print_line(shown(cell));
+    let settings := filled(Settings);
+    io.print_line(f"{settings.volume} {settings.muted}");
+    let absent := filled(?u32);
+    io.print_line(f"{absent is .none}");
+};
+"#;
+    assert_eq!(
+        shape_run("r237_formattable_defaultable", program),
+        (0, "Cell.{ row = 1, open = true }\n3 false\ntrue\n".to_owned()),
+        "induced `Formattable` prints the debug form, induced `Defaultable` gives the field defaults and `.none`"
+    );
+}
+
+#[test]
+fn r237_plain_propagating_and_defaultable_induced_over_parts() {
+    let program = r#"scope main;
+
+const error := scope "std/error";
+
+const plain_probe := fn(T: type) -> u32
+requires T: Plain
+{
+    return 0;
+};
+
+const propagating_probe := fn(E: type) -> u32
+requires E: error.Propagating
+{
+    return 0;
+};
+
+const defaultable_probe := fn(T: type) -> u32
+requires T: Defaultable
+{
+    return 0;
+};
+
+@c_layout
+const Version := struct {
+    major: u16;
+    minor: u16;
+};
+
+@c_layout
+const Gapped := struct {
+    small: u8;
+    large: u32;
+};
+
+const Flags := struct {
+    count: u32;
+    flag: b8;
+};
+
+const Linked := struct {
+    count: u32;
+    next: *Linked;
+};
+
+const Fault := union {
+    broken;
+    code: u32;
+};
+
+const Settings := struct {
+    volume: u8 = 3;
+    muted: b8 = false;
+};
+
+const Partial := struct {
+    volume: u8 = 3;
+    level: u8;
+};
+
+const main := fn() {
+    let words_plain := plain_probe(u32[4]);
+    let version_plain := plain_probe(Version);
+    let gapped_plain := plain_probe(Gapped);
+    let flags_plain := plain_probe(Flags);
+    let linked_plain := plain_probe(Linked);
+    let char_plain := plain_probe(char);
+    let anonymous_propagating := propagating_probe(union { broken; missing; });
+    let fault_propagating := propagating_probe(Fault);
+    let error_propagating := propagating_probe(error.Error);
+    let noreturn_propagating := propagating_probe(noreturn);
+    let count_propagating := propagating_probe(u32);
+    let flags_propagating := propagating_probe(Flags);
+    let settings_defaultable := defaultable_probe(Settings);
+    let settings_array_defaultable := defaultable_probe(Settings[2]);
+    let settings_tuple_defaultable := defaultable_probe((Settings, ?u32));
+    let optional_defaultable := defaultable_probe(?u32);
+    let partial_defaultable := defaultable_probe(Partial);
+};
+"#;
+    let expected = vec![
+        shape_line(program, "plain_probe(Gapped)"),
+        shape_line(program, "plain_probe(Flags)"),
+        shape_line(program, "plain_probe(Linked)"),
+        shape_line(program, "plain_probe(char)"),
+        shape_line(program, "propagating_probe(u32)"),
+        shape_line(program, "propagating_probe(Flags)"),
+        shape_line(program, "defaultable_probe(Partial)"),
+    ];
+    let (code, lines, diagnostics) = shape_check(program);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "`Plain` leaves padding, a `b8`, a pointer and `char`; `Propagating` holds for every error union, `error.Error` \
+         and `noreturn`; `Defaultable` needs a default for every field: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r226_hash_of_is_stable_and_custom_identity_hashes_consistently() {
+    let program = [
+        r#"scope main;
+
+const io := scope "std/io";
+const hash := scope "std/hash";
+
+const Cell := struct {
+    row: u8;
+    column: u32;
+    open: b8;
+};
+
+const Badge := struct {
+    number: u32;
+    issued: u32;
+};
+const Badge.(_ == _) := fn(left: *Badge, right: *Badge) -> b8 {
+    return left.number == right.number;
+};
+const Badge.hash := fn(value: *Badge, hasher: *mut hash.Hasher) {
+    value.number.hash(hasher);
+};
+
+const ORIGIN_HASH := hash.of(Cell.{ row = 0, column = 0, open = false });
+"#,
+        SHAPE_VERDICT,
+        r#"
+const main := fn() {
+    let origin: Cell = .{ row = 0, column = 0, open = false };
+    io.print_line(verdict(hash.of(origin) == ORIGIN_HASH));
+    let first: Badge = .{ number = 7, issued = 1 };
+    let renewed: Badge = .{ number = 7, issued = 2 };
+    io.print_line(verdict(first == renewed));
+    io.print_line(verdict(hash.of(first) == hash.of(renewed)));
+    io.print_line(f"{hash.of(origin)}");
+};
+"#,
+    ]
+    .concat();
+    let (code, first) = shape_run("r226_stable", &program);
+    assert_eq!(code, 0, "the program runs: {first:?}");
+    let lines: Vec<&str> = first.lines().collect();
+    assert_eq!(lines.len(), 4, "four lines: {first:?}");
+    assert_eq!(
+        lines[..3],
+        ["equal", "equal", "equal"],
+        "`hash.of` at compile time equals it at run time, and a custom identity hashes with its `==`"
+    );
+    assert!(
+        !lines[3].is_empty() && lines[3].bytes().all(|byte| byte.is_ascii_digit()),
+        "the hash prints as a number: {:?}",
+        lines[3]
+    );
+    let (code, second) = shape_run("r226_stable", &program);
+    assert_eq!((code, second), (0, first), "`hash.of` is unseeded: a second run prints the same hash");
+}
+
+#[test]
+fn r226_hashable_and_equatable_members_exclude_floats_and_pointers() {
+    let program = [
+        "scope main;\n",
+        SHAPE_PROBES,
+        r"
+const hashed := fn(value: $T) -> u32
+requires T: Hashable
+{
+    return 0;
+};
+
+const Key := struct {
+    row: u8;
+    name: String;
+};
+
+const Weights := struct {
+    first: u32;
+    rest: u32[3];
+    tags: (u8, b8);
+};
+
+const main := fn() {
+    let count: u32 = 1;
+    let key_hashable := hashable_probe(Key);
+    let key_equatable := equatable_probe(Key);
+    let weights_hashable := hashable_probe(Weights);
+    let string_hashable := hashable_probe(String);
+    let string_equatable := equatable_probe(String);
+    let integer_hashed := hashed(count);
+    let pointer_hashed := hashed(&count);
+    let float_hashable := hashable_probe(f32);
+    let float_equatable := equatable_probe(f64);
+};
+",
+    ]
+    .concat();
+    let expected = vec![
+        shape_line(&program, "hashed(&count)"),
+        shape_line(&program, "hashable_probe(f32)"),
+        shape_line(&program, "equatable_probe(f64)"),
+    ];
+    let (code, lines, diagnostics) = shape_check(&program);
+    assert_eq!(
+        (code, lines),
+        (1, expected),
+        "structs, arrays, tuples and `String` are members with no code; a raw pointer and the floats are not: \
+         {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r030_b8_and_b1_are_equatable_and_hashable_by_value() {
+    let probes = [
+        "scope main;\n",
+        SHAPE_PROBES,
+        r"
+const main := fn() {
+    let wide_equatable := equatable_probe(b8);
+    let wide_hashable := hashable_probe(b8);
+    let narrow_equatable := equatable_probe(b1);
+    let narrow_hashable := hashable_probe(b1);
+};
+",
+    ]
+    .concat();
+    let (code, lines, diagnostics) = shape_check(&probes);
+    assert_eq!((code, lines), (0, vec![]), "`b8` and `b1` meet `Equatable` and `Hashable`: {diagnostics:?}");
+    let program = [
+        r#"scope main;
+
+const io := scope "std/io";
+const hash := scope "std/hash";
+
+const same := fn(left: $T, right: T) -> b8
+requires T: Equatable
+{
+    return left == right;
+};
+
+const same_hash := fn(left: $T, right: T) -> b8
+requires T: Hashable
+{
+    return hash.of(left) == hash.of(right);
+};
+"#,
+        SHAPE_VERDICT,
+        r"
+const main := fn() {
+    let yes: b8 = true;
+    let also_yes: b8 = true;
+    let no: b8 = false;
+    io.print_line(verdict(same(yes, also_yes)));
+    io.print_line(verdict(same(yes, no)));
+    io.print_line(verdict(same_hash(yes, also_yes)));
+    io.print_line(verdict(same_hash(no, false)));
+};
+",
+    ]
+    .concat();
+    assert_eq!(
+        shape_run("r030_boolean", &program),
+        (0, "equal\napart\nequal\nequal\n".to_owned()),
+        "`b8` compares and hashes by value through the shapes"
+    );
+}
+
+// ------------------------------------------------------------------------- P6's gate: containers and iteration
+
+/// `nya check` over `source`: the exit code and the diagnostic events.
+fn container_check(source: &str) -> (u8, Vec<serde_json::Value>) {
+    let platform = platform_with_std(Seed(0));
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    (code, diagnostics)
+}
+
+/// The scores table of R-193: a family declaring a reading `(_[_])` that returns `?u32` and the assignment shape.
+const SCORES: &str = r#"scope main;
+
+const Scores := struct {
+    names: String[4] = .{};
+    values: u32[4] = .{};
+    count: u64 = 0;
+};
+
+const Scores.(_[_]) := fn(scores: *Scores, name: String) -> ?u32 {
+    for index in 0..scores.count {
+        if scores.names[index] == name {
+            return scores.values[index];
+        }
+    }
+    return .none;
+};
+
+const Scores.(_[_] = _) := fn(scores: *mut Scores, name: String, value: u32) {
+    for index in 0..scores.count {
+        if scores.names[index] == name {
+            scores.values[index] = value;
+            return;
+        }
+    }
+    scores.names[scores.count] = name;
+    scores.values[scores.count] = value;
+    scores.count += 1;
+};
+
+const Catalog := struct {
+    first: Scores = .{};
+};
+
+const Catalog.(_[_]) := fn(catalog: *Catalog, name: String) -> ?Scores {
+    if name == "red" {
+        return catalog.first;
+    }
+    return .none;
+};
+"#;
+
+#[test]
+fn r193_index_is_what_the_operator_returns_and_an_option_in_an_assignment_chain_is_no_place() {
+    let option = format!(
+        "{SCORES}\nconst lookup := fn(scores: *Scores) -> ?u32 {{\n    let found: ?u32 = scores[\"ada\"];\n    return found;\n}};\n"
+    );
+    let (code, diagnostics) = container_check(&option);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`scores[\"ada\"]` is the `?u32` its `(_[_])` returns: {diagnostics:?}"
+    );
+
+    let unwrapped = format!(
+        "{SCORES}\nconst lookup := fn(scores: *Scores) -> u32 {{\n    let found: u32 = scores[\"ada\"];\n    return found;\n}};\n"
+    );
+    let (code, diagnostics) = container_check(&unwrapped);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `?u32` index is no `u32`: {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(line_of(unwrapped.as_bytes(), "let found: u32")),
+        "the error is at the binding: {diagnostics:?}"
+    );
+
+    let chained =
+        format!("{SCORES}\nconst store := fn(catalog: *mut Catalog) {{\n    catalog[\"red\"][\"ada\"] = 1;\n}};\n");
+    let (code, diagnostics) = container_check(&chained);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (1, 1),
+        "an `Option` left of the assignment shape is one error: {diagnostics:?}"
+    );
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(line_of(chained.as_bytes(), "catalog[\"red\"][\"ada\"] = 1;")),
+        "the error is at the assignment: {diagnostics:?}"
+    );
+    let message = diagnostics[0]["message"].as_str().expect("a diagnostic has a message");
+    assert!(
+        message.contains("`catalog[\"red\"]` is `?Scores`, not a place"),
+        "the error names the option and the place it is not: {message}"
+    );
+}
+
+/// `std`'s walks over a `*mut` array and a `Slice(*mut u32)` yield `*mut u32` entries, R-194, written through.
+const WRITING_WALKS: &str = r#"scope main;
+
+const double_slice := fn(values: Slice(*mut u32)) {
+    for value in values {
+        *value *= 2;
+    }
+};
+
+const main := fn() {
+    let mut values: u32[3] = .{ 1, 2, 3 };
+    for value in &mut values {
+        *value *= 2;
+    }
+    double_slice(values[..]);
+};
+"#;
+
+/// `values[..]` on a `let mut` array is a reading `Slice(*u32)`, R-278, so its walk yields `*u32`, never written.
+const READING_WALK: &str = r#"scope main;
+
+const main := fn() {
+    let mut values: u32[3] = .{ 1, 2, 3 };
+    let view := values[..];
+    for value in view {
+        *value *= 2;
+    }
+};
+"#;
+
+#[test]
+fn r194_for_over_a_mut_container_yields_the_mut_entries_its_next_returns() {
+    let (code, diagnostics) = container_check(WRITING_WALKS);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "a walk over `&mut values` or a `Slice(*mut u32)` yields `*mut u32` entries: {diagnostics:?}"
+    );
+    let (code, diagnostics) = container_check(READING_WALK);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a walk over a `Slice(*u32)` yields `*u32`: {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(line_of(READING_WALK.as_bytes(), "*value *= 2;")),
+        "the error is at the write: {diagnostics:?}"
+    );
+}
+
+const LAST_ITEM: &str = r#"scope main;
+
+const .{ iter } := scope "std";
+
+const last_item := fn(walk: $W, fallback: W.Item) -> W.Item {
+    let mut last := fallback;
+    for item in walk {
+        last = item;
+    }
+    return last;
+};
+
+const first_item := fn(walk: $W) -> ?W.Item {
+    let mut state := walk;
+    return state.next();
+};
+
+const main := fn() {
+    let numbers: Range(s32) = 0..5;
+    let values: s32[3] = .{ 4, 5, 6 };
+    let text: String = "nya";
+    BINDING
+};
+"#;
+
+/// One binding per walk and adapter of R-217: `first_item` returns `?W.Item`, so each binding checks only when the
+/// walk's `Item` is the type its `next` yields.
+const ITEM_BINDINGS: &[&str] = &[
+    "let mapped: ?s32 = first_item(numbers |> iter.map(fn(n) n * 10));",
+    "let filtered: ?s32 = first_item(numbers |> iter.filter(fn(n) n > 2));",
+    "let filter_mapped: ?s32 = first_item(numbers |> iter.filter_map(fn(n: s32) -> ?s32 { return n; }));",
+    "let flat_mapped: ?s32 = first_item(numbers |> iter.flat_map(fn(n) 0..n));",
+    "if let .some((index, value)) := first_item(numbers |> iter.enumerate()) { _ = index; let number: s32 = value; }",
+    "if let .some((left, right)) := first_item(numbers |> iter.zip(numbers)) { let both: s32 = left + right; }",
+    "let chained: ?s32 = first_item(numbers |> iter.chain(numbers));",
+    "let taken: ?s32 = first_item(numbers |> iter.take(2));",
+    "let skipped: ?s32 = first_item(numbers |> iter.skip(2));",
+    "let taken_while: ?s32 = first_item(numbers |> iter.take_while(fn(n) n < 3));",
+    "let skipped_while: ?s32 = first_item(numbers |> iter.skip_while(fn(n) n < 3));",
+    "let stepped: ?s32 = first_item(numbers |> iter.step(2));",
+    "let reversed: ?s32 = first_item(numbers |> iter.reverse());",
+    "if let .some(chunk) := first_item(values[..] |> iter.chunks(2)) { let size: u64 = chunk.count; }",
+    "if let .some(part) := first_item(values[..] |> iter.windows(2)) { let size: u64 = part.count; }",
+    "let scanned: ?s32 = first_item(numbers |> iter.scan(0, fn(total, n) total + n));",
+    "let ranged: ?s32 = first_item(numbers);",
+    "let sliced: ?*s32 = first_item(values[..]);",
+    "if let .some(value) := first_item(values.walk()) { let number: s32 = value; }",
+    "let character: ?char = first_item(text);",
+    "let last: s32 = last_item(numbers |> iter.map(fn(n) n * 10), 0);",
+];
+
+#[test]
+fn r217_every_walk_and_adapter_attaches_its_item() {
+    let typed = LAST_ITEM.replace("BINDING", &ITEM_BINDINGS.join("\n    "));
+    let (code, diagnostics) = container_check(&typed);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`W.Item` is the type each walk's `next` yields: {diagnostics:?}");
+    let mistyped = LAST_ITEM.replace("BINDING", "let wrong: String = last_item(numbers |> iter.map(fn(n) n * 10), 0);");
+    let (code, diagnostics) = container_check(&mistyped);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a map's `Item` of `s32` is no `String`: {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(line_of(mistyped.as_bytes(), "let wrong: String")),
+        "the error is at the binding: {diagnostics:?}"
+    );
 }

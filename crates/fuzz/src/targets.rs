@@ -326,12 +326,22 @@ pub struct OverloadVerdict {
     pub literal_class: bool,
     /// A node fits only in the second tier, the conversions of R-279.
     pub conversion_tier: bool,
+    /// A call node's fitting candidates differ only in their return type, R-186, from P6.
+    pub return_type_only: bool,
+    /// An expected-type hole, a `let` annotation, a parameter or a returned value, decides a node, R-282, from P6.
+    pub expected_type_hole: bool,
+    /// A node without an expected type keeps several candidates, the error of `let start := origin();`, from P6.
+    pub hole_missing: bool,
 }
 
 /// A generated overload set and an expression over it of up to 8 nodes: the brute-force resolver, which enumerates
 /// every assignment of candidates to the expression's nodes, widening, literal classes and the conversion tier
 /// included, and the two-pass resolver of R-282 must agree on one solution and its choice, or on an error, R-346.
-/// Panics naming both when they disagree; returns the case's verdict.
+/// P2 lands it over parameter types; P6 widens it to return types, R-186: candidates differing in their return types,
+/// some only in them, the brute force keeping each assignment whose result-type sets meet the expected type of each
+/// hole, a hole carrying or lacking one. The brute force is `oracle::overload_resolve` over `oracle::overload_generate`'s
+/// case, the one brute-force overload answer, COMPILER_SPEC, Fuzzing. Panics naming both when they disagree; returns
+/// the case's verdict.
 pub fn overload(bytes: &[u8]) -> OverloadVerdict {
     match overload_compare(bytes, |resolution| resolution) {
         Ok(verdict) => verdict,

@@ -910,7 +910,14 @@ let (width, height) := wheel.bounds();
       judged once at the definition, `noreturn` payloads left out, R-215, so an arm that is dead for one instance of a
       generic body, the error arm of a `Result(T, E)` with `E = noreturn`, is never an error, and in a copy checked per
       instance, R-084, an unreachable arm never errors. An empty payload counts as unreachable only for a value the
-      program built: behind a pointer from `@c_import` or `meta.cast` its arm is still required.
+      program built: behind a pointer from `@c_import` or `meta.cast` its arm is still required. A value no arm covers
+      is one error at the `switch`, its primary span the `switch` keyword, naming the first such value as a pattern, and
+      each arm no value reaches is one error, its primary span that arm's `case`. Values are ordered as the check walks
+      them: `false` before `true`, an enum's values, a union's variants and a struct's fields in declaration order, an
+      integer's values ascending, a tuple's or a struct's parts lexicographically with the first part slowest; of a
+      `char`, a `String` or an open enum only the values a pattern names count, ascending by code point or by bytes, or
+      in declaration order, and after them one value none names, which the pattern writes `_`, as it writes a type
+      parameter's value: `.text(_)` for a `.text(String)` that only `.text("a")` covers.
 - [ ] **R-276** A `switch` arm's guard is conditions and `let pattern := value` entries joined by `and`, bound left to
       right, so an entry reads the names of the ones before it:
       `case .some(entry) if let .some(port) := entry.port and port > 1024 { ... }`. That `and` is a word of the core
@@ -2990,19 +2997,19 @@ const Entity.damage := fn(entity: *mut Entity, amount: u32) {
       operand first, `let wide: u64 = a;`. The expected type comes only from the statement the expression stands in,
       never from a later use, so no later statement types an earlier `let`. Ambiguity counts derivations, not
       candidates: one candidate reached by two different choices below it is an error naming both, as two candidates
-      are. A second tier, the conversions of R-279, `widen` and a scope's own `@implicit` functions, is tried at a node
-      only when no candidate fits that node exactly, decided per node, never for the whole expression, so a conversion
-      deep in one argument never changes the choice at the root: `f(3)` over `f(?u32)` and `f(u64)` takes `u64`, while
-      `f(3)` over `f(?u32)` alone takes `u32` and wraps. Calls and operators default literals alike: where the top-down
-      pass leaves several candidates and only untyped arguments tell them apart, those arguments take their defaults of
-      R-261 once and the filter runs again, so `math.sqrt(2.0)` alone takes the `f64` overload. A reading and a writing
-      overload that differ only in pointer mutability, R-278, resolve to the reading one unless the place demands
-      writing; a parameter both members of such a pair fit is an error whose fix is a typed `let`,
-      `let view: Slice(*u32) = values;`, or an explicit writing call, and a `*$T` binds a `*mut U` only through
-      `types.subtype`, R-120. Where the only fit needs a `*mut` the value cannot give, the error names the value,
-      "`values` must be `let mut`", never the candidates. Where both members of a mutability pair fit, the error stands
-      at the argument expression, which a typed `let` replaces; an ambiguous derivation stands at the root call, each
-      node where the choices diverge a secondary span.
+      are, the error naming the candidates of every node where the derivations differ. A second tier, the conversions of
+      R-279, `widen` and a scope's own `@implicit` functions, is tried at a node only when no candidate fits that node
+      exactly, decided per node, never for the whole expression, so a conversion deep in one argument never changes the
+      choice at the root: `f(3)` over `f(?u32)` and `f(u64)` takes `u64`, while `f(3)` over `f(?u32)` alone takes `u32`
+      and wraps. Calls and operators default literals alike: where the top-down pass leaves several candidates and only
+      untyped arguments tell them apart, those arguments take their defaults of R-261 once and the filter runs again, so
+      `math.sqrt(2.0)` alone takes the `f64` overload. A reading and a writing overload that differ only in pointer
+      mutability, R-278, resolve to the reading one unless the place demands writing; a parameter both members of such a
+      pair fit is an error whose fix is a typed `let`, `let view: Slice(*u32) = values;`, or an explicit writing call,
+      and a `*$T` binds a `*mut U` only through `types.subtype`, R-120. Where the only fit needs a `*mut` the value
+      cannot give, the error names the value, "`values` must be `let mut`", never the candidates. Where both members of
+      a mutability pair fit, the error stands at the argument expression, which a typed `let` replaces; an ambiguous
+      derivation stands at the root call, each node where the choices diverge a secondary span.
 - [ ] **R-313** A function literal without parameter types, R-219, and a name written as a value, `(_ < _)` or
       `spawn`, R-186, are postponed arguments: they take no part in choosing an overload. The other arguments and the
       expected type must first leave one candidate, or several whose parameter type at that position is the same
@@ -5251,7 +5258,9 @@ help: a function with a similar name exists
       R-175, R-246; a diagnostic from a vendored package renders with that path in front,
       `[github.com/someone/engine] ...`, and its message is capped at 1 KiB, so a reader, person or agent, sees whose
       text it is. `nya explain N0142` prints the long explanation as Markdown with an example, and `nya explain +list`
-      every code with its one-line summary. Lines and columns count from 1, columns in bytes.
+      every code with its one-line summary. Lines and columns count from 1, columns in bytes. An overload candidate is
+      listed as `<scope path>.<name>: fn(<parameter>: <type>, ...) -> <result>`, `main.origin: fn() -> main.Transform`,
+      a core scalar bare, in the message, a note or a label.
 - [ ] **R-141** Help carries edits of two applicabilities: `certain`, which `nya fix` applies and the editor offers
       first, and `suggested`, shown and never applied by `nya fix`. Edits are `certain` where the fix is certain: a
       misspelt name gets the closest name in scope or the import that provides it, a missing `;`, `mut`, case or field

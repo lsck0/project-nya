@@ -5,7 +5,8 @@
 //! declarations are reordered by seed resolving as the original does. A case a later phase brings is listed with that
 //! phase in `tests/requirements.toml`: floats with R-043 at P3, a conversion's `requires` with R-082 at P5, tuples with
 //! R-213 at P6. Indexing's reading and writing overloads chosen by the place, an index returning a value, the integer
-//! types an index takes and the types of ranges, R-278, through `nya check`.
+//! types an index takes and the types of ranges, R-278, through `nya check`. P6's part of R-186 and R-282, return
+//! types: the result-type sets bottom up, the expected type top down.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -16,8 +17,8 @@ use serde_json::Value;
 use super::check::{
     MAIN, MONEY, NUMBERS, SCALE, SOURCE_PATH, assert_checks, assert_one_error, assert_one_error_at,
     assert_project_clean, assert_project_one_error, check_run, error_at, error_line, event_places, line_containing,
-    line_in, location_in, place, platform_with_std, primaries, project_check, project_events, project_located,
-    run_output, span_places, with_meta,
+    line_in, location_in, names_all, place, platform_with_std, primaries, primary_site, project_check, project_events,
+    project_located, run_output, span_places, with_main, with_meta,
 };
 
 const R186_BY_PARAMETERS: &str = r#"scope main;
@@ -1380,6 +1381,269 @@ fn r283_writing_pointer_passes_as_reading_one_and_reads_where_a_value_is_wanted(
         (code, primaries(&located)),
         (1, vec![error_line(&files, MAIN, "bump(reader)"), error_line(&files, MAIN, "let pointer_back")]),
         "no *T becomes a *mut T, and a bare $T binds the pointee"
+    );
+}
+
+/// R-186's own example: `origin` over `f32x3` and `Transform`, lines 1 to 13, then `main` from line 15.
+const ORIGIN_DECLARATIONS: &[&str] = &[
+    "scope main;",
+    "",
+    "const Transform := struct {",
+    "    position: f32x3;",
+    "};",
+    "",
+    "const origin := fn() -> f32x3 {",
+    "    return .{ 0, 0, 0 };",
+    "};",
+    "",
+    "const origin := fn() -> Transform {",
+    "    return .{ position = origin() };",
+    "};",
+];
+
+/// `count` over `u32` and `u64`, lines 1 to 9, then `main` from line 11.
+const COUNT_DECLARATIONS: &[&str] = &[
+    "scope main;",
+    "",
+    "const count := fn() -> u32 {",
+    "    return 1;",
+    "};",
+    "",
+    "const count := fn() -> u64 {",
+    "    return 2;",
+    "};",
+];
+
+/// Asserts `source` checks with exit 0 and no diagnostic.
+fn assert_source_clean(source: &str, why: &str) {
+    assert_project_clean(&[(MAIN, source)], why);
+}
+
+/// Asserts `source` checks to exactly one error whose primary span is `(line, column, text)` and whose spans are on
+/// the lines of `spans`, each the first line holding its needle; returns that error.
+fn assert_source_one_error(source: &str, primary: (u64, u64, &str), spans: &[&str], why: &str) -> serde_json::Value {
+    let files = [(MAIN, source)];
+    let at = |needle| place(&files, MAIN, needle);
+    let (code, located, diagnostics) = project_located(&files);
+    let (line, _, _) = primary;
+    let primary_place = (MAIN.to_owned(), line);
+    let span_places: Vec<(String, u64)> = spans.iter().map(|needle| at(needle)).collect();
+    assert_eq!((code, located), (1, vec![error_at(primary_place, &span_places)]), "{why}: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), primary, "{why}: the primary span");
+    diagnostics.into_iter().next().expect("one diagnostic")
+}
+
+#[test]
+fn r186_return_type_overload_resolves_from_the_annotation_and_errors_without() {
+    let annotated = with_main(
+        ORIGIN_DECLARATIONS,
+        &["    let start: Transform = origin();", "    let position: f32x3 = origin();"],
+    );
+    assert_source_clean(&annotated, "an annotation picks the overload");
+    let unannotated = with_main(ORIGIN_DECLARATIONS, &["    let start := origin();"]);
+    assert_source_one_error(
+        &unannotated,
+        (16, 18, "origin()"),
+        &["fn() -> f32x3", "fn() -> Transform", "let start"],
+        "two overloads of `origin` fit: the error is at the use, naming both candidates",
+    );
+}
+
+#[test]
+fn r186_name_as_value_resolves_from_the_function_type_it_must_have() {
+    let typed = with_main(ORIGIN_DECLARATIONS, &["    let make: fn() -> Transform = origin;"]);
+    assert_source_clean(&typed, "the function type picks the overload");
+    let untyped = with_main(ORIGIN_DECLARATIONS, &["    let make := origin;"]);
+    assert_source_one_error(
+        &untyped,
+        (16, 17, "origin"),
+        &["fn() -> f32x3", "fn() -> Transform", "let make"],
+        "nothing gives a function type and `origin` names two: the error is at the name",
+    );
+}
+
+#[test]
+fn r186_conversions_count_for_nothing_in_the_return_type_choice() {
+    let exact = with_main(COUNT_DECLARATIONS, &["    let wide: u64 = count();", "    let narrow: u32 = count();"]);
+    assert_source_clean(&exact, "each annotation fits one overload exactly");
+    let widened = with_main(COUNT_DECLARATIONS, &["    let widest: u128 = count();"]);
+    assert_source_one_error(
+        &widened,
+        (12, 24, "count()"),
+        &["fn() -> u32", "fn() -> u64", "let widest"],
+        "both widen to u128 and neither wins: the error is at the call, naming both",
+    );
+}
+
+const R186_RETURN_SYMBOLS_PATH: &str = "target/frontend/r186_return_symbols/main.nl";
+const R186_RETURN_SYMBOLS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const count := fn() -> u32 {
+    return 1;
+};
+
+const count := fn() -> u64 {
+    return 2;
+};
+
+const main := fn() {
+    let narrow: u32 = count();
+    let wide: u64 = count();
+    if narrow == 1 {
+        io.print_line("the u32 overload");
+    }
+    if wide == 2 {
+        io.print_line("the u64 overload");
+    }
+};
+"#;
+
+#[test]
+fn r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol() {
+    let (code, texts) = run_output(R186_RETURN_SYMBOLS_PATH, R186_RETURN_SYMBOLS, "stdout");
+    let expected = ["the u32 overload\n", "the u64 overload\n"].map(str::to_owned).to_vec();
+    assert_eq!(
+        (code, texts),
+        (0, expected),
+        "`main.count() -> u32` and `main.count() -> u64` are two symbols, each call linking to its own"
+    );
+}
+
+/// `make` over `u32` giving an `A` and over `u64` giving a `B`, lines 1 to 17, then `main` from line 19.
+const MAKE_DECLARATIONS: &[&str] = &[
+    "scope main;",
+    "",
+    "const A := struct {",
+    "    value: u32;",
+    "};",
+    "",
+    "const B := struct {",
+    "    value: u64;",
+    "};",
+    "",
+    "const make := fn(value: u32) -> A {",
+    "    return .{ value = value };",
+    "};",
+    "",
+    "const make := fn(value: u64) -> B {",
+    "    return .{ value = value };",
+    "};",
+];
+
+#[test]
+fn r186_expected_type_picks_the_candidate_and_so_the_untyped_literals_type() {
+    let expected = with_main(
+        MAKE_DECLARATIONS,
+        &[
+            "    let b: B = make(3);",
+            "    let wide: u64 = b.value;",
+            "    let a: A = make(4);",
+            "    let narrow: u32 = a.value;",
+        ],
+    );
+    assert_source_clean(&expected, "`B` picks `make(u64)` and `3` is a u64, `A` picks `make(u32)` and `4` a u32");
+    let nothing = with_main(MAKE_DECLARATIONS, &["    let x := make(3);"]);
+    assert_source_one_error(
+        &nothing,
+        (20, 14, "make(3)"),
+        &["fn(value: u32) -> A", "fn(value: u64) -> B", "let x"],
+        "both fit `3`, its default `s32` fits neither: the error is at the call, naming both",
+    );
+}
+
+#[test]
+fn r282_result_type_sets_flow_down_through_call_arguments() {
+    let mut one_place: Vec<&str> = ORIGIN_DECLARATIONS.to_vec();
+    one_place.extend(["", "const place := fn(transform: Transform) -> u32 {", "    return 1;", "};"]);
+    let source = with_main(&one_place, &["    let placed := place(origin());"]);
+    assert_source_clean(&source, "the parameter picks the `Transform` origin");
+    let mut two_places = one_place.clone();
+    two_places.extend(["", "const place := fn(position: f32x3) -> u32 {", "    return 2;", "};"]);
+    let source = with_main(&two_places, &["    let placed := place(origin());"]);
+    let files = [(MAIN, source.as_str())];
+    let (code, located, diagnostics) = project_located(&files);
+    let expected = vec![error_line(&files, MAIN, "let placed")];
+    assert_eq!((code, primaries(&located)), (1, expected), "two derivations reach the root: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (24, 19, "place(origin())"), "the error is at the root call");
+    assert!(names_all(&diagnostics[0], &["f32x3", "Transform"]), "it names the set: {diagnostics:?}");
+}
+
+#[test]
+fn r282_free_parameter_bound_through_two_result_types_is_ambiguous() {
+    let mut declarations: Vec<&str> = COUNT_DECLARATIONS.to_vec();
+    declarations.extend(["", "const describe := fn(value: $T) -> u8 {", "    return 0;", "};"]);
+    let typed = with_main(&declarations, &["    let typed: u32 = count();", "    let code := describe(typed);"]);
+    assert_source_clean(&typed, "a typed argument binds `T` once");
+    let untyped = with_main(&declarations, &["    let code := describe(count());"]);
+    let error = assert_source_one_error(
+        &untyped,
+        (16, 17, "describe(count())"),
+        &["fn() -> u32", "fn() -> u64", "let code"],
+        "`describe` is reached through both `count`s: the error is at the call",
+    );
+    assert!(names_all(&error, &["u32", "u64"]), "it names the set: {error:?}");
+}
+
+#[test]
+fn r282_operand_with_several_result_types_fits_only_exactly() {
+    let joined = with_main(
+        COUNT_DECLARATIONS,
+        &["    let factor: u32 = 3;", "    let product := count() * factor;", "    let narrow: u32 = product;"],
+    );
+    assert_source_clean(&joined, "the known `u32` operand picks `u32`'s `*`");
+    let open =
+        with_main(COUNT_DECLARATIONS, &["    let product := count() * count();", "    let narrow: u32 = product;"]);
+    let files = [(MAIN, open.as_str())];
+    let (code, located, diagnostics) = project_located(&files);
+    let expected = vec![error_line(&files, MAIN, "let product")];
+    assert_eq!(
+        (code, primaries(&located)),
+        (1, expected),
+        "no operand is one known type, so `*` fits twice, and `narrow` is silent downstream: {diagnostics:?}"
+    );
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (12, 20, "count() * count()"), "the error is at the product");
+}
+
+#[test]
+fn r282_expected_type_comes_only_from_its_statement() {
+    let annotated =
+        with_main(ORIGIN_DECLARATIONS, &["    let start: Transform = origin();", "    let placed: Transform = start;"]);
+    assert_source_clean(&annotated, "the annotation is the statement's own");
+    let later = with_main(ORIGIN_DECLARATIONS, &["    let start := origin();", "    let placed: Transform = start;"]);
+    assert_source_one_error(
+        &later,
+        (16, 18, "origin()"),
+        &["fn() -> f32x3", "fn() -> Transform", "let start"],
+        "no later statement types an earlier `let`: the error is at the first statement's call",
+    );
+}
+
+#[test]
+fn r282_hole_of_a_free_result_type_is_filled_by_the_expected_type() {
+    let declarations = [
+        "scope main;",
+        "",
+        "const empty := fn() -> ?$T {",
+        "    return .none;",
+        "};",
+        "",
+        "const empty := fn() -> String {",
+        "    return \"\";",
+        "};",
+    ];
+    let expected = with_main(&declarations, &["    let port: ?u32 = empty();", "    let name: String = empty();"]);
+    assert_source_clean(&expected, "`?u32` fills `?_`, `String` takes the other");
+    let nothing = with_main(&declarations, &["    let unknown := empty();"]);
+    assert_source_one_error(
+        &nothing,
+        (12, 20, "empty()"),
+        &["fn() -> ?$T", "fn() -> String", "let unknown"],
+        "nothing expected leaves both: the error is at the call, naming both",
     );
 }
 

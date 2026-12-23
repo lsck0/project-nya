@@ -8,7 +8,10 @@
 //! in `debug` and `dev` compiles through ORC only the files its calls reach, a file whole at its first call, ahead of
 //! time builds regenerate only an edited file's module, and ORC runs a module inside the compiler's own process, R-002,
 //! R-069; `nya run` and `nya watch` in `debug` and `dev` generate only what runs, every other build, a cross-target one
-//! included, every function, R-014.
+//! included, every function, R-014. P6's gate: a `for` compiles to the same code as its `while let` over `next`, R-194, and a capturing
+//! `std/iter` pipeline to its hand-written loop, R-217; through the same dump at every mode and level: what every build hands LLVM before any pass,
+//! R-348; one call's overlapping writable arguments, their alias scopes and no unaliased-pointer attribute, R-087; and
+//! the kinds `checks = .off` removes, never as an assumption, R-121.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,8 +32,8 @@ use harness::trace::chrome_counter_total;
 use fuzz::generate_ir::{hello_module, module_random, string_constant, string_layout};
 
 use crate::{
-    PROGRAM_DIRECTORY, arguments, executable_run, llvm_dump, platform_real_captured, program_build, program_run,
-    program_write,
+    PROGRAM_DIRECTORY, arguments, console_events, executable_run, llvm_dump, llvm_dump_of, platform_real_captured,
+    program_build, program_run, program_write,
 };
 
 const GENERATED_SEED: Seed = Seed(0x0063_6f64_6567_656e);
@@ -1028,6 +1031,271 @@ fn r069_orc_places_jit_code_and_the_call_table_in_its_reserved_range() {
     }
 }
 
+// ------------------------------------------------------------------------------ the early return's paths, R-036
+
+/// A program whose `admitted_age` makes one early return: its own `Checked(T)` attaches `(_!)` returning a `Branch`,
+/// and the stop path is the only one calling `Checked.from_residual`; the proceed path does no arithmetic, so no
+/// overflow trap of R-032 adds a cold block beside the stop, R-036, R-236.
+const EARLY_RETURN_PROGRAM: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Checked := union(T: type) {
+    @implicit fine: T;
+    rejected: u8;
+};
+
+const Checked.(_!) := fn(checked: Checked($T)) -> Branch(T, u8) {
+    return switch checked {
+        case .fine(value) { .proceed(value) }
+        case .rejected(code) { .stop(code) }
+    };
+};
+
+const Checked.from_residual := fn(code: u8) -> Checked($T) {
+    return .rejected(code);
+};
+
+const checked_age := fn(age: u32) -> Checked(u32) {
+    if age > 150 {
+        return .rejected(1);
+    }
+    return age;
+};
+
+const admitted_age := fn(age: u32) -> Checked(u32) {
+    let checked := checked_age(age)!;
+    return checked;
+};
+
+const main := fn() {
+    switch admitted_age(30) {
+        case .fine(age) {
+            if age == 30 {
+                io.print_line("30");
+            } else {
+                io.print_line("wrong");
+            }
+        }
+        case .rejected(_) {
+            io.print_line("rejected");
+        }
+    }
+};
+"#;
+
+/// The modes whose builds hand LLVM the early return: every build mode of R-134, each of which `nya build -mode` takes.
+const EARLY_RETURN_MODES: &[&str] = &["debug", "dev", "release", "test", "bench", "fuzz", "coverage", "profile"];
+
+/// One basic block of a function's text: its label and its lines, the terminator last.
+struct EarlyReturnBlock<'text> {
+    label: String,
+    lines: Vec<&'text str>,
+}
+
+/// A label without its `%` and quotes.
+fn early_return_label(label: &str) -> String {
+    label.trim_start_matches('%').trim_matches('"').to_owned()
+}
+
+/// The `define` lines of `text` naming a function whose name ends in `.<name>`.
+fn early_return_defines<'text>(text: &'text str, name: &str) -> Vec<&'text str> {
+    let (suffix, quoted) = (format!(".{name}("), format!(".{name}\"("));
+    text.lines()
+        .filter(|line| line.starts_with("define ") && (line.contains(&suffix) || line.contains(&quoted)))
+        .collect()
+}
+
+/// The blocks of the one function defined in `text` whose name ends in `.<name>`, in layout order.
+fn early_return_blocks<'text>(text: &'text str, name: &str) -> Vec<EarlyReturnBlock<'text>> {
+    let defines = early_return_defines(text, name);
+    assert_eq!(defines.len(), 1, "one function `{name}` is defined: {defines:?}");
+    let lines = text.lines().skip_while(|line| *line != defines[0]).skip(1);
+    let mut blocks = vec![EarlyReturnBlock { label: String::new(), lines: Vec::new() }];
+    for line in lines.map(str::trim).take_while(|line| *line != "}") {
+        let head = line.split(';').next().unwrap_or_default().trim();
+        if let Some(label) = head.strip_suffix(':').filter(|label| !label.contains(' ')) {
+            if blocks.len() == 1 && blocks[0].lines.is_empty() {
+                blocks[0].label = early_return_label(label);
+            } else {
+                blocks.push(EarlyReturnBlock { label: early_return_label(label), lines: Vec::new() });
+            }
+        } else if !head.is_empty() {
+            blocks.last_mut().expect("a block is open").lines.push(line);
+        }
+    }
+    blocks
+}
+
+/// The labels a block's terminator names, in the terminator's order: true then false for `br`, the default then
+/// each case for `switch`.
+fn early_return_successors(block: &EarlyReturnBlock<'_>) -> Vec<String> {
+    let terminator = block.lines.last().copied().unwrap_or_default();
+    terminator
+        .split("label ")
+        .skip(1)
+        .filter_map(|rest| rest.split([',', ' ', ']']).next())
+        .map(early_return_label)
+        .collect()
+}
+
+/// Whether a block ends in `unreachable`, as a trap's block does, R-032: it neither proceeds nor stops.
+fn early_return_traps(block: &EarlyReturnBlock<'_>) -> bool {
+    block.lines.last().is_some_and(|line| line.starts_with("unreachable"))
+}
+
+/// Whether a line calls a function whose name contains `fragment`.
+fn early_return_calls(line: &str, fragment: &str) -> bool {
+    line.contains("call ")
+        && line.split('@').skip(1).any(|named| named.split('(').next().unwrap_or_default().contains(fragment))
+}
+
+/// Whether the function `callee` called on `line` is defined or declared `cold` in `text`, directly or through an
+/// attribute group.
+fn early_return_calls_cold(text: &str, line: &str) -> bool {
+    line.split('@').skip(1).filter_map(|named| named.split('(').next()).any(|callee| {
+        text.lines().filter(|other| other.starts_with("define ") || other.starts_with("declare ")).any(|signature| {
+            let Some(after) = signature.split_once(&format!("@{callee}(")).map(|(_, after)| after) else {
+                return false;
+            };
+            let words: Vec<&str> =
+                after.rsplit_once(')').map_or("", |(_, attributes)| attributes).split_whitespace().collect();
+            words.contains(&"cold")
+                || words.iter().filter(|word| word.starts_with('#')).any(|group| {
+                    text.lines().any(|attributes| {
+                        attributes.starts_with(&format!("attributes {group} = {{"))
+                            && attributes.split_whitespace().any(|word| word == "cold")
+                    })
+                })
+        })
+    })
+}
+
+/// The weights of a terminator's `!prof` node when it is `branch_weights`, in successor order.
+fn early_return_weights(text: &str, terminator: &str) -> Option<Vec<u64>> {
+    let node = terminator.split("!prof ").nth(1)?.split([',', ' ']).next()?;
+    let definition = text.lines().find(|line| line.starts_with(&format!("{node} = !{{")))?;
+    if !definition.contains("!\"branch_weights\"") {
+        return None;
+    }
+    Some(
+        definition
+            .split("i32 ")
+            .skip(1)
+            .filter_map(|weight| weight.trim_end_matches(['}', ' ', ',']).split([',', ' ', '}']).next()?.parse().ok())
+            .collect(),
+    )
+}
+
+/// The labels reachable from `start` over `successors`, `start` included.
+fn early_return_reached(successors: &[(String, Vec<String>)], start: &str) -> Vec<String> {
+    let mut reached = vec![start.to_owned()];
+    let mut index = 0;
+    while index < reached.len() {
+        let label = reached[index].clone();
+        for (_, next) in successors.iter().filter(|(from, _)| *from == label) {
+            for successor in next {
+                if !reached.contains(successor) {
+                    reached.push(successor.clone());
+                }
+            }
+        }
+        index += 1;
+    }
+    reached
+}
+
+/// The backend keeps the proceeding path of an early return hot and moves the stopping path out of line: in every
+/// mode, the one branch of `admitted_age` that chooses between proceeding and stopping weighs the stop below the
+/// proceed by its `branch_weights`, or reaches it only through a `cold` call, and every block only the stop reaches is
+/// laid out after every block the proceed reaches, or lies in a `cold` function, R-036.
+#[test]
+fn r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line() {
+    let platform = Platform::real();
+    let path = std::path::Path::new(super::BUILD_DIRECTORY).join("r036_early_return").join("main.nl");
+    platform.files.write(&path, EARLY_RETURN_PROGRAM.as_bytes()).expect("the program writes");
+    let path_text = path.to_str().expect("the path is UTF-8");
+    for mode in EARLY_RETURN_MODES {
+        let (building, console) = platform_real_captured();
+        let (code, dumps) = llvm_dump_of(&building, &console, &["build", path_text, "-mode", mode], &[]);
+        assert_eq!(code, 0, "-mode {mode} builds: {}", String::from_utf8_lossy(&console.output()));
+        let defining: Vec<&str> = dumps
+            .iter()
+            .filter_map(|dump| dump["text"].as_str())
+            .filter(|text| !early_return_defines(text, "admitted_age").is_empty())
+            .collect();
+        assert_eq!(defining.len(), 1, "-mode {mode}: one module defines `admitted_age`");
+        let text = defining[0];
+        let blocks = early_return_blocks(text, "admitted_age");
+        let successors: Vec<(String, Vec<String>)> =
+            blocks.iter().map(|block| (block.label.clone(), early_return_successors(block))).collect();
+        let stopping = |block: &EarlyReturnBlock<'_>| {
+            !early_return_traps(block)
+                && block.lines.iter().any(|line| {
+                    early_return_calls(line, "from_residual")
+                        || (line.contains("call ") && early_return_calls_cold(text, line))
+                })
+        };
+        let reaches_stop = |label: &str| {
+            early_return_reached(&successors, label)
+                .iter()
+                .any(|reached| blocks.iter().any(|block| block.label == *reached && stopping(block)))
+        };
+        let choosing: Vec<&EarlyReturnBlock<'_>> = blocks
+            .iter()
+            .filter(|block| {
+                let next = early_return_successors(block);
+                next.iter().any(|label| reaches_stop(label)) && next.iter().any(|label| !reaches_stop(label))
+            })
+            .collect();
+        assert_eq!(choosing.len(), 1, "-mode {mode}: one branch chooses between proceeding and stopping: {text}");
+        let choice = choosing[0];
+        let next = early_return_successors(choice);
+        let terminator = choice.lines.last().copied().unwrap_or_default();
+        let proceeding: Vec<String> = next
+            .iter()
+            .filter(|label| !reaches_stop(label))
+            .flat_map(|label| early_return_reached(&successors, label))
+            .collect();
+        let stop_only: Vec<String> = next
+            .iter()
+            .filter(|label| reaches_stop(label))
+            .flat_map(|label| early_return_reached(&successors, label))
+            .filter(|label| !proceeding.contains(label))
+            .collect();
+        let outlined = blocks
+            .iter()
+            .filter(|block| stop_only.contains(&block.label))
+            .any(|block| block.lines.iter().any(|line| line.contains("call ") && early_return_calls_cold(text, line)));
+        let weighted = early_return_weights(text, terminator).is_some_and(|weights| {
+            let weights_where = |stop: bool| {
+                next.iter()
+                    .zip(&weights)
+                    .filter(move |(label, _)| reaches_stop(label) == stop)
+                    .map(|(_, weight)| *weight)
+            };
+            weights.len() == next.len() && weights_where(true).max() < weights_where(false).min()
+        });
+        assert!(
+            weighted || outlined,
+            "-mode {mode}: the stop is weighed below the proceed or reached through a cold call: {terminator}\n{text}"
+        );
+        let position =
+            |label: &String| blocks.iter().position(|block| block.label == *label).expect("a successor is a block");
+        let last_proceeding = proceeding
+            .iter()
+            .filter(|label| blocks.iter().any(|block| block.label == **label && !early_return_traps(block)))
+            .map(position)
+            .max()
+            .expect("the proceed reaches a block");
+        let first_stopping = stop_only.iter().map(position).min();
+        assert!(
+            outlined || first_stopping.is_some_and(|first| first > last_proceeding),
+            "-mode {mode}: the stopping path follows the proceeding one or lies in a cold function: {text}"
+        );
+    }
+}
+
 // ----------------------------------------------------------------------------------------- programs through the driver
 
 const FIRST_LIGHT_PATH: &str = "examples/first_light/main.nl";
@@ -1261,19 +1529,17 @@ fn attachments_strip(line: &str) -> &str {
     instruction
 }
 
+/// A module's attribute groups, `#3` to what it holds, braces included.
+fn attribute_groups(text: &str) -> BTreeMap<&str, &str> {
+    text.lines().filter_map(|line| line.strip_prefix("attributes ")?.split_once(" = ")).collect()
+}
+
 /// Every place `text` breaks R-294's shape: a value of a type that is not a register-sized scalar or a pointer, an
 /// aggregate value, an `i1` outside a branch's condition, an intrinsic FastISel does not select, and a definition
 /// without `no-builtins`.
 fn shape_violations(text: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    let mut attribute_groups: BTreeMap<String, String> = BTreeMap::new();
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("attributes ")
-            && let Some((group, attributes)) = rest.split_once(" = ")
-        {
-            attribute_groups.insert(group.to_owned(), attributes.to_owned());
-        }
-    }
+    let attribute_groups = attribute_groups(text);
     let mut overflow_results = BTreeSet::new();
     for raw in text.lines() {
         let line = attachments_strip(raw.trim());
@@ -2019,4 +2285,1802 @@ fn r019_function_value_in_a_constant_is_its_slot_under_orc_and_its_address_ahead
         "ahead of time the stored value is the callee's address: {ahead_text}"
     );
     assert!(!ahead_text.contains("__nya_call_table"), "an ahead of time build has no call table: {ahead_text}");
+}
+
+// ------------------------------------------------------------------------- P6's gate: loops compile to one code
+
+/// Where P6's same-code tests write the programs they build, under the tests' build directory.
+const SAME_CODE_DIRECTORY: &str = "same_code";
+/// The mode the same-code tests build at: "the same code" is the code written to the object, after LLVM's passes.
+const SAME_CODE_MODE: &str = "release";
+/// Callees that allocate: `std/arena`'s functions, by their prefix ending in `.`, and C's allocator, by name.
+const ALLOCATING_CALLEES: &[&str] = &["@arena.", "@\"arena.", "@malloc", "@calloc", "@realloc", "@aligned_alloc"];
+
+/// Whether the callee `called` is one of `ALLOCATING_CALLEES`.
+fn allocates(called: &str) -> bool {
+    ALLOCATING_CALLEES.iter().any(|allocating| {
+        if allocating.ends_with('.') { called.starts_with(allocating) } else { called == *allocating }
+    })
+}
+
+/// `nya build <program> -mode release -format json` over `source` on the real platform, its console captured; the
+/// build must succeed, and every module LLVM's passes left is returned.
+fn optimized_build(name: &str, source: &str) -> Vec<cli::OptimizedModule> {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let path = Path::new(crate::BUILD_DIRECTORY).join(SAME_CODE_DIRECTORY).join(name).join("main.nl");
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let path_text = path.to_str().expect("the build directory is UTF-8");
+    let arguments: Vec<String> = ["build", path_text, "-mode", SAME_CODE_MODE, "-format", "json"]
+        .iter()
+        .map(|word| (*word).to_owned())
+        .collect();
+    let (code, modules) = cli::run_keeping_optimized_modules(&arguments, &platform);
+    assert_eq!(code, 0, "{name} builds: {}", String::from_utf8_lossy(&console.output()));
+    assert!(modules.iter().all(|module| module.level == 2), "a release build runs its passes at level 2");
+    modules
+}
+
+/// Whether `line` defines the function `name`, its symbol bare or quoted, with a body of its own: an
+/// `available_externally` copy another module imported, as ThinLTO makes, defines nothing.
+fn defines(line: &str, name: &str) -> bool {
+    line.starts_with("define ")
+        && !line.contains(" available_externally ")
+        && (line.contains(&format!("@{name}(")) || line.contains(&format!("@\"{name}\"(")))
+}
+
+/// Whether the `define` line `header` is a one-definition copy, `linkonce_odr` or `weak_odr`, that the linker merges.
+fn merged_copy(header: &str) -> bool {
+    header.contains(" linkonce_odr ") || header.contains(" weak_odr ")
+}
+
+/// The lines of the function `name`, from its `define` to its closing brace: its one definition of strong linkage, or
+/// where it has none, its first one-definition copy, all copies being one function by the one-definition rule.
+fn function_lines<'a>(modules: &'a [cli::OptimizedModule], name: &str) -> Vec<&'a str> {
+    let mut found: Vec<Vec<&str>> = Vec::new();
+    for module in modules {
+        let mut lines = module.text.lines().skip_while(|line| !defines(line, name));
+        let Some(header) = lines.next() else { continue };
+        let mut function = vec![header];
+        for line in lines {
+            function.push(line);
+            if line == "}" {
+                break;
+            }
+        }
+        found.push(function);
+    }
+    let strong: Vec<usize> = (0..found.len()).filter(|&index| !merged_copy(found[index][0])).collect();
+    match strong.as_slice() {
+        [index] => found.swap_remove(*index),
+        [] => {
+            assert!(!found.is_empty(), "`{name}` is defined in some module");
+            found.swap_remove(0)
+        }
+        _ => panic!("`{name}` has {} definitions of strong linkage, not one", strong.len()),
+    }
+}
+
+/// The code of the function `name`: its own name, its local value and block names, comments, debug records and
+/// metadata attachments made uniform, so two functions compare by the code alone.
+fn function_code(modules: &[cli::OptimizedModule], name: &str) -> Vec<String> {
+    let mut locals: BTreeMap<String, usize> = BTreeMap::new();
+    let mut code = Vec::new();
+    for line in function_lines(modules, name) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#dbg_") || trimmed.contains("@llvm.dbg.") {
+            continue;
+        }
+        let without_comment = line.split(';').next().unwrap_or_default().trim_end();
+        let without_metadata = without_comment.split(", !").next().unwrap_or_default();
+        let mut text: String = if without_metadata.starts_with("define ") {
+            without_metadata
+                .replace(&format!("@\"{name}\"("), "@function(")
+                .replace(&format!("@{name}("), "@function(")
+                .split(' ')
+                .filter(|word| !word.starts_with('!'))
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            without_metadata.to_owned()
+        };
+        if let Some(label) = text.strip_suffix(':')
+            && !label.starts_with(' ')
+        {
+            text = format!("%{label}:");
+        }
+        if !text.is_empty() {
+            code.push(locals_renamed(&text, &mut locals));
+        }
+    }
+    code
+}
+
+/// `line` with each local name, `%` and a name or a quoted name, replaced by its index of first appearance.
+fn locals_renamed(line: &str, locals: &mut BTreeMap<String, usize>) -> String {
+    let mut renamed = String::new();
+    let mut characters = line.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '%' {
+            renamed.push(character);
+            continue;
+        }
+        let mut local = String::new();
+        if characters.peek() == Some(&'"') {
+            characters.next();
+            local.push('"');
+            for quoted in characters.by_ref() {
+                local.push(quoted);
+                if quoted == '"' {
+                    break;
+                }
+            }
+        } else {
+            while let Some(&next) = characters.peek() {
+                if !(next.is_ascii_alphanumeric() || "$._-".contains(next)) {
+                    break;
+                }
+                local.push(next);
+                characters.next();
+            }
+        }
+        let next_index = locals.len();
+        let index = *locals.entry(local).or_insert(next_index);
+        renamed.push_str(&format!("%l{index}"));
+    }
+    renamed
+}
+
+/// The callee of a `call` or `invoke` line: the global, `@`, or local, `%`, written right before its argument list,
+/// so a return type, `%main.Pair`, or a function type, `(ptr, ...)`, before it is never read as the callee.
+fn callee(line: &str) -> Option<&str> {
+    let after = line.split_once(" call ").or_else(|| line.split_once(" invoke ")).map(|(_, after)| after)?;
+    after
+        .split(' ')
+        .find(|word| (word.starts_with('@') || word.starts_with('%')) && word.contains('('))
+        .and_then(|word| word.split_once('('))
+        .map(|(called, _)| called)
+}
+
+/// The name of the function the `define` line `header` defines, its symbol bare or quoted.
+fn defined_name(header: &str) -> Option<&str> {
+    let (_, symbol) = header.split_once(" @")?;
+    match symbol.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').map(|(name, _)| name),
+        None => symbol.split_once('(').map(|(name, _)| name),
+    }
+}
+
+/// The code of every function a program's modules define, by name, so two programs that differ in one form compare by
+/// all the code they compile to: a function inlined into its caller and deleted is compared inside that caller.
+fn program_code(modules: &[cli::OptimizedModule]) -> BTreeMap<String, Vec<String>> {
+    let names: BTreeSet<&str> = modules
+        .iter()
+        .flat_map(|module| module.text.lines())
+        .filter(|line| line.starts_with("define ") && !line.contains(" available_externally "))
+        .filter_map(defined_name)
+        .collect();
+    names.into_iter().map(|name| (name.to_owned(), function_code(modules, name))).collect()
+}
+
+/// The callees of every call in a program's modules: a global by its name, every indirect callee as `%`.
+fn program_callees(modules: &[cli::OptimizedModule]) -> BTreeSet<String> {
+    modules
+        .iter()
+        .flat_map(|module| module.text.lines())
+        .filter_map(callee)
+        .map(|called| if called.starts_with('%') { "%".to_owned() } else { called.to_owned() })
+        .collect()
+}
+
+/// The program `total` is built into: `{LOOP}` stands for `total`'s loop over `countdown`, the rest is one text.
+const TOTAL_PROGRAM: &str = r#"scope main;
+
+const .{ io } := scope "std";
+
+const Countdown := struct {
+    left: u32;
+};
+
+const Countdown.next := fn(state: *mut Countdown) -> ?u32 {
+    if state.left == 0 {
+        return .none;
+    }
+    state.left -= 1;
+    return state.left;
+};
+
+const total := fn(start: u32) -> u32 {
+    let countdown: Countdown = .{ left = start };
+    let mut sum: u32 = 0;
+{LOOP}
+    return sum;
+};
+
+const main := fn() {
+    io.print_line(f"{total(4)}");
+};
+"#;
+
+const TOTAL_FOR: &str = "    for entry in countdown {
+        sum += entry;
+    }";
+
+const TOTAL_WHILE_LET: &str = "    let mut walk := countdown.walk();
+    while let .some(entry) := walk.next() {
+        sum += entry;
+    }";
+
+#[test]
+fn r194_for_compiles_to_the_same_code_as_while_let_over_next() {
+    let with_for = optimized_build("r194_for", &TOTAL_PROGRAM.replace("{LOOP}", TOTAL_FOR));
+    let with_while_let = optimized_build("r194_while_let", &TOTAL_PROGRAM.replace("{LOOP}", TOTAL_WHILE_LET));
+    let for_code = program_code(&with_for);
+    assert!(!for_code.is_empty(), "the program defines functions");
+    assert_eq!(
+        for_code,
+        program_code(&with_while_let),
+        "`for entry in countdown` is `while let .some(entry) := walk.next()`"
+    );
+}
+
+/// The program `count` is built into: `{BODY}` stands for `count`'s body, the rest is one text.
+const COUNT_PROGRAM: &str = r#"scope main;
+
+const .{ io, iter } := scope "std";
+
+const count := fn(values: Slice(*s32), threshold: s32) -> u64 {
+{BODY}
+};
+
+const main := fn() {
+    let values: s32[6] = .{ 3, 1, 4, 1, 5, 9 };
+    io.print_line(f"{count(values[..], 2)}");
+};
+"#;
+
+const COUNT_PIPELINE: &str =
+    "    return values |> iter.filter(fn[threshold](value) *value > threshold) |> iter.count();";
+
+const COUNT_LOOP: &str = "    let mut found: u64 = 0;
+    for value in values {
+        if *value > threshold {
+            found += 1;
+        }
+    }
+    return found;";
+
+#[test]
+fn r217_a_capturing_pipeline_compiles_to_its_hand_written_loop() {
+    let pipeline = optimized_build("r217_pipeline", &COUNT_PROGRAM.replace("{BODY}", COUNT_PIPELINE));
+    let hand_written = optimized_build("r217_loop", &COUNT_PROGRAM.replace("{BODY}", COUNT_LOOP));
+    let loop_callees = program_callees(&hand_written);
+    for called in program_callees(&pipeline).difference(&loop_callees) {
+        assert!(called != "%", "a `$` literal capturing `threshold` is no indirect call");
+        assert!(!allocates(called), "the pipeline allocates nothing: it calls {called}");
+    }
+    let pipeline_code = program_code(&pipeline);
+    assert!(!pipeline_code.is_empty(), "the program defines functions");
+    assert_eq!(
+        pipeline_code,
+        program_code(&hand_written),
+        "`iter.filter(fn[threshold](value) ...) |> iter.count()` is the loop written out by hand"
+    );
+}
+
+// ------------------------------------------------------------------------- what the backend hands to LLVM, P6
+
+/// The modes a build runs at and the optimization level each runs its passes at, COMPILER_SPEC, Backends.
+const MODE_LEVELS: &[(&str, u64)] = &[("debug", 0), ("dev", 1), ("release", 2), ("profile", 2)];
+/// The modes whose `nya run` hands ORC modules of its own, one per file of first-called functions, and their levels.
+const RUN_MODE_LEVELS: &[(&str, u64)] = &[("debug", 0), ("dev", 1)];
+/// The examples P6's gate builds, besides any other `examples/` holds.
+const EXAMPLES_REQUIRED: &[&str] = &["examples/hello", "examples/first_light", "examples/algebraic"];
+const EXAMPLES_DIRECTORY: &str = "examples";
+/// The facade's source, which never calls inkwell's inbounds GEP builders, R-348.
+const FACADE_SOURCE: &str = "crates/nya_native/src/lib.rs";
+const FACADE_GEPS_FORBIDDEN: &[&str] = &["build_struct_gep", "build_in_bounds_gep"];
+/// The parameter attributes that imply an unaliased pointer, R-087.
+const UNALIASED_ATTRIBUTES: &[&str] = &["noalias", "nocapture", "captures(none)"];
+/// The flags R-348 allows only where a nya check of their fact precedes them in the same block; the rest of
+/// `POISON_FLAGS` no module carries at all.
+const CHECKED_FLAGS: &[&str] = &["nsw", "nuw", "exact", "inbounds", "nusw"];
+/// Beside `POISON_FLAGS`, the attributes, flags and metadata kinds that add undefinedness whose violation is not on
+/// R-325's list, so no module the backend hands LLVM carries one, R-348: tokens of an instruction, a definition, a
+/// declaration or an attribute group one of them names, matched as `token_matched` says.
+const UNDEFINEDNESS_TOKENS: &[&str] = &[
+    "!noundef",
+    "!range",
+    "range(",
+    "captures(",
+    "dereferenceable(",
+    "dereferenceable_or_null(",
+    "!dereferenceable",
+    "!dereferenceable_or_null",
+    "!invariant.load",
+    "readonly",
+    "writeonly",
+    "readnone",
+    "writable",
+    "dead_on_unwind",
+    "initializes(",
+    "nofpclass(",
+    "returned",
+    "mustprogress",
+    "willreturn",
+    "nosync",
+    "nofree",
+    "memory(",
+    "speculatable",
+    "nneg",
+    "disjoint",
+    "samesign",
+    "inrange(",
+    "nnan",
+    "ninf",
+    "nsz",
+    "arcp",
+    "contract",
+    "afn",
+    "reassoc",
+    "fast",
+];
+/// The metadata kinds an instruction may carry: a location, R-087's scopes, and the `nonnull` and alignment of a
+/// loaded `*T`, R-254, `!nonnull` never on a load from C memory.
+const METADATA_KINDS_ALLOWED: &[&str] = &["!dbg", "!alias.scope", "!noalias", "!nonnull", "!align"];
+/// How far a value is followed back through the instructions defining it.
+const DERIVATION_DEPTH_MAX: usize = 64;
+const STATUS_TRAP: u64 = 101;
+/// Where each P6 program's project is written, under `PROGRAM_DIRECTORY`.
+const PROJECT_DIRECTORY: &str = "p6";
+
+/// How a project's `build.nl` sets its checks, R-121, R-240.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Checks {
+    On,
+    /// `checks = .off` on the executable.
+    OffForExecutable,
+    /// `checks_off = .{ "src/main" }`, naming the one module, its path without the extension, R-026.
+    OffForModule,
+}
+
+const CHECKS_OFF: [Checks; 2] = [Checks::OffForExecutable, Checks::OffForModule];
+
+impl Checks {
+    fn is_off(self) -> bool {
+        self != Checks::On
+    }
+}
+
+/// A nya project's `build.nl`: one executable `main` from `src/main.nl`, its checks set as `checks` says.
+fn build_source(checks: Checks) -> String {
+    let setting = match checks {
+        Checks::On => "",
+        Checks::OffForExecutable => ", checks = .off",
+        Checks::OffForModule => ", checks_off = .{ \"src/main\" }",
+    };
+    format!(
+        "scope build;\n\nconst .{{ build }} := scope \"std\";\n\nconst main := fn(builder: *mut build.Builder) {{\n    \
+         build.add_executable(builder, .{{ name = \"main\", root = \"src/main.nl\"{setting} }});\n}};\n"
+    )
+}
+
+/// Writes the project `name` with `source` as `src/main.nl` under `PROGRAM_DIRECTORY` and returns its path.
+fn checks_project_write(platform: &Platform, name: &str, source: &str, checks: Checks) -> String {
+    let directory = Path::new(PROGRAM_DIRECTORY).join(PROJECT_DIRECTORY).join(name);
+    platform.files.write(&directory.join("build.nl"), build_source(checks).as_bytes()).expect("build.nl writes");
+    platform.files.write(&directory.join("src/main.nl"), source.as_bytes()).expect("src/main.nl writes");
+    directory.to_str().expect("the build directory is UTF-8").to_owned()
+}
+
+/// What one `nya run` of a project gave: its exit code and what it wrote to each stream.
+#[derive(Debug)]
+struct Ran {
+    exit_code: u64,
+    stdout: String,
+    stderr: String,
+}
+
+impl Ran {
+    fn stderr_first_line(&self) -> &str {
+        self.stderr.lines().next().unwrap_or_default()
+    }
+}
+
+/// `nya run <project> -mode <mode> -format json` on the real platform, its console captured.
+fn project_run(name: &str, source: &str, mode: &str, checks: Checks) -> Ran {
+    let (platform, console) = platform_real_captured();
+    let path = checks_project_write(&platform, name, source, checks);
+    let code = cli::run(&arguments(&["run", &path, "-mode", mode, "-format", "json"]), &platform);
+    let events = console_events(&console);
+    let stream = |name: &str| -> String {
+        events
+            .iter()
+            .filter(|event| event["event"] == "output" && event["stream"] == name)
+            .map(|event| event["text"].as_str().expect("an output event's text is a string"))
+            .collect()
+    };
+    let summary = events.last().expect("a summary closes the output");
+    assert_eq!(summary["event"], "summary", "{name}: {events:?}");
+    let exit_code = summary["exit_code"].as_u64().expect("the summary names the exit code");
+    assert_eq!(u64::from(code), exit_code, "{name}: cli::run returns the summary's exit code");
+    Ran { exit_code, stdout: stream("stdout"), stderr: stream("stderr") }
+}
+
+/// One `llvm` dump event: the file its module lowers, the level its passes run at and the module's IR before them.
+struct DumpedModule {
+    file: String,
+    level: Option<u64>,
+    text: String,
+}
+
+/// `nya <command> <path> -mode <mode> -compiler_dump llvm`, which must exit 0 and hand LLVM at least one module:
+/// `build` hands the pass manager a module per file, and `run` in `debug` and `dev` hands ORC its own, COMPILER_SPEC,
+/// R-069.
+fn modules_handed_by(command: &str, path: &str, mode: &str) -> Vec<DumpedModule> {
+    let (platform, console) = platform_real_captured();
+    let (code, dumps) = llvm_dump_of(&platform, &console, &[command, path, "-mode", mode], &[]);
+    let output = String::from_utf8_lossy(&console.output()).into_owned();
+    assert_eq!(code, 0, "nya {command} {path} -mode {mode}: {output}");
+    assert!(!dumps.is_empty(), "nya {command} {path} -mode {mode} handed LLVM no module: {output}");
+    dumps
+        .iter()
+        .map(|dump| DumpedModule {
+            file: dump["file"].as_str().expect("an llvm dump names its file").to_owned(),
+            level: dump["level"].as_u64(),
+            text: dump["text"].as_str().expect("an llvm dump carries its module's IR").to_owned(),
+        })
+        .collect()
+}
+
+fn modules_handed(path: &str, mode: &str) -> Vec<DumpedModule> {
+    modules_handed_by("build", path, mode)
+}
+
+fn modules_of_project(name: &str, source: &str, mode: &str, checks: Checks) -> Vec<DumpedModule> {
+    let platform = Platform::real();
+    let path = checks_project_write(&platform, name, source, checks);
+    modules_handed(&path, mode)
+}
+
+/// Every program under `examples/`: a directory with `build.nl`, or else the directory's `main.nl`.
+fn example_paths() -> Vec<String> {
+    let platform = Platform::real();
+    let mut paths: Vec<String> = Vec::new();
+    for directory in platform.files.read_dir(Path::new(EXAMPLES_DIRECTORY)).expect("examples/ lists") {
+        if platform.files.exists(&directory.join("build.nl")) {
+            paths.push(directory.to_str().expect("an example's path is UTF-8").to_owned());
+        } else if platform.files.exists(&directory.join("main.nl")) {
+            paths.push(directory.join("main.nl").to_str().expect("an example's path is UTF-8").to_owned());
+        }
+    }
+    paths.sort();
+    for required in EXAMPLES_REQUIRED {
+        assert!(
+            paths.iter().any(|path| path == required || path.starts_with(&format!("{required}/"))),
+            "`{required}` is among the examples: {paths:?}"
+        );
+    }
+    paths
+}
+
+// -------------------------------------------------------------------------- reading a function's blocks
+
+/// The lines a scan reads: instructions, definitions and declarations, without a metadata node, a global's
+/// initializer, an attribute group, read where a scanned line names it, or an intrinsic's declaration, since
+/// `llvm.memcpy` carries `noalias` by LLVM's contract.
+fn scanned_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| {
+        !line.starts_with('!')
+            && !line.starts_with('@')
+            && !line.starts_with(';')
+            && !line.starts_with("attributes ")
+            && !(line.starts_with("declare") && line.contains("@llvm."))
+    })
+}
+
+/// The tokens of a line, split at spaces and commas, outside any quoted name: a nya function's LLVM name is its
+/// quoted stable symbol with its signature, R-025, whose words are no tokens of the line.
+fn line_tokens(line: &str) -> impl Iterator<Item = &str> {
+    line.split('"').step_by(2).flat_map(|unquoted| unquoted.split([' ', ','])).filter(|token| !token.is_empty())
+}
+
+/// The name a symbol declares, before its signature: `main.both` of `main.both(*mut u32) -> void`.
+fn symbol_name(symbol: &str) -> &str {
+    symbol.split_once('(').map_or(symbol, |(name, _)| name)
+}
+
+/// The item of `list`, its blanks trimmed, that `token`, its `@` dropped, is: an exact match, the item applied, as
+/// `llvm.assume` is in `@llvm.assume(i1`, or a prefix where the item ends in `(`.
+fn token_matched<'list>(token: &str, list: &[&'list str]) -> Option<&'list str> {
+    let bare = token.trim_start_matches('@');
+    list.iter().copied().find(|item| {
+        let item = item.trim();
+        bare == item
+            || bare.strip_prefix(item).is_some_and(|rest| rest.starts_with('('))
+            || (item.ends_with('(') && bare.starts_with(item))
+    })
+}
+
+/// What `token` is of the undefinedness no module carries: `POISON_FLAGS` but the checked flags, and
+/// `UNDEFINEDNESS_TOKENS`.
+fn undefinedness_token(token: &str) -> Option<&'static str> {
+    let unchecked = token_matched(token, POISON_FLAGS).filter(|flag| !CHECKED_FLAGS.contains(&flag.trim()));
+    unchecked.or_else(|| token_matched(token, UNDEFINEDNESS_TOKENS))
+}
+
+/// The text of an instruction after the value it defines, the whole line for one that defines none.
+fn instruction(line: &str) -> &str {
+    line.split_once(" = ").map_or(line, |(_, rest)| rest)
+}
+
+/// The `%` names `text` mentions, in order.
+fn names_in(text: &str) -> Vec<&str> {
+    let is_name = |character: char| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-' | '$');
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let length = after.find(|character| !is_name(character)).unwrap_or(after.len());
+        if length > 0 {
+            names.push(&rest[start..start + 1 + length]);
+        }
+        rest = &after[length..];
+    }
+    names
+}
+
+/// A metadata attachment's kind, `!dbg` or `!alias.scope`, unlike a node, `!7`, or a specialized node, `!DIFile(`.
+fn is_metadata_kind(token: &str) -> bool {
+    token.strip_prefix('!').and_then(|rest| rest.chars().next()).is_some_and(|first| first.is_ascii_lowercase())
+}
+
+/// A function `functions_parse` read, by basic block: its parameters' names in order and its blocks, each its label
+/// without the `%`, empty for an entry block printed without one, and its lines, trimmed.
+struct FunctionText<'text> {
+    parameters: Vec<&'text str>,
+    blocks: Vec<(&'text str, Vec<&'text str>)>,
+}
+
+impl<'text> FunctionText<'text> {
+    fn of(function: &'text Function) -> Self {
+        let parameters = function
+            .parameters
+            .iter()
+            .filter_map(|parameter| parameter.split_whitespace().last().filter(|word| word.starts_with('%')))
+            .collect();
+        let mut blocks: Vec<(&str, Vec<&str>)> = vec![("", Vec::new())];
+        for line in function.body.iter().map(|line| line.trim()) {
+            if line.is_empty() || line.starts_with(';') {
+                continue;
+            }
+            let label = line.split_whitespace().next().and_then(|word| word.strip_suffix(':'));
+            match (label, blocks.last_mut()) {
+                (Some(label), _) => blocks.push((label.trim_matches('"'), Vec::new())),
+                (None, Some((_, block))) => block.push(line),
+                (None, None) => {}
+            }
+        }
+        blocks.retain(|(label, block)| !(label.is_empty() && block.is_empty()));
+        FunctionText { parameters, blocks }
+    }
+
+    fn lines(&self) -> impl Iterator<Item = &'text str> + '_ {
+        self.blocks.iter().flat_map(|(_, block)| block.iter().copied())
+    }
+
+    /// The instruction defining `value`, the text after its ` = `.
+    fn definition(&self, value: &str) -> Option<&'text str> {
+        self.lines().find_map(|line| line.strip_prefix(value).and_then(|rest| rest.strip_prefix(" = ")))
+    }
+
+    /// The function's own values `text` names, its parameters and what it defines, in order.
+    fn operands<'line>(&self, text: &'line str) -> Vec<&'line str> {
+        names_in(text)
+            .into_iter()
+            .filter(|name| self.parameters.contains(name) || self.definition(name).is_some())
+            .collect()
+    }
+
+    /// The pointer an element address `getelementptr` steps from, `None` for a global or another instruction.
+    fn element_base<'line>(&self, definition: &'line str) -> Option<&'line str> {
+        definition.strip_prefix("getelementptr ")?;
+        let parts = split_top_level(definition);
+        self.operands(parts.get(1)?).first().copied()
+    }
+
+    /// The value an address is an element or field address of, through every `getelementptr`.
+    fn address_base<'value>(&self, mut address: &'value str) -> &'value str
+    where
+        'text: 'value,
+    {
+        for _ in 0..DERIVATION_DEPTH_MAX {
+            match self.definition(address).and_then(|definition| self.element_base(definition)) {
+                Some(base) => address = base,
+                None => break,
+            }
+        }
+        address
+    }
+
+    /// The values the function stores into the stack slot `slot` or a field of it, of every type or only pointers.
+    fn stored_into(&self, slot: &str, pointers_only: bool) -> Vec<&'text str> {
+        self.lines()
+            .filter(|line| line.starts_with(if pointers_only { "store ptr " } else { "store " }))
+            .filter_map(|line| {
+                let operands = self.operands(line);
+                let (value, address) = (operands.first()?, operands.last()?);
+                (operands.len() >= 2 && self.address_base(address) == slot).then_some(*value)
+            })
+            .collect()
+    }
+
+    fn is_stack_slot(&self, value: &str) -> bool {
+        self.definition(value).is_some_and(|definition| definition.starts_with("alloca "))
+    }
+
+    /// The one pointer the function stored to the stack slot `slot`, however often.
+    fn pointer_stored_once(&self, slot: &str) -> Option<&'text str> {
+        match self.stored_into(slot, true).into_iter().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()[..] {
+            [stored] => Some(stored),
+            _ => None,
+        }
+    }
+
+    /// The address `address` is, through field and element addresses at offset zero and a pointer the function
+    /// stored to one stack slot of its own, once, and loaded back.
+    fn address_resolved<'value>(&self, mut address: &'value str) -> &'value str
+    where
+        'text: 'value,
+    {
+        for _ in 0..DERIVATION_DEPTH_MAX {
+            let Some(definition) = self.definition(address) else { break };
+            let next = match definition.split_whitespace().next() {
+                Some("getelementptr") => {
+                    let parts = split_top_level(definition);
+                    let at_zero = parts.iter().skip(2).all(|index| index.split_whitespace().last() == Some("0"));
+                    self.element_base(definition).filter(|_| at_zero)
+                }
+                Some("load") => self
+                    .operands(definition)
+                    .last()
+                    .copied()
+                    .filter(|slot| self.is_stack_slot(slot))
+                    .and_then(|slot| self.pointer_stored_once(slot)),
+                _ => None,
+            };
+            match next {
+                Some(next) => address = next,
+                None => break,
+            }
+        }
+        address
+    }
+
+    /// Whether `value` is memory of the function's own frame, an `alloca`, or a global, so two of them at different
+    /// names never overlap.
+    fn is_own_place(&self, value: &str) -> bool {
+        value.starts_with('@') || self.is_stack_slot(value)
+    }
+
+    /// Whether a `llvm.memcpy` from `source` to `destination` is the exact self-copy LangRef allows.
+    fn is_self_copy(&self, destination: &str, source: &str) -> bool {
+        self.address_resolved(destination) == self.address_resolved(source)
+    }
+
+    /// Whether a `llvm.memcpy` from `source` to `destination` is between places proven distinct: two of the
+    /// function's own places, or field addresses of two, at different names, R-348.
+    fn is_distinct_copy(&self, destination: &str, source: &str) -> bool {
+        let destination = self.address_base(self.address_resolved(destination));
+        let source = self.address_base(self.address_resolved(source));
+        destination != source && self.is_own_place(destination) && self.is_own_place(source)
+    }
+
+    /// The parameter a pointer is the argument's own pointer of, R-087: the parameter itself, through element and
+    /// field addresses, a part of an aggregate, a pointer spilled to the function's own stack slot and loaded back,
+    /// and the `start` a slice parameter at `slice_from` or after holds, loaded from its first word. A pointer loaded
+    /// from any other memory reached through an argument is no argument's own, so it gives `None`.
+    fn pointer_origin(&self, value: &str, slice_from: usize, depth: usize) -> Option<usize> {
+        if let Some(index) = self.parameters.iter().position(|parameter| *parameter == value) {
+            return Some(index);
+        }
+        let definition = self.definition(value)?;
+        let next = depth.checked_sub(1)?;
+        match definition.split_whitespace().next()? {
+            "getelementptr" => self.pointer_origin(self.element_base(definition)?, slice_from, next),
+            "extractvalue" | "bitcast" | "addrspacecast" | "freeze" => {
+                self.pointer_origin(self.operands(definition).first()?, slice_from, next)
+            }
+            "load" => {
+                let address = *self.operands(definition).last()?;
+                if self.is_stack_slot(self.address_base(address)) {
+                    let origins: BTreeSet<Option<usize>> = self
+                        .stored_into(self.address_base(address), true)
+                        .into_iter()
+                        .map(|stored| self.pointer_origin(stored, slice_from, next))
+                        .collect();
+                    return match origins.into_iter().collect::<Vec<_>>()[..] {
+                        [Some(origin)] => Some(origin),
+                        _ => None,
+                    };
+                }
+                let header = self.address_resolved(address);
+                self.parameters.iter().position(|parameter| *parameter == header).filter(|index| *index >= slice_from)
+            }
+            _ => None,
+        }
+    }
+
+    /// Every value `value` is computed from in the function, itself included, through the instructions defining them
+    /// and the values stored into a stack slot among them.
+    fn sources<'value>(&self, value: &'value str) -> BTreeSet<&'value str>
+    where
+        'text: 'value,
+    {
+        let (mut values, mut pending) = (BTreeSet::new(), vec![value]);
+        while let Some(value) = pending.pop() {
+            if values.len() > DERIVATION_DEPTH_MAX || !values.insert(value) {
+                continue;
+            }
+            if self.is_stack_slot(value) {
+                pending.extend(self.stored_into(value, false));
+            }
+            if let Some(definition) = self.definition(value) {
+                pending.extend(self.operands(definition));
+            }
+        }
+        values
+    }
+
+    /// The direct calls of the function, each with its line.
+    fn calls(&self) -> impl Iterator<Item = (Call, &'text str)> + '_ {
+        self.lines().filter_map(|line| call_parse(line).filter(|call| call.direct).map(|call| (call, line)))
+    }
+
+    /// Whether `value` is derived from a call `callee_matched` accepts: its result, or a stack slot among its sources
+    /// that such a call is passed, as a result returned through memory is.
+    fn derives_from_call(&self, value: &str, callee_matched: impl Fn(&str) -> bool) -> bool {
+        let sources = self.sources(value);
+        sources.iter().any(|source| {
+            let returned = self
+                .definition(source)
+                .and_then(call_parse)
+                .is_some_and(|call| call.direct && callee_matched(&call.callee));
+            let filled = self.is_stack_slot(source)
+                && self
+                    .calls()
+                    .any(|(call, line)| callee_matched(&call.callee) && self.operands(line).contains(source));
+            returned || filled
+        })
+    }
+
+    /// Whether `value` is derived from what a C function returned: a callee that is no nya function, which are all
+    /// dotted, and no intrinsic.
+    fn derives_from_c_call(&self, value: &str) -> bool {
+        self.derives_from_call(value, |callee| !callee.contains('.'))
+    }
+
+    /// The addresses of the loads the function freezes the value of.
+    fn frozen_load_addresses(&self) -> Vec<&'text str> {
+        self.lines()
+            .filter(|line| instruction(line).starts_with("freeze "))
+            .filter_map(|line| self.definition(self.operands(instruction(line)).first()?))
+            .filter(|definition| definition.starts_with("load "))
+            .filter_map(|definition| self.operands(definition).last().copied())
+            .collect()
+    }
+
+    /// Every value `value` is computed from, itself included, with the instructions defining them, stack slots not
+    /// followed.
+    fn derivation(&self, value: &'text str) -> (BTreeSet<&'text str>, Vec<&'text str>) {
+        let (mut values, mut definitions, mut pending) = (BTreeSet::new(), Vec::new(), vec![value]);
+        while let Some(value) = pending.pop() {
+            if !values.insert(value) || values.len() > DERIVATION_DEPTH_MAX {
+                continue;
+            }
+            if let Some(definition) = self.definition(value) {
+                definitions.push(definition);
+                pending.extend(self.operands(definition));
+            }
+        }
+        (values, definitions)
+    }
+
+    fn block(&self, label: &str) -> Option<&[&'text str]> {
+        self.blocks.iter().find(|(name, _)| *name == label).map(|(_, block)| block.as_slice())
+    }
+
+    /// Whether the block `label` calls a trap, a call R-121 marks `nomerge`, directly or through its attribute group.
+    fn is_trap_block(&self, label: &str, groups: &BTreeMap<&str, &str>) -> bool {
+        self.block(label).is_some_and(|block| {
+            block.iter().any(|line| {
+                instruction(line).contains("call ")
+                    && line_tokens(line).any(|token| {
+                        token == "nomerge"
+                            || groups.get(token).is_some_and(|group| line_tokens(group).any(|word| word == "nomerge"))
+                    })
+            })
+        })
+    }
+
+    /// The condition a block's last line branches on to a trap block, with the other successor's label.
+    fn check_branch(&self, block: &[&'text str], groups: &BTreeMap<&str, &str>) -> Option<(&'text str, &'text str)> {
+        let tokens: Vec<&str> = line_tokens(block.last()?).collect();
+        let ["br", "i1", condition, "label", first, "label", second, ..] = tokens[..] else { return None };
+        let (first, second) = (first.strip_prefix('%')?, second.strip_prefix('%')?);
+        if self.is_trap_block(first, groups) {
+            Some((condition, second))
+        } else if self.is_trap_block(second, groups) {
+            Some((condition, first))
+        } else {
+            None
+        }
+    }
+
+    /// The blocks whose last line branches to the block `label`.
+    fn predecessors(&self, label: &str) -> Vec<usize> {
+        let target = format!("%{label}");
+        (0..self.blocks.len())
+            .filter(|index| {
+                let block = &self.blocks[*index].1;
+                block.last().is_some_and(|last| line_tokens(last).any(|token| token == target))
+            })
+            .collect()
+    }
+
+    /// Whether a nya check of the fact `flag` states precedes the instruction at `line_index` of block `block_index`
+    /// in the same block, R-348: a condition branched on to a trap, computed from every operand the flag speaks of,
+    /// the base of an element address aside, through an overflow intrinsic of the flag's signedness for `nsw` and
+    /// `nuw` arithmetic and through a comparison for any other. The condition is computed before the instruction in
+    /// its block and branched on at the block's end, or branched on at the end of the block's one predecessor, or of
+    /// that one's while each block has one.
+    fn flag_checked(&self, groups: &BTreeMap<&str, &str>, block_index: usize, line_index: usize, flag: &str) -> bool {
+        let (label, block) = &self.blocks[block_index];
+        let flagged = instruction(block[line_index]);
+        let opcode = flagged.split_whitespace().next().unwrap_or_default();
+        let mut operands = self.operands(flagged);
+        if let Some(base) = self.element_base(flagged) {
+            operands.retain(|operand| *operand != base);
+        }
+        if operands.is_empty() {
+            return false;
+        }
+        let fact_checked = |condition: &'text str| {
+            let (values, definitions) = self.derivation(condition);
+            let covered = operands.iter().all(|operand| values.contains(operand));
+            let checks_the_fact = match (opcode, flag) {
+                ("add" | "sub" | "mul", "nsw" | "nuw") => {
+                    let signedness = if flag == "nsw" { "s" } else { "u" };
+                    let intrinsic = format!("@llvm.{signedness}{opcode}.with.overflow");
+                    definitions.iter().any(|definition| definition.contains(&intrinsic))
+                }
+                _ => definitions.iter().any(|definition| definition.starts_with("icmp ")),
+            };
+            covered && checks_the_fact
+        };
+        if let Some((condition, _)) = self.check_branch(block, groups) {
+            let defined_before = block[..line_index]
+                .iter()
+                .any(|line| line.strip_prefix(condition).is_some_and(|rest| rest.starts_with(" = ")));
+            if defined_before && fact_checked(condition) {
+                return true;
+            }
+        }
+        let mut current: &str = label;
+        let mut visited = BTreeSet::new();
+        while visited.insert(current) {
+            let predecessors = self.predecessors(current);
+            let [predecessor] = predecessors[..] else { break };
+            let (predecessor_label, predecessor_block) = &self.blocks[predecessor];
+            if let Some((condition, successor)) = self.check_branch(predecessor_block, groups)
+                && successor == current
+                && fact_checked(condition)
+            {
+                return true;
+            }
+            current = predecessor_label;
+        }
+        false
+    }
+}
+
+/// Every function a module defines, as `functions_parse` reads them.
+fn module_functions(module: &DumpedModule) -> Vec<Function> {
+    functions_parse(&module.text)
+}
+
+/// What in `module` adds undefinedness R-348 forbids, with its line: a token `undefinedness_token` names, also inside
+/// an attribute group a scanned line names; a metadata kind outside `METADATA_KINDS_ALLOWED`; a flag of
+/// `CHECKED_FLAGS` with no nya check of its fact before it; or `!nonnull` on a load from C memory.
+fn undefinedness_found(module: &DumpedModule) -> Option<String> {
+    let groups = attribute_groups(&module.text);
+    for line in scanned_lines(&module.text) {
+        for token in line_tokens(line) {
+            if let Some(item) = undefinedness_token(token) {
+                return Some(format!("`{}`: {line}", item.trim()));
+            }
+            let in_group = groups.get(token).and_then(|group| line_tokens(group).find_map(undefinedness_token));
+            if let Some(item) = in_group {
+                return Some(format!("`{}` in attribute group {token}: {line}", item.trim()));
+            }
+            if is_metadata_kind(token) && !METADATA_KINDS_ALLOWED.contains(&token) {
+                return Some(format!("metadata `{token}`: {line}"));
+            }
+        }
+    }
+    let parsed = module_functions(module);
+    for function in parsed.iter().map(FunctionText::of) {
+        for (block_index, (_, block)) in function.blocks.iter().enumerate() {
+            for (line_index, line) in block.iter().enumerate() {
+                let body = instruction(line);
+                for flag in line_tokens(body).filter(|token| CHECKED_FLAGS.contains(token)) {
+                    if !function.flag_checked(&groups, block_index, line_index, flag) {
+                        return Some(format!("`{flag}` with no nya check of its fact before it: {line}"));
+                    }
+                }
+                let nonnull_load = body.starts_with("load ") && line_tokens(line).any(|token| token == "!nonnull");
+                if nonnull_load
+                    && function.operands(body).last().is_some_and(|pointer| function.derives_from_c_call(pointer))
+                {
+                    return Some(format!("`!nonnull` on a load from C memory: {line}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The first token of `forbidden` that `module` carries, with its line.
+fn forbidden_token<'text>(module: &'text DumpedModule, forbidden: &[&str]) -> Option<(String, &'text str)> {
+    scanned_lines(&module.text).find_map(|line| {
+        line_tokens(line).find_map(|token| token_matched(token, forbidden)).map(|item| (item.to_owned(), line))
+    })
+}
+
+/// The function `name` in the one module of `modules` defining it, with that module.
+fn function_in<'modules>(modules: &'modules [DumpedModule], name: &str) -> (&'modules DumpedModule, Function) {
+    let mut found = modules.iter().flat_map(|module| {
+        module_functions(module)
+            .into_iter()
+            .filter(|function| symbol_name(&function.name) == name)
+            .map(move |function| (module, function))
+    });
+    let first = found.next().unwrap_or_else(|| panic!("no module defines `{name}`"));
+    assert!(found.next().is_none(), "two modules define `{name}`");
+    first
+}
+
+/// Fails naming the module and line if `module` adds undefinedness R-348 forbids.
+fn undefinedness_refused(module: &DumpedModule, case: &str) {
+    if let Some(found) = undefinedness_found(module) {
+        panic!("{case}: the module of `{}` carries {found}", module.file);
+    }
+}
+
+/// A program holding each construct R-348 names: loads of a `b8`, an enum and a `u32` field from C memory, a
+/// `@c_import` returning a pointer, the same loads through `meta.cast`, `meta.element`, checked `+` and `/`, and field
+/// addresses through a `*mut`.
+const CONSTRUCTS_PROGRAM: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const Color := enum u8 {
+    red;
+    green;
+    blue;
+};
+
+@c_layout
+const Record := struct {
+    ready: b8;
+    color: Color;
+    count: u32;
+};
+
+@c_import(.{ library = \"c\", symbol = \"calloc\" })
+const records_zeroed: fn(count: u64, size: u64) -> ?*mut Record;
+
+const Point := struct {
+    x: u32;
+    y: u32;
+};
+
+const point_shift := fn(point: *mut Point, step: u32) {
+    point.x = point.x + step;
+    point.y = point.y / step;
+};
+
+const record_weight := fn(record: *Record) -> u32 {
+    let mut weight: u32 = record.count;
+    if record.ready {
+        weight += 1;
+    }
+    switch record.color {
+        case .red { weight += 2; }
+        case .green { weight += 3; }
+        case .blue { weight += 4; }
+    }
+    return weight;
+};
+
+const main := fn() {
+    let .some(record) := records_zeroed(1, 8) else {
+        return;
+    };
+    let mut total: u32 = record.count;
+    if record.ready {
+        total += 1;
+    }
+    switch record.color {
+        case .red { total += 2; }
+        case .green { total += 3; }
+        case .blue { total += 4; }
+    }
+    let local: Record = .{ ready = true, color = .green, count = 5 };
+    if let .some(found) := meta.cast(Record, meta.any(&local)) {
+        total += record_weight(found);
+    }
+    let values: u32[4] = .{ 1, 2, 3, 4 };
+    let all := values[0..4];
+    total += *meta.element(all.start, 2);
+    let mut point: Point = .{ x = total, y = 12 };
+    point_shift(&mut point, total / 3 + 1);
+    io.print_line(f\"{point.x} {point.y}\");
+};
+";
+const CONSTRUCTS_FUNCTION: &str = "main.main";
+/// The C function `CONSTRUCTS_PROGRAM` takes its memory from.
+const CONSTRUCTS_C_CALLEE: &str = "calloc";
+
+#[test]
+fn r348_modules_handed_to_llvm_carry_no_attribute_outside_the_illegal_list() {
+    let facade = Platform::real().files.read(Path::new(FACADE_SOURCE)).expect("the facade's source reads");
+    let facade = String::from_utf8(facade).expect("the facade's source is UTF-8");
+    for call in FACADE_GEPS_FORBIDDEN {
+        assert!(!facade.contains(call), "the facade calls inkwell's `{call}`, which emits `inbounds nuw`");
+    }
+    for path in example_paths() {
+        let mut levels: Vec<u64> = Vec::new();
+        for (command, mode_levels) in [("build", MODE_LEVELS), ("run", RUN_MODE_LEVELS)] {
+            for (mode, level) in mode_levels {
+                let case = format!("nya {command} {path} -mode {mode}");
+                for module in modules_handed_by(command, &path, mode) {
+                    assert_eq!(module.level, Some(*level), "{case}: the level of `{}`'s module", module.file);
+                    undefinedness_refused(&module, &case);
+                    levels.push(*level);
+                }
+            }
+        }
+        levels.sort_unstable();
+        levels.dedup();
+        assert_eq!(levels, [0, 1, 2], "{path} is scanned at every optimization level");
+    }
+}
+
+#[test]
+fn r348_loads_from_c_and_casts_checked_arithmetic_and_addresses_add_no_undefinedness() {
+    for (mode, level) in MODE_LEVELS {
+        let case = format!("constructs -mode {mode}");
+        let modules = modules_of_project(&format!("constructs_{mode}"), CONSTRUCTS_PROGRAM, mode, Checks::On);
+        for module in &modules {
+            assert_eq!(module.level, Some(*level), "{case}: the level of `{}`'s module", module.file);
+            undefinedness_refused(module, &case);
+        }
+        let (_, parsed) = function_in(&modules, CONSTRUCTS_FUNCTION);
+        let function = FunctionText::of(&parsed);
+        let lines: Vec<&str> = function.lines().collect();
+        assert!(
+            function.calls().any(|(call, _)| call.callee == CONSTRUCTS_C_CALLEE),
+            "{case}: `main` calls C: {lines:?}"
+        );
+        let c_loads = lines
+            .iter()
+            .filter(|line| instruction(line).starts_with("load "))
+            .filter(|line| {
+                function.operands(instruction(line)).last().is_some_and(|pointer| function.derives_from_c_call(pointer))
+            })
+            .count();
+        assert!(c_loads >= 3, "{case}: `main` loads `ready`, `color` and `count` from C memory: {lines:?}");
+        assert!(
+            lines.iter().any(|line| instruction(line).starts_with("getelementptr ")),
+            "{case}: `main` computes field and element addresses: {lines:?}"
+        );
+        let all_lines: Vec<String> = modules
+            .iter()
+            .flat_map(module_functions)
+            .flat_map(|function| function.body.into_iter().map(|line| line.trim().to_owned()))
+            .collect();
+        assert!(all_lines.iter().any(|line| line.contains("@llvm.uadd.with.overflow")), "{case}: `+` is checked");
+        assert!(all_lines.iter().any(|line| instruction(line).starts_with("udiv ")), "{case}: `/` divides");
+    }
+}
+
+/// `first` is copied onto `second`, onto itself through a pointer and into `copied`; each block sums to 36.
+const COPY_PROGRAM: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const Block := struct {
+    words: u64[8];
+};
+
+const block_sum := fn(block: *Block) -> u64 {
+    let mut sum: u64 = 0;
+    for word in block.words[0..8] {
+        sum += *word;
+    }
+    return sum;
+};
+
+const main := fn() {
+    let mut first: Block = .{ words = .{ 1, 2, 3, 4, 5, 6, 7, 8 } };
+    let mut second: Block = .{};
+    second = first;
+    let place := &mut first;
+    *place = first;
+    let copied: Block = second;
+    io.print_line(f\"{block_sum(&first)} {block_sum(&second)} {block_sum(&copied)}\");
+};
+";
+const COPY_OUTPUT: &str = "36 36 36\n";
+const COPY_FUNCTION: &str = "main.main";
+const MEMCPY: &str = "llvm.memcpy";
+/// The copies between two of `main`'s locals, `second = first` and `copied = second`.
+const COPIES_BETWEEN_LOCALS_MIN: usize = 2;
+
+#[test]
+fn r348_a_copy_overlaps_only_as_the_exact_self_copy() {
+    for mode in ["debug", "release"] {
+        let ran = project_run(&format!("copies_run_{mode}"), COPY_PROGRAM, mode, Checks::On);
+        assert_eq!((ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()), (0, COPY_OUTPUT, ""), "-mode {mode}");
+    }
+    for (mode, _) in MODE_LEVELS {
+        let modules = modules_of_project(&format!("copies_{mode}"), COPY_PROGRAM, mode, Checks::On);
+        let (_, parsed) = function_in(&modules, COPY_FUNCTION);
+        let function = FunctionText::of(&parsed);
+        let (mut self_copies, mut copies_between_locals) = (0, 0);
+        for (call, line) in function.calls().filter(|(call, _)| call.callee.starts_with(MEMCPY)) {
+            let place = |index: usize| -> &str {
+                call.arguments
+                    .get(index)
+                    .and_then(|argument| argument.split_whitespace().last())
+                    .unwrap_or_else(|| panic!("-mode {mode}: a memcpy names two places: {line}"))
+            };
+            let (destination, source) = (place(0), place(1));
+            if function.is_self_copy(destination, source) {
+                self_copies += 1;
+                continue;
+            }
+            assert!(
+                function.is_distinct_copy(destination, source),
+                "-mode {mode}: `main` copies between places that may overlap: {line}"
+            );
+            let locals = function.address_base(function.address_resolved(destination));
+            let from = function.address_base(function.address_resolved(source));
+            if function.is_stack_slot(locals) && function.is_stack_slot(from) {
+                copies_between_locals += 1;
+            }
+        }
+        assert!(self_copies >= 1, "-mode {mode}: `*place = first` is inspected as the exact self-copy");
+        assert!(
+            copies_between_locals >= COPIES_BETWEEN_LOCALS_MIN,
+            "-mode {mode}: `second = first` and `copied = second` are inspected as copies between locals, \
+             {copies_between_locals} found"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------- argument overlap, R-087
+
+const OVERLAP_PROGRAM_HEAD: &str = "scope main;\n\nconst io := scope \"std/io\";\n\n";
+
+/// A program whose `main` makes one call `call` after the locals `locals`, then prints `returned`; the call is on
+/// line `OVERLAP_CALL_LINE`, the declarations `declarations` above `main` taking `OVERLAP_DECLARATION_LINES` lines.
+/// `call` may hold statements after the call, on lines of their own.
+fn overlap_program(declarations: &str, locals: &str, call: &str) -> String {
+    assert_eq!(declarations.lines().count(), OVERLAP_DECLARATION_LINES, "{declarations}");
+    assert_eq!(locals.lines().count(), OVERLAP_LOCAL_LINES, "{locals}");
+    format!(
+        "{OVERLAP_PROGRAM_HEAD}{declarations}\nconst main := fn() {{\n{locals}    {call}\n    \
+         io.print_line(\"returned\");\n}};\n"
+    )
+}
+
+const OVERLAP_DECLARATION_LINES: usize = 5;
+const OVERLAP_LOCAL_LINES: usize = 2;
+/// Head 4 lines, declarations, a blank, the `main` line, the locals, then the call.
+const OVERLAP_CALL_LINE: usize = 4 + OVERLAP_DECLARATION_LINES + 1 + 1 + OVERLAP_LOCAL_LINES + 1;
+
+const TWO_WRITERS: &str =
+    "const write_both := fn(left: *mut u32, right: *mut u32) {\n    *left = 1;\n    *right = 2;\n};\n\n";
+const WRITER_AND_READER: &str =
+    "const write_from := fn(target: *mut u32, source: *u32) {\n    *target = *source;\n    *target = 2;\n};\n\n";
+const WRITER_AND_SLICE_READER: &str = "const sum_into := fn(target: *mut u32, source: Slice(*u32)) {
+    *target = 0;
+    for value in source { *target += *value; }
+};
+
+";
+const TWO_READERS: &str = "const read_both := fn(left: *u32, right: *u32) {
+    io.print_line(f\"{*left}\");
+    io.print_line(f\"{*right}\");
+};
+
+";
+const TWO_SLICES: &str = "const fill_both := fn(low: Slice(*mut u32), high: Slice(*mut u32)) {
+    for value in low { *value = 1; }
+    for value in high { *value = 2; }
+};
+
+";
+const SLICE_AND_READER: &str = "const fill_from := fn(target: Slice(*mut u32), source: *u32) {
+    let read := *source;
+    for value in target { *value = read; }
+};
+
+";
+const SLICE_AND_SLICE_READER: &str = "const copy_into := fn(target: Slice(*mut u32), source: Slice(*u32)) {
+    for value in target { *value = 2; }
+    for value in source { assert *value < 9; }
+};
+
+";
+const HOLDER_AND_TARGET: &str = "const Holder := struct { target: *mut u32; };
+const write_through := fn(holder: *mut Holder, other: *mut u32) {
+    *holder.target = 1;
+    *other = 2;
+};
+";
+const READER_AND_TARGET: &str = "const Reader := struct { target: *u32; };
+const read_through := fn(reader: *Reader, other: *mut u32) {
+    *other = 2;
+    io.print_line(f\"{*reader.target}\");
+};
+";
+
+const ONE_VALUE: &str = "    let mut value: u32 = 7;\n    let mut spare: u32 = 0;\n";
+const FOUR_VALUES: &str = "    let mut values: u32[4] = .{ 1, 2, 3, 4 };\n    let mut spare: u32 = 0;\n";
+const HELD_VALUE: &str = "    let mut value: u32 = 7;\n    let mut holder: Holder = .{ target = &mut value };\n";
+const READ_VALUE: &str = "    let mut value: u32 = 7;\n    let reader: Reader = .{ target = &value };\n";
+
+/// Each call whose writable arguments overlap another argument's bytes: the case, its declarations, locals and call.
+const OVERLAPPING_CALLS: &[(&str, &str, &str, &str)] = &[
+    ("two_writers", TWO_WRITERS, ONE_VALUE, "write_both(&mut value, &mut value);"),
+    ("writer_and_reader", WRITER_AND_READER, ONE_VALUE, "write_from(&mut value, &value);"),
+    ("writer_inside_a_reading_slice", WRITER_AND_SLICE_READER, FOUR_VALUES, "sum_into(&mut values[1], values[0..2]);"),
+    ("slices_sharing_one_element", TWO_SLICES, FOUR_VALUES, "fill_both(values[0..3], values[2..4]);"),
+    ("slice_and_reader_inside", SLICE_AND_READER, FOUR_VALUES, "fill_from(values[0..2], &values[1]);"),
+    (
+        "slice_and_reading_slice_sharing_one_element",
+        SLICE_AND_SLICE_READER,
+        FOUR_VALUES,
+        "copy_into(values[0..2], values[1..3]);",
+    ),
+];
+
+/// Each call whose arguments share no byte: the case, its declarations, locals, call and expected output.
+const DISJOINT_CALLS: &[(&str, &str, &str, &str, &str)] = &[
+    ("two_readers", TWO_READERS, ONE_VALUE, "read_both(&value, &value);", "7\n7\nreturned\n"),
+    ("two_writers_apart", TWO_WRITERS, ONE_VALUE, "write_both(&mut value, &mut spare);", "returned\n"),
+    (
+        "writer_after_a_reading_slice",
+        WRITER_AND_SLICE_READER,
+        FOUR_VALUES,
+        "sum_into(&mut values[2], values[0..2]);",
+        "returned\n",
+    ),
+    ("adjacent_slices", TWO_SLICES, FOUR_VALUES, "fill_both(values[0..2], values[2..4]);", "returned\n"),
+    ("slice_and_reader_outside", SLICE_AND_READER, FOUR_VALUES, "fill_from(values[0..2], &values[2]);", "returned\n"),
+    (
+        "slice_and_adjacent_reading_slice",
+        SLICE_AND_SLICE_READER,
+        FOUR_VALUES,
+        "copy_into(values[0..2], values[2..4]);",
+        "returned\n",
+    ),
+    (
+        "pointer_written_through_a_struct",
+        HOLDER_AND_TARGET,
+        HELD_VALUE,
+        "write_through(&mut holder, &mut value);\n    io.print_line(f\"{value}\");",
+        "2\nreturned\n",
+    ),
+    (
+        "pointer_read_through_a_struct",
+        READER_AND_TARGET,
+        READ_VALUE,
+        "read_through(&reader, &mut value);\n    io.print_line(f\"{value}\");",
+        "2\n2\nreturned\n",
+    ),
+];
+
+#[test]
+fn r087_overlapping_writable_arguments_trap_alias_at_the_call() {
+    for (name, declarations, locals, call) in OVERLAPPING_CALLS {
+        let source = overlap_program(declarations, locals, call);
+        for mode in ["debug", "release"] {
+            let ran = project_run(&format!("overlap_{name}_{mode}"), &source, mode, Checks::On);
+            assert_eq!(ran.exit_code, STATUS_TRAP, "{name} -mode {mode}: {ran:?}");
+            assert_eq!(ran.stdout, "", "{name} -mode {mode}: the call never returns");
+            let line = ran.stderr_first_line();
+            assert!(line.starts_with("trap: alias at "), "{name} -mode {mode}: {line}");
+            assert!(line.contains(&format!("main.nl:{OVERLAP_CALL_LINE}:")), "{name} -mode {mode}: {line}");
+        }
+    }
+}
+
+#[test]
+fn r087_disjoint_byte_ranges_and_memory_reached_through_arguments_never_trap() {
+    for (name, declarations, locals, call, expected) in DISJOINT_CALLS {
+        let source = overlap_program(declarations, locals, call);
+        for mode in ["debug", "release"] {
+            let ran = project_run(&format!("disjoint_{name}_{mode}"), &source, mode, Checks::On);
+            assert_eq!(
+                (ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()),
+                (0, *expected, ""),
+                "{name} -mode {mode}"
+            );
+        }
+    }
+}
+
+/// `both` writes through two checked `*mut` arguments, through a `*mut Holder`'s own field read and through the start
+/// of a checked `Slice(*mut T)`, reads a `*T` one, writes through the pointer the holder keeps, which is no argument's
+/// own, and calls `bump`, which may alias anything; the slice comes last, whatever LLVM parameters it lowers to.
+const ALIAS_SCOPES_PROGRAM: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const Holder := struct {
+    target: *mut u32;
+};
+
+const bump := fn(target: *mut u32) {
+    *target += 1;
+};
+
+const both := fn(left: *mut u32, right: *mut u32, source: *u32, holder: *mut Holder, items: Slice(*mut u32)) {
+    *left = *source;
+    *right = *source;
+    *holder.target = *source;
+    *meta.element(items.start, 1) = *source;
+    bump(left);
+};
+
+const main := fn() {
+    let mut first: u32 = 0;
+    let mut second: u32 = 0;
+    let mut third: u32 = 0;
+    let mut holder: Holder = .{ target = &mut third };
+    let mut values: u32[4] = .{ 1, 2, 3, 4 };
+    let source: u32 = 7;
+    both(&mut first, &mut second, &source, &mut holder, values[0..2]);
+    io.print_line(f\"{first} {second} {third} {values[1]}\");
+};
+";
+const ALIAS_SCOPES_FUNCTION: &str = "main.both";
+
+/// What `both`'s LLVM parameters are, by position: the context, then `left`, `right`, `source` and `holder`, then the
+/// slice.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Argument {
+    Left,
+    Right,
+    Source,
+    Holder,
+    Items,
+}
+
+/// The first LLVM parameter of `both`'s slice.
+const ITEMS_PARAMETER: usize = 5;
+const HOLDER_PARAMETER: usize = 4;
+
+fn argument_at(parameter: usize) -> Option<Argument> {
+    match parameter {
+        0 => None,
+        1 => Some(Argument::Left),
+        2 => Some(Argument::Right),
+        3 => Some(Argument::Source),
+        HOLDER_PARAMETER => Some(Argument::Holder),
+        _ => Some(Argument::Items),
+    }
+}
+
+/// A module's metadata nodes, each id to its operands, `distinct` dropped.
+fn metadata_nodes(module: &DumpedModule) -> BTreeMap<&str, Vec<&str>> {
+    let mut nodes = BTreeMap::new();
+    for line in module.text.lines() {
+        let Some((id, body)) = line.split_once(" = ") else { continue };
+        if !id.starts_with('!') || id.contains(' ') {
+            continue;
+        }
+        let body = body.trim_start_matches("distinct ").trim();
+        let Some(inner) = body.strip_prefix("!{").and_then(|rest| rest.strip_suffix('}')) else { continue };
+        nodes.insert(id, inner.split(", ").collect());
+    }
+    nodes
+}
+
+/// The node an instruction attaches under `kind`, `!alias.scope` or `!noalias`.
+fn attached<'line>(line: &'line str, kind: &str) -> Option<&'line str> {
+    let tokens: Vec<&str> = line_tokens(line).collect();
+    tokens.windows(2).find(|pair| pair[0] == kind).map(|pair| pair[1])
+}
+
+/// Whether a line loads or stores a `u32`, the one element type `both` reads and writes.
+fn is_element_access(line: &str) -> bool {
+    let body = instruction(line);
+    body.starts_with("load i32,") || body.starts_with("store i32 ")
+}
+
+/// The pointer a load or store accesses, its last operand.
+fn accessed<'line>(function: &FunctionText<'_>, line: &'line str) -> Option<&'line str> {
+    function.operands(instruction(line)).last().copied()
+}
+
+/// Whether `pointer` was loaded from the memory the parameter `parameter` points at, as `holder.target` is.
+fn loaded_through(function: &FunctionText<'_>, pointer: &str, parameter: usize) -> bool {
+    let Some(address) = function.definition(pointer).filter(|definition| definition.starts_with("load ")) else {
+        return false;
+    };
+    let Some(address) = function.operands(address).last().copied() else { return false };
+    let base = function.address_resolved(function.address_base(address));
+    function.parameters.get(parameter) == Some(&base)
+}
+
+#[test]
+fn r087_checked_mut_arguments_get_one_scope_each_in_one_domain_and_calls_none() {
+    let cases = [
+        ("debug", Checks::On, true),
+        ("dev", Checks::On, true),
+        ("release", Checks::On, true),
+        ("debug", Checks::OffForExecutable, true),
+        ("debug", Checks::OffForModule, true),
+        ("release", Checks::OffForExecutable, false),
+        ("release", Checks::OffForModule, false),
+    ];
+    for (mode, checks, scoped) in cases {
+        let case = format!("-mode {mode}, checks {checks:?}");
+        let modules =
+            modules_of_project(&format!("alias_scopes_{mode}_{checks:?}"), ALIAS_SCOPES_PROGRAM, mode, checks);
+        let (module, parsed) = function_in(&modules, ALIAS_SCOPES_FUNCTION);
+        let function = FunctionText::of(&parsed);
+        let scope_free = |line: &str| attached(line, "!alias.scope").is_none() && attached(line, "!noalias").is_none();
+        for line in function.lines().filter(|line| line.contains("call ")) {
+            assert!(scope_free(line), "{case}: a call carries no scope: {line}");
+        }
+        let held: Vec<&str> = function
+            .lines()
+            .filter(|line| is_element_access(line))
+            .filter(|line| {
+                accessed(&function, line).is_some_and(|pointer| loaded_through(&function, pointer, HOLDER_PARAMETER))
+            })
+            .collect();
+        assert!(!held.is_empty(), "{case}: `both` writes through `holder.target`");
+        for line in &held {
+            assert!(scope_free(line), "{case}: memory reached through an argument carries no scope: {line}");
+        }
+        if !scoped {
+            for line in function.lines() {
+                assert!(scope_free(line), "{case}: no check is compiled in, so no scope is stated: {line}");
+            }
+            continue;
+        }
+        let nodes = metadata_nodes(module);
+        let list = |id: &str| -> Vec<&str> {
+            let mut operands = nodes.get(id).unwrap_or_else(|| panic!("{case}: no node {id}")).clone();
+            operands.sort_unstable();
+            operands
+        };
+        let mut scopes: BTreeMap<Argument, (Vec<&str>, Vec<&str>)> = BTreeMap::new();
+        for line in function.lines() {
+            let Some(pointer) = accessed(&function, line) else { continue };
+            let Some(argument) =
+                function.pointer_origin(pointer, ITEMS_PARAMETER, DERIVATION_DEPTH_MAX).and_then(argument_at)
+            else {
+                continue;
+            };
+            let holder_field = argument == Argument::Holder && instruction(line).starts_with("load ptr,");
+            if !(is_element_access(line) || holder_field) {
+                continue;
+            }
+            if argument == Argument::Source {
+                assert!(attached(line, "!alias.scope").is_none(), "{case}: a `*T` argument gets no scope: {line}");
+                continue;
+            }
+            let scope = attached(line, "!alias.scope").unwrap_or_else(|| panic!("{case}: no scope: {line}"));
+            let others = attached(line, "!noalias").unwrap_or_else(|| panic!("{case}: no noalias: {line}"));
+            let pair = (list(scope), list(others));
+            let first = scopes.entry(argument).or_insert_with(|| pair.clone());
+            assert_eq!(*first, pair, "{case}: every access through `{argument:?}` carries one scope: {line}");
+        }
+        let writable = [Argument::Left, Argument::Right, Argument::Holder, Argument::Items];
+        for argument in writable {
+            let (scope, _) = scopes.get(&argument).unwrap_or_else(|| panic!("{case}: no access through {argument:?}"));
+            assert_eq!(scope.len(), 1, "{case}: an access through {argument:?} carries its argument's one scope");
+        }
+        let scope_of = |argument: Argument| scopes[&argument].0[0];
+        let distinct: BTreeSet<&str> = writable.iter().map(|argument| scope_of(*argument)).collect();
+        assert_eq!(distinct.len(), writable.len(), "{case}: a scope per `*mut T` and `Slice(*mut T)` argument");
+        for argument in writable {
+            let mut expected: Vec<&str> =
+                writable.iter().filter(|other| **other != argument).map(|other| scope_of(*other)).collect();
+            expected.sort_unstable();
+            assert_eq!(scopes[&argument].1, expected, "{case}: {argument:?}'s accesses name the others' scopes");
+        }
+        let domain = |scope: &str| -> String {
+            let node = nodes.get(scope).unwrap_or_else(|| panic!("{case}: no node {scope}"));
+            node.get(1).map(|domain| (*domain).to_owned()).unwrap_or_else(|| panic!("{case}: {scope} names no domain"))
+        };
+        let domains: BTreeSet<String> = writable.iter().map(|argument| domain(scope_of(*argument))).collect();
+        assert_eq!(domains.len(), 1, "{case}: one alias domain per function: {domains:?}");
+    }
+}
+
+#[test]
+fn r087_no_module_puts_an_unaliased_pointer_attribute_on_a_nya_function() {
+    let mut paths = example_paths();
+    let platform = Platform::real();
+    for checks in [Checks::On, Checks::OffForExecutable, Checks::OffForModule] {
+        paths.push(checks_project_write(
+            &platform,
+            &format!("alias_attributes_{checks:?}"),
+            ALIAS_SCOPES_PROGRAM,
+            checks,
+        ));
+    }
+    for path in &paths {
+        for (mode, _) in MODE_LEVELS {
+            for module in modules_handed(path, mode) {
+                if let Some((token, line)) = forbidden_token(&module, UNALIASED_ATTRIBUTES) {
+                    panic!("{path} -mode {mode}: the module of `{}` carries `{token}`: {line}", module.file);
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------- checks = .off, R-121
+
+/// One trap kind's case: the kind, whether `checks = .off` removes it, declarations above `failing` and its body,
+/// which traps on `count` = 5.
+const TRAP_CASES: &[(&str, bool, &str, &str)] = &[
+    ("assert", true, "", "    assert count < 3;\n"),
+    ("predicate", true, "const bounded := fn(count: u32)\nrequires count < 3\n{\n};\n\n", "    bounded(count);\n"),
+    (
+        "alias",
+        true,
+        "const write_both := fn(left: *mut u32, right: *mut u32) {\n    *left = 1;\n    *right = 2;\n};\n\n",
+        "    let mut value: u32 = count;\n    write_both(&mut value, &mut value);\n",
+    ),
+    (
+        "limit",
+        true,
+        "const deep := fn(remaining: u32)
+limit depth 1
+{
+    if remaining > 0 {
+        deep(remaining - 1);
+    }
+};
+
+",
+        "    deep(count);\n",
+    ),
+    ("uninitialized", true, UNWRITTEN_DECLARATIONS, UNWRITTEN_BODY),
+    ("predicate", false, "const Small := distinct u32 requires value < 3;\n\n", "    let small := Small.(count);\n"),
+    ("tag", false, "@niche(0)\nconst Slot := distinct u32;\n\n", "    let slot := Slot.(count - 5);\n"),
+    (
+        "bounds",
+        false,
+        "",
+        "    let values: u32[3] = .{ 1, 2, 3 };\n    let value := values[count];\n    io.print_line(f\"{value}\");\n",
+    ),
+    ("overflow", false, "", "    let product := count * 1000000000;\n    io.print_line(f\"{product}\");\n"),
+    ("shift", false, "", "    let shifted := count << (count * 8);\n    io.print_line(f\"{shifted}\");\n"),
+    ("division", false, "", "    let quotient := 10 / (count - 5);\n    io.print_line(f\"{quotient}\");\n"),
+];
+
+/// `unwritten` reads a slot `push_uninitialized` gave, R-328, before anything wrote it: `meta.storage`, R-277.
+const UNWRITTEN_DECLARATIONS: &str = "const arena := scope \"std/arena\";
+
+const unwritten := fn(count: u32) -> Result(u32, arena.OutOfMemory) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 4096 })!;
+    defer memory.destroy();
+    let slots := memory.push_uninitialized(u32, 4)!;
+    return slots[count - 2];
+};
+
+";
+/// Compares the read with a value, so the output does not hang on the fixed value a frozen read yields.
+const UNWRITTEN_BODY: &str = "    if unwritten(count).or(0) == 4000000000 {\n        io.print_line(\"read\");\n    }\n";
+const UNWRITTEN_FUNCTION: &str = "main.unwritten";
+/// The arena function whose slots `unwritten` reads.
+const UNINITIALIZED_PUSH: &str = "push_uninitialized";
+
+fn trap_program(declarations: &str, body: &str) -> String {
+    format!(
+        "scope main;\n\nconst io := scope \"std/io\";\n\n{declarations}const failing := fn(count: u32) {{\n{body}}};\n\
+         \nconst main := fn() {{\n    failing(5);\n    io.print_line(\"passed\");\n}};\n"
+    )
+}
+
+#[test]
+fn r121_checks_off_removes_only_its_listed_kinds_and_only_outside_debug() {
+    let runs = [
+        ("release", Checks::On),
+        ("debug", Checks::OffForExecutable),
+        ("debug", Checks::OffForModule),
+        ("dev", Checks::OffForExecutable),
+        ("dev", Checks::OffForModule),
+        ("release", Checks::OffForExecutable),
+        ("release", Checks::OffForModule),
+    ];
+    for (index, (kind, removable, declarations, body)) in TRAP_CASES.iter().enumerate() {
+        let source = trap_program(declarations, body);
+        for (mode, checks) in runs {
+            let removed = *removable && checks.is_off() && mode != "debug";
+            let name = format!("trap_{index}_{kind}_{mode}_{checks:?}");
+            let ran = project_run(&name, &source, mode, checks);
+            if removed {
+                assert_eq!((ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()), (0, "passed\n", ""), "{name}");
+            } else {
+                assert_eq!(ran.exit_code, STATUS_TRAP, "{name}: {ran:?}");
+                assert_eq!(ran.stdout, "", "{name}: the trap ends the run before `passed`");
+                let line = ran.stderr_first_line();
+                assert!(line.starts_with(&format!("trap: {kind} at ")), "{name}: {line}");
+                assert!(line.contains("main.nl:"), "{name}: the trap names its site: {line}");
+            }
+        }
+    }
+}
+
+/// A program meeting every check it holds: an `assert`, clauses, a distinct type's predicate, checked indexes,
+/// arithmetic and calls with disjoint writable arguments.
+const PASSING_PROGRAM: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const Small := distinct u32 requires value < 100;
+
+const scaled := fn(value: u32, factor: u32) -> u32
+requires factor > 0 and factor < 10
+{
+    assert value < 1000;
+    return value * factor;
+};
+
+const both := fn(left: *mut u32, right: *mut u32, source: *u32) {
+    *left = *source + 1;
+    *right = *source + 2;
+};
+
+const halves := fn(low: Slice(*mut u32), high: Slice(*mut u32)) {
+    for value in low {
+        *value += 10;
+    }
+    for value in high {
+        *value += 20;
+    }
+};
+
+const main := fn() {
+    let mut values: u32[4] = .{ 1, 2, 3, 4 };
+    halves(values[0..2], values[2..4]);
+    let mut first: u32 = 0;
+    let mut second: u32 = 0;
+    let source: u32 = values[3];
+    both(&mut first, &mut second, &source);
+    let small := Small.(values[0]);
+    io.print_line(f\"{values[0]} {values[1]} {values[2]} {values[3]}\");
+    io.print_line(f\"{first} {second}\");
+    io.print_line(f\"{scaled(values[1], 3)}\");
+};
+";
+const PASSING_OUTPUT: &str = "11 12 23 24\n25 26\n36\n";
+
+#[test]
+fn r121_checks_on_and_off_give_equal_output_on_inputs_that_pass_every_check() {
+    let runs = [
+        ("debug", Checks::On),
+        ("release", Checks::On),
+        ("dev", Checks::OffForExecutable),
+        ("release", Checks::OffForExecutable),
+        ("release", Checks::OffForModule),
+        ("profile", Checks::OffForExecutable),
+    ];
+    for (mode, checks) in runs {
+        let name = format!("passing_{mode}_{checks:?}");
+        let ran = project_run(&name, PASSING_PROGRAM, mode, checks);
+        assert_eq!((ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()), (0, PASSING_OUTPUT, ""), "{name}");
+    }
+}
+
+/// `checked_only` holds only checks `checks = .off` removes, and no arithmetic, so with them gone its body is
+/// straight-line code.
+const REMOVABLE_ONLY_PROGRAM: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const checked_only := fn(value: u32, bound: u32)
+requires value < bound
+{
+    assert value != bound;
+};
+
+const main := fn() {
+    checked_only(1, 2);
+    io.print_line(\"passed\");
+};
+";
+const REMOVABLE_ONLY_FUNCTION: &str = "main.checked_only";
+
+fn has_branch(function: &FunctionText<'_>) -> bool {
+    function.lines().any(|line| line.starts_with("br i1 "))
+}
+
+/// Whether the read of `slots` in `unwritten` loads through a `freeze`, R-277: in `unwritten` itself, at an address
+/// derived from what `push_uninitialized` gave, or in the function `unwritten` hands `slots` to for the read, at an
+/// address derived from that parameter.
+fn storage_read_frozen(modules: &[DumpedModule]) -> bool {
+    let (_, parsed) = function_in(modules, UNWRITTEN_FUNCTION);
+    let unwritten = FunctionText::of(&parsed);
+    let from_slots = |value: &str| unwritten.derives_from_call(value, |callee| callee.contains(UNINITIALIZED_PUSH));
+    if unwritten.frozen_load_addresses().into_iter().any(from_slots) {
+        return true;
+    }
+    let parsed_modules: Vec<Vec<Function>> = modules.iter().map(module_functions).collect();
+    unwritten.calls().filter(|(call, _)| !call.callee.contains(UNINITIALIZED_PUSH)).any(|(call, _)| {
+        let handed: Vec<usize> = call
+            .arguments
+            .iter()
+            .enumerate()
+            .filter(|(_, argument)| names_in(argument).last().is_some_and(|value| from_slots(value)))
+            .map(|(index, _)| index)
+            .collect();
+        parsed_modules.iter().flatten().filter(|callee| callee.name == call.callee).any(|callee| {
+            let callee = FunctionText::of(callee);
+            callee.frozen_load_addresses().into_iter().any(|address| {
+                let sources = callee.sources(address);
+                handed.iter().any(|index| callee.parameters.get(*index).is_some_and(|value| sources.contains(value)))
+            })
+        })
+    })
+}
+
+#[test]
+fn r121_a_removed_check_is_gone_never_an_assumption() {
+    for (mode, checks) in [
+        ("release", Checks::On),
+        ("dev", Checks::On),
+        ("debug", Checks::OffForExecutable),
+        ("debug", Checks::OffForModule),
+    ] {
+        let modules = modules_of_project(&format!("removable_{mode}_{checks:?}"), REMOVABLE_ONLY_PROGRAM, mode, checks);
+        let (_, parsed) = function_in(&modules, REMOVABLE_ONLY_FUNCTION);
+        assert!(has_branch(&FunctionText::of(&parsed)), "-mode {mode}, checks {checks:?}: the checks are compiled in");
+    }
+    for mode in ["dev", "release", "profile"] {
+        for checks in CHECKS_OFF {
+            let case = format!("-mode {mode}, checks {checks:?}");
+            let modules =
+                modules_of_project(&format!("removable_{mode}_{checks:?}"), REMOVABLE_ONLY_PROGRAM, mode, checks);
+            for module in &modules {
+                if let Some((_, line)) = forbidden_token(module, &["llvm.assume"]) {
+                    panic!("{case}: the module of `{}` assumes: {line}", module.file);
+                }
+            }
+            let (_, parsed) = function_in(&modules, REMOVABLE_ONLY_FUNCTION);
+            let function = FunctionText::of(&parsed);
+            let lines: Vec<&str> = function.lines().collect();
+            assert!(!has_branch(&function), "{case}: the removed checks leave no branch: {lines:?}");
+            assert!(
+                !lines.iter().any(|line| line.starts_with("unreachable")),
+                "{case}: no `unreachable` stands for a removed check: {lines:?}"
+            );
+            let source = trap_program(UNWRITTEN_DECLARATIONS, UNWRITTEN_BODY);
+            let modules = modules_of_project(&format!("unwritten_{mode}_{checks:?}"), &source, mode, checks);
+            assert!(storage_read_frozen(&modules), "{case}: the read of `slots` in `unwritten` freezes, R-277");
+        }
+    }
 }

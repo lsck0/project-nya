@@ -1,7 +1,8 @@
 //! The lexer and the parser through their public entries, R-122, R-262, R-106, R-269, R-270, R-027, and the missing
 //! scope line it reports, N0001; through `nya check`, the lexical structure and the scope line, R-122, R-262, R-238,
 //! and the parser's rule that declarations and statements end with `;` unless a block ends them, R-027; the fixity
-//! spacing decides, R-257, through programs built and run and `nya check`.
+//! spacing decides, R-257, through programs built and run and `nya check`; where a braceless function literal may
+//! stand, R-219.
 
 use std::path::Path;
 
@@ -12,8 +13,8 @@ use harness::sim::Seed;
 
 use crate::check::{
     BODY_EXPRESSION_COLUMN, GEOMETRY_FIELDS, GEOMETRY_PATH, ProgramRun, check_one_error, check_path, check_run,
-    diagnostic_edits, edits_apply, function_source, platform_with_std, primary_positions, primary_span, program_run,
-    report_program,
+    diagnostic_edits, edits_apply, function_source, platform_with_std, primary_positions, primary_site, primary_span,
+    program_run, report_program, with_main,
 };
 
 const HELLO: &[u8] =
@@ -1169,4 +1170,63 @@ fn parse_reports_touching_form_operands_and_empty_list_items() {
         assert_eq!(print(&tree, source).as_deref(), Ok(source));
     }
     assert!(parse(b"scope main;\nf a 'c';\n", FileId(0), "main").diagnostics.is_empty(), "spaced, `a` is a word");
+}
+
+/// A free `>>-` over a step, a call taking a step first, a function returning one, and a file-scope braceless step
+/// with its types stated, lines 1 to 16, then `main` from line 18.
+const LITERAL_PLACES: &[&str] = &[
+    "scope main;",
+    "",
+    "@precedence(.add)",
+    "const (_ >>- _) := fn(value: u32, step: fn(value: u32) -> u32) -> u32 {",
+    "    return step(value);",
+    "};",
+    "",
+    "const combine := fn(step: fn(value: u32) -> u32, value: u32) -> u32 {",
+    "    return step(value);",
+    "};",
+    "",
+    "const twice := fn() -> fn(value: u32) -> u32 {",
+    "    return fn(value) value * 2;",
+    "};",
+    "",
+    "const increment := fn(value: u32) value + 1;",
+];
+
+#[test]
+fn r219_braceless_literal_stands_only_as_argument_assigned_value_or_return() {
+    let platform = platform_with_std(Seed(0));
+    let placed = with_main(
+        LITERAL_PLACES,
+        &[
+            "    let next := combine(fn(value) value + 1, 4);",
+            "    let step: fn(value: u32) -> u32 = fn(value) value + 1;",
+            "    let piped := 3 >>- (fn(value) value + 1);",
+            "    let braced := 3 >>- fn(value) { return value + 1; };",
+            "    let doubled := combine(twice(), 4);",
+            "    let inc := fn(value: u32) value + 1;",
+            "    let incremented: u32 = increment(inc(4));",
+        ],
+    );
+    let (_, code, diagnostics) = check_run(&platform, placed.as_bytes());
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "argument, `=`, `:=` in a body and at file scope, `return`, parenthesised, braced: {diagnostics:?}"
+    );
+    let operand = with_main(LITERAL_PLACES, &["    let piped := 3 >>- fn(value) value + 1;"]);
+    let (_, code, diagnostics) = check_run(&platform, operand.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "a bare operand literal is parenthesised: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (19, 24, "fn(value) value + 1"), "the error is at the literal");
+    let arrow = with_main(LITERAL_PLACES, &["    let next := combine(fn(value: u32) -> u32 value + 1, 4);"]);
+    let (_, code, diagnostics) = check_run(&platform, arrow.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "`->` never meets a bare body: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (19, 47, "value"), "the error is at the bare body after `-> u32`");
+    let unreturned = with_main(LITERAL_PLACES, &["    let next := combine(fn(value) { value + 1 }, 4);"]);
+    let (_, code, diagnostics) = check_run(&platform, unreturned.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "a braced body ends in `return`: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (19, 35, "{ value + 1 }"), "the error is at the braced body");
 }

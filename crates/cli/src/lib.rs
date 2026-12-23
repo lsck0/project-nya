@@ -120,6 +120,22 @@ pub fn mcp_serve(_input: &mut dyn std::io::BufRead, _platform: &Platform) -> u8 
     harness::not_supported("P5")
 }
 
+/// Runs a command line that builds, as `run` does, and returns its exit code with every LLVM module after its passes,
+/// in the order written, so a test compares the code two forms of one loop compile to, R-194, R-217.
+pub fn run_keeping_optimized_modules(_arguments: &[String], _platform: &Platform) -> (u8, Vec<OptimizedModule>) {
+    harness::not_supported("P6")
+}
+
+/// One LLVM module of a build as LLVM's passes left it, the code written to its object.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OptimizedModule {
+    pub name: String,
+    /// The optimization level the build's mode ran the module's passes at: 0, 1 or 2.
+    pub level: u8,
+    /// The module's LLVM IR, printed after its last pass.
+    pub text: String,
+}
+
 /// What a command ended with: its exit code and the counts its summary names.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Outcome {

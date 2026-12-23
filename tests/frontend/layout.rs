@@ -8,6 +8,10 @@
 //! `write`, so the test reads the offsets, strides and niches the executable uses, and the addresses `std/arena`'s
 //! pushes give; a constant's bytes come from the compile time interpreter's serializer, R-070, and equal the bytes the
 //! executable builds at run time. Padding has no value, so only field bytes are compared.
+//!
+//! Type layouts, R-211, R-213, R-037, R-239: the sizes of packed booleans, of union tags and enum backing integers,
+//! read through `meta.size_of` in a built program, and the tag numbers a nominal and an anonymous union's values
+//! carry, written to standard output through C's `write`.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -15,7 +19,10 @@ use std::path::Path;
 use fuzz::differential::constant_interpret;
 use harness::sim::{Platform, Seed};
 
-use super::check::{assert_bytes, no_diagnostic, one_error_at, platform_with_std, program_built_run};
+use super::check::{
+    algebraic_build_run, algebraic_reports, assert_bytes, no_diagnostic, one_error_at, platform_with_std,
+    program_built_run,
+};
 use super::meta::{assert_one_error_on_needle, check_lines};
 
 const OPTIONAL_SIZES: &str = "\
@@ -720,4 +727,255 @@ fn r330_anonymous_union_then_its_trace_padded_to_the_largest_alignment() {
     assert_eq!(size, (trace_offset + trace_size).next_multiple_of(alignment), "the trace after the payload area");
     assert_bytes(bytes, 32, &[1], "the tag of `wide`, numbered in sorted name order after `small`");
     assert_bytes(bytes, 36, b"ABCD", "the payload area at the largest payload alignment");
+}
+
+// ------------------------------------------------------------------------- P6's union tags and packed booleans
+
+/// `count` names `<prefix>0;` to `<prefix><count - 1>;`, each on its own line, the variants or values of a
+/// generated union or enum.
+fn names_listed(prefix: &str, count: usize) -> String {
+    (0..count).map(|index| format!("    {prefix}{index};\n")).collect()
+}
+
+#[test]
+fn r239_b1_fields_and_arrays_pack_into_bits() {
+    let switches: String = (0..32).map(|index| format!("    switch_{index}: b1;\n")).collect();
+    let source = format!(
+        r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {{
+    if holds {{
+        io.print_line(label);
+    }} else {{
+        io.print_line("wrong");
+    }}
+}};
+
+const Panel := struct {{
+{switches}}};
+
+const Tile := struct {{
+    visible: b1;
+    solid: b1;
+    selected: b1;
+    height: u8;
+}};
+
+const main := fn() {{
+    report(meta.size_of(Panel) == 4, "thirty two b1 fields are four bytes");
+    report(meta.size_of(Tile) == 2, "three b1 fields share one byte beside a u8");
+    report(meta.size_of(b1[64]) == 8, "b1[64] packs into eight bytes");
+    report(meta.size_of(b1[8]) == 1, "b1[8] packs into one byte");
+}};
+"#
+    );
+    algebraic_reports(
+        "r239_packing",
+        &source,
+        &[
+            "thirty two b1 fields are four bytes",
+            "three b1 fields share one byte beside a u8",
+            "b1[64] packs into eight bytes",
+            "b1[8] packs into one byte",
+        ],
+    );
+}
+
+#[test]
+fn r211_union_tag_is_stated_or_the_smallest_integer_that_fits() {
+    let full = names_listed("variant_", 256);
+    let over = names_listed("variant_", 257);
+    let source = format!(
+        r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {{
+    if holds {{
+        io.print_line(label);
+    }} else {{
+        io.print_line("wrong");
+    }}
+}};
+
+const Small := union {{
+    first;
+    second;
+    third;
+}};
+
+const Stated := union u16 {{
+    first;
+    second;
+}};
+
+const Wide := union u32 {{
+    first;
+    second;
+}};
+
+const Full := union {{
+{full}}};
+
+const Over := union {{
+{over}}};
+
+const main := fn() {{
+    report(meta.size_of(Small) == 1, "three variants take a u8 tag");
+    report(meta.size_of(Stated) == 2, "union u16 states a u16 tag");
+    report(meta.size_of(Wide) == 4, "union u32 states a u32 tag");
+    report(meta.size_of(Full) == 1, "256 variants still fit a u8 tag");
+    report(meta.size_of(Over) == 2, "257 variants take a u16 tag");
+}};
+"#
+    );
+    algebraic_reports(
+        "r211_tags",
+        &source,
+        &[
+            "three variants take a u8 tag",
+            "union u16 states a u16 tag",
+            "union u32 states a u32 tag",
+            "256 variants still fit a u8 tag",
+            "257 variants take a u16 tag",
+        ],
+    );
+}
+
+#[test]
+fn r037_enum_backing_is_stated_or_the_smallest_unsigned_that_holds_its_values() {
+    let full = names_listed("value_", 256);
+    let over = names_listed("value_", 257);
+    let source = format!(
+        r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const report := fn(holds: b8, label: String) {{
+    if holds {{
+        io.print_line(label);
+    }} else {{
+        io.print_line("wrong");
+    }}
+}};
+
+const Small := enum {{
+    first;
+    second;
+    third;
+}};
+
+const Stated := enum u16 {{
+    first;
+    second;
+}};
+
+const Full := enum {{
+{full}}};
+
+const Over := enum {{
+{over}}};
+
+const Sparse := enum {{
+    low;
+    high = 300;
+}};
+
+const Large := enum {{
+    huge = 65536;
+}};
+
+const Offset := enum s8 {{
+    below = -1;
+    level;
+}};
+
+const main := fn() {{
+    report(meta.size_of(Small) == 1, "three values take a u8");
+    report(meta.size_of(Stated) == 2, "enum u16 states its integer");
+    report(meta.size_of(Full) == 1, "values 0 to 255 fit a u8");
+    report(meta.size_of(Over) == 2, "the value 256 takes a u16");
+    report(meta.size_of(Sparse) == 2, "the value 300 takes a u16");
+    report(meta.size_of(Large) == 4, "the value 65536 takes a u32");
+    report(meta.size_of(Offset) == 1, "enum s8 states a signed integer");
+}};
+"#
+    );
+    algebraic_reports(
+        "r037_backing",
+        &source,
+        &[
+            "three values take a u8",
+            "enum u16 states its integer",
+            "values 0 to 255 fit a u8",
+            "the value 256 takes a u16",
+            "the value 300 takes a u16",
+            "the value 65536 takes a u32",
+            "enum s8 states a signed integer",
+        ],
+    );
+}
+
+#[test]
+fn r037_nominal_union_tags_number_in_declaration_order() {
+    let source = r#"scope main;
+
+const Turn := union {
+    gamma;
+    alpha;
+    beta;
+};
+
+@c_import(.{ library = "c", symbol = "write" })
+const turn_write: fn(descriptor: s32, value: *Turn, count: u64) -> s64;
+
+const main := fn() {
+    let first: Turn = .gamma;
+    let second: Turn = .alpha;
+    let third: Turn = .beta;
+    turn_write(1, &first, 1);
+    turn_write(1, &second, 1);
+    turn_write(1, &third, 1);
+};
+"#;
+    let output = algebraic_build_run("r037_nominal_tags", source);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, [0, 1, 2], "gamma, alpha and beta are tags 0, 1 and 2, as declared");
+}
+
+#[test]
+fn r213_anonymous_union_tags_number_in_sorted_name_order() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+@c_import(.{ library = "c", symbol = "write" })
+const letter_write: fn(descriptor: s32, value: *union { gamma; alpha; beta; }, count: u64) -> s64;
+
+const main := fn() {
+    let size := meta.size_of(union { gamma; alpha; beta; });
+    let first: union { gamma; alpha; beta; } = .gamma;
+    let second: union { gamma; alpha; beta; } = .alpha;
+    let third: union { gamma; alpha; beta; } = .beta;
+    letter_write(1, &first, size);
+    letter_write(1, &second, size);
+    letter_write(1, &third, size);
+};
+"#;
+    let output = algebraic_build_run("r213_anonymous_tags", source);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout.len() % 3, 0, "three values of one size: {:?}", output.stdout);
+    let size = output.stdout.len() / 3;
+    let tags = (output.stdout[size], output.stdout[2 * size], output.stdout[0]);
+    assert_eq!(
+        tags,
+        (0, 1, 2),
+        "the tag, at offset 0 by R-330, numbers alpha, beta and gamma 0, 1 and 2, sorted by name: {:?}",
+        output.stdout
+    );
 }

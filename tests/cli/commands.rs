@@ -3335,3 +3335,499 @@ fn r324_skill_command_table_is_generated_from_the_cli_table() {
     }
     assert!(rows.iter().all(|row| !row.summary.is_empty()), "every row says what it does");
 }
+// ------------------------------------------------------------------------- P6's gate: containers and iteration
+
+/// Where P6's container and iteration gate writes the programs `nya run` takes, under the build's own directory.
+const CONTAINER_PROGRAM_DIRECTORY: &str = "target/cli_tests/containers";
+
+/// What one `nya <command> <program> -format json` gave on the real platform: the exit code, the program's standard
+/// output and standard error from its `output` events, and the diagnostics, R-336.
+struct ContainerRun {
+    code: u8,
+    stdout: String,
+    stderr: String,
+    diagnostics: Vec<serde_json::Value>,
+}
+
+/// Writes `source` as `CONTAINER_PROGRAM_DIRECTORY/<name>/main.nl` and runs `nya <command>` over it on the real
+/// platform with the console captured.
+fn container_program(command: &str, name: &str, source: &str) -> ContainerRun {
+    let path = Path::new(CONTAINER_PROGRAM_DIRECTORY).join(name).join("main.nl");
+    RealFileSystem::new().write(&path, source.as_bytes()).expect("the program writes");
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let path_text = path.to_string_lossy().into_owned();
+    let code = cli::run(&arguments(&[command, &path_text, "-format", "json"]), &platform);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    let stream = |name: &str| -> String {
+        events
+            .iter()
+            .filter(|event| event["event"] == "output" && event["stream"] == name)
+            .filter_map(|event| event["text"].as_str())
+            .collect()
+    };
+    let diagnostics = events.iter().filter(|event| event["event"] == "diagnostic").cloned().collect();
+    ContainerRun { code, stdout: stream("stdout"), stderr: stream("stderr"), diagnostics }
+}
+
+const INDEX_FAMILIES: &str = r#"scope main;
+
+const .{ io } := scope "std";
+
+const Scores := struct {
+    names: String[4] = .{};
+    values: u32[4] = .{};
+    count: u64 = 0;
+};
+
+const Scores.(_[_]) := fn(scores: *Scores, name: String) -> ?u32 {
+    for index in 0..scores.count {
+        if scores.names[index] == name {
+            return scores.values[index];
+        }
+    }
+    return .none;
+};
+
+const Scores.(_[_] = _) := fn(scores: *mut Scores, name: String, value: u32) {
+    for index in 0..scores.count {
+        if scores.names[index] == name {
+            scores.values[index] = value;
+            return;
+        }
+    }
+    scores.names[scores.count] = name;
+    scores.values[scores.count] = value;
+    scores.count += 1;
+};
+
+const Board := struct {
+    cells: u32[4] = .{};
+};
+
+const Board.(_[_]) := fn(board: *Board, index: u64) -> *u32 {
+    return &board.cells[index];
+};
+
+const Board.(_[_]) := fn(board: *mut Board, index: u64) -> *mut u32 {
+    return &mut board.cells[index];
+};
+
+const Shelf := struct {
+    rows: Scores[2] = .{};
+};
+
+const Shelf.(_[_]) := fn(shelf: *Shelf, row: u64) -> *Scores {
+    return &shelf.rows[row];
+};
+
+const Shelf.(_[_]) := fn(shelf: *mut Shelf, row: u64) -> *mut Scores {
+    return &mut shelf.rows[row];
+};
+
+const main := fn() {
+    let mut scores: Scores = .{};
+    scores["ada"] = 3;
+    scores["bob"] = 5;
+    scores["ada"] = 7;
+    if let .some(score) := scores["ada"] {
+        io.print_line(f"ada {score}");
+    }
+    if let .some(score) := scores["bob"] {
+        io.print_line(f"bob {score}");
+    }
+    if scores["eve"] is .none {
+        io.print_line("eve none");
+    }
+    io.print_line(f"count {scores.count}");
+    let mut board: Board = .{};
+    board[2] = 9;
+    io.print_line(f"board {board[2]} {board[1]}");
+    let mut shelf: Shelf = .{};
+    shelf[1]["cat"] = 4;
+    if let .some(score) := shelf[1]["cat"] {
+        io.print_line(f"shelf cat {score}");
+    }
+    if shelf[0]["cat"] is .none {
+        io.print_line("shelf row 0 none");
+    }
+};
+"#;
+
+const INDEX_FAMILIES_OUTPUT: &str = "ada 7\nbob 5\neve none\ncount 2\nboard 9 0\nshelf cat 4\nshelf row 0 none\n";
+
+#[test]
+fn r193_index_assignment_calls_the_family_operator_or_writes_through_the_writing_index() {
+    let run = container_program("run", "r193_index_families", INDEX_FAMILIES);
+    assert_eq!(run.code, 0, "the program runs: {:?} {}", run.diagnostics, run.stderr);
+    assert_eq!(run.stdout, INDEX_FAMILIES_OUTPUT, "`(_[_] = _)` inserts and overwrites, `(_[_])` returns `?u32`");
+}
+
+const WALKS: &str = r#"scope main;
+
+const .{ io, iter } := scope "std";
+
+const Countdown := struct {
+    left: u32;
+};
+
+const Countdown.next := fn(state: *mut Countdown) -> ?u32 {
+    if state.left == 0 {
+        return .none;
+    }
+    state.left -= 1;
+    return state.left;
+};
+
+const Node := struct {
+    value: u32;
+    left: ?*Node = .none;
+    right: ?*Node = .none;
+};
+
+const NodeWalk := struct {
+    pending: (?*Node)[8] = .{};
+    count: u64 = 0;
+};
+
+const Node.walk := fn(root: *Node) -> NodeWalk {
+    let mut walk: NodeWalk = .{ count = 1 };
+    walk.pending[0] = root;
+    return walk;
+};
+
+const NodeWalk.next := fn(walk: *mut NodeWalk) -> ?*Node {
+    if walk.count == 0 {
+        return .none;
+    }
+    walk.count -= 1;
+    let .some(node) := walk.pending[walk.count] else {
+        return .none;
+    };
+    if let .some(right) := node.right {
+        walk.pending[walk.count] = right;
+        walk.count += 1;
+    }
+    if let .some(left) := node.left {
+        walk.pending[walk.count] = left;
+        walk.count += 1;
+    }
+    return node;
+};
+
+const u32.walk := fn(count: u32) -> Range(u32) {
+    return 0..count;
+};
+
+const main := fn() {
+    let countdown: Countdown = .{ left = 3 };
+    for value in countdown {
+        io.print_line(f"countdown {value}");
+    }
+    let even_sum := Countdown.{ left = 5 } |> iter.filter(fn(value) value % 2 == 0) |> iter.sum();
+    io.print_line(f"countdown even sum {even_sum}");
+    let leaf_left: Node = .{ value = 4 };
+    let leaf_right: Node = .{ value = 5 };
+    let branch: Node = .{ value = 2, left = &leaf_left, right = &leaf_right };
+    let leaf: Node = .{ value = 3 };
+    let root: Node = .{ value = 1, left = &branch, right = &leaf };
+    for node in root {
+        io.print_line(f"node {node.value}");
+    }
+    let node_count := root.walk() |> iter.count();
+    io.print_line(f"tree count {node_count}");
+    let three: u32 = 3;
+    for index in three {
+        io.print_line(f"attached walk {index}");
+    }
+    let mut values: u32[3] = .{ 1, 2, 3 };
+    for value in &mut values {
+        *value *= 2;
+    }
+    for value in values {
+        let number: u32 = value;
+        io.print_line(f"doubled {number}");
+    }
+    for value in values[..] {
+        let number: u32 = value;
+        io.print_line(f"slice {number}");
+    }
+    let range_count := (0..4) |> iter.count();
+    let slice_count := values[..] |> iter.count();
+    let array_count := values |> iter.count();
+    let text_count := "nya" |> iter.count();
+    io.print_line(f"counts {range_count} {slice_count} {array_count} {text_count}");
+};
+"#;
+
+const WALKS_OUTPUT: &str = "countdown 2\ncountdown 1\ncountdown 0\ncountdown even sum 6\nnode 1\nnode 2\nnode 4\nnode 5\n\
+node 3\ntree count 5\nattached walk 0\nattached walk 1\nattached walk 2\ndoubled 2\ndoubled 4\ndoubled 6\n\
+slice 2\nslice 4\nslice 6\ncounts 4 3 3 3\n";
+
+#[test]
+fn r194_for_calls_walk_then_next_until_none_over_any_iterator() {
+    let run = container_program("run", "r194_walks", WALKS);
+    assert_eq!(run.code, 0, "the program runs: {:?} {}", run.diagnostics, run.stderr);
+    assert_eq!(
+        run.stdout, WALKS_OUTPUT,
+        "an iterator walks as itself, a tree keeps its own stack, the user's `u32.walk` is found, `*mut` entries \
+         write, and ranges, slices, arrays and Strings are std/iter iterators"
+    );
+}
+
+const PIPELINES: &str = r#"scope main;
+
+const .{ arena, io, iter, meta } := scope "std";
+
+const size_of_value := fn(value: $T) -> u64 {
+    return meta.size_of(T);
+};
+
+const last_item := fn(walk: $W, fallback: W.Item) -> W.Item {
+    let mut last := fallback;
+    for item in walk {
+        last = item;
+    }
+    return last;
+};
+
+const main := fn() -> Result(void, arena.OutOfMemory) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer memory.destroy();
+    let values: s32[6] = .{ 3, 1, 4, 1, 5, 9 };
+    let threshold: s32 = 2;
+
+    let squares := (0..5) |> iter.map(fn(n) n * n) |> iter.sum();
+    io.print_line(f"map sum {squares}");
+    let large := values[..] |> iter.filter(fn[threshold](value) value > threshold) |> iter.count();
+    io.print_line(f"filter count {large}");
+    let tens := (0..6) |> iter.filter_map(fn(n: s32) -> ?s32 {
+        if n % 2 == 0 {
+            return n * 10;
+        }
+        return .none;
+    }) |> iter.sum();
+    io.print_line(f"filter_map sum {tens}");
+    let flattened := (1..4) |> iter.flat_map(fn(n) 0..n) |> iter.count();
+    io.print_line(f"flat_map count {flattened}");
+    for (index, value) in (10..13) |> iter.enumerate() {
+        io.print_line(f"enumerate {index} {value}");
+    }
+    for (left, right) in (0..3) |> iter.zip(10..13) {
+        io.print_line(f"zip {left} {right}");
+    }
+    let chained := (0..2) |> iter.chain(5..7) |> iter.sum();
+    io.print_line(f"chain sum {chained}");
+    let window := (0..100) |> iter.skip(2) |> iter.take(3) |> iter.sum();
+    io.print_line(f"skip take sum {window}");
+    let small := (0..10) |> iter.take_while(fn(n) n * n < 20) |> iter.count();
+    io.print_line(f"take_while count {small}");
+    let tail := (0..10) |> iter.skip_while(fn(n) n < 7) |> iter.sum();
+    io.print_line(f"skip_while sum {tail}");
+    let stepped := (0..10) |> iter.step(3) |> iter.sum();
+    io.print_line(f"step sum {stepped}");
+    let digits := (0..4) |> iter.reverse() |> iter.fold(0, fn(accumulated, digit) accumulated * 10 + digit);
+    io.print_line(f"reverse fold {digits}");
+    let chunked := values[..] |> iter.chunks(4) |> iter.map(fn(chunk) chunk.count) |> iter.sum();
+    io.print_line(f"chunks {chunked}");
+    let windowed := values[..] |> iter.windows(4) |> iter.map(fn(part) part.count) |> iter.sum();
+    io.print_line(f"windows {windowed}");
+    for total in (1..5) |> iter.scan(0, fn(total, n) total + n) {
+        io.print_line(f"scan {total}");
+    }
+
+    let factorial := (1..6) |> iter.product();
+    io.print_line(f"product {factorial}");
+    let reduced := ((1..5) |> iter.reduce(fn(left, right) left * right)).or(0);
+    io.print_line(f"reduce {reduced}");
+    if (0..10) |> iter.any(fn(n) n == 7) {
+        io.print_line("any 7");
+    }
+    if not ((0..10) |> iter.all(fn(n) n < 5)) {
+        io.print_line("not all below 5");
+    }
+    if (0..10) |> iter.all(fn(n) n < 10) {
+        io.print_line("all below 10");
+    }
+    if let .some(found) := (0..100) |> iter.find(fn(n) n * n > 50) {
+        io.print_line(f"find {found}");
+    }
+    if let .some(at) := values[..] |> iter.position(fn(value) value == 5) {
+        io.print_line(f"position {at}");
+    }
+    let lowest := ((0..6) |> iter.map(fn(n) (n * 7) % 5 + 10) |> iter.min()).or(0);
+    io.print_line(f"min {lowest}");
+    let highest := ((0..6) |> iter.map(fn(n) (n * 7) % 5 + 10) |> iter.max()).or(0);
+    io.print_line(f"max {highest}");
+    let lowest_by := ((0..6) |> iter.map(fn(n) (n * 7) % 5 + 10) |> iter.min_by(fn(left: s32, right: s32) -> Order {
+        let left_key := left % 4;
+        let right_key := right % 4;
+        return left_key.compare(&right_key);
+    })).or(0);
+    io.print_line(f"min_by {lowest_by}");
+    let highest_by := ((0..6) |> iter.map(fn(n) (n * 7) % 5 + 10) |> iter.max_by(fn(left: s32, right: s32) -> Order {
+        let left_key := left % 4;
+        let right_key := right % 4;
+        return left_key.compare(&right_key);
+    })).or(0);
+    io.print_line(f"max_by {highest_by}");
+    let mut total: s32 = 0;
+    (0..5) |> iter.for_each(fn[mut total](n) {
+        total += n;
+    });
+    io.print_line(f"for_each total {total}");
+
+    let pipeline := (1..4) |> iter.map(fn(n: s32) -> s32 {
+        io.print_line(f"map {n}");
+        return n * 2;
+    });
+    io.print_line("built");
+    let doubled := pipeline |> iter.sum();
+    io.print_line(f"lazy sum {doubled}");
+    let last := last_item((0..5) |> iter.map(fn(n) n * 10), 0);
+    io.print_line(f"last item {last}");
+    let source: Range(s32) = 0..5;
+    if size_of_value(source |> iter.map(fn(n) n * 10)) == size_of_value(source) {
+        io.print_line("map holds its source alone");
+    }
+
+    let collected := (0..10) |> iter.filter(fn(n) n % 3 == 0) |> iter.collect(&mut memory);
+    if let .value(found) := collected {
+        io.print_line(f"collect count {found.count}");
+        for value in found {
+            let number: s32 = value;
+            io.print_line(f"collected {number}");
+        }
+    }
+};
+"#;
+
+const PIPELINES_OUTPUT: &str = "map sum 30\nfilter count 4\nfilter_map sum 60\nflat_map count 6\nenumerate 0 10\n\
+enumerate 1 11\nenumerate 2 12\nzip 0 10\nzip 1 11\nzip 2 12\nchain sum 12\nskip take sum 9\ntake_while count 5\n\
+skip_while sum 24\nstep sum 18\nreverse fold 3210\nchunks 6\nwindows 12\nscan 1\nscan 3\nscan 6\nscan 10\nproduct 120\n\
+reduce 24\nany 7\nnot all below 5\nall below 10\nfind 8\nposition 4\nmin 10\nmax 14\nmin_by 12\nmax_by 11\n\
+for_each total 10\nbuilt\nmap 1\nmap 2\nmap 3\nlazy sum 12\nlast item 40\nmap holds its source alone\ncollect count 4\n\
+collected 0\ncollected 3\ncollected 6\ncollected 9\n";
+
+#[test]
+fn r217_iter_adapters_and_consumers_compose_and_run_only_when_pulled() {
+    let run = container_program("run", "r217_pipelines", PIPELINES);
+    assert_eq!(run.code, 0, "the program runs: {:?} {}", run.diagnostics, run.stderr);
+    assert_eq!(
+        run.stdout, PIPELINES_OUTPUT,
+        "each adapter and consumer gives its value, captures read the caller's locals, nothing runs before a \
+         consumer pulls, a map adapter holds no memory past its source, and `collect` copies into the arena"
+    );
+}
+
+const COLLECT_FULL: &str = r#"scope main;
+
+const .{ arena, io, iter } := scope "std";
+
+const main := fn() -> Result(void, arena.OutOfMemory) {
+    let mut small := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer small.destroy();
+    let fitting := (0..4) |> iter.collect(&mut small);
+    if let .value(found) := fitting {
+        io.print_line(f"collect fits {found.count}");
+    }
+    let overflowing := (0..10000000) |> iter.collect(&mut small);
+    if overflowing is .error(_) {
+        io.print_line("collect full");
+    }
+};
+"#;
+
+#[test]
+fn r217_collect_fails_when_its_arena_is_full() {
+    let run = container_program("run", "r217_collect_full", COLLECT_FULL);
+    assert_eq!(run.code, 0, "a full arena is a returned error, never a trap: {:?} {}", run.diagnostics, run.stderr);
+    assert_eq!(run.stdout, "collect fits 4\ncollect full\n", "four `s32` fit in 64 KiB, ten million overflow them");
+}
+
+const RETAIN: &str = r#"scope main;
+
+const .{ io, list } := scope "std";
+
+const main := fn() {
+    let end: u32 = 7;
+    let mut fixed: list.Fixed(u32, 8) = .{};
+    for value in 1..end {
+        _ = fixed.push(value);
+    }
+    let mut calls: u32 = 0;
+    fixed.retain(fn[mut calls](value) {
+        calls += 1;
+        return value % 2 == 0;
+    });
+    for value in fixed {
+        let number: u32 = value;
+        io.print_line(f"fixed {number}");
+    }
+    io.print_line(f"fixed count {fixed.count}");
+    io.print_line(f"predicate calls {calls}");
+    let mut dynamic: u32[] = .{};
+    for value in 1..end {
+        _ = dynamic.push(value);
+    }
+    dynamic.retain(fn(value) value > 3);
+    for value in dynamic.items {
+        let number: u32 = value;
+        io.print_line(f"dynamic {number}");
+    }
+    io.print_line(f"dynamic count {dynamic.items.count}");
+};
+"#;
+
+const RETAIN_OUTPUT: &str =
+    "fixed 2\nfixed 4\nfixed 6\nfixed count 3\npredicate calls 6\ndynamic 4\ndynamic 5\ndynamic 6\ndynamic count 3\n";
+
+#[test]
+fn r231_retain_drops_rejected_entries_in_one_pass() {
+    let run = container_program("run", "r231_retain", RETAIN);
+    assert_eq!(run.code, 0, "the program runs: {:?} {}", run.diagnostics, run.stderr);
+    assert_eq!(run.stdout, RETAIN_OUTPUT, "the kept entries stay in order and the predicate runs once per entry");
+}
+
+const REMOVE_DURING_WALK: &str = r#"scope main;
+
+const .{ io, list } := scope "std";
+
+const main := fn() {
+    let mut fixed: list.Fixed(u32, 4) = .{};
+    _ = fixed.push(1);
+    _ = fixed.push(2);
+    _ = fixed.push(3);
+    for value in fixed {
+        let number: u32 = value;
+        io.print_line(f"walk {number}");
+        _ = fixed.pop();
+    }
+    io.print_line("walk finished");
+};
+"#;
+
+#[test]
+fn r231_removing_from_a_container_during_its_walk_traps_through_assert() {
+    let checked = container_program("check", "r231_remove_during_walk", REMOVE_DURING_WALK);
+    assert_eq!(
+        (checked.code, checked.diagnostics.len()),
+        (0, 0),
+        "the compiler checks nothing here: {:?}",
+        checked.diagnostics
+    );
+    let run = container_program("run", "r231_remove_during_walk", REMOVE_DURING_WALK);
+    assert_eq!(run.code, EXIT_TRAP, "the walk's `next` traps once the container shrank: {}", run.stderr);
+    assert_eq!(run.stdout, "walk 1\n", "the trap comes at the first `next` after the removal");
+    let first_line = run.stderr.lines().next().unwrap_or_default();
+    let site = first_line.strip_prefix("trap: assert at ");
+    assert!(site.is_some(), "the trap is of kind `assert`: {}", run.stderr);
+    let path = site.and_then(|site| site.rsplitn(3, ':').nth(2)).unwrap_or_default().replace('\\', "/");
+    assert!(
+        path.ends_with("std/list.nl") || path.contains("std/list/"),
+        "the `assert` sits in `std/list`'s source, the container's `next`, not the program: {first_line}"
+    );
+}

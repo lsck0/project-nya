@@ -12,7 +12,7 @@
 //! the labelled `for:`, R-230, whose twin names its loops through the core's labelled blocks, R-284, the core's
 //! spelling of a labelled `loop` being unstated. Expansions keep the identity of the form they came from: an error
 //! inside one names the form as written, at the use, with no note showing the prelude's expansion and one showing a
-//! user operator's, R-272.
+//! user operator's, R-272. The pipe of `std/core`, R-218: a step is a plain call with the piped value first.
 //!
 //! P5's gate for expansion: prefixed literals over compile time functions and macros, R-195; `f"..."` and its hole
 //! options, R-209, R-281; user macros built with `quote`, R-255, R-267; the `requires` of prelude operators, R-268;
@@ -28,7 +28,10 @@ use fuzz::targets::{Plant, expansion_compare};
 use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole, seeded_run};
 use serde_json::Value;
 
-use super::check::{ProgramRun, STD_PATH, check_run, platform_with_std, primary_of, program_path, program_run};
+use super::check::{
+    MAIN, ProgramRun, STD_PATH, check_run, platform_with_std, primary_of, primary_site, program, program_path,
+    program_run, project_check, with_main,
+};
 use crate::build_loop::{PROJECT, files_write, message, nya_json};
 
 /// Words of the core forms the prelude's `if`, `if let` and `for` expand to, which the tests' sources never write, so
@@ -3380,4 +3383,266 @@ fn r198_expansion_needing_itself_is_one_cycle_error_naming_each_step() {
             "nya check /project/main.nl -compiler_seed {seed} gives the same error"
         );
     }
+}
+// ------------------------------------------------------------------------------- P6's pipe, R-218
+
+/// Four steps over `u32`, the last giving a `b8`, lines 1 to 17, then `main` from line 19.
+const STEPS: &[&str] = &[
+    "scope main;",
+    "",
+    "const add := fn(left: u32, right: u32) -> u32 {",
+    "    return left + right;",
+    "};",
+    "",
+    "const flagged := fn(value: u32, flag: b8) -> u32 {",
+    "    return value;",
+    "};",
+    "",
+    "const double := fn(value: u32) -> u32 {",
+    "    return value * 2;",
+    "};",
+    "",
+    "const is_big := fn(value: u32) -> b8 {",
+    "    return value > 4;",
+    "};",
+];
+
+/// After `STEPS`, a step giving a `?u32` and a library operator in `annotation`, the group above `pipe`, lines 18 to 29.
+const GROUPED: &[&str] = &[
+    "",
+    "const half := fn(value: u32) -> ?u32 {",
+    "    if value % 2 == 1 {",
+    "        return .none;",
+    "    }",
+    "    return value / 2;",
+    "};",
+    "",
+    "@precedence(.annotation)",
+    "const (_ :> _) := fn(value: u32, width: u32) -> u32 {",
+    "    return value * width;",
+    "};",
+];
+
+/// `Meter` and two functions attached to it, lines 1 to 13, then `main` from line 15.
+const METER: &[&str] = &[
+    "scope main;",
+    "",
+    "const Meter := struct {",
+    "    value: u32;",
+    "};",
+    "",
+    "const Meter.read := fn(meter: Meter) -> u32 {",
+    "    return meter.value;",
+    "};",
+    "",
+    "const Meter.scaled := fn(meter: Meter, factor: u32) -> u32 {",
+    "    return meter.value * factor;",
+    "};",
+];
+
+#[test]
+fn r218_pipe_passes_the_value_as_the_first_argument_of_its_step() {
+    let platform = platform_with_std(Seed(0));
+    let piped = with_main(
+        STEPS,
+        &[
+            "    let sum: u32 = 3 |> add(4);",
+            "    let tagged: u32 = 3 |> flagged(true);",
+            "    let doubled: u32 = 3 |> double;",
+            "    let chained: u32 = 3 |> add(4) |> double |> add(1);",
+        ],
+    );
+    let (_, code, diagnostics) = check_run(&platform, piped.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "`a |> f(x)` is `f(a, x)`, `a |> f` is `f(a)`: {diagnostics:?}");
+    let literal_step = with_main(STEPS, &["    let sum: u32 = 3 |> 4;"]);
+    let (_, code, diagnostics) = check_run(&platform, literal_step.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "a step is a call, a name or a path: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (20, 25, "4"), "the error is at the step");
+}
+
+#[test]
+fn r218_pipe_binds_in_its_group_and_is_std_core_symbol_alone() {
+    let platform = platform_with_std(Seed(0));
+    let mut declarations = STEPS.to_vec();
+    declarations.extend(GROUPED);
+    let grouped = with_main(
+        &declarations,
+        &[
+            "    let empty: b8 = 3 |> double() == 0;",
+            "    let big: b8 = 2 * 3 |> is_big;",
+            "    let wide: b8 = 3 :> 2 |> is_big;",
+            "    if let .some(half_value) := 4 |> half() {",
+            "        let same: u32 = half_value;",
+            "    }",
+        ],
+    );
+    let (_, code, diagnostics) = check_run(&platform, grouped.as_bytes());
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`(3 |> double()) == 0`, `(2 * 3) |> is_big`, never `2 * is_big(3)`; `(3 :> 2) |> is_big`, never \
+         `3 :> is_big(2)`; `if let` matches the pipe's `?u32`: {diagnostics:?}"
+    );
+    let redeclared = program(&[
+        "scope main;",
+        "",
+        "@precedence(.pipe)",
+        "const (_ |> _) := fn(value: u32, step: u32) -> u32 {",
+        "    return value;",
+        "};",
+    ]);
+    let (_, code, diagnostics) = check_run(&platform, &redeclared);
+    assert_eq!((code, diagnostics.len()), (1, 1), "only `std/core` declares `|>`: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (4, 7, "(_ |> _)"), "the error is at the declared symbol");
+}
+
+#[test]
+fn r218_pipe_step_takes_postfix_operators_and_unwraps_whole() {
+    let platform = platform_with_std(Seed(0));
+    let mut lines = vec![
+        "scope main;",
+        "",
+        "const half := fn(value: u32) -> ?u32 {",
+        "    if value % 2 == 1 {",
+        "        return .none;",
+        "    }",
+        "    return value / 2;",
+        "};",
+        "",
+        "const parse := fn(value: u32) -> Result(u32, union { odd; }) {",
+        "    if value % 2 == 1 {",
+        "        return .error(.odd);",
+        "    }",
+        "    return value / 2;",
+        "};",
+        "",
+        "const eighth := fn(value: u32) -> Result(u32, union { odd; }) {",
+        "    let halved := (value |> parse())!;",
+        "    return halved |> parse()!;",
+        "};",
+        "",
+        "const quarter := fn(value: u32) -> ?u32 {",
+    ];
+    let mut propagated = lines.clone();
+    propagated.extend(["    let halved := value |> half?;", "    return halved |> half()?;", "};"]);
+    let (_, code, diagnostics) = check_run(&platform, &program(&propagated));
+    assert_eq!((code, diagnostics.len()), (0, 0), "`a |> f?` is `f(a)?`, `(a |> f())!` unwraps: {diagnostics:?}");
+    lines.extend(["    let halved: u32 = value |> half;", "    return halved;", "};"]);
+    let (_, code, diagnostics) = check_run(&platform, &program(&lines));
+    assert_eq!((code, diagnostics.len()), (1, 1), "without `?` the step gives a `?u32`: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (23, 23, "value |> half"), "the error is at the pipeline");
+}
+
+#[test]
+fn r218_pipe_into_an_attached_function_is_the_call_where_its_type_is_declared() {
+    let platform = platform_with_std(Seed(0));
+    let attached = with_main(
+        METER,
+        &[
+            "    let meter: Meter = .{ value = 3 };",
+            "    let read: u32 = meter |> Meter.read;",
+            "    let scaled: u32 = meter |> Meter.scaled(2);",
+            "    let same: u32 = meter.read();",
+        ],
+    );
+    let (_, code, diagnostics) = check_run(&platform, attached.as_bytes());
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`meter |> Meter.read` is `Meter.read(meter)`, `meter.read()`'s call: {diagnostics:?}"
+    );
+    let mistyped = with_main(METER, &["    let count: u32 = 3;", "    let read: u32 = count |> Meter.read;"]);
+    let (_, code, diagnostics) = check_run(&platform, mistyped.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `u32` is no `Meter` receiver: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (17, 21, "count"), "the error is at the piped value as written");
+}
+
+/// `Meter` and `Meter.read` exported from the scope `units`, the file `units.nl` beside `main.nl`.
+const UNITS: &str = r#"scope units;
+
+pub const Meter := struct {
+    value: u32;
+};
+
+pub const Meter.read := fn(meter: Meter) -> u32 {
+    return meter.value;
+};
+"#;
+
+/// `main.nl` importing `Meter` from `units`, lines 1 to 3, then `main` from line 5, its statements from line 6.
+fn units_main(statements: &[&str]) -> String {
+    with_main(&["scope main;", "", "const .{ Meter } := scope \"units\";"], statements)
+}
+
+#[test]
+fn r218_pipe_into_an_attached_function_of_an_imported_type_is_its_declaring_modules_call() {
+    let attached = units_main(&[
+        "    let meter: Meter = .{ value = 3 };",
+        "    let read: u32 = meter |> Meter.read;",
+        "    let same: u32 = meter.read();",
+    ]);
+    let (code, diagnostics) = project_check(&[(MAIN, attached.as_str()), ("units.nl", UNITS)]);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`meter |> Meter.read` from the importing file is `units`'s `Meter.read(meter)`: {diagnostics:?}"
+    );
+    let mistyped = units_main(&["    let count: u32 = 3;", "    let read: u32 = count |> Meter.read;"]);
+    let (code, diagnostics) = project_check(&[(MAIN, mistyped.as_str()), ("units.nl", UNITS)]);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `u32` is no `Meter` receiver: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (7, 21, "count"), "the error is at the piped value as written");
+}
+
+/// `nya query definition -at <location> -format json` over `source` at `/project/main.nl`: the exit code and every span
+/// the answer holds, as its file, line and column.
+fn definition_spans(platform: &Platform, source: &[u8], line: u64, column: u64) -> (u8, Vec<(String, u64, u64)>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    let location = format!("{SOURCE_PATH}:{line}:{column}");
+    let arguments = ["query", "definition", "-at", &location, "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let mut pending: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] != "summary")
+        .collect();
+    let mut spans = Vec::new();
+    while let Some(value) = pending.pop() {
+        if let (Some(file), Some(line), Some(column)) =
+            (value["file"].as_str(), value["line"].as_u64(), value["column"].as_u64())
+        {
+            spans.push((file.to_owned(), line, column));
+        }
+        match value {
+            serde_json::Value::Object(fields) => pending.extend(fields.into_iter().map(|(_, field)| field)),
+            serde_json::Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    (code, spans)
+}
+
+#[test]
+fn r218_pipe_step_is_a_plain_call_go_to_definition_sees() {
+    let platform = platform_with_std(Seed(0));
+    let statement = "    let doubled: u32 = 3 |> double;";
+    let source = with_main(STEPS, &[statement]);
+    let step_column = statement.find("double;").expect("the step is in the statement") + 1;
+    let step_column = u64::try_from(step_column).expect("a column fits u64");
+    let (code, spans) = definition_spans(&platform, source.as_bytes(), 20, step_column);
+    assert_eq!(code, 0, "the query answers: {spans:?}");
+    assert!(
+        spans.contains(&(SOURCE_PATH.to_owned(), 11, 7)),
+        "the step `double` leads to `const double` at 11:7: {spans:?}"
+    );
+    assert!(
+        spans.iter().all(|(file, line, _)| file == SOURCE_PATH && (*line == 11 || *line == 20)),
+        "only the declaration and the use, never `std/core`'s `|>`: {spans:?}"
+    );
 }

@@ -26,6 +26,12 @@ const OVERLOAD_NODES_MAX: u32 = 8;
 const SEEDED_INPUT_LENGTH_MAX: u64 = 1024;
 /// The longest input the seeded drivers give a target.
 const INPUT_LENGTH_MAX: u64 = 256;
+/// The bytes of one return-type `overload` input, enough choices for a set and an expression of 8 nodes.
+const RETURN_TYPE_INPUT_BYTES: u64 = 256;
+/// The most nodes a generated return-type overload expression holds, the `overload` row's bound.
+const RETURN_TYPE_NODES_MAX: u32 = 8;
+/// The seeds over which a flipped two-pass choice must be reported.
+const RETURN_TYPE_FLIP_SEEDS: u64 = 1_000;
 
 const LEX_INPUTS: &[&[u8]] = &[
     b"",
@@ -602,4 +608,94 @@ fn target_seeded_input(test: &SeededTest, target: fn(&[u8])) {
 fn r274_macro_native_equals_the_interpreter_under_helper_edits() {
     let test = SeededTest::new("fuzz", "targets::r274_macro_native_equals_the_interpreter_under_helper_edits", 1_000);
     target_seeded_input(&test, fuzz::targets::macro_native);
+}
+
+/// The return-type `overload` input of `seed`: `RETURN_TYPE_INPUT_BYTES` seeded bytes.
+fn return_type_input(seed: Seed) -> Vec<u8> {
+    let mut random = Random::from_seed(seed);
+    (0..RETURN_TYPE_INPUT_BYTES).map(|_| random.next_u64().to_le_bytes()[0]).collect()
+}
+
+/// A two-pass resolver flipping one choice: the first call node's next candidate, a solution where it erred, an error
+/// where it chose nothing.
+fn return_type_choice_flip(resolution: Resolution) -> Resolution {
+    match resolution {
+        Resolution::Solution { mut choice } if !choice.is_empty() => {
+            choice[0] = choice[0].wrapping_add(1);
+            Resolution::Solution { choice }
+        }
+        Resolution::Solution { .. } => Resolution::Error,
+        Resolution::Error => Resolution::Solution { choice: vec![0] },
+    }
+}
+
+/// Which shapes a run of the return-type half generated: an agreed solution, an agreed error, an expression of
+/// `RETURN_TYPE_NODES_MAX` nodes, candidates differing only in their return type, an expected-type hole deciding a
+/// node and a hole without an expected type.
+#[derive(Default, PartialEq, Eq, Debug)]
+struct ReturnTypeCoverage {
+    solution: bool,
+    error: bool,
+    nodes_max: bool,
+    return_type_only: bool,
+    expected_type_hole: bool,
+    hole_missing: bool,
+}
+
+impl ReturnTypeCoverage {
+    fn every() -> Self {
+        Self {
+            solution: true,
+            error: true,
+            nodes_max: true,
+            return_type_only: true,
+            expected_type_hole: true,
+            hole_missing: true,
+        }
+    }
+
+    fn record(&mut self, verdict: &OverloadVerdict) {
+        match verdict.two_pass {
+            Resolution::Solution { .. } => self.solution = true,
+            Resolution::Error => self.error = true,
+        }
+        self.nodes_max |= verdict.nodes == RETURN_TYPE_NODES_MAX;
+        self.return_type_only |= verdict.return_type_only;
+        self.expected_type_hole |= verdict.expected_type_hole;
+        self.hole_missing |= verdict.hole_missing;
+    }
+}
+
+#[test]
+fn r282_return_type_overloads_brute_force_and_two_pass_agree_for_100k_seeds() {
+    let test =
+        SeededTest::new("fuzz", "r282_return_type_overloads_brute_force_and_two_pass_agree_for_100k_seeds", 100_000);
+    let mut covered = ReturnTypeCoverage::default();
+    seeded_run(&test, |seed| {
+        let verdict = fuzz::targets::overload(&return_type_input(seed));
+        if verdict.brute_force != verdict.two_pass {
+            return Err(format!(
+                "the brute force gives {:?}, the two-pass resolver {:?}",
+                verdict.brute_force, verdict.two_pass
+            ));
+        }
+        if !(1..=RETURN_TYPE_NODES_MAX).contains(&verdict.nodes) {
+            return Err(format!("an expression of {} nodes, outside 1 to {RETURN_TYPE_NODES_MAX}", verdict.nodes));
+        }
+        covered.record(&verdict);
+        Ok(())
+    });
+    assert_eq!(covered, ReturnTypeCoverage::every(), "the seeds reach every shape of return-type overloading");
+}
+
+#[test]
+fn r186_overload_target_reports_a_flipped_return_type_choice() {
+    for seed in 0..RETURN_TYPE_FLIP_SEEDS {
+        let input = return_type_input(Seed(seed));
+        let agreed = fuzz::targets::overload_compare(&input, |resolution| resolution)
+            .unwrap_or_else(|disagreement| panic!("seed {seed}: {disagreement}"));
+        assert_eq!(agreed, fuzz::targets::overload(&input), "seed {seed}: the target is its comparison");
+        let flipped = fuzz::targets::overload_compare(&input, return_type_choice_flip);
+        assert!(flipped.is_err(), "seed {seed}: a flipped choice of {:?} passed as {flipped:?}", agreed.two_pass);
+    }
 }

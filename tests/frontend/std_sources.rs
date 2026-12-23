@@ -1,5 +1,6 @@
 //! The standard library's sources: lexed under their scope lines, their language items, operators, conversions and
-//! precedence groups held to R-031, R-044, R-116, R-269 and R-401 until the checker reads them.
+//! precedence groups held to R-031, R-044, R-116, R-269 and R-401 until the checker reads them, and the prelude's
+//! declarations to R-258.
 
 use std::path::Path;
 
@@ -285,6 +286,34 @@ fn std_core_precedence_groups_order_by_r269_and_hold_every_operator_group() {
     for declaration in declarations.iter().filter(|text| text.starts_with("@ precedence ( .")) {
         let group = declaration.split(' ').nth(4).expect("a group name");
         assert!(groups.contains(&group), "`{group}` of `{declaration}` is declared");
+    }
+}
+
+/// The prelude's names P6 brings, R-258, as declared after `pub const`, spaces dropped: `Result`, the attachments that
+/// give `?` and `!` with the `from_residual` each early return calls, R-036, the free `(_ |> _)` macro, R-218, and the
+/// `f` macro behind `f"..."`, R-281.
+const PRELUDE_NAMES_P6: &[&str] = &[
+    "Result",
+    "Option.(_?)",
+    "Result.(_?)",
+    "Result.(_!)",
+    "Option.from_residual",
+    "Result.from_residual",
+    "(_|>_)",
+    "f",
+];
+
+#[test]
+fn r258_std_core_declares_result_propagation_unwrap_pipe_and_format() {
+    let declared: Vec<String> = declarations(&std_source("core"))
+        .into_iter()
+        .map(|text| text.split_whitespace().collect::<String>())
+        .filter_map(|text| text.split_once("pubconst").map(|(_, rest)| rest.to_owned()))
+        .collect();
+    for name in PRELUDE_NAMES_P6 {
+        let count =
+            declared.iter().filter(|rest| rest.strip_prefix(name).is_some_and(|after| after.starts_with(':'))).count();
+        assert_eq!(count, 1, "std/core.nl declares `pub const {name}` once");
     }
 }
 

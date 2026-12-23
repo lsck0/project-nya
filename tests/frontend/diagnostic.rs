@@ -2,11 +2,15 @@
 //! and the checker's diagnostics through `nya check` in each form: candidate lists, a secondary span in another file
 //! and its rendering, a fix under its help, colour on a terminal, R-140, certain and suggested edits, `nya fix` and the
 //! language server's code actions, R-141, and the one-mutation suite, R-309, its pass rate held to
-//! `benches/budgets.toml`.
+//! `benches/budgets.toml`; and errors that point at the code the reader wrote, R-143.
 
 use std::path::Path;
 use std::sync::Arc;
 
+use super::check::{
+    check_run, diagnostic_lines, names_all, platform_with_std, primary_of, primary_site, primary_span, program,
+    span_places,
+};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, Position, SourceView, Span, render_human, render_json,
     render_short, render_terminal,
@@ -16,8 +20,6 @@ use harness::log::Level;
 use harness::sim::{
     Clock, Console, FileSystem, Platform, RealClock, RealFileSystem, Seed, SimulatedConsole, wall_time_clause_runs,
 };
-
-use super::check::{check_run, platform_with_std, primary_of, primary_span};
 
 const SOURCE: &[u8] = b"//! doc\nconst x := 1;\n";
 const PATH: &str = "tests/diagnostics/N0001.nl";
@@ -886,4 +888,182 @@ fn mutation_pass_rate_min() -> f64 {
         .and_then(|diagnostics| diagnostics.get("one_mutation_pass_rate"))
         .and_then(toml::Value::as_float)
         .expect("`[diagnostics] one_mutation_pass_rate` holds R-309's budget")
+}
+/// Whether a line of the diagnostic holds `word` whole, between characters that are no part of a name.
+fn names_word(diagnostic: &serde_json::Value, word: &str) -> bool {
+    diagnostic_lines(diagnostic).iter().any(|line| {
+        line.split(|character: char| !(character.is_alphanumeric() || character == '_')).any(|part| part == word)
+    })
+}
+
+#[test]
+fn r143_failed_bound_names_the_clause_at_the_call() {
+    let platform = platform_with_std(Seed(0));
+    let mut lines = vec![
+        "scope main;",
+        "",
+        "const first := fn(left: $T, right: $T) -> T",
+        "requires T: Integer",
+        "{",
+        "    return left - right;",
+        "};",
+        "",
+        "const main := fn() {",
+    ];
+    let mut integers = lines.clone();
+    integers.extend(["    let one: u32 = 1;", "    let small := first(one, one);", "};"]);
+    let (_, code, diagnostics) = check_run(&platform, &program(&integers));
+    assert_eq!((code, diagnostics.len()), (0, 0), "`u32` is an `Integer`: {diagnostics:?}");
+    lines.extend(["    let text: String = \"left\";", "    let name := first(text, text);", "};"]);
+    let (_, code, diagnostics) = check_run(&platform, &program(&lines));
+    assert_eq!((code, diagnostics.len()), (1, 1), "`String` fails the bound: {diagnostics:?}");
+    let (line, column, _) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column), (11, 17), "the error is at the call, never in the instantiated body");
+    assert!(names_all(&diagnostics[0], &["T: Integer"]), "it names the clause: {diagnostics:?}");
+    let body: Vec<(String, u64)> = span_places(&diagnostics[0])
+        .into_iter()
+        .filter(|(file, line)| file == "main.nl" && (5..=7).contains(line))
+        .collect();
+    assert_eq!(body, Vec::new(), "no span lies in the instantiated body of `first`: {diagnostics:?}");
+}
+
+#[test]
+fn r143_error_inside_an_expansion_points_at_the_code_as_written() {
+    let platform = platform_with_std(Seed(0));
+    let mut lines = vec![
+        "scope main;",
+        "",
+        "const add := fn(left: u32, right: u32) -> u32 {",
+        "    return left + right;",
+        "};",
+        "",
+        "const main := fn() {",
+        "    let total: u32 = 3;",
+    ];
+    let mut written = lines.clone();
+    written.extend([
+        "    let sum: u32 = total |> add(4);",
+        "    if total == 3 {",
+        "        let same: u32 = total;",
+        "    }",
+        "};",
+    ]);
+    let (_, code, diagnostics) = check_run(&platform, &program(&written));
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let mut piped = lines.clone();
+    piped.extend(["    let sum: u32 = total |> add(\"four\");", "};"]);
+    let (_, code, diagnostics) = check_run(&platform, &program(&piped));
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `String` for a `u32` through `|>`: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (9, 33, "\"four\""), "the error is at the argument as written");
+    assert!(names_all(&diagnostics[0], &["|>"]), "it names the form as written, `|>`: {diagnostics:?}");
+    assert!(
+        !names_all(&diagnostics[0], &["add(total"]),
+        "a prelude form shows no expansion, `add(total, \"four\")`: {diagnostics:?}"
+    );
+    lines.extend(["    if total {", "        let same: u32 = total;", "    }", "};"]);
+    let (_, code, diagnostics) = check_run(&platform, &program(&lines));
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `u32` for `if`'s `b8`: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (9, 8, "total"), "the error is at the condition as written");
+    assert!(names_word(&diagnostics[0], "if"), "it names the form as written, `if`: {diagnostics:?}");
+    assert!(!names_word(&diagnostics[0], "switch"), "a prelude form shows no expansion into `switch`: {diagnostics:?}");
+}
+
+#[test]
+fn r143_compile_time_error_carries_the_compile_time_call_stack() {
+    let platform = platform_with_std(Seed(0));
+    let source = |divisor: &'static str| {
+        program(&[
+            "scope main;",
+            "",
+            "const inner := fn(divisor: u32) -> u32 {",
+            "    return 10 / divisor;",
+            "};",
+            "",
+            "const outer := fn(divisor: u32) -> u32 {",
+            "    return inner(divisor);",
+            "};",
+            "",
+            divisor,
+            "",
+            "const main := fn() {",
+            "    let ratio: u32 = RATIO;",
+            "};",
+        ])
+    };
+    let (_, code, diagnostics) = check_run(&platform, &source("const RATIO := outer(5);"));
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let (_, code, diagnostics) = check_run(&platform, &source("const RATIO := outer(0);"));
+    assert_eq!((code, diagnostics.len()), (1, 1), "a trap while compiling is one error: {diagnostics:?}");
+    assert!(names_all(&diagnostics[0], &["division"]), "it names the trap's kind: {diagnostics:?}");
+    let lines = diagnostic_lines(&diagnostics[0]);
+    let inner = lines.iter().position(|line| line.starts_with("/project/main.nl:4:") && line.ends_with(" inner"));
+    let outer = lines.iter().position(|line| line == "/project/main.nl:8:12 outer");
+    assert!(inner.is_some() && outer.is_some(), "one frame a line, `path:line:column function`: {lines:?}");
+    assert!(inner < outer, "innermost first: {lines:?}");
+}
+
+#[test]
+fn r143_exhaustiveness_error_shows_the_path_that_breaks_it() {
+    let platform = platform_with_std(Seed(0));
+    let source = |arm: Option<&'static str>| {
+        let mut lines = vec![
+            "scope main;",
+            "",
+            "const Color := enum {",
+            "    red;",
+            "    green;",
+            "    blue;",
+            "};",
+            "",
+            "const code := fn(color: ?Color) -> u32 {",
+            "    return switch color {",
+            "        case .some(.red) { 1 }",
+            "        case .some(.green) { 2 }",
+        ];
+        lines.extend(arm);
+        lines.extend(["        case .none { 0 }", "    };", "};"]);
+        program(&lines)
+    };
+    let (_, code, diagnostics) = check_run(&platform, &source(Some("        case .some(.blue) { 3 }")));
+    assert_eq!((code, diagnostics.len()), (0, 0), "every value is covered: {diagnostics:?}");
+    let (_, code, diagnostics) = check_run(&platform, &source(None));
+    assert_eq!((code, diagnostics.len()), (1, 1), "`.some(.blue)` reaches no arm: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (10, 12, "switch"), "the error is at the switch");
+    assert!(names_all(&diagnostics[0], &[".some(.blue)"]), "it shows the uncovered path: {diagnostics:?}");
+}
+
+#[test]
+fn r143_initialization_error_shows_the_path_that_breaks_it() {
+    let platform = platform_with_std(Seed(0));
+    let source = |last: Option<&'static str>| {
+        let mut lines = vec![
+            "scope main;",
+            "",
+            "const found_or_stop := fn(value: ?u32, strict: b8) -> u32 {",
+            "    let .some(found) := value else {",
+            "        if strict {",
+            "            return 0;",
+            "        }",
+        ];
+        lines.extend(last);
+        lines.extend(["    };", "    return found;", "};"]);
+        program(&lines)
+    };
+    let (_, code, diagnostics) = check_run(&platform, &source(Some("        return 1;")));
+    assert_eq!((code, diagnostics.len()), (0, 0), "every path of the `else` ends: {diagnostics:?}");
+    let (_, code, diagnostics) = check_run(&platform, &source(None));
+    assert_eq!((code, diagnostics.len()), (1, 1), "`strict` false leaves `found` unbound: {diagnostics:?}");
+    let (line, column, text) = primary_site(&diagnostics[0]);
+    assert_eq!((line, column, text.as_str()), (4, 31, "else"), "the error is at the `else` that must end its path");
+    let path_lines: Vec<u64> = diagnostics[0]["spans"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|span| span["primary"] != true)
+        .filter_map(|span| span["line"].as_u64())
+        .collect();
+    assert_eq!(path_lines, vec![5], "the path is `if strict` taken false: {diagnostics:?}");
 }

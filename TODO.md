@@ -1070,6 +1070,85 @@ declaration's name is a `NameId` of the database's interner.
   connection without the token closed and logged, but neither says what `nya check` does when the socket exists and
   its connection is refused. P5's gate reads it as cold, said in the summary. Options: (a) cold, saying so; (b) an
   error, exit 3. Recommended: (a), the check's answer not depending on the server.
+- P6's Phases row places R-193, R-194, R-217 and R-231 whole, but clauses of each need libraries or tools a later
+  phase brings: R-193's `?V` for a `std` map, `map.put(key, value)!`, `(_[_] = _)` growing through the container's
+  allocator and its out-of-memory trap, R-121 kind `memory`, need `std/map` and trap kind `memory`, P7; the language
+  server marking each use of the `@allocates` operator has no stated observable, and no `std/check` check that forbids
+  it per module is named, R-246. R-194's map entries and set members need `std/map` and `std/set`, P7, and a handle
+  pool's live values `std/handle`, R-187, P9. R-217's `counts(memory)` and `group(memory, key)` return a `Map`, P7, and
+  "the debugger steps into the literal as into a loop body" needs `nya debug`, P10. R-231's `retain` on a map, a set
+  and a pool, and the pool deferring the free of the handle a walk destroys, need P7 and P9. Options: (a) mark each
+  `(part)` at P6, its gate testing indexing through user families and `std/core`, `for` over ranges, slices, arrays,
+  `String`s and user walks, `std/iter` over those with `collect(memory)`, and `retain` on `list.Fixed` and
+  `DynamicArray`, and list the rest at P7 (map, set, OOM, `counts`, `group`, the `std/check` check, named there),
+  P9 (pool) and P10 (debugger stepping); (b) pull `std/map` and `std/set` into P6, the pool staying at P9; (c) keep
+  the four whole at P6 and let P6's gate wait for P9 and P10. Recommendation: (a), the Plan's `(part)`/`(rest)` form
+  already splitting requirements across phases this way; the designer names the `std/check` check and the language
+  server observable when the rest is placed. P6's gate tests cover only the parts (a) keeps at P6 meanwhile.
+- R-194 says arrays are iterators of `std/iter` and an iterator's `walk` returns itself, but an inline `T[N]` holds no
+  position for `next` to advance, so whether `Array(T, N)` attaches `next` itself or a `walk` returning a separate
+  walk type is unstated. P6's gate calls `values.walk()` for an array and so holds under either reading. The same
+  clause leaves open who supplies `walk` for a user type that attaches only `next`: LANGUAGE_SPEC makes a `for` over a
+  type with no `walk` an error, and R-194 names no blanket. Options: (a) `std/core` attaches `walk` returning `self`
+  to every type that attaches `next`, visible without importing `iter`; (b) the same blanket in `std/iter`, so a
+  module must import `iter` to `for` over its own iterator; (c) each iterator type attaches its own `walk`.
+  Recommended: (a), "an iterator's walk returns the iterator itself" read as one rule for every iterator. P6's gate
+  takes (a): its `Countdown` attaches only `next`, is walked by `for` and by `countdown.walk()`, and imports no `iter`.
+- P6's gate, `std/bits`, R-239: no constructor of `bits.BitSlice` or `bits.BitSet` is stated, no insert or set, and
+  no view of a `b1[N]` or of a struct-of-arrays `b1` column, so no run test of `bits.ones` or of their index
+  operators can be written; they stay type-checked only. Options: (a) state `bits.BitSet.create(.{ capacity })` with
+  `insert(index)`, and `bits.BitSlice` as the `[..]` of a `b1[N]` or of an SoA `b1` column; (b) leave `bits.ones`'s
+  run behaviour to `std`'s own unit tests at P6. Recommended: (a).
+- P6's gate, the written form of a `c_fn` type, R-120, R-201: R-201 has only `c_fn(signature)`, and R-120, R-254 and
+  R-266 write `?c_fn(...)`, so the case `meta.zero(?c_fn(...))` is `.none` is not written. Public syntax, so yours.
+  Options: (a) `c_fn(fn(value: s32) -> s32)`; (b) `c_fn(value: s32) -> s32`. Recommended: (a), the signature written
+  as a function type; then the case joins `r120_none_is_built_only_by_name_and_zero_only_for_a_pointer_optional`.
+- P6's gate, R-046's coverage budget: "a fixed budget" of matrix rows has no number, no message wording and no counter
+  name, and fixing one is a budget decision. `r046_a_switch_past_the_coverage_budget_...` sizes a pigeonhole table at
+  13 pigeons and 12 holes and checks only that the message holds `budget`. Recommended: fix the row budget in
+  COMPILER_SPEC (rustc's pattern-complexity limit is R-046's precedent), the message stating that figure, and a
+  visited-rows counter in compiler-stats; the test then asserts the figure and the counter.
+- P6's gate, R-060, "a `Slice(*noreturn)` is always empty": coverage skips only payloads holding an empty part by
+  value, and `slice.split_first(values)`'s `.some` payload `(*noreturn, Slice(*noreturn))` holds a pointer, so whether
+  its arm is unreachable is unstated and no test is written. Options: (a) a pointer to an empty type is itself empty
+  for coverage; (b) only a `for` over a `Slice(*noreturn)` is dead code. Recommended: (a).
+- P6's gate, R-036 and R-253 against P10: "fails the build with its trace", the trace of R-242, `error.Error`'s trace
+  handle and the payload rendered into the trace ring need R-242, which the Plan puts at P10, while P6's row lists
+  R-036 and R-253 whole. Moving work between phases is yours. Options: (a) "R-036 (but the trace, P10)" and "R-253
+  (but the trace, P10)" in P6's row, the trace tests listed at P10; (b) pull R-242's ring forward to P6. Recommended:
+  (a). Meanwhile `r036_bang_or_question_mark_on_a_failure_in_a_constant_initializer_fails_the_build` asserts only the
+  failed build.
+- P6's gate, R-036 "the language server marks every early return": no spec says how (inlay hint, semantic token
+  modifier, code lens or diagnostic), so no test is written. Recommended: an inlay hint at each `!` and `?` span,
+  stated in R-005 or R-036, then `r036_language_server_marks_every_early_return` asserting the marks at the operators.
+- P6's gate, R-253 "the tag numbers the variants in sorted name order": no stated API observes an anonymous union's
+  tag (`meta.bytes` needs Plain, R-331; R-211 leaves open whether `meta.Variant(U)` and `meta.enum_value` follow tag
+  order), so the test covers one type of one layout through the pointer conversion only. Recommended: state in R-211
+  that `meta.Variant(U)` numbers its values in tag order; the four tag-order assertions then return.
+- P6's gate, R-036's cold path: `r036_backend_keeps_the_proceeding_path_hot_...` finds the stop by a call to
+  `from_residual` or a cold call; if `-O2` inlines `Checked.from_residual` and no cold call remains, it finds no
+  choosing branch though the backend weighted it. Options: (a) a `@noinline` mark; (b) the test finds the stop block by
+  the tag it writes. Recommended: (b), no new mark.
+- P6's gate, R-237's `induced` for a shape requiring several names or a constant (Monoid's `empty`): the 2026-12-22
+  entry covers one-function shapes only, and no test assumes more. Recommended: `induced` is then a struct literal of
+  the shape's functions, each generic over the member.
+- P6's gate, R-237 over unions and arrays: no `meta` primitive reads a union value's payload generically
+  (`meta.variants(T)` lists, `meta.variant(value)` tags), and `meta.fields(u64[3])` yields Array's storage field, not
+  the elements, so `r237_program_shape_induced_over_parts` covers structs, tuples and attachments only. Recommended:
+  `meta.payload(value, variant)` and `meta.elements(T)` in `std/meta`, named by you.
+- P6's gate, R-226 and R-330: the padding test fills padding with 0xaa through `push_uninitialized` in `debug`, R-328,
+  and relies on `hash.of(slot[0])` copying byte for byte; if a copy may normalize padding the case is vacuous. Options:
+  (a) state that a copy of a value moves its padding bytes as they are; (b) a pointer-taking `hash.of` or a public
+  `hash.Hasher`. Recommended: (a), R-330's "nothing reads it but a byte copy" read as that rule.
+- P6's gate, the trap site of an `assert` inside `std`, R-121, R-231: R-121 names the `assert` keyword of the form as
+  written, so `r231_removing_from_a_container_during_its_walk_traps_through_assert` expects the site in
+  `std/list.nl`; the designer's answer on trap sites names the innermost frame outside `std`, which R-121 does not yet
+  say. Options: (a) write that rule into R-121, the test then expecting the program's `for`; (b) keep R-121's text.
+  Recommended: (a), the site the reader can act on; the test changes with it.
+- P6's gate, the backend tests' lowering assumptions: a 64-byte aggregate copy lowers to `llvm.memcpy` before any
+  pass, R-305; R-277's `freeze` sits in the function that reads or in the `std` index it calls; a `Slice(*mut T)`
+  argument lowers to parameter 5 onward, R-087; `limit depth` counts per thread by P6, R-067. Recommended: state the
+  first three in COMPILER_SPEC, Backends, and keep the fourth at P5's R-067 part.
 
 - 2026-12-22, loading the grammar into `crates/fuzz`: COMPILER_SPEC, Dependencies, has the `tree-sitter` 0.27.3 crate
   load the generated `parser.c`, which needs an `unsafe extern "C" { fn tree_sitter_nya() }` and the `unsafe`
