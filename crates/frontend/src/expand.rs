@@ -1,8 +1,8 @@
 //! Expansion, COMPILER_SPEC, Pipeline and data structures: the surface forms of a declaration, `if`, `while`, `for`,
 //! `let ... else`, `and`, `or` and `not` with their `if let` and `while let` kin, become the core `switch` and `loop`
-//! through the templates `std/core` declares, and a program's own forms through those it declares or imports, R-268,
-//! R-275. No form is known here by name but where a rule names it: the loop variable of a `for`, R-230, and what an
-//! `else` takes, R-061.
+//! through the templates `std/core` declares, and a program's own forms, and its calls of a function whose body is one
+//! `quote`, R-255, through those it declares or imports, R-268, R-275. No form is known here by name but where a rule
+//! names it: the loop variable of a `for`, R-230, and what an `else` takes, R-061.
 //!
 //! It runs in two steps. `expansion_build` finds each use and what it matched, and is what the database keeps: a few
 //! words per use, never a second tree. `expanded_build` then writes the core tree of the declaration, which lives as
@@ -25,8 +25,8 @@ use harness::log::Level;
 
 use crate::check;
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Program, ScopeTarget, SourceFile, SyntaxFault,
-    TemplateCopyId,
+    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Expands, Program, ScopeTarget, SourceFile,
+    SyntaxFault, TemplateCopyId,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, LineIndex, Position, Span};
 use crate::format;
@@ -54,7 +54,7 @@ const PARAMETERS_MAX: usize = 16;
 pub enum ParameterKind {
     /// A plain type: evaluated once, where the quote places it.
     Eager,
-    /// `meta.Code`: lazy, a tree spliced where the quote places it.
+    /// `meta.Code`, and `meta.Expression` without the `$`: lazy, a tree spliced where the quote places it.
     Code,
     /// `meta.LoopBody`: lazy code the template's own loop owns.
     LoopBody,
@@ -100,6 +100,11 @@ impl Skeleton {
 
     fn word_of(&self, part: Part) -> &[u8] {
         self.text.get(part.word[0] as usize..part.word[1] as usize).unwrap_or_default()
+    }
+
+    /// Whether it is that of a macro called by its name, which has none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.parts.is_empty()
     }
 
     fn leading(&self) -> &[u8] {
@@ -165,7 +170,7 @@ pub struct Splice {
     pub parameter: u32,
 }
 
-/// An operator that is no template of this phase, or a template that is wrong.
+/// A macro that is no template of this phase, or a template that is wrong.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Fault {
     /// The phase that brings what the operator is: a macro that runs code, a plain function.
@@ -174,11 +179,12 @@ pub enum Fault {
     Broken(Vec<Diagnostic>),
 }
 
-/// A free operator, `(retry _ {_})`, read from its declaration's copy: a template, one whose body is one `quote`,
-/// R-268, unless it has a `fault`.
+/// A free operator, `(retry _ {_})`, or a macro called by its name, `retry(count, part)`, read from its declaration's
+/// copy: a template, one whose body is one `quote`, R-268, R-255, unless it has a `fault`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Template {
     pub syntax: Arc<DeclarationSyntax>,
+    /// Empty for a macro called by its name.
     pub skeleton: Skeleton,
     pub parameters: Vec<ParameterKind>,
     /// The block of the quote.
@@ -311,16 +317,24 @@ fn skeleton_in_block(tree: &SyntaxTree, hole: TokenIndex) -> bool {
     before == Some(TokenKind::BraceOpen)
 }
 
-/// The declaration as a template, `None` for any but a free operator's function.
+/// The declaration as a template, `None` for any but a free operator's function and one whose result is `meta.Code`.
 pub(crate) fn template_read(db: Db<'_>, declaration: Declaration) -> Option<Template> {
     let file = declaration.file(db);
     let syntax = queries::declaration_syntax(db, declaration)?;
     let tree = &syntax.tree;
     let node = declaration_in(tree)?;
-    let name = tree.slot(node, 0).filter(|&name| tree.kind(name) == NodeKind::OperatorName)?;
+    let name = tree.slot(node, 0)?;
     let function = tree.slot(node, 2).filter(|&value| tree.kind(value) == NodeKind::Function)?;
+    let skeleton = if tree.kind(name) == NodeKind::OperatorName {
+        skeleton_read(&syntax, name)
+    } else {
+        // The text first, so that no other function asks what its file binds.
+        let result = tree.slot(function, 2).filter(|&it| token_text(&syntax, tree.last_token(it)) == b"Code")?;
+        meta_type(db, file, &syntax, result)?;
+        Skeleton::default()
+    };
     let mut template = Template {
-        skeleton: skeleton_read(&syntax, name),
+        skeleton,
         syntax: syntax.clone(),
         parameters: Vec::new(),
         quote: SyntaxTree::ROOT,
@@ -358,8 +372,35 @@ fn meta_type<'syntax>(
     import.map(|_| token_text(syntax, syntax.tree.last_token(declared)))
 }
 
+/// The macro a call of a file expands, R-255, by the path its callee writes, one of the file's own scope: a local takes
+/// no name of it, R-210.
+fn macro_called(db: Db<'_>, file: SourceFile, syntax: &DeclarationSyntax, call: NodeIndex) -> Option<Declaration> {
+    let tree = &syntax.tree;
+    let callee = tree.slot(call, 0)?;
+    let object = tree.slot(callee, 0).filter(|_| tree.kind(callee) == NodeKind::Member);
+    let is_long = object.is_some_and(|object| tree.kind(object) == NodeKind::Member);
+    let macros = queries::macro_names(db, file);
+    // Most calls end here, before their path is spelled.
+    if macros.is_empty() && !is_long {
+        return None;
+    }
+    let names = queries::path_tokens(tree, callee)?;
+    let names: Vec<_> = names.into_iter().map(|name| String::from_utf8_lossy(token_text(syntax, name))).collect();
+    let path = names.join(".");
+    if names.len() > 2 { queries::macro_at(db, file, path) } else { macros.find(&path) }
+}
+
 impl Template {
-    /// Reads the parameters and the quote of the operator's function.
+    /// What a message calls it: its skeleton, or its name.
+    fn written(&self) -> String {
+        let name = declaration_in(&self.syntax.tree).and_then(|node| self.syntax.tree.slot(node, 0));
+        match name.filter(|_| self.skeleton.is_empty()) {
+            Some(name) => String::from_utf8_lossy(node_text(&self.syntax, name)).into_owned(),
+            None => self.skeleton.written(),
+        }
+    }
+
+    /// Reads the parameters and the quote of its function.
     fn body_read(&mut self, db: Db<'_>, file: SourceFile, function: NodeIndex, name: NodeIndex) -> Result<(), Fault> {
         let syntax = self.syntax.clone();
         let tree = &syntax.tree;
@@ -371,6 +412,11 @@ impl Template {
             .is_ok_and(|word| TokenKind::keyword(word.as_bytes()).is_some() && queries::prelude(db) != Some(file));
         if !is_code(tree.slot(function, 2)) || is_reserved {
             return Err(Fault::Later("P2"));
+        }
+        let is_called = self.skeleton.is_empty();
+        // A type's own macro, `Counter.doubled`.
+        if is_called && tree.kind(name) != NodeKind::Identifier {
+            return Err(Fault::Later("P5"));
         }
         let mut statements = tree.slot(function, 5).into_iter().flat_map(|body| tree.children(body));
         let quote = match (statements.next(), statements.next()) {
@@ -387,12 +433,17 @@ impl Template {
             let (Some(name), Some(declared)) = (tree.slot(parameter, 0), tree.slot(parameter, 1)) else {
                 return Err(Fault::Later("P2"));
             };
+            // A parameter a call may leave out, R-063.
+            if is_called && tree.slot(parameter, 2).is_some() {
+                return Err(Fault::Later("P5"));
+            }
             let lazy = tree.kind(name) == NodeKind::CompileTime;
             self.parameters.push(match meta_type(db, file, &syntax, declared) {
                 Some(b"Code") if lazy => ParameterKind::Code,
                 Some(b"LoopBody") if lazy => ParameterKind::LoopBody,
                 Some(b"Pattern") if lazy => ParameterKind::Pattern,
-                Some(b"Limit") if lazy => ParameterKind::Limit,
+                Some(b"Limit") if lazy && !is_called => ParameterKind::Limit,
+                Some(b"Expression") if !lazy => ParameterKind::Code,
                 // A value known at compile time.
                 _ if lazy => return Err(Fault::Later("P5")),
                 _ => ParameterKind::Eager,
@@ -401,13 +452,13 @@ impl Template {
             types.push(declared);
         }
         let holes = self.skeleton.parts.iter().filter(|part| part.kind != PartKind::Word).count();
-        if holes != self.parameters.len() || holes > PARAMETERS_MAX {
-            let message = if holes > PARAMETERS_MAX {
-                format!("a form takes at most {PARAMETERS_MAX} operands")
+        if (!is_called && holes != self.parameters.len()) || self.parameters.len() > PARAMETERS_MAX {
+            let message = if self.parameters.len() > PARAMETERS_MAX {
+                format!("a template takes at most {PARAMETERS_MAX} operands")
             } else {
                 format!("`{}` takes {holes} operands and its function {}", self.skeleton.written(), names.len())
             };
-            let label = "one parameter for each `_`";
+            let label = if is_called { "takes too many" } else { "one parameter for each `_`" };
             return Err(Fault::Broken(vec![error_at(
                 &syntax,
                 Code::ArgumentsInvalid,
@@ -427,7 +478,7 @@ impl Template {
                         Some(parameter) => self.splices.push(Splice { node, parameter: parameter as u32 }),
                         None => {
                             let message = format!("`${}` names no operand", String::from_utf8_lossy(name));
-                            let label = "a quote splices the operands of its operator";
+                            let label = "a quote splices the parameters of its function";
                             diagnostics.push(error_at(
                                 &syntax,
                                 Code::NameUnknown,
@@ -440,6 +491,10 @@ impl Template {
                     continue;
                 }
                 NodeKind::Form => self.holds_uses = true,
+                NodeKind::Call => {
+                    let is_spliced = tree.slot(node, 0).is_some_and(|it| tree.kind(it) == NodeKind::CompileTime);
+                    self.holds_uses |= is_spliced || macro_called(db, file, &syntax, node).is_some();
+                }
                 NodeKind::Declaration => self.holds_uses |= tree.slot(node, 4).is_some(),
                 NodeKind::Operator => self.holds_uses |= boolean_word(tree, node).is_some(),
                 _ => {}
@@ -597,7 +652,7 @@ fn error_at(
 
 /// The free operators of one file.
 fn templates_of(db: Db<'_>, file: SourceFile, public: bool, entries: &mut Vec<TemplateEntry>) {
-    for entry in queries::scope_declarations(db, file).entries.iter().filter(|entry| entry.form) {
+    for entry in queries::scope_declarations(db, file).entries.iter().filter(|it| it.expands == Expands::Operator) {
         if let Some(template) = queries::template(db, entry.declaration).filter(|_| entry.public || !public) {
             entries.push(TemplateEntry { declaration: entry.declaration, template });
         }
@@ -770,7 +825,7 @@ impl NeedGraph {
         };
         let mut positions = BTreeMap::new();
         for &file in Program::get(db).files(db) {
-            for entry in queries::scope_declarations(db, file).entries.iter().filter(|entry| entry.form) {
+            for entry in queries::scope_declarations(db, file).entries.iter().filter(|it| it.expands != Expands::No) {
                 if queries::template(db, entry.declaration).is_some_and(|it| it.fault.is_none() && it.holds_uses) {
                     positions.insert(queries::declaration_index(entry.declaration), graph.declarations.len() as u32);
                     graph.declarations.push(entry.declaration);
@@ -872,7 +927,7 @@ impl NeedGraph {
         }
         let cycle: Vec<u32> = [first].into_iter().chain(cycle.iter().rev().map(|&at| steps[at].0)).collect();
         let written = |member: u32| {
-            queries::template(db, self.declarations[member as usize]).map_or(String::new(), |it| it.skeleton.written())
+            queries::template(db, self.declarations[member as usize]).map_or(String::new(), |it| it.written())
         };
         let names: Vec<String> = cycle[1..].iter().map(|&step| format!("`{}`", written(step))).collect();
         let names = names.join(", which uses ");
@@ -1034,6 +1089,20 @@ fn stands_in_pattern(
     }
 }
 
+/// Whether a child of such a node is an operand, which a looser expression is only in parentheses.
+fn binds_tight(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Member
+            | NodeKind::MemberOperator
+            | NodeKind::Call
+            | NodeKind::Convert
+            | NodeKind::Index
+            | NodeKind::Postfix
+            | NodeKind::Chain
+    )
+}
+
 /// Whether the node is a whole entry of its chain, between `and`s alone, by the tokens beside it.
 fn is_entry(tree: &SyntaxTree, chain: NodeIndex, node: NodeIndex) -> bool {
     let kind = |&token: &u32| tree.tokens.kind(TokenIndex(token));
@@ -1100,16 +1169,7 @@ pub(crate) fn template_copy_build(
                 let joins = tree.kind(around) == NodeKind::Chain
                     && (shape == OperandShape::Conditions || chains.binary_search(&around).is_ok())
                     && is_entry(tree, around, node);
-                let tight = matches!(
-                    tree.kind(around),
-                    NodeKind::Member
-                        | NodeKind::MemberOperator
-                        | NodeKind::Call
-                        | NodeKind::Convert
-                        | NodeKind::Index
-                        | NodeKind::Postfix
-                        | NodeKind::Chain
-                );
+                let tight = binds_tight(tree.kind(around));
                 match tree.kind(around) {
                     NodeKind::Guard => site(node, SiteKind::Guard),
                     _ if joins => site(node, SiteKind::Entries),
@@ -1476,11 +1536,11 @@ struct LocalConstant {
 
 const _: () = assert!(size_of::<LocalConstant>() == 12);
 
-/// The uses in the declaration, `None` when it has no copy, is a template itself or holds a syntax error, whose
-/// diagnostic is its one report, R-380.
+/// The uses in the declaration, `None` when it has no copy, is a template itself or a macro, whose own calls of macros
+/// run, R-255, or holds a syntax error, whose diagnostic is its one report, R-380.
 pub(crate) fn expansion_build(db: Db<'_>, declaration: Declaration) -> Option<Expansion> {
     let file = declaration.file(db);
-    if queries::is_template(db, declaration) {
+    if queries::is_template(db, declaration) || queries::is_macro(db, declaration) {
         return None;
     }
     let syntax = queries::declaration_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None)?;
@@ -1575,7 +1635,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                     }
                 }
             }
-            if !matches!(kind, NodeKind::Chain | NodeKind::Form | NodeKind::Declaration) {
+            if !matches!(kind, NodeKind::Chain | NodeKind::Form | NodeKind::Declaration | NodeKind::Call) {
                 continue;
             }
             // A chain's operators are of one writer, whose operands never join it.
@@ -1591,6 +1651,8 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                         _ => first,
                     }
                 }
+                // A call is its parentheses' writer's, whose callee may be an operand.
+                NodeKind::Call => tree.slot(node, 1),
                 _ => Some(node),
             };
             let word = tree.main_token(written.unwrap_or(node));
@@ -1606,6 +1668,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                     chain = Some(node);
                 }
                 NodeKind::Form => self.form(node),
+                NodeKind::Call => self.call(node),
                 NodeKind::Declaration if tree.slot(node, 4).is_some() => self.let_else(node),
                 _ => {}
             }
@@ -1854,43 +1917,55 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             self.expansion.incomplete = true;
             return;
         };
-        match &entry.template.fault {
+        if self.expands(entry.declaration, &entry.template, word) {
+            self.use_push(piece, word, entry.declaration, &entry.template);
+        }
+    }
+
+    /// Whether a use of the template is expanded here; one in a template's quote is what that template needs.
+    fn expands(&mut self, declaration: Declaration, template: &Template, word: TokenIndex) -> bool {
+        match &template.fault {
             Some(Fault::Later(phase)) => {
                 self.waits(phase);
-                return;
+                return false;
             }
             _ if matches!(self.reading, Reading::Quote(_)) => {
                 let range = self.syntax.tree.tokens.range(word);
-                self.needs.push(Need { template: entry.declaration, word: [range.start, range.end] });
-                let taken = entry.template.parameters.iter().zip(&self.scratch.operands);
+                self.needs.push(Need { template: declaration, word: [range.start, range.end] });
+                let taken = template.parameters.iter().zip(&self.scratch.operands);
                 let taken = taken.filter(|&(&kind, _)| kind == ParameterKind::Pattern);
                 self.patterns.extend(taken.map(|(_, operand)| operand.node));
-                return;
+                return false;
             }
             Some(Fault::Broken(_)) => {
                 self.expansion.incomplete = true;
-                return;
+                return false;
             }
-            None if entry.template.holds_uses => {
-                let cycle = queries::template_cycle(self.db, entry.declaration);
+            None if template.holds_uses => {
+                let cycle = queries::template_cycle(self.db, declaration);
                 if cycle.stays {
                     self.expansion.incomplete = true;
-                    return;
+                    return false;
                 }
                 if let Some(phase) = cycle.awaits {
                     self.waits(phase);
-                    return;
+                    return false;
                 }
             }
             None => {}
         }
+        true
+    }
+
+    /// Records the use begun of this template.
+    fn use_push(&mut self, piece: Piece, word: TokenIndex, declaration: Declaration, template: &Arc<Template>) {
         let tree = &self.syntax.tree;
-        let is_for = used.leading() == b"for";
+        let is_for = self.scratch.used.leading() == b"for";
         // An operand of `and`, `or` and `not` is found with its chain, which holds no `let` of its own.
         let is_form = tree.kind(piece.node) == NodeKind::Form;
         let mut shape = 0;
         let mut variable = SyntaxTree::ROOT;
-        for (index, &kind) in entry.template.parameters.iter().enumerate() {
+        for (index, &kind) in template.parameters.iter().enumerate() {
             let operand = self.scratch.operands[index];
             let operand_shape = if kind == ParameterKind::Pattern {
                 let names = self.pattern_bind(operand.node);
@@ -1906,6 +1981,10 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                 match tree.kind(operand.node) {
                     NodeKind::Block => OperandShape::Block,
                     _ if is_form && piece_holds_let(tree, operand) => OperandShape::Conditions,
+                    // What its macro returns stands there.
+                    _ if self.call_of(operand).is_some_and(|call| self.macro_of(call).is_some()) => {
+                        OperandShape::Compound
+                    }
                     NodeKind::Chain if operand.to == operand.from + 1 => OperandShape::Single,
                     NodeKind::Chain | NodeKind::Form | NodeKind::Switch | NodeKind::Loop | NodeKind::Function => {
                         OperandShape::Compound
@@ -1917,16 +1996,15 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         }
         let start = self.expansion.operands.len() as u32;
         self.expansion.operands.extend_from_slice(&self.scratch.operands);
-        let template = entry.template.clone();
         for index in (0..template.parameters.len() as u32).filter(|_| is_form) {
             let operand = self.scratch.operands[index as usize];
             let is_let = shape_of(shape, index) == OperandShape::Conditions;
-            if (is_let || operand.from > 0) && !self.conditions_fit(&template, index, operand, is_let) {
+            if (is_let || operand.from > 0) && !self.conditions_fit(template, index, operand, is_let) {
                 self.expansion.incomplete = true;
                 return;
             }
         }
-        let copy = queries::template_copy_id(self.db, entry.declaration, shape);
+        let copy = queries::template_copy_id(self.db, declaration, shape);
         let operands = [start, self.expansion.operands.len() as u32];
         self.expansion.uses.push(Use { piece, copy, operands, word, variable });
     }
@@ -2013,6 +2091,58 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             return Ok(diagnostic.with_help(help));
         }
         Ok(diagnostic.with_note(format!("the forms of `{name}` are {}", declared.join(", "))))
+    }
+
+    /// The call an operand is, alone.
+    fn call_of(&self, operand: Piece) -> Option<NodeIndex> {
+        let tree = &self.syntax.tree;
+        let node = match tree.kind(operand.node) {
+            NodeKind::Chain if operand.to == operand.from + 1 => tree.slot(operand.node, operand.from as usize)?,
+            _ => operand.node,
+        };
+        (tree.kind(node) == NodeKind::Call).then_some(node)
+    }
+
+    /// The macro a call expands, looked up in the scope that wrote its callee.
+    fn macro_of(&self, call: NodeIndex) -> Option<Declaration> {
+        let callee = self.syntax.tree.slot(call, 0)?;
+        macro_called(self.db, self.scope_of(self.syntax.tree.main_token(callee)), self.syntax, call)
+    }
+
+    /// `twice(part)` of a macro called by its name, R-255; any other call is the checker's.
+    fn call(&mut self, node: NodeIndex) {
+        let tree = &self.syntax.tree;
+        let (Some(callee), Some(list)) = (tree.slot(node, 0), tree.slot(node, 1)) else { return };
+        let Some(declaration) = self.macro_of(node) else { return };
+        let Some(template) = queries::template(self.db, declaration) else { return };
+        self.begin();
+        for argument in tree.children(list) {
+            let argument = piece_of(tree, argument);
+            // `name = value`, R-063.
+            if tree.kind(argument.node) == NodeKind::Chain && assigned_from(self.syntax, argument).is_some() {
+                self.waits("P5");
+                return;
+            }
+            self.scratch.operands.push(argument);
+        }
+        let word = tree.main_token(callee);
+        let (given, taken) = (self.scratch.operands.len(), template.parameters.len());
+        if template.fault.is_none() && given != taken {
+            // One a template wrote whole is its declaration's error.
+            let is_repeated =
+                matches!(self.reading, Reading::Again(..)) && self.mark(word) == self.mark(tree.main_token(list));
+            if !is_repeated {
+                let message = format!("this macro takes {taken} arguments, given {given}");
+                let mut diagnostic = self.error(word, message, "called here");
+                diagnostic.code = Code::ArgumentsInvalid;
+                self.expansion.diagnostics.push(diagnostic);
+            }
+            self.expansion.incomplete = true;
+            return;
+        }
+        if self.expands(declaration, &template, word) {
+            self.use_push(piece_of(tree, node), word, declaration, &template);
+        }
     }
 
     /// `if a { } else { }`, and every form its leading word opens, R-270.
@@ -2980,7 +3110,7 @@ impl<'syntax> Writer<'syntax> {
         }
         let piece = piece_of(&self.syntax.tree, node);
         match self.syntax.tree.kind(node) {
-            NodeKind::Chain | NodeKind::Form | NodeKind::Declaration => self.piece(piece, depth),
+            NodeKind::Chain | NodeKind::Form | NodeKind::Declaration | NodeKind::Call => self.piece(piece, depth),
             NodeKind::ExpressionStatement if self.statement_use(node, depth) => {}
             _ => self.copy(0, node, depth),
         }
@@ -3018,6 +3148,25 @@ impl<'syntax> Writer<'syntax> {
         }
     }
 
+    /// Whether what a macro returns needs parentheses where its call stood, as an operand of what binds tighter.
+    fn binds_looser(&self, copy: &TemplateCopy, root: NodeIndex, call: NodeIndex) -> bool {
+        let is_single = matches!(
+            copy.template.syntax.tree.kind(root),
+            NodeKind::Identifier
+                | NodeKind::Number
+                | NodeKind::Boolean
+                | NodeKind::String
+                | NodeKind::EnumLiteral
+                | NodeKind::Member
+                | NodeKind::Call
+                | NodeKind::Index
+                | NodeKind::Paren
+                | NodeKind::Tuple
+        );
+        let around = NodeIndex(self.scratch.runs.parents[call.0 as usize]);
+        !is_single && binds_tight(self.syntax.tree.kind(around))
+    }
+
     /// The expansion at the piece, or the piece as written.
     fn piece(&mut self, piece: Piece, depth: u32) {
         let syntax = self.syntax;
@@ -3032,6 +3181,19 @@ impl<'syntax> Writer<'syntax> {
             };
             self.open += 1;
             let first = self.output.syntax.tree.tokens.count();
+            if tree.kind(piece.node) == NodeKind::Call && self.binds_looser(copy, root, piece.node) {
+                let at = copy.template.syntax.tree.main_token(root).0;
+                let added = |kind| Step::Added { expansion, kind, at };
+                let steps = [
+                    added(TokenKind::ParenOpen),
+                    Step::Node { expansion, node: root, depth: depth + 1 },
+                    added(TokenKind::ParenClose),
+                    self.close_step(NodeKind::Paren, [0, 0]),
+                    Step::Region { first },
+                ];
+                self.schedule(steps.into_iter());
+                return;
+            }
             self.schedule([Step::Node { expansion, node: root, depth }, Step::Region { first }].into_iter());
             return;
         }
@@ -3433,6 +3595,7 @@ mod tests {
     use super::*;
     use crate::database::{Database, SourceText};
     use crate::loader::Layout;
+    use crate::query::Target;
 
     const STD_CORE: &str = include_str!("../../../std/core.nl");
 
@@ -4352,6 +4515,91 @@ mod tests {
             "const ({skeleton}) := fn({parameters}) -> meta.Code {{ return quote {{ {quote} }}; }};\nconst main := fn() \
              {{ {body} }};\n"
         )
+    }
+
+    const MACROS: &str = "const twice := fn($part: meta.Code) -> meta.Code { return quote { $part; $part; }; };
+        const sum := fn($left: meta.Code, $right: meta.Code) -> meta.Code { return quote { $left + $right }; };
+        const doubled := fn(value: u32) -> meta.Code { return quote { $value + $value }; };
+        const squared := fn(value: meta.Expression) -> meta.Code { return quote { $value * $value }; };
+        const four := fn($part: meta.Code) -> meta.Code { return quote { twice($part); twice(sum(1, 2)); }; };\n";
+
+    #[test]
+    fn a_call_of_a_macro_of_one_quote_expands_where_it_stands() {
+        let cases = [
+            ("twice(go());", "{ { go(); go(); }; }"),
+            ("(twice)(go());", "{ { go(); go(); }; }"),
+            // What stands for a call or an argument binds as the one it was.
+            ("let x := sum(1, 2 * y) * 3;", "{ let x := (1 + (2 * y)) * 3; }"),
+            ("let x := sum(sum(1, 2), 3);", "{ let x := (1 + 2) + 3; }"),
+            ("use(sum(a, b));", "{ use(a + b); }"),
+            // A plain parameter's argument runs once, a tree's as often as it is placed.
+            ("let x := doubled(next());", "{ let x := { let value: u32 = next(); value + value }; }"),
+            ("let x := squared(next());", "{ let x := next() * next(); }"),
+            // A quote's own calls expand in turn.
+            ("four(go());", "{ { { go(); go(); }; { 1 + 2; 1 + 2; }; }; }"),
+        ];
+        for (body, expected) in cases {
+            project_expands(&format!("{MACROS}const main := fn() {{ {body} }};\n"), &[], expected);
+        }
+    }
+
+    #[test]
+    fn a_macro_is_called_through_every_path_to_it() {
+        let library = "scope library;\n\nconst meta := scope \"std/meta\";\nconst unit: u32 = 1;\npub const next_of := \
+                       fn($value: meta.Code) -> meta.Code { return quote { $value + unit }; };\n";
+        let outer = "scope outer;\n\npub const library := scope \"library\";\npub const after := library.next_of;\n";
+        let others = [("/project/library.nl", library), ("/project/outer.nl", outer)];
+        let cases = [
+            ("const library := scope \"library\";", "library.next_of"),
+            ("const .{ next_of } := scope \"library\";", "next_of"),
+            ("const .{ next_of as following } := scope \"library\";", "following"),
+            ("const outer := scope \"outer\";", "outer.after"),
+            ("const outer := scope \"outer\";", "outer.library.next_of"),
+        ];
+        for (import, callee) in cases {
+            let main = format!("{import}\nconst main := fn() {{ let x := {callee}(a); }};\n");
+            project_expands(&main, &others, "{ let x := a + unit; }");
+            // The callee is a use of the macro, which the core tree no longer names.
+            let (database, file) = project(&main, &others);
+            let declaration = *database.file_summary(file).declarations.last().expect("main");
+            let names = database.declaration_names(declaration);
+            let is_macro = |target: &Target| matches!(target, Target::Declaration(named) if queries::declaration_name(&database, *named) == "next_of");
+            assert!(names.names.iter().any(|name| is_macro(&name.target)), "{callee}: {:?}", names.names);
+        }
+    }
+
+    #[test]
+    fn a_wrong_call_of_a_macro_is_one_error() {
+        let ping = "const ping := fn($part: meta.Code) -> meta.Code { return quote { ping($part); }; };\n";
+        let cases = [
+            ("", "twice();", Code::ArgumentsInvalid, "this macro takes 1 arguments, given 0"),
+            ("", "sum(1, 2, 3);", Code::ArgumentsInvalid, "this macro takes 2 arguments, given 3"),
+            (ping, "ping(a); ping(b);", Code::NeedsItself, "`ping` needs itself to expand: it uses `ping`"),
+        ];
+        for (declared, body, code, message) in cases {
+            let main = format!("{MACROS}{declared}const main := fn() {{ {body} }};\n");
+            let (_, diagnostics) = project_core(&main, &[]);
+            let found: Vec<(Code, &str)> = diagnostics.iter().map(|it| (it.code, it.message.as_str())).collect();
+            assert_eq!(found, [(code, message)], "{body}");
+        }
+        let checked = |main: &str| {
+            let (database, file) = project(main, &[]);
+            let (diagnostics, unsupported) = database.file_check(file);
+            (diagnostics.into_iter().map(|it| it.message).collect::<Vec<_>>(), unsupported)
+        };
+        let second = "const twice := fn(count: u64) {};\nconst main := fn() {};\n";
+        let message = "a macro is never overloaded, since what it returns is known only once it expands";
+        assert_eq!(checked(&format!("{MACROS}{second}")), (vec![message.to_owned()], None));
+        let value = format!("{MACROS}const main := fn() {{ let held := twice; }};\n");
+        assert_eq!(checked(&value), (vec!["`twice` is a macro, used as a value".to_owned()], None));
+        // One that runs code, and one of a body.
+        let waiting = [
+            "const later := fn() -> meta.Code { let code := quote { 1 }; return code; };\nconst main := fn() { later(); };\n",
+            "const main := fn() { const held := fn() -> meta.Code { return quote { 1 }; }; held(); };\n",
+        ];
+        for main in waiting {
+            assert_eq!(checked(main), (Vec::new(), Some(NotSupported("P5"))), "{main}");
+        }
     }
 
     #[test]

@@ -1068,8 +1068,10 @@ pub fn check() {
 // -------------------------------------------------------------------------------------------------------------- names
 
 const NAMES_ROOT: &[u8] = b"scope scopes;\n\nconst ring := scope \"ring\";\n\
+    const parts := scope \"parts\";\n\
     const .{ shapes = .{ area } } := scope \"parts\";\n\n\
     const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n\n\
+    const thrice := fn(side: u32) -> u32 {\n    return twice(side) + parts.shapes.area(side);\n};\n\n\
     const Shade := union { light; dark; };\n\n\
     const is_dark := fn(shade: Shade) -> b8 {\n    return switch shade { case .dark { true } case .light { false } };\n};\n";
 const NAMES_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";

@@ -27,8 +27,8 @@ use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, Needs, Operators, Signature, SignatureKind, Type,
-    TypeKey,
+    self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs, Operators, Signature,
+    SignatureKind, Type, TypeKey,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{
@@ -467,10 +467,17 @@ pub(crate) fn language_items(db: &dyn salsa::Database) -> Arc<LanguageItems> {
 #[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
 pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
     let _span = harness::probe!("declaration_signature");
-    if is_template(db, declaration) {
+    match template(db, declaration).as_deref() {
+        // A macro that runs code, R-255.
+        Some(Template { fault: Some(Fault::Later(phase)), skeleton, .. }) if skeleton.is_empty() => {
+            harness::not_supported(phase);
+        }
+        None | Some(Template { fault: Some(Fault::Later(_)), .. }) => {}
         // A template has no code of its own: a use's copy is what the checker types, R-268.
-        let diagnostics = expand::template_diagnostics(db, declaration);
-        return Arc::new(Signature { kind: SignatureKind::Skipped, item: None, diagnostics });
+        Some(_) => {
+            let diagnostics = expand::template_diagnostics(db, declaration);
+            return Arc::new(Signature { kind: SignatureKind::Skipped, item: None, diagnostics });
+        }
     }
     Arc::new(check::signature_build(db, declaration))
 }
@@ -503,11 +510,31 @@ pub(crate) fn variant_order(db: &dyn salsa::Database, declaration: Declaration) 
     check::variant_order_build(db, declaration)
 }
 
-/// The declaration as a template, R-268, `None` for any but a free operator's function.
+/// The macros a file calls by a name of its own or of a scope it binds, R-255, which most files have none of: what an
+/// expansion asks of its calls, so that no other declaration of the file or of its imports expands it again.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn macro_names(db: &dyn salsa::Database, file: SourceFile) -> Arc<MacroNames> {
+    let _span = harness::probe!("macro_names");
+    Arc::new(check::macro_names_build(db, file))
+}
+
+/// The macro a file calls by a longer path, `std.io.println`.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn macro_at(db: &dyn salsa::Database, file: SourceFile, path: String) -> Option<Declaration> {
+    let _span = harness::probe!("macro_at");
+    check::macro_at_build(db, file, &path)
+}
+
+/// The declaration as a template, R-268, `None` for any but a free operator's function and one returning `meta.Code`.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn template(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<Template>> {
     let _span = harness::probe!("template");
     expand::template_read(db, declaration).map(Arc::new)
+}
+
+/// Whether the declaration is a macro called by its name, R-255.
+pub(crate) fn is_macro(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    template(db, declaration).is_some_and(|template| template.skeleton.is_empty())
 }
 
 /// Whether the declaration is a template, or was to be one.
@@ -1282,8 +1309,12 @@ impl Database {
         let earlier = check::function_duplicated(self, declaration)?;
         let own = check::declaration_name_span(self, declaration)?;
         let own = Span::new(FileId(0), own.start, own.end);
-        let message = "a second function of one name in one scope, whose parameter and result types tell no use of it \
-                       from the first";
+        let message = if is_macro(self, declaration) || is_macro(self, earlier) {
+            "a macro is never overloaded, since what it returns is known only once it expands"
+        } else {
+            "a second function of one name in one scope, whose parameter and result types tell no use of it from the \
+             first"
+        };
         let diagnostic = Diagnostic::error(Code::NameTaken, message.to_owned());
         let diagnostic = diagnostic
             .with_primary(own, "again here")
@@ -1721,8 +1752,18 @@ pub struct DeclarationEntry {
     /// error, which skips the body with them.
     pub has_constants: bool,
     pub fault: SyntaxFault,
-    /// Whether it is a free operator's function, `(if _ {_})`, the one shape a template has, R-268.
-    pub form: bool,
+    pub expands: Expands,
+}
+
+/// Whether a use of a declaration may stand for what its function returns, told by its syntax alone.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Expands {
+    No,
+    /// A free operator's function, `(if _ {_})`, R-268.
+    Operator,
+    /// A function called by its name whose result is written `meta.Code`, R-255.
+    Call,
 }
 
 /// A declaration of a scope's `DeclarationTable`.
@@ -1740,8 +1781,7 @@ pub struct NameEntry {
     pub public: bool,
     /// Whether a syntax error stands outside its body, so `kind` may not be the one meant.
     pub faulty: bool,
-    /// As in `DeclarationEntry`.
-    pub form: bool,
+    pub expands: Expands,
 }
 
 /// A file scope's declarations in source order with their names, kinds and visibility, sorted by name so an overload
@@ -1771,7 +1811,7 @@ impl DeclarationTable {
                 kind: entry.kind,
                 public: entry.public,
                 faulty: entry.fault == SyntaxFault::Signature,
-                form: entry.form,
+                expands: entry.expands,
             });
         }
         // The summary's order goes by name first, so only each name's own run is left to sort.
@@ -1980,6 +2020,7 @@ const _: () = assert!(size_of::<DirectoryEntry>() == 20);
 const _: () = assert!(size_of::<ConstantBlock>() == 8);
 const _: () = assert!(size_of::<Import>() == 16);
 const _: () = assert!(size_of::<DeclarationKind>() == 1);
+const _: () = assert!(size_of::<Expands>() == 1);
 const _: () = assert!(size_of::<SyntaxFault>() == 1);
 
 /// A file's summary, COMPILER_SPEC, Pipeline: its scope line's name, its top level declarations in source order with
@@ -2208,6 +2249,21 @@ fn declaration_shape(tree: &SyntaxTree, declaration: NodeIndex) -> (DeclarationK
     }
 }
 
+/// How a declaration's uses may expand, by its name and the result it writes.
+fn declaration_expands(tree: &SyntaxTree, source: &[u8], declaration: NodeIndex) -> Expands {
+    let function = tree.slot(declaration, 2).filter(|&value| tree.kind(value) == NodeKind::Function);
+    let (Some(name), Some(function)) = (tree.slot(declaration, 0), function) else { return Expands::No };
+    match tree.kind(name) {
+        NodeKind::OperatorName => Expands::Operator,
+        NodeKind::Identifier => {
+            let result = tree.slot(function, 2).filter(|&result| tree.kind(result) == NodeKind::Member);
+            let is_code = result.is_some_and(|result| tree.tokens.text(tree.last_token(result), source) == b"Code");
+            if is_code { Expands::Call } else { Expands::No }
+        }
+        _ => Expands::No,
+    }
+}
+
 /// The xxh3-128 of a function's significant tokens, kinds and texts, its body's left out, so neither whitespace,
 /// comments, positions nor a body edit change it.
 fn signature_hash(tree: &SyntaxTree, source: &[u8], statement: NodeIndex, body: Option<NodeIndex>) -> u128 {
@@ -2253,7 +2309,7 @@ fn entry_push<'source>(
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
     let fault = fault_within(faults, first, last, body_tokens(tree, body));
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
-    let names_operator = tree.slot(declaration, 0).is_some_and(|name| tree.kind(name) == NodeKind::OperatorName);
+    let expands = declaration_expands(tree, source, declaration);
     let mut push =
         |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, has_constants| {
             let name = text_push(&mut summary.text, &name_text);
@@ -2271,7 +2327,7 @@ fn entry_push<'source>(
                 public,
                 has_constants,
                 fault,
-                form: kind == DeclarationKind::Function && names_operator,
+                expands,
             });
             *ordinal += 1;
         };

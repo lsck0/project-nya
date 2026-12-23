@@ -125,7 +125,13 @@ impl BodyChecker<'_> {
         let mut signatures: Vec<(Declaration, FunctionSignature)> = Vec::with_capacity(candidates.len());
         for declaration in candidates {
             let signature = queries::declaration_signature(self.db, declaration);
-            let Some(function) = signature.function() else { return self.arguments_alone(&arguments, true) };
+            let Some(function) = signature.function() else {
+                // A macro still called here is a constant of the body, the prelude's, or one whose error is given.
+                if queries::is_macro(self.db, declaration) && !self.view.is_incomplete() {
+                    self.value_waits("P5");
+                }
+                return self.arguments_alone(&arguments, true);
+            };
             // No call tells a duplicate from the first, R-186, whose one error is the duplicate's own.
             let is_duplicate = signatures
                 .iter()

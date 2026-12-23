@@ -53,7 +53,9 @@ pub use input::{
     function_symbol,
 };
 pub(crate) use input::{c_imports_clashing, function_input_build, name_last, written_as};
-pub(crate) use names::{Found, alias_target_build, function_duplicated, scope_bound};
+pub(crate) use names::{
+    Found, MacroNames, alias_target_build, function_duplicated, macro_at_build, macro_names_build, scope_bound,
+};
 pub(crate) use operators::operators_build;
 pub use operators::{OperatorEntry, OperatorMatches, Operators};
 pub(crate) use patterns::variant_order_build;
@@ -827,6 +829,9 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     else {
         return CheckedBody::refused(Vec::new());
     };
+    if seen.is_recording() {
+        names::macros_seen(db, declaration, &View::new(&syntax), seen);
+    }
     let view = View::core(&expanded);
     let Some(literal) = view.declaration().and_then(|node| view.slot(node, 2)) else {
         return CheckedBody::refused(Vec::new());

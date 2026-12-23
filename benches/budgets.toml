@@ -92,7 +92,7 @@ gate = "compile_frontend::names"
 instructions = 51372588
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_reports_each_cycle_of_constants_once", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "import_scope", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "variant_order"]
+probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "macro_names", "macro_at", "import_scope", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "variant_order"]
 log = ["check.input"]
 counters = ["check.declarations", "check.cache_hits"]
 dump = "check"

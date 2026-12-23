@@ -12,8 +12,8 @@ use super::{
 };
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name};
 use crate::database::{
-    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, LocalUse, NameEntry, ScopeTarget,
-    SourceFile, declaration_index, declaration_name, name_text,
+    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, Expands, LocalUse, NameEntry,
+    ScopeTarget, SourceFile, declaration_index, declaration_name, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::Scalar;
@@ -430,6 +430,87 @@ pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
     Walk::over(db, scope.file, first, names.iter().copied().skip(1), true)
 }
 
+/// The macros a file calls as `name` or `scope.name`, R-255, by that path.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct MacroNames {
+    paths: Vec<(String, Declaration)>,
+}
+
+impl MacroNames {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    pub(crate) fn find(&self, path: &str) -> Option<Declaration> {
+        let found = self.paths.binary_search_by(|(known, _)| known.as_str().cmp(path)).ok()?;
+        Some(self.paths[found].1)
+    }
+}
+
+/// `macro_names`'s body: the file's own macros and those its aliases name, then the public ones of each file it binds
+/// a scope of. The prelude declares none.
+pub(crate) fn macro_names_build(db: Db<'_>, file: SourceFile) -> MacroNames {
+    if prelude(db) == Some(file) {
+        return MacroNames::default();
+    }
+    let mut paths = Vec::new();
+    macros_add(db, file, None, &mut paths);
+    let names = queries::scope_declarations(db, file);
+    for entry in &names.entries {
+        if let Some(Some(ScopeTarget::File(target))) = scope_bound(db, entry) {
+            macros_add(db, target, Some(names.text_of(entry.name)), &mut paths);
+        }
+    }
+    paths.sort_by(|left, right| left.0.cmp(&right.0));
+    // A name bound twice means its first, and its second is an error of its own.
+    paths.dedup_by(|later, earlier| later.0 == earlier.0);
+    MacroNames { paths }
+}
+
+/// Adds the macros of a file as it calls them itself, or as another file does that binds its scope as `scope`.
+fn macros_add(db: Db<'_>, file: SourceFile, scope: Option<&str>, paths: &mut Vec<(String, Declaration)>) {
+    for entry in &queries::scope_declarations(db, file).entries {
+        if entry.expands != Expands::Call && entry.kind != DeclarationKind::Alias {
+            continue;
+        }
+        let name = declaration_name(db, entry.declaration);
+        let first = Named::find(db, file, name, scope.is_some()).filter(|named| named.first() == entry.declaration);
+        let Some(named) = first else { continue };
+        if let Some(declaration) = macro_found(&alias_follow(db, Found::Declarations(named))) {
+            paths.push((scope.map_or(name.to_owned(), |scope| format!("{scope}.{name}")), declaration));
+        }
+    }
+}
+
+/// The macro a name found, the first of its declarations, R-186.
+fn macro_found(found: &Found) -> Option<Declaration> {
+    match found {
+        Found::Declarations(named) if named.first_entry().expands == Expands::Call => Some(named.first()),
+        _ => None,
+    }
+}
+
+/// `macro_at`'s body.
+pub(crate) fn macro_at_build(db: Db<'_>, file: SourceFile, path: &str) -> Option<Declaration> {
+    let names: Vec<&str> = path.split('.').collect();
+    let scope = Scope { file, block: None, constant: None };
+    macro_found(&path_walk(db, scope, &names).found)
+}
+
+/// Records the macros a declaration calls, whose callees its core tree no longer holds, R-340.
+pub(super) fn macros_seen(db: Db<'_>, declaration: Declaration, written: &View<'_>, seen: Seen<'_>) {
+    let Some(expansion) = queries::expansion(db, declaration) else { return };
+    for call in expansion.uses.iter().map(|used| used.piece.node).filter(|&it| written.kind(it) == NodeKind::Call) {
+        let Some(path) = written.slot(call, 0).and_then(|callee| path_names(written, callee)) else { continue };
+        let names: Vec<&str> = path.iter().map(|&(name, _)| name).collect();
+        let walk = path_walk(db, Scope::around(db, declaration), &names);
+        path_seen(db, seen, path.iter().map(|&(_, span)| span), &walk);
+        if let (Some(&(_, span)), Some(named)) = (path.last(), walk.found.declaration()) {
+            seen.uses(span, Target::Declaration(named));
+        }
+    }
+}
+
 /// Records the names of a path, each a use of what it declares and, for an alias, of what the alias names too, R-340.
 /// What the last name means is recorded by what reads the path, which alone knows the overload it chose.
 pub(super) fn path_seen(db: Db<'_>, seen: Seen<'_>, spans: impl ExactSizeIterator<Item = Span>, walk: &Walk) {
@@ -642,7 +723,7 @@ pub(super) fn local_type_error(name: &str, span: Span, bound: Span) -> Diagnosti
 /// The first function above `declaration` in its scope that it duplicates, R-186: of its name, a member's whichever alias
 /// of its type is written, or of its operator's or conversion's owner and symbol, and equal in parameter and result
 /// types. One whose signature is an error and a forward declaration, whose definition stands below it, R-256, duplicate
-/// nothing.
+/// nothing. A macro duplicates every function of its name, whatever its parameters, R-255.
 pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Option<Declaration> {
     let known = |declaration: Declaration| {
         let signature = queries::declaration_signature(db, declaration);
@@ -677,7 +758,10 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
     }?;
     // One function has no other to equal, so its signature is not asked for its name.
     let mut above = named.entries().map(|entry| entry.declaration).take_while(|&other| other != declaration).peekable();
-    above.peek()?;
+    let first = *above.peek()?;
+    if queries::is_macro(db, declaration) || queries::is_macro(db, first) {
+        return Some(first);
+    }
     let told = known(declaration)?;
     above.find(|&other| known(other).as_ref() == Some(&told))
 }
@@ -1020,6 +1104,11 @@ impl<'checker> BodyChecker<'checker> {
             SignatureKind::Text { bytes, declared } => self.text_into(bytes, node, *declared),
             SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Primitive(_) => {
                 self.value_waits("P3")
+            }
+            SignatureKind::Skipped if queries::is_macro(self.db, named.first()) => {
+                let message = format!("`{name}` is a macro, used as a value");
+                self.error(Code::KindWrong, message, span, "only a call of it expands");
+                self.error_expression()
             }
             SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Skipped => {
                 let message = format!("`{name}` is a type, used as a value");
