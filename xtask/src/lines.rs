@@ -17,9 +17,16 @@ use crate::{BUDGETS_PATH, Failures};
 
 const STEP: &str = "lines";
 
-/// The trees Line budgets counts, each with the languages counted there.
-const COUNTED_ROOTS: &[(&str, &[Language])] =
-    &[("crates", &[Language::Rust, Language::C]), ("editors/nvim", &[Language::Lua, Language::Query])];
+/// A tree Line budgets counts, with the languages counted there.
+struct CountedRoot {
+    path: &'static str,
+    languages: &'static [Language],
+}
+
+const COUNTED_ROOTS: &[CountedRoot] = &[
+    CountedRoot { path: "crates", languages: &[Language::Rust, Language::C] },
+    CountedRoot { path: "editors/nvim", languages: &[Language::Lua, Language::Query] },
+];
 
 /// Inside a counted tree yet outside the budget.
 const EXCLUDED_ROOTS: &[&str] = &["editors/nvim/test"];
@@ -34,6 +41,7 @@ enum Language {
     Query,
 }
 
+/// The language `path` is counted in, `None` for a path Line budgets does not count.
 fn language_of(path: &str) -> Option<Language> {
     let (_, extension) = path.rsplit_once('.')?;
     let language = match extension {
@@ -43,9 +51,12 @@ fn language_of(path: &str) -> Option<Language> {
         "scm" => Language::Query,
         _ => return None,
     };
-    let (_, languages) = COUNTED_ROOTS.iter().find(|(root, _)| path_is_under(path, root))?;
-    let excluded = EXCLUDED_ROOTS.iter().any(|root| path_is_under(path, root));
-    (languages.contains(&language) && !excluded).then_some(language)
+    let root = COUNTED_ROOTS.iter().find(|root| path_is_under(path, root.path))?;
+    (root.languages.contains(&language) && !path_is_excluded(path)).then_some(language)
+}
+
+fn path_is_excluded(path: &str) -> bool {
+    EXCLUDED_ROOTS.iter().any(|root| path_is_under(path, root))
 }
 
 fn path_is_under(path: &str, root: &str) -> bool {
@@ -92,28 +103,39 @@ fn long_bracket_level(rest: &[u8], bracket: u8) -> Option<usize> {
     (rest.get(1 + level) == Some(&bracket)).then_some(level)
 }
 
-/// A Rust raw string's opening at `rest`, `r`, `br` or `cr`, hashes and a quote: its hash count and its length.
-fn rust_raw_string_opening(rest: &[u8]) -> Option<(usize, usize)> {
-    let mut length = usize::from(matches!(rest.first(), Some(b'b' | b'c')));
-    if rest.get(length) != Some(&b'r') {
-        return None;
-    }
-    length += 1;
-    let hashes = rest[length..].iter().take_while(|byte| **byte == b'#').count();
-    length += hashes;
-    (rest.get(length) == Some(&b'"')).then_some((hashes, length + 1))
+/// Some bytes of a text and the state the text is in after them.
+struct Token {
+    next: State,
+    length: usize,
 }
 
-/// A C++ raw string's opening at `rest`, `R"`, its delimiter and `(`: the delimiter's offset and length, and the
-/// opening's length.
-fn c_raw_string_opening(rest: &[u8]) -> Option<(usize, usize, usize)> {
-    let prefix =
-        [&b"u8R\""[..], b"uR\"", b"UR\"", b"LR\"", b"R\""].into_iter().find(|prefix| rest.starts_with(prefix))?;
-    let delimiter = &rest[prefix.len()..];
-    let length = delimiter.iter().position(|byte| *byte == b'(')?;
-    let valid = length <= 16
-        && !delimiter[..length].iter().any(|byte| byte.is_ascii_whitespace() || matches!(byte, b')' | b'\\'));
-    valid.then_some((prefix.len(), length, prefix.len() + length + 1))
+/// A Rust raw string's opening at `rest`: `r`, `br` or `cr`, hashes and a quote.
+fn rust_raw_string_opening(rest: &[u8]) -> Option<Token> {
+    let prefix_length = usize::from(matches!(rest.first(), Some(b'b' | b'c')));
+    if rest.get(prefix_length) != Some(&b'r') {
+        return None;
+    }
+    let after_prefix = &rest[prefix_length + 1..];
+    let hashes = after_prefix.iter().take_while(|byte| **byte == b'#').count();
+    if after_prefix.get(hashes) != Some(&b'"') {
+        return None;
+    }
+    Some(Token { next: State::RawRust { hashes }, length: prefix_length + 1 + hashes + 1 })
+}
+
+/// A C++ raw string's opening at `rest`, which starts at `index` of the text: `R"`, its delimiter and `(`.
+fn c_raw_string_opening(rest: &[u8], index: usize) -> Option<Token> {
+    let prefixes = [&b"u8R\""[..], b"uR\"", b"UR\"", b"LR\"", b"R\""];
+    let prefix = prefixes.into_iter().find(|prefix| rest.starts_with(prefix))?;
+    let after_prefix = &rest[prefix.len()..];
+    let delimiter_length = after_prefix.iter().position(|byte| *byte == b'(')?;
+    let delimiter = &after_prefix[..delimiter_length];
+    let is_forbidden = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b')' | b'\\');
+    if delimiter_length > 16 || delimiter.iter().any(is_forbidden) {
+        return None;
+    }
+    let next = State::RawC { delimiter_start: index + prefix.len(), delimiter_length };
+    Some(Token { next, length: prefix.len() + delimiter_length + 1 })
 }
 
 /// The length of a C or C++ number at `rest`, its digit separators `'` and exponent signs included, so that no
@@ -131,60 +153,75 @@ fn c_number_length(rest: &[u8]) -> usize {
     length
 }
 
-/// The step from `Code` at `index`, past any comment opening: the next state and how many bytes it consumes.
-fn code_step(language: Language, text: &str, index: usize) -> (State, usize) {
-    let bytes = text.as_bytes();
-    let rest = &bytes[index..];
-    let quoted = State::Quoted { quote: rest[0], escaped: false };
-    match (language, rest[0]) {
-        (_, b'"') => (quoted, 1),
-        (Language::C | Language::Lua, b'\'') => (quoted, 1),
-        (Language::Rust, b'\'') => {
-            if rest.get(1) == Some(&b'\\') {
-                return (quoted, 1);
-            }
-            let width = text[index + 1..].chars().next().filter(|next| *next != '\n').map_or(0, char::len_utf8);
-            // A character literal is closed after one character; otherwise the quote starts a lifetime or a label.
-            if width > 0 && rest.get(1 + width) == Some(&b'\'') { (State::Code, 2 + width) } else { (State::Code, 1) }
-        }
-        (Language::C, byte) if byte.is_ascii_digit() => (State::Code, c_number_length(rest)),
-        (Language::Lua, b'[') => match long_bracket_level(rest, b'[') {
-            Some(level) => (State::LongString { level }, level + 2),
-            None => (State::Code, 1),
-        },
-        (_, byte) if byte.is_ascii_alphabetic() || byte == b'_' => {
-            if language == Language::Rust
-                && let Some((hashes, length)) = rust_raw_string_opening(rest)
-            {
-                return (State::RawRust { hashes }, length);
-            }
-            if language == Language::C
-                && let Some((offset, delimiter_length, length)) = c_raw_string_opening(rest)
-            {
-                return (State::RawC { delimiter_start: index + offset, delimiter_length }, length);
-            }
-            (State::Code, rest.iter().take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_').count())
-        }
-        _ => (State::Code, 1),
+/// The token of code at `index`, which opens no comment.
+fn code_token(language: Language, text: &str, index: usize) -> Token {
+    let rest = &text.as_bytes()[index..];
+    let byte = rest[0];
+    if byte == b'"' || byte == b'\'' && matches!(language, Language::C | Language::Lua) {
+        return Token { next: State::Quoted { quote: byte, escaped: false }, length: 1 };
+    }
+    if byte == b'\'' && language == Language::Rust {
+        return rust_quote_token(&text[index..]);
+    }
+    if byte.is_ascii_digit() && language == Language::C {
+        return Token { next: State::Code, length: c_number_length(rest) };
+    }
+    if language == Language::Lua
+        && let Some(level) = long_bracket_level(rest, b'[')
+    {
+        return Token { next: State::LongString { level }, length: level + 2 };
+    }
+    if byte.is_ascii_alphabetic() || byte == b'_' {
+        return word_token(language, rest, index);
+    }
+    Token { next: State::Code, length: 1 }
+}
+
+/// The token at a Rust `'`: a character literal is closed after one character; otherwise the quote starts a lifetime
+/// or a label.
+fn rust_quote_token(rest: &str) -> Token {
+    let bytes = rest.as_bytes();
+    if bytes.get(1) == Some(&b'\\') {
+        return Token { next: State::Quoted { quote: b'\'', escaped: false }, length: 1 };
+    }
+    let character = rest[1..].chars().next().filter(|character| *character != '\n');
+    let closing = character.map(|character| 1 + character.len_utf8());
+    match closing {
+        Some(closing) if bytes.get(closing) == Some(&b'\'') => Token { next: State::Code, length: closing + 1 },
+        _ => Token { next: State::Code, length: 1 },
     }
 }
 
-/// A comment opening at `rest`: the comment's state and the opening's length.
-fn comment_opening(language: Language, rest: &[u8]) -> Option<(State, usize)> {
+/// The token at a letter: the opening of a raw string it starts, or else the whole name.
+fn word_token(language: Language, rest: &[u8], index: usize) -> Token {
+    let raw_string = match language {
+        Language::Rust => rust_raw_string_opening(rest),
+        Language::C => c_raw_string_opening(rest, index),
+        Language::Lua | Language::Query => None,
+    };
+    raw_string.unwrap_or_else(|| {
+        let length = rest.iter().take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_').count();
+        Token { next: State::Code, length }
+    })
+}
+
+/// A comment opening at `rest`.
+fn comment_opening(language: Language, rest: &[u8]) -> Option<Token> {
     match language {
-        Language::Rust | Language::C if rest.starts_with(b"//") => Some((State::LineComment, 2)),
-        Language::Rust | Language::C if rest.starts_with(b"/*") => Some((State::BlockComment { depth: 1 }, 2)),
+        Language::Rust | Language::C if rest.starts_with(b"//") => Some(Token { next: State::LineComment, length: 2 }),
+        Language::Rust | Language::C if rest.starts_with(b"/*") => {
+            Some(Token { next: State::BlockComment { depth: 1 }, length: 2 })
+        }
         Language::Lua if rest.starts_with(b"--") => Some(match long_bracket_level(&rest[2..], b'[') {
-            Some(level) => (State::LongComment { level }, level + 4),
-            None => (State::LineComment, 2),
+            Some(level) => Token { next: State::LongComment { level }, length: level + 4 },
+            None => Token { next: State::LineComment, length: 2 },
         }),
-        Language::Query if rest.starts_with(b";") => Some((State::LineComment, 1)),
+        Language::Query if rest.starts_with(b";") => Some(Token { next: State::LineComment, length: 1 }),
         _ => None,
     }
 }
 
-/// Whether each line of `text` holds code: a character outside comments and whitespace, string contents included. A
-/// Rust string spans lines; a C or Lua string ends at a newline no backslash escapes, as an unclosed one does.
+/// Whether each line of `text` holds code: a character outside comments and whitespace, string contents included.
 fn code_lines_mark(language: Language, text: &str) -> Vec<bool> {
     let bytes = text.as_bytes();
     let mut lines = Vec::new();
@@ -195,66 +232,16 @@ fn code_lines_mark(language: Language, text: &str) -> Vec<bool> {
         if byte == b'\n' {
             lines.push(line_has_code);
             line_has_code = false;
-            state = match state {
-                State::LineComment => State::Code,
-                State::Quoted { quote, escaped } if escaped || !matches!(language, Language::C | Language::Lua) => {
-                    State::Quoted { quote, escaped: false }
-                }
-                State::Quoted { .. } => State::Code,
-                other => other,
-            };
+            state = state_after_newline(language, state);
             index += 1;
             continue;
         }
-        let rest = &bytes[index..];
-        let code = !byte.is_ascii_whitespace();
-        let (next, length, is_code) = match state {
-            State::Code => match comment_opening(language, rest) {
-                Some((comment, length)) => (comment, length, false),
-                None => {
-                    let (next, length) = code_step(language, text, index);
-                    (next, length, code)
-                }
-            },
-            State::LineComment => (state, 1, false),
-            State::BlockComment { depth } => {
-                if language == Language::Rust && rest.starts_with(b"/*") {
-                    (State::BlockComment { depth: depth + 1 }, 2, false)
-                } else if rest.starts_with(b"*/") {
-                    (if depth == 1 { State::Code } else { State::BlockComment { depth: depth - 1 } }, 2, false)
-                } else {
-                    (state, 1, false)
-                }
-            }
-            State::LongComment { level } => match long_bracket_level(rest, b']') {
-                Some(found) if found == level => (State::Code, level + 2, false),
-                _ => (state, 1, false),
-            },
-            State::LongString { level } => match long_bracket_level(rest, b']') {
-                Some(found) if found == level => (State::Code, level + 2, true),
-                _ => (state, 1, code),
-            },
-            State::Quoted { quote, escaped: true } => (State::Quoted { quote, escaped: false }, 1, code),
-            State::Quoted { quote, escaped: false } if byte == b'\\' => {
-                (State::Quoted { quote, escaped: true }, 1, true)
-            }
-            State::Quoted { quote, escaped: false } if byte == quote => (State::Code, 1, true),
-            State::Quoted { .. } => (state, 1, code),
-            State::RawRust { hashes } => {
-                let closed =
-                    byte == b'"' && rest[1..].iter().take(hashes).filter(|byte| **byte == b'#').count() == hashes;
-                if closed { (State::Code, 1 + hashes, true) } else { (state, 1, code) }
-            }
-            State::RawC { delimiter_start, delimiter_length } => {
-                let delimiter = &bytes[delimiter_start..delimiter_start + delimiter_length];
-                let closed =
-                    byte == b')' && rest[1..].starts_with(delimiter) && rest.get(1 + delimiter_length) == Some(&b'"');
-                if closed { (State::Code, delimiter_length + 2, true) } else { (state, 1, code) }
-            }
-        };
-        line_has_code |= is_code;
-        state = next;
-        index += length;
+        let token = token_at(language, text, index, state);
+        // A comment's bytes, its opening and closing ones too, are no code.
+        let in_comment = state_is_comment(state) || state_is_comment(token.next);
+        line_has_code |= !in_comment && !byte.is_ascii_whitespace();
+        state = token.next;
+        index += token.length;
     }
     if bytes.last().is_some_and(|byte| *byte != b'\n') {
         lines.push(line_has_code);
@@ -262,22 +249,91 @@ fn code_lines_mark(language: Language, text: &str) -> Vec<bool> {
     lines
 }
 
+fn state_is_comment(state: State) -> bool {
+    matches!(state, State::LineComment | State::BlockComment { .. } | State::LongComment { .. })
+}
+
+/// A Rust string spans lines; a C or Lua string ends at a newline no backslash escapes, as an unclosed one does.
+fn state_after_newline(language: Language, state: State) -> State {
+    match state {
+        State::LineComment => State::Code,
+        State::Quoted { quote, escaped } => {
+            let ends = !escaped && matches!(language, Language::C | Language::Lua);
+            if ends { State::Code } else { State::Quoted { quote, escaped: false } }
+        }
+        other => other,
+    }
+}
+
+/// The token at `index`, no newline, of a text that is in `state` there.
+fn token_at(language: Language, text: &str, index: usize, state: State) -> Token {
+    let bytes = text.as_bytes();
+    let rest = &bytes[index..];
+    let unchanged = Token { next: state, length: 1 };
+    match state {
+        State::Code => comment_opening(language, rest).unwrap_or_else(|| code_token(language, text, index)),
+        State::LineComment => unchanged,
+        State::BlockComment { depth } => block_comment_token(language, rest, depth),
+        State::LongComment { level } | State::LongString { level } => {
+            if long_bracket_level(rest, b']') == Some(level) {
+                return Token { next: State::Code, length: level + 2 };
+            }
+            unchanged
+        }
+        State::Quoted { quote, escaped } => Token { next: quoted_next(rest[0], quote, escaped), length: 1 },
+        State::RawRust { hashes } => {
+            let hashes_found = rest[1..].iter().take(hashes).take_while(|byte| **byte == b'#').count();
+            if rest[0] == b'"' && hashes_found == hashes {
+                return Token { next: State::Code, length: 1 + hashes };
+            }
+            unchanged
+        }
+        State::RawC { delimiter_start, delimiter_length } => {
+            let delimiter = &bytes[delimiter_start..delimiter_start + delimiter_length];
+            let after = &rest[1..];
+            if rest[0] == b')' && after.starts_with(delimiter) && after.get(delimiter_length) == Some(&b'"') {
+                return Token { next: State::Code, length: delimiter_length + 2 };
+            }
+            unchanged
+        }
+    }
+}
+
+/// Rust alone nests block comments.
+fn block_comment_token(language: Language, rest: &[u8], depth: u32) -> Token {
+    if language == Language::Rust && rest.starts_with(b"/*") {
+        return Token { next: State::BlockComment { depth: depth + 1 }, length: 2 };
+    }
+    if !rest.starts_with(b"*/") {
+        return Token { next: State::BlockComment { depth }, length: 1 };
+    }
+    let next = if depth == 1 { State::Code } else { State::BlockComment { depth: depth - 1 } };
+    Token { next, length: 2 }
+}
+
+/// The state after one byte of a string.
+fn quoted_next(byte: u8, quote: u8, escaped: bool) -> State {
+    if byte == quote && !escaped {
+        return State::Code;
+    }
+    State::Quoted { quote, escaped: byte == b'\\' && !escaped }
+}
+
 // ---------------------------------------------------------------------------------------------------------- cfg(test)
 
 /// Whether `predicate`, the argument of a `cfg`, holds only when `test` does.
 fn predicate_is_test_only(predicate: &syn::Meta) -> bool {
-    let arguments = |list: &syn::MetaList| {
-        list.parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated).ok()
+    let list = match predicate {
+        syn::Meta::Path(path) => return path.is_ident("test"),
+        syn::Meta::List(list) => list,
+        syn::Meta::NameValue(_) => return false,
     };
-    match predicate {
-        syn::Meta::Path(path) => path.is_ident("test"),
-        syn::Meta::List(list) if list.path.is_ident("all") => {
-            arguments(list).is_some_and(|arguments| arguments.iter().any(predicate_is_test_only))
-        }
-        syn::Meta::List(list) if list.path.is_ident("any") => arguments(list)
-            .is_some_and(|arguments| !arguments.is_empty() && arguments.iter().all(predicate_is_test_only)),
-        _ => false,
+    let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
+    let Ok(arguments) = list.parse_args_with(parser) else { return false };
+    if list.path.is_ident("all") {
+        return arguments.iter().any(predicate_is_test_only);
     }
+    list.path.is_ident("any") && !arguments.is_empty() && arguments.iter().all(predicate_is_test_only)
 }
 
 fn attribute_is_test_only(attribute: &syn::Attribute) -> bool {
@@ -357,13 +413,11 @@ fn path_join(directory: &str, relative: &str) -> String {
 
 /// The value of a `#[path = "..."]` among `attributes`.
 fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
-    attributes.iter().find(|attribute| attribute.path().is_ident("path")).and_then(|attribute| match &attribute.meta {
-        syn::Meta::NameValue(syn::MetaNameValue {
-            value: syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(path), .. }),
-            ..
-        }) => Some(path.value()),
-        _ => None,
-    })
+    let attribute = attributes.iter().find(|attribute| attribute.path().is_ident("path"))?;
+    let syn::Meta::NameValue(assignment) = &attribute.meta else { return None };
+    let syn::Expr::Lit(literal) = &assignment.value else { return None };
+    let syn::Lit::Str(path) = &literal.lit else { return None };
+    Some(path.value())
 }
 
 /// An out-of-line module a file declares: the files it may load, each with its own module directory, in the order rustc
@@ -374,14 +428,21 @@ struct ModuleDeclaration {
     test_only: bool,
 }
 
-/// One Rust file's syntax as Line budgets reads it: whether its inner `cfg` compiles the whole file only under `test`,
-/// the first and last line, 1-based, of every item, associated item and foreign item compiled only under `cfg(test)`,
-/// and the out-of-line modules it declares.
+/// Lines of a file, 1-based, both ends included.
+struct LineRange {
+    first: usize,
+    last: usize,
+}
+
+/// One Rust file's syntax as Line budgets reads it.
 struct RustItems {
+    /// Whether its inner `cfg` compiles the whole file only under `test`.
     test_only_file: bool,
     directory: ModuleDirectory,
     inside_test: bool,
-    test_lines: Vec<(usize, usize)>,
+    /// Every item, associated item and foreign item compiled only under `cfg(test)`.
+    test_lines: Vec<LineRange>,
+    /// The out-of-line modules it declares.
     modules: Vec<ModuleDeclaration>,
 }
 
@@ -408,12 +469,29 @@ impl RustItems {
         let test_only = node.attributes().iter().any(attribute_is_test_only);
         if test_only && !self.inside_test {
             let span = node.span();
-            self.test_lines.push((span.start().line, span.end().line));
+            self.test_lines.push(LineRange { first: span.start().line, last: span.end().line });
         }
         let outer = self.inside_test;
         self.inside_test |= test_only;
         visit(self);
         self.inside_test = outer;
+    }
+
+    /// The files an out-of-line module `name` may load, its `#[path]` alone when it has one.
+    fn module_candidates(&self, name: String, path: Option<&str>) -> Vec<(String, ModuleDirectory)> {
+        if let Some(path) = path {
+            let file = path_join(&self.directory.directory, path);
+            let directory = file.rsplit_once('/').map_or("", |(directory, _)| directory).to_owned();
+            return vec![(file, ModuleDirectory { directory, relative: None })];
+        }
+        let parent = self.directory.modules_directory();
+        let own_directory = path_join(&parent, &name);
+        let named_file = path_join(&parent, &format!("{name}.rs"));
+        let mod_file = path_join(&own_directory, "mod.rs");
+        vec![
+            (named_file, ModuleDirectory { directory: parent, relative: Some(name) }),
+            (mod_file, ModuleDirectory { directory: own_directory, relative: None }),
+        ]
     }
 }
 
@@ -438,27 +516,7 @@ impl<'ast> Visit<'ast> for RustItems {
         let name = module.ident.to_string();
         let path = path_attribute(&module.attrs);
         if module.content.is_none() {
-            let candidates = match path {
-                Some(path) => {
-                    let file = path_join(&self.directory.directory, &path);
-                    let directory = file.rsplit_once('/').map_or("", |(directory, _)| directory).to_owned();
-                    vec![(file, ModuleDirectory { directory, relative: None })]
-                }
-                None => {
-                    let parent = self.directory.modules_directory();
-                    let own_directory = path_join(&parent, &name);
-                    vec![
-                        (
-                            path_join(&parent, &format!("{name}.rs")),
-                            ModuleDirectory { directory: parent, relative: Some(name) },
-                        ),
-                        (
-                            path_join(&own_directory, "mod.rs"),
-                            ModuleDirectory { directory: own_directory, relative: None },
-                        ),
-                    ]
-                }
-            };
+            let candidates = self.module_candidates(name, path.as_deref());
             self.modules.push(ModuleDeclaration { candidates, test_only: self.inside_test });
             return;
         }
@@ -469,41 +527,44 @@ impl<'ast> Visit<'ast> for RustItems {
     }
 }
 
+/// A Rust source's syntax and what Line budgets reads in it.
+struct ParsedSource {
+    file: syn::File,
+    items: RustItems,
+}
+
 /// The sources compiled only as test-only modules, declared under `cfg(test)` directly or through their own modules:
 /// indices into `sources`, whose Rust files `parsed` holds, those that parse, in the same order.
-fn test_module_sources(sources: &[Source], parsed: &[Option<(syn::File, RustItems)>]) -> BTreeSet<usize> {
+fn test_module_sources(sources: &[Source], parsed: &[Option<ParsedSource>]) -> BTreeSet<usize> {
     let index_of: BTreeMap<&str, usize> =
         sources.iter().enumerate().map(|(index, source)| (source.path.as_str(), index)).collect();
-    let mut pending: Vec<ModuleDeclaration> = parsed
-        .iter()
-        .flatten()
-        .flat_map(|(_, items)| items.modules.iter().filter(|module| module.test_only).cloned())
-        .collect();
+    let mut pending: Vec<ModuleDeclaration> = Vec::new();
+    for source in parsed.iter().flatten() {
+        pending.extend(source.items.modules.iter().filter(|module| module.test_only).cloned());
+    }
     let mut test_modules = BTreeSet::new();
     while let Some(module) = pending.pop() {
+        let loaded = module.candidates.into_iter().find(|(path, _)| index_of.contains_key(path.as_str()));
         // A module file outside the counted sources holds nothing to leave out.
-        let Some((index, directory)) = module
-            .candidates
-            .into_iter()
-            .find_map(|(path, directory)| index_of.get(path.as_str()).map(|index| (*index, directory)))
-        else {
-            continue;
-        };
+        let Some((path, directory)) = loaded else { continue };
+        let index = index_of[path.as_str()];
         if test_modules.insert(index)
-            && let Some((file, _)) = &parsed[index]
+            && let Some(source) = &parsed[index]
         {
-            pending.extend(RustItems::collect(file, directory, true).modules);
+            pending.extend(RustItems::collect(&source.file, directory, true).modules);
         }
     }
     test_modules
 }
 
 /// The code lines of one source, Line budgets' count, less the lines `test_lines` names.
-fn code_lines_count(language: Language, text: &str, test_lines: &[(usize, usize)]) -> usize {
+fn code_lines_count(language: Language, text: &str, test_lines: &[LineRange]) -> usize {
     let mut lines = code_lines_mark(language, text);
-    for (first, last) in test_lines {
-        let range = first.saturating_sub(1).min(lines.len())..(*last).min(lines.len());
-        lines[range].fill(false);
+    let count = lines.len();
+    for range in test_lines {
+        let start = range.first.saturating_sub(1).min(count);
+        let end = range.last.min(count);
+        lines[start..end].fill(false);
     }
     lines.into_iter().filter(|code| *code).count()
 }
@@ -527,48 +588,47 @@ fn components_parse(text: &str) -> Result<Vec<Component>, Failures> {
     let mut failures = Failures::default();
     let mut components = Vec::new();
     for (name, row) in rows {
-        let budget = row.get("lines").and_then(toml::Value::as_integer).and_then(|lines| usize::try_from(lines).ok());
-        let paths: Option<Vec<String>> = row
-            .get("paths")
-            .and_then(toml::Value::as_array)
-            .and_then(|paths| paths.iter().map(|path| path.as_str().map(str::to_owned)).collect());
-        let (Some(budget), Some(paths)) = (budget, paths) else {
+        let Some(component) = component_parse(name, row) else {
             failures.push(STEP, format!("component.{name}"), "needs lines, a count, and paths, a list of globs");
             continue;
         };
-        for path in paths.iter().filter(|path| !counted_glob(path)) {
-            failures.push(
-                STEP,
-                format!("component.{name}"),
-                format!("path {path} is outside what Line budgets counts"),
-            );
+        for path in component.paths.iter().filter(|path| !counted_glob(path)) {
+            let message = format!("path {path} is outside what Line budgets counts");
+            failures.push(STEP, format!("component.{name}"), message);
         }
-        components.push(Component { name: name.clone(), budget, paths });
+        components.push(component);
     }
     // The order decides which row takes a crate's unnamed `build.rs` and `src/lib.rs`, so each row needs a header line
-    // to be found at; a header written in a comment or a value is no header.
-    let lines: Vec<&str> = text.lines().collect();
-    let mut positioned = Vec::new();
-    for component in components {
-        let header = format!("[component.{}]", component.name);
-        match lines.iter().position(|line| crate::table_header_is(line) && line.trim_start().starts_with(&header)) {
-            Some(position) => positioned.push((position, component)),
-            None => failures.push(
-                STEP,
-                format!("component.{}", component.name),
-                format!("needs its own [component.{}] header, not a dotted or quoted key", component.name),
-            ),
+    // to be found at.
+    for Component { name, .. } in &components {
+        if component_header_line(text, name).is_none() {
+            let message = format!("needs its own [component.{name}] header, not a dotted or quoted key");
+            failures.push(STEP, format!("component.{name}"), message);
         }
     }
     failures.into_result()?;
-    positioned.sort_by_key(|(position, _)| *position);
-    Ok(positioned.into_iter().map(|(_, component)| component).collect())
+    components.sort_by_cached_key(|component| component_header_line(text, &component.name));
+    Ok(components)
+}
+
+fn component_parse(name: &str, row: &toml::Value) -> Option<Component> {
+    let budget = usize::try_from(row.get("lines")?.as_integer()?).ok()?;
+    let mut paths = Vec::new();
+    for path in row.get("paths")?.as_array()? {
+        paths.push(path.as_str()?.to_owned());
+    }
+    Some(Component { name: name.to_owned(), budget, paths })
+}
+
+/// The line of `text` a component's header stands at; one written in a comment or a value is no header.
+fn component_header_line(text: &str, name: &str) -> Option<usize> {
+    let header = format!("[component.{name}]");
+    text.lines().position(|line| crate::table_header_is(line) && line.trim_start().starts_with(&header))
 }
 
 /// Whether a glob names paths under a counted tree and outside the excluded ones.
 fn counted_glob(glob: &str) -> bool {
-    COUNTED_ROOTS.iter().any(|(root, _)| path_is_under(glob, root))
-        && !EXCLUDED_ROOTS.iter().any(|root| path_is_under(glob, root))
+    COUNTED_ROOTS.iter().any(|root| path_is_under(glob, root.path)) && !path_is_excluded(glob)
 }
 
 fn glob_matches(glob: &str, path: &str) -> bool {
@@ -596,29 +656,25 @@ fn glob_matches(glob: &str, path: &str) -> bool {
 /// The component holding `path`: the one row whose globs match it, or, for a crate's `build.rs` or crate root
 /// `src/lib.rs` that no row names, the first row naming a path of its crate.
 fn component_of(components: &[Component], path: &str) -> Result<usize, String> {
-    let matching: Vec<usize> = (0..components.len())
-        .filter(|index| components[*index].paths.iter().any(|glob| glob_matches(glob, path)))
-        .collect();
+    let holds_path = |component: &Component| component.paths.iter().any(|glob| glob_matches(glob, path));
+    let matching: Vec<usize> = (0..components.len()).filter(|index| holds_path(&components[*index])).collect();
     match matching.as_slice() {
         [index] => Ok(*index),
         [first, second, ..] => {
             Err(format!("is in components {} and {}", components[*first].name, components[*second].name))
         }
-        [] => {
-            let crate_file = path
-                .strip_prefix("crates/")
-                .and_then(|rest| rest.split_once('/'))
-                .filter(|(_, file)| matches!(*file, "build.rs" | "src/lib.rs"));
-            crate_file
-                .and_then(|(crate_name, _)| {
-                    let crate_root = format!("crates/{crate_name}/");
-                    components
-                        .iter()
-                        .position(|component| component.paths.iter().any(|glob| glob.starts_with(&crate_root)))
-                })
-                .ok_or_else(|| "belongs to no component".to_owned())
-        }
+        [] => crate_component(components, path).ok_or_else(|| "belongs to no component".to_owned()),
     }
+}
+
+/// The first row naming a path of the crate whose `build.rs` or `src/lib.rs` is `path`.
+fn crate_component(components: &[Component], path: &str) -> Option<usize> {
+    let (crate_name, file) = path.strip_prefix("crates/")?.split_once('/')?;
+    if !matches!(file, "build.rs" | "src/lib.rs") {
+        return None;
+    }
+    let crate_root = format!("crates/{crate_name}/");
+    components.iter().position(|component| component.paths.iter().any(|glob| glob.starts_with(&crate_root)))
 }
 
 // ----------------------------------------------------------------------------------------------------------- sources
@@ -632,38 +688,43 @@ struct Source {
 fn directory_walk(root: &Path, relative: &str, sources: &mut Vec<Source>, failures: &mut Failures) {
     let entries = match fs::read_dir(root.join(relative)) {
         Ok(entries) => entries,
-        Err(error) => {
-            failures.push(STEP, relative, error);
-            return;
-        }
+        Err(error) => return failures.push(STEP, relative, error),
     };
     for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                failures.push(STEP, relative, error);
-                continue;
-            }
-        };
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            failures.push(STEP, relative, format!("holds {:?}, a name that is not UTF-8", entry.file_name()));
-            continue;
-        };
-        let path = format!("{relative}/{name}");
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() && EXCLUDED_ROOTS.contains(&path.as_str()) => {}
-            Ok(kind) if kind.is_dir() && root.join(&path).join(".git").exists() => {
-                failures.push(STEP, &path, "is a nested git repository, whose sources HEAD does not hold");
-            }
-            Ok(kind) if kind.is_dir() => directory_walk(root, &path, sources, failures),
-            Ok(kind) if kind.is_symlink() && (language_of(&path).is_some() || root.join(&path).is_dir()) => {
-                failures.push(STEP, &path, "is a symbolic link; only regular files and directories are counted");
-            }
-            Ok(kind) if kind.is_file() && language_of(&path).is_some() => match fs::read_to_string(root.join(&path)) {
-                Ok(text) => sources.push(Source { path, text }),
-                Err(error) => failures.push(STEP, &path, error),
-            },
-            Ok(_) => {}
+        match entry {
+            Ok(entry) => entry_walk(root, relative, &entry, sources, failures),
+            Err(error) => failures.push(STEP, relative, error),
+        }
+    }
+}
+
+fn entry_walk(root: &Path, relative: &str, entry: &fs::DirEntry, sources: &mut Vec<Source>, failures: &mut Failures) {
+    let name = entry.file_name();
+    let Some(name) = name.to_str() else {
+        return failures.push(STEP, relative, format!("holds {name:?}, a name that is not UTF-8"));
+    };
+    let path = format!("{relative}/{name}");
+    let full_path = root.join(&path);
+    let kind = match entry.file_type() {
+        Ok(kind) => kind,
+        Err(error) => return failures.push(STEP, &path, error),
+    };
+    if kind.is_dir() {
+        if EXCLUDED_ROOTS.contains(&path.as_str()) {
+            return;
+        }
+        if full_path.join(".git").exists() {
+            return failures.push(STEP, &path, "is a nested git repository, whose sources HEAD does not hold");
+        }
+        return directory_walk(root, &path, sources, failures);
+    }
+    let is_counted = language_of(&path).is_some();
+    if kind.is_symlink() && (is_counted || full_path.is_dir()) {
+        return failures.push(STEP, &path, "is a symbolic link; only regular files and directories are counted");
+    }
+    if kind.is_file() && is_counted {
+        match fs::read_to_string(&full_path) {
+            Ok(text) => sources.push(Source { path, text }),
             Err(error) => failures.push(STEP, &path, error),
         }
     }
@@ -673,9 +734,9 @@ fn directory_walk(root: &Path, relative: &str, sources: &mut Vec<Source>, failur
 fn sources_walk(root: &Path) -> (Vec<Source>, Failures) {
     let mut sources = Vec::new();
     let mut failures = Failures::default();
-    for (counted_root, _) in COUNTED_ROOTS {
-        if root.join(counted_root).is_dir() {
-            directory_walk(root, counted_root, &mut sources, &mut failures);
+    for counted_root in COUNTED_ROOTS {
+        if root.join(counted_root.path).is_dir() {
+            directory_walk(root, counted_root.path, &mut sources, &mut failures);
         }
     }
     sources.sort_by(|left, right| left.path.cmp(&right.path));
@@ -687,10 +748,9 @@ fn sources_walk(root: &Path) -> (Vec<Source>, Failures) {
 fn tree_listing_paths(listing: &str) -> Result<Vec<String>, String> {
     let mut paths = Vec::new();
     for entry in listing.split('\0').filter(|entry| !entry.is_empty()) {
-        let Some((mode, path)) = entry.split_once('\t').and_then(|(meta, path)| Some((meta.split_once(' ')?.0, path)))
-        else {
-            return Err(format!("prints {entry:?}, which is no tree entry"));
-        };
+        let malformed = || format!("prints {entry:?}, which is no tree entry");
+        let (object, path) = entry.split_once('\t').ok_or_else(malformed)?;
+        let (mode, _) = object.split_once(' ').ok_or_else(malformed)?;
         if matches!(mode, "100644" | "100755") && language_of(path).is_some() {
             paths.push(path.to_owned());
         }
@@ -700,8 +760,9 @@ fn tree_listing_paths(listing: &str) -> Result<Vec<String>, String> {
 
 /// Every counted source of the change's parent commit.
 fn sources_at(commit: &str) -> Result<Vec<Source>, Failures> {
-    let roots: Vec<&str> = COUNTED_ROOTS.iter().map(|(root, _)| *root).collect();
-    let listing = git(STEP, &[&["ls-tree", "-r", "-z", commit, "--"][..], &roots].concat(), Path::new("."))?;
+    let mut arguments = vec!["ls-tree", "-r", "-z", commit, "--"];
+    arguments.extend(COUNTED_ROOTS.iter().map(|root| root.path));
+    let listing = git(STEP, &arguments, Path::new("."))?;
     let paths = tree_listing_paths(&listing).map_err(|message| Failures::one(STEP, "git ls-tree", message))?;
     let objects = tree_objects_read(commit, &paths)?;
     tree_objects_parse(paths, &objects).map_err(|message| Failures::one(STEP, "git cat-file", message))
@@ -742,75 +803,76 @@ fn tree_objects_read(commit: &str, paths: &[String]) -> Result<Vec<u8>, Failures
 }
 
 /// The sources of `git cat-file --batch`'s output, `<id> blob <size>\n<bytes>\n` for each path in order.
-fn tree_objects_parse(paths: Vec<String>, mut output: &[u8]) -> Result<Vec<Source>, String> {
+fn tree_objects_parse(paths: Vec<String>, output: &[u8]) -> Result<Vec<Source>, String> {
     let mut sources = Vec::with_capacity(paths.len());
+    let mut rest = output;
     for path in paths {
         let malformed = || format!("prints no blob for {path}");
-        let header_end = output.iter().position(|byte| *byte == b'\n').ok_or_else(malformed)?;
-        let header = std::str::from_utf8(&output[..header_end]).map_err(|_| malformed())?;
-        let size: usize = match header.split(' ').collect::<Vec<_>>().as_slice() {
-            [_, "blob", size] => size.parse().map_err(|_| malformed())?,
-            _ => return Err(malformed()),
-        };
-        let body = output.get(header_end + 1..header_end + 1 + size).ok_or_else(malformed)?;
-        if output.get(header_end + 1 + size) != Some(&b'\n') {
+        let header_length = rest.iter().position(|byte| *byte == b'\n').ok_or_else(malformed)?;
+        let header = std::str::from_utf8(&rest[..header_length]).map_err(|_| malformed())?;
+        let words: Vec<&str> = header.split(' ').collect();
+        let [_id, "blob", size] = words.as_slice() else { return Err(malformed()) };
+        let size: usize = size.parse().map_err(|_| malformed())?;
+        let body = &rest[header_length + 1..];
+        let bytes = body.get(..size).ok_or_else(malformed)?;
+        if body.get(size) != Some(&b'\n') {
             return Err(malformed());
         }
-        let text = String::from_utf8(body.to_vec()).map_err(|_| format!("prints {path}, which is not UTF-8"))?;
+        let text = String::from_utf8(bytes.to_vec()).map_err(|_| format!("prints {path}, which is not UTF-8"))?;
         sources.push(Source { path, text });
-        output = &output[header_end + 2 + size..];
+        rest = &body[size + 1..];
     }
     Ok(sources)
 }
 
 // ------------------------------------------------------------------------------------------------------------ report
 
+/// The Rust sources that parse, in the order of `sources`, with a failure for each that does not.
+fn sources_parse(sources: &[Source], failures: &mut Failures) -> Vec<Option<ParsedSource>> {
+    let mut parsed = Vec::with_capacity(sources.len());
+    for source in sources {
+        if language_of(&source.path) != Some(Language::Rust) {
+            parsed.push(None);
+            continue;
+        }
+        parsed.push(match syn::parse_file(&source.text) {
+            Ok(file) => {
+                let items = RustItems::collect(&file, ModuleDirectory::of_path(&source.path), false);
+                Some(ParsedSource { file, items })
+            }
+            Err(error) => {
+                failures.push(STEP, &source.path, format!("does not parse: {error}"));
+                None
+            }
+        });
+    }
+    parsed
+}
+
 /// Each component's code lines over `sources`, with a failure for each source that does not parse or belongs to no
 /// one component.
 fn components_count(components: &[Component], sources: &[Source]) -> (Vec<usize>, Failures) {
     let mut failures = Failures::default();
-    let parsed: Vec<Option<(syn::File, RustItems)>> = sources
-        .iter()
-        .map(|source| {
-            if language_of(&source.path) != Some(Language::Rust) {
-                return None;
-            }
-            match syn::parse_file(&source.text) {
-                Ok(file) => {
-                    let items = RustItems::collect(&file, ModuleDirectory::of_path(&source.path), false);
-                    Some((file, items))
-                }
-                Err(error) => {
-                    failures.push(STEP, &source.path, format!("does not parse: {error}"));
-                    None
-                }
-            }
-        })
-        .collect();
+    let parsed = sources_parse(sources, &mut failures);
     let test_modules = test_module_sources(sources, &parsed);
     let mut counts = vec![0; components.len()];
     for (index, source) in sources.iter().enumerate() {
-        let Some(language) = language_of(&source.path) else {
-            continue;
-        };
-        // A source that does not parse has failed already; a test-only module or file counts nowhere and needs no
-        // component.
-        let test_only = match &parsed[index] {
-            Some((_, items)) => items.test_only_file || test_modules.contains(&index),
-            None => language == Language::Rust,
-        };
-        if test_only {
+        let Some(language) = language_of(&source.path) else { continue };
+        let items = parsed[index].as_ref().map(|source| &source.items);
+        // It has failed already.
+        let is_unparsed = language == Language::Rust && items.is_none();
+        // A test-only module or file counts nowhere and needs no component.
+        let is_test_only = items.is_some_and(|items| items.test_only_file || test_modules.contains(&index));
+        if is_unparsed || is_test_only {
             continue;
         }
-        let component = match component_of(components, &source.path) {
-            Ok(component) => component,
-            Err(message) => {
-                failures.push(STEP, &source.path, message);
-                continue;
+        match component_of(components, &source.path) {
+            Ok(component) => {
+                let test_lines = items.map_or(&[][..], |items| &items.test_lines);
+                counts[component] += code_lines_count(language, &source.text, test_lines);
             }
-        };
-        let test_lines = parsed[index].as_ref().map_or(&[][..], |(_, items)| &items.test_lines);
-        counts[component] += code_lines_count(language, &source.text, test_lines);
+            Err(message) => failures.push(STEP, &source.path, message),
+        }
     }
     (counts, failures)
 }
@@ -821,16 +883,16 @@ fn lines_report(components: &[Component], sources: &[Source], parent: Option<&[S
     let (counts, mut failures) = components_count(components, sources);
     let parent_counts = parent.map(|parent| components_count(components, parent).0);
     let mut report = String::new();
-    for (index, component) in components.iter().enumerate() {
-        let (name, budget, count) = (&component.name, component.budget, counts[index]);
+    for (index, Component { name, budget, .. }) in components.iter().enumerate() {
+        let count = counts[index];
         // Writing to a String cannot fail.
         let _ = writeln!(report, "lines {name} {count} of {budget}");
-        if let Some(before) =
-            parent_counts.as_ref().map(|parent_counts| parent_counts[index]).filter(|before| *before != count)
+        if let Some(parent_counts) = &parent_counts
+            && parent_counts[index] != count
         {
-            let _ = writeln!(report, "ci: lines {name} {before} to {count} of {budget}");
+            let _ = writeln!(report, "ci: lines {name} {} to {count} of {budget}", parent_counts[index]);
         }
-        if count > budget {
+        if count > *budget {
             failures.push(STEP, name, format!("{count} over {budget}"));
         }
     }
