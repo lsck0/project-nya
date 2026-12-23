@@ -33,7 +33,7 @@ use nya_native::{
 
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
-    Class, Edge, Instruction, IrFunction, Module, SymbolIndex, SymbolKind, TrapSite, Type, Value, VerifyError,
+    Class, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, TrapSite, Type, Value, VerifyError,
     YIELD_SYMBOL, module_verify,
 };
 
@@ -643,7 +643,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         arguments.extend(result_slot);
         for argument in list {
             let (value, argument_type) = body.operand(*argument)?;
-            arguments.push(self.prototype_enter(value, argument_type)?);
+            arguments.push(match body.function.layout(argument_type) {
+                Some(layout) => self.aggregate_copy(value, layout)?,
+                None => self.prototype_enter(value, argument_type)?,
+            });
         }
         let signature = Self::call_signature(body, result, list)?;
         let returned = if instruction.opcode == Opcode::CallValue {
@@ -660,16 +663,40 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
     }
 
+    /// The address of a copy of the aggregate at `from` in a stack slot of its own. A callee owns the bytes of its
+    /// aggregate parameters, R-390, so a call passes a copy: the value itself may be read-only data or read again.
+    fn aggregate_copy(&mut self, from: ValueId, layout: &Layout) -> Result<ValueId, NativeError> {
+        let slot = self.writer.stack_slot(layout.size, layout.align)?;
+        self.writer.memory_copy(slot, from, layout.size, layout.align)?;
+        Ok(slot)
+    }
+
     /// A `tail_call`: the context, the address of the function's own addressed result and the arguments, which LLVM
-    /// passes in place of the function's own, R-390.
+    /// passes in place of the function's own, R-390. An aggregate is written over the parameter it is passed for,
+    /// whose bytes outlive the frame, once every parameter such a write could reach has been read.
     fn tail_call_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<(), NativeError> {
         let [callee, list] = instruction.operands;
         let list = body.function.list(list).ok_or_else(|| invalid("a call without arguments"))?;
         let mut arguments = vec![body.context];
         arguments.extend(body.result_address);
-        for argument in list {
+        let mut writes = Vec::new();
+        for (position, argument) in list.iter().enumerate() {
             let (value, argument_type) = body.operand(*argument)?;
-            arguments.push(self.prototype_enter(value, argument_type)?);
+            let Some(layout) = body.function.layout(argument_type) else {
+                arguments.push(self.prototype_enter(value, argument_type)?);
+                continue;
+            };
+            let parameter = *body.arguments.get(position).ok_or_else(|| invalid("a tail call unlike its caller"))?;
+            arguments.push(parameter.0);
+            if value != parameter.0 {
+                // Another value than a parameter lies in this frame or in read-only data, which no write here reaches.
+                let is_parameter = Value(*argument).as_argument().is_some();
+                let from = if is_parameter { self.aggregate_copy(value, layout)? } else { value };
+                writes.push((parameter.0, from, layout));
+            }
+        }
+        for (to, from, layout) in writes {
+            self.writer.memory_copy(to, from, layout.size, layout.align)?;
         }
         let signature = Self::call_signature(body, instruction.type_word, list)?;
         let function = self.nya_function_declare(SymbolIndex(callee), &signature)?;

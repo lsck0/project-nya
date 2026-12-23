@@ -408,7 +408,8 @@ impl Opcode {
         )
     }
 
-    /// An instruction whose aggregate, or whose place for a `local`, codegen keeps in a stack slot of its own.
+    /// An instruction whose aggregate, a passed one too, or whose place for a `local`, codegen keeps in a stack slot of
+    /// its own.
     pub fn has_slot(self) -> bool {
         matches!(
             self,
@@ -416,6 +417,7 @@ impl Opcode {
                 | Self::Load
                 | Self::Call
                 | Self::CallValue
+                | Self::TailCall
                 | Self::AddOverflow
                 | Self::SubtractOverflow
                 | Self::MultiplyOverflow

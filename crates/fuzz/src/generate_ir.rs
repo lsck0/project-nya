@@ -321,9 +321,14 @@ impl Generator<'_> {
         if self.with_blocks {
             self.regions(&mut builder, &mut pool, 0);
             if self.below(5) == 0 {
-                let own: Vec<Value> =
-                    (0..parameters.len()).map(|position| builder.parameter(position as u32)).collect();
-                builder.tail_call(symbol, &own);
+                // Any value of each parameter's type, another parameter's and one of this frame among them.
+                let mut passed = Vec::with_capacity(parameters.len());
+                for parameter in &parameters {
+                    let fitting: Vec<Value> =
+                        pool.iter().filter(|(_, held)| held == parameter).map(|(value, _)| *value).collect();
+                    passed.push(fitting[self.below(fitting.len() as u64) as usize]);
+                }
+                builder.tail_call(symbol, &passed);
                 self.defined.push((symbol, shapes, result));
                 return builder.finish();
             }

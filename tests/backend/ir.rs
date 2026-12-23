@@ -784,7 +784,7 @@ fn verifier_rejects_ranges_out_of_order_or_past_the_class() {
 }
 
 #[test]
-fn verifier_rejects_a_tail_call_unlike_its_caller_or_passing_its_frame() {
+fn verifier_rejects_a_tail_call_unlike_its_caller() {
     let word = Type::class(Class::U64);
     let unlike = function_module(&[word], Type::VOID, |builder, symbols| {
         let callee = symbols.add(SymbolKind::Function, b"unit.other");
@@ -793,16 +793,17 @@ fn verifier_rejects_a_tail_call_unlike_its_caller_or_passing_its_frame() {
         None
     });
     assert!(rule_broken(&unlike).contains("R-390"));
-    let frame = function_module(&[Type::layout(0)], Type::VOID, |builder, symbols| {
-        let layout = builder.layout_add(16, 8, &[(0, word), (8, word)]);
-        let callee = symbols.add(SymbolKind::Function, b"unit.made");
-        let made = builder.call(callee, layout, &[]);
+    // A larger aggregate has no room in the parameter's bytes, which the call writes over.
+    let larger = function_module(&[Type::layout(0)], Type::VOID, |builder, symbols| {
+        builder.layout_add(16, 8, &[(0, word), (8, word)]);
+        let layout = builder.layout_add(24, 8, &[(0, word), (8, word), (16, word)]);
+        let made = builder.constant(layout, &[0; 24], &[]);
         let other = symbols.add(SymbolKind::Function, b"unit.other");
         builder.tail_call(other, &[made]);
         builder.block_begin(&[]);
         None
     });
-    assert!(rule_broken(&frame).contains("frame it replaces"));
+    assert!(rule_broken(&larger).contains("R-390"));
 }
 
 /// A `defer` around one block; `leave` ends that block, which lies in the scope, and gets the label of the scope's

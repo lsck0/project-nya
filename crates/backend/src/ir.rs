@@ -672,17 +672,33 @@ impl IrFunction {
         }
     }
 
-    /// The bytes of the stack slots codegen gives the function: each `local`, and the bytes of each aggregate a `load`,
-    /// a call or an `_overflow` row gives; `u64::MAX` for more than a `u64` counts.
+    /// The bytes of the stack slots codegen gives the function: each `local`, the aggregate a `load`, a call or a
+    /// flagged row gives, a call's vector and the copy of each aggregate a call passes; `u64::MAX` for more than a
+    /// `u64` counts.
     pub fn frame_bytes(&self) -> u64 {
-        self.instructions.iter().filter(|instruction| instruction.opcode.has_slot()).fold(0, |end, instruction| {
-            let is_result = matches!(instruction.opcode, Opcode::Call | Opcode::CallValue);
-            let is_slot = instruction.opcode == Opcode::Local
-                || instruction.type_word.as_layout().is_some()
-                || (is_result && instruction.type_word.as_vector().is_some());
-            let Some((size, align)) = self.size_align(instruction.type_word).filter(|_| is_slot) else { return end };
-            end.checked_next_multiple_of(u64::from(align)).and_then(|start| start.checked_add(size)).unwrap_or(u64::MAX)
-        })
+        let mut end = 0u64;
+        let mut slot = |slot_type: Type| {
+            if let Some((size, align)) = self.size_align(slot_type) {
+                let start = end.checked_next_multiple_of(u64::from(align));
+                end = start.and_then(|start| start.checked_add(size)).unwrap_or(u64::MAX);
+            }
+        };
+        for instruction in self.instructions.iter().filter(|instruction| instruction.opcode.has_slot()) {
+            let Instruction { opcode, type_word, operands: [_, list] } = *instruction;
+            let is_call = matches!(opcode, Opcode::Call | Opcode::CallValue | Opcode::TailCall);
+            // A `tail_call`'s result is written where its caller's is.
+            let is_result = opcode != Opcode::TailCall
+                && (type_word.as_layout().is_some() || (is_call && type_word.as_vector().is_some()));
+            if opcode == Opcode::Local || is_result {
+                slot(type_word);
+            }
+            for argument in self.list(list).filter(|_| is_call).unwrap_or_default() {
+                if let Some(passed) = self.value_type(Value(*argument)).filter(|passed| passed.as_layout().is_some()) {
+                    slot(passed);
+                }
+            }
+        }
+        end
     }
 }
 
@@ -2032,24 +2048,13 @@ impl<'module> FunctionVerifier<'module> {
         Ok(())
     }
 
-    /// A `tail_call`'s callee takes and gives what its caller does, R-390, and no aggregate passed lies in the frame
-    /// the call replaces: it is read-only data or came in as a parameter.
+    /// A `tail_call`'s callee takes and gives what its caller does, R-390, so each aggregate passed has the size of the
+    /// parameter whose bytes it is written over.
     fn tail_call_verify(&self, index: u32, block: u32, instruction: &Instruction) -> Result<(), VerifyError> {
         let passed = self.arguments(index, block, instruction.operands[1])?;
         let parameters = self.function.parameters().iter().map(|word| Self::call_type(self.layouts, Type(*word)));
         if !passed.iter().copied().map(Some).eq(parameters) || instruction.type_word != self.function.result {
             return Err(self.error(Some(index), "a tail call's callee has its caller's parameters and result, R-390"));
-        }
-        for argument in self.function.list(instruction.operands[1]).unwrap_or_default() {
-            let value = Value(*argument);
-            let aggregate = self.function.value_type(value).is_some_and(|value_type| value_type.as_layout().is_some());
-            let outlives = match value.as_argument() {
-                Some(argument) => self.function.argument_block(argument) == Some(0),
-                None => self.function.instruction(value.0).is_some_and(|item| item.opcode == Opcode::Const),
-            };
-            if aggregate && !outlives {
-                return Err(self.error(Some(index), "a tail call passes no aggregate of the frame it replaces, R-390"));
-            }
         }
         Ok(())
     }

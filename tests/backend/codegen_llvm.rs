@@ -1296,7 +1296,9 @@ fn every_nya_function_takes_the_context_first_and_passes_it_on() {
     let text = object.text.expect("text was asked");
     assert!(text.contains("define void @hello.main(ptr %0)"), "{text}");
     assert!(text.contains("define void @io.println(ptr %0, ptr %1)"), "{text}");
-    assert!(text.contains("notail call void @io.println(ptr %0, ptr @"), "{text}");
+    // The string literal is read-only data and the callee owns its parameter's bytes, so it gets a copy.
+    assert!(text.contains("notail call void @io.println(ptr %0, ptr %1)"), "{text}");
+    assert!(text.contains("@llvm.memcpy.p0.p0.i64(ptr align 8 %1, ptr align 8 @"), "{text}");
     assert!(!text.contains("@write(ptr"), "a C call passes no context: {text}");
 }
 

@@ -398,15 +398,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   cannot call `cli::run`; a seeded property in `tests/cli/commands.rs` covers the row meanwhile. Options: (a) the target
   takes the runner as an argument, `command_line(input, run)`, which the `fuzz/` package's wrapper and the test pass
   `cli::run`; (b) the parser of `commands.rs` moves to a crate both read. Recommended: (a).
-- An aggregate argument of a tail call, R-390. R-390 has it copied into the callee's incoming argument area as LLVM
-  `byval`; nya IR's convention, PROJECT_SPEC, Decisions, week 4, passes the address of the caller's bytes, which a tail
-  call frees, and FastISel hands every `byval` call to SelectionDAG, against R-294. Until it is settled the IR verifier
-  refuses a `tail_call` passing an aggregate other than a constant or the caller's own parameter. Options: (a) `byval`
-  for every aggregate parameter, one convention, its calls counted as fallbacks; (b) `byval` only for functions a
-  `tail_call` reaches, whose address may then not be taken; (c) the caller of a cycle owns the bytes: a tail call
-  writes its new aggregate over the parameter's own bytes, which outlive the frame, through a copy when they overlap.
-  Recommended: (c), which keeps FastISel and one convention, and needs a caller's argument to be a copy the callee may
-  write, which a by-value parameter already is in meaning.
 - The f-string hole's injection, R-402 and R-195. The grammar keeps a hole's content as raw text, and the only
   language to inject is `nya`, whose root takes a scope line and `const` declarations, so `f"hi {name + 1}"` would
   parse as `(source_file (ERROR ...))`; `editors/nvim/queries/nya/injections.scm` has no hole injection for now.

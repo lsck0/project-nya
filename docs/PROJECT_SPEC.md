@@ -7427,3 +7427,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   the operators. Rejected: `llvm.fptosi.sat` and `llvm.roundeven` (the first off FastISel's list, the second a libm
   call on the baseline), a fused multiply-add through `f64` for `f32` alone (two algorithms where one serves both),
   and an `x86_64` baseline with FMA3 (R-012's targets are `generic`).
+- 2026-12-23, an aggregate argument of a tail call, decided by the agent under the principles of R-390 (constant stack,
+  every target or none) and R-294 (FastISel selects `debug` code): the tail call writes it over the bytes of the
+  parameter at its position, after all arguments are read, one that is another parameter through a temporary, so
+  swapped and shifted arguments arrive whole. Those bytes are the callee's: every ordinary call passes a copy in a slot
+  of its frame, where week 4 passed the address of the caller's own bytes, which may be read-only data or a value read
+  again. R-390 already refuses a callee whose parameter types differ from the caller's, so a larger parameter is a
+  compile error and never a silent ordinary call. Replaces the `byval` of R-390's text and of the entry that says an
+  aggregate `tail` argument is copied into the callee's argument area. Rejected: `byval` for every aggregate (each such
+  call falls back to SelectionDAG), `byval` for the functions a `tail_call` reaches (a second convention, and their
+  addresses could not be taken), and a copy only where the callee tail calls (the caller would depend on the callee's
+  body, against R-003).

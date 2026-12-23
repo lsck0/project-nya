@@ -11,7 +11,8 @@ use std::sync::Arc;
 use backend::codegen_llvm::{CodegenOptions, module_generate};
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
-    Class, FunctionBuilder, IrFunction, Module, SymbolKind, Symbols, Type, VECTOR_BYTES_MAX, Value, YIELD_SYMBOL,
+    Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, VECTOR_BYTES_MAX, Value,
+    YIELD_SYMBOL,
 };
 use harness::sim::{Platform, ProcessOutput};
 
@@ -1049,5 +1050,92 @@ fn results_come_back_whole() {
     module.functions.extend(made);
     for (level, output) in module_levels_run(module) {
         assert_eq!(output.code, Some(1), "{level}: every lane came back");
+    }
+}
+
+/// A tail call writes its aggregates over its parameters' bytes, R-390: swapped, shifted by one, made in the frame it
+/// replaces and constant ones arrive whole after an odd count of turns, and the first caller's own values keep theirs.
+#[test]
+fn tail_calls_write_aggregates_over_their_parameters() {
+    const TURNS: u64 = 100_001;
+    let word = Type::class(Class::U64);
+    let layout = |builder: &mut FunctionBuilder| builder.layout_add(24, 8, &[(0, word), (8, word), (16, word)]);
+    let made = |builder: &mut FunctionBuilder, triple: Type, first: u64| {
+        let bytes: Vec<u8> = [first, first + 1, first + 2].iter().flat_map(|value| value.to_le_bytes()).collect();
+        builder.constant(triple, &bytes, &[])
+    };
+    // The digits of each aggregate's fields, in order.
+    let digits = |builder: &mut FunctionBuilder, triple: Type, values: &[Value]| {
+        let ten = builder.integer(Class::U64, 10);
+        let mut sum = builder.integer(Class::U64, 0);
+        for value in values {
+            for index in 0..3 {
+                let place = builder.field(triple, *value, index);
+                let field = builder.load(word, place);
+                let shifted = builder.binary(Opcode::Multiply, word, sum, ten);
+                sum = builder.binary(Opcode::Add, word, shifted, field);
+            }
+        }
+        sum
+    };
+    // Which parameter or new value each turn passes at each position, and the digits that end the turns.
+    type Pass = Box<dyn Fn(&mut FunctionBuilder, SymbolIndex, Type, [Value; 3]) -> [Value; 3]>;
+    let cases: [(&str, Pass, u128); 5] = [
+        ("swapped", Box::new(|_, _, _, [a, b, c]| [b, a, c]), 456_123_789),
+        // 100_001 turns by one position of three are two.
+        ("shifted", Box::new(|_, _, _, [a, b, c]| [b, c, a]), 789_123_456),
+        ("spread", Box::new(|_, _, _, [a, b, _]| [b, b, a]), 456_456_456),
+        ("made", Box::new(|builder, copy, triple, [a, b, c]| [builder.call(copy, triple, &[b]), a, c]), 456_123_789),
+        ("constant", Box::new(move |builder, _, triple, [a, _, c]| [made(builder, triple, 2), a, c]), 234_234_789),
+    ];
+    let mut functions = Vec::new();
+    let mut module = exit_module("control_tail_aggregates", |builder, symbols| {
+        let copy = symbols.add(SymbolKind::Function, b"control_tail_aggregates.copy");
+        let mut callee = FunctionBuilder::new(copy, &[Type::layout(0)], Type::layout(0));
+        layout(&mut callee);
+        callee.return_value(Some(callee.parameter(0)));
+        functions.push(callee.finish());
+
+        let triple = layout(builder);
+        let own = [1, 4, 7].map(|first| made(builder, triple, first));
+        // Values of the caller's frame, whose bytes its calls must leave alone.
+        let own = own.map(|value| builder.call(copy, triple, &[value]));
+        let turns = builder.integer(Class::U64, u128::from(TURNS));
+        let mut held = builder.integer(Class::S32, 0);
+        for (index, (name, pass, expected)) in cases.iter().enumerate() {
+            let symbol = symbols.add(SymbolKind::Function, format!("control_tail_aggregates.{name}").as_bytes());
+            let parameters = [Type::layout(0), Type::layout(0), Type::layout(0), word];
+            let mut callee = FunctionBuilder::new(symbol, &parameters, word);
+            let triple = layout(&mut callee);
+            let values = [0, 1, 2].map(|position| callee.parameter(position));
+            let (zero, one) = (callee.integer(Class::U64, 0), callee.integer(Class::U64, 1));
+            let (done, more) = (callee.label(), callee.label());
+            let finished = callee.compare(Opcode::Equal, callee.parameter(3), zero);
+            callee.branch(finished, (done.block(), &[]), (more.block(), &[]));
+            callee.label_begin(done, &[]);
+            let result = digits(&mut callee, triple, &values);
+            callee.return_value(Some(result));
+            callee.label_begin(more, &[]);
+            let [first, second, third] = pass(&mut callee, copy, triple, values);
+            let rest = callee.binary(Opcode::Subtract, word, callee.parameter(3), one);
+            callee.tail_call(symbol, &[first, second, third, rest]);
+            functions.push(callee.finish());
+
+            let result = builder.call(symbol, word, &[own[0], own[1], own[2], turns]);
+            let kept = digits(builder, triple, &own);
+            for (value, expected) in [(result, *expected), (kept, 123_456_789)] {
+                let expected = builder.integer(Class::U64, expected);
+                let differs = builder.compare(Opcode::NotEqual, value, expected);
+                let bit = builder.unary(Opcode::Convert, Type::class(Class::S32), differs);
+                let place = builder.integer(Class::S32, 1 << index);
+                let bit = builder.binary(Opcode::Multiply, Type::class(Class::S32), bit, place);
+                held = builder.binary(Opcode::BitOr, Type::class(Class::S32), held, bit);
+            }
+        }
+        held
+    });
+    module.functions.extend(functions);
+    for (level, output) in module_levels_run(module) {
+        assert_eq!(output.code, Some(0), "{level}: a bit for each of swapped, shifted, spread, made and constant");
     }
 }

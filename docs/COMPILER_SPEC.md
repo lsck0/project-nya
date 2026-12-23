@@ -1279,9 +1279,14 @@ they share one LLVM prototype, context first, R-315, and the default convention;
 `nya run` a call through the call table of R-016 is an indirect `musttail` of the same convention. `x86_64` and
 `aarch64` take every case, and `wasm64` sets the `tail-call` feature on each TargetMachine and emits `return_call`,
 which every browser with 64-bit memory ships, R-285. With equal prototypes the incoming argument area fits the outgoing
-arguments on every target, so a `musttail` LLVM refuses is a compiler bug, reported through the crash funnel, never a
-diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted apart, as Windows' are,
-R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC and in the interpreter.
+arguments on every target. An aggregate argument is the address of bytes the callee owns: a `call` or `call_value`
+copies the aggregate to a slot of the caller's frame and passes that, and a `tail_call` writes each new aggregate over
+its own parameter's bytes, which lie in the frame of the last ordinary caller, and passes the address on. It copies each
+parameter it passes at another position to a temporary first, and only then writes. No `byval` is emitted, which
+FastISel hands to SelectionDAG, R-294. So a `musttail` LLVM refuses is a compiler bug, reported through the crash
+funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted apart, as
+Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC and in the
+interpreter.
 
 LLVM is the only CPU backend through v1, with no gate for a second one; SPIR-V is the shader backend. The fallback if
 `benches/compile_cold` misses the 6 s gate of R-014 at P4 is decided now: TPDE's LLVM-IR backend compiles `debug` on
