@@ -3,7 +3,7 @@ decimal and hexadecimal numbers
 ================================================================================
 
 scope t;
-const a := .{ 1_000_000, 0, 0.5, 1e9, 2.5e-3, 0x1.FFFFFEp127, 0x1p-126, 0xFF_FF, 0o755, 0b1010, 12km };
+const a := .{ 1_000_000, 0, 0.5, 1e9, 2.5e-3, 0x1.FFFFFEp127, 0xA.F_Fp0, 0x1p-126, 0xFF_FF, 0o755, 0b1010, 12km };
 
 --------------------------------------------------------------------------------
 
@@ -13,6 +13,7 @@ const a := .{ 1_000_000, 0, 0.5, 1e9, 2.5e-3, 0x1.FFFFFEp127, 0x1p-126, 0xFF_FF,
   (const_declaration
     (identifier)
     (struct_literal
+      (number)
       (number)
       (number)
       (number)

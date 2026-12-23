@@ -750,7 +750,12 @@ impl<'checker> BodyChecker<'checker> {
             return self.error_expression();
         }
         let reported = self.body.diagnostics.len();
-        for scalar in [Scalar::S32, Scalar::S64, Scalar::U64, Scalar::S128, Scalar::U128] {
+        let scalars: &[Scalar] = if self.is_float_literal(value) {
+            &[Scalar::F64]
+        } else {
+            &[Scalar::S32, Scalar::S64, Scalar::U64, Scalar::S128, Scalar::U128]
+        };
+        for &scalar in scalars {
             let checked = self.expression_check(value, Some(Type::scalar(scalar)));
             if self.body.diagnostics.len() > reported {
                 self.body.diagnostics.truncate(reported);
@@ -836,7 +841,9 @@ impl<'checker> BodyChecker<'checker> {
             // An alias is followed before it is asked, so one that stands here names nothing.
             SignatureKind::Error | SignatureKind::Alias(_) => self.error_expression(),
             SignatureKind::Integer { value, declared } => self.integer_into(*value, self.view.span(node), *declared),
-            SignatureKind::Float { .. } => harness::not_supported("P1a"),
+            SignatureKind::Float { literal, declared } => {
+                self.number_into(queries::name_text(self.db, *literal), self.view.span(node), *declared)
+            }
             SignatureKind::Boolean(truth) => self.push(Expression::Boolean(*truth), Type::scalar(Scalar::B8)),
             SignatureKind::Text { bytes, declared } => self.text_into(bytes, node, *declared),
             SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Primitive(_) => {

@@ -265,6 +265,11 @@ impl<'syntax> View<'syntax> {
         self.tree.tokens.text(self.tree.main_token(node), self.source)
     }
 
+    /// A number's text, under its `-` when `negative`.
+    fn number_text(&self, number: NodeIndex, negative: bool) -> String {
+        format!("{}{}", if negative { "-" } else { "" }, self.token_text(number))
+    }
+
     /// The node's bytes, first token to last.
     fn text(&self, node: NodeIndex) -> &'syntax str {
         let range = self.tree.byte_range(node);
@@ -912,7 +917,7 @@ impl BodyChecker<'_> {
             [] => self.error_expression(),
             [node] => self.expression_check(*node, expected),
             [operator, number] if self.negates(*operator, *number) => {
-                self.integer_check(self.run_span(nodes), *number, true, expected)
+                self.number_check(self.run_span(nodes), *number, true, expected)
             }
             _ => {
                 let checked = self.chain_check(nodes);

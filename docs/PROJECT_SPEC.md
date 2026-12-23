@@ -8201,3 +8201,14 @@ confirmed it. Requirement ids point to where the rule lives now.
     by C and stays an error.
   - A call of a C function that the module itself defines is held to the definition on `wasm64`, as two calls are to
     each other, since WebAssembly types a function.
+- 2026-12-23, how a number literal is read, decided by the agent under the principles of R-261 and R-262: a number
+  literal enters an integer type exactly whatever its form, a value past the type's ends naming its range and one
+  between two integers naming both; an integer or hexadecimal literal into a float type names the two values around it,
+  an integer's in full and a hexadecimal's in the shortest decimal that reads back. `const LOW: s32 = -5;` is a literal
+  constant, a `-` right before a number being the literal's sign, and any other operator over untyped operands is P2's
+  folding, reported as not supported until then, a prefix `-` over a run time value P2's overload. A constant declared
+  without a type whose value passes 128 bits or is a float keeps its literal as written, and each use converts it once
+  into its place's type. A float is read from its first 800 significant digits and whether any digit after them is not
+  zero, 69,900 beside the bounds of 2 to plus or minus 100,000, which decides every conversion as the exact value does
+  and keeps reading linear; P2's folding, which needs the exact value, reads it from the literal. `true` and `false` are
+  `b8` until P1a's places have a `b1`, R-115.

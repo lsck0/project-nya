@@ -84,7 +84,7 @@ fn operators_over_untyped_operands_alone_wait_for_their_folding() {
         let (code, errors) = check_error_text(&platform, source.as_bytes());
         assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "R-261: {statement}");
     }
-    for (parameter, value, phase) in [("s32", "1 + 2", "P2"), ("f64", "1.5", "P1a")] {
+    for (parameter, value, phase) in [("s32", "1 + 2", "P2"), ("f64", "1.5", "P3")] {
         let source = format!(
             "scope main;\n\n@c_import const exit: fn(code: {parameter}) -> noreturn;\n\n\
              const f := fn() -> s32 {{\n    exit({value});\n}};\n"

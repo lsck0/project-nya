@@ -465,10 +465,12 @@ fn number_end(source: &[u8], position: usize, previous: &[TokenKind]) -> usize {
     }
 }
 
-/// Whether hexadecimal digits from `position` end in the binary exponent `p` or `P`, a hexadecimal float's fraction.
+/// Whether hexadecimal digits from `position`, `_` only between two of them, end in the binary exponent `p` or `P`, a
+/// hexadecimal float's fraction.
 fn hexadecimal_fraction_follows(source: &[u8], position: usize) -> bool {
-    let end = run_end(source, position, |byte| byte.is_ascii_hexdigit());
-    end > position && matches!(source.get(end), Some(b'p' | b'P'))
+    let end = run_end(source, position, |byte| byte.is_ascii_hexdigit() || byte == b'_');
+    let groups_filled = source[position..end].split(|&byte| byte == b'_').all(|group| !group.is_empty());
+    groups_filled && matches!(source.get(end), Some(b'p' | b'P'))
 }
 
 /// Why a number token is no literal of R-262.
@@ -4944,6 +4946,10 @@ mod tests {
         assert_eq!(texts("0x10.bytes()"), vec!["0x10", ".", "bytes", "(", ")"]);
         assert_eq!(texts("0x1F.count()"), vec!["0x1F", ".", "count", "(", ")"]);
         assert_eq!(texts("0xA.p"), vec!["0xA", ".", "p"]);
+        assert_eq!(texts("0xA.F_Fp0"), vec!["0xA.F_Fp0"]);
+        assert_eq!(texts("0xA.F__Fp0"), vec!["0xA", ".", "F__Fp0"]);
+        assert_eq!(texts("0xA.F_p0"), vec!["0xA", ".", "F_p0"]);
+        assert_eq!(texts("0xA._Fp0"), vec!["0xA", ".", "_Fp0"]);
     }
 
     #[test]

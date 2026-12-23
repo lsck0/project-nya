@@ -32,6 +32,8 @@ harness.workspace = true
 lsp.workspace = true
 lsp-server.workspace = true
 nya_native = { workspace = true, features = ["clang"] }
+num-bigint.workspace = true
+num-rational.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 toml.workspace = true
@@ -188,6 +190,8 @@ inkwell = { version = "=0.11.0", default-features = false, features = [
 llvm-sys = "=231.0.6"
 mimalloc = "=0.1.52"
 naga = { version = "=31.0.1", default-features = false, features = ["wgsl-in", "wgsl-out", "spv-in", "spv-out"] }
+num-bigint = "=0.4.8"
+num-rational = "=0.4.2"
 gungraun = "=0.20.1"
 gungraun-runner = "=0.20.1"
 lsp-server = "=0.10.0"

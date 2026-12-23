@@ -1487,6 +1487,8 @@ dependencies = [
  "harness",
  "lsp",
  "lsp-server",
+ "num-bigint",
+ "num-rational",
  "nya_native",
  "regex",
  "serde_json",

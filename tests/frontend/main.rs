@@ -5,6 +5,7 @@ mod checkout;
 mod constant;
 mod database;
 mod diagnostic;
+mod exact;
 mod expand;
 mod format;
 mod interface;

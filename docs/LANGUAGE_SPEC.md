@@ -2515,10 +2515,11 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       `-0.0` and an integer type as `0`. A comparison folds as IEEE 754 compares, so `-0.0 == 0.0` is `true` and
       `-0.0 < 0.0` is `false`. An untyped integer has no sign at zero: `-0` is `0`, and `0.0` in a float type.
 - [ ] **R-262** A number literal is one token: a digit, then any run of digits, letters and `_`, a `.` when the token
-      holds no `.` yet and a digit follows it, or in a `0x` token hexadecimal digits ending in `p` or `P`, and a `+` or
-      `-` right after the exponent letter, `e` in a decimal token and `p` in a hexadecimal one, so `0x1.FFFFFEp127` is
-      one token and `0xFF.abs()` a member call on `0xFF`. It is then one of these forms, and anything else in the token
-      is a compile error naming the first wrong byte: an integer, decimal without a leading `0` unless it is `0` itself,
+      holds no `.` yet and a digit follows it, or in a `0x` token hexadecimal digits, `_` only between two of them,
+      ending in `p` or `P`, and a `+` or `-` right after the exponent letter, `e` in a decimal token and `p` in a
+      hexadecimal one, so `0x1.FFFFFEp127` and `0xA.F_Fp0` are one token and `0xFF.abs()` a member call on `0xFF`. It
+      is then one of these forms, and anything else in the token is a compile error naming the first wrong byte: an
+      integer, decimal without a leading `0` unless it is `0` itself,
       `0x` hexadecimal, `0o` octal or `0b` binary; a float, decimal with a `.` between digits, an exponent `e`, or both,
       its whole part without a leading `0` as an integer's, `1.5`, `1e9`, `2.5e-3`, or hexadecimal with a binary
       exponent `p`, which it must have, as C's, `0x1.8p3`, `0x1p-126`, `0x1.FFFFFEp127`, so a port keeps C's exact

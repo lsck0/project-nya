@@ -7,28 +7,94 @@ use super::{
     prelude, prelude_broken,
 };
 use crate::database::{self as queries, SourceFile};
-use crate::diagnostic::{Code, FileId, Span};
-use crate::lang::{self, Integer, NumberProblem, Scalar, StringProblem};
+use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::exact::{EXPONENT_MAX, Form, INTEGER_BITS_MAX, Number, NumberFault};
+use crate::lang::{self, Integer, Scalar, StringProblem};
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
-/// The message and label of a literal past 128 bits, out of the range of every integer type: with its place's integer
-/// type, `target`, known it names that type's range, R-310.
-pub(super) fn too_wide_text(
-    view: &View<'_>,
-    number: NodeIndex,
-    negative: bool,
-    target: Option<Type>,
-) -> (String, &'static str) {
-    let scalar = target.and_then(Type::as_scalar).filter(|scalar| scalar.is_integer());
-    let bounds = scalar.and_then(|scalar| {
-        lang::integer_literal(scalar, Integer::negative(u128::MAX)).err().map(|error| (scalar, error))
-    });
-    if let Some((scalar, lang::LiteralError::OutOfRange { minimum, maximum })) = bounds {
-        let literal = format!("{}{}", if negative { "-" } else { "" }, view.token_text(number));
-        return (format!("`{literal}` is out of the range of `{scalar}`, {minimum} to {maximum}"), "out of range");
+/// The most bytes of a literal a message repeats; the source line under it shows the rest.
+const LITERAL_SHOWN_MAX: usize = 48;
+
+/// An untyped number constant's value, R-261: an integer of at most 128 bits, or any other literal as written, a `-`
+/// before it included.
+#[derive(Clone, Copy)]
+pub(super) enum UntypedNumber<'text> {
+    Integer(Integer),
+    Written(&'text str),
+}
+
+/// A number literal's value in the scalar type its place gives it.
+pub(super) enum LiteralValue {
+    Integer(Integer),
+    /// The bits of an `f32` or `f64`.
+    Float(u64),
+}
+
+/// Why a literal gives its place no value.
+pub(super) enum LiteralError {
+    /// The token is no literal of R-262, which the parser reports.
+    Malformed,
+    /// Its value or its kind does not fit: the code, the message and the label.
+    Refused(Code, String, &'static str),
+}
+
+impl LiteralError {
+    /// The diagnostic at `span`, the literal under its sign; `None` for a malformed one, which has the parser's.
+    pub(super) fn diagnostic(self, span: Span) -> Option<Diagnostic> {
+        match self {
+            Self::Malformed => None,
+            Self::Refused(code, message, label) => Some(Diagnostic::error(code, message).with_primary(span, label)),
+        }
     }
-    ("this integer passes 128 bits, which no integer type holds".to_owned(), "too wide")
+}
+
+/// The exact value of a number literal as written, a `-` before it included, R-262, or its error.
+pub(super) fn literal_parse(literal: &str) -> Result<Number, LiteralError> {
+    let digits = literal.strip_prefix('-');
+    Number::parse(digits.unwrap_or(literal).as_bytes(), digits.is_some())
+        .map_err(|fault| number_refused(fault, literal, None))
+}
+
+/// `number`, written `literal`, as a value of an integer or float type, R-262, R-310, or its error.
+pub(super) fn literal_value(number: &Number, literal: &str, scalar: Scalar) -> Result<LiteralValue, LiteralError> {
+    let value = if scalar.is_float() {
+        number.float(scalar).map(LiteralValue::Float)
+    } else {
+        number.integer(scalar).map(LiteralValue::Integer)
+    };
+    value.map_err(|fault| number_refused(fault, literal, Some(scalar)))
+}
+
+/// What a number literal is called where a type takes none.
+pub(super) fn literal_noun(number: &Number) -> (&'static str, &'static str) {
+    if number.form == Form::Integer { ("an integer literal", "an integer") } else { ("a float literal", "a float") }
+}
+
+fn number_refused(fault: NumberFault, literal: &str, scalar: Option<Scalar>) -> LiteralError {
+    let literal = match literal.get(..LITERAL_SHOWN_MAX) {
+        Some(start) if literal.len() > LITERAL_SHOWN_MAX => format!("{start}..."),
+        _ => literal.to_owned(),
+    };
+    let scalar = scalar.map_or("", Scalar::name);
+    let (message, label) = match fault {
+        NumberFault::Malformed => return LiteralError::Malformed,
+        NumberFault::PastBound(Form::Integer) => {
+            (format!("`{literal}` passes {} bits, the most an integer literal takes", INTEGER_BITS_MAX), "too wide")
+        }
+        NumberFault::PastBound(_) => (
+            format!("`{literal}` lies outside 2^-{EXPONENT_MAX} to 2^{EXPONENT_MAX}, the bounds of a float literal"),
+            "past the bounds",
+        ),
+        NumberFault::OutOfRange { minimum, maximum } => {
+            (format!("`{literal}` is out of the range of `{scalar}`, {minimum} to {maximum}"), "out of range")
+        }
+        NumberFault::Inexact { below, above } => (
+            format!("`{literal}` is no value of `{scalar}`, whose nearest values are {below} and {above}"),
+            "not exact",
+        ),
+    };
+    LiteralError::Refused(Code::LiteralInvalid, message, label)
 }
 
 /// A chain's operand being folded: checked, a node not yet checked, or a literal not yet typed, R-261.
@@ -39,8 +105,8 @@ pub(super) enum Operand {
     Literal(NodeIndex),
 }
 
-impl BodyChecker<'_> {
-    /// Whether a node is untyped, R-261: a number, a negated number, a string, or a name of an integer constant
+impl<'checker> BodyChecker<'checker> {
+    /// Whether a node is untyped, R-261: a number, a negated number, a string, or a name of a number constant
     /// declared without a type, which takes its place's type as a literal does.
     pub(super) fn is_literal(&self, node: NodeIndex) -> bool {
         let view = &self.view;
@@ -61,6 +127,21 @@ impl BodyChecker<'_> {
         self.view.kind(operator) == NodeKind::Operator
             && self.view.token_text(operator) == "-"
             && self.view.kind(number) == NodeKind::Number
+    }
+
+    /// Whether a literal is a float's, itself, by a constant's name or within parentheses or behind a `-`, R-262.
+    pub(super) fn is_float_literal(&self, node: NodeIndex) -> bool {
+        let view = &self.view;
+        let is_float = |text: &str| literal_parse(text).is_ok_and(|number| number.form != Form::Integer);
+        match view.kind(node) {
+            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_float_literal(inner)),
+            NodeKind::Chain => view.children(node).last().is_some_and(|&number| self.is_float_literal(number)),
+            NodeKind::Number => is_float(view.token_text(node)),
+            NodeKind::Identifier | NodeKind::Member => {
+                matches!(self.untyped_constant(node), Some(UntypedNumber::Written(literal)) if is_float(literal))
+            }
+            _ => false,
+        }
     }
 
     /// Whether a value is untyped in R-261's sense: a literal, an untyped constant, or operators over those alone, which
@@ -112,7 +193,10 @@ impl BodyChecker<'_> {
         match view.kind(node) {
             NodeKind::Paren => return self.untyped_integer(view.slot(node, 0)?),
             NodeKind::Number => return lang::integer_parse(view.token_bytes(node)).ok(),
-            NodeKind::Identifier | NodeKind::Member => return self.untyped_constant(node),
+            NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
+                Some(UntypedNumber::Integer(value)) => return Some(value),
+                Some(UntypedNumber::Written(_)) | None => return None,
+            },
             NodeKind::Chain => {}
             _ => return None,
         }
@@ -149,9 +233,9 @@ impl BodyChecker<'_> {
         Some(if value < 0 { Integer::negative(magnitude) } else { Integer::positive(magnitude) })
     }
 
-    /// The value of the integer constant declared without a type that `name` or `scope.name` names, R-261; `None`
+    /// The value of the number constant declared without a type that `name` or `scope.name` names, R-261; `None`
     /// for a local, a typed constant or anything else.
-    pub(super) fn untyped_constant(&self, node: NodeIndex) -> Option<Integer> {
+    pub(super) fn untyped_constant(&self, node: NodeIndex) -> Option<UntypedNumber<'checker>> {
         let (names, walk) = self.path_find(node)?;
         let Found::Declarations(named) = walk.found else { return None };
         if walk.steps.len() < names.len() {
@@ -160,7 +244,11 @@ impl BodyChecker<'_> {
         match queries::declaration_signature(self.db, named.first()).kind {
             SignatureKind::Integer { value, declared: None } => {
                 self.seen.uses(self.view.last_token_span(node), Target::Declaration(named.first()));
-                Some(value)
+                Some(UntypedNumber::Integer(value))
+            }
+            SignatureKind::Float { literal, declared: None } => {
+                self.seen.uses(self.view.last_token_span(node), Target::Declaration(named.first()));
+                Some(UntypedNumber::Written(queries::name_text(self.db, literal)))
             }
             _ => None,
         }
@@ -173,13 +261,14 @@ impl BodyChecker<'_> {
                 None => self.error_expression(),
             },
             NodeKind::String => self.string_check(node, expected),
-            NodeKind::Number => self.integer_check(self.view.span(node), node, false, expected),
+            NodeKind::Number => self.number_check(self.view.span(node), node, false, expected),
             NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
-                Some(value) => self.integer_into(value, self.view.span(node), expected),
-                None => panic!("a literal name names an integer constant without a type"),
+                Some(UntypedNumber::Integer(value)) => self.integer_into(value, self.view.span(node), expected),
+                Some(UntypedNumber::Written(literal)) => self.number_into(literal, self.view.span(node), expected),
+                None => panic!("a literal name names a number constant without a type"),
             },
             _ => match self.view.children(node).last() {
-                Some(&number) => self.integer_check(self.view.span(node), number, true, expected),
+                Some(&number) => self.number_check(self.view.span(node), number, true, expected),
                 None => self.error_expression(),
             },
         };
@@ -226,73 +315,85 @@ impl BodyChecker<'_> {
         checked
     }
 
-    /// An integer literal into the type its place wants, `s32` where it wants none, R-261, through the scalar's
-    /// literal hook, R-310. `at` is the literal with its `-`, where a type or range error stands, R-143.
-    pub(super) fn integer_check(&mut self, at: Span, number: NodeIndex, negative: bool, expected: Option<Type>) -> u32 {
-        let magnitude = match lang::integer_parse(self.view.token_bytes(number)) {
-            Ok(value) => value.magnitude,
-            // A float literal without a place's type defaults to `f64`, R-261, with the floats' operators at P3.
-            Err(NumberProblem::Float) => {
-                let has_place = expected.is_some_and(|expected| !expected.is_error());
-                return self.value_waits(if has_place { "P1a" } else { "P3" });
+    /// A number literal into the type its place wants, or where it wants none `s32` for an integer and `f64` for a
+    /// float, R-261, through the scalar's literal hook, R-310. `at` is the literal with its `-`, where a type or range
+    /// error stands, R-143.
+    pub(super) fn number_check(&mut self, at: Span, number: NodeIndex, negative: bool, expected: Option<Type>) -> u32 {
+        match lang::integer_parse(self.view.token_bytes(number)) {
+            Ok(value) => {
+                let value = if negative { Integer::negative(value.magnitude) } else { value };
+                self.integer_into(value, at, expected)
             }
-            Err(NumberProblem::Malformed) => return self.error_expression(),
-            // A literal is exact up to R-262's limit, so with no type to pass it is not wrong yet.
-            Err(NumberProblem::TooWide) if expected.is_some_and(|expected| expected.is_error()) => {
-                return self.error_expression();
-            }
-            Err(NumberProblem::TooWide) => {
-                // Only a place's own type has a range to name; with none, no candidate or default decided one.
-                let (message, label) = too_wide_text(&self.view, number, negative, expected);
-                self.error(Code::LiteralInvalid, message, at, label);
-                return self.error_expression();
-            }
-        };
-        let value = if negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) };
-        self.integer_into(value, at, expected)
+            Err(_) => self.number_into(&self.view.number_text(number, negative), at, expected),
+        }
     }
 
-    pub(super) fn integer_into(&mut self, value: Integer, span: Span, expected: Option<Type>) -> u32 {
+    pub(super) fn integer_into(&mut self, value: Integer, at: Span, expected: Option<Type>) -> u32 {
         let target = expected.unwrap_or(Type::scalar(Scalar::S32));
-        if target.is_error() {
-            return self.error_expression();
+        match target.as_scalar().filter(|scalar| scalar.is_integer()) {
+            Some(scalar) => match lang::integer_literal(scalar, value) {
+                Ok(bits) => self.literal_push(bits, target),
+                Err(_) => self.number_into(&value.to_string(), at, expected),
+            },
+            None => self.number_into(&value.to_string(), at, expected),
         }
-        // An integer literal exact in a float type takes it, R-262.
-        if target.is_float() {
-            harness::not_supported("P1a");
-        }
-        let Some(scalar) = target.as_scalar().filter(|scalar| scalar.is_integer()) else {
-            let message = format!("expected `{}`, found an integer literal", self.name(target));
-            self.error(Code::TypeMismatch, message, span, "an integer");
-            return self.error_expression();
-        };
-        match lang::integer_literal(scalar, value) {
-            Ok(bits) => {
-                self.body.integers.push(bits);
-                let index = (self.body.integers.len() - 1) as u32;
-                self.push(Expression::Integer(index), target)
+    }
+
+    /// The number `literal`, a `-` before it included, into `expected` or its default, from its exact value, R-262.
+    pub(super) fn number_into(&mut self, literal: &str, at: Span, expected: Option<Type>) -> u32 {
+        let checked = literal_parse(literal).and_then(|number| {
+            let default = if number.form == Form::Integer { Scalar::S32 } else { Scalar::F64 };
+            let target = expected.unwrap_or(Type::scalar(default));
+            if target.is_error() {
+                return Ok(None);
             }
-            Err(lang::LiteralError::OutOfRange { minimum, maximum }) => {
-                let message = format!("`{value}` is out of the range of `{scalar}`, {minimum} to {maximum}");
-                self.error(Code::LiteralInvalid, message, span, "out of range");
+            match target.as_scalar().filter(|scalar| *scalar != Scalar::B8) {
+                Some(scalar) => literal_value(&number, literal, scalar).map(|value| Some((value, scalar, target))),
+                None => {
+                    let (noun, label) = literal_noun(&number);
+                    let message = format!("expected `{}`, found {noun}", self.name(target));
+                    Err(LiteralError::Refused(Code::TypeMismatch, message, label))
+                }
+            }
+        });
+        match checked {
+            Ok(Some((LiteralValue::Integer(value), scalar, target))) => match lang::integer_literal(scalar, value) {
+                Ok(bits) => self.literal_push(bits, target),
+                Err(_) => panic!("`{value}` left the range of `{scalar}` it was read in"),
+            },
+            Ok(Some((LiteralValue::Float(bits), _, target))) => self.literal_push(u128::from(bits), target),
+            Ok(None) => self.error_expression(),
+            Err(error) => {
+                self.body.diagnostics.extend(error.diagnostic(at));
                 self.error_expression()
             }
         }
     }
 
-    /// Whether a literal's text reads as R-262's integer or R-106's string, before any type is given it; an untyped
+    /// A literal's bits as a value of the number type `target`.
+    fn literal_push(&mut self, bits: u128, target: Type) -> u32 {
+        self.body.integers.push(bits);
+        let index = (self.body.integers.len() - 1) as u32;
+        let expression = if target.is_float() { Expression::Float(index) } else { Expression::Integer(index) };
+        self.push(expression, target)
+    }
+
+    /// Whether a literal's text reads as R-262's number or R-106's string, before any type is given it; an untyped
     /// constant's value was read at its declaration.
     pub(super) fn literal_reads(view: &View<'_>, node: NodeIndex) -> bool {
         match view.kind(node) {
             NodeKind::String => lang::string_decode(view.token_bytes(node)).is_ok(),
-            NodeKind::Number => lang::integer_parse(view.token_bytes(node)).is_ok(),
+            NodeKind::Number => {
+                let text = view.token_bytes(node);
+                lang::integer_parse(text).is_ok() || Number::parse(text, false).is_ok()
+            }
             NodeKind::Identifier | NodeKind::Member => true,
             NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| Self::literal_reads(view, inner)),
             _ => view.children(node).last().is_some_and(|&number| Self::literal_reads(view, number)),
         }
     }
 
-    /// Whether a literal takes a type: a string `String` or `*u8` alone, R-106, an integer or an untyped constant any
+    /// Whether a literal takes a type: a string `String` or `*u8` alone, R-106, a number or an untyped constant any
     /// integer scalar that holds it, R-261, R-310. Whether a number fits a float parameter is R-186's choice by a
     /// literal's class, P3's for floats.
     pub(super) fn literal_fits(&self, node: NodeIndex, parameter: Type) -> bool {
@@ -308,22 +409,23 @@ impl BodyChecker<'_> {
             }
             NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.literal_fits(inner, parameter)),
             NodeKind::Identifier | NodeKind::Member => match (self.untyped_constant(node), parameter.as_scalar()) {
-                (Some(value), Some(scalar)) => lang::integer_literal(scalar, value).is_ok(),
+                (Some(UntypedNumber::Integer(value)), Some(scalar)) => lang::integer_literal(scalar, value).is_ok(),
+                (Some(UntypedNumber::Written(literal)), Some(scalar)) => Self::written_fits(literal, scalar),
                 _ => false,
             },
             _ => {
                 let negative = view.kind(node) == NodeKind::Chain;
                 let number = if negative { view.children(node).last().copied() } else { Some(node) };
-                let value = number.and_then(|number| lang::integer_parse(view.token_bytes(number)).ok());
-                match (value, parameter.as_scalar()) {
-                    (Some(value), Some(scalar)) => {
-                        let value = if negative { Integer::negative(value.magnitude) } else { value };
-                        lang::integer_literal(scalar, value).is_ok()
-                    }
-                    _ => false,
-                }
+                number
+                    .zip(parameter.as_scalar())
+                    .is_some_and(|(number, scalar)| Self::written_fits(&view.number_text(number, negative), scalar))
             }
         }
+    }
+
+    /// Whether an integer type holds a number literal's exact value.
+    fn written_fits(literal: &str, scalar: Scalar) -> bool {
+        scalar.is_integer() && literal_parse(literal).is_ok_and(|number| number.integer(scalar).is_ok())
     }
 
     /// `T.(x)`, R-044: a literal into `T`, or a call of the one conversion `T.(_)` declared over `x`'s type, which
@@ -523,12 +625,13 @@ impl BodyChecker<'_> {
     /// operand's type, R-261.
     pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
         if let (Operand::Literal(left), Operand::Literal(right)) = (left, right) {
-            // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float
-            // alone names P3 first.
+            // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float's
+            // fold is P3's.
             for literal in [left, right] {
                 self.operand_alone(Operand::Literal(literal));
             }
-            return self.value_waits("P2");
+            let is_float = [left, right].into_iter().any(|literal| self.is_float_literal(literal));
+            return self.value_waits(if is_float { "P3" } else { "P2" });
         }
         let literal_first = matches!(left, Operand::Literal(_)) && !matches!(right, Operand::Literal(_));
         let (left, right) = if literal_first {
@@ -642,8 +745,8 @@ impl BodyChecker<'_> {
         pairs
     }
 
-    /// An operand checked: a literal into the integer type the other operand has, itself or read through a pointer,
-    /// R-283, `s32` without one, R-261.
+    /// An operand checked: a literal into the number type the other operand has, itself or read through a pointer,
+    /// R-283, its default without one, R-261.
     pub(super) fn operand_value(&mut self, operand: Operand, other: Option<Type>) -> u32 {
         match operand {
             Operand::Checked(checked) => checked,
@@ -651,7 +754,8 @@ impl BodyChecker<'_> {
             Operand::Literal(node) => {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
-                let into = read.filter(|read| read.is_error() || read.as_scalar().is_some_and(Scalar::is_integer));
+                let is_number = |read: &Type| read.as_scalar().is_some_and(|scalar| scalar != Scalar::B8);
+                let into = read.filter(|read| read.is_error() || is_number(read));
                 self.literal_check(node, into)
             }
         }

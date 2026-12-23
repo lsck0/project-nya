@@ -33,11 +33,12 @@ const HEXADECIMAL_REST = `(?:${WORD_CHARACTER}|[pP][+\\-])*`;
 
 /**
  * R-262's one wide number token: a digit, then digits, letters and `_`, one `.` before a digit or, in a `0x` token,
- * before hexadecimal digits ending in `p`, and a sign right after the exponent letter, `e` or `p`.
+ * before hexadecimal digits, `_` between two of them, ending in `p`, and a sign right after the exponent letter, `e`
+ * or `p`.
  */
 const NUMBER = new RegExp(
   [
-    `0[xX]${HEXADECIMAL_REST}(?:\\.(?:[0-9]|[0-9A-Fa-f]+[pP][+\\-]?)${HEXADECIMAL_REST})?`,
+    `0[xX]${HEXADECIMAL_REST}(?:\\.(?:[0-9]|[0-9A-Fa-f]+(?:_[0-9A-Fa-f]+)*[pP][+\\-]?)${HEXADECIMAL_REST})?`,
     `[1-9]${DECIMAL_REST}(?:\\.[0-9]${DECIMAL_REST})?`,
     `0(?:(?:[A-WYZa-wyz0-9_]|[eE][+\\-])${DECIMAL_REST}(?:\\.[0-9]${DECIMAL_REST})?|\\.[0-9]${DECIMAL_REST})?`,
   ].join("|"),

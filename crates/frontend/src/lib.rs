@@ -3,6 +3,7 @@
 pub mod check;
 pub mod database;
 pub mod diagnostic;
+pub mod exact;
 pub mod format;
 pub mod interpret;
 pub mod lang;

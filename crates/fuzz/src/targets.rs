@@ -20,6 +20,7 @@ use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
     render_human, render_json, render_short, render_terminal,
 };
+use frontend::exact::Number;
 use frontend::interpret::{Object, Pointer, Value};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout};
@@ -291,9 +292,13 @@ pub fn language_item_against(bytes: &[u8], oracle: LanguageItemOracle) {
 
 /// Week 4's mirror against its hand-written oracle: the integer scalars' `from_integer_literal`, R-310. The first byte
 /// picks the scalar, the second the sign and the value's form, a power of two moved by up to 7 from the third byte or
-/// the next 16 bytes' value, little endian, so the bounds are met.
+/// the next 16 bytes' value, little endian, so the bounds are met. With the second byte's top bit set the input is a
+/// decimal float into `f32` and `f64`, `float_literal_hand_written`.
 fn language_item_hand_written(bytes: &[u8]) {
     let byte = |index: usize| bytes.get(index).copied().unwrap_or(0);
+    if byte(1) >> 7 == 1 {
+        return float_literal_hand_written(byte(1) & 1 == 1, bytes.get(2..).unwrap_or_default());
+    }
     let scalar = Scalar::INTEGERS[usize::from(byte(0)) % Scalar::INTEGERS.len()];
     let negative = byte(1) & 1 == 1;
     let magnitude = if byte(1) & 2 == 2 {
@@ -318,6 +323,24 @@ fn language_item_hand_written(bytes: &[u8]) {
         }
         (mirror, oracle) => panic!("{scalar} from {value}: the mirror gives {mirror:?}, the oracle {oracle:?}"),
     }
+}
+
+/// A decimal float's `from_float_literal`, R-262, against the standard library's own conversion of the same text: the
+/// first two bytes are its exponent, reaching past both ends of `f64`, and each later one gives a digit, the first
+/// alone before the point.
+fn float_literal_hand_written(negative: bool, bytes: &[u8]) {
+    let (exponent, digits) = bytes.split_at(bytes.len().min(2));
+    let exponent = exponent.iter().fold(0i32, |value, byte| value << 8 | i32::from(*byte)) % 800 - 400;
+    let digit = |byte: &u8| char::from(b'0' + byte % 10);
+    let (first, rest) = digits.split_first().unwrap_or((&0, &[]));
+    let fraction: String = if rest.is_empty() { "0".to_owned() } else { rest.iter().map(digit).collect() };
+    let text = format!("{}.{fraction}e{exponent}", digit(first));
+    let Ok(number) = Number::parse(text.as_bytes(), negative) else { panic!("{text} is a literal of R-262") };
+    let signed = format!("{}{text}", if negative { "-" } else { "" });
+    let narrow = signed.parse::<f32>().ok().filter(|value| value.is_finite()).map(|value| u64::from(value.to_bits()));
+    let wide = signed.parse::<f64>().ok().filter(|value| value.is_finite()).map(f64::to_bits);
+    assert_eq!(number.float(Scalar::F32).ok(), narrow, "{signed} into f32");
+    assert_eq!(number.float(Scalar::F64).ok(), wide, "{signed} into f64");
 }
 
 /// The `macro_native` row of COMPILER_SPEC, Fuzzing, R-274, R-345: over the macros, compile time functions, inputs

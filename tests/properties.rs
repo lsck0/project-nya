@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, FileId};
+use frontend::exact::{Form, Number, NumberFault};
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
@@ -26,6 +27,8 @@ use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
     seeded_run,
 };
+use num_bigint::BigInt;
+use num_rational::BigRational;
 
 const INPUT_LENGTH_MAX: u64 = 256;
 const PIECE_COUNT_MAX: u64 = 48;
@@ -1197,6 +1200,151 @@ fn check_places_are_written_through_mut_alone() {
         }
         Ok(())
     });
+}
+
+/// A number literal in one of R-262's forms and its value: an integer in each base, a decimal float and a hexadecimal
+/// one, their exponents reaching past both float types' ends.
+fn number_random(random: &mut Random) -> (String, BigRational) {
+    let digits = |random: &mut Random, radix: u32, count: u64| -> String {
+        let digit = |random: &mut Random| char::from_digit(random.below(u64::from(radix)) as u32, radix).unwrap_or('0');
+        (0..count).map(|_| digit(random)).collect()
+    };
+    let number = |digits: &str, radix: u32| BigInt::parse_bytes(digits.as_bytes(), radix).expect("digits of the radix");
+    let exponent_max = [12, 170, 1100][random.below(3) as usize];
+    let exponent = random.below(2 * exponent_max + 1) as i32 - exponent_max as i32;
+    let power = |base: i32, exponent: i32| BigRational::from_integer(base.into()).pow(exponent);
+    match random.below(3) {
+        0 => {
+            let (prefix, radix, digits_max) =
+                [("", 10, 45), ("0x", 16, 36), ("0o", 8, 48), ("0b", 2, 140)][random.below(4) as usize];
+            let count = random.below(digits_max) + 1;
+            let digits = digits(random, radix, count);
+            let value = number(&digits, radix);
+            let written = if radix == 10 { value.to_string() } else { digits };
+            (format!("{prefix}{written}"), BigRational::from_integer(value))
+        }
+        form => {
+            let radix = if form == 1 { 10 } else { 16 };
+            let (count, fraction_count) = (random.below(20) + 1, random.below(20) + 1);
+            let whole = number(&digits(random, radix, count), radix).to_str_radix(radix);
+            let fraction = digits(random, radix, fraction_count);
+            let value = BigRational::from_integer(number(&format!("{whole}{fraction}"), radix))
+                * power(radix as i32, -(fraction_count as i32));
+            if form == 1 {
+                let exponent = exponent / 3;
+                (format!("{whole}.{fraction}e{exponent}"), value * power(10, exponent))
+            } else {
+                (format!("0x{whole}.{fraction}p{exponent}"), value * power(2, exponent))
+            }
+        }
+    }
+}
+
+/// `number`'s value in an integer type against its rational `value`: itself, the integers around it or out of range.
+fn exact_integer_judge(number: &Number, scalar: Scalar, value: &BigRational) -> bool {
+    let (minimum, maximum) = scalar.range();
+    let rational = |integer: Integer| {
+        BigRational::from_integer(integer.to_string().parse::<BigInt>().expect("an integer in decimal"))
+    };
+    let within = *value >= rational(minimum) && *value <= rational(maximum);
+    match number.integer(scalar) {
+        Ok(integer) => within && rational(integer) == *value,
+        Err(NumberFault::Inexact { below, above }) => {
+            let around = (value.floor().to_integer().to_string(), value.ceil().to_integer().to_string());
+            within && !value.is_integer() && (below, above) == around
+        }
+        Err(NumberFault::OutOfRange { .. }) => !within,
+        Err(_) => false,
+    }
+}
+
+/// `number`'s value in a float type against its rational `value`: no neighbour of the result is nearer, the even one
+/// winning a tie, and a form that must be exact is.
+fn exact_float_judge(number: &Number, scalar: Scalar, value: &BigRational) -> bool {
+    let rational = |float: f64| BigRational::from_float(float).expect("a finite float");
+    let is_narrow = scalar == Scalar::F32;
+    // A float of the type as the `f64` that holds it, its neighbours, and whether its significand is even.
+    let read = |bits: u64| if is_narrow { f64::from(f32::from_bits(bits as u32)) } else { f64::from_bits(bits) };
+    let largest = if is_narrow { f64::from(f32::MAX) } else { f64::MAX };
+    let last_step =
+        &rational(largest) - &rational(if is_narrow { f64::from(f32::MAX.next_down()) } else { largest.next_down() });
+    let magnitude = if *value < rational(0.0) { -value.clone() } else { value.clone() };
+    let rounds = number.form == Form::DecimalFloat;
+    match number.float(scalar) {
+        Ok(bits) => {
+            let found = rational(read(bits));
+            let distance = |other: &BigRational| if other > value { other - value } else { value - other };
+            let sign = 1u64 << (scalar.bits() - 1);
+            let nearest = [bits.wrapping_sub(1), bits + 1].into_iter().all(|neighbour| {
+                if bits & !sign == 0 && neighbour < bits || !read(neighbour).is_finite() {
+                    return true;
+                }
+                let (near, far) = (distance(&found), distance(&rational(read(neighbour))));
+                near < far || near == far && bits & 1 == 0
+            });
+            if rounds { nearest } else { found == *value }
+        }
+        Err(NumberFault::Inexact { below, above }) => {
+            let bits = |text: &str| {
+                if is_narrow {
+                    text.parse::<f32>().map_or(0, |float| u64::from(float.to_bits()))
+                } else {
+                    text.parse::<f64>().map_or(0, f64::to_bits)
+                }
+            };
+            let (below, above) = (bits(&below), bits(&above));
+            let between = rational(read(below)) < *value && rational(read(above)) > *value;
+            !rounds && between && below.abs_diff(above) == 1
+        }
+        Err(NumberFault::OutOfRange { .. }) => {
+            let half_past = rational(largest) + last_step / BigInt::from(2);
+            if rounds { magnitude >= half_past } else { magnitude > rational(largest) }
+        }
+        Err(_) => false,
+    }
+}
+
+/// A literal of any form and either sign gives each number type what exact rational arithmetic gives, R-262: the one
+/// value, the values around it, or the range it lies outside.
+#[test]
+fn exact_literals_equal_the_rational_oracle() {
+    let test = SeededTest::new("properties", "exact_literals_equal_the_rational_oracle", 2000);
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let (text, magnitude) = number_random(&mut random);
+        let negative = random.below(2) == 1;
+        let value = if negative { -magnitude } else { magnitude };
+        let number = Number::parse(text.as_bytes(), negative).map_err(|fault| format!("{text}: {fault:?}"))?;
+        for &scalar in Scalar::ALL.iter().filter(|scalar| **scalar != Scalar::B8) {
+            let holds = if scalar.is_float() {
+                exact_float_judge(&number, scalar, &value)
+            } else {
+                exact_integer_judge(&number, scalar, &value)
+            };
+            if !holds {
+                let given = (number.integer(scalar), number.float(scalar));
+                return Err(format!("{text}, negative {negative}, into {scalar} gives {given:?}"));
+            }
+        }
+        Ok(())
+    });
+}
+
+/// R-262: a decimal float's magnitude holds both bounds, 2 to minus and plus 100,000, written with every digit, and
+/// nothing past them, however far down the digit that passes stands.
+#[test]
+fn exact_float_bounds_are_decided_by_the_last_digit() {
+    let smallest = BigInt::from(5).pow(100_000).to_string();
+    let below = BigInt::from(5).pow(100_000) - 1;
+    let largest = BigInt::from(2).pow(100_000).to_string();
+    let zeros = "0".repeat(100_000);
+    let holds = |text: String| Number::parse(text.as_bytes(), false).is_ok();
+    assert!(holds(format!("{smallest}e-100000")));
+    assert!(holds(format!("{smallest}.{zeros}1e-100000")));
+    assert!(!holds(format!("{below}e-100000")));
+    assert!(!holds(format!("{below}.{}e-100000", "9".repeat(100_000))));
+    assert!(holds(format!("{largest}.{zeros}")));
+    assert!(!holds(format!("{largest}.{zeros}1")));
 }
 
 /// An integer literal returned as an integer scalar checks clean exactly when it lies in the scalar's range, and is

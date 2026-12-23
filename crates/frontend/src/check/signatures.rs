@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::integers::{number_literal, string_problem_text, too_wide_text};
+use super::integers::{
+    LiteralError, LiteralValue, literal_noun, literal_parse, literal_value, number_literal, string_problem_text,
+};
 use super::names::{
     Bound, Found, Scope, Walk, local_named, local_type_error, path_names, path_seen, path_walk, target_walk,
 };
@@ -17,7 +19,7 @@ use crate::database::{
     self as queries, Declaration, DeclarationKind, ScopeTarget, SyntaxFault, declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
-use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, NumberProblem, Operation, Primitive, Scalar};
+use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, Operation, Primitive, Scalar};
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind};
 use harness::intern::NameId;
@@ -90,13 +92,14 @@ pub enum SignatureKind {
         value: Integer,
         declared: Option<Type>,
     },
-    /// A float constant, R-262: its literal as written, a `-` before it included, whose exact value each use converts
-    /// into its place's type, untyped unless a type is declared, R-261.
+    /// A number constant whose exact value no `Integer` holds, a float or an untyped integer past 128 bits, R-262: its
+    /// literal as written, a `-` before it included, whose value each use converts into its place's type, untyped
+    /// unless a type is declared, R-261.
     Float {
         literal: NameId,
         declared: Option<Type>,
     },
-    /// A `b8` constant.
+    /// A constant of `true` or `false`, a `b8`, R-115.
     Boolean(bool),
     /// A string constant's bytes, R-106, a `String` unless a type is declared.
     Text {
@@ -225,32 +228,33 @@ impl SignatureReader<'_> {
         self.diagnostics.push(Diagnostic::error(code, message).with_primary(span, label));
     }
 
-    /// An integer constant, R-261: untyped without a declared type, else a value its declared integer type holds,
-    /// R-310, the number's error when it holds none.
-    fn integer_constant_read(&mut self, value: Integer, declared: Option<Type>, span: Span) -> SignatureKind {
-        let Some(declared) = declared.filter(|declared| !declared.is_error()) else {
-            return match declared {
-                Some(_) => SignatureKind::Error,
-                None => SignatureKind::Integer { value, declared: None },
-            };
-        };
-        // An integer literal exact in a float type takes it, R-262.
-        if declared.is_float() {
-            harness::not_supported("P1a");
-        }
-        let Some(scalar) = declared.as_scalar().filter(|scalar| scalar.is_integer()) else {
-            let message = format!("expected `{}`, found an integer literal", type_name(self.db, declared));
-            self.error(Code::TypeMismatch, message, span, "an integer");
-            return SignatureKind::Error;
-        };
-        match lang::integer_literal(scalar, value) {
-            Ok(_) => SignatureKind::Integer { value, declared: Some(declared) },
-            Err(lang::LiteralError::OutOfRange { minimum, maximum }) => {
-                let message = format!("`{value}` is out of the range of `{scalar}`, {minimum} to {maximum}");
-                self.error(Code::LiteralInvalid, message, span, "out of range");
-                SignatureKind::Error
-            }
-        }
+    /// The number constant `literal`, a `-` before it included, that stands at `span`, R-261: untyped without a declared
+    /// type, else a value its declared type holds, R-262, R-310, the number's error when it holds none.
+    fn number_constant_read(&mut self, literal: &str, declared: Option<Type>, span: Span) -> SignatureKind {
+        let checked = literal_parse(literal).and_then(|number| match declared {
+            Some(declared) if declared.is_error() => Ok(SignatureKind::Error),
+            Some(declared) => match declared.as_scalar().filter(|scalar| *scalar != Scalar::B8) {
+                Some(scalar) => literal_value(&number, literal, scalar).map(|value| match value {
+                    LiteralValue::Integer(value) => SignatureKind::Integer { value, declared: Some(declared) },
+                    LiteralValue::Float(_) => {
+                        SignatureKind::Float { literal: name_intern(self.db, literal), declared: Some(declared) }
+                    }
+                }),
+                None => {
+                    let (noun, label) = literal_noun(&number);
+                    let message = format!("expected `{}`, found {noun}", type_name(self.db, declared));
+                    Err(LiteralError::Refused(Code::TypeMismatch, message, label))
+                }
+            },
+            None => Ok(match number.integer_untyped() {
+                Some(value) => SignatureKind::Integer { value, declared: None },
+                None => SignatureKind::Float { literal: name_intern(self.db, literal), declared: None },
+            }),
+        });
+        checked.unwrap_or_else(|error| {
+            self.diagnostics.extend(error.diagnostic(span));
+            SignatureKind::Error
+        })
     }
 
     /// A `b8` constant, whose declared type, when it states one, is `b8`.
@@ -523,18 +527,13 @@ impl SignatureReader<'_> {
         let kind = queries::declaration_signature(self.db, named.first()).kind.clone();
         let own = match &kind {
             SignatureKind::Integer { value, declared: None } => {
-                return self.integer_constant_read(*value, Some(declared), span);
+                return self.number_constant_read(&value.to_string(), Some(declared), span);
             }
             SignatureKind::Integer { declared: Some(own), .. } | SignatureKind::Float { declared: Some(own), .. } => {
                 *own
             }
-            SignatureKind::Float { literal, declared: None } if declared.is_float() => {
-                return SignatureKind::Float { literal: *literal, declared: Some(declared) };
-            }
-            SignatureKind::Float { declared: None, .. } if !declared.is_error() => {
-                let message = format!("expected `{}`, found a float literal", type_name(self.db, declared));
-                self.error(Code::TypeMismatch, message, span, "a float");
-                return SignatureKind::Error;
+            SignatureKind::Float { literal, declared: None } => {
+                return self.number_constant_read(name_text(self.db, *literal), Some(declared), span);
             }
             SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Import(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no value"), span, "a value goes here");
@@ -549,7 +548,7 @@ impl SignatureReader<'_> {
             | SignatureKind::Operator(_)
             | SignatureKind::Primitive(_)
             | SignatureKind::Skipped => harness::not_supported("P3"),
-            SignatureKind::Error | SignatureKind::Float { .. } | SignatureKind::Alias(_) => {
+            SignatureKind::Error | SignatureKind::Alias(_) => {
                 return SignatureKind::Error;
             }
         };
@@ -976,19 +975,11 @@ pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, see
         }
         (_, Some((value, _))) if let Some((negative, number)) = number_literal(&reader.view, value) => {
             let declared = declared_type.map(|node| reader.type_read(node));
-            match lang::integer_parse(reader.view.token_bytes(number)) {
-                Ok(value) => {
-                    let value = if negative { Integer::negative(value.magnitude) } else { value };
-                    reader.integer_constant_read(value, declared, reader.view.token_span(number))
-                }
-                Err(NumberProblem::Float) => harness::not_supported("P1a"),
-                Err(NumberProblem::Malformed) => SignatureKind::Error,
-                Err(NumberProblem::TooWide) => {
-                    let (message, label) = too_wide_text(&reader.view, number, negative, declared);
-                    reader.error(Code::LiteralInvalid, message, reader.view.token_span(number), label);
-                    SignatureKind::Error
-                }
-            }
+            reader.number_constant_read(
+                &reader.view.number_text(number, negative),
+                declared,
+                reader.view.token_span(number),
+            )
         }
         (_, Some((literal, NodeKind::Boolean))) => {
             let declared = declared_type.map(|node| reader.type_read(node));

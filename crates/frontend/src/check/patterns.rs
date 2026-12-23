@@ -23,6 +23,8 @@ enum Matched {
     Unknown,
     Boolean,
     Integer(Scalar),
+    /// A float, which no constant is a pattern of.
+    Float,
     /// The signature of a union's declaration.
     Union(Arc<Signature>),
 }
@@ -52,9 +54,9 @@ struct Coverage {
     taken: BTreeSet<u128>,
     /// Whether an arm takes every value.
     all: bool,
-    /// Whether that arm is a `case _`, which a `switch` over an integer ends in whatever stands before it.
+    /// Whether that arm is a `case _`, which a `switch` over a number ends in whatever stands before it.
     wildcard: bool,
-    /// How many values the type has, `None` for an integer.
+    /// How many values the type has, `None` for a number.
     count: Option<usize>,
 }
 
@@ -69,7 +71,7 @@ impl Coverage {
         let count = match matched {
             Matched::Boolean => Some(2),
             Matched::Union(_) => Some(variants.len()),
-            Matched::Integer(_) | Matched::Unknown => None,
+            Matched::Integer(_) | Matched::Float | Matched::Unknown => None,
         };
         Self { taken: taken.collect(), all: false, wildcard: false, count }
     }
@@ -85,7 +87,7 @@ impl Coverage {
     }
 
     /// Whether a value reaches an arm whose patterns take `values`, `None` being every one, which are then taken unless
-    /// it has a guard. The one `case _` a `switch` over an integer ends in is never unreachable.
+    /// it has a guard. The one `case _` a `switch` over a number ends in is never unreachable.
     fn take(&mut self, values: &[Option<u128>], guarded: bool, wildcard: bool) -> bool {
         let required = self.count.is_none() && wildcard && !guarded && !self.wildcard;
         self.wildcard |= wildcard && !guarded;
@@ -166,7 +168,7 @@ impl BodyChecker<'_> {
             return match scalar {
                 Scalar::B8 => Matched::Boolean,
                 _ if scalar.is_integer() => Matched::Integer(scalar),
-                _ => self.match_waits(),
+                _ => Matched::Float,
             };
         }
         let Some(declaration) = scrutinee.as_named(self.db) else { return self.match_waits() };
@@ -223,6 +225,7 @@ impl BodyChecker<'_> {
         let missing = match matched {
             Matched::Boolean => (!coverage.taken.contains(&0)).then_some("false").or(Some("true")).map(str::to_owned),
             Matched::Integer(_) if coverage.all => None,
+            Matched::Float => None,
             Matched::Integer(scalar) => coverage.integer_missing(*scalar).map(|value| value.to_string()),
             Matched::Union(_) | Matched::Unknown => {
                 let mut variants = matched.variants().iter().enumerate();
@@ -232,7 +235,7 @@ impl BodyChecker<'_> {
         };
         let message = match &missing {
             Some(missing) => format!("no arm of this `switch` takes `{missing}`"),
-            None => "a `switch` over an integer ends in `case _`, whatever its other arms name".to_owned(),
+            None => "a `switch` over a number ends in `case _`, whatever its other arms name".to_owned(),
         };
         let mut error = Diagnostic::error(Code::SwitchUncovered, message)
             .with_primary(self.view.token_span(node), "leaves a value out");
@@ -452,6 +455,11 @@ impl BodyChecker<'_> {
             }
             Expression::Integer(index) if has_type => Some(Pattern::Integer(index)),
             Expression::Boolean(value) if has_type => Some(Pattern::Boolean(value)),
+            Expression::Float(_) if has_type => {
+                let message = "no float is a pattern, `-0.0` and NaN making it ambiguous; compare it in a guard, \
+                               `case value if value == ...`";
+                return self.pattern_refuse(message.to_owned(), self.view.span(node), "a float");
+            }
             // Its type or a part of it is the error; without one, as for a pointer to the type, the value is.
             _ if self.body.diagnostics.len() > reported => None,
             _ => {

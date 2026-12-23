@@ -58,6 +58,7 @@ dump = "fold"
 sources = [
     "crates/frontend/src/check.rs",
     "crates/frontend/src/check/**",
+    "crates/frontend/src/exact.rs",
     "crates/frontend/src/lang.rs",
     "crates/frontend/src/layout.rs",
     "crates/backend/src/lower.rs",

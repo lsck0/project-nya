@@ -161,6 +161,19 @@ fn a_binding_is_a_name_of_its_arm_alone() {
     );
 }
 
+/// `-0.0` and NaN make a float ambiguous as a pattern, so one is refused for a guard, literal or constant, R-212.
+#[test]
+fn no_float_is_a_pattern() {
+    for pattern in ["1.5", "-0.0", "1", "(0.5)", "HALF", "UNTYPED"] {
+        let source = format!(
+            "scope main;\n\nconst HALF: f32 = 0.5;\nconst UNTYPED := 0.5;\n\nconst f := fn(value: f32) {{\n    \
+             switch value {{\n        case {pattern} {{}}\n        case _ {{}}\n    }}\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0037".to_owned(), 8)]), "{pattern}");
+    }
+}
+
 /// The patterns R-212 brings at P6 report it and are never an error of the program.
 #[test]
 fn patterns_of_a_later_phase_report_it() {
