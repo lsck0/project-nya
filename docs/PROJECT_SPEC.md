@@ -1197,7 +1197,7 @@ The items land in dependency order, each adding the queries it serves; the hello
   `fuzz/fuzz_targets/` landing with its body; it adds the `declaration_signature` and `body_check` queries to
   `database.rs`.
 - `crates/backend/src/ir.rs`, `ir/opcode.rs` and `lower.rs`: nya IR over what week 4 checks, `const`, `field`, `load`,
-  `call`, `call_c`, `return`, the integer arithmetic, bitwise and `compare_` rows, `convert` and `convert_wrap`, each a
+  `call`, `call_c`, `return`, the integer arithmetic, bitwise and comparison rows, `convert` and `convert_wrap`, each a
   row of the opcode table, the one input of `codegen_llvm.rs`; `ir.rs` and `ir/opcode.rs` join the code generation
   row, fuzzed by `codegen` over generated IR, and `lower.rs` the `check` row, whose bench lowers hello, reached by
   `check`, which lowers every success from here. P1a adds its core's opcodes, and P3
@@ -6836,3 +6836,21 @@ confirmed it. Requirement ids point to where the rule lives now.
   a value that holds a control character, a line separator or a mark that turns the writing direction. Until then a line
   break in a value ended the line and let the value write one of its own, and an escape sequence reached the terminal.
   Rejected: dropping such characters (the reader would not learn that they were there). No golden case changes.
+
+- 2026-12-23, one naming system for operations, by the designer, who read `@precedence(.bit_and) @intrinsic("u8.and")`
+  in `std/core`: an operation has one name, never two. The rule and the words are chosen by the agent under that. A name
+  is full words, never an abbreviation; an operation alone in its precedence group carries the group's name; a variant
+  puts its qualifier last. It covers the scalar rows, arithmetic, bitwise, comparison and float; the other rows,
+  `atomic_rmw` among them, keep their names. The group names of R-269 are public syntax and stay, and nya IR's opcodes,
+  R-347, with the intrinsics that take their names, R-247, change to match: `subtract`, `multiply`, `divide` and
+  `remainder`, their `_wrap` and `_overflow` variants alike; `shift_left` and `shift_right`; `bit_and`, `bit_or`,
+  `bit_xor` and `bit_not`, which leaves `and`, `or` and `not` to the logical operators, R-101; `equal` and `not_equal`;
+  `compare_less`, `compare_less_equal`, `compare_greater` and `compare_greater_equal`; and `float_add`,
+  `float_subtract`, `float_multiply`, `float_divide`, `float_negate` and `float_multiply_add`, spec text until P3.
+  LLVM's own names stay LLVM's. No opcode's encoding, meaning, trap or place in the table's order changes, so the LLVM
+  IR and the objects are the same bytes. Two gate tests spelled an old name and are rehashed, each meaning what it
+  meant: `r350_yield_is_an_opaque_call_llvm_neither_removes_nor_duplicates` names `multiply_wrap` in its failure
+  message, and `r278_the_bound_is_one_unsigned_compare_before_the_bounds_trap`, which found the comparisons by their
+  `compare_` prefix, takes `equal` and `not_equal` beside it. Reverses the opcode names of the entries of 2026-12-22 and
+  2026-12-23, which keep them as history. Rejected: renaming the precedence groups after the opcodes (public syntax),
+  and keeping `compare_equal` (the group is `equal`).

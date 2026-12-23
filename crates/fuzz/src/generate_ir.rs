@@ -169,7 +169,8 @@ impl Generator<'_> {
                 string_constant(builder, layout, self.text, count)
             }
             Aggregate::Overflow(class) => {
-                let opcode = [Opcode::AddOverflow, Opcode::SubOverflow, Opcode::MulOverflow][self.below(3) as usize];
+                let opcode =
+                    [Opcode::AddOverflow, Opcode::SubtractOverflow, Opcode::MultiplyOverflow][self.below(3) as usize];
                 let (left, right) = (self.value_of(builder, pool, class), self.value_of(builder, pool, class));
                 builder.binary(opcode, layout, left, right)
             }
@@ -480,7 +481,7 @@ impl Generator<'_> {
         builder.label_begin(header, &[count_type, Type::class(class)]);
         let count = builder.argument(0);
         pool.push((builder.argument(1), Type::class(class)));
-        let more = builder.compare(Opcode::CompareLt, count, trips);
+        let more = builder.compare(Opcode::CompareLess, count, trips);
         builder.branch(more, (body.block(), &[]), (done.block(), &[]));
         builder.label_begin(body, &[]);
         let mut inner = pool.clone();
@@ -495,24 +496,24 @@ impl Generator<'_> {
     fn step(&mut self, builder: &mut FunctionBuilder, pool: &[Typed]) -> Option<Typed> {
         const BINARY: &[Opcode] = &[
             Opcode::Add,
-            Opcode::Sub,
-            Opcode::Mul,
+            Opcode::Subtract,
+            Opcode::Multiply,
             Opcode::AddWrap,
-            Opcode::SubWrap,
-            Opcode::MulWrap,
-            Opcode::Div,
-            Opcode::Rem,
-            Opcode::And,
-            Opcode::Or,
-            Opcode::Xor,
+            Opcode::SubtractWrap,
+            Opcode::MultiplyWrap,
+            Opcode::Divide,
+            Opcode::Remainder,
+            Opcode::BitAnd,
+            Opcode::BitOr,
+            Opcode::BitXor,
         ];
         const COMPARES: &[Opcode] = &[
-            Opcode::CompareEq,
-            Opcode::CompareNe,
-            Opcode::CompareLt,
-            Opcode::CompareLe,
-            Opcode::CompareGt,
-            Opcode::CompareGe,
+            Opcode::Equal,
+            Opcode::NotEqual,
+            Opcode::CompareLess,
+            Opcode::CompareLessEqual,
+            Opcode::CompareGreater,
+            Opcode::CompareGreaterEqual,
         ];
         match self.below(13) {
             0 => {
@@ -527,7 +528,7 @@ impl Generator<'_> {
             }
             3 => {
                 let class = self.integer_class();
-                let opcode = if self.below(2) == 0 { Opcode::Shl } else { Opcode::Shr };
+                let opcode = if self.below(2) == 0 { Opcode::ShiftLeft } else { Opcode::ShiftRight };
                 let value = self.value_of(builder, pool, class);
                 let count_class = self.integer_class();
                 let count = self.value_of(builder, pool, count_class);
@@ -536,7 +537,7 @@ impl Generator<'_> {
             4 => {
                 let class = if self.below(3) == 0 { Class::B1 } else { self.integer_class() };
                 let value = self.value_of(builder, pool, class);
-                Some((builder.unary(Opcode::Not, Type::class(class), value), Type::class(class)))
+                Some((builder.unary(Opcode::BitNot, Type::class(class), value), Type::class(class)))
             }
             5 => {
                 let class = self.scalar_class();

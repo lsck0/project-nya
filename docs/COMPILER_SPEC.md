@@ -710,22 +710,27 @@ faster, its compile 1.27 ms, 1.11 ms of it LLVM; native `-O0` 0.18 s and `-O2` 0
 bytecode per call cost 16% of interpreter time, so the interpreter caches each callee's bytecode per instance.
 
 Each opcode has one meaning, written once, here; lowering and the LLVM and SPIR-V emitters are checked against this
-table, not against each other. A trap is the `meta.TrapKind` raised, R-121; "removable" marks a check `checks = .off`
-removes, R-121's table.
+table, not against each other. A scalar row's opcode, arithmetic, bitwise, comparison or float, and the intrinsic it
+gives its name, R-247, is named by one rule with LANGUAGE_SPEC's precedence groups, R-269: full words, never an
+abbreviation; an operation alone in its precedence group carries the group's name, `bit_and`, `bit_or` and `bit_xor`;
+and a variant puts its qualifier last, `add_wrap`, `shift_left`, `compare_less`. `equal` and `not_equal` share the group
+`equal`, the four orders the group `compare`; `bit_` and `float_` open the names of their families, `float_add`
+untrapped beside the checked `add`; `and`, `or` and `not` are the logical operators alone, R-101. A trap is the
+`meta.TrapKind` raised, R-121; "removable" marks a check `checks = .off` removes, R-121's table.
 
 | opcode                                  | operands                          | meaning                                                   | traps |
 | :-------------------------------------- | :-------------------------------- | :-------------------------------------------------------- | :---- |
 | `const`                                 | a type, bytes and relocations     | a constant value of the type's layout                     | none |
-| `add`, `sub`, `mul`                     | two integers or vectors of one type | the exact result, per lane                              | `overflow` |
-| `add_wrap`, `sub_wrap`, `mul_wrap`      | two integers or vectors of one type | the result modulo 2 to the width, per lane              | none |
-| `add_overflow`, `sub_overflow`, `mul_overflow` | two integers of one type | the wrapped result and a `b1`, true when the exact result does not fit | none |
-| `div`, `rem`                            | two integers or vectors of one type | truncating quotient and its remainder, per lane         | `division` on zero, `overflow` on the minimum over -1 |
-| `shl`, `shr`                            | an integer or vector and a count, or a vector of counts | bits shifted out are discarded; `shr` is arithmetic on signed types, per lane | `shift` on a count at or past the width |
-| `and`, `or`, `xor`, `not`               | integers, `b1` or vectors         | bitwise                                                   | none |
-| `compare_eq`, `compare_ne`, `compare_lt`, `compare_le`, `compare_gt`, `compare_ge` | two values of one type | `b1`, per lane for vectors; floats compare as IEEE 754, NaN unordered | none |
+| `add`, `subtract`, `multiply`           | two integers or vectors of one type | the exact result, per lane                              | `overflow` |
+| `add_wrap`, `subtract_wrap`, `multiply_wrap` | two integers or vectors of one type | the result modulo 2 to the width, per lane              | none |
+| `add_overflow`, `subtract_overflow`, `multiply_overflow` | two integers of one type | the wrapped result and a `b1`, true when the exact result does not fit | none |
+| `divide`, `remainder`                   | two integers or vectors of one type | truncating quotient and its remainder, per lane         | `division` on zero, `overflow` on the minimum over -1 |
+| `shift_left`, `shift_right`             | an integer or vector and a count, or a vector of counts | bits shifted out are discarded; `shift_right` is arithmetic on signed types, per lane | `shift` on a count at or past the width |
+| `bit_and`, `bit_or`, `bit_xor`, `bit_not` | integers, `b1` or vectors         | bitwise                                                   | none |
+| `equal`, `not_equal`, `compare_less`, `compare_less_equal`, `compare_greater`, `compare_greater_equal` | two values of one type | `b1`, per lane for vectors; floats compare as IEEE 754, NaN unordered | none |
 | `reduce_and`, `reduce_or`               | a `b1` vector                     | `b1`: every lane true, any lane true                      | none |
-| `fadd`, `fsub`, `fmul`, `fdiv`, `fma`   | floats of one type                | IEEE 754, round to nearest even, subnormals kept; `fma` always fused | none |
-| `fneg`                                  | a float or float vector           | the sign bit flipped, NaN included, per lane              | none |
+| `float_add`, `float_subtract`, `float_multiply`, `float_divide`, `float_multiply_add` | floats of one type                | IEEE 754, round to nearest even, subnormals kept; `float_multiply_add` always fused | none |
+| `float_negate`                          | a float or float vector           | the sign bit flipped, NaN included, per lane              | none |
 | `convert`                               | a value and a target type         | exact: widening, or narrowing, float to integer and integer to float whose value the target holds | `overflow` when it does not |
 | `convert_wrap`                          | an integer and a narrower integer type | the low bits                                         | none |
 | `convert_round`                         | a value and a float type, or a float and an integer type | to nearest, ties to even           | `overflow` on NaN, an infinity or a value past an integer target |
@@ -751,12 +756,13 @@ removes, R-121's table.
       `crates/backend/src/ir/opcode.rs` declares no opcode the table lacks. An IR verifier checks types, dominance,
       block arguments and that every exit of a scope holding a `defer` has its cleanup edge, and runs after every
       lowering in the compiler's debug and fuzz builds, as LLVM's and Cranelift's verifiers do. In an asking instance,
-      R-240, it refuses a `check`, a `trap`, a `validated` load, `add`, `sub` and `mul`, and a `div`, `rem`, `shl`,
-      `shr` or conversion that can trap and that no branch on its own test dominates; of what the traps column names,
-      beside those only `stack` and an unvalidated `load` remain. P3: the verifier runs inside the `interpret` and
-      generator targets, and a planted lowering bug, a dropped cleanup edge, is caught by the verifier before the
-      differential runs. An IR interpreter is written only if P3's differential failures prove hard to place between
-      lowering and LLVM; the 2026-12-18 decision stands until then. There is no translation validation.
+      R-240, it refuses a `check`, a `trap`, a `validated` load, `add`, `subtract` and `multiply`, and a `divide`,
+      `remainder`, `shift_left`, `shift_right` or conversion that can trap and that no branch on its own test
+      dominates; of what the traps column names, beside those only `stack` and an unvalidated `load` remain. P3: the
+      verifier runs inside the `interpret` and generator targets, and a planted lowering bug, a dropped cleanup edge, is
+      caught by the verifier before the differential runs. An IR interpreter is written only if P3's differential
+      failures prove hard to place between lowering and LLVM; the 2026-12-18 decision stands until then. There is no
+      translation validation.
 - [ ] **R-350** Lowering emits R-314's instrumented yield points as `yield` at source sites, one per source load, store
       and call R-314 instruments, numbered by site before any optimization, and LLVM sees each as an opaque call it can
       neither remove nor duplicate, so the `debug`, `test` and `fuzz` builds of one compiler give one schedule per seed.
@@ -769,17 +775,17 @@ so nothing can catch one. Lowering therefore emits such a clause a second time, 
 function it calls. The mode is one more argument of an instance's canonical key, so `InstanceId`, the disk cache, the IR
 hash and a hot patch treat an asking instance as any other. In this mode a function returns its result and a `b1`, true
 when it could not answer. Every opcode of the table that can trap gets its test and a `branch` before it: `add` becomes
-`add_overflow`, a vector's lane by lane through a `local`; a `div`, a `shl` or a `convert` stands behind the comparison
-that shows it cannot trap; a `validated` load becomes a plain load and the comparison with the valid patterns; a load
-that may meet an unwritten byte reads the mask where the build keeps one; and a `check` or a `trap` becomes the branch
-alone, under `checks = .off` too. The branch leaves through the `cleanup` edges a `return` there would take, and a
-`call` tests the callee's `b1` and leaves the same way. No opcode is new. `call_c`, `call_value`, `asm` and a cycle of
-calls without `limit depth` have no such test and are R-240's error, found on the call graph before lowering. An arena
-grows through the platform's table, so a clause that allocates is that error too. What is left is `stack`, and `fault`
-and `memory` from a pointer that was wrong before the clause was asked. The interpreter keeps the mode as a flag of the
-frame, and there a site that would raise a trap returns "broken" from its frame, and so does each frame up to the one
-that asked: no trap is raised, so R-121's compile error is not met. The cost falls on programs that ask, one more copy
-of the clauses they ask about, and every other check keeps its one branch.
+`add_overflow`, a vector's lane by lane through a `local`; a `divide`, a `shift_left` or a `convert` stands behind the
+comparison that shows it cannot trap; a `validated` load becomes a plain load and the comparison with the valid
+patterns; a load that may meet an unwritten byte reads the mask where the build keeps one; and a `check` or a `trap`
+becomes the branch alone, under `checks = .off` too. The branch leaves through the `cleanup` edges a `return` there
+would take, and a `call` tests the callee's `b1` and leaves the same way. No opcode is new. `call_c`, `call_value`,
+`asm` and a cycle of calls without `limit depth` have no such test and are R-240's error, found on the call graph before
+lowering. An arena grows through the platform's table, so a clause that allocates is that error too. What is left is
+`stack`, and `fault` and `memory` from a pointer that was wrong before the clause was asked. The interpreter keeps the
+mode as a flag of the frame, and there a site that would raise a trap returns "broken" from its frame, and so does each
+frame up to the one that asked: no trap is raised, so R-121's compile error is not met. The cost falls on programs that
+ask, one more copy of the clauses they ask about, and every other check keeps its one branch.
 
 ### Compile time memory
 
@@ -898,11 +904,11 @@ A function or type marked `@intrinsic("name")` has no `std` body, R-247; its nam
 `lang.rs` checks it as it checks items: a name the table does not list, or a signature its row does not give, is an
 error at the declaration, as a missing item is, R-401. A type whose values the compiler builds or reads is such a
 handle, its fields and constructors intrinsics, so the compiler reads no `std` layout. `meta.same` is the one
-address comparison, lowering to `compare_eq` on `ptr`, R-110. A new name is a row change and a dated decision.
+address comparison, lowering to `equal` on `ptr`, R-110. A new name is a row change and a dated decision.
 
 | family             | names                                                                                       | declared in  | implemented by                                           |
 | :----------------- | :------------------------------------------------------------------------------------------ | :----------- | :------------------------------------------------------- |
-| scalar operations  | `<scalar>.<opcode>` for each arithmetic, bitwise, compare and `convert` opcode of nya IR, `u32.add`, `s64.compare_lt`, `f32.fma`; a conversion is named by both classes, `<source>.<opcode>.<target>`, `f64.convert_truncate.s32: fn(value: f64) -> s32`; `add_wrap`, `sub_wrap` and `mul_wrap` behind `+%`, `-%` and `*%`, R-116; the `convert_` opcodes behind `std/convert`, R-031, and the `_overflow` ones behind `math.add_checked` and its siblings, R-032; an `_overflow` intrinsic returns a tuple, `u32.add_overflow: fn(left: u32, right: u32) -> (u32, b1)`, R-213; a `compare_` intrinsic returns `b8`, R-030, its opcode's `b1` widened, `u32.compare_lt: fn(left: u32, right: u32) -> b8`; the vector `==` and `!=` of R-045, `math.all` and `math.any` over `reduce_and` and `reduce_or` of a lane compare | `std/core` | that opcode on the scalar's machine class, R-116, R-347; the interpreter alike |
+| scalar operations  | `<scalar>.<opcode>` for each arithmetic, bitwise, comparison and `convert` opcode of nya IR, `u32.add`, `s64.compare_less`, `f32.float_multiply_add`; a conversion is named by both classes, `<source>.<opcode>.<target>`, `f64.convert_truncate.s32: fn(value: f64) -> s32`; `add_wrap`, `subtract_wrap` and `multiply_wrap` behind `+%`, `-%` and `*%`, R-116; the `convert_` opcodes behind `std/convert`, R-031, and the `_overflow` ones behind `math.add_checked` and its siblings, R-032; an `_overflow` intrinsic returns a tuple, `u32.add_overflow: fn(left: u32, right: u32) -> (u32, b1)`, R-213; an `equal`, `not_equal` or `compare_` intrinsic returns `b8`, R-030, its opcode's `b1` widened, `u32.compare_less: fn(left: u32, right: u32) -> b8`; the vector `==` and `!=` of R-045, `math.all` and `math.any` over `reduce_and` and `reduce_or` of a lane compare | `std/core` | that opcode on the scalar's machine class, R-116, R-347; the interpreter alike |
 | atomics            | `atomic.load`, `atomic.store`, `atomic.rmw`, `atomic.compare_exchange`, `atomic.compare_exchange_weak`, `atomic.fence` | `std/atomic` | the atomic opcodes, R-297 |
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |

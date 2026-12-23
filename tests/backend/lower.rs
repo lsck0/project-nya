@@ -3132,7 +3132,7 @@ const main := fn() {
     let position = |wanted: &dyn Fn(&str) -> bool| -> Vec<usize> {
         items.iter().enumerate().filter(|(_, (opcode, _))| wanted(opcode)).map(|(index, _)| index).collect()
     };
-    let compares = position(&|opcode| opcode.starts_with("compare_"));
+    let compares = position(&|opcode| opcode.starts_with("compare_") || matches!(opcode, "equal" | "not_equal"));
     assert_eq!(compares.len(), 1, "one compare, never `0 <= i` beside `i < count`: {items:?}");
     let operands: Vec<&str> =
         items[compares[0]].1.rsplit_once(" b1 ").map_or("", |(_, operands)| operands).split(", ").collect();

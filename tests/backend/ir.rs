@@ -84,7 +84,7 @@ fn diamond(
     let mut builder = FunctionBuilder::new(symbol, &[u8_type], u8_type);
     let parameter = builder.parameter(0);
     let (then, otherwise, join) = (builder.label(), builder.label(), builder.label());
-    let equal = builder.compare(Opcode::CompareEq, parameter, parameter);
+    let equal = builder.compare(Opcode::Equal, parameter, parameter);
     builder.branch(equal, (then.block(), &[]), (otherwise.block(), &[]));
     builder.label_begin(then, &[]);
     let made = builder.binary(Opcode::AddWrap, u8_type, parameter, parameter);
@@ -210,7 +210,7 @@ fn sites_are_hashed_by_offset_alone_and_placed_in_their_file() {
         function_module(&[Type::class(Class::U8)], Type::VOID, |builder, _| {
             let value = builder.parameter(0);
             builder.site_set(offset);
-            builder.compare(Opcode::CompareEq, value, value);
+            builder.compare(Opcode::Equal, value, value);
             builder.binary(Opcode::Add, Type::class(Class::U8), value, value);
             builder.site_set(backend::ir::SITE_NONE);
             builder.binary(Opcode::Add, Type::class(Class::U8), value, value);
@@ -485,7 +485,7 @@ fn verifier_rejects_a_narrowing_convert_wrap_that_widens() {
 fn verifier_rejects_ordered_compare_of_pointers() {
     let module = function_module(&[Type::class(Class::Pointer)], Type::VOID, |builder, _| {
         let pointer = builder.parameter(0);
-        builder.compare(Opcode::CompareLt, pointer, pointer);
+        builder.compare(Opcode::CompareLess, pointer, pointer);
         None
     });
     assert!(rule_broken(&module).contains("ordered compare"));
@@ -549,19 +549,19 @@ fn hash_tells_a_constants_relocations_from_the_instructions_after_it() {
         let pointer = Type::class(Class::Pointer);
         let layout = builder.layout_add(24, 8, &[(0, Type::class(Class::U64)), (8, pointer), (16, pointer)]);
         if relocated {
-            builder.constant(layout, &[0; 24], &[(Opcode::SubOverflow as u32, empty), (16, named)]);
+            builder.constant(layout, &[0; 24], &[(Opcode::SubtractOverflow as u32, empty), (16, named)]);
         } else {
             builder.constant(layout, &[0; 24], &[]);
             // The kind and the length of the empty text, one byte into the words, shift those of the pair after it.
             let text = SymbolKind::Text as u32;
-            builder.instruction_push(Opcode::SubOverflow, Type(text), [16 << 8, text << 8 | 6 << 16]);
+            builder.instruction_push(Opcode::SubtractOverflow, Type(text), [16 << 8, text << 8 | 6 << 16]);
             builder.instruction_push(Opcode::Const, Type::class(Class::U8), [Value::NONE.0; 2]);
         }
         let mut function = builder.finish();
         function.blocks[0].instruction_count = 3;
         function.hash(&symbols)
     };
-    assert_eq!(Opcode::SubOverflow as u32, 8, "the first relocated slot's offset reads as this opcode");
+    assert_eq!(Opcode::SubtractOverflow as u32, 8, "the first relocated slot's offset reads as this opcode");
     assert_ne!(build(true), build(false));
 }
 
@@ -643,10 +643,10 @@ fn verifier_rejects_a_module_name_a_split_part_could_take() {
 
 #[test]
 fn verifier_rejects_b8_in_a_bitwise_row() {
-    for opcode in [Opcode::And, Opcode::Not] {
+    for opcode in [Opcode::BitAnd, Opcode::BitNot] {
         let module = function_module(&[Type::class(Class::B8)], Type::VOID, |builder, _| {
             let value = builder.parameter(0);
-            if opcode == Opcode::Not {
+            if opcode == Opcode::BitNot {
                 builder.unary(opcode, Type::class(Class::B8), value);
             } else {
                 builder.binary(opcode, Type::class(Class::B8), value, value);
@@ -657,9 +657,9 @@ fn verifier_rejects_b8_in_a_bitwise_row() {
     }
     let module = function_module(&[Type::class(Class::U8)], Type::VOID, |builder, _| {
         let value = builder.parameter(0);
-        let bit = builder.compare(Opcode::CompareEq, value, value);
-        let inverted = builder.unary(Opcode::Not, Type::class(Class::B1), bit);
-        builder.binary(Opcode::Xor, Type::class(Class::B1), bit, inverted);
+        let bit = builder.compare(Opcode::Equal, value, value);
+        let inverted = builder.unary(Opcode::BitNot, Type::class(Class::B1), bit);
+        builder.binary(Opcode::BitXor, Type::class(Class::B1), bit, inverted);
         None
     });
     assert_eq!(module_verify(&module), Ok(()));

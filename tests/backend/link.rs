@@ -70,32 +70,32 @@ const S32_MINUS_SEVEN: u128 = 0xffff_fff9;
 /// Each result fits an exit status, 0 to 255.
 const CASES: &[Case] = &[
     case(Opcode::Add, Class::U8, 200, 50, 250),
-    case(Opcode::Sub, Class::S32, 3, 10, 249),
-    case(Opcode::Mul, Class::U16, 12, 11, 132),
+    case(Opcode::Subtract, Class::S32, 3, 10, 249),
+    case(Opcode::Multiply, Class::U16, 12, 11, 132),
     case(Opcode::AddWrap, Class::U8, 200, 100, 44),
-    case(Opcode::SubWrap, Class::U8, 3, 10, 249),
-    case(Opcode::MulWrap, Class::U8, 16, 17, 16),
-    case(Opcode::Div, Class::S32, S32_MINUS_SEVEN, 2, 253),
-    case(Opcode::Rem, Class::S32, S32_MINUS_SEVEN, 2, 255),
-    case(Opcode::Div, Class::U32, 200, 7, 28),
-    case(Opcode::Rem, Class::U64, 200, 7, 4),
-    case(Opcode::Shl, Class::U8, 3, 4, 48),
-    case(Opcode::Shr, Class::S8, 0x80, 4, 248),
-    case(Opcode::Shr, Class::U8, 0x80, 4, 8),
-    case(Opcode::And, Class::U8, 0b1100, 0b1010, 0b1000),
-    case(Opcode::Or, Class::U8, 0b1100, 0b1010, 0b1110),
-    case(Opcode::Xor, Class::U8, 0b1100, 0b1010, 0b0110),
-    case(Opcode::CompareLt, Class::S8, S8_MINUS_ONE, 1, 1),
-    case(Opcode::CompareLt, Class::U8, S8_MINUS_ONE, 1, 0),
-    case(Opcode::CompareGe, Class::U128, 1 << 100, 1 << 99, 1),
-    case(Opcode::CompareEq, Class::U64, 9, 9, 1),
-    case(Opcode::CompareNe, Class::U64, 9, 9, 0),
+    case(Opcode::SubtractWrap, Class::U8, 3, 10, 249),
+    case(Opcode::MultiplyWrap, Class::U8, 16, 17, 16),
+    case(Opcode::Divide, Class::S32, S32_MINUS_SEVEN, 2, 253),
+    case(Opcode::Remainder, Class::S32, S32_MINUS_SEVEN, 2, 255),
+    case(Opcode::Divide, Class::U32, 200, 7, 28),
+    case(Opcode::Remainder, Class::U64, 200, 7, 4),
+    case(Opcode::ShiftLeft, Class::U8, 3, 4, 48),
+    case(Opcode::ShiftRight, Class::S8, 0x80, 4, 248),
+    case(Opcode::ShiftRight, Class::U8, 0x80, 4, 8),
+    case(Opcode::BitAnd, Class::U8, 0b1100, 0b1010, 0b1000),
+    case(Opcode::BitOr, Class::U8, 0b1100, 0b1010, 0b1110),
+    case(Opcode::BitXor, Class::U8, 0b1100, 0b1010, 0b0110),
+    case(Opcode::CompareLess, Class::S8, S8_MINUS_ONE, 1, 1),
+    case(Opcode::CompareLess, Class::U8, S8_MINUS_ONE, 1, 0),
+    case(Opcode::CompareGreaterEqual, Class::U128, 1 << 100, 1 << 99, 1),
+    case(Opcode::Equal, Class::U64, 9, 9, 1),
+    case(Opcode::NotEqual, Class::U64, 9, 9, 0),
     case(Opcode::Add, Class::U128, u128::MAX - 1, 1, 255),
-    case(Opcode::Mul, Class::S64, u64::MAX as u128, 100, 156),
-    case(Opcode::Mul, Class::U128, 300, 3, 132),
-    case(Opcode::Mul, Class::S128, u128::MAX - 1, u128::MAX - 2, 6),
-    case(Opcode::Div, Class::U128, 1000, 7, 142),
-    case(Opcode::Rem, Class::S128, u128::MAX - 6, 2, 255),
+    case(Opcode::Multiply, Class::S64, u64::MAX as u128, 100, 156),
+    case(Opcode::Multiply, Class::U128, 300, 3, 132),
+    case(Opcode::Multiply, Class::S128, u128::MAX - 1, u128::MAX - 2, 6),
+    case(Opcode::Divide, Class::U128, 1000, 7, 142),
+    case(Opcode::Remainder, Class::S128, u128::MAX - 6, 2, 255),
 ];
 
 /// The status a case's program exits with: the result's low byte, a compare's `b1` as 0 or 1.
@@ -160,7 +160,7 @@ fn blocks_slots_and_switches_run_as_their_rows_say() {
         builder.jump(header.block(), &[start]);
         builder.label_begin(header, &[u64_type]);
         let count = builder.argument(0);
-        let more = builder.compare(Opcode::CompareLt, count, trips);
+        let more = builder.compare(Opcode::CompareLess, count, trips);
         builder.branch(more, (body.block(), &[]), (done.block(), &[]));
         builder.label_begin(body, &[]);
         let cases: Vec<(u128, u32, &[Value])> =
@@ -188,7 +188,7 @@ fn a_check_traps_only_when_false() {
         let output = module_run(exit_module(&format!("check{bound}"), |builder, _| {
             let value = builder.integer(Class::S32, 3);
             let bound = builder.integer(Class::S32, bound);
-            let below = builder.compare(Opcode::CompareLt, value, bound);
+            let below = builder.compare(Opcode::CompareLess, value, bound);
             builder.check(below, TrapKind::Limit, None);
             value
         }));
@@ -222,12 +222,12 @@ fn aarch64_ir_run(module: Module) -> ProcessOutput {
 fn rows_aarch64_widens_compute_the_same_and_trap_the_same() {
     const EXACT: &[Case] = &[
         case(Opcode::Add, Class::S8, S8_MINUS_ONE, 0x80 - 1, 126),
-        case(Opcode::Sub, Class::S16, 0xffff, 0x7fff, 0),
-        case(Opcode::Mul, Class::S8, 0xf0, 8, 128),
-        case(Opcode::Mul, Class::U16, 0xff, 0x101, 255),
-        case(Opcode::Div, Class::S8, 0x80, 2, 192),
-        case(Opcode::Rem, Class::S16, 0xfff9, 2, 255),
-        case(Opcode::Div, Class::U8, 0xff, 2, 127),
+        case(Opcode::Subtract, Class::S16, 0xffff, 0x7fff, 0),
+        case(Opcode::Multiply, Class::S8, 0xf0, 8, 128),
+        case(Opcode::Multiply, Class::U16, 0xff, 0x101, 255),
+        case(Opcode::Divide, Class::S8, 0x80, 2, 192),
+        case(Opcode::Remainder, Class::S16, 0xfff9, 2, 255),
+        case(Opcode::Divide, Class::U8, 0xff, 2, 127),
     ];
     let narrow = CASES.iter().filter(|case| case.class.bits() < 32);
     for (index, case) in narrow.chain(EXACT).enumerate() {
@@ -238,13 +238,13 @@ fn rows_aarch64_widens_compute_the_same_and_trap_the_same() {
     const TRAPPING: &[Case] = &[
         case(Opcode::Add, Class::U8, 200, 56, 0),
         case(Opcode::Add, Class::S8, 0x7f, 1, 0),
-        case(Opcode::Sub, Class::U16, 0, 1, 0),
-        case(Opcode::Sub, Class::S8, 0x80, 1, 0),
-        case(Opcode::Mul, Class::U16, 0xffff, 0xffff, 0),
-        case(Opcode::Mul, Class::S16, 0x8000, 0x8000, 0),
-        case(Opcode::Div, Class::S8, 0x80, S8_MINUS_ONE, 0),
-        case(Opcode::Rem, Class::S16, 0x8000, 0xffff, 0),
-        case(Opcode::Div, Class::U8, 1, 0, 0),
+        case(Opcode::Subtract, Class::U16, 0, 1, 0),
+        case(Opcode::Subtract, Class::S8, 0x80, 1, 0),
+        case(Opcode::Multiply, Class::U16, 0xffff, 0xffff, 0),
+        case(Opcode::Multiply, Class::S16, 0x8000, 0x8000, 0),
+        case(Opcode::Divide, Class::S8, 0x80, S8_MINUS_ONE, 0),
+        case(Opcode::Remainder, Class::S16, 0x8000, 0xffff, 0),
+        case(Opcode::Divide, Class::U8, 1, 0, 0),
     ];
     for (index, case) in TRAPPING.iter().enumerate() {
         let what = format!("{} {} {} {}", case.opcode, case.class.name(), case.left, case.right);
@@ -265,7 +265,7 @@ fn overflow_row_gives_wrapped_value_and_flag() {
         let flag = builder.load(Type::class(Class::B1), flag_place);
         let flag = builder.unary(Opcode::Convert, Type::class(Class::U8), flag);
         let hundred = builder.integer(Class::U8, 100);
-        let flag_hundreds = builder.binary(Opcode::Mul, Type::class(Class::U8), flag, hundred);
+        let flag_hundreds = builder.binary(Opcode::Multiply, Type::class(Class::U8), flag, hundred);
         let sum = builder.binary(Opcode::Add, Type::class(Class::U8), value, flag_hundreds);
         builder.unary(Opcode::Convert, Type::class(Class::S32), sum)
     });
@@ -380,7 +380,7 @@ fn a_b1_loaded_from_a_byte_c_wrote_is_its_low_bit() {
                 builder.unary(Opcode::Convert, s32_type, flag)
             });
             let ten = builder.integer(Class::S32, 10);
-            let tens = builder.binary(Opcode::MulWrap, s32_type, returned, ten);
+            let tens = builder.binary(Opcode::MultiplyWrap, s32_type, returned, ten);
             builder.binary(Opcode::AddWrap, s32_type, own, tens)
         });
         let flagged = module.symbols.add(SymbolKind::Function, callee.as_bytes());
@@ -413,16 +413,16 @@ fn exact_rows_trap_where_the_table_says() {
     });
     trapping("trap_divide_zero", |builder| {
         let (left, right) = (builder.integer(Class::S32, 1), builder.integer(Class::S32, 0));
-        builder.binary(Opcode::Div, Type::class(Class::S32), left, right)
+        builder.binary(Opcode::Divide, Type::class(Class::S32), left, right)
     });
     trapping("trap_divide_minimum", |builder| {
         let (left, right) =
             (builder.integer(Class::S32, 0x8000_0000), builder.integer(Class::S32, S32_MINUS_SEVEN | 6));
-        builder.binary(Opcode::Rem, Type::class(Class::S32), left, right)
+        builder.binary(Opcode::Remainder, Type::class(Class::S32), left, right)
     });
     trapping("trap_shift", |builder| {
         let (value, count) = (builder.integer(Class::S32, 1), builder.integer(Class::U8, 32));
-        builder.binary(Opcode::Shl, Type::class(Class::S32), value, count)
+        builder.binary(Opcode::ShiftLeft, Type::class(Class::S32), value, count)
     });
     trapping("trap_convert_narrow", |builder| {
         let value = builder.integer(Class::U32, 300);

@@ -1323,6 +1323,10 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Last stop
 
+2026-12-23: gave nya IR's opcodes and their intrinsics one naming system with the precedence groups, the designer's
+answer, PROJECT_SPEC, Decisions, 2026-12-23: `subtract`, `bit_and`, `shift_left`, `equal`, `compare_less` and their
+kin, in the specs, `std/core.nl`, `crates/` and `tests/`; two gate tests that spelled an old name are rehashed.
+
 2026-12-23: wrote six answers of the designer into the specs, logs on standard error, `cli.Diagnostics`, `scope
 "engine/window"` with the oracle at `tests/oracle/`, a writable texture's texel format, `gpu.trap_read`, and
 `thread.group` for `thread.scope`, and fixed the twelve findings of the review of the shipped libraries' change, a

@@ -79,22 +79,22 @@ fn opcode_module(opcode: Opcode) -> Module {
     let returned = match opcode {
         Opcode::Const => builder.integer(Class::U32, 7),
         Opcode::Add
-        | Opcode::Sub
-        | Opcode::Mul
+        | Opcode::Subtract
+        | Opcode::Multiply
         | Opcode::AddWrap
-        | Opcode::SubWrap
-        | Opcode::MulWrap
-        | Opcode::Div
-        | Opcode::Rem
-        | Opcode::And
-        | Opcode::Or
-        | Opcode::Xor => builder.binary(opcode, u32_type, left, right),
-        Opcode::Not => builder.unary(opcode, u32_type, left),
-        Opcode::Shl | Opcode::Shr => {
+        | Opcode::SubtractWrap
+        | Opcode::MultiplyWrap
+        | Opcode::Divide
+        | Opcode::Remainder
+        | Opcode::BitAnd
+        | Opcode::BitOr
+        | Opcode::BitXor => builder.binary(opcode, u32_type, left, right),
+        Opcode::BitNot => builder.unary(opcode, u32_type, left),
+        Opcode::ShiftLeft | Opcode::ShiftRight => {
             let count = builder.integer(Class::U8, 3);
             builder.binary(opcode, u32_type, left, count)
         }
-        Opcode::AddOverflow | Opcode::SubOverflow | Opcode::MulOverflow => {
+        Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
             let tuple = builder.layout_add(8, 4, &[(0, u32_type), (4, Type::class(Class::B1))]);
             let pair = builder.binary(opcode, tuple, left, right);
             let flag_place = builder.field(tuple, pair, 1);
@@ -102,14 +102,14 @@ fn opcode_module(opcode: Opcode) -> Module {
             let flag = builder.unary(Opcode::Convert, u32_type, flag);
             let value_place = builder.field(tuple, pair, 0);
             let value = builder.load(u32_type, value_place);
-            builder.binary(Opcode::Xor, u32_type, value, flag)
+            builder.binary(Opcode::BitXor, u32_type, value, flag)
         }
-        Opcode::CompareEq
-        | Opcode::CompareNe
-        | Opcode::CompareLt
-        | Opcode::CompareLe
-        | Opcode::CompareGt
-        | Opcode::CompareGe => {
+        Opcode::Equal
+        | Opcode::NotEqual
+        | Opcode::CompareLess
+        | Opcode::CompareLessEqual
+        | Opcode::CompareGreater
+        | Opcode::CompareGreaterEqual => {
             let compared = builder.compare(opcode, left, right);
             let byte = builder.unary(Opcode::Convert, b8_type, compared);
             builder.unary(Opcode::Convert, u32_type, byte)
@@ -177,7 +177,7 @@ fn opcode_module(opcode: Opcode) -> Module {
             builder.call_value(value, u32_type, &[left])
         }
         Opcode::Check => {
-            let below = builder.compare(Opcode::CompareLt, left, right);
+            let below = builder.compare(Opcode::CompareLess, left, right);
             builder.check(below, TrapKind::Limit, None);
             left
         }
@@ -189,7 +189,7 @@ fn opcode_module(opcode: Opcode) -> Module {
         }
         Opcode::Branch | Opcode::Trap => {
             let (trapping, joined) = (builder.label(), builder.label());
-            let below = builder.compare(Opcode::CompareLt, left, right);
+            let below = builder.compare(Opcode::CompareLess, left, right);
             builder.branch(below, (joined.block(), &[right]), (trapping.block(), &[]));
             builder.label_begin(trapping, &[]);
             builder.trap(TrapKind::Tag, None);
@@ -437,18 +437,18 @@ fn scalar_rows_module() -> Module {
                     crossing_value(builder, class, value)
                 }),
                 Opcode::Add
-                | Opcode::Sub
-                | Opcode::Mul
+                | Opcode::Subtract
+                | Opcode::Multiply
                 | Opcode::AddWrap
-                | Opcode::SubWrap
-                | Opcode::MulWrap
-                | Opcode::Div
-                | Opcode::Rem
-                | Opcode::Shl
-                | Opcode::Shr
-                | Opcode::And
-                | Opcode::Or
-                | Opcode::Xor => {
+                | Opcode::SubtractWrap
+                | Opcode::MultiplyWrap
+                | Opcode::Divide
+                | Opcode::Remainder
+                | Opcode::ShiftLeft
+                | Opcode::ShiftRight
+                | Opcode::BitAnd
+                | Opcode::BitOr
+                | Opcode::BitXor => {
                     if class.is_integer() || (opcode.is_bitwise() && class == Class::B1) {
                         rows.function(&row, &[crossed_type, crossed_type], crossed_type, |builder, _| {
                             let (left, right) = (crossed(builder, class, 0), crossed(builder, class, 1));
@@ -465,7 +465,7 @@ fn scalar_rows_module() -> Module {
                         }
                     }
                 }
-                Opcode::Not => {
+                Opcode::BitNot => {
                     if class.is_integer() || class == Class::B1 {
                         rows.function(&row, &[crossed_type], crossed_type, |builder, _| {
                             let operand = crossed(builder, class, 0);
@@ -474,7 +474,7 @@ fn scalar_rows_module() -> Module {
                         });
                     }
                 }
-                Opcode::AddOverflow | Opcode::SubOverflow | Opcode::MulOverflow => {
+                Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
                     if class.is_integer() {
                         let bytes = class.bytes();
                         rows.function(&row, &[class_type, class_type], Type::layout(0), |builder, _| {
@@ -484,13 +484,13 @@ fn scalar_rows_module() -> Module {
                         });
                     }
                 }
-                Opcode::CompareEq
-                | Opcode::CompareNe
-                | Opcode::CompareLt
-                | Opcode::CompareLe
-                | Opcode::CompareGt
-                | Opcode::CompareGe => {
-                    if class.is_integer() || matches!(opcode, Opcode::CompareEq | Opcode::CompareNe) {
+                Opcode::Equal
+                | Opcode::NotEqual
+                | Opcode::CompareLess
+                | Opcode::CompareLessEqual
+                | Opcode::CompareGreater
+                | Opcode::CompareGreaterEqual => {
+                    if class.is_integer() || matches!(opcode, Opcode::Equal | Opcode::NotEqual) {
                         rows.function(&row, &[crossed_type, crossed_type], crossing(Class::B1), |builder, _| {
                             let (left, right) = (crossed(builder, class, 0), crossed(builder, class, 1));
                             let truth = builder.compare(opcode, left, right);
@@ -549,7 +549,7 @@ fn scalar_rows_module() -> Module {
                     rows.function(&row, &[crossed_type, crossed_type], crossed_type, |builder, _| {
                         let (left, right) = (builder.parameter(0), builder.parameter(1));
                         let (first, second) = (crossed(builder, class, 0), crossed(builder, class, 1));
-                        let holds = builder.compare(Opcode::CompareEq, first, second);
+                        let holds = builder.compare(Opcode::Equal, first, second);
                         match opcode {
                             Opcode::Check => {
                                 builder.check(holds, TrapKind::Overflow, None);
@@ -1771,7 +1771,7 @@ fn jit_module() -> Module {
     let mut value_builder = FunctionBuilder::new(value, &[s64_type, s64_type], s64_type);
     let (left, right) = (value_builder.parameter(0), value_builder.parameter(1));
     let next = value_builder.call(successor, s64_type, &[left]);
-    let product = value_builder.binary(Opcode::Mul, s64_type, next, right);
+    let product = value_builder.binary(Opcode::Multiply, s64_type, next, right);
     value_builder.return_value(Some(product));
     Module {
         name: "jit".to_owned(),
@@ -2708,9 +2708,9 @@ const COUNTED_TRIPS: u128 = 4;
 /// The site of `unit.counted`'s one `yield`.
 const COUNTED_SITE: u32 = 4;
 
-/// `unit.f(u32) -> u32`: a yield at site 1, a doubling, a `mul_wrap` whose value nothing reads, and yields at sites 2,
-/// 2 and 3, each a `yield` with its site number as the first operand; and `unit.counted(u32) -> u32`, a loop of
-/// `COUNTED_TRIPS` iterations whose body is one yield at `COUNTED_SITE`, which unrolling would copy.
+/// `unit.f(u32) -> u32`: a yield at site 1, a doubling, a `multiply_wrap` whose value nothing reads, and yields at
+/// sites 2, 2 and 3, each a `yield` with its site number as the first operand; and `unit.counted(u32) -> u32`, a loop
+/// of `COUNTED_TRIPS` iterations whose body is one yield at `COUNTED_SITE`, which unrolling would copy.
 fn yield_module() -> Module {
     let yield_opcode = yield_opcode();
     let mut symbols = Symbols::default();
@@ -2720,7 +2720,7 @@ fn yield_module() -> Module {
     let value = builder.parameter(0);
     builder.instruction_push(yield_opcode, Type::VOID, [1, Value::NONE.0]);
     let doubled = builder.binary(Opcode::AddWrap, u32_type, value, value);
-    builder.binary(Opcode::MulWrap, u32_type, doubled, value);
+    builder.binary(Opcode::MultiplyWrap, u32_type, doubled, value);
     for site in [2, 2, 3] {
         builder.instruction_push(yield_opcode, Type::VOID, [site, Value::NONE.0]);
     }
@@ -2735,7 +2735,7 @@ fn yield_module() -> Module {
     let index = builder.argument(0);
     builder.instruction_push(yield_opcode, Type::VOID, [COUNTED_SITE, Value::NONE.0]);
     let next = builder.binary(Opcode::AddWrap, u32_type, index, one);
-    let more = builder.compare(Opcode::CompareLt, next, trips);
+    let more = builder.compare(Opcode::CompareLess, next, trips);
     builder.branch(more, (1, &[next]), (2, &[]));
     builder.block_begin(&[]);
     builder.return_value(Some(next));
@@ -2768,7 +2768,10 @@ fn r350_yield_is_an_opaque_call_llvm_neither_removes_nor_duplicates() {
         let body = function_body(&text, "unit.f");
         assert_eq!(yield_calls(&body), 4, "{mode}: one opaque call per yield, none removed or merged: {text}");
         let multiply = body.iter().any(|line| line.contains(" mul "));
-        assert_eq!(multiply, multiply_kept, "{mode}: the unread `mul_wrap` stays only without optimization: {text}");
+        assert_eq!(
+            multiply, multiply_kept,
+            "{mode}: the unread `multiply_wrap` stays only without optimization: {text}"
+        );
         let counted = function_body(&text, "unit.counted");
         assert_eq!(yield_calls(&counted), 1, "{mode}: the loop's yield is never duplicated by unrolling: {text}");
     }
@@ -2784,12 +2787,12 @@ fn countdown_function(symbols: &mut Symbols, name: &str, tail: bool) -> IrFuncti
     let mut builder = FunctionBuilder::new(symbol, &[u64_type, u64_type], u64_type);
     let (count, steps) = (builder.parameter(0), builder.parameter(1));
     let (zero, one) = (builder.integer(Class::U64, 0), builder.integer(Class::U64, 1));
-    let done = builder.compare(Opcode::CompareEq, count, zero);
+    let done = builder.compare(Opcode::Equal, count, zero);
     builder.branch(done, (1, &[]), (2, &[]));
     builder.block_begin(&[]);
     builder.return_value(Some(steps));
     builder.block_begin(&[]);
-    let rest = builder.binary(Opcode::SubWrap, u64_type, count, one);
+    let rest = builder.binary(Opcode::SubtractWrap, u64_type, count, one);
     let taken = builder.binary(Opcode::AddWrap, u64_type, steps, one);
     if tail {
         builder.tail_call(symbol, &[rest, taken]);

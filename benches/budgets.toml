@@ -424,7 +424,7 @@ rename_candidate_rate = 0.0
 "tests/backend/lower.rs::r278_let_from_an_index_copies_and_mut_index_points_into_the_buffer" = "ac644983edb050e50d6f767972bbca3b"
 "tests/backend/lower.rs::r278_slicing_is_indexing_with_a_range" = "a98f0cbe9b7ffc9fdfbf389164249958"
 "tests/backend/lower.rs::r278_the_assignment_shape_takes_only_the_rightmost_index" = "e0eff3b93663d2aaa7654be6d29d8cc5"
-"tests/backend/lower.rs::r278_the_bound_is_one_unsigned_compare_before_the_bounds_trap" = "3652ebe8ba339d898ef0260a4be7609c"
+"tests/backend/lower.rs::r278_the_bound_is_one_unsigned_compare_before_the_bounds_trap" = "cd81baae613d52522744e62f627586a9"
 "tests/backend/lower.rs::r280_storage_literal_builds_named_fields_and_a_storage_in_order" = "dd420db536fa8c934590c91a7fbc5765"
 "tests/frontend/check.rs::r034_question_type_is_std_core_option_built_by_variant_and_read_by_switch" = "b04d20eb0a911bb054eaedc7014b328a"
 "tests/frontend/check.rs::r051_dollar_type_in_a_parameter_binds_from_the_argument_type" = "7517377cb99fce884446942f9f068a18"
@@ -832,7 +832,7 @@ rename_candidate_rate = 0.0
 "tests/backend/lower.rs::r032_integer_overflow_traps_in_every_build_mode" = "f7d18e5ab3232e021624b98e2b76c630"
 "tests/backend/ir/opcode.rs::r347_opcode_file_declares_every_row_of_the_table" = "a5e8284f347176232aca139e1d956125"
 "tests/backend/codegen_llvm.rs::r390_ordinary_calls_carry_no_tail_marker_and_tail_calls_are_musttail" = "cde82382985e8619fda2b10bf1802398"
-"tests/backend/codegen_llvm.rs::r350_yield_is_an_opaque_call_llvm_neither_removes_nor_duplicates" = "449c39eb0ad3e69726de006b967961bb"
+"tests/backend/codegen_llvm.rs::r350_yield_is_an_opaque_call_llvm_neither_removes_nor_duplicates" = "b155413ca18d524d24c607eede001bf7"
 "tests/backend/codegen_llvm.rs::r069_release_inlines_range_next_and_emits_it_linkonce_odr" = "5d43a4f0c9ce891d68a6451e3d5b0fa1"
 
 [gate.P4.tests]

@@ -56,11 +56,23 @@ fn traps_are_the_spec_rows_traps() {
 #[test]
 fn week_four_rows_are_declared() {
     let names: Vec<&str> = Opcode::ALL.iter().map(|opcode| opcode.name()).collect();
-    for name in ["const", "field", "load", "call", "call_c", "return", "add", "add_wrap", "add_overflow", "div", "shl"]
-    {
+    for name in [
+        "const",
+        "field",
+        "load",
+        "call",
+        "call_c",
+        "return",
+        "add",
+        "add_wrap",
+        "add_overflow",
+        "divide",
+        "shift_left",
+    ] {
         assert!(names.contains(&name), "{name}");
     }
-    for name in ["and", "or", "xor", "not", "compare_eq", "compare_ge", "convert", "convert_wrap"] {
+    for name in ["bit_and", "bit_or", "bit_xor", "bit_not", "equal", "compare_greater_equal", "convert", "convert_wrap"]
+    {
         assert!(names.contains(&name), "{name}");
     }
 }

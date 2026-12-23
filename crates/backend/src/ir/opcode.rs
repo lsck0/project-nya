@@ -1,6 +1,6 @@
 //! The opcode table of COMPILER_SPEC, nya IR, R-347: each opcode's operands, meaning and traps, written once here, and
 //! the lowering and every emitter are checked against it, never against each other. This file declares only rows of
-//! that table: P1a holds the integer arithmetic, bitwise and `compare_` rows, `convert` and `convert_wrap`, places,
+//! that table: P1a holds the integer arithmetic, bitwise and comparison rows, `convert` and `convert_wrap`, places,
 //! `check` and `trap`, the calls and the terminators; P3 adds the rest.
 //!
 //! How each row is encoded in an `Instruction`, its type word and its two operand words, is part of the row: a value
@@ -104,39 +104,40 @@ opcodes! {
         four to a word, and each relocation's byte offset and symbol",
         "a constant value of the type's layout; an aggregate's value is the address of read-only bytes holding it", [];
     Add = "add", "type: an integer class; first, second: two values of it", "the exact result", [Overflow];
-    Sub = "sub", "type: an integer class; first, second: two values of it", "the exact result", [Overflow];
-    Mul = "mul", "type: an integer class; first, second: two values of it", "the exact result", [Overflow];
+    Subtract = "subtract", "type: an integer class; first, second: two values of it", "the exact result", [Overflow];
+    Multiply = "multiply", "type: an integer class; first, second: two values of it", "the exact result", [Overflow];
     AddWrap = "add_wrap", "type: an integer class; first, second: two values of it",
         "the result modulo 2 to the width", [];
-    SubWrap = "sub_wrap", "type: an integer class; first, second: two values of it",
+    SubtractWrap = "subtract_wrap", "type: an integer class; first, second: two values of it",
         "the result modulo 2 to the width", [];
-    MulWrap = "mul_wrap", "type: an integer class; first, second: two values of it",
+    MultiplyWrap = "multiply_wrap", "type: an integer class; first, second: two values of it",
         "the result modulo 2 to the width", [];
     AddOverflow = "add_overflow", "type: the layout of the tuple (T, b1); first, second: two values of T",
         "the wrapped result and a b1, true when the exact result does not fit", [];
-    SubOverflow = "sub_overflow", "type: the layout of the tuple (T, b1); first, second: two values of T",
+    SubtractOverflow = "subtract_overflow", "type: the layout of the tuple (T, b1); first, second: two values of T",
         "the wrapped result and a b1, true when the exact result does not fit", [];
-    MulOverflow = "mul_overflow", "type: the layout of the tuple (T, b1); first, second: two values of T",
+    MultiplyOverflow = "multiply_overflow", "type: the layout of the tuple (T, b1); first, second: two values of T",
         "the wrapped result and a b1, true when the exact result does not fit", [];
-    Div = "div", "type: an integer class; first, second: two values of it", "the truncating quotient",
+    Divide = "divide", "type: an integer class; first, second: two values of it", "the truncating quotient",
         [Division, Overflow];
-    Rem = "rem", "type: an integer class; first, second: two values of it", "the remainder of the truncating quotient",
-        [Division, Overflow];
-    Shl = "shl", "type: an integer class; first: a value of it; second: a count of any integer class",
+    Remainder = "remainder", "type: an integer class; first, second: two values of it",
+        "the remainder of the truncating quotient", [Division, Overflow];
+    ShiftLeft = "shift_left", "type: an integer class; first: a value of it; second: a count of any integer class",
         "the bits shifted out are discarded", [Shift];
-    Shr = "shr", "type: an integer class; first: a value of it; second: a count of any integer class",
+    ShiftRight = "shift_right", "type: an integer class; first: a value of it; second: a count of any integer class",
         "the bits shifted out are discarded; arithmetic on signed types", [Shift];
-    And = "and", "type: an integer class or b1; first, second: two values of it", "bitwise", [];
-    Or = "or", "type: an integer class or b1; first, second: two values of it", "bitwise", [];
-    Xor = "xor", "type: an integer class or b1; first, second: two values of it", "bitwise", [];
-    Not = "not", "type: an integer class or b1; first: a value of it", "bitwise", [];
-    CompareEq = "compare_eq", "type: b1; first, second: two values of one type", "b1, true when equal", [];
-    CompareNe = "compare_ne", "type: b1; first, second: two values of one type", "b1, true when not equal", [];
-    CompareLt = "compare_lt", "type: b1; first, second: two integers of one class", "b1, true when less", [];
-    CompareLe = "compare_le", "type: b1; first, second: two integers of one class", "b1, true when less or equal",
-        [];
-    CompareGt = "compare_gt", "type: b1; first, second: two integers of one class", "b1, true when greater", [];
-    CompareGe = "compare_ge", "type: b1; first, second: two integers of one class",
+    BitAnd = "bit_and", "type: an integer class or b1; first, second: two values of it", "bitwise", [];
+    BitOr = "bit_or", "type: an integer class or b1; first, second: two values of it", "bitwise", [];
+    BitXor = "bit_xor", "type: an integer class or b1; first, second: two values of it", "bitwise", [];
+    BitNot = "bit_not", "type: an integer class or b1; first: a value of it", "bitwise", [];
+    Equal = "equal", "type: b1; first, second: two values of one type", "b1, true when equal", [];
+    NotEqual = "not_equal", "type: b1; first, second: two values of one type", "b1, true when not equal", [];
+    CompareLess = "compare_less", "type: b1; first, second: two integers of one class", "b1, true when less", [];
+    CompareLessEqual = "compare_less_equal", "type: b1; first, second: two integers of one class",
+        "b1, true when less or equal", [];
+    CompareGreater = "compare_greater", "type: b1; first, second: two integers of one class",
+        "b1, true when greater", [];
+    CompareGreaterEqual = "compare_greater_equal", "type: b1; first, second: two integers of one class",
         "b1, true when greater or equal", [];
     Convert = "convert", "type: the target class; first: a value, its class the source with its signedness",
         "exact: widening, or narrowing whose value the target holds", [Overflow];
@@ -210,12 +211,12 @@ impl Opcode {
         matches!(
             self,
             Self::Add
-                | Self::Sub
-                | Self::Mul
-                | Self::Div
-                | Self::Rem
-                | Self::Shl
-                | Self::Shr
+                | Self::Subtract
+                | Self::Multiply
+                | Self::Divide
+                | Self::Remainder
+                | Self::ShiftLeft
+                | Self::ShiftRight
                 | Self::Convert
                 | Self::Check
                 | Self::Trap
@@ -226,7 +227,12 @@ impl Opcode {
     pub fn is_compare(self) -> bool {
         matches!(
             self,
-            Self::CompareEq | Self::CompareNe | Self::CompareLt | Self::CompareLe | Self::CompareGt | Self::CompareGe
+            Self::Equal
+                | Self::NotEqual
+                | Self::CompareLess
+                | Self::CompareLessEqual
+                | Self::CompareGreater
+                | Self::CompareGreaterEqual
         )
     }
 
@@ -239,18 +245,18 @@ impl Opcode {
                 | Self::Call
                 | Self::CallValue
                 | Self::AddOverflow
-                | Self::SubOverflow
-                | Self::MulOverflow
+                | Self::SubtractOverflow
+                | Self::MultiplyOverflow
         )
     }
 
     pub fn is_shift(self) -> bool {
-        matches!(self, Self::Shl | Self::Shr)
+        matches!(self, Self::ShiftLeft | Self::ShiftRight)
     }
 
-    /// `and`, `or`, `xor` and `not`, which also take `b1`.
+    /// `bit_and`, `bit_or`, `bit_xor` and `bit_not`, which also take `b1`.
     pub fn is_bitwise(self) -> bool {
-        matches!(self, Self::And | Self::Or | Self::Xor | Self::Not)
+        matches!(self, Self::BitAnd | Self::BitOr | Self::BitXor | Self::BitNot)
     }
 }
 
@@ -303,8 +309,8 @@ mod tests {
     fn exact_arithmetic_traps_and_wrapping_does_not() {
         assert_eq!(Opcode::Add.row().traps, &[TrapKind::Overflow]);
         assert!(Opcode::AddWrap.row().traps.is_empty());
-        assert_eq!(Opcode::Div.row().traps, &[TrapKind::Division, TrapKind::Overflow]);
-        assert_eq!(Opcode::Shr.row().traps, &[TrapKind::Shift]);
+        assert_eq!(Opcode::Divide.row().traps, &[TrapKind::Division, TrapKind::Overflow]);
+        assert_eq!(Opcode::ShiftRight.row().traps, &[TrapKind::Shift]);
         assert_eq!(Opcode::Load.row().traps, &[TrapKind::Tag, TrapKind::Uninitialized]);
     }
 }

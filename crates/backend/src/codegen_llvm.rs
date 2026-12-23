@@ -738,7 +738,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
         let operation = match opcode {
             Opcode::Add | Opcode::AddOverflow => IntegerOperation::Add,
-            Opcode::Sub | Opcode::SubOverflow => IntegerOperation::Subtract,
+            Opcode::Subtract | Opcode::SubtractOverflow => IntegerOperation::Subtract,
             _ => IntegerOperation::Multiply,
         };
         let writer = &mut *self.writer;
@@ -880,7 +880,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let value = match instruction.opcode {
             Opcode::Const => self.constant_write(function, instruction)?,
             Opcode::Call | Opcode::CallValue => return self.call_write(body, instruction),
-            Opcode::Add | Opcode::Sub | Opcode::Mul => {
+            Opcode::Add | Opcode::Subtract | Opcode::Multiply => {
                 let class = Self::class_of(instruction.type_word)?;
                 let (wrapped, overflowed) =
                     self.overflow_write(instruction.opcode, class, operand(first)?.0, operand(second)?.0)?;
@@ -888,18 +888,18 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 wrapped
             }
             Opcode::AddWrap => binary(self.writer, IntegerOperation::Add)?,
-            Opcode::SubWrap => binary(self.writer, IntegerOperation::Subtract)?,
-            Opcode::MulWrap => binary(self.writer, IntegerOperation::Multiply)?,
-            Opcode::And => binary(self.writer, IntegerOperation::And)?,
-            Opcode::Or => binary(self.writer, IntegerOperation::Or)?,
-            Opcode::Xor => binary(self.writer, IntegerOperation::Xor)?,
-            Opcode::Not => {
+            Opcode::SubtractWrap => binary(self.writer, IntegerOperation::Subtract)?,
+            Opcode::MultiplyWrap => binary(self.writer, IntegerOperation::Multiply)?,
+            Opcode::BitAnd => binary(self.writer, IntegerOperation::And)?,
+            Opcode::BitOr => binary(self.writer, IntegerOperation::Or)?,
+            Opcode::BitXor => binary(self.writer, IntegerOperation::Xor)?,
+            Opcode::BitNot => {
                 let class = Self::class_of(instruction.type_word)?;
                 let ones = if class == Class::B1 { 1 } else { u128::MAX };
                 let ones = self.writer.integer_constant(value_bits(class), ones)?;
                 self.writer.integer_binary(IntegerOperation::Xor, operand(first)?.0, ones)?
             }
-            Opcode::AddOverflow | Opcode::SubOverflow | Opcode::MulOverflow => {
+            Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
                 let layout =
                     function.layout(instruction.type_word).ok_or_else(|| invalid("a tuple without a layout"))?;
                 let field = |index| function.field(layout, index).ok_or_else(|| invalid("a tuple without its fields"));
@@ -916,7 +916,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 writer.store(flag, flag_place, 1)?;
                 slot
             }
-            Opcode::Div | Opcode::Rem => {
+            Opcode::Divide | Opcode::Remainder => {
                 let class = Self::class_of(instruction.type_word)?;
                 let (left, right) = (operand(first)?.0, operand(second)?.0);
                 let widened = self.computes_widened(class);
@@ -934,7 +934,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     let overflows = writer.compare(Predicate::Equal, difference, zero)?;
                     Self::trap_write(writer, Some(overflows), TrapKind::Overflow, site)?;
                 }
-                let operation = match (instruction.opcode == Opcode::Div, class.is_signed()) {
+                let operation = match (instruction.opcode == Opcode::Divide, class.is_signed()) {
                     (true, true) => IntegerOperation::DivideSigned,
                     (true, false) => IntegerOperation::DivideUnsigned,
                     (false, true) => IntegerOperation::RemainderSigned,
@@ -949,7 +949,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     writer.integer_binary(operation, left, right)?
                 }
             }
-            Opcode::Shl | Opcode::Shr => {
+            Opcode::ShiftLeft | Opcode::ShiftRight => {
                 let class = Self::class_of(instruction.type_word)?;
                 let (count, count_type) = operand(second)?;
                 let count_class = Self::class_of(count_type)?;
@@ -962,19 +962,19 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 // `aarch64`'s FastISel takes a constant count only below the width.
                 let count_mask = writer.integer_constant(class.bits(), u128::from(class.bits() - 1))?;
                 let count = writer.integer_binary(IntegerOperation::And, count, count_mask)?;
-                let operation = match (instruction.opcode == Opcode::Shl, class.is_signed()) {
+                let operation = match (instruction.opcode == Opcode::ShiftLeft, class.is_signed()) {
                     (true, _) => IntegerOperation::ShiftLeft,
                     (false, true) => IntegerOperation::ShiftRightArithmetic,
                     (false, false) => IntegerOperation::ShiftRightLogical,
                 };
                 writer.integer_binary(operation, operand(first)?.0, count)?
             }
-            opcode @ (Opcode::CompareEq
-            | Opcode::CompareNe
-            | Opcode::CompareLt
-            | Opcode::CompareLe
-            | Opcode::CompareGt
-            | Opcode::CompareGe) => {
+            opcode @ (Opcode::Equal
+            | Opcode::NotEqual
+            | Opcode::CompareLess
+            | Opcode::CompareLessEqual
+            | Opcode::CompareGreater
+            | Opcode::CompareGreaterEqual) => {
                 let (left, left_type) = operand(first)?;
                 let signed = left_type.as_class().is_some_and(Class::is_signed);
                 let truth = self.writer.compare(predicate(opcode, signed), left, operand(second)?.0)?;
@@ -1142,8 +1142,8 @@ fn overflow_operation(opcode: Opcode, signed: bool) -> OverflowOperation {
     match (opcode, signed) {
         (Opcode::Add | Opcode::AddOverflow, false) => OverflowOperation::AddUnsigned,
         (Opcode::Add | Opcode::AddOverflow, true) => OverflowOperation::AddSigned,
-        (Opcode::Sub | Opcode::SubOverflow, false) => OverflowOperation::SubtractUnsigned,
-        (Opcode::Sub | Opcode::SubOverflow, true) => OverflowOperation::SubtractSigned,
+        (Opcode::Subtract | Opcode::SubtractOverflow, false) => OverflowOperation::SubtractUnsigned,
+        (Opcode::Subtract | Opcode::SubtractOverflow, true) => OverflowOperation::SubtractSigned,
         (_, false) => OverflowOperation::MultiplyUnsigned,
         (_, true) => OverflowOperation::MultiplySigned,
     }
@@ -1151,14 +1151,14 @@ fn overflow_operation(opcode: Opcode, signed: bool) -> OverflowOperation {
 
 fn predicate(opcode: Opcode, signed: bool) -> Predicate {
     match (opcode, signed) {
-        (Opcode::CompareEq, _) => Predicate::Equal,
-        (Opcode::CompareNe, _) => Predicate::NotEqual,
-        (Opcode::CompareLt, false) => Predicate::LessUnsigned,
-        (Opcode::CompareLt, true) => Predicate::LessSigned,
-        (Opcode::CompareLe, false) => Predicate::LessOrEqualUnsigned,
-        (Opcode::CompareLe, true) => Predicate::LessOrEqualSigned,
-        (Opcode::CompareGt, false) => Predicate::GreaterUnsigned,
-        (Opcode::CompareGt, true) => Predicate::GreaterSigned,
+        (Opcode::Equal, _) => Predicate::Equal,
+        (Opcode::NotEqual, _) => Predicate::NotEqual,
+        (Opcode::CompareLess, false) => Predicate::LessUnsigned,
+        (Opcode::CompareLess, true) => Predicate::LessSigned,
+        (Opcode::CompareLessEqual, false) => Predicate::LessOrEqualUnsigned,
+        (Opcode::CompareLessEqual, true) => Predicate::LessOrEqualSigned,
+        (Opcode::CompareGreater, false) => Predicate::GreaterUnsigned,
+        (Opcode::CompareGreater, true) => Predicate::GreaterSigned,
         (_, false) => Predicate::GreaterOrEqualUnsigned,
         (_, true) => Predicate::GreaterOrEqualSigned,
     }

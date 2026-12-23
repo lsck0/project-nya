@@ -436,8 +436,8 @@ fn codegen_dump_places_each_trap_site_in_its_file() {
     let expected = BTreeSet::from([
         place("add", &core_path, &core, "left.count +"),
         place("add", SOURCE_PATH, source.as_bytes(), "return value +"),
-        place("mul", SOURCE_PATH, source.as_bytes(), "value *"),
-        place("sub", SOURCE_PATH, source.as_bytes(), "twice -"),
+        place("multiply", SOURCE_PATH, source.as_bytes(), "value *"),
+        place("subtract", SOURCE_PATH, source.as_bytes(), "twice -"),
     ]);
     assert_eq!(sites, expected);
     let line = ["check", SOURCE_PATH, "-compiler_dump", "codegen", "-format", "short"];

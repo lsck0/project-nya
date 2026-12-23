@@ -18,21 +18,21 @@ const INTEGER_TYPES: &[(char, u32)] =
 
 /// The operators on every integer scalar and on the unsigned ones alone, R-116: symbol, opcode, precedence group.
 const OPERATORS_EVERY_INTEGER: &[(&str, &str, &str)] =
-    &[("+", "add", "add"), ("-", "sub", "add"), ("*", "mul", "multiply")];
+    &[("+", "add", "add"), ("-", "subtract", "add"), ("*", "multiply", "multiply")];
 const OPERATORS_UNSIGNED: &[(&str, &str, &str)] = &[
-    ("/", "div", "multiply"),
-    ("%", "rem", "multiply"),
-    ("&", "and", "bit_and"),
-    ("^", "xor", "bit_xor"),
-    ("|", "or", "bit_or"),
+    ("/", "divide", "multiply"),
+    ("%", "remainder", "multiply"),
+    ("&", "bit_and", "bit_and"),
+    ("^", "bit_xor", "bit_xor"),
+    ("|", "bit_or", "bit_or"),
 ];
 const COMPARISONS: &[(&str, &str, &str)] = &[
-    ("==", "compare_eq", "equal"),
-    ("!=", "compare_ne", "equal"),
-    ("<", "compare_lt", "compare"),
-    ("<=", "compare_le", "compare"),
-    (">", "compare_gt", "compare"),
-    (">=", "compare_ge", "compare"),
+    ("==", "equal", "equal"),
+    ("!=", "not_equal", "equal"),
+    ("<", "compare_less", "compare"),
+    ("<=", "compare_less_equal", "compare"),
+    (">", "compare_greater", "compare"),
+    (">=", "compare_greater_equal", "compare"),
 ];
 
 /// R-269's order, each group tighter than the next.
@@ -207,6 +207,8 @@ fn std_core_declares_integer_operators_and_widening_conversions_exactly() {
     let mut declared: Vec<String> = declarations(&std_source("core"))
         .into_iter()
         .filter(|text| text.starts_with("@ precedence") || text.starts_with("@ intrinsic"))
+        // A parameter list broken one per line, R-004, ends in a comma the same list on one line lacks.
+        .map(|text| text.replace(" , )", " )"))
         .collect();
     expected.sort();
     declared.sort();

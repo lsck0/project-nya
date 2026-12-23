@@ -439,38 +439,38 @@ pub fn item_row(name: &str) -> Option<&'static ItemRow> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Operation {
     Add,
-    Sub,
-    Mul,
-    Div,
-    Rem,
-    And,
-    Or,
-    Xor,
-    CompareEq,
-    CompareNe,
-    CompareLt,
-    CompareLe,
-    CompareGt,
-    CompareGe,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Equal,
+    NotEqual,
+    CompareLess,
+    CompareLessEqual,
+    CompareGreater,
+    CompareGreaterEqual,
     Convert,
 }
 
 impl Operation {
     pub const ALL: &[Operation] = &[
         Self::Add,
-        Self::Sub,
-        Self::Mul,
-        Self::Div,
-        Self::Rem,
-        Self::And,
-        Self::Or,
-        Self::Xor,
-        Self::CompareEq,
-        Self::CompareNe,
-        Self::CompareLt,
-        Self::CompareLe,
-        Self::CompareGt,
-        Self::CompareGe,
+        Self::Subtract,
+        Self::Multiply,
+        Self::Divide,
+        Self::Remainder,
+        Self::BitAnd,
+        Self::BitOr,
+        Self::BitXor,
+        Self::Equal,
+        Self::NotEqual,
+        Self::CompareLess,
+        Self::CompareLessEqual,
+        Self::CompareGreater,
+        Self::CompareGreaterEqual,
         Self::Convert,
     ];
 
@@ -478,19 +478,19 @@ impl Operation {
     pub fn name(self) -> &'static str {
         match self {
             Self::Add => "add",
-            Self::Sub => "sub",
-            Self::Mul => "mul",
-            Self::Div => "div",
-            Self::Rem => "rem",
-            Self::And => "and",
-            Self::Or => "or",
-            Self::Xor => "xor",
-            Self::CompareEq => "compare_eq",
-            Self::CompareNe => "compare_ne",
-            Self::CompareLt => "compare_lt",
-            Self::CompareLe => "compare_le",
-            Self::CompareGt => "compare_gt",
-            Self::CompareGe => "compare_ge",
+            Self::Subtract => "subtract",
+            Self::Multiply => "multiply",
+            Self::Divide => "divide",
+            Self::Remainder => "remainder",
+            Self::BitAnd => "bit_and",
+            Self::BitOr => "bit_or",
+            Self::BitXor => "bit_xor",
+            Self::Equal => "equal",
+            Self::NotEqual => "not_equal",
+            Self::CompareLess => "compare_less",
+            Self::CompareLessEqual => "compare_less_equal",
+            Self::CompareGreater => "compare_greater",
+            Self::CompareGreaterEqual => "compare_greater_equal",
             Self::Convert => "convert",
         }
     }
@@ -498,14 +498,19 @@ impl Operation {
     pub fn is_compare(self) -> bool {
         matches!(
             self,
-            Self::CompareEq | Self::CompareNe | Self::CompareLt | Self::CompareLe | Self::CompareGt | Self::CompareGe
+            Self::Equal
+                | Self::NotEqual
+                | Self::CompareLess
+                | Self::CompareLessEqual
+                | Self::CompareGreater
+                | Self::CompareGreaterEqual
         )
     }
 
     /// Whether the scalar takes the operation: arithmetic, bitwise and order on integers, `==` and `!=` on `b8` too,
     /// R-030.
     fn takes(self, scalar: Scalar) -> bool {
-        scalar.is_integer() || matches!(self, Self::CompareEq | Self::CompareNe)
+        scalar.is_integer() || matches!(self, Self::Equal | Self::NotEqual)
     }
 }
 
@@ -551,17 +556,17 @@ const FAMILIES: &[(&str, &str)] = &[
 ];
 
 /// The scalar opcodes week 4's intrinsics do not reach yet and the phase each lands: the shifts over R-116's `$U`, the
-/// wrapping and checked rows behind R-116 and R-032, `not` behind `~`, and the lossy conversions of `std/convert`.
+/// wrapping and checked rows behind R-116 and R-032, `bit_not` behind `~`, and the lossy conversions of `std/convert`.
 const OPCODES_LATER: &[(&str, &str)] = &[
     ("add_wrap", "P2"),
-    ("sub_wrap", "P2"),
-    ("mul_wrap", "P2"),
+    ("subtract_wrap", "P2"),
+    ("multiply_wrap", "P2"),
     ("add_overflow", "P3"),
-    ("sub_overflow", "P3"),
-    ("mul_overflow", "P3"),
-    ("shl", "P5"),
-    ("shr", "P5"),
-    ("not", "P2"),
+    ("subtract_overflow", "P3"),
+    ("multiply_overflow", "P3"),
+    ("shift_left", "P5"),
+    ("shift_right", "P5"),
+    ("bit_not", "P2"),
     ("convert_wrap", "P2"),
     ("convert_round", "P3"),
     ("convert_truncate", "P3"),
@@ -695,14 +700,14 @@ mod tests {
     fn intrinsics_parse_by_their_rows() {
         let add = Intrinsic { operation: Operation::Add, operand: Scalar::U8, target: Scalar::U8 };
         assert_eq!(intrinsic_parse("u8.add"), Ok(add));
-        assert_eq!(intrinsic_parse("b8.compare_eq").map(|intrinsic| intrinsic.signature().1), Ok(Scalar::B8));
+        assert_eq!(intrinsic_parse("b8.equal").map(|intrinsic| intrinsic.signature().1), Ok(Scalar::B8));
         assert_eq!(intrinsic_parse("b8.add"), Err(IntrinsicProblem::Unknown), "b8 has no arithmetic");
-        assert_eq!(intrinsic_parse("b8.compare_lt"), Err(IntrinsicProblem::Unknown), "b8 has no order");
+        assert_eq!(intrinsic_parse("b8.compare_less"), Err(IntrinsicProblem::Unknown), "b8 has no order");
         let widen = Intrinsic { operation: Operation::Convert, operand: Scalar::U8, target: Scalar::U16 };
         assert_eq!(intrinsic_parse("u8.convert.u16"), Ok(widen));
         assert_eq!(intrinsic_parse("u8.frobnicate"), Err(IntrinsicProblem::Unknown));
-        assert_eq!(intrinsic_parse("u32.shl"), Err(IntrinsicProblem::Later("P5")));
-        assert_eq!(intrinsic_parse("f32.add"), Err(IntrinsicProblem::Later("P3")));
+        assert_eq!(intrinsic_parse("u32.shift_left"), Err(IntrinsicProblem::Later("P5")));
+        assert_eq!(intrinsic_parse("f32.float_add"), Err(IntrinsicProblem::Later("P3")));
         assert_eq!(intrinsic_parse("meta.element"), Err(IntrinsicProblem::Later("P1a")));
         assert_eq!(intrinsic_parse("u8.convert_wrap.u16"), Err(IntrinsicProblem::Later("P2")));
     }

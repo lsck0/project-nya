@@ -3337,10 +3337,11 @@ let ready := (count > 0 and open) or forced;
       R-256, so the shapes of R-223 see them. A vector with a scalar is the vector's attached `(_ * _)` and a free
       `(_ * _)` over the scalar first, R-045: `f32x2.(_ * _)` over `(f32x2, f32)` and a free `(_ * _)` over
       `(f32, f32x2)`, R-192. Prefix `-` is attached to signed integers, floats and their vectors only; on floats it is
-      `fneg`, flipping the sign, so `-x` of `0.0` is `-0.0`; `-s32.minimum` traps with kind `overflow`. A signed value's
-      bits are reached through `math.bits(x)`, the unsigned of its width, and `math.shift_right_arithmetic(x: $S, n: $U)`
-      keeps the sign, `S` signed and `U` `Unsigned` as a shift's count is, its result of `x`'s type and a count at or
-      past the width trapping with kind `shift`, R-121, so `s32` at a count of 31 gives -1 for a negative `x`.
+      `float_negate`, flipping the sign, so `-x` of `0.0` is `-0.0`; `-s32.minimum` traps with kind `overflow`. A signed
+      value's bits are reached through `math.bits(x)`, the unsigned of its width, and `math.shift_right_arithmetic(x:
+      $S, n: $U)` keeps the sign, `S` signed and `U` `Unsigned` as a shift's count is, its result of `x`'s type and a
+      count at or past the width trapping with kind `shift`, R-121, so `s32` at a count of 31 gives -1 for a negative
+      `x`.
 - [ ] **R-101** `and`, `or` and `not` are the boolean operators. They take `b8` only, and `and` and `or` short-circuit:
       they are `std/core` templates whose left operand is eager and right lazy, `$right: meta.Code`, R-268, R-275, and
       still never redefined, R-192. `and` and `or` sit in unrelated groups, so mixing them needs parentheses, R-269.
@@ -4681,7 +4682,9 @@ started.add(1, .relaxed);
       are pure. A type whose values the compiler builds or reads, `meta.Code`, `meta.Diagnostic`, `meta.Program`,
       `build.Message` and `build.Mode` among them, is declared the same way, `@intrinsic("meta.Diagnostic")`, a handle
       whose fields and constructors are intrinsics. COMPILER_SPEC's Intrinsics table lists every name, and an intrinsic
-      it does not list is an error at the declaration, as a missing item is, R-401.
+      it does not list is an error at the declaration, as a missing item is, R-401. An operator's intrinsic is named
+      by the rule its precedence group is, R-269: full words, the group's name where the operation is alone in its
+      group, `u8.bit_and` in `.bit_and`, and a variant's qualifier last, `u8.compare_less` in `.compare`.
 - [ ] **R-248** `meta.imports(scope)` lists a scope's imports, `meta.imports(checked)` a `@check`'s import edges,
       R-246, `meta.files()` the project's files, and an executable's root is a function of `std` chosen by build mode,
       which calls `main`, the test root or the bench root, a language item, R-401. So is `std/core`'s `Slice`, R-277:

@@ -740,7 +740,7 @@ impl FunctionBuilder {
         self.instruction_push(opcode, type_word, [left.0, right.0])
     }
 
-    /// A one-operand row: `not`, `convert` or `convert_wrap`, or `load`.
+    /// A one-operand row: `bit_not`, `convert` or `convert_wrap`, or `load`.
     pub fn unary(&mut self, opcode: Opcode, type_word: Type, operand: Value) -> Value {
         self.instruction_push(opcode, type_word, [operand.0, Value::NONE.0])
     }
@@ -1368,16 +1368,16 @@ impl<'module> FunctionVerifier<'module> {
         match instruction.opcode {
             Opcode::Const => self.constant_verify(index, type_word, first),
             opcode @ (Opcode::Add
-            | Opcode::Sub
-            | Opcode::Mul
+            | Opcode::Subtract
+            | Opcode::Multiply
             | Opcode::AddWrap
-            | Opcode::SubWrap
-            | Opcode::MulWrap
-            | Opcode::Div
-            | Opcode::Rem
-            | Opcode::And
-            | Opcode::Or
-            | Opcode::Xor) => {
+            | Opcode::SubtractWrap
+            | Opcode::MultiplyWrap
+            | Opcode::Divide
+            | Opcode::Remainder
+            | Opcode::BitAnd
+            | Opcode::BitOr
+            | Opcode::BitXor) => {
                 let valid =
                     class.is_some_and(|class| class.is_integer() || (opcode.is_bitwise() && class == Class::B1));
                 if !valid {
@@ -1390,7 +1390,7 @@ impl<'module> FunctionVerifier<'module> {
                 }
                 Ok(())
             }
-            Opcode::Not => {
+            Opcode::BitNot => {
                 if !class.is_some_and(|class| class.is_integer() || class == Class::B1) {
                     return fail("the type word is an integer class or b1");
                 }
@@ -1399,7 +1399,7 @@ impl<'module> FunctionVerifier<'module> {
                 }
                 Ok(())
             }
-            Opcode::Shl | Opcode::Shr => {
+            Opcode::ShiftLeft | Opcode::ShiftRight => {
                 if !class.is_some_and(Class::is_integer) || self.operand(index, block, first)? != type_word {
                     return fail("the value is an integer of the type word's class");
                 }
@@ -1408,7 +1408,7 @@ impl<'module> FunctionVerifier<'module> {
                 }
                 Ok(())
             }
-            Opcode::AddOverflow | Opcode::SubOverflow | Opcode::MulOverflow => {
+            Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
                 let pair = self.function.layout(type_word).filter(|layout| layout.field_count == 2);
                 let fields =
                     pair.and_then(|layout| Some((self.function.field(layout, 0)?, self.function.field(layout, 1)?)));
@@ -1426,12 +1426,12 @@ impl<'module> FunctionVerifier<'module> {
                 }
                 Ok(())
             }
-            opcode @ (Opcode::CompareEq
-            | Opcode::CompareNe
-            | Opcode::CompareLt
-            | Opcode::CompareLe
-            | Opcode::CompareGt
-            | Opcode::CompareGe) => {
+            opcode @ (Opcode::Equal
+            | Opcode::NotEqual
+            | Opcode::CompareLess
+            | Opcode::CompareLessEqual
+            | Opcode::CompareGreater
+            | Opcode::CompareGreaterEqual) => {
                 if class != Some(Class::B1) {
                     return fail("a compare's type word is b1");
                 }
@@ -1439,7 +1439,7 @@ impl<'module> FunctionVerifier<'module> {
                 if self.operand_class(index, block, second)? != left {
                     return fail("both operands have one class");
                 }
-                let ordered = !matches!(opcode, Opcode::CompareEq | Opcode::CompareNe);
+                let ordered = !matches!(opcode, Opcode::Equal | Opcode::NotEqual);
                 if !left.is_integer() && (ordered || !(left.is_boolean() || left == Class::Pointer)) {
                     return fail("an ordered compare takes integers, an equality also b1, b8 and ptr");
                 }
