@@ -33,8 +33,8 @@ const INPUT_STEM: &str = "main";
 const INPUT_CHUNK_BYTES: usize = 64 * 1024;
 /// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
 const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
-/// The file kinds of LANGUAGE_SPEC, The nya command, that a later phase brings, R-086 and R-177.
-const EXTENSIONS_LATER: &[(&str, &str)] = &[("ni", "P5"), ("nc", "P8")];
+/// The file kinds of LANGUAGE_SPEC, The nya command, that a later phase brings, R-086, R-410 and R-408.
+const EXTENSIONS_LATER: &[(&str, &str)] = &[("ni", "P5"), ("nc", "P8"), ("ns", "P8")];
 
 /// The files to format, in path order, each once, by its canonical path, with the path that reached it first, which
 /// messages show and whose stem and extension count.

@@ -3690,9 +3690,9 @@ diagnostics:
 - error N0001 config.nl:1:1
 ```
 
-### A data file has no scope line
+### A configuration file has no scope line
 
-An `.nc` file is data, not a scope, so it opens with its declarations and no scope line.
+An `.nc` file is configuration, not a scope, so it opens with its declarations and no scope line.
 
 <!-- case: s02_nc_file_without_scope_line | requires: R-238, R-177, R-212, R-281 | phase: P8 | kind: run -->
 ```nya path=main.nl
@@ -3712,7 +3712,7 @@ const main := fn() {
 };
 ```
 ```nc path=window.nc
-// No scope line: the file is data.
+// No scope line: the file is configuration.
 const width: u32 = 800;
 const height: u32 = 600;
 ```
@@ -96635,11 +96635,11 @@ stderr:
 diagnostics:
 ```
 
-### An .nc file holding a scope line fails to read
+### An .nc file holding a scope line fails to read, and an expression is evaluated
 
 The compiler reads an `.nc` file only through `file.embed`, so a scope line in it surfaces as `serde`'s error.
 
-<!-- case: s32_nc_scope_line_and_expression_fail_to_read | requires: R-177, R-105, R-212, R-281 | phase: P8 | kind: run -->
+<!-- case: s32_nc_scope_line_fails_and_expression_reads | requires: R-177, R-410, R-105, R-212, R-281 | phase: P8 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -96650,10 +96650,10 @@ const Window := struct {
 };
 
 const WITH_SCOPE := serde.nc_parse(Window, file.embed("scoped.nc"), meta.arena());
-const WITH_EXPRESSION := serde.nc_parse(Window, file.embed("computed.nc"), meta.arena());
+const COMPUTED := serde.nc_parse(Window, file.embed("computed.nc"), meta.arena())!;
 
 const main := fn() {
-    io.print_line(f"{WITH_SCOPE is .error(_)} {WITH_EXPRESSION is .error(_)}");
+    io.print_line(f"{WITH_SCOPE is .error(_)} {COMPUTED.width}");
 };
 ```
 ```nc path=scoped.nc
@@ -96666,7 +96666,7 @@ const width: u32 = 400 * 2;
 ```expected
 exit: 0
 stdout:
-| true true
+| true 800
 stderr:
 diagnostics:
 ```
@@ -97931,11 +97931,11 @@ stderr:
 diagnostics:
 ```
 
-### nc_write writes into a text buffer
+### ns_write writes into a text buffer
 
-`serde.nc_write` takes a `*mut text.Buffer`, one declaration a field, each a line.
+`serde.ns_write` takes a `*mut text.Buffer`: the line of format, version and checksum, then one field a line.
 
-<!-- case: s32_nc_write_into_text_buffer | requires: R-177, R-107, R-317 | phase: P8 | kind: run -->
+<!-- case: s32_ns_write_into_text_buffer | requires: R-177, R-408, R-107, R-317 | phase: P8 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -97949,15 +97949,18 @@ const Window := struct {
 const main := fn() -> Result(void, error.Error) {
     let window: Window = .{ width = 800, height = 600 };
     let mut buffer := text.Buffer.create(context.allocator);
-    serde.nc_write(&mut buffer, window)!;
+    serde.ns_write(&mut buffer, window)!;
     io.output().write(buffer.view())!;
 };
 ```
 ```expected
 exit: 0
 stdout:
-| const width: u32 = 800;
-| const height: u32 = 600;
+| ns 1 0 483ecd4c6d011c2c
+| .{
+|     width = 800,
+|     height = 600,
+| }
 stderr:
 diagnostics:
 ```

@@ -81,9 +81,15 @@ local function quickfix_rows(name, start)
 end
 
 -- The filetype.
-for _, extension in ipairs({ 'nl', 'ni', 'nc' }) do
+for _, extension in ipairs({ 'nl', 'ni', 'nc', 'ns' }) do
   check_equal('filetype .' .. extension, vim.filetype.match({ filename = 'main.' .. extension }), 'nya')
 end
+local binary_path = vim.fn.tempname() .. '.ns'
+local binary_file = assert(io.open(binary_path, 'wb'))
+binary_file:write('\x89nys\1\0')
+binary_file:close()
+check_equal('filetype of a binary .ns', vim.filetype.match({ filename = binary_path }), nil)
+os.remove(binary_path)
 
 -- The binary choice.
 local real_binary = nya.binary_find()

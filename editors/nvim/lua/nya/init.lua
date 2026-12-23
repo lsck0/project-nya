@@ -347,7 +347,23 @@ local function command_complete(lead, line)
 end
 
 function M.setup()
-  vim.filetype.add({ extension = { nl = 'nya', ni = 'nya', nc = 'nya' } })
+  vim.filetype.add({
+    extension = {
+      nl = 'nya',
+      ni = 'nya',
+      nc = 'nya',
+      -- The binary form opens with 0x89, R-409, and is no text to highlight. The file is asked and not the buffer,
+      -- whose bytes nvim has converted by now.
+      ns = function(path)
+        local file = io.open(path, 'rb')
+        local first = file and file:read(1)
+        if file then
+          file:close()
+        end
+        return first ~= '\x89' and 'nya' or nil
+      end,
+    },
+  })
   vim.api.nvim_create_autocmd('FileType', {
     group = group,
     pattern = 'nya',

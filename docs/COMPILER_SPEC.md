@@ -622,10 +622,12 @@ never runs on nya IR (design repo: `experiments/bench-pipeline/REPORT.md` 2).
 
 Compile time code is pure, R-078. It reads source and the files `file.embed` names, R-105, and those become inputs of
 the query that read them, so a baked table rebuilds when its file changes and the editor computes what the build
-computes, R-081. Anything with an effect, writing a file or running a tool, is a request on the `Builder` that
-`nya build` carries out after `main` returns, in order: the same shape as run time I/O, R-139, requests as data carried
-out at the edge. Reaching a `@c_import`, a GPU builtin, a pointer made from an integer or a platform module is the error
-of R-077 at the compile time call.
+computes, R-081. An `.nc` or `.ns` file among them is bytes to the compiler: `std/serde` reads it in the interpreter,
+R-411, so the compiler holds no evaluator and no schema of either; its parser reads them for `nya format`, the
+tree-sitter differential and the editor alone. Anything with an effect, writing a file or running a tool, is a request
+on the `Builder` that `nya build` carries out after `main` returns, in order: the same shape as run time I/O, R-139,
+requests as data carried out at the edge. Reaching a `@c_import`, a GPU builtin, a pointer made from an integer or a
+platform module is the error of R-077 at the compile time call.
 
 ### Native macros
 
@@ -1027,7 +1029,7 @@ R-260, filters the stream before the reorder buffer, so a loop subscribed to the
 | :------------------ | :---------------------- | :------------------------------------------------------------------ |
 | read typed trees    | any message             | salsa reads, recorded as the loop's dependencies                    |
 | `build.report`      | any message             | a `meta.Diagnostic`, R-245; an error fails the build                |
-| `build.write_data`  | any, carried out after  | a typed data file under `out/gen/`, never an input of any build     |
+| `build.write_data`  | any, carried out after  | an `.ns` text file, R-408, under `out/gen/`, never an input of any build |
 | `build.request_run` | any, carried out after  | a `Builder` request, R-078, never in the language server            |
 | `build.add_scope`   | any message             | a constructed scope, R-243; at `.checked` or later, a new round     |
 
@@ -1454,6 +1456,9 @@ protocol instead, R-287.
 - Variable locations come from LLVM's `DIBuilder` in every mode, written as DWARF on Linux and Android, as DWARF
   in the ELF on `none`, as DWARF in custom sections on `wasm64-web`, and as CodeView in a PDB on Windows, through lld;
   `release` and `bench` write them to the separate debug file of R-208, R-162.
+- Every tag of a type and of a field, R-073, goes into the debug info beside its declaration, the tag type's stable
+  symbol and the value's constant bytes, with no tag known to the compiler; `nya crash` and `nya debug` read
+  `std/text`'s `#secret` there, R-208.
 - `meta.locals()` at run time is built from the same location tables, without allocating, R-161.
 - Hot reloaded functions are announced through the GDB JIT interface, one object per patch revision, and a jitdump
   file, R-259, so `perf`, gdb and lldb name patched code; each patch emits its function's DWARF and registers it
@@ -1732,6 +1737,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `shader`                     | generated `@shader` entries   | `spirv-val` passes for Vulkan 1.0; SDL's GPU API takes it, R-406; GPU run equals CPU run as R-090 states |
 | `cache_load`                 | mutated `out/cache/` files    | rejected or loaded, never a panic or an out-of-bounds read |
 | `command_line`               | argument vectors              | a parse or a usage error with exit 2, never a panic, R-178, R-337 |
+| `nc_expression`              | generated struct and `.nc` file | `serde.nc_parse` compiled, interpreted and the same declarations compiled as source give equal bits or all refuse, R-411, from P8 |
 
 Each fuzz target is a function over bytes in `crates/fuzz/src/targets.rs`; `cargo test` on the stable toolchain runs it
 over a seeded generator and mutator for a fixed count, which the R-378 checklist runs, and `fuzz/fuzz_targets/<name>.rs`

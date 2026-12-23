@@ -219,34 +219,33 @@ pub const step: fn(body: *mut Body, seconds: f32);
       documentation and `//` comments stand above it, and a mark on the file's scope, `@single`, R-229, stands on the
       line after it. The file is that scope's body, as if written `const job := scope { ... };`. The stated name is any
       name, by convention the file's name without its extension. A `.ni` file opens with its scope line too, R-086. An
-      `.nc` file is data, not a scope, and has none, R-177. A missing line, or a declaration or mark above it, is a
-      compile error whose fix inserts `scope <file name>;`, R-141. The stated name is the scope's own name in messages
-      and in its directory's scope, R-021, while the constant that binds it is the importer's, and symbols keep the
-      file's path, R-025.
-      Parameters are set by a `.{ }` literal, an unset one taking its default as a struct field does, R-117, and they
-      read as constants inside the file. Equal arguments give the same scope. A scope passes as a compile time argument,
-      `$s: scope`, and `meta.declarations(s)` walks it, giving what the calling site may name: every declaration, import
-      constants included, when the call stands inside the scope or a scope nested in it, and only the `pub` ones
-      elsewhere. `pub` exports a declaration from its scope; an unexported one is
-      visible only inside the scope that declares it and the scopes nested in it. A scope that takes parameters is a
-      function: `scope job(workers_max: u64 = 8);` makes the file a compile time function from its parameters to a
-      scope, `scope "std/job"(.{ ... })` calls it, and equal arguments give the same scope by the rule that gives
-      `Stack(u32, 8)` one type, R-071, a generic struct being a function to a type the same way. So the language holds
-      two things, scopes of declarations and functions, and every parameterised or value-yielding form is the second.
-      `.{ }` takes declarations out of any scope by name, `const .{ area } := geometry;`, R-212; there is no `using` and
-      no form that takes them all, so every name in a file is traced to the line that brought it or to the prelude,
-      R-258. The stated name binds nothing inside its own file, so `build.nl` opens with `scope build;` and still binds
-      `const build := scope "std/build";`, and a file names its own scope with `meta.module()`, R-160. A stated name
-      differing from the file's name is an error of the `std/check` check of R-246, not a warning, with a fix writing
-      the file's name, so a search for the name finds the file.
+      `.nc` or `.ns` file is not a scope and has none, R-410, R-408. A missing line, or a declaration or mark above it,
+      is a compile error whose fix inserts `scope <file name>;`, R-141. The stated name is the scope's own name in
+      messages and in its directory's scope, R-021, while the constant that binds it is the importer's, and symbols keep
+      the file's path, R-025. Parameters are set by a `.{ }` literal, an unset one taking its default as a struct field
+      does, R-117, and they read as constants inside the file. Equal arguments give the same scope. A scope passes as a
+      compile time argument, `$s: scope`, and `meta.declarations(s)` walks it, giving what the calling site may name:
+      every declaration, import constants included, when the call stands inside the scope or a scope nested in it, and
+      only the `pub` ones elsewhere. `pub` exports a declaration from its scope; an unexported one is visible only
+      inside the scope that declares it and the scopes nested in it. A scope that takes parameters is a function: `scope
+      job(workers_max: u64 = 8);` makes the file a compile time function from its parameters to a scope, `scope
+      "std/job"(.{ ... })` calls it, and equal arguments give the same scope by the rule that gives `Stack(u32, 8)` one
+      type, R-071, a generic struct being a function to a type the same way. So the language holds two things, scopes of
+      declarations and functions, and every parameterised or value-yielding form is the second. `.{ }` takes
+      declarations out of any scope by name, `const .{ area } := geometry;`, R-212; there is no `using` and no form that
+      takes them all, so every name in a file is traced to the line that brought it or to the prelude, R-258. The stated
+      name binds nothing inside its own file, so `build.nl` opens with `scope build;` and still binds `const build :=
+      scope "std/build";`, and a file names its own scope with `meta.module()`, R-160. A stated name differing from the
+      file's name is an error of the `std/check` check of R-246, not a warning, with a fix writing the file's name, so a
+      search for the name finds the file.
 - [ ] **R-026** A file is a scope, R-238, and a path names it without the extension: `scope "std/io"` reads `std/io.nl`.
       A module is a scope that is a file; the word means nothing else in the language. A package is a directory of
       files, a git repository under `vendor/`, R-286.
-- [ ] **R-306** The name of every `.nl`, `.ni` and `.nc` file and of every directory holding one, in a project, its
-      `vendor/` and the toolchain's `std/` and `bindings/`, is lowercase ASCII of `a-z`, `0-9`, `_`, `.` and `-`, the
-      name of an `.nl` or `.ni` file before its extension and of a directory holding one being identifier-shaped,
-      `[a-z_][a-z0-9_]*`, since it is the scope's stated name, R-238, while `.` and `-` stay for `.nc` files and C
-      sources, which have no scope line, and its path from the project root is at most 200 bytes. No file of the project
+- [ ] **R-306** The name of every `.nl`, `.ni`, `.nc` and `.ns` file and of every directory holding one, in a project,
+      its `vendor/` and the toolchain's `std/` and `bindings/`, is lowercase ASCII of `a-z`, `0-9`, `_`, `.` and `-`,
+      the name of an `.nl` or `.ni` file before its extension and of a directory holding one being identifier-shaped,
+      `[a-z_][a-z0-9_]*`, since it is the scope's stated name, R-238, while `.` and `-` stay for `.nc` and `.ns` files
+      and C sources, with no scope line, and its path from the project root is at most 200 bytes. No file of the project
       or of a cloned dependency, R-286, C sources included, is one of Windows' reserved names, `con`, `prn`, `aux`,
       `nul`, `com1` to `com9` and `lpt1` to `lpt9`, with or without an extension (the part before a name's first `.` is
       compared, so `con.backup.nl` is refused), a directory included, or differs from another file's name only in case.
@@ -2615,30 +2614,30 @@ let line := text.join(memory, parts);
       the label, then ` key=value` per field in written order, each value in its form with no options, a `String` quoted
       with R-106's escapes only when it holds a space, `=` or `"`, so `io.print_fields("label", .{ small, rounded })`
       prints `label small=1 rounded=true`. Any value prints through reflection: `{x}` uses the attached `format` where
-      there is one, `{x:?}` always reflection; a type changes how it prints with one attached function, the shape
-      `Formattable`'s `format: fn(value: *Self, out: *mut io.Writer, options: text.Options) -> Result(void,
-      error.Error)`, R-237, whose failure is the writer's. A `format` writes its parts with `io.Writer.write(writer:
-      *mut Self, part: String) -> Result(void, error.Error)`, overloaded for a `char` and a `Slice(*u8)` as
-      `text.Buffer.write` takes a `String` or a `char`, so it calls `out.write(...)!` for each part. A variadic
-      parameter, `..$Values`, keeps its values' own types as a compile time tuple that `unroll for` walks, R-275, and
-      passes on whole as `..values`. That the library needs nothing more is the acceptance test of R-072 and R-245. With
-      no options a hole prints an integer in decimal, a float as the shortest decimal that reads back to the same bits,
-      always positional and never with an exponent, with `.0` when integral, so `1e300` prints its 301 digits and `.0`
-      and `1e-300` its leading zeros, `-0.0` with its sign, and `inf`, `-inf` and `nan`, a `b8` or `b1` as `true` or
-      `false`, a `char` as itself and a `String` as its bytes. Type `x` writes an integer in hexadecimal with no prefix
-      and lowercase digits, as Rust's `std::fmt`, whose option grammar this is, writes them, so `{x:0>8x}` pads the
-      digits alone and `f"{m:x}"` with `m = 255` prints `ff`. The fill is a space unless given; a number with no align
-      is right-aligned and every other value left-aligned; `^` puts the smaller half of the padding on the left, so
-      `f"[{n:>4}]"` with `n = 7` prints `[   7]` and `f"[{s:^6}]"` with `s = "rat"` prints `[ rat  ]`. `.precision`
-      rounds the value's exact binary value to that many digits after the point, a tie to even, as a decimal float
-      rounds into a binary type, R-262, and `convert.round_nearest` rounds, R-031. `{x:?}` quotes a `String` and a
-      `char` with R-106's escapes, writes an enum value as `.name` and a struct as `Type.{ field = value, ... }`, `Type`
-      the declared name with its arguments in source syntax and no scope, `Box.{ side = 3 }` and `Bag(u32).{ only = 5
-      }`, a distinct struct as a struct under its own name, `Enemy.{ health = 3 }`, and any other distinct value as its
-      conversion, `Money.(7)`, R-033, where `{x}` prints a distinct value as its base does; `{x}` of an enum value with
-      no attached `format` writes `.name` too, so it reads back as the literal; every other value, a part of a struct
-      included, prints in the debug form as a hole with no options prints it, so a `b8` field reads `true`. `std/text`'s
-      golden tests hold every form.
+      there is one, `{x:?}` always reflection, and a value tagged `#secret` prints `<redacted>` before either, R-208; a
+      type changes how it prints with one attached function, the shape `Formattable`'s `format: fn(value: *Self, out:
+      *mut io.Writer, options: text.Options) -> Result(void, error.Error)`, R-237, whose failure is the writer's. A
+      `format` writes its parts with `io.Writer.write(writer: *mut Self, part: String) -> Result(void, error.Error)`,
+      overloaded for a `char` and a `Slice(*u8)` as `text.Buffer.write` takes a `String` or a `char`, so it calls
+      `out.write(...)!` for each part. A variadic parameter, `..$Values`, keeps its values' own types as a compile time
+      tuple that `unroll for` walks, R-275, and passes on whole as `..values`. That the library needs nothing more is
+      the acceptance test of R-072 and R-245. With no options a hole prints an integer in decimal, a float as the
+      shortest decimal that reads back to the same bits, always positional and never with an exponent, with `.0` when
+      integral, so `1e300` prints its 301 digits and `.0` and `1e-300` its leading zeros, `-0.0` with its sign, and
+      `inf`, `-inf` and `nan`, a `b8` or `b1` as `true` or `false`, a `char` as itself and a `String` as its bytes. Type
+      `x` writes an integer in hexadecimal with no prefix and lowercase digits, as Rust's `std::fmt`, whose option
+      grammar this is, writes them, so `{x:0>8x}` pads the digits alone and `f"{m:x}"` with `m = 255` prints `ff`. The
+      fill is a space unless given; a number with no align is right-aligned and every other value left-aligned; `^` puts
+      the smaller half of the padding on the left, so `f"[{n:>4}]"` with `n = 7` prints `[   7]` and `f"[{s:^6}]"` with
+      `s = "rat"` prints `[ rat  ]`. `.precision` rounds the value's exact binary value to that many digits after the
+      point, a tie to even, as a decimal float rounds into a binary type, R-262, and `convert.round_nearest` rounds,
+      R-031. `{x:?}` quotes a `String` and a `char` with R-106's escapes, writes an enum value as `.name` and a struct
+      as `Type.{ field = value, ... }`, `Type` the declared name with its arguments in source syntax and no scope,
+      `Box.{ side = 3 }` and `Bag(u32).{ only = 5 }`, a distinct struct as a struct under its own name, `Enemy.{ health
+      = 3 }`, and any other distinct value as its conversion, `Money.(7)`, R-033, where `{x}` prints a distinct value as
+      its base does; `{x}` of an enum value with no attached `format` writes `.name` too, so it reads back as the
+      literal; every other value, a part of a struct included, prints in the debug form as a hole with no options prints
+      it, so a `b8` field reads `true`. `std/text`'s golden tests hold every form.
 - [ ] **R-281** Any identifier touching `"` is one prefixed literal token, handed raw to the macro of that name, as
       `f"…"`, `sql"…"` and `html"…"`. `f"..."` is a compile time literal from `std/core`, a macro over `meta.Literal`,
       R-195, R-255: it finds its own holes, `{expression}` with options after `:`, and `{{` for a brace; a hole ends at
@@ -3531,15 +3530,15 @@ const Permissions := flags(Permission);
 - [ ] **R-204** A library, `std/flags`, not the language: `flags(E)` is the set over any enum `E` of at most 64 values,
       one bit per value in declaration order, held in the smallest unsigned integer that fits, or in a stated one,
       `flags(Permission, u32)`, where the layout is an ABI or a file format, a type built with `meta.struct_make`,
-      R-170. So one enum names a single choice and its set alike, `const Permissions := flags(Permission);`.
-      `.{ .read, .write }` builds a set through its `(.{ _ })` hook, R-249, R-280, `.{}` is empty and `Permissions.all`
-      full; `| & ^ ~` combine as attached operators, R-249; `~set` is the set of the values not in `set`,
-      `Permissions.all ^ set`, so a set never holds a bit that names no value; `.execute in set` tests one, R-192, and
-      `set <= other` is the subset order, partial like the inclusion of shapes. `set.count()`, `set.with(.execute)`,
-      `set.without(.execute)` and `for value in set`, in declaration order, are attached functions, R-185. A set is
-      equatable, hashable, formattable and serializable by R-237, read and written as its value names,
-      `.{ .read, .write }`, the empty set as `.{}`, never as a number, so a file survives values added to the enum;
-      `{set}` and `{set:?}` print the same form, its values in declaration order, R-209. A
+      R-170. So one enum names a single choice and its set alike, `const Permissions := flags(Permission);`. `.{ .read,
+      .write }` builds a set through its `(.{ _ })` hook, R-249, R-280, `.{}` is empty and `Permissions.all` full; `| &
+      ^ ~` combine as attached operators, R-249; `~set` is the set of the values not in `set`, `Permissions.all ^ set`,
+      so a set never holds a bit that names no value; `.execute in set` tests one, R-192, and `set <= other` is the
+      subset order, partial like the inclusion of shapes. `set.count()`, `set.with(.execute)`, `set.without(.execute)`
+      and `for value in set`, in declaration order, are attached functions, R-185. A set is equatable, hashable,
+      formattable and serializable by R-237, read and written as its value names, `.{ .read, .write }`, the empty set as
+      `.{}`, never as a number, so a file survives values added to the enum, but for `.ns`'s binary form, whose schema
+      names each bit, R-409; `{set}` and `{set:?}` print the same form, its values in declaration order, R-209. A
       `switch` over a set is an error the library's check reports, R-246. That it needs nothing more is the acceptance
       test of R-170, R-237, R-246 and R-249.
 
@@ -3560,14 +3559,14 @@ const value_describe := fn(value: meta.Any) {
 ```
 
 - [ ] **R-225** `meta.type_info(T)` is a constant describing `T` at run time: name, size, alignment, fields with their
-      offsets, marks and tags, variants, and element types. Its members are those words as full names: `name`, `size`,
-      `alignment`, `fields`, each with `name`, `type_info`, `offset`, `marks` and `tags`, `variants`, each with `name`
-      and `type_info`, and `element`, a `?meta.TypeInfo`, the element type of an array, slice, vector or pointer. Its
-      `name` is the type's stable symbol, R-025: `main.Entity` for `Entity` declared in `scope main`, `u64` for a
-      scalar, and an instance with its arguments, `overview.Stack(u32, 8)`. `meta.Any` is a pointer and its `type_info`,
-      built only by `meta.any(&value)` and read only by `meta.cast(T, any) -> ?*T` or by walking its `type_info`, so an
-      inspector, a save file, an undo log or an edit by path works on values whose type it learns at run time, and no
-      value is reinterpreted without the check.
+      offsets, marks and tags, its own marks and tags, variants, and element types. Its members are those words as full
+      names: `name`, `size`, `alignment`, `marks`, `tags`, `fields`, each with `name`, `type_info`, `offset`, `marks`
+      and `tags`, `variants`, each with `name` and `type_info`, and `element`, a `?meta.TypeInfo`, the element type of
+      an array, slice, vector or pointer. Its `name` is the type's stable symbol, R-025: `main.Entity` for `Entity`
+      declared in `scope main`, `u64` for a scalar, and an instance with its arguments, `overview.Stack(u32, 8)`.
+      `meta.Any` is a pointer and its `type_info`, built only by `meta.any(&value)` and read only by `meta.cast(T, any)
+      -> ?*T` or by walking its `type_info`, so an inspector, a save file, an undo log or an edit by path works on
+      values whose type it learns at run time, and no value is reinterpreted without the check.
 - [ ] **R-226** A library, `std/core`, not the language: `Hashable` is the shape of types with
       `const Hashable.hash: fn(value: *Self, hasher: *mut hash.Hasher);` attached, R-223, and `Equatable` of those with
       `(_ == _)` attached, R-110, except the float types, which keep `==` as an operator outside the shape, R-110.
@@ -4097,17 +4096,17 @@ const COMMANDS := meta.tagged(Command);
       meaning: `@implicit` on a union variant or a conversion function, R-279, `@precedence`, R-269, `@override_syntax`,
       R-270, `@debug_info`, R-273, `@must_use`, `@align`, `@synchronizes`, `@not`, `@c_import`, `@c_export`,
       `@c_layout`, `@layout`, R-330, `@c_union`, `@intrinsic`, `@lang`, R-401, `@check`, `@link_sized`, `@opaque`,
-      `@serialized`, `@single`, `@deprecated`, `@allocates`, `@trace`, `@crash_handler`, `@secret`, R-208, `@shader`,
-      the `@gpu` marks of R-092, `@naked`, `@interrupt`, `@section` and `@inline`, R-016. The list holds only what the
-      compiler acts on. `#` tags a declaration with data: any struct value, `#Bounds.{ minimum = 0, maximum = 1 }`, a
-      typed literal, R-102, R-280, a constant, `#context.State`, or a compile time call returning one,
-      `#test(.{ cases = 2000, seed = 7 })`, a function whose parameters all have defaults standing bare, `#test`. The
-      compiler keeps a tag with its target and `meta.tagged` collects it, R-175; a tag changes nothing by itself, and a
-      library reads it. Tests, benchmarks, invariants and expected traps are such tags, `#test`, `#bench`, `#invariant`
-      and `#traps(.bounds)`, of `std/test` and `std/bench`, which `std/core` gives every file, R-258. A tag type marks
-      the fields that identify a declaration it tags with `#tag.Key`, R-064, `tag` being the prelude's scope of the tags
-      a tag type itself takes, R-258. A mark with arguments has one form, `@mark(arguments)`,
-      `@deprecated("use window.create")`. A misspelt mark or tag is an undefined name.
+      `@serialized`, `@single`, `@deprecated`, `@allocates`, `@trace`, `@crash_handler`, `@shader`, the `@gpu` marks of
+      R-092, `@naked`, `@interrupt`, `@section` and `@inline`, R-016. The list holds only what the compiler acts on. `#`
+      tags a declaration with data: any struct value, `#Bounds.{ minimum = 0, maximum = 1 }`, a typed literal, R-102,
+      R-280, a constant, `#context.State`, or a compile time call returning one, `#test(.{ cases = 2000, seed = 7 })`, a
+      function whose parameters all have defaults standing bare, `#test`. The compiler keeps a tag with its target and
+      `meta.tagged` collects it, R-175; a tag changes nothing by itself, and a library reads it. Tests, benchmarks,
+      invariants and expected traps are such tags, `#test`, `#bench`, `#invariant` and `#traps(.bounds)`, of `std/test`
+      and `std/bench`, which `std/core` gives every file, R-258. A tag type marks the fields that identify a declaration
+      it tags with `#tag.Key`, R-064, `tag` being the prelude's scope of the tags a tag type itself takes, R-258. A mark
+      with arguments has one form, `@mark(arguments)`, `@deprecated("use window.create")`. A misspelt mark or tag is an
+      undefined name.
 - [ ] **R-391** A library check, `std/check`, not the language: `#pure`, a `std/core` tag, says a function's result
       depends only on its arguments and it changes nothing the caller can see, by the rule a clause follows, R-240. A
       `#pure` function takes no `*mut` parameter or capture, writes no context field and reads none but its allocators,
@@ -4208,16 +4207,25 @@ the debug info locates from it. The debugger replays a recorded run, R-163, R-16
       prints it to the terminal, R-121, R-164. A report shows every local the debug info locates and says how many it
       could not, and a value the optimizer removed prints as optimized out. A `release` or `bench` build records where
       each local lives as it does for R-162 but writes it to a separate debug file beside the executable, never into it,
-      so the executable stays lean. A value of a type marked `@secret`, R-073, a key, a password or a token, is captured
-      but never rendered or sent with a report; the compiler writes the mark into the debug info so whatever renders it
-      knows. On `wasm64-web`, where a program cannot read its own stack, the report holds the trap record, the trace
-      ring and the JavaScript stack string, and locals only in `debug`, through a shadow record of each frame's locals
-      that the compiler emits; this is the one exception the capability table's `in-process locals` column states,
-      R-308. The report goes to `out/crash/program/` under `nya run`, to the platform's per-user data directory for an
-      installed program, to the origin-private file system on the web and to the serial console on `none`. Under `nya
-      watch` a report and every trace frame carry the patch revision, R-352, and `nya crash` reads that revision's debug
-      info. `out_of_memory` is raised for an arena budget or a refused reservation only: Linux overcommit ends a process
-      with `SIGKILL`, which writes no report, and nothing promises one.
+      so the executable stays lean. A key, a password or a token is tagged `#secret`, a library's tag, R-073,
+      `std/text`'s, bound by `const .{ secret } := scope "std/text";`, and wherever a value is shown it reads
+      `<redacted>`: in a hole of any option, before any `format` its type attaches, R-209, in a log record, a trace,
+      `debug.print`, R-161, a listing and a crash report, where it is captured but never rendered or sent. On a type the
+      tag follows the value everywhere, into every struct, list, union and local that holds one; on a field it hides the
+      field whenever its struct is shown. It follows no copy of another type: `key.bytes` taken out of a tagged `Key`,
+      or a tagged field's value taken out of its struct, is a plain value and shows as one, so what must stay hidden
+      after it leaves its struct gets a tagged type of its own. The code that shows values reads the tag as any other,
+      `meta.tag_find`; the compiler knows none and writes every tag of a type and of a field, its type's stable symbol
+      and its value, into the debug info, so `nya crash` and `nya debug`, R-163, hide a `#secret` value and can show the
+      other tags. Hiding is for showing alone: `serde` writes the value itself, R-177. On `wasm64-web`, where a program
+      cannot read its own stack, the report holds the trap record, the trace ring and the JavaScript stack string, and
+      locals only in `debug`, through a shadow record of each frame's locals that the compiler emits; this is the one
+      exception the capability table's `in-process locals` column states, R-308. The report goes to `out/crash/program/`
+      under `nya run`, to the platform's per-user data directory for an installed program, to the origin-private file
+      system on the web and to the serial console on `none`. Under `nya watch` a report and every trace frame carry the
+      patch revision, R-352, and `nya crash` reads that revision's debug info. `out_of_memory` is raised for an arena
+      budget or a refused reservation only: Linux overcommit ends a process with `SIGKILL`, which writes no report, and
+      nothing promises one.
 - [ ] **R-242** Errors and traps carry traces in every build, release included. The language gives the sites: where an
       `error.Error` was created, through `meta.caller()`, R-063, and every `!` it passes, through `Propagating`, R-036.
       The trace ring is a library, `std/error`, not the language: it records them in a per-thread ring of 4096 sites
@@ -4878,17 +4886,21 @@ platform's own seed, and `-compiler_fault <probe>` panics at that probe for the 
 its runner, R-287;
 `nya run -mode profile` writes `out/profile/`, R-134.
 
-The toolchain reads three kinds of file, all in nya syntax.
+The toolchain and its programs read four kinds of file, all in nya syntax but for the binary form of `.ns`.
 
 | extension | kind          | holds                                                                             |
 | :-------- | :------------ | :-------------------------------------------------------------------------------- |
 | `.nl`     | nya source    | a scope line, then declarations with their values and bodies                      |
 | `.ni`     | nya interface | a foreign or binary library's declarations, `const name: Type;`, R-086            |
-| `.nc`     | nya data      | `const` declarations whose values are literals, each stating its type, R-177      |
+| `.nc`     | nya configuration | `const` declarations whose values are nya expressions over one another, R-410 |
+| `.ns`     | nya serialization | one value a program wrote, as text or as binary, R-408                        |
 
 A `.ni` never stands beside a `.nl`, R-086: it describes a C library, written by `nya bind`, R-227, or a binary
 library the build links, R-013. The SDK and every binary library ship `.ni` files `nya` generates for what they
-export, `nya doc` reads `.nl` and `.ni` alike, and `.nc` files are data, never scopes.
+export, and `nya doc` reads `.nl` and `.ni` alike. `.nc` and `.ns` files are never scopes, and which of the two a file
+is follows from who writes it: a person `.nc`, a program `.ns`. `nya format` formats an `.nc` file as source without a
+scope line, and an `.ns` file in its text form, whose checksum it verifies before and writes anew after, a `0` staying
+`0`; a mismatch leaves the file unchanged, exit 1, and the binary form named as a path is a usage error.
 
 ```nya
 //! hello.nl, run with `nya run hello.nl`
@@ -4937,21 +4949,23 @@ const main := fn() {
       the fold, R-269, and a form with words and blocks parses by the leading-word rule of R-270 as a generic
       `word {block}` sequence, so a new `std` operator or word pattern needs no grammar change. A prefixed literal
       parses into text and hole nodes by R-195's `{expr}` and `{{` rule, so injections reach the holes. User operators
-      are highlighted by the language server's semantic tokens, never by the grammar (glyphs prototype:
+      are highlighted by the language server's semantic tokens, never by the grammar. It also parses every `.nc` file,
+      whose top level takes a `let` beside `const`, R-410, and the text form of `.ns`, its first line one token and then
+      one literal, R-408 (glyphs prototype:
       `tree-sitter-nya/grammar.js`).
 - [ ] **R-402** Neovim gets all of nya's language support from one plugin kept in the toolchain repository,
       `editors/nvim/`, with no other plugin required, on Neovim 0.13, the version PROJECT_SPEC's `[tools]` pins: the
-      `nya` filetype for `.nl`, `.ni` and `.nc`, overriding Neovim's own mapping of those extensions through
-      `vim.filetype.add`; the R-007 grammar from the repository's own `editors/tree-sitter-nya/`, which `:Nya parser`
-      builds with the pinned `tree-sitter generate` and `tree-sitter build` into `editors/nvim/parser/nya.so`, since
-      `editors/tree-sitter-nya/src/` is never committed, and registers as the `nya` parser with
-      `vim.treesitter.language.add`, offered by a message naming `:Nya parser` when the library is missing or older than
-      `grammar.js`; highlight, injection and fold queries, which core Neovim uses, the plugin setting `foldexpr` to
-      `v:lua.vim.treesitter.foldexpr()` for `nya` buffers, the injections reaching f-string holes, as `nya`, `asm`
-      blocks, as `asm`, and prefixed literals, whose language, `sql`, `html` or `re`, comes from a static list of names,
-      each injection showing only where that parser is installed, since the grammar reads no imports; a text object
-      query, `textobjects.scm`, which the plugin's own text objects read, `af` for a function with its declaration and
-      `if` for its body between its braces, in visual and operator-pending mode, all four in
+      `nya` filetype for `.nl`, `.ni`, `.nc` and `.ns`, a binary `.ns` left without one, overriding Neovim's own mapping
+      of those extensions through `vim.filetype.add`; the R-007 grammar from the repository's own
+      `editors/tree-sitter-nya/`, which `:Nya parser` builds with the pinned `tree-sitter generate` and `tree-sitter
+      build` into `editors/nvim/parser/nya.so`, since `editors/tree-sitter-nya/src/` is never committed, and registers
+      as the `nya` parser with `vim.treesitter.language.add`, offered by a message naming `:Nya parser` when the library
+      is missing or older than `grammar.js`; highlight, injection and fold queries, which core Neovim uses, the plugin
+      setting `foldexpr` to `v:lua.vim.treesitter.foldexpr()` for `nya` buffers, the injections reaching f-string holes,
+      as `nya`, `asm` blocks, as `asm`, and prefixed literals, whose language, `sql`, `html` or `re`, comes from a
+      static list of names, each injection showing only where that parser is installed, since the grammar reads no
+      imports; a text object query, `textobjects.scm`, which the plugin's own text objects read, `af` for a function
+      with its declaration and `if` for its body between its braces, in visual and operator-pending mode, all four in
       `editors/nvim/queries/nya/`, the one copy: `editors/tree-sitter-nya/tree-sitter.json` points its `highlights` at
       `../nvim/queries/nya/highlights.scm`, and `editors/tree-sitter-nya/queries/` is removed in week 2, with no indent
       or locals query, indentation being `nya format`'s; `nya lsp` started through `vim.lsp.config`, semantic tokens on;
@@ -5014,7 +5028,9 @@ const main := fn() {
       with registry and `$` edges marked; `tests <symbol>`, the tests whose call graph reaches it, R-009; `symbols
       <pattern>`, the symbols whose name without its signature, its scope written or left out, is the pattern, `*` in it
       standing for any run of characters; `layout <type>`, size, alignment, each field's offset, the niches, R-330, and
-      each type parameter's variance, R-279; `effects <symbol or module>`, the effect tables and platform modules it
+      each type parameter's variance, R-279; `data <file>`, a binary `.ns` file's dump, or with `-type <symbol>` how its
+      schema differs from that type's, a text one giving its first line and any failure to read it as that type, all by
+      `std/serde` in the interpreter, R-409; `effects <symbol or module>`, the effect tables and platform modules it
       reaches and its grant, R-130; `tagged <Tag>`, R-175; `expand -at <location>`, R-272; `instances [symbol]`, R-085;
       and `holes [path]`, R-216. `symbols '<Type>.*'` lists every attachment of a type, each attachment being a symbol,
       R-222. A query on a file that does not parse answers from its last tree that did, flagged `stale`. `nya eval
@@ -5027,8 +5043,9 @@ const main := fn() {
 A program is one file or a directory driven by its metaprogram `build.nl`, run by `nya build`. `build.nl` is ordinary
 compile time code with the same entry name as every program. It states the executables, their grants, their C sources
 and their options as data, and every file or process it wants is a request `nya build` carries out after it returns,
-R-078. A build reads `.nl` source, `.ni` interfaces and `.nc` data, and writes executables, libraries with their `.ni`,
-and `.nc` data under `out/`.
+R-078. A build reads `.nl` source, `.ni` interfaces and, through `file.embed`, `.nc` and `.ns` files, and writes
+executables, libraries with their `.ni`, and `.ns` data under `out/`. `build.write_data(builder, path, value)` writes
+any value `serde.ns_write` takes, in the text form, so generated data compares line by line.
 
 ```nya
 //! build.nl
@@ -5092,7 +5109,7 @@ const main := fn(builder: *mut build.Builder) {
                 }
             }
             case .checked {
-                build.write_data(builder, "out/gen/phases.nc", phases.items);
+                build.write_data(builder, "out/gen/phases.ns", phases.items);
             }
             case .linked(artifact) {
                 build.copy_file(builder, artifact.path, "dist/game");
@@ -5581,7 +5598,7 @@ program's own loop names. A change no patch can carry reruns `main` in the same 
 // context survives, and with it the app state in `context.state`, so the square stays put while its code and colours
 // change. A change no patch can carry, such as a layout, reruns `main` in the same process with the context kept: a
 // state field whose layout and pointees are unchanged carries over, and a new field takes its default. A save that
-// fails to compile or to pass a data file's clauses keeps the old program running and shows the error.
+// fails to compile or to pass a configuration file's clauses keeps the old program running and shows the error.
 const SQUARE_CONFIG := serde.nc_parse(SquareConfig, file.embed("square.nc"), meta.arena())!;
 
 const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
@@ -5618,7 +5635,7 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
       included, compares every function and constant by the hashes of R-017, patches what changed and prints each
       patched name with its file and line. A changed signature patches the function and every caller in one revision,
       and while a thread still runs a caller's old code the revision is not applied and `main` reruns, R-029, the event
-      naming that caller. A save that fails to compile, or a `.nc` file read through `file.embed` that
+      naming that caller. A save that fails to compile, or an `.nc` or `.ns` file read through `file.embed` that
       fails its clauses, patches nothing: the old program keeps running and the diagnostics print. The context survives
       every patch, and with it `context.state`; a change no patch carries reruns `main`, R-029. Each patch is a numbered
       revision, and `nya watch` writes its events, R-336, `pending`, `applied`, `rejected`, `rerun` and `held`, each
@@ -5723,7 +5740,8 @@ the phase that needs it, not at P11.
 | a fixed capacity array and its ceiling           | `T[N]`, an `Array(T, N)`, and a named constant, R-277           |
 | an arena parameter                               | `*mut arena.Arena`, R-189                                       |
 | a reflected struct                               | `std/meta`, R-072                                               |
-| a `.nya` configuration file                      | a `.nc` file, R-177                                             |
+| a `.nya` file a person edits, a configuration, a theme, a component | a `.nc` file, R-410                          |
+| a `.nya` file a program writes, a save, a map, a prefab, and its binary form | an `.ns` file, R-408, R-409        |
 | the `pp.abi` surface                             | `pub` declarations, `@c_export` where C still calls, R-058      |
 | a system with `before` and `after` edges         | a `#`-tagged function found by `meta.tagged`, R-175             |
 | `#if NYA_WITH_<NAME>` components                 | nothing: always compiled, the unreached dropped, R-197          |
@@ -5884,8 +5902,8 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       with. A table is a struct of functions and the state it needs, a simulated disk keeps its files in it, and `with
       context.files = &mut wrapper { ... }` interposes one through a `*mut`, as `with` does for the allocator, for a
       block, a test or a thread, forwarding to the table it wraps. A table's fields are named after its module's public
-      operations, `files.open`, `files.read`, `files.write`, `files.rename`, `files.list`, `clock.now` and
-      `clock.monotonic`, each a `fn(table: *mut Self, ...)` over that operation's parameters, beside `inner: ?*mut
+      operations, `files.open`, `files.read`, `files.write`, `files.rename`, `files.list`, `files.stamp`, `clock.now`
+      and `clock.monotonic`, each a `fn(table: *mut Self, ...)` over that operation's parameters, beside `inner: ?*mut
       Self`, the table it wraps. Every effect table type is `@synchronizes`, R-250, so the threads that keep the
       parent's tables, R-200, share it, its writes crossing `context.threads`, R-235. `std/atomic` and `std/thread`
       route atomics, locks and thread starts through `context.threads` when `build.mode`, an ordinary constant, R-197,
@@ -6807,7 +6825,9 @@ const command_run := fn(name: String) -> b8 {
 
 The libraries below prove the language expressive enough: each is plain nya over reflection, constructed types, tags
 and compile time literals, with no compiler support. Text that reaches an interpreter is a distinct type, so injection
-is a type error. Configuration and data are `.nc` files, typed literals the compiler, `serde` and any tool parse alike.
+is a type error. Configuration a person writes is an `.nc` file, nya expressions evaluated against the struct they fill,
+and data a program writes is an `.ns` file, one literal read in one pass; both are read by `std/serde`, at compile time
+and at run time alike.
 
 ```nya
 // A route is a function tagged with its method and path, checked against its parameters while compiling.
@@ -6827,11 +6847,36 @@ const TODOS_ROUTER := http.router("todos", ROUTES);
 ```
 
 ```nya
-// assets/monsters.nc: data, so it has no scope line.
+// assets/monsters.nc: a table a designer edits, so configuration; it has no scope line.
 const monsters: Slice(*MonsterKind) = .{
     .{ id = "rat", name = "rat", glyph = 'r', faction = "vermin", damage = "1d3", health = 10 },
     .{ id = "goblin", name = "goblin", glyph = 'g', faction = "goblins", damage = "1d6+1", health = 16 },
 };
+```
+
+```nya
+// settings.nc: configuration a person writes. A `const` is a field and may name any other; a `let` is a helper.
+const title := f"gnyame, {window.width} by {window.height}";
+const window := .{ width = 1280, height = window_height };
+const window_height: u32 = 720;
+let unit := 8;
+const margin := unit * 2;
+const theme: Theme = .dark;
+const text_contrast := if theme == .dark { 0.9 } else { 0.75 };
+```
+
+```nya
+ns 1 2 096b6a9c12d76735
+.{
+    slot = "autumn",
+    played_s = 5820.5,
+    difficulty = .hard,
+    position = .{ 12.0, 0.0, -3.25 },
+    inventory = .{
+        .{ item = "lantern", count = 1 },
+        .{ item = "rope", count = 3 },
+    },
+}
 ```
 
 - [ ] **R-172** Libraries, `std/html`, `std/sql`, `std/shell` and `std/url`, not the language: text that reaches an
@@ -6863,25 +6908,230 @@ const monsters: Slice(*MonsterKind) = .{
       no presenter value. A widget's id is its label and its `meta.caller()` location, R-063, so ids stay stable across
       frames and hot reloads without a hand written key. That it needs nothing more is the acceptance test of R-063 and
       R-083.
-- [ ] **R-177** A library, `std/serde`, not the language: it reads and writes any type through reflection, R-072, R-225:
-      JSON on the web wire, and `.nc` for configuration and data files. An `.nc` file is nya data: it holds only `const`
-      declarations whose values are literals, each stating its type, `const window_width: u32 = 800;`, with `//`
-      comments as in code. It is data, not a scope, and has no scope line, R-238. Every declaration opens with its
-      keyword and states its type, so the file parses in one pass with no schema, by the compiler, by `serde` at run
-      time and by any tool. Reading one fills a struct by field name and fails on a missing field, an unknown one or a
-      stated type that differs from the field's, so a configuration file always holds every value, as nyangine's `.nya`
-      does. A type the file states resolves against the type its reader asks for, a field's type by that type's name and
-      the built-in types by theirs, so the file needs no imports. Written by `serde.nc_write(out: *mut text.Buffer,
-      value) -> Result(void, serde.Error)`, R-107, which fails on a value it cannot write, every field becomes one
-      declaration. A file read as a type that is not a struct, a list of item kinds, holds one declaration, whose value
-      is read. A read fails with `serde.Error`, a union of `missing_field`, `unknown_field`, `type_differs` and
-      `syntax`, each carrying the field name and the byte offset in the file, and a compile time `!` on such a failure
-      is an error at that offset of the file, R-143. JSON goes through `serde.json_parse(T, bytes, memory) -> Result(T,
-      serde.Error)` and `serde.json_write(out, value)`, with the same field rules. That it needs nothing more is the
-      acceptance test of R-072, R-170 and R-225. A `.nc` file
-      holding a scope line or a value that is not a literal, `400 * 2`, fails to read with `serde`'s error, and since
-      the compiler reads an `.nc` file only through `file.embed`, R-105, the failure surfaces as that `Result`'s
-      `.error` or as the `!` failure, with no compiler pass of its own.
+- [ ] **R-177** A library, `std/serde`, not the language: it reads and writes any type through reflection, R-072, R-225,
+      in three formats: JSON on the web wire, `.ns`, R-408, for data programs write and read, and `.nc`, R-410, for
+      configuration a person writes, which it only reads. `serde.json_parse(T, bytes, memory)`, `serde.ns_parse(T,
+      bytes, memory)` and `serde.nc_parse(T, bytes, memory)` return `Result(T, serde.Error)`, and `serde.json_write(out:
+      *mut text.Buffer, value)` and `serde.ns_write`, R-408, return `Result(void, serde.Error)`, R-107, failing on a
+      value they cannot write. The reader and the writer of a type are derived from it at compile time through `meta`,
+      so no format builds a tree of dynamic values on the way. One set of field rules holds for all three: a struct is
+      filled by field name, in any order, and a missing field, an unknown one and one given twice are errors, a field's
+      default never standing in for a missing one, so a file always holds every value, as nyangine's configuration does;
+      only a file of an older version, R-408, and an `.nc` file read over another or over defaults, R-410, R-412, may
+      leave one out. An enum value and a union's variant are written by name, a set of `flags`, R-204, as its value
+      names, a `distinct` as its base, its predicate, R-154, checked on reading, and a field whose type attaches `parse`
+      and `format`, R-234, as a string. A tuple is written as nya writes it, `(1, "a")`, and in JSON as an array. A map
+      is an object in JSON, each key the text its value has there, a string's without its quotes, a key type that is no
+      string, number, `char`, `b8`, enum or type with `parse` and `format` being a compile error, and in `.ns` and `.nc`
+      a list of pairs, `.{ ("rope", 3) }`; it is written sorted by the text its key has in that format, in the binary
+      form in `.ns` text, and a set by its element's, byte by byte and tags not looked at, so two writes of one value
+      are equal, and is read in any order, a key or a set's element given twice being `syntax`. A `?T` is its bare value
+      or `.none`, in JSON `null`, and `.some(x)`, in JSON `{"some": x}`, only where that very value, written bare, would
+      read as an absent one or as a `.some`, as the `.none` inside a `??T` or an enum's value named `none`; a reader
+      takes `.some(x)` everywhere. A JSON string holding half a surrogate pair is `syntax` at its escape; `.{ surrogates
+      = .replace }`, `serde.JsonOptions`, reads it as U+FFFD, and nothing is replaced unasked. A type holding a raw
+      writing pointer, a function value or a handle is a compile error at the call naming the field, unless it attaches
+      `Serializable` itself, R-237. `serde.Error` is a union of `missing_field`, `unknown_field`, `type_differs`,
+      `unknown_name`, a name an `.nc` expression uses that nothing declares, `syntax`, a name given twice among it,
+      `value_refused`, a value outside its type's range, one a predicate refuses or an expression that would trap, with
+      the `meta.TrapKind`, `cycle`, `version_differs`, `corrupt`, `limit_exceeded` and `out_of_memory`; each carries a
+      `serde.Failure`: `source`, the file's name, `offset`, `line` and `column`, the field's `name` and its `path` from
+      the root, `inventory[1].count`, and `expected` and `found` as text, so printing one reads `settings.nc:3:20:
+      window.width: expected u16, found 70000`. The bytes carry no name, so `ns_parse` takes a trailing `source: String
+      = ""`, and `json_parse` and `nc_parse` one in their options, `serde.JsonOptions` and `serde.NcOptions(T)`. The
+      place is the name for an unknown, repeated or undefined one, the stated type for a `type_differs`, or the value
+      where none is stated, the operator or literal for a `value_refused`, the name that closes the circle for a
+      `cycle`, the `}` that closes its struct, or the end of the file where none does, for a `missing_field`, and the
+      first byte that cannot stand for a `syntax`; in a binary file, whose line and column are 0, it is the value's
+      first byte. `found` shows a value tagged `#secret`, R-208, one inside it and one holding it as `<redacted>`; the
+      writers write it, a file that is read back needing it, and a program that must not store it leaves it out of the
+      type. Input never traps, whatever its bytes. A `!` on such a failure at compile time is an error at that offset of
+      the file whose embedded bytes were read, R-143, no `source` needed, and since the compiler reads such a file only
+      through `file.embed`, R-105, it has no reader of its own for one. That it needs nothing more is the acceptance
+      test of R-072, R-170 and R-225.
+- [ ] **R-408** A library, `std/serde`, not the language: an `.ns` file is nya serialization, one value of one type,
+      written by a program and read back fast: a save, a level an editor writes, a cache, a recording, the build's
+      output. It is read in one pass with no evaluation: no name refers to another, `400 * 2` is a `syntax` error, and
+      the type says what comes next. It has two forms of the same value. The text form is for a file that is compared,
+      merged or read by a person; the binary form, R-409, is for size and speed. Both have the extension `.ns`, and
+      `serde.ns_parse` tells them by the first bytes, `ns ` for text and `0x89` for binary, which no UTF-8 text starts
+      with; anything else is `syntax` at offset 0. `serde.ns_write(out: *mut text.Buffer, value, options:
+      serde.NsOptions = .{})` writes text and `serde.ns_write_binary(out: *mut list.DynamicArray(u8), value, options)`
+      binary, since a `text.Buffer` holds only text. The text form's first line is `ns <format> <version> <checksum>`:
+      the format's own version, 1; the version of the data; and the XXH3-64 with seed 0 of every byte after that line,
+      16 lowercase hexadecimal digits, or `0` for none, which `.{ checksum = false }` writes and a person sets who edits
+      the file by hand. The reader checks a checksum that is not `0` and fails with `corrupt`; where git turned the line
+      ends into CRLF it hashes them as LF. A checksum finds damage, never an attacker. After the line stands one nya
+      literal that `nya format`, R-004, leaves as it is, a struct's fields in declaration order: the root's fields or
+      elements and a list's structs stand one per line, and any other value on one line while it fits, so two writes of
+      one value are equal byte for byte; the reader tries the next declared field first and so rarely searches a name.
+      The text states no types: every value takes its field's, a number that does not fit it being `value_refused`. An
+      integer is written in decimal and a float as the shortest decimal that reads back to the same bits, positional
+      with at least one digit after the point while its magnitude is 0 or from 1e-5 up to but not 1e16, `10.0`, and
+      otherwise with one digit before the point, at least one after it and an exponent, `1.0e16`, `1.25e-7`; a NaN,
+      always the canonical one, R-042, and an infinity as the field's type spells them, `f32.nan`, `-f32.infinity`; a
+      string is written with R-106's escapes. `//` comments are read as in code and skipped, and no write keeps one, so
+      a file with comments worth keeping is an `.nc` file. The data's version comes from the type's tag,
+      `#serde.Document.{ version = 3, removed = .{ "mana" } }`, 0 without one. A field added in version 2 is tagged
+      `#serde.Since.{ version = 2 }` and needs a default, an error at the tag otherwise, R-175: missing from a file of a
+      lower version it takes that default, and from any other it is `missing_field`. A file has one version, its root
+      type's: `Since` in a struct below the root counts in it, `removed` is read from each struct's own tag, and the
+      `version` of a tag below the root is not used. A name in `removed` is skipped, and every other unknown name is
+      `unknown_field`. A file newer than its reader is `version_differs`. A change no such rule covers, a field renamed
+      or of another meaning, is code: `serde.ns_version(bytes)` returns `Result(u32, serde.Error)`, and the program
+      reads an old file as the old struct and converts it.
+- [ ] **R-409** A library, `std/serde`, not the language: the binary form of `.ns` is a header of 24 bytes, a schema and
+      the value. Every integer is little-endian and of the width written here. The header is the magic `89 6E 79 73`,
+      `\x89nys`, a `u16` format version, 1, a `u16` of flags, all zero, a `u32` data version, the schema's byte count as
+      a `u32` and the XXH3-64 of everything after the header, 0 for none. The schema is a `u16` count of types and the
+      types, each numbered from 0 where a walk of the root type, depth first and fields in order, first reaches it, so
+      the root is 0 and a type used twice or inside itself is listed once and named by its `u16` number. A name is a
+      `u16` byte count and its UTF-8. A type is one kind byte, its high bit set where the type is tagged `#secret`,
+      R-208, and then: 0, a scalar, its name, `f32`; 1, a `String` and a type written through `parse` and `format`,
+      nothing; 2, a `Slice`, a list and a set, the element's number; 3, an array and a vector, a `u32` count and the
+      element's number, a map being kind 2 over a kind 5 of the key and the value, named `0` and `1`; 4, a `?T`, the
+      number of `T`; 5, a struct, a `u16` count and each field's name, number and one byte, 1 where the field is tagged
+      `#secret` and 0 otherwise, a tuple's fields being named `0`, `1` and so on; 6, an enum, the name of its integer
+      type, a `u16` count and each value's name and value; 7, a union, a `u16` count and each variant's name and number,
+      `0xFFFF` for one without a payload; 8, a set of `flags`, the number of its unsigned type and of its enum. A
+      `distinct` is its base, a pointer its target and a type with its own `Serializable` the type it writes, and a type
+      of more than 65,534 types is a compile error. Types are told apart as nya types after those reductions, a type
+      written through `parse` and `format` being a `String` and a list and a set the `Slice` of their element, a map the
+      `Slice` of its `(key, value)` tuple; the `#secret` tag keeps a type apart, and two structs, enums or unions are
+      always two entries. So a file explains itself and no name is repeated per value. The value is its fields in schema
+      order with no padding, no tags and no names: a scalar at its width, a `b8` and `b1` one byte of 0 or 1, a `char` a
+      `u32`, an enum its value, a set of `flags` its bits, a union a `u16` variant index and the payload, a `?T` one
+      byte and the payload, a `String`, a `Slice`, a list, a set and a map a `u32` count and the elements, the last two
+      sorted as the text form sorts them, an array its elements. The reader compares the schema with the one its own
+      type would write, a constant: where they are equal it reads by code derived from the type, a `Slice` of a `Plain`
+      type, R-331, that holds no `b1`, no `flags` and no predicated type, its memory then being its encoding, in one
+      copy, and where they differ it matches fields, enum values, variants and flags by name under R-408's version
+      rules, the `#secret` bit and byte no part of the match and no difference, a field of another type being
+      `type_differs`, since a file states its types here and a text one cannot. Hostile input costs no more than its
+      size: a count is checked against the bytes left before anything is allocated, a field, an element or a payload
+      whose type encodes to no bytes, an empty struct or a `u32[0]`, is a compile error, a variant without a payload
+      being none, and a file whose schema holds one is `corrupt` before its value is read, since it could ask for work
+      without bytes, a `b8` that is not 0 or 1, an unknown variant, enum value or flag, text that is not UTF-8 and bytes
+      after the end are errors, nesting past 128 levels is `limit_exceeded`, in the text form too, everything read is
+      copied into `memory`, whose budget, R-188, ends in `out_of_memory`, and no read recurses past that depth. A value
+      has one binary encoding, so reading a file with an equal schema and writing it again gives the same bytes but for
+      the bits of a NaN, a checksum left out and a map or a set another writer left unsorted. A pointer is written as
+      the value it points to, so shared data is written twice and cyclic data ends in `limit_exceeded`. A binary file is
+      never opaque. `serde.ns_dump(out: *mut text.Buffer, bytes)`, returning `Result(void, serde.Error)`, needs no type:
+      it writes the file as the text form, with the form, the versions, the sizes and the schema as `//` lines under the
+      first, and reads back as the same value. `serde.ns_difference(T, bytes, out)` compares the file's schema with
+      `T`'s and returns `Result(u32, serde.Error)`, the number of differences, writing one line for each: the field's
+      path, its type in the file and in `T`, and what a read does, `armor: absent in the file, u32 in the type, since 3:
+      takes its default`, `mana: u32 in the file, removed: skipped`, `camera.zoom: f64 in the file, f32 in the type:
+      refused`. A `type_differs` from `ns_parse` names both types the same way. A value tagged `#secret` by its type or
+      its field, whatever it holds, is dumped as `<redacted>`, so a dump holding one does not read back. `nya query data
+      <file>`, R-340, prints the dump, and with `-type <symbol>` the differences. `benches/serde` measures, over a save
+      of mixed records and a mesh of one `Plain` slice, bytes per second for reading and writing each form, with an
+      equal and with a differing schema, `json_parse` and `json_write` over the same values, a plain copy of the bytes,
+      and `nc_parse` over a theme of 200 fields. Its gates are orders, never figures nobody measured: binary reads
+      faster than text and text faster than JSON; the absolute budgets are the first measurement's, at P8.
+- [ ] **R-410** A library, `std/serde`, not the language: an `.nc` file is nya configuration, written by a person and
+      read by a program: settings, themes, balance tables, a project's description. It is written in nya's own
+      expression syntax, never a second language, and holds only what configuration needs. A file holds `const`
+      declarations, each a field of the struct it fills, in any order, and no scope line, R-238. A declaration may leave
+      its type out, `const window_width := 800;`, and the value then takes the field's type; a stated type, `const
+      window_width: u32 = 800;`, must be the field's, `type_differs` otherwise, a type resolving by the name the
+      reader's type gives it, so a file needs no imports. A file read as a type that is not a struct, a list of item
+      kinds, holds one `const`. `let unit := 8;` names a helper value that is no field, visible below its line, of a
+      name no other declaration or field has; a `.{ ... }` it holds has no type, so a path may go into it,
+      `sizes.small`, but it is no field's whole value, `type_differs`; so a misspelt field is still `unknown_field`. An
+      expression is a literal, a `.{ ... }`, a tuple `(a, b)`, an enum value or a union's variant; the name of a `const`
+      or of a `let` above, followed by fields, `window.width`, an index into a list or its `count`; `+ - * / %`, the
+      comparisons, prefix `-`, `and`, `or` and `not`, with nya's precedence and parentheses; an `f"..."` string whose
+      holes are such expressions without format options; `if a { x } else { y }` as a value, its `else` required; a
+      conversion `f32.(count)`; and a scalar type's constants, `u32.maximum`. A `const` may name any other, above or
+      below, as in a scope, and one that reaches itself is `cycle`, naming the path. A field tagged `#secret`, R-208,
+      itself or by its type, takes only a literal or the whole value of another such field of its type, never a `let` or
+      an operator, and nothing so tagged or holding it stands in an operator, a comparison, a hole or a `let`, nor is it
+      the value of a field or an element that is not so tagged, a struct holding one being named whole only by a field
+      of its own type, nor does a path go through one, to its field, element or `count`, `type_differs` otherwise, so no
+      value built from a secret reaches a field that shows. There is no function, no call, no loop and no `switch`, so a
+      file always ends and reads top to bottom as data, and code that computes a table stays in `.nl`, where it is
+      checked, tested and debugged. An `.nc` file imports no other; a file laid over another, a user's theme over the
+      program's, is read with `.{ base = &lower }`, `serde.NcOptions(T)`: a field it leaves out keeps the lower file's
+      value, a name it does not declare reads that value, and a value the lower file computed is not computed again. It
+      reaches no file, environment variable, clock or randomness, as compile time code has no effects, R-078, so one
+      file and one type give one value everywhere; the environment and the command line are laid over the file by
+      `std/config` and `std/cli`, R-178. No library writes an `.nc` file, since a write would replace the expressions
+      and comments with their results: a program writes `.ns`, and a first configuration file is a copy of the shipped
+      one, `file.write(path, file.embed("settings.nc"))`.
+- [ ] **R-411** A library, `std/serde`, not the language: `serde.nc_parse` is the one evaluator of `.nc`, plain nya in
+      `std`, so the program carries no compiler, and compile time code runs the same function over `file.embed`'s bytes
+      in the interpreter; there is no second one in the compiler to drift from it. Its result is what the compiler gives
+      for the same expressions in an `.nl` file: it applies the operators `std` attaches to each scalar type, so an
+      overflow, a division by zero, an index out of bounds and a value outside its type, each a trap or a compile error
+      in code, are `value_refused` at that operator or literal; `/` and `%` on signed operands are refused as R-116
+      refuses them; operands of two types widen only where R-279 widens; untyped literals fold exactly, R-261, `1 / 3`
+      being `0` in an `f32` field too. Where it cannot be exact it refuses and never differs: an untyped intermediate
+      past 2,048 bits of numerator or denominator is `limit_exceeded`. Both branches of an `if` are checked and only the
+      taken one is evaluated, and `and` and `or` skip their right side as in code. Each declaration is evaluated once
+      and kept, so with no loop the work is bounded by the file; a value built out of itself again and again,
+      `f"{a}{a}"` over forty lines, is bounded by the trailing options of `nc_parse`, `serde.NcOptions(T)`: `steps_max`,
+      2^20 expression nodes, and `bytes_max`, 16 MiB of result, both by default, and nesting and a chain of references
+      past 128 are `limit_exceeded`. The `nc_expression` fuzz target, COMPILER_SPEC, Fuzzing, holds the evaluator to the
+      compiler: it generates a struct and an `.nc` file and compares `nc_parse` compiled, `nc_parse` interpreted and the
+      same declarations, their types written out and each `let` a `const`, compiled as nya source, all three giving
+      equal bits or all refusing, but for `limit_exceeded`, which only the first two may give; it never writes a `let`
+      used above its line or a `#secret` tag, which R-410 refuses and code does not, nor a `let` of a bare `.{ ... }`,
+      which code refuses, R-102, and `.nc` reads by path, and `std/serde`'s own tests hold those. A refused value's
+      `found` is the value itself, so `unit * 40` in a `u8` field reads `expected u8, found 320`. `sites` in the
+      options, a `?*mut list.DynamicArray(serde.Site)`, takes each field's path, line and column, which `std/config`
+      keeps.
+- [ ] **R-412** A library, `std/config`, not the language: a running program reloads its `.nc` file in any build,
+      `release` included. `config.Watched(T).open(path, .{ baked = file.embed("settings.nc") })` reads the file through
+      `context.files`, the baked bytes where no file is there, and returns `Result(config.Watched(T), config.Error)`,
+      the payloads of `config.Error` attaching `exit_code` 78, R-242. The program watches: `settings.poll()`, called
+      where it calls `hot.safe_point()`, R-019, compares the file's stamp at most every 250 ms of `context.clock`,
+      `interval` in the options, and when it changed reads and evaluates the file whole into a spare arena, one of
+      three: the value shown, the one before it and the one being read. The stamp is taken before and after the read,
+      and where the two differ the read is dropped and made again at the next poll; `open` makes it again at once, and
+      after three such reads fails with `config.Error`'s `file_changing`. No thread, no callback and no kernel watch is
+      involved, so a value changes only inside `poll` and never in the middle of a frame. `poll` returns `.unchanged`,
+      `.changed`, or `.failed(failure)` with the `serde.Error`, whose `source` is the file's path, or the `file.Error`.
+      A new value becomes visible all at once, `settings.value`, a `*T`, pointing to it once `poll` returned `.changed`;
+      what the old one held stays readable until the next `.changed`, a failed read touching neither, and a thread that
+      needs it longer copies it. A file that fails, or is gone, changes nothing: the last good value stays, and the
+      failure is reported once per change of the file, not once per poll. What lies over the file is stated in the
+      options, lowest first: `defaults`, a `?*T` under the file, whose fields the file may then leave out; `layers`,
+      files laid over the first in order, R-410, each optional and followed the same way; `environment = "GNYAME"`, by
+      which the variable `GNYAME_WINDOW__WIDTH` sets `window.width`, two underscores between the names of a path, and
+      `GNYAME_WINDOW_WIDTH` a field `window_width`, two fields of one variable being a compile error; and `arguments`, a
+      `Slice(*String)` of `window.width=800`, which a program takes from a repeated flag of its own, R-178. The last two
+      set a field reached through structs, a list as a whole, hold `.nc` literals, a string as it stands, are read once
+      at `open`, and lie over every reload; a name no field takes is a failure in them too. A program can always say why
+      a setting is what it is. `settings.source("window.width")` returns `?config.Source` and `settings.sources()` walks
+      one per leaf field: its `path`, its value as text and its `origin`, `.default`, `.file` or `.baked` with the file,
+      line and column of the expression, `.environment` with the variable or `.argument` with its index, and
+      `overridden`, the origins it lies over. `settings.changes()` is a `Slice(*config.Change)` of what the last
+      `.changed` changed, each field's path, its text before and after and both origins, readable until the next, and
+      `settings.revision` counts the values taken, the first being 1. `std/config` logs through `std/log`, R-265: one
+      `info` record for the load and one for each reload, with the path, the revision, the time it took and each changed
+      field's path, old and new value and origin, and one `warn` record for each refusal, with its `serde.Failure` and
+      the revision that stays. A watched file is one of the program's live objects from `open` to `settings.destroy()`,
+      its `#resource.Release`, R-318: it registers itself with `std/live`, the list of what a program holds open, as
+      files and arenas do, under its path and the site of the `open` call, with its revision, its reloads, its refusals
+      and when it was last read. The program walks that list, `std/log` serves it on the control socket beside its
+      records, R-265, R-353, and a crash report, R-208, prints it. A value tagged `#secret`, R-208, by its type or its
+      field, or inside one, reads `<redacted>` in all of these, a refused argument's or variable's text included, a
+      change of one says only that it changed, and its origin still shows. A half-written file fails, since every field
+      is required and every declaration ends in `;`, and the next poll reads it whole; a layer, or a file over
+      `defaults`, whose fields are optional, may show without its last ones for that one poll; a file whose stamp is
+      younger than the interval when read is read again at the next poll, whatever its stamp then, equal bytes being
+      `.unchanged`, so a second write inside the clock's resolution is not missed. `file.stamp(path)` is the call behind
+      it, `Result(file.Stamp, file.Error)`, the size, the modification time and the file's identity, `Equatable`,
+      crossing `context.files` as every file call does, R-224. So the simulation covers all of it: `std/config` tests a
+      watched file over the simulated disk and clock with a writer that tears, delays, reorders and fails its writes by
+      seed, and holds that `settings.value`, read from one file without `defaults`, always equals some version written
+      whole where the disk stamps each write apart, and, with stamps as coarse as a real disk's too, that two intervals
+      after the last fault it is the last one, and after every step each leaf's value equals the one its reported origin
+      gives. A writer here truncates and writes, or renames, as editors do; one that overwrites a file in place without
+      truncating it can show a mix of two versions until the next poll. A file read through `file.embed` alone is `nya
+      watch`'s, R-018: the constant is evaluated again and patched, a failing one patching nothing.
 - [ ] **R-178** A library, `std/cli`, not the language: a command line program declares its flags as a struct with tags,
       R-170, R-175, and `cli.parse(T)` reads `context.environment.arguments` and returns a `T`. A flag is written `-name
       value`; a boolean is set with `+name`, as Jai's `+Autorun`, and cleared with `-name false`, and `-name` alone on a
@@ -6926,7 +7176,8 @@ const monsters: Slice(*MonsterKind) = .{
 | :-------- | :------------------------------------------------------------------------------------------------ | :----------- |
 | `.nl`     | source: a scope's declarations and definitions                                                    | `scope name;` |
 | `.ni`     | a foreign or binary library's declarations, written by `nya bind` or the build, R-086, R-256      | `scope name;` |
-| `.nc`     | data: `const` declarations whose values are literals, each stating its type, R-177                | none         |
+| `.nc`     | configuration a person writes: `const` declarations of nya expressions, R-410                     | none         |
+| `.ns`     | serialization a program writes: one value, as text or as binary, R-408, R-409                     | `ns 1 <version> <checksum>`, or `0x89` in the binary form |
 
 `build.nl` is an ordinary `.nl` file whose `main` takes a `*mut build.Builder`, R-008, and walks the build's messages,
 R-260. No other file name is special, and no directory name is special except `vendor/`, `out/` and `internal`, R-228.
