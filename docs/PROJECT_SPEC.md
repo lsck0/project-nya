@@ -7924,3 +7924,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   program of `r348_a_copy_overlaps_only_as_the_exact_self_copy` names its parameter `summed`. No assertion's meaning
   and no recorded span moves. The hashes of the first two change; the third program stands in a constant outside its
   test's tokens. Reverses the frozen text of those programs.
+- 2026-12-23, a number with a leading zero, decided by the designer: `nya fix` leaves it alone, and its error suggests
+  both readings, `10` and `0o10` for `0010`, each a `suggested` fix and none `certain`; where the digits hold an 8 or a
+  9, `0089`, only the decimal. One rule for every such number, written by the agent: each reading that is a literal is a
+  fix of its own under its own help, the decimal first, so `00` suggests `0` and `0o0`, `00.5` and `0755.` only a
+  decimal float, and the tuple field `pair.01` only `1`, since a field is a decimal integer. A number that would be of
+  another base without its zeros, `00x10`, has no fix. Reverses the `certain` `0o755` of `0755` in the entry on
+  malformed numbers of the same day, since a program that means 10 would change its value to 8 unseen. The entry of
+  2026-12-22 on the fixes of `5.` and `.5` likened them to `0o755`; they stand on their own, since a missing `0` has one
+  reading. Two gate tests change with it and their hashes too:
+  `r262_leading_zero_bare_dots_and_suffixes_are_errors_with_a_fix` asserts both readings of `0755`, and
+  `r140_a_fix_comes_with_its_help_in_every_form`, which wants one fix with one help, takes the number `5.` in its place.
+  Rejected: the octal as the one `certain` fix (C's reading, but a wrong guess compiles), and a rule of its own for `00`
+  (both its readings are 0, and an exception saves one line of output).

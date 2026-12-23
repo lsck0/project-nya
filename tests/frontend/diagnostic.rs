@@ -395,9 +395,9 @@ fn a_missing_semicolon_carries_its_help_in_every_form() {
 fn r140_a_fix_comes_with_its_help_in_every_form() {
     let platform = platform_with_std(Seed(0));
     let path = "/project/main.nl";
-    let source = b"scope main;\n\nconst mode: u32 = 0755;\n";
+    let source = b"scope main;\n\nconst mode: u32 = 5.;\n";
     let (code, output) = check_output(&platform, path, source, "json");
-    assert_eq!(code, 1, "`0755` is an error: {output}");
+    assert_eq!(code, 1, "`5.` is an error: {output}");
     let diagnostics = compiler_errors(&output);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     let notes = diagnostics[0]["notes"].as_array().expect("a diagnostic carries its notes");
@@ -410,7 +410,19 @@ fn r140_a_fix_comes_with_its_help_in_every_form() {
     let (code, human) = check_output(&platform, path, source, "human");
     assert_eq!(code, 1);
     assert!(human.contains(&format!("\nhelp: {}\n", helps[0])), "the human form heads the fix with its help: {human}");
-    assert!(human.contains("3 | const mode: u32 = 0o755;\n"), "the human form shows the fixed line: {human}");
+    assert!(human.contains("3 | const mode: u32 = 5.0;\n"), "the human form shows the fixed line: {human}");
+}
+
+#[test]
+fn a_number_with_a_leading_zero_shows_each_reading_under_its_own_help() {
+    let source = b"scope main;\n\nconst mode: u32 = 0010;\n";
+    let (code, human) = check_output(&platform_with_std(Seed(0)), "/project/main.nl", source, "human");
+    assert_eq!(code, 1, "{human}");
+    let decimal = human.find("\nhelp: write the decimal `10`\n").expect("the decimal reading has its help");
+    let octal = human.find("\nhelp: write the octal `0o10`\n").expect("the octal reading has its help");
+    assert!(decimal < octal, "{human}");
+    assert!(human[decimal..octal].contains("3 | const mode: u32 = 10;\n"), "{human}");
+    assert!(human[octal..].contains("3 | const mode: u32 = 0o10;\n"), "{human}");
 }
 
 // ------------------------------------------------------------------------------------------- the checker's diagnostics

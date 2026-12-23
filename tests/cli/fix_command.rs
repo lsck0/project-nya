@@ -86,6 +86,17 @@ fn fix_reports_a_syntax_error_beside_a_form_of_a_later_phase() {
 }
 
 #[test]
+fn fix_leaves_a_number_with_a_leading_zero_alone() {
+    for literal in ["0755", "0010", "0089", "00", "00.5"] {
+        let source = format!("scope main;\n\nconst mode: f64 = {literal};\n");
+        let platform = project(&[("main.nl", &source)]);
+        let run = nya(&platform, &["fix", "/project/main.nl"]);
+        assert_eq!(run.code, 1, "{literal} stays an error: {}", run.stdout);
+        assert_eq!(text_of(&platform, "main.nl"), source);
+    }
+}
+
+#[test]
 fn fix_edits_neither_the_toolchain_nor_a_vendored_package() {
     let vendored = "const one := 1;\n";
     let main = "scope main;\n\nconst library := scope \"vendor/library\";\n";

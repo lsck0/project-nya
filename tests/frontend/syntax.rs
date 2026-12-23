@@ -320,7 +320,7 @@ fn malformed_integer_stands_at_its_first_wrong_byte() {
 #[test]
 fn r262_leading_zero_bare_dots_and_suffixes_are_errors_with_a_fix() {
     let platform = platform_with_std(Seed(0));
-    let fixed: &[(&str, &str, &str)] = &[("u32", "0755", "0o755"), ("u32", "5.", "5.0"), ("u8", ".5", "0.5")];
+    let fixed: &[(&str, &str, &str)] = &[("u32", "5.", "5.0"), ("u8", ".5", "0.5")];
     for (type_name, literal, fix) in fixed {
         let source = format!("scope main;\n\nconst value: {type_name} = {literal};\n");
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
@@ -329,6 +329,17 @@ fn r262_leading_zero_bare_dots_and_suffixes_are_errors_with_a_fix() {
         let edited = edits_apply(source.as_bytes(), &diagnostics[0]);
         let expected = format!("scope main;\n\nconst value: {type_name} = {fix};\n");
         assert_eq!(String::from_utf8_lossy(&edited), expected, "the fix of {literal} writes {fix}");
+    }
+    let readings: &[(&str, &[&str])] =
+        &[("0755", &["755", "0o755"]), ("0010", &["10", "0o10"]), ("0089", &["89"]), ("00.5", &["0.5"])];
+    for (literal, fixes) in readings {
+        let source = format!("scope main;\n\nconst value: u32 = {literal};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{literal} is one error: {diagnostics:?}");
+        let start = source.find(literal).expect("the literal stands in the source");
+        let suggested = |fix: &&str| (start, start + literal.len(), (*fix).to_owned(), "suggested".to_owned());
+        let expected: Vec<_> = fixes.iter().map(suggested).collect();
+        assert_eq!(diagnostic_edits(&diagnostics[0]), expected, "each reading of {literal} is a fix of its own");
     }
     let (_, code, diagnostics) =
         check_run(&platform, b"scope main;\n\nconst mode: u32 = 0o755;\nconst five: u32 = 5.0;\n");

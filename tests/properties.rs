@@ -211,16 +211,16 @@ fn number_literals_parse_or_give_one_error_in_the_token() {
             [one] if !literal && one.code == Code::LiteralInvalid && inside(one.labels[0].span.start) => one,
             others => return Err(format!("{source}, a literal: {literal}, gives {others:?}")),
         };
-        let mut fixed = source.clone();
-        for edit in one.edits.iter().rev() {
+        // Each edit is a fix of its own: a leading zero has one for the decimal and one for the octal.
+        for edit in &one.edits {
+            let mut fixed = source.clone();
             fixed.replace_range(edit.span.start as usize..edit.span.end as usize, &edit.text);
+            let left = parse(fixed.as_bytes(), FileId(0), "main").diagnostics;
+            if !left.is_empty() {
+                return Err(format!("the fix of {source} writes {fixed}, which gives {left:?}"));
+            }
         }
-        let left = parse(fixed.as_bytes(), FileId(0), "main").diagnostics;
-        if one.edits.is_empty() || left.is_empty() {
-            Ok(())
-        } else {
-            Err(format!("the fix of {source} writes {fixed}, which gives {left:?}"))
-        }
+        Ok(())
     });
 }
 

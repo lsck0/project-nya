@@ -43258,7 +43258,7 @@ diagnostics:
 
 ### A leading zero is no octal
 
-The fix writes `0o755`.
+The error suggests both readings, `755` and `0o755`, and no fix is certain.
 
 <!-- case: s13_lex_leading_zero_error | requires: R-262 | phase: P1a | kind: error -->
 ```nya path=main.nl

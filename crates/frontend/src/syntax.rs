@@ -547,17 +547,11 @@ fn digits_end(text: &[u8], start: usize, radix: u32) -> Result<usize, NumberFaul
     }
 }
 
-/// The spelling the fix of `0755` writes: the octal `0o755` C reads, or the decimal without its zeros where the digits
-/// or the form are not octal's; `None` where neither is a literal.
-fn leading_zero_fix(text: &str) -> Option<(Applicability, String)> {
-    let rest = text.trim_start_matches(['0', '_']);
-    let octal = format!("0o{rest}");
-    if number_fault(octal.as_bytes()).is_none() {
-        return Some((Applicability::Certain, octal));
-    }
-    let zero = if rest.starts_with(|first: char| first.is_ascii_digit()) { "" } else { "0" };
-    let decimal = format!("{zero}{rest}");
-    number_fault(decimal.as_bytes()).is_none().then_some((Applicability::Suggested, decimal))
+/// The digits of a decimal behind its leading zeros, `755` of `0755` and `0.5` of `00.5`; one `0` where none is left.
+fn leading_zeros_strip(text: &str) -> String {
+    let digits = text.trim_start_matches(['0', '_']);
+    let zero = if digits.starts_with(|first: char| first.is_ascii_digit()) { "" } else { "0" };
+    format!("{zero}{digits}")
 }
 
 /// The conversion the fix of a suffix writes, `km.(12)` for `12km`: the suffix as a type's name over the literal before
@@ -2095,18 +2089,24 @@ impl Parser<'_> {
             }
             Some(NumberFault::LeadingZero) => {
                 let message = "a decimal literal starts with no `0`; `0o` starts an octal one";
-                let diagnostic = error(message, "a leading `0`", span(start, start + 1));
-                match leading_zero_fix(&text) {
-                    Some((applicability, fix)) => {
-                        // A tuple's field is a decimal integer, so its fix never writes an octal.
-                        let (applicability, fix) = match place {
-                            NumberPlace::Member => (Applicability::Suggested, fix.replacen("0o", "", 1)),
-                            NumberPlace::Operand { .. } => (applicability, fix),
-                        };
-                        diagnostic.with_help(format!("write `{fix}`")).with_edit(applicability, literal, fix)
-                    }
-                    None => diagnostic,
+                let decimal = leading_zeros_strip(&text);
+                let octal = format!("0o{decimal}");
+                // `00x10` without its zeros would be the hexadecimal `0x10`, which is no decimal.
+                let decimal_reads =
+                    number_radix(decimal.as_bytes()).0 == 10 && number_fault(decimal.as_bytes()).is_none();
+                // A tuple's field is a decimal integer, so an octal is no reading of one.
+                let octal_reads = !matches!(place, NumberPlace::Member) && number_fault(octal.as_bytes()).is_none();
+                let mut diagnostic = error(message, "a leading `0`", span(start, start + 1));
+                // The author may have meant either base, so each reading is a fix of its own and none is certain.
+                if decimal_reads {
+                    let help = format!("write the decimal `{decimal}`");
+                    diagnostic = diagnostic.with_help(help).with_edit(Applicability::Suggested, literal, decimal);
                 }
+                if octal_reads {
+                    let help = format!("write the octal `{octal}`");
+                    diagnostic = diagnostic.with_help(help).with_edit(Applicability::Suggested, literal, octal);
+                }
+                diagnostic
             }
             Some(NumberFault::ExponentMissing) => {
                 let message = "a hexadecimal float ends in its binary exponent, `p` and a decimal integer";
@@ -5214,15 +5214,44 @@ mod tests {
     }
 
     #[test]
+    fn leading_zero_suggests_each_reading_that_is_a_literal() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("", "0755", &["755", "0o755"]),
+            ("", "0_755", &["755", "0o755"]),
+            ("", "0010", &["10", "0o10"]),
+            ("", "00", &["0", "0o0"]),
+            ("", "0089", &["89"]),
+            ("", "00.5", &["0.5"]),
+            ("", "01e5", &["1e5"]),
+            ("", "0755.", &["755.0"]),
+            ("", "00x10", &[]),
+            ("", "00b11", &[]),
+            ("", "0_0o17", &[]),
+            ("pair.", "01", &["1"]),
+        ];
+        for &(before, wrong, readings) in cases {
+            let source = format!("scope main;\nconst x := {before}{wrong};\n");
+            let tree = parse(source.as_bytes(), FileId(0), "main");
+            let [diagnostic] = tree.diagnostics.as_slice() else { panic!("{wrong} is one error") };
+            assert_eq!(diagnostic.code, Code::LiteralInvalid, "{wrong}");
+            let texts: Vec<&str> = diagnostic.edits.iter().map(|edit| edit.text.as_str()).collect();
+            assert_eq!(texts, readings, "{wrong}");
+            assert_eq!(diagnostic.notes.len(), readings.len(), "each reading of {wrong} has its help");
+            for edit in &diagnostic.edits {
+                assert_eq!(edit.applicability, Applicability::Suggested, "{wrong}");
+                let mut fixed = source.clone();
+                fixed.replace_range(edit.span.start as usize..edit.span.end as usize, &edit.text);
+                assert_eq!(fixed, format!("scope main;\nconst x := {before}{};\n", edit.text), "{wrong}");
+                assert_eq!(codes_of(&fixed), [], "`{}` parses", edit.text);
+            }
+        }
+    }
+
+    #[test]
     fn malformed_number_is_one_error_whose_fix_writes_a_literal() {
         let certain = Applicability::Certain;
         let suggested = Applicability::Suggested;
         for (wrong, offset, applicability, fixed) in [
-            ("0755", 0, certain, "0o755"),
-            ("0_755", 0, certain, "0o755"),
-            ("089", 0, suggested, "89"),
-            ("00", 0, suggested, "0"),
-            ("00.5", 0, suggested, "0.5"),
             ("12km", 2, suggested, "km.(12)"),
             ("1.5f32", 3, suggested, "f32.(1.5)"),
             ("0xFFu32", 4, suggested, "u32.(0xFF)"),
@@ -5234,14 +5263,11 @@ mod tests {
             ("f(5., 1)", 3, certain, "f(5.0, 1)"),
             ("-.5", 1, certain, "-0.5"),
             ("1 + 5.", 5, certain, "1 + 5.0"),
-            ("pair.01", 5, suggested, "pair.1"),
             ("x > 5. and y", 5, certain, "x > 5.0 and y"),
             ("x > 5. or y", 5, certain, "x > 5.0 or y"),
             ("5. in y", 1, certain, "5.0 in y"),
             ("(5. , 1)", 2, certain, "(5.0 , 1)"),
             ("5.\n", 1, certain, "5.0\n"),
-            ("0755.", 0, suggested, "755.0"),
-            ("x > 0755. and y", 4, suggested, "x > 755.0 and y"),
             ("0xFF.", 0, certain, "0xFF.0p0"),
             (".5f32", 0, suggested, "f32.(0.5)"),
             (".5km", 0, suggested, "km.(0.5)"),
