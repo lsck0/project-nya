@@ -8,10 +8,10 @@
 //! in `debug` and `dev` compiles through ORC only the files its calls reach, a file whole at its first call, ahead of
 //! time builds regenerate only an edited file's module, and ORC runs a module inside the compiler's own process, R-002,
 //! R-069; `nya run` and `nya watch` in `debug` and `dev` generate only what runs, every other build, a cross-target one
-//! included, every function, R-014. P6's gate: a `for` compiles to the same code as its `while let` over `next`, R-194, and a capturing
-//! `std/iter` pipeline to its hand-written loop, R-217; through the same dump at every mode and level: what every build hands LLVM before any pass,
-//! R-348; one call's overlapping writable arguments, their alias scopes and no unaliased-pointer attribute, R-087; and
-//! the kinds `checks = .off` removes, never as an assumption, R-121.
+//! included, every function, R-014. P6's gate: a `for` compiles to the same code as its `while let` over `next`, R-194,
+//! and a capturing `std/iter` pipeline to its hand-written loop, R-217; through the same dump at every mode and level:
+//! what every build hands LLVM before any pass, R-348; one call's overlapping writable arguments, their alias scopes
+//! and no unaliased-pointer attribute, R-087; and the kinds `checks = .off` removes, never as an assumption, R-121.
 
 mod number;
 
@@ -30,7 +30,10 @@ use backend::ir::{
 };
 use harness::NotSupported;
 use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
-use harness::sim::{Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, files_remove, seeded_run};
+use harness::sim::{
+    FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole, files_remove,
+    seeded_run,
+};
 use harness::trace::chrome_counter_total;
 
 use fuzz::differential::clang_version_check;
@@ -38,7 +41,7 @@ use fuzz::generate_ir::{hello_module, module_random, module_random_blocks, strin
 
 use crate::{
     BUILD_DIRECTORY, PROGRAM_DIRECTORY, arguments, console_events, executable_run, exit_module, llc_run, llvm_dump,
-    llvm_dump_of, module_run, platform_real_captured, program_build, program_run, program_write,
+    llvm_dump_of, module_run, platform_real_captured, program_build, program_run, program_write, source_write,
 };
 
 const GENERATED_SEED: Seed = Seed(0x0063_6f64_6567_656e);
@@ -554,11 +557,11 @@ fn crossing_value(builder: &mut FunctionBuilder, class: Class, value: Value) -> 
     if class == Class::B1 { builder.unary(Opcode::Convert, crossing(class), value) } else { value }
 }
 
-/// Every row of the opcode table over every class of 64 bits or fewer it takes, one function each, its operands the
-/// function's parameters and its value the result, so each class but `b1` also crosses a nya and a C call both ways;
-/// the match names every opcode, so a row added to the table is a row here or says why it is none. A shift also takes a
-/// constant count below, at and past the width, which LLVM folds into the shift. The 128-bit classes
-/// are no register's, so R-294's lowering is not asked of them, and an `f16` is only moved and converted.
+/// Every row of the opcode table but a float's conversions over every class of 64 bits or fewer it takes, one function
+/// each, its operands the function's parameters and its value the result, so each class but `b1` also crosses a nya and
+/// a C call both ways; the match names every opcode, so a row added to the table is a row here or says why it is none.
+/// A shift also takes a constant count below, at and past the width, which LLVM folds into the shift. The 128-bit
+/// classes are no register's, so R-294's lowering is not asked of them, and an `f16` is only moved and converted.
 fn scalar_rows_module() -> Module {
     let mut rows = RowsModule { symbols: Symbols::default(), functions: Vec::new() };
     let classes =
@@ -799,7 +802,7 @@ fn scalar_rows_module() -> Module {
                 Opcode::ReduceAnd | Opcode::ReduceOr | Opcode::FloatMultiplyAdd | Opcode::TailCall => {}
                 Opcode::AtomicLoad | Opcode::AtomicStore | Opcode::AtomicRmw | Opcode::Fence => {}
                 Opcode::CompareExchange | Opcode::CompareExchangeWeak => {}
-                // `every_float_conversion_falls_back_only_where_the_spec_says` holds these.
+                // `every_float_conversion_falls_back_only_where_the_spec_says` and `number.rs` hold these.
                 Opcode::ConvertRound | Opcode::ConvertTruncate => {}
                 // Not supported before P8.
                 Opcode::Asm => {}
@@ -837,7 +840,11 @@ fn fastisel_fallbacks(platform: &Platform, triple: &str, module: Module) -> Vec<
         let text = values_name(&object.text.expect("text was asked"));
         let path = Path::new(BUILD_DIRECTORY).join("fastisel").join(format!("{triple}.{}.ll", object.name));
         platform.files.write(&path, text.as_bytes()).expect("the IR writes");
-        let mut words = arguments(&["-O0", "-fast-isel", "-global-isel=0", "-relocation-model=pic"]);
+        let model = if triple.starts_with("wasm64") { "static" } else { "pic" };
+        let mut words = arguments(&["-O0", "-fast-isel", "-global-isel=0", &format!("-relocation-model={model}")]);
+        if triple.starts_with("wasm64") {
+            words.push("-mattr=+tail-call".to_owned());
+        }
         words.extend(arguments(&["-pass-remarks-missed=sdagisel", "-o", "/dev/null", &path.to_string_lossy()]));
         for remark in llc_run(platform, words).lines().filter(|line| line.contains("FastISel")) {
             let (_, named) = remark.rsplit_once("(in function: ").expect("a remark names its function");
@@ -891,7 +898,7 @@ fn float_conversions_module() -> (Module, Vec<(String, Class, Class)>) {
 
 /// What of one LLVM instruction FastISel does not select on every target: a 128-bit intrinsic, an `f16`, an atomic, the
 /// value of the loop LLVM may write for one, `%newloaded`, among them, a fused multiply-add and a call that replaces
-/// its frame. `is_unselected` adds the vectors and the conversions.
+/// its frame. `is_unselected` adds the vectors, the conversions and `wasm64`'s `f64` compare.
 const UNSELECTED: [&str; 9] =
     [".i128", "half", " atomic ", "atomicrmw ", "cmpxchg ", "%newloaded", "@llvm.fma.", "fence ", "musttail "];
 
@@ -938,7 +945,13 @@ fn is_unselected(line: &str, triple: &str) -> bool {
         word.strip_prefix('i')
             .is_some_and(|bits| bits.parse::<u32>().is_ok_and(|bits| ![1, 8, 16, 32, 64].contains(&bits)))
     };
-    is_vector || is_conversion || UNSELECTED.iter().any(|shape| line.contains(shape)) || words(line).iter().any(is_odd)
+    let is_wasm_float = triple.starts_with("wasm64")
+        && ["fcmp one double ", "fpext float ", "fptrunc double "].iter().any(|shape| line.contains(shape));
+    is_vector
+        || is_conversion
+        || is_wasm_float
+        || UNSELECTED.iter().any(|shape| line.contains(shape))
+        || words(line).iter().any(is_odd)
 }
 
 /// Whether the terminator `remark` names enters a block of `function` that takes an argument FastISel moves none of.
@@ -951,12 +964,30 @@ fn enters_wide_block(remark: &str, function: &str, triple: &str) -> bool {
         })
 }
 
-const FASTISEL_TRIPLES: [(&str, usize); 2] = [("x86_64-unknown-linux-gnu", 6), ("aarch64-unknown-linux-gnu", 8)];
+/// The line of `function` that defines the value `name`.
+fn definition<'text>(function: &'text str, name: &str) -> Option<&'text str> {
+    let start = format!("  {name} = ");
+    function.lines().find(|line| line.starts_with(&start))
+}
 
-/// No scalar row falls back from FastISel to SelectionDAG on `x86_64` and `aarch64`, over every module of the rows as
-/// codegen writes it, a prototype's narrow integers included; `llc` reports each fallback as a remark. What still
-/// falls back, `wasm64`'s rows, every row over a 128-bit class and parameters past the registers, is TODO.md's question
-/// on R-294.
+/// Whether `remark` names an `extractvalue` out of the pair an unselected compare exchange gives.
+fn extracts_unselected(remark: &str, function: &str, triple: &str) -> bool {
+    let Some((before, _)) = remark.split_once(" = extractvalue ") else { return false };
+    // The pass that writes the exchange as a loop renames the pair in the remark, so its name is read in the text.
+    let name = before.rsplit(' ').next().unwrap_or_default();
+    let Some((_, pair)) = definition(function, name).and_then(|line| line.rsplit_once("} ")) else { return false };
+    let pair = pair.split(',').next().unwrap_or_default();
+    definition(function, pair).is_some_and(|line| line.contains("cmpxchg ") && is_unselected(line, triple))
+}
+
+/// The triples FastISel selects for whose every argument it can lower, each with the integers it passes in registers;
+/// WebAssembly passes each as a value of its own.
+const FASTISEL_TRIPLES: [(&str, usize); 3] =
+    [("x86_64-unknown-linux-gnu", 6), ("aarch64-unknown-linux-gnu", 8), ("wasm64-unknown-unknown", usize::MAX)];
+
+/// No scalar row falls back from FastISel to SelectionDAG on any architecture that has it, over every module of the
+/// rows as codegen writes it, a prototype's narrow integers included; `llc` reports each fallback as a remark. What
+/// still falls back, every row over a 128-bit class and parameters past the registers, is TODO.md's question on R-294.
 #[test]
 fn every_scalar_row_selects_through_fastisel_without_a_fallback() {
     let platform = Platform::real();
@@ -968,28 +999,27 @@ fn every_scalar_row_selects_through_fastisel_without_a_fallback() {
 }
 
 /// The conversions between floats and integers that fall back, per architecture and width, are exactly those
-/// COMPILER_SPEC lists after R-294; on `x86_64` and `aarch64` nothing else of a conversion row does, its range check
-/// included.
+/// COMPILER_SPEC lists after R-294; nothing else of a conversion row does, its range check included, but
+/// the ordered `!=` of `f64` on `wasm64`.
 #[test]
 fn every_float_conversion_falls_back_only_where_the_spec_says() {
     let platform = Platform::real();
     let (module, conversions) = float_conversions_module();
     for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "wasm64-unknown-unknown"] {
-        let mut fallbacks = fastisel_fallbacks(&platform, triple, module.clone());
+        let fallbacks = fastisel_fallbacks(&platform, triple, module.clone());
         let operations = ["fptosi ", "fptoui ", "sitofp ", "uitofp ", "fpext ", "fptrunc "];
         let is_conversion = |remark: &str| operations.iter().any(|operation| remark.contains(operation));
-        if triple.starts_with("wasm64") {
-            // Every trap falls back there.
-            fallbacks.retain(|(remark, _)| is_conversion(remark));
-        }
-        assert!(fallbacks.iter().all(|(remark, _)| is_conversion(remark)), "{triple}: {fallbacks:#?}");
+        let is_listed = |remark: &str| is_conversion(remark) || is_unselected(remark, triple);
+        assert!(fallbacks.iter().all(|(remark, _)| is_listed(remark)), "{triple}: {fallbacks:#?}");
         for (name, source, target) in &conversions {
             if triple.starts_with("wasm64") && name == "rows.convert_f64_f32" {
                 // Its check stands in the conversion's block. FastISel goes from a block's end to its start and hands
                 // all before a miss to SelectionDAG without a remark, so `convert_round` alone shows this conversion.
                 continue;
             }
-            let falls_back = fallbacks.iter().any(|(_, function)| function.contains(&format!("@{name}(")));
+            let falls_back = fallbacks
+                .iter()
+                .any(|(remark, function)| is_conversion(remark) && function.contains(&format!("@{name}(")));
             let other = if source.is_float() { *target } else { *source };
             let listed = is_conversion_unselected(triple, source.is_float(), other);
             assert_eq!(falls_back, listed, "{name} on {triple}");
@@ -997,7 +1027,7 @@ fn every_float_conversion_falls_back_only_where_the_spec_says() {
     }
 }
 
-/// The shapes COMPILER_SPEC lists after R-294 are all that falls back on `x86_64` and `aarch64`, over generated IR
+/// The shapes COMPILER_SPEC lists after R-294 are all that falls back where LLVM has FastISel, over generated IR
 /// whose operands are often constants: an instruction over a value of `UNSELECTED`, the branch on its `i1` or a jump
 /// passing it to a block, and the argument lowering of a function that takes one or has more parameters than the
 /// target's integer registers.
@@ -1013,14 +1043,14 @@ fn generated_ir_falls_back_only_on_the_listed_shapes() {
                 let header = function.lines().next().unwrap_or_default();
                 let parameters = header.split_once('(').map_or(0, |(_, rest)| rest.split(',').count());
                 let condition = remark.split_once("br i1 ").and_then(|(_, rest)| rest.split(',').next());
-                let condition = condition.map(|name| format!("  {name} = "));
                 let listed = is_unselected(&remark, triple)
                     || enters_wide_block(&remark, &function, triple)
                     || (remark.contains("lower all arguments")
                         && (parameters > registers || is_unselected(header, triple)))
-                    || condition.is_some_and(|start| {
-                        function.lines().any(|line| line.starts_with(&start) && is_unselected(line, triple))
-                    });
+                    || extracts_unselected(&remark, &function, triple)
+                    || condition
+                        .and_then(|name| definition(&function, name))
+                        .is_some_and(|line| is_unselected(line, triple));
                 assert!(listed, "an unlisted fallback on {triple}: {remark}\n{function}");
             }
         }
@@ -1031,8 +1061,8 @@ fn target_object(triple: &str, module: Module) -> Result<Object, CodegenError> {
     module_generate(&Arc::new(module), &options_for(triple))
 }
 
-/// The kind of a vector's first failing lane, R-045: a zero divisor traps first only below every lane that overflows, so
-/// both masks are read as integers and the zero lanes kept below the lowest overflowing one, `(overflows - 1) &
+/// The kind of a vector's first failing lane, R-045: a zero divisor traps first only below every lane that overflows,
+/// so both masks are read as integers and the zero lanes kept below the lowest overflowing one, `(overflows - 1) &
 /// !overflows`, before either trap.
 #[test]
 fn a_signed_vector_division_asks_which_lane_fails_first() {
@@ -2937,6 +2967,158 @@ fn r294_each_o0_target_machine_selects_fastisel_and_never_globalisel() {
                 "the -O0 TargetMachine of {target}: {dump}"
             );
         }
+    }
+}
+
+/// Whether `bytes` are an object of the row `target`: its container and machine.
+fn object_is_of(target: &str, bytes: &[u8]) -> bool {
+    let (architecture, system) = target.split_once('-').expect("a pair");
+    if system == "web" {
+        return bytes.starts_with(b"\0asm\x01\0\0\0");
+    }
+    if system == "windows" {
+        let machine: u16 = if architecture == "x86_64" { 0x8664 } else { 0xaa64 };
+        return bytes.starts_with(&machine.to_le_bytes());
+    }
+    let machine: u16 = match architecture {
+        "x86_64" => 62,
+        "aarch64" => 183,
+        _ => 243,
+    };
+    bytes.starts_with(b"\x7fELF\x02\x01") && bytes.get(18..20) == Some(&machine.to_le_bytes()[..])
+}
+
+/// A reader over a wasm object's bytes.
+struct WasmReader<'bytes> {
+    bytes: &'bytes [u8],
+}
+
+impl<'bytes> WasmReader<'bytes> {
+    fn take(&mut self, count: usize) -> &'bytes [u8] {
+        let (taken, rest) = self.bytes.split_at_checked(count).expect("the object ends inside a section");
+        self.bytes = rest;
+        taken
+    }
+
+    /// An unsigned LEB128 number.
+    fn number(&mut self) -> usize {
+        let mut value = 0;
+        let mut shift = 0;
+        loop {
+            let byte = self.take(1)[0];
+            value |= usize::from(byte & 0x7f) << shift;
+            shift += 7;
+            if byte < 0x80 {
+                return value;
+            }
+        }
+    }
+
+    /// A count and as many bytes.
+    fn block(&mut self) -> &'bytes [u8] {
+        let count = self.number();
+        self.take(count)
+    }
+}
+
+/// The parameters and results a wasm object imports the function `name` with, each a type's byte.
+fn wasm_import_signature<'bytes>(object: &'bytes [u8], name: &str) -> Option<(&'bytes [u8], &'bytes [u8])> {
+    const TYPE_SECTION: u8 = 1;
+    const IMPORT_SECTION: u8 = 2;
+    let mut reader = WasmReader { bytes: object };
+    reader.take(8);
+    let mut types = Vec::new();
+    while !reader.bytes.is_empty() {
+        let section = reader.take(1)[0];
+        let mut contents = WasmReader { bytes: reader.block() };
+        if section == TYPE_SECTION {
+            for _ in 0..contents.number() {
+                assert_eq!(contents.take(1), [0x60], "a function type");
+                types.push((contents.block(), contents.block()));
+            }
+        }
+        if section == IMPORT_SECTION {
+            for _ in 0..contents.number() {
+                let (_module, field) = (contents.block(), contents.block());
+                match contents.take(1)[0] {
+                    0 => {
+                        let index = contents.number();
+                        if field == name.as_bytes() {
+                            return types.get(index).copied();
+                        }
+                    }
+                    // A table's element type, then the limits a memory has alone: a flag byte, bit 0 a maximum.
+                    kind @ (1 | 2) => {
+                        contents.take(usize::from(kind == 1));
+                        let limits = 1 + contents.number() % 2;
+                        for _ in 0..limits {
+                            contents.number();
+                        }
+                    }
+                    _ => {
+                        contents.take(2);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Hello compiles, without running, to an object of each file for every row of the target table, R-012; the link of a
+/// row other than the host's is P8's. FastISel hands on none of it, Windows' argument lowering on `x86_64` counted
+/// apart, R-294, and `wasm64` imports `write` with C's signature, the call reaching it by no bridge.
+#[test]
+fn hello_compiles_to_an_object_for_every_target_row() {
+    let rows: Vec<&str> = backend::codegen_llvm::TARGETS.iter().map(|target| target.name).collect();
+    let pairs: Vec<&str> = TARGETS.iter().copied().filter(|target| !target.ends_with("-none")).collect();
+    assert_eq!(rows, pairs, "the target table is R-012's pairs but `none`'s, P5's");
+    let host = backend::codegen_llvm::Target::host().map(|target| target.name);
+    let files = RealFileSystem::new();
+    let source = files.read(Path::new(HELLO_PATH)).expect("examples/hello reads");
+    for target in TARGETS.iter().filter(|target| !target.ends_with("-none")) {
+        let (platform, console) = platform_real_captured();
+        let name = format!("hello_{target}");
+        let path = source_write(&platform, &name, &source);
+        let directory = Path::new(PROGRAM_DIRECTORY).join(&name);
+        let cache = directory.join("out/cache");
+        let objects = if Some(*target) == host { cache } else { cache.join(target) };
+        for object in ["main.o", "std-_io.o"].map(|object| objects.join(object)) {
+            if platform.files.exists(&object) {
+                platform.files.remove_file(&object).expect("an earlier run's object is removed");
+            }
+        }
+        let trace = directory.join("trace.json");
+        let trace_text = trace.to_str().expect("the trace's path is UTF-8");
+        let code = cli::run(&arguments(&["build", &path, "-target", target, "-compiler_trace", trace_text]), &platform);
+        let error = String::from_utf8_lossy(&console.error()).into_owned();
+        assert!(code == 0 || (code == 2 && error.contains(CROSS_LINK_PHASE)), "{target} reached the link: {error}");
+        let mut object_bytes = 0;
+        for object in ["main.o", "std-_io.o"] {
+            let bytes = platform.files.read(&objects.join(object)).expect("the object is written");
+            assert!(object_is_of(target, &bytes), "{object} is an object of {target}");
+            object_bytes += bytes.len() as u64;
+            if *target == "wasm64-web" && object == "std-_io.o" {
+                const S32: u8 = 0x7f;
+                const S64: u8 = 0x7e;
+                let signature = wasm_import_signature(&bytes, "write").expect("`write` is imported");
+                assert_eq!(signature, (&[S32, S64, S64][..], &[S64][..]), "write(int, const void *, size_t)");
+                assert!(!bytes.windows(8).any(|window| window == b"_bitcast"), "a call of `write` drops its arguments");
+            }
+        }
+        let trace: serde_json::Value =
+            serde_json::from_slice(&platform.files.read(&trace).expect("the trace is written")).expect("JSON");
+        let totals = counter_totals(&trace);
+        let apart = if *target == "x86_64-windows" { totals[FUNCTION_COUNTER] } else { 0 };
+        assert_eq!(totals[FALLBACK_APART_COUNTER], apart, "{target}: {totals:?}");
+        assert_eq!(totals[FALLBACK_COUNTER], 0, "{target}: {totals:?}");
+        assert_eq!((totals["link.objects"], totals["link.bytes"]), (2, object_bytes), "{target}: {totals:?}");
+        let spans = |name: &str| {
+            let events = trace["traceEvents"].as_array().expect("the trace has events");
+            events.iter().filter(|event| event["ph"] == "B" && event["name"] == name).count()
+        };
+        assert_eq!(spans("objects_write"), 1, "{target}: the write of the objects is one span");
+        assert_eq!(spans("c_imports_check"), usize::from(*target == "wasm64-web"), "{target}: the imports' check");
     }
 }
 

@@ -15,11 +15,12 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use backend::codegen_llvm::{CodegenError, CodegenOptions, Object, modules_generate};
-use backend::link::{LinkError, executable_link};
+use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, modules_generate};
+use backend::ir::Module;
+use backend::link::{LinkError, executable_link, objects_write};
 use backend::lower;
 
-use frontend::database::{self, SourceFile, SourceText, supported};
+use frontend::database::{self, Database, SourceFile, SourceText, supported};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_render, span_json,
 };
@@ -434,7 +435,8 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" | "build" | "run" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen"],
+        "check" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen"],
+        "build" | "run" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen", "llvm"],
         "format" => &["tokens", "syntax", "format"],
         _ => &[],
     }
@@ -507,9 +509,9 @@ fn command_run(
 
 /// `nya check <file>`: loads the file and every file its imports reach, checks every declaration, then reports each
 /// file's diagnostics in path order, its own, its imports' and the checker's, R-380, and lowers every function of a
-/// program that checked. For `build` and `run` a root without its entry is an error too. A program without an error that
-/// holds a value a later phase brings is refused last. `-compiler_dump format` also lays each file out as `nya format`
-/// would, writing nothing; `check` dumps each declaration's signature, and `codegen` each lowered function's
+/// program that checked. For `build` and `run` a root without its entry is an error too. A program without an error
+/// that holds a value a later phase brings is refused last. `-compiler_dump format` also lays each file out as `nya
+/// format` would, writing nothing; `check` dumps each declaration's signature, and `codegen` each lowered function's
 /// instructions. The load is returned beside the exit code for `build`.
 fn check(
     invocation: &Invocation,
@@ -587,6 +589,18 @@ fn check(
     (exit_code, Some((loaded, root)))
 }
 
+/// Writes diagnostics whose spans index `files`.
+fn files_report(database: &Database, files: &[SourceFile], diagnostics: &[Diagnostic], output: &Output<'_>) -> u8 {
+    let paths: Vec<_> = files.iter().map(|&file| database.path(file).to_string_lossy()).collect();
+    let lines: Vec<_> = files.iter().map(|&file| LineIndex::new(database.text(file).bytes())).collect();
+    let views: Vec<SourceView<'_>> = files
+        .iter()
+        .zip(paths.iter().zip(&lines))
+        .map(|(&file, (path, lines))| SourceView { path, source: database.text(file).bytes(), lines })
+        .collect();
+    diagnostics_report(diagnostics, &views, output)
+}
+
 /// `-compiler_dump check`: one event per declaration of every file, in load order, with its signature, a type's layout
 /// and its body's rows, but for a declaration that holds a form of a later phase.
 fn check_dump(loaded: &Loaded, output: &Output<'_>) {
@@ -613,7 +627,8 @@ const OBJECT_DIRECTORY: &str = "out/cache";
 const EXECUTABLE_DIRECTORY: &str = "out/bin";
 
 /// `nya build <file>`, and `nya run <file>` when `run`: checks the program, then lowers each file to a module,
-/// generates each through `jobs::map`, links `out/bin/<root stem>` and, for `run`, runs it.
+/// generates each through `jobs::map`, links `out/bin/<root stem>` and, for `run`, runs it. For a target other than the
+/// host's it writes the objects to `out/cache/<target>/` and stops at the link, which is P8's, R-012.
 fn build(
     invocation: &Invocation,
     target: &Target,
@@ -623,12 +638,43 @@ fn build(
     run: bool,
 ) -> u8 {
     let _span = harness::probe!("build");
+    let host = codegen_llvm::Target::host();
+    let Some(row) = invocation.text("target").map_or(host, codegen_llvm::Target::find) else {
+        let name = invocation.command.name;
+        output.error(&format!("nya {name}: no target of R-012 is this host's: name one with -target"));
+        return EXIT_USAGE;
+    };
     let (exit_code, loaded) = check(invocation, target, platform, executor, output);
     let Some((loaded, root)) = loaded.filter(|_| exit_code == EXIT_SUCCESS) else { return exit_code };
+    if row.imports_are_typed() {
+        let clashing = loaded.database.c_imports_check();
+        if !clashing.is_empty() {
+            let report = |(diagnostic, files): &(Diagnostic, Vec<SourceFile>)| {
+                files_report(&loaded.database, files, std::slice::from_ref(diagnostic), output)
+            };
+            return clashing.iter().map(report).fold(exit_code, u8::max);
+        }
+    }
     let modules = lower::program_lower(&loaded, &root);
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
-    let objects = objects_or_crash(modules_generate(executor, modules, &CodegenOptions::host()));
+    let dump = invocation.text("compiler_dump") == Some("llvm");
+    let options = CodegenOptions { target: row.options(), text: dump, ..CodegenOptions::host() };
+    let paths = dump.then(|| module_paths(&loaded, &modules));
+    let objects = objects_or_crash(modules_generate(executor, modules, &options));
+    if let Some(paths) = paths {
+        llvm_dump(&paths, &objects, row, &options, output);
+    }
     let project = &loaded.database.layout().project;
+    if host != Some(row) {
+        let written = {
+            let _out = OUT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
+            objects_write(platform, &objects, &project.join(OBJECT_DIRECTORY).join(row.name))
+        };
+        return match written {
+            Ok(_) => harness::not_supported("P8"),
+            Err(error) => link_report(&loaded, &root, &error, output),
+        };
+    }
     let stem = root.file_stem().map_or("main".into(), |stem| stem.to_string_lossy().into_owned());
     let executable = project.join(EXECUTABLE_DIRECTORY).join(stem);
     let linked = {
@@ -636,10 +682,7 @@ fn build(
         executable_link(platform, &objects, &project.join(OBJECT_DIRECTORY), &executable)
     };
     if let Err(error) = linked {
-        let (code, exit_code) = link_failure(&error);
-        let failed = Diagnostic::build_failed(code, FileId(0), &error);
-        root_report(&loaded, &root, &failed, output);
-        return exit_code;
+        return link_report(&loaded, &root, &error, output);
     }
     if !run {
         return exit_code;
@@ -681,6 +724,58 @@ fn link_failure(error: &LinkError) -> (Code, u8) {
         }
         LinkError::DuplicateObject { .. } => panic!("{error}"),
     }
+}
+
+/// The path of the file each module lowers, by the module's name: `program_lower` gives one module per loaded file that
+/// declares a function with code, in load order.
+fn module_paths(loaded: &Loaded, modules: &[Arc<Module>]) -> BTreeMap<String, String> {
+    let database = &loaded.database;
+    let has_code =
+        |file| database.declarations(file).iter().any(|&function| database.function_code(function).is_some());
+    let files = loaded.files.iter().map(|loaded_file| loaded_file.file).filter(|&file| has_code(file));
+    let paths: Vec<String> = files.map(|file| database.path(file).to_string_lossy().into_owned()).collect();
+    assert_eq!(paths.len(), modules.len(), "each file with code lowers to one module");
+    modules.iter().map(|module| module.name.clone()).zip(paths).collect()
+}
+
+/// `-compiler_dump llvm`: one event per LLVM module, in the order generated, with the file it lowers, the target row,
+/// the instruction selection of its TargetMachine, the level its passes run at and its IR before them, COMPILER_SPEC,
+/// Backends, linking and targets.
+fn llvm_dump(
+    paths: &BTreeMap<String, String>,
+    objects: &[Object],
+    row: &codegen_llvm::Target,
+    options: &CodegenOptions,
+    output: &Output<'_>,
+) {
+    let level = options.optimization.number();
+    let selection =
+        options.target.instruction_selection(options.optimization).expect("each row's architecture is one of R-012's");
+    for object in objects {
+        // A split module's parts are `<module>.<part>`, and no module's name holds a `.`.
+        let module = object.name.split_once('.').map_or(object.name.as_str(), |(module, _part)| module);
+        let path = paths.get(module).expect("each module is named after the loaded file it lowers").as_str();
+        let text = object.text.as_deref().expect("a build that dumps `llvm` asked for each module's IR");
+        let line = format!(
+            "{path} target {} fast_isel {} global_isel {} level {level}\n{text}",
+            row.name, selection.fast_isel, selection.global_isel
+        );
+        let mut fields = Map::new();
+        fields.insert("file".to_owned(), path.into());
+        fields.insert("target".to_owned(), row.name.into());
+        fields.insert("fast_isel".to_owned(), selection.fast_isel.into());
+        fields.insert("global_isel".to_owned(), selection.global_isel.into());
+        fields.insert("level".to_owned(), level.into());
+        fields.insert("text".to_owned(), text.into());
+        output.event(&dump_event("llvm", fields, &line));
+    }
+}
+
+/// Writes the error of a failed link or object write and returns its exit code.
+fn link_report(loaded: &Loaded, root: &Path, error: &LinkError, output: &Output<'_>) -> u8 {
+    let (code, exit_code) = link_failure(error);
+    root_report(loaded, root, &Diagnostic::build_failed(code, FileId(0), error), output);
+    exit_code
 }
 
 /// Writes the one error of a build that failed past the program's checks, at the root file's start, R-380.
@@ -1298,8 +1393,6 @@ impl<'console> Output<'console> {
 
 #[cfg(test)]
 mod tests {
-    use backend::ir::Module;
-
     use super::*;
 
     #[test]

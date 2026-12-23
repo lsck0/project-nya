@@ -249,6 +249,9 @@ pub enum Code {
     NeedsTooLong = 43,
     /// Two scopes or declarations of one stable symbol, R-025.
     SymbolTaken = 44,
+    /// A C function two `@c_import` declarations give different signatures, both called, on a target whose objects type
+    /// each import, R-057.
+    ImportSignatures = 45,
 }
 
 /// The digits every code is written with, R-145.
@@ -305,6 +308,7 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::TypeUnstated, summary: "type not stated" },
     CodeEntry { code: Code::NeedsTooLong, summary: "too many values or types needed in a row" },
     CodeEntry { code: Code::SymbolTaken, summary: "two declarations of one symbol" },
+    CodeEntry { code: Code::ImportSignatures, summary: "two signatures of one C function" },
 ];
 
 impl Code {

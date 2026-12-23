@@ -7741,3 +7741,23 @@ confirmed it. Requirement ids point to where the rule lives now.
   database's repair stand together. 13,161,913 was measured before that merge, on the checker without the language's new
   forms, so it no longer said what the stage costs. The new budget stays under the 14,832,266 that held before both. No
   other budget changes with it.
+- 2026-12-23, P1a's targets, decided by the agent under the principles of R-012, R-294, R-337, R-348 and R-378: the
+  target table is `TARGETS` in `crates/backend/src/codegen_llvm.rs`, one row per pair of R-012 but the three of `none`,
+  COMPILER_SPEC, Backends, linking and targets, and a row holds everything a link of its objects reads, so the archives
+  of R-403 and the link of P8 add no second table. `-target` lands with the pairs of R-012, any other word a usage error
+  naming them all, and `-mode debug` with it; a word of either whose phase has not landed, a `none` pair among them,
+  reports that phase. A build for a row other than the host's writes its objects to `out/cache/<target>/`, so no target
+  overwrites another's, then reports the link as P8's. FastISel's fallbacks are counted from LLVM's own
+  `-fast-isel-report-on-fallback` remarks, through the context's diagnostic handler, which also turns an error LLVM
+  reports there into the module's `CodegenError`, since LLVM's default handler ends the process; a `musttail` block's
+  and `x86_64-windows`' argument lowerings count apart. `codegen.functions` counts C's `main`, whose arguments
+  `x86_64-windows` lowers like any function's. On `wasm64` the facade gives FastISel only forms it selects, narrow
+  arithmetic at 32 bits, overflow checks without an intrinsic, a copy at `-O0` by words and a trap as inline assembly,
+  and the relocation mode is static, clang's own there. A `wasm64` import has one signature, so two `@c_import`
+  declarations of one C function whose signatures differ, each called somewhere in the program, are one error, `N0045`,
+  before code generation, exit 1, both declarations labelled, in one file or two. Its number is the first no other
+  change holds. `cargo xtask structure` finds `inkwell` and `llvm_sys` in tokens, macro bodies included, and in each
+  crate's dependencies, a renamed one included. Rejected: matching the emitted IR for shapes FastISel refuses (a second
+  list to keep true at each LLVM release), LLVM's `unreachable` alone as the trap, setting `wasm64`'s fallbacks apart as
+  Windows' are (each has a form that selects), and passing the parameters past the registers in a stack slot of the
+  caller (LLVM passes them well in `release`, and `debug` and `release` would call differently).

@@ -1166,7 +1166,11 @@ the dynamic loader's relocations, which a static link removes; initializing 4 ta
 Each module gets its TargetMachine's data layout before lowering, or loads take the default layout's alignments.
 `riscv64` is RV64GC, features `+m,+a,+f,+d,+c`, with the `lp64d` ABI, set on the TargetMachine and as the module flag
 `target-abi`; the `generic` CPU alone is soft-float RV64I. LLVM, clang and lld 23.1.7 build objects for every triple of
-R-012.
+R-012. The target table, `TARGETS` in `crates/backend/src/codegen_llvm.rs`, holds one row per pair but the three of
+`none`, P5's: its name, its triple, `<arch>-unknown-linux-gnu`, `<arch>-unknown-linux-android`, `<arch>-w64-windows-gnu`
+or `wasm64-unknown-unknown`, its object format and lld driver, the directory of its shipped archives, `<arch>-linux-glibc`
+on Linux and the pair's name elsewhere, how a system library is written on the command line and the flags that collect
+unreached sections. A build for a row other than the host's writes its objects to `out/cache/<target>/`.
 
 Ahead of time, a debug or dev job lowers one file's function instances into one LLVM module and runs `-O0` with fast
 instruction selection, or `-O1`: FastISel on `x86_64`, `aarch64` and `wasm64`, SelectionDAG on `riscv64`, GlobalISel
@@ -1235,28 +1239,37 @@ its byte, combined with others on the way by `and`, `or`, `xor` and `select` whe
 a `b1` read from memory keeps its low bit. A nya prototype takes and returns an 8- or 16-bit class as `i32`, widened by
 its sign at the call or the return and truncated on the other side, since FastISel lowers no narrower parameter on
 `x86_64` and no narrower result on `aarch64`. On `aarch64`, whose FastISel takes the overflow intrinsics and divisions
-at `i32` and `i64` alone, narrow checked arithmetic and division run at `i32`, a result that truncation changes being
-the overflow. A shift's count is masked to the width after its trap check, since `aarch64`'s FastISel takes no constant
-count at or past the width, even in a block no run reaches.
+at `i32` and `i64` alone, and on `wasm64`, narrow checked arithmetic and division run at `i32`, a result that truncation
+changes being the overflow. `wasm64`'s FastISel selects no arithmetic under 32 bits and no intrinsic, so there the
+facade runs every narrower scalar operation at `i32`, checks overflow by plain arithmetic and a compare, a product by
+its high half from the products of its halves, copies memory at `-O0` by loads and stores of its words, in a loop past
+16 of them, and traps by the instruction `unreachable` as inline assembly, which no pass removes as it may LLVM's own
+`unreachable`; its code is not position-independent, that mode being dynamic linking's there and reaching each address
+through imported globals. A shift's count is masked to the width after its trap check, since `aarch64`'s FastISel takes
+no constant count at or past the width, even in a block no run reaches.
 `every_scalar_row_selects_through_fastisel_without_a_fallback` runs every row over every class of 64 bits or fewer it
-takes, the rows and `f16` listed below apart, through `llc`, with no fallback on either architecture,
-`every_float_conversion_falls_back_only_where_the_spec_says` holds the table below exactly, and
-`generated_ir_falls_back_only_on_the_listed_shapes` holds generated IR to the shapes listed.
+takes, the rows and `f16` listed below apart, through `llc`, with no fallback on any of the three architectures,
+`every_float_conversion_falls_back_only_where_the_spec_says` holds each conversion to the table below,
+`scalar_float_rows_fall_back_on_the_listed_instructions_alone` holds every scalar float and conversion row to the exact
+list of the instructions each architecture refuses, and `generated_ir_falls_back_only_on_the_listed_shapes` holds
+generated IR to the shapes listed.
 
-Four shapes this lowering emits still fall back, measured 2026-12-23 with the devenv's `llc` 23.1.7 at `-O0`: a function
+Two shapes of integer code still fall back, measured 2026-12-23 with the devenv's `llc` 23.1.7 at `-O0`: a function
 on `x86_64` whose integer and pointer parameters, the context and the result address among them, pass six, and one on
 `aarch64` whose pass eight, for its argument lowering; every row over a 128-bit class, its parameters, results, loads,
-stores, arithmetic and compares, the branch on such a compare and a jump passing one to a block, on every architecture;
-and on `wasm64` every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic. Whether they are counted apart
-or lowered another way is a question for the designer in `TODO.md`; until then they count as R-294 says.
+stores, arithmetic and compares, the branch on such a compare and a jump passing one to a block, on every architecture.
+Whether R-294 allows them and counts them apart is a question for the designer in `TODO.md`; until then they count as
+R-294 says.
 
-The rows of P3 and P9 add five shapes to that question, measured the same way, `wasm64` with nya's own features:
+The rows of P3 and P9 add six shapes to that question, measured the same way, `wasm64` with nya's own features:
 
 - A vector's rows and the branch on its lanes' mask, on every architecture. `x86_64` alone selects some, over 128 bits:
   a load, a store, a wrapping add, a wrapping subtract, a bitwise operator, float arithmetic and a wrapping multiply of
   16-bit lanes; another multiply, a compare and every other width measured fall back there too.
 - Every row over an `f16`, a move included, on every architecture.
-- A call of `llvm.fma`, on every architecture.
+- The fused multiply-add: on `aarch64` the call of `llvm.fma`; the other two compute it in the module's own function on
+  128 bits, whose rows fall back as above.
+- The ordered `!=` of two `f64`, on `wasm64` alone.
 - Atomics. On `x86_64` every one and `fence`. On `aarch64` every load, `fence`, an `atomic_rmw` and a compare exchange
   of 8 or 16 bits and a compare exchange of a `ptr`; every store and the others of 32 and 64 bits are selected. On
   `wasm64` every compare exchange and an 8- or 16-bit `atomic_rmw` that adds, subtracts or is bitwise; with the
@@ -1272,7 +1285,8 @@ The rows of P3 and P9 add five shapes to that question, measured the same way, `
 Every conversion of 64 bits or fewer the table leaves out is selected: `s32` and `s64` on `x86_64` and `wasm64`, a float
 to a 32- or 64-bit integer on `aarch64`.
 
-The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits,
+The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits, C's `main`
+included,
 `codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and `codegen.fastisel_fallbacks_apart`,
 those reported apart, Windows' argument lowering and the `musttail` blocks of tail calls. Beside its row's dump, it
 prints `-compiler_dump llvm`: one `dump` event per LLVM module it hands to LLVM's pass manager or to ORC, before any
@@ -1852,7 +1866,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `parse_differential`         | generated and mutated source  | hand parser and tree-sitter accept alike     |
 | `check`                      | mutated source and generated program structure | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; every span lies inside the file it names and an edit comes with a help, R-140; from week 4 a success is also lowered, LLVM's verifier accepts every module, and each gives one object, a split one an object per part |
 | `query`                      | bytes                         | the queries of R-340 at every place: each span lies in its file, a name's use is among its declaration's references |
-| `codegen`                    | generated IR of the opcode table's rows, seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module or per part of a split one, never panic |
+| `codegen`                    | generated IR of the opcode table's rows for a row of the target table, both seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module or per part of a split one, never panic |
 | `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |
 | `serialize_constant`         | graphs with cycles, interior pointers, padding, every scalar | read-only data round trips, byte-equal across 1 and 8 threads |
 | `canonical_encoding`         | a value graph and a relabelled copy | both encode equally, R-289             |

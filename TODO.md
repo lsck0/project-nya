@@ -162,7 +162,8 @@ corpus waits for the question on where its table is printed, Questions.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
-  Open around it: FastISel fallbacks counted, R-294; the trap kind reaching the crash handler, R-158.
+  Open around it: the trap kind reaching the crash handler, R-158; `-mode dev`, R-002's `-O1`, which reports `not
+  supported yet: P1a`.
 - The backend's aggregate arguments, `crates/backend`. `call_write` copies every aggregate a call passes; a `load`'s or
   call's result no later instruction uses already lies in a slot of its own, which the callee may write, so that copy can
   go. `IrFunction::frame_bytes` counts one slot for each aggregate a `tail_call` passes, where codegen gives one only to a
@@ -1429,32 +1430,39 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 - 2026-12-23, a pointer to a three-lane field with another field in its tail, R-045 and R-092. A store of three lanes
   writes a zero fourth lane, R-045, and `@gpu.layout` may put a scalar there, R-092. A store that names the field keeps
   the scalar, `IrFunction::shares_tail`. A function that takes `&mut settings.position` as a `*mut f32x3` cannot tell
-  and writes the zero over the scalar. Options: (a) the address of such a field is an error at the `&`, with the advice
-  to copy the vector out and assign it back; (b) no store writes the fourth lane, which leaves unset bytes in a struct
-  R-045 calls `Plain`. Recommendation: (a).
+  and writes the zero over the scalar, and neither can a store through such a pointer kept in memory or passed to
+  another block of the same function. Options: (a) a `&mut` of such a field is an error, with the advice to copy the
+  vector out and assign it back, the implicit one of a `*mut T` receiver among them, as R-185 already refuses a lane or
+  a matrix column there, while `&` stays; (b) no store writes the fourth lane, which leaves unset bytes in a struct
+  R-045 calls `Plain`. Recommendation: (a). Either way R-045's zero "on every store" needs the exception of R-092's
+  layouts in its text, with a dated decision.
 - 2026-12-23, R-294 against FastISel's own limits. R-294 has the lowering emit only what fast instruction selection
-  handles, names `x86_64`, `aarch64` and `wasm64`, calls every fallback in `debug` a performance bug and exempts Windows
-  alone. The devenv's `llc` 23.1.7 at `-O0` still falls back on four shapes the lowering emits: more than six integer
-  and pointer parameters on `x86_64`, the context and an aggregate's result address among them, so a nya function of six
-  parameters, and more than eight on `aarch64`; every row over a 128-bit class, its parameters, results, loads, stores,
-  arithmetic and compares, the branch on such a compare and a jump passing one to a block, on all three; and on `wasm64`
-  every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic, so nearly every function there. The rows of P3
-  and P9 add shapes, COMPILER_SPEC lists each as measured: on every architecture a vector, but for some 128-bit rows on
-  `x86_64`, an `f16` and `llvm.fma`; of the atomics, all on `x86_64`, the loads, `fence`, the 8- and 16-bit exchanges
-  and the compare exchange of a `ptr` on `aarch64`, and on `wasm64` the compare exchanges and most 8- and 16-bit
-  `atomic_rmw`. Conversions between `f32` or `f64` and an integer: on `x86_64` and `wasm64`, both ways, every one of
-  `s8`, `s16`, `u8`, `u16`, `u32` and `u64`, while `s32` and `s64` are selected; on `aarch64` only a float to `s8`,
-  `s16`, `u8` or `u16`, every integer to a float being selected; between `f32` and `f64` only on `wasm64`. The 8- and
-  16-bit ones could go through `s32` and `u32` through `s64`, which every architecture selects; `u64` has no wider
-  signed form, and the other shapes no other form that is selected everywhere. Options: (a) R-294 counts these apart, as
-  it does Windows' argument lowering and `musttail` blocks, each shape named, and the bug count keeps every other
-  fallback at zero on `x86_64` and `aarch64`; (b) the arguments past the registers pass through a block of the caller's
-  stack and a 128-bit value as two `i64`, which clears both on `x86_64` and `aarch64`, but a tail call's arguments would
-  lie in the frame R-390's `musttail` drops, so no such function could be tail called, and `wasm64` still needs its own
-  checked arithmetic; (c) `wasm64` moves to SelectionDAG beside `riscv64`, with (a) for the rest. Recommendation: (a),
-  with (b)'s 128-bit half and (c) decided on `benches/compile_cold`'s numbers at P4; it changes R-294's text, so it
-  waits. Until then the lowering stays as it is.
+  handles and calls every fallback in `debug` a performance bug, Windows' argument lowering and `musttail` blocks apart.
+  `wasm64` no longer falls back on integers of 64 bits or fewer. What does, with LLVM 23.1.7 at `-O0`: the argument
+  lowering of a function whose integer and pointer parameters, the context and a result address among them, pass 6 on
+  `x86_64` or 8 on `aarch64`; every row over a 128-bit class; the scalar float instructions COMPILER_SPEC lists per
+  architecture, of which every conversion from or to an integer but the 64-bit unsigned ones could run at a wider signed
+  integer that FastISel selects; and vectors, `f16` and atomics, but for the few of COMPILER_SPEC's list that FastISel
+  selects. The parameters, measured with `llc` on `x86_64` over 4000 functions that sum their `u64` parameters, in thousands
+  of instructions per function, against the same function taking the ones past the registers from a stack slot of its
+  caller, which does not fall back:
 
+  | `u64` parameters | definition, falling back | from a slot | per call, on the stack | to a slot |
+  |------------------|--------------------------|-------------|------------------------|-----------|
+  | 7                | 338                      | 291         | 90                     | 102       |
+  | 8                | 376                      | 298         | 97                     | 109       |
+  | 10               | 495                      | 366         | 110                    | 124       |
+  | 12               | 635                      | 436         | 124                    | 140       |
+
+  A function of 5, which does not fall back, takes 215. A call never falls back. The times, 5 to 25 us more per
+  definition, were taken on a busy machine and wait for a quiet run. Of the 14209 functions of `std/` and `engine/` over
+  every branch, 493 take more than 6 such registers today, 258 in `std/` and 235 in `engine/`; 169 have more than 6
+  integer parameters of their own with a slice counted as two, 87 and 82. Their fallbacks together are about 29 million
+  instructions, under 1% of generating all 14209 even at the 215 thousand of the smallest above. Options: (a) R-294's
+  text allows these fallbacks, each shape named, and counts them apart, every other staying a bug at zero; (b) the slot,
+  which each call pays for, makes `debug` and `release` call differently and contradicts P1a's frozen
+  `r315_nya_calls_keep_every_argument_beside_the_context_and_c_calls_take_none`; (c) a 128-bit value as two `i64` for
+  that class alone. Recommendation: (a); it changes R-294's text, so it waits, and until then they count as bugs.
 
 ## Last stop
 

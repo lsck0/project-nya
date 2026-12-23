@@ -559,9 +559,9 @@ fn not_supported_text_goes_to_stderr_naming_the_command() {
     assert!(console.output().is_empty(), "short output prints no line for an empty summary");
 }
 
-/// A job's panic at a probe, in the loader's jobs, codegen's and the formatter's, is one crash at any thread count: exit 4, one
-/// report holding the panic's location, the faulted probe open under its command's and each source read, and the replay
-/// line.
+/// A job's panic at a probe, in the loader's jobs, codegen's and the formatter's, is one crash at any thread count:
+/// exit 4, one report holding the panic's location, the faulted probe open under its command's and each source read,
+/// and the replay line.
 #[test]
 fn compiler_fault_in_a_job_writes_its_report_at_any_thread_count() {
     let cases = [
@@ -1149,6 +1149,75 @@ fn build_and_run_of_a_root_without_main_report_one_counted_error() {
             String::from_utf8_lossy(&console.error())
         );
         assert!(!platform.files.exists(Path::new(EXECUTABLE_SIMULATED_PATH)), "no executable is written");
+    }
+}
+
+/// Two signatures of one C function that a program calls are its mistake on a target whose objects type each import:
+/// one coded error with both declarations labelled, in one file and across two, R-057, R-140, R-337. An import no call
+/// reaches is in no object, and a native target takes each call as it stands.
+#[test]
+fn two_signatures_of_one_c_function_are_one_error_on_wasm64_alone() {
+    const HELPER_PATH: &str = "/project/helper.nl";
+    let import = |name: &str, count: &str| {
+        format!(
+            "@c_import(.{{ symbol = \"write\" }}) const {name}: fn(descriptor: s32, bytes: *u8, count: {count}) -> s64;\n"
+        )
+    };
+    let (long, short) = (import("write", "u64"), import("write_short", "u32"));
+    let calls = "    let first := write(1, \"a\", 1);\n    let second := write_short(1, \"b\", 1);\n";
+    let one_file = format!("scope main;\n\n{long}{short}\nconst main := fn() {{\n{calls}}};\n");
+    let in_body = format!("scope main;\n\n{long}\nconst main := fn() {{\n    {short}{calls}}};\n");
+    let uncalled =
+        format!("scope main;\n\n{long}{short}\nconst main := fn() {{\n    let first := write(1, \"a\", 1);\n}};\n");
+    let two_files = format!(
+        "scope main;\n\nconst helper := scope \"helper\";\n{long}\nconst main := fn() {{\n    let first := \
+         write(1, \"a\", 1);\n    helper.say();\n}};\n"
+    );
+    let helper = format!(
+        "scope helper;\n\n{short}\npub const say := fn() {{\n    let second := write_short(1, \"b\", 1);\n}};\n"
+    );
+    let labelled = |path: &str, line: u64, primary: bool| (path.to_owned(), line, primary);
+    let cases = [
+        ("wasm64-web", &one_file, Some([labelled(SOURCE_PATH, 4, true), labelled(SOURCE_PATH, 3, false)])),
+        ("wasm64-web", &two_files, Some([labelled(SOURCE_PATH, 4, true), labelled(HELPER_PATH, 3, false)])),
+        ("wasm64-web", &in_body, Some([labelled(SOURCE_PATH, 6, true), labelled(SOURCE_PATH, 3, false)])),
+        ("wasm64-web", &uncalled, None),
+        ("riscv64-linux", &one_file, None),
+        ("riscv64-linux", &two_files, None),
+    ];
+    for (target, source, expected) in cases {
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        for (path, text) in [(SOURCE_PATH, source), (HELPER_PATH, &helper)] {
+            platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+        }
+        let line = ["build", SOURCE_PATH, "-target", target, "-format", "json"];
+        let code = cli::run(&arguments(&line), &platform);
+        let events = json_run_check(&line, code, &console);
+        let diagnostics: Vec<&serde_json::Value> =
+            events.iter().filter(|event| event["event"] == "diagnostic").collect();
+        let object = Path::new("/project/out/cache").join(target).join("main.o");
+        let Some(expected) = expected else {
+            assert!(diagnostics.is_empty(), "{target}: {diagnostics:?}");
+            assert!(platform.files.exists(&object), "{target}: the program generates its objects");
+            continue;
+        };
+        assert_eq!(code, EXIT_PROGRAM, "a wrong program, not a failing environment");
+        assert_eq!(diagnostics.len(), 1, "one diagnostic: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["code"], "N0045");
+        assert!(diagnostics[0]["message"].as_str().is_some_and(|message| message.contains("`write`")));
+        let spans: Vec<_> = diagnostics[0]["spans"]
+            .as_array()
+            .expect("spans")
+            .iter()
+            .map(|span| {
+                let file = span["file"].as_str().expect("a file").to_owned();
+                (file, span["line"].as_u64().expect("a line"), span["primary"] == true)
+            })
+            .collect();
+        assert_eq!(spans, expected, "both declarations are labelled");
+        assert_eq!(events.last().expect("a summary")["counts"]["errors"], 1);
+        assert!(!platform.files.exists(&object), "no object is written");
     }
 }
 

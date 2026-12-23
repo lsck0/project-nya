@@ -1,7 +1,7 @@
 //! The lowering's input: one function's checked body with its types resolved to shapes and layouts, flat arrays the
 //! lowering reads and nothing else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, path_named, type_symbol};
@@ -329,4 +329,33 @@ impl Shapes<'_> {
             _ => Conversion::Same,
         }
     }
+}
+
+/// The pairs of `@c_import` declarations the program calls that give one C function two signatures as machine code
+/// types them, each number's width and kind and each pointer: the first of the function in the order of
+/// `declarations`, the program's, and, after it, every one that differs from it.
+pub(crate) fn c_imports_clashing(db: Db<'_>, declarations: &[Declaration]) -> Vec<(Declaration, Declaration)> {
+    let called: BTreeSet<u32> = declarations
+        .iter()
+        .flat_map(|&declaration| queries::body_check(db, declaration).callees.clone())
+        .map(declaration_index)
+        .collect();
+    let register = |written: &Type| {
+        let address = written.is_pointer(db) || written.as_function(db).is_some();
+        (address, written.as_scalar().map(|scalar| (scalar.is_float(), scalar.bits())))
+    };
+    let mut first_of = BTreeMap::new();
+    let mut clashing = Vec::new();
+    for &declaration in declarations.iter().filter(|declaration| called.contains(&declaration_index(**declaration))) {
+        let signature = queries::declaration_signature(db, declaration);
+        let Some(function) = signature.function() else { continue };
+        let Implementation::CImport { symbol, .. } = &function.implementation else { continue };
+        let registers: Vec<_> = function.parameters.iter().chain([&function.result]).map(register).collect();
+        let (first, first_registers) =
+            first_of.entry(name_text(db, *symbol)).or_insert_with(|| (declaration, registers.clone()));
+        if *first_registers != registers {
+            clashing.push((*first, declaration));
+        }
+    }
+    clashing
 }

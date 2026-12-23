@@ -47,7 +47,7 @@ mod types;
 
 pub(crate) use dump::declaration_item;
 pub use input::{AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, function_symbol};
-pub(crate) use input::{function_input_build, name_last, written_as};
+pub(crate) use input::{c_imports_clashing, function_input_build, name_last, written_as};
 pub(crate) use names::{Found, alias_target_build, function_duplicated};
 pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};

@@ -10,6 +10,7 @@ use std::process::{Command, ExitCode};
 // A dependency only so `Cargo.lock` pins the runner `bench` builds into the target directory.
 use gungraun_runner as _;
 use harness::sim::{Platform, wall_time_clause_runs};
+use proc_macro2::{TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
@@ -858,6 +859,53 @@ fn version_is_exact(version: &str) -> bool {
     parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The one crate that may name LLVM's crates, so an LLVM upgrade edits it alone, COMPILER_SPEC, Source layout.
+const LLVM_CRATE_DIRECTORY: &str = "crates/nya_native/";
+const LLVM_CRATES: &[&str] = &["inkwell", "llvm_sys"];
+
+fn llvm_crate(name: &str) -> bool {
+    LLVM_CRATES.contains(&name.replace('-', "_").as_str())
+}
+
+/// The lines of `tokens` naming an LLVM crate, macro bodies included, comments and string literals not.
+fn llvm_lines_collect(tokens: TokenStream, lines: &mut Vec<usize>) {
+    for token in tokens {
+        match token {
+            TokenTree::Ident(name) if llvm_crate(&name.to_string()) => lines.push(name.span().start().line),
+            TokenTree::Group(group) => llvm_lines_collect(group.stream(), lines),
+            _ => {}
+        }
+    }
+}
+
+fn llvm_names_check(path: &str, failures: &mut Failures) {
+    if path.starts_with(LLVM_CRATE_DIRECTORY) {
+        return;
+    }
+    let tokens = fs::read_to_string(path)
+        .map_err(|error| error.to_string())
+        .and_then(|text| text.parse::<TokenStream>().map_err(|error| format!("does not lex: {error}")));
+    let mut lines = Vec::new();
+    match tokens {
+        Ok(tokens) => llvm_lines_collect(tokens, &mut lines),
+        Err(reason) => return failures.push("structure", path, reason),
+    }
+    lines.dedup();
+    for line in lines {
+        failures.push("structure", format!("{path}:{line}"), "names an LLVM crate outside crates/nya_native");
+    }
+}
+
+/// The dependencies of `table` on an LLVM crate, by its name or under another through `package`.
+fn llvm_dependencies(table: &toml::Table) -> impl Iterator<Item = &str> {
+    table
+        .iter()
+        .filter(|(name, dependency)| {
+            llvm_crate(name) || dependency.get("package").and_then(toml::Value::as_str).is_some_and(llvm_crate)
+        })
+        .map(|(name, _)| name.as_str())
+}
+
 fn dependency_table_check(path: &str, table: &toml::Table, failures: &mut Failures) {
     for (name, dependency) in table {
         let exact = match dependency {
@@ -881,18 +929,31 @@ fn manifest_check(path: &str, failures: &mut Failures) {
         Ok(manifest) => manifest,
         Err(manifest_failures) => return failures.lines.extend(manifest_failures.lines),
     };
+    manifest_dependencies_check(path, &manifest, failures);
+}
+
+fn manifest_dependencies_check(path: &str, manifest: &toml::Table, failures: &mut Failures) {
     let workspace = manifest.get("workspace").and_then(toml::Value::as_table);
     let targets = manifest.get("target").and_then(toml::Value::as_table).into_iter().flat_map(toml::Table::values);
-    let owners = [Some(&manifest), workspace].into_iter().flatten().chain(targets.filter_map(toml::Value::as_table));
+    let owners = [Some(manifest), workspace].into_iter().flatten().chain(targets.filter_map(toml::Value::as_table));
     for owner in owners {
+        let pins = workspace.is_some_and(|workspace| std::ptr::eq(owner, workspace));
         for table in DEPENDENCY_TABLES.iter().filter_map(|key| owner.get(*key).and_then(toml::Value::as_table)) {
             dependency_table_check(path, table, failures);
+            if !path.starts_with(LLVM_CRATE_DIRECTORY) {
+                // The workspace's table only pins a version, but a name it gives an LLVM crate would hide that crate
+                // from the check of each `workspace = true` entry and source.
+                for name in llvm_dependencies(table).filter(|name| !pins || !llvm_crate(name)) {
+                    failures.push("structure", path, format!("depends on {name}, an LLVM crate of crates/nya_native"));
+                }
+            }
         }
     }
 }
 
 /// `structure` fails a source of `crates/` without its `tests/<crate>/<part>.rs`, an `allow` of a disallowed list
-/// outside the exempt files, and a dependency of any `Cargo.toml` without an exact `=` version.
+/// outside the exempt files, a source or `Cargo.toml` naming an LLVM crate outside `crates/nya_native`, and a
+/// dependency of any `Cargo.toml` without an exact `=` version.
 fn structure_run(arguments: &[String]) -> Result<(), Failures> {
     if let Some(argument) = arguments.first() {
         return Err(Failures::one("xtask", "structure", format!("unknown argument {argument}")));
@@ -905,6 +966,7 @@ fn structure_run(arguments: &[String]) -> Result<(), Failures> {
         if path.ends_with(".rs") {
             test_mirror_check(&path, &mut failures);
             disallowed_allow_check(&path, &mut failures);
+            llvm_names_check(&path, &mut failures);
         } else if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
             manifest_check(&path, &mut failures);
         }
@@ -1288,6 +1350,41 @@ mod tests {
         assert_eq!(lines, Ok(vec![3]));
         assert_eq!(disallowed_allow_lines("#![allow(dead_code)]\nfn kept() {}\n"), Ok(Vec::new()));
         assert!(disallowed_allow_lines("fn broken(").is_err());
+    }
+
+    #[test]
+    fn llvm_lines_collect_finds_names_in_code_and_macros_only() {
+        let text =
+            "// inkwell\nuse inkwell::context;\nconst A: &str = \"llvm_sys\";\nfn f() {\n    call!(llvm_sys::x);\n}\n";
+        let mut lines = Vec::new();
+        llvm_lines_collect(text.parse().expect("the source lexes"), &mut lines);
+        assert_eq!(lines, [2, 5]);
+    }
+
+    #[test]
+    fn manifest_dependencies_check_leaves_llvm_to_nya_native_and_the_workspace_pin() {
+        let depends = "[dependencies]\nllvm-sys = \"=1.0.0\"\n";
+        let target = "[target.x86_64-unknown-linux-gnu.dev-dependencies]\ninkwell = \"=1.0.0\"\n";
+        for (path, text, count) in [
+            ("Cargo.toml", "[workspace.dependencies]\ninkwell = \"=1.0.0\"\n", 0),
+            ("Cargo.toml", "[workspace.dependencies]\nengine = { package = \"inkwell\", version = \"=1.0.0\" }\n", 1),
+            ("Cargo.toml", depends, 1),
+            ("crates/nya_native/Cargo.toml", depends, 0),
+            ("crates/backend/Cargo.toml", depends, 1),
+            ("crates/backend/Cargo.toml", target, 1),
+        ] {
+            let mut failures = Failures::default();
+            manifest_dependencies_check(path, &text.parse().expect("the manifest parses"), &mut failures);
+            assert_eq!(failures.lines.len(), count, "{path}: {text}: {:?}", failures.lines);
+        }
+    }
+
+    #[test]
+    fn llvm_dependencies_sees_through_a_rename() {
+        let table: toml::Table = "llvm-sys = \"=1.0.0\"\nsyn = \"=1.0.0\"\nengine = { package = \"inkwell\" }\n"
+            .parse()
+            .expect("the table parses");
+        assert_eq!(llvm_dependencies(&table).collect::<Vec<_>>(), ["engine", "llvm-sys"]);
     }
 
     #[test]

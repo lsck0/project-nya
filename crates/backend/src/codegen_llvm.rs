@@ -10,8 +10,9 @@
 //! The IR is shaped for FastISel, R-294: a `switch`, which it selects none of, is a search over its sorted values in
 //! compares and branches, a `b1` is a byte holding 0 or 1, an `i1` lives only between a compare and its branch or its
 //! byte, combined with others by `and`, `or`, `xor` and `select` on the way, a nya prototype takes and returns an 8- or
-//! 16-bit class as `i32`, and narrow checked arithmetic and division run at `i32` on `aarch64`. No `nsw`, `nuw`,
-//! `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail` but a `tail_call`, R-390.
+//! 16-bit class as `i32`, and narrow checked arithmetic and division run at `i32` on `aarch64` and `wasm64`. No `nsw`,
+//! `nuw`, `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail` but a `tail_call`,
+//! R-390.
 //!
 //! A vector is one LLVM vector, an argument too, and its row traps when any lane does. In memory its lanes lie in
 //! order, a `b1` as a byte and a third lane followed by a zero one, R-045, unless another field stands there, R-092; as
@@ -27,9 +28,9 @@ use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use nya_native::{
-    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, EmitOptions, Extension, FloatCompare, FloatOperation,
-    FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Optimization, Ordering, OverflowOperation,
-    Predicate, TargetOptions, ValueId, ValueType,
+    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, EmitOptions, Extension, Fallbacks, FloatCompare,
+    FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Optimization, Ordering,
+    OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
 
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
@@ -40,6 +41,98 @@ use crate::ir::{
 
 /// The most functions one LLVM module holds, COMPILER_SPEC, Backends, linking and targets.
 pub const MODULE_FUNCTIONS_MAX: usize = 100;
+
+/// The container of a target's objects and executables.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ObjectFormat {
+    Elf,
+    Coff,
+    Wasm,
+}
+
+/// The command line lld reads for a target, R-011: its ELF, MinGW or WebAssembly driver.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkerFlavor {
+    Gnu,
+    MinGw,
+    Wasm,
+}
+
+/// One row of the target table, R-012: the pair `-target` names, the LLVM triple its objects are generated for and what
+/// the link of those objects reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Target {
+    pub name: &'static str,
+    pub triple: &'static str,
+    pub object_format: ObjectFormat,
+    pub linker_flavor: LinkerFlavor,
+    /// The directory of the row's shipped C archives under the toolchain's `archives/`, R-403.
+    pub archives_directory: &'static str,
+    /// What stands before and after a system library's name on the linker's command line.
+    pub system_library: [&'static str; 2],
+    /// The linker's flags that drop each section no kept one reaches, R-403.
+    pub section_collection: &'static [&'static str],
+}
+
+const fn elf(name: &'static str, triple: &'static str, archives_directory: &'static str) -> Target {
+    Target {
+        name,
+        triple,
+        object_format: ObjectFormat::Elf,
+        linker_flavor: LinkerFlavor::Gnu,
+        archives_directory,
+        system_library: ["-l", ""],
+        section_collection: &["--gc-sections"],
+    }
+}
+
+const fn windows(name: &'static str, triple: &'static str, archives_directory: &'static str) -> Target {
+    Target {
+        object_format: ObjectFormat::Coff,
+        linker_flavor: LinkerFlavor::MinGw,
+        ..elf(name, triple, archives_directory)
+    }
+}
+
+/// The target table: every pair R-012 builds a single file for, in its order; the three `none` rows join at P5. Linux
+/// is glibc's triple while the system `cc` links the host, P8, and Windows mingw-w64's, whose headers `nya` ships,
+/// R-013.
+pub const TARGETS: &[Target] = &[
+    elf("x86_64-linux", "x86_64-unknown-linux-gnu", "x86_64-linux-glibc"),
+    elf("aarch64-linux", "aarch64-unknown-linux-gnu", "aarch64-linux-glibc"),
+    elf("riscv64-linux", "riscv64-unknown-linux-gnu", "riscv64-linux-glibc"),
+    elf("aarch64-android", "aarch64-unknown-linux-android", "aarch64-android"),
+    elf("x86_64-android", "x86_64-unknown-linux-android", "x86_64-android"),
+    elf("riscv64-android", "riscv64-unknown-linux-android", "riscv64-android"),
+    windows("x86_64-windows", "x86_64-w64-windows-gnu", "x86_64-windows"),
+    windows("aarch64-windows", "aarch64-w64-windows-gnu", "aarch64-windows"),
+    Target {
+        object_format: ObjectFormat::Wasm,
+        linker_flavor: LinkerFlavor::Wasm,
+        ..elf("wasm64-web", "wasm64-unknown-unknown", "wasm64-web")
+    },
+];
+
+impl Target {
+    /// The row `-target` names.
+    pub fn find(name: &str) -> Option<&'static Self> {
+        TARGETS.iter().find(|target| target.name == name)
+    }
+
+    /// The row of the machine `nya` runs on, `None` on a host R-012 has no target for.
+    pub fn host() -> Option<&'static Self> {
+        Self::find(&format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS))
+    }
+
+    pub fn options(&self) -> TargetOptions {
+        TargetOptions { triple: self.triple.to_owned() }
+    }
+
+    /// Whether an object types each C function it imports, so the program calls one by one signature alone.
+    pub fn imports_are_typed(&self) -> bool {
+        self.object_format == ObjectFormat::Wasm
+    }
+}
 
 /// What every module of one build is generated with.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -247,6 +340,11 @@ impl ModulePart {
     fn functions(&self) -> &[u32] {
         self.module.order.get(self.start as usize..self.end as usize).unwrap_or_default()
     }
+
+    /// The module's entry when this part holds it, and C's `main` beside it.
+    fn entry(&self) -> Option<u32> {
+        self.module.module.entry.filter(|entry| self.functions().contains(entry))
+    }
 }
 
 /// Splits a module into parts of at most `MODULE_FUNCTIONS_MAX` functions in symbol order; a module that fits is one
@@ -273,7 +371,8 @@ fn module_parts(module: Arc<OrderedModule>) -> Vec<ModulePart> {
 
 /// Generates every module, one job of `jobs::map` per LLVM module, and returns their objects in the order of
 /// `modules` and, within a split module, of its parts. Each module is verified and ordered once, one job per module,
-/// before its parts are generated; a module the verifier rejects is one error in place of its parts.
+/// before its parts are generated; a module the verifier rejects is one error in place of its parts. The stage's
+/// counters are recorded once, over every part that generated, zero included.
 pub fn modules_generate(
     executor: &dyn Executor,
     modules: Vec<Arc<Module>>,
@@ -300,12 +399,14 @@ pub fn modules_generate(
     let part_names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
     let options = options.clone();
     let work = Arc::new(move |part: ModulePart| part_generate(&part, &options));
+    let mut counts = Counts::default();
     for ((result, module), slot) in map(executor, parts, work).into_iter().zip(part_names).zip(part_slots) {
         results[slot] = Some(match result {
-            Ok(object) => object,
+            Ok(generated) => generated.map(|generated| counts.add(generated)),
             Err(record) => Err(CodegenError::crashed(&module, record)),
         });
     }
+    counts.record();
     results.into_iter().flatten().collect()
 }
 
@@ -313,7 +414,46 @@ pub fn modules_generate(
 pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result<Object, CodegenError> {
     let ordered = Arc::new(OrderedModule::new(module.clone())?);
     let end = ordered.order.len() as u32;
-    part_generate(&ModulePart { module: ordered, name: module.name.clone(), start: 0, end }, options)
+    let generated = part_generate(&ModulePart { module: ordered, name: module.name.clone(), start: 0, end }, options)?;
+    let mut counts = Counts::default();
+    let object = counts.add(generated);
+    counts.record();
+    Ok(object)
+}
+
+/// One generated part: its object and what the stage counts of it.
+struct Generated {
+    object: Object,
+    functions: u32,
+    fallbacks: Fallbacks,
+}
+
+/// What one call of the stage generated, its counters' totals, COMPILER_SPEC, Backends, linking and targets: every
+/// function emitted, C's `main` included, since its argument lowering falls back as any other's does.
+#[derive(Default)]
+struct Counts {
+    functions: u64,
+    bytes: u64,
+    fallbacks: u64,
+    fallbacks_apart: u64,
+}
+
+impl Counts {
+    /// Counts one part and gives its object.
+    fn add(&mut self, generated: Generated) -> Object {
+        self.functions += u64::from(generated.functions);
+        self.bytes += generated.object.bytes.len() as u64;
+        self.fallbacks += u64::from(generated.fallbacks.counted);
+        self.fallbacks_apart += u64::from(generated.fallbacks.apart);
+        generated.object
+    }
+
+    fn record(&self) {
+        harness::counter!("codegen.functions", self.functions);
+        harness::counter!("codegen.bytes", self.bytes);
+        harness::counter!("codegen.fastisel_fallbacks", self.fallbacks);
+        harness::counter!("codegen.fastisel_fallbacks_apart", self.fallbacks_apart);
+    }
 }
 
 /// LLVM's ORC JIT inside the compiler's own process, R-069: the native path of R-274's macros and of R-345's tier-up,
@@ -358,7 +498,7 @@ impl Jit {
     }
 }
 
-fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Object, CodegenError> {
+fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Generated, CodegenError> {
     let function_count = part.functions().len() as u64;
     let _span = harness::probe!("codegen", function_count);
     let emit_options = EmitOptions { verify: options.verify, text: options.text, optimization: options.optimization };
@@ -368,14 +508,14 @@ fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Object, 
     .map_err(|error| CodegenError::Native { module: part.name.clone(), error })?;
     let bytes = emitted.object.len() as u64;
     harness::log!(Level::Debug, "codegen.module", function_count, bytes);
-    harness::counter!("codegen.functions", function_count);
-    harness::counter!("codegen.bytes", bytes);
-    Ok(Object {
+    let functions = function_count as u32 + u32::from(part.entry().is_some());
+    let object = Object {
         name: part.name.clone(),
         bytes: emitted.object,
         function_count: function_count as u32,
         text: emitted.text,
-    })
+    };
+    Ok(Generated { object, functions, fallbacks: emitted.fallbacks })
 }
 
 /// The width of the integer LLVM holds a value of `class` in: its bytes', so a `b1` is an `i8` of 0 or 1, R-294.
@@ -586,7 +726,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         for (class, function) in std::mem::take(&mut self.multiply_adds) {
             number::float_multiply_add_define(self.writer, function, class)?;
         }
-        if let Some(entry) = self.module.entry.filter(|entry| part.functions().contains(entry)) {
+        if let Some(entry) = part.entry() {
             self.c_main_write(self.function_at(entry)?)?;
         }
         Ok(())
@@ -727,10 +867,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     }
 
     /// The address a relocation names: a string literal's global, its zero byte after its count, R-106, or a function,
-    /// declared once by name with its definition's signature or, when the file module defines none, that of the module's
-    /// first call of it. Each C call states its own type again, which is all native code reads, but WebAssembly types
-    /// the function itself, so there a function whose address no call of the module types, or two C calls type apart, is
-    /// refused.
+    /// declared once by name with its definition's signature or, when the file module defines none, that of the
+    /// module's first call of it. Each C call states its own type again, which is all native code reads, but
+    /// WebAssembly types the function itself, so there a function whose address no call of the module types, or two C
+    /// calls type apart, is refused.
     fn symbol_address(&mut self, symbol: SymbolIndex) -> Result<Address, NativeError> {
         let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a relocation out of range"))?;
         let bytes = self.module.symbols.symbol_bytes(entry);
@@ -867,10 +1007,12 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
     }
 
-    /// Whether `aarch64`'s FastISel takes the overflow intrinsics and divisions of `computed` only at `i32`: those of a
-    /// narrow scalar, since it takes no vector's at all.
+    /// Whether the target's FastISel takes checked arithmetic and division of `computed` only at `i32`, those of a
+    /// narrow scalar: `aarch64`'s, and `wasm64`'s, which selects no narrower arithmetic at all; neither takes a
+    /// vector's.
     fn computes_widened(&self, computed: Type) -> bool {
-        self.architecture == Architecture::Aarch64 && prototype_narrow(computed).is_some()
+        matches!(self.architecture, Architecture::Aarch64 | Architecture::Wasm64)
+            && prototype_narrow(computed).is_some()
     }
 
     /// The wrapped result of an exact row over `computed` and the `i1`, one per lane, true when the exact result does

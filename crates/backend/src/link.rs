@@ -84,18 +84,18 @@ pub fn executable_link(
 ) -> Result<(), LinkError> {
     let object_count = objects.len() as u64;
     let _span = harness::probe!("link", object_count);
-    let bytes = objects.iter().map(|object| object.bytes.len() as u64).sum::<u64>();
     let linked = link_path(platform, object_directory, output);
     let result = objects_write(platform, objects, object_directory).and_then(|paths| {
         linker_run(platform, &paths, path_text(&linked)?)?;
         platform.files.rename(&linked, output).map_err(|error| write_error(output, error.to_string()))
     });
     match &result {
-        Ok(()) => harness::log!(Level::Debug, "link.linked", object_count, bytes),
+        Ok(()) => {
+            let bytes = objects.iter().map(|object| object.bytes.len() as u64).sum::<u64>();
+            harness::log!(Level::Debug, "link.linked", object_count, bytes);
+        }
         Err(error) => harness::log!(Level::Debug, "link.failed", text = &error.to_string()),
     }
-    harness::counter!("link.objects", object_count);
-    harness::counter!("link.bytes", bytes);
     if result.is_err() {
         for path in [linked.as_path(), output] {
             // The failure is already the error; a file that will not go is reported beside it in the log.
@@ -109,21 +109,45 @@ pub fn executable_link(
     result
 }
 
-/// Writes each object to `object_directory/<module>.o` and returns the paths in name order.
-fn objects_write(platform: &Platform, objects: &[Object], object_directory: &Path) -> Result<Vec<String>, LinkError> {
+/// Writes each object to `object_directory/<module>.o` and returns the paths in name order, the linker's arguments; all
+/// a build for a target it cannot link yet does. The counters are of the objects written, those before a failed write
+/// included.
+pub fn objects_write(
+    platform: &Platform,
+    objects: &[Object],
+    object_directory: &Path,
+) -> Result<Vec<String>, LinkError> {
+    let object_count = objects.len() as u64;
+    let _span = harness::probe!("objects_write", object_count);
+    let mut arguments = Vec::with_capacity(objects.len() + 2);
+    let mut bytes = 0;
+    let result = objects_store(platform, objects, object_directory, &mut arguments, &mut bytes);
+    harness::counter!("link.objects", arguments.len() as u64);
+    harness::counter!("link.bytes", bytes);
+    result.map(|()| arguments)
+}
+
+/// Writes the objects in name order, adding each one's path to `arguments` and its size to `bytes` once it is written.
+fn objects_store(
+    platform: &Platform,
+    objects: &[Object],
+    object_directory: &Path,
+    arguments: &mut Vec<String>,
+    bytes: &mut u64,
+) -> Result<(), LinkError> {
     let mut order: Vec<&Object> = objects.iter().collect();
     order.sort_by(|left, right| left.name.cmp(&right.name));
     if let Some(pair) = order.windows(2).find(|pair| pair[0].name == pair[1].name) {
         return Err(LinkError::DuplicateObject { name: pair[0].name.clone() });
     }
-    let mut paths = Vec::with_capacity(order.len());
     for object in order {
         let path = object_directory.join(format!("{}.o", object.name));
         let text = path_text(&path)?;
         platform.files.write(&path, &object.bytes).map_err(|error| write_error(&path, error.to_string()))?;
-        paths.push(text);
+        arguments.push(text);
+        *bytes += object.bytes.len() as u64;
     }
-    Ok(paths)
+    Ok(())
 }
 
 fn write_error(path: &Path, message: String) -> LinkError {

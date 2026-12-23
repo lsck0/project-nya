@@ -191,6 +191,15 @@ fn codegen_target_holds_on_edge_inputs() {
 const CODEGEN_COUNT_BYTES: u8 = 16;
 
 #[test]
+fn codegen_target_holds_for_every_target_row() {
+    for seed in 0..32u8 {
+        for row in 0..backend::codegen_llvm::TARGETS.len() as u8 {
+            fuzz::targets::codegen(&[seed, 0xa5, 0x3c, 0xc3, 0x0f, 0xf0, 0x69, 0x96, 7, row]);
+        }
+    }
+}
+
+#[test]
 fn codegen_target_holds_over_every_function_count() {
     for count in 0..CODEGEN_COUNT_BYTES {
         fuzz::targets::codegen(&[0x5a, 0xa5, 0x3c, 0xc3, 0x0f, 0xf0, 0x69, 0x96, count]);
@@ -232,8 +241,8 @@ fn parse_target_holds_on_edge_inputs() {
 /// touching, which spacing turned into words; a token running to the end or a line break at the edge of a statement
 /// kept as written; a `:` touching a comment; a number before a member `.` and a digit; an empty list item; a blank
 /// line after a `|>`; and inputs a review found: `not` before a symbol, a symbol before a comment where a list gains
-/// its comma, a field `1.2` after a spaced member `.`, a function returning a function type, a `;` after a block, a lone
-/// `\r` or a `$` between a symbol and a comment.
+/// its comma, a field `1.2` after a spaced member `.`, a function returning a function type, a `;` after a block, a
+/// lone `\r` or a `$` between a symbol and a comment.
 #[test]
 fn parse_target_holds_on_found_inputs() {
     let found: [&[u8]; 28] = [
@@ -566,8 +575,8 @@ fn check_target_finds_a_planted_missing_input() {
     assert_eq!(planted(b"scope main;\nconst S := struct { x: u8; };\n").ok(), Some(0));
 }
 
-/// Under libFuzzer, whose panic hook aborts, `check`'s wrapper keeps the hook from a later phase's not supported yet and
-/// from no other panic.
+/// Under libFuzzer, whose panic hook aborts, `check`'s wrapper keeps the hook from a later phase's not supported yet
+/// and from no other panic.
 #[test]
 fn a_later_phase_unwinds_past_the_hook_the_check_wrapper_finds() {
     static HOOKED: AtomicU64 = AtomicU64::new(0);

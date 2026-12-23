@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 
+use backend::codegen_llvm::TARGETS;
 use harness::jobs::THREAD_COUNT_MAX;
 use harness::log::Level;
 use harness::sim::Environment;
@@ -17,8 +18,8 @@ pub enum FlagValue {
     Text(&'static str),
     /// One of the listed words.
     Choice(&'static [&'static str]),
-    /// One of the listed words, too many to list on a usage line, shown in help as `<placeholder>`.
-    Named(&'static str, &'static [&'static str]),
+    /// The name of a row of the target table, R-012, shown in help as `<target>`.
+    Target,
     /// A whole number of at least 1, shown as `<placeholder>`.
     Count(&'static str),
     /// A `u64`, decimal or `0x` hexadecimal, shown as `<placeholder>`.
@@ -39,11 +40,23 @@ pub struct Flag {
     pub maximum: Option<u64>,
     /// The phase that brings the flag when it lands after its command, else `None`.
     pub phase: Option<&'static str>,
+    /// The values that land after the flag, each with the phase that brings it.
+    pub values_later: &'static [(&'static str, &'static str)],
 }
 
 /// A flag of the common case: optional, shown, no variable, landing with its command.
 const fn flag(name: &'static str, value: FlagValue, summary: &'static str) -> Flag {
-    Flag { name, value, summary, hidden: false, required: false, environment: None, maximum: None, phase: None }
+    Flag {
+        name,
+        value,
+        summary,
+        hidden: false,
+        required: false,
+        environment: None,
+        maximum: None,
+        phase: None,
+        values_later: &[],
+    }
 }
 
 pub struct Positional {
@@ -81,23 +94,8 @@ pub struct Command {
 pub const FORMATS: &[&str] = &["human", "short", "json"];
 pub const LOG_LEVELS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 /// The stages whose data `-compiler_dump` prints, R-378.
-pub const DUMP_STAGES: &[&str] = &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen"];
+pub const DUMP_STAGES: &[&str] = &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen", "llvm"];
 pub const MODES: &[&str] = &["debug", "dev", "release", "profile"];
-/// Every target pair, R-012, the target table's rows.
-pub const TARGETS: &[&str] = &[
-    "x86_64-linux",
-    "aarch64-linux",
-    "riscv64-linux",
-    "x86_64-none",
-    "aarch64-none",
-    "riscv64-none",
-    "aarch64-android",
-    "x86_64-android",
-    "riscv64-android",
-    "x86_64-windows",
-    "aarch64-windows",
-    "wasm64-web",
-];
 pub const LOG_VARIABLE: &str = "NYA_COMPILER_LOG";
 
 /// The flags every command takes, R-001 and Deterministic simulation in COMPILER_SPEC.
@@ -121,10 +119,13 @@ pub const COMMON_FLAGS: &[Flag] = &[
     },
 ];
 
-const MODE: Flag = Flag { phase: Some("P3"), ..flag("mode", FlagValue::Choice(MODES), "the build mode") };
+const MODE: Flag = Flag {
+    values_later: &[("dev", "P1a"), ("release", "P3"), ("profile", "P3")],
+    ..flag("mode", FlagValue::Choice(MODES), "the build mode, debug by default")
+};
 const TARGET: Flag = Flag {
-    phase: Some("P8"),
-    ..flag("target", FlagValue::Named("target", TARGETS), "the target pair, the host's by default")
+    values_later: &[("x86_64-none", "P5"), ("aarch64-none", "P5"), ("riscv64-none", "P5")],
+    ..flag("target", FlagValue::Target, "the target pair, the host's by default")
 };
 const ONLY: Flag = flag("only", FlagValue::Text("symbol"), "the one stable symbol to run");
 const MATCH: Flag = flag("match", FlagValue::Text("text"), "run those whose symbol contains the text");
@@ -549,7 +550,11 @@ impl Parser {
             return Err(self.usage(format!("-{} is given twice", flag.name)));
         }
         if self.flag_phase.is_none() {
-            self.flag_phase = flag.phase;
+            let word_phase = match &value {
+                Value::Text(text) => flag.values_later.iter().find(|(word, _)| word == text).map(|(_, phase)| *phase),
+                Value::Number(_) | Value::Boolean(_) => None,
+            };
+            self.flag_phase = flag.phase.or(word_phase);
         }
         self.values.push((flag.name, value));
         Ok(())
@@ -614,14 +619,11 @@ fn value_check(flag: &Flag, text: &str) -> Result<Value, String> {
             _ => Err(format!("-{name} is true or false, and `{text}` is neither; +{name} sets it")),
         },
         FlagValue::Text(_) => Ok(Value::Text(text.to_owned())),
-        FlagValue::Choice(choices) | FlagValue::Named(_, choices) if choices.contains(&text) => {
-            Ok(Value::Text(text.to_owned()))
+        FlagValue::Choice(choices) => word_check(name, text, choices),
+        FlagValue::Target => {
+            let later = flag.values_later.iter().map(|(word, _)| *word);
+            word_check(name, text, &TARGETS.iter().map(|target| target.name).chain(later).collect::<Vec<_>>())
         }
-        FlagValue::Choice(choices) | FlagValue::Named(_, choices) => Err(format!(
-            "-{name} is one of {}, and `{text}` is none{}",
-            choices.join(", "),
-            suggestion(text, choices.iter().copied())
-        )),
         FlagValue::Count(_) => match (text.parse::<u64>(), flag.maximum) {
             (Ok(count), Some(maximum)) if count > maximum => {
                 Err(format!("-{name} is at most {maximum}, and `{text}` is more"))
@@ -639,14 +641,23 @@ fn value_check(flag: &Flag, text: &str) -> Result<Value, String> {
     }
 }
 
+/// `text` when it is one of `choices`, else the message naming them all.
+fn word_check(name: &str, text: &str, choices: &[&str]) -> Result<Value, String> {
+    if choices.contains(&text) {
+        return Ok(Value::Text(text.to_owned()));
+    }
+    let names = choices.join(", ");
+    Err(format!("-{name} is one of {names}, and `{text}` is none{}", suggestion(text, choices.iter().copied())))
+}
+
 fn value_shown(value: FlagValue) -> String {
     match value {
         FlagValue::Boolean => "true|false".to_owned(),
-        FlagValue::Text(placeholder)
-        | FlagValue::Named(placeholder, _)
-        | FlagValue::Count(placeholder)
-        | FlagValue::Number(placeholder) => format!("<{placeholder}>"),
+        FlagValue::Text(placeholder) | FlagValue::Count(placeholder) | FlagValue::Number(placeholder) => {
+            format!("<{placeholder}>")
+        }
         FlagValue::Choice(choices) => choices.join("|"),
+        FlagValue::Target => "<target>".to_owned(),
     }
 }
 
@@ -860,6 +871,12 @@ mod tests {
         assert!(parsed("check x -compiler_threads 256").err().expect("too many").0.contains("at most 255"));
         assert!(parsed(&format!("check x -compiler_threads {}", u64::MAX)).err().expect("too many").0.contains("255"));
         assert!(parsed("").err().expect("empty").0.contains("no command"));
+        for pair in ["x86_64-macos", "x86_64-nowhere", "aarch64", "wasm64-linux", "riscv64-windows"] {
+            let error = parsed(&format!("build x -target {pair}")).err().expect("no pair of R-012").0;
+            assert!(error.contains(pair), "{error}");
+            assert!(TARGETS.iter().all(|target| error.contains(target.name)), "it names every valid pair: {error}");
+            assert!(error.contains("riscv64-none"), "a pair of a later phase is valid too: {error}");
+        }
     }
 
     #[test]
@@ -869,6 +886,8 @@ mod tests {
         assert_eq!(parsed("version +skill").expect("parses").phase_needed(), Some("P5"));
         assert_eq!(parsed("build").expect("parses").phase_needed(), None);
         assert_eq!(parsed("build x -mode release").expect("parses").phase_needed(), Some("P3"));
+        assert_eq!(parsed("build x -mode debug -target wasm64-web").expect("parses").phase_needed(), None);
+        assert_eq!(parsed("build x -target x86_64-none").expect("parses").phase_needed(), Some("P5"));
         assert_eq!(parsed("lsp").expect("parses").phase_needed(), Some("P2"));
     }
 

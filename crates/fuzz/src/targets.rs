@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 
 #[cfg(feature = "backend")]
-use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, modules_generate};
+use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, TARGETS, Target, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
 use frontend::check::{FunctionInput, Implementation, SignatureKind};
@@ -261,8 +261,8 @@ pub fn parse(bytes: &[u8]) {
     frontend::format::parse_target(bytes)
 }
 
-/// Each native mirror of a language item equals its hand-written oracle and, from P5, its interpreted `std` body, R-401:
-/// `language_item_against` with each oracle that has landed, the hand-written one until P5.
+/// Each native mirror of a language item equals its hand-written oracle and, from P5, its interpreted `std` body,
+/// R-401: `language_item_against` with each oracle that has landed, the hand-written one until P5.
 pub fn language_item(bytes: &[u8]) {
     language_item_against(bytes, LanguageItemOracle::HandWritten)
 }
@@ -473,10 +473,10 @@ thread_local! {
     static SUPPORTED_RUN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// What `work` gives, `None` when it reached what a later phase brings, `NotSupported` or its echo; any other panic goes
-/// on, and ends the run, so an echo is always a later phase's. libFuzzer's panic hook aborts before a panic unwinds, so
-/// the hook standing at the first call is kept from this function's `NotSupported` ones: caught alone, they would end
-/// the fuzzer at the first input a later phase reads.
+/// What `work` gives, `None` when it reached what a later phase brings, `NotSupported` or its echo; any other panic
+/// goes on, and ends the run, so an echo is always a later phase's. libFuzzer's panic hook aborts before a panic
+/// unwinds, so the hook standing at the first call is kept from this function's `NotSupported` ones: caught alone, they
+/// would end the fuzzer at the first input a later phase reads.
 fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
@@ -627,7 +627,7 @@ pub fn check_reach_from(
         });
         let modules = [Some(inputs), of_beside].into_iter().flatten();
         let modules = modules.map(|inputs| Arc::new(backend::lower::module_lower("check", &inputs, None))).collect();
-        modules_verify(modules, "a function that checked");
+        modules_verify(modules, &TARGETS[0], "a function that checked");
     }
     reach
 }
@@ -676,7 +676,8 @@ fn query_run(bytes: &[u8]) {
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving
 /// one object. The input's first 8 bytes are the generator's seed, little endian and zero padded, the ninth its
-/// function count and, by its top bit, whether the functions have more than one block.
+/// function count and, by its top bit, whether the functions have more than one block, and the tenth the row of the
+/// target table, R-012, code is generated for.
 #[cfg(feature = "backend")]
 pub fn codegen(bytes: &[u8]) {
     let mut seed = [0u8; 8];
@@ -686,21 +687,22 @@ pub fn codegen(bytes: &[u8]) {
     let function_count = u64::from(bytes.get(8).copied().unwrap_or(0) % CODEGEN_FUNCTIONS_MAX + 1);
     let generate = if bytes.get(8).is_some_and(|byte| byte >> 7 == 1) { module_random_blocks } else { module_random };
     let module = generate(&mut Random::from_seed(Seed(u64::from_le_bytes(seed))), "generated", function_count);
-    modules_verify(vec![Arc::new(module)], "generated IR");
+    let target = &TARGETS[usize::from(bytes.get(9).copied().unwrap_or(0)) % TARGETS.len()];
+    modules_verify(vec![Arc::new(module)], target, "generated IR");
 }
 
 /// Generates the objects of every module with nya's IR verifier and LLVM's on, panicking on the first module either
 /// refuses and on any count but one object per module, or per part of a module past `MODULE_FUNCTIONS_MAX` functions.
 #[cfg(feature = "backend")]
-fn modules_verify(modules: Vec<Arc<Module>>, source: &str) {
+fn modules_verify(modules: Vec<Arc<Module>>, target: &Target, source: &str) {
     let parts = |module: &Arc<Module>| module.functions.len().div_ceil(MODULE_FUNCTIONS_MAX).max(1);
     let count: usize = modules.iter().map(parts).sum();
-    let options = CodegenOptions { verify: true, ..CodegenOptions::host() };
+    let options = CodegenOptions { target: target.options(), verify: true, ..CodegenOptions::host() };
     let results = modules_generate(&ThreadExecutor::new(1), modules, &options);
     let generated = results.len();
     for result in results {
         if let Err(error) = result {
-            panic!("code generation failed on {source}: {error}");
+            panic!("code generation for {} failed on {source}: {error}", target.name);
         }
     }
     assert_eq!(generated, count, "one object for every module or part of a split one of {source}");
@@ -787,9 +789,9 @@ pub struct OverloadVerdict {
 /// included, and the two-pass resolver of R-282 must agree on one solution and its choice, or on an error, R-346.
 /// P2 lands it over parameter types; P6 widens it to return types, R-186: candidates differing in their return types,
 /// some only in them, the brute force keeping each assignment whose result-type sets meet the expected type of each
-/// hole, a hole carrying or lacking one. The brute force is `oracle::overload_resolve` over `oracle::overload_generate`'s
-/// case, the one brute-force overload answer, COMPILER_SPEC, Fuzzing. Panics naming both when they disagree; returns
-/// the case's verdict.
+/// hole, a hole carrying or lacking one. The brute force is `oracle::overload_resolve` over
+/// `oracle::overload_generate`'s case, the one brute-force overload answer, COMPILER_SPEC, Fuzzing. Panics naming both
+/// when they disagree; returns the case's verdict.
 pub fn overload(bytes: &[u8]) -> OverloadVerdict {
     match overload_compare(bytes, |resolution| resolution) {
         Ok(verdict) => verdict,
@@ -1379,10 +1381,11 @@ mod tests {
     fn modules_verify_counts_a_split_modules_parts_and_names_a_rejection() {
         let split = || module_random(&mut Random::from_seed(Seed(1)), "split", MODULE_FUNCTIONS_MAX as u64 + 1);
         let whole = module_random(&mut Random::from_seed(Seed(2)), "whole", 1);
-        modules_verify(vec![Arc::new(split()), Arc::new(whole)], "a split and a whole module");
+        let host = Target::host().expect("the host is a row of the target table");
+        modules_verify(vec![Arc::new(split()), Arc::new(whole)], host, "a split and a whole module");
         let mut rejected = split();
         rejected.functions[0].instructions.pop();
-        let payload = std::panic::catch_unwind(|| modules_verify(vec![Arc::new(rejected)], "a broken module"))
+        let payload = std::panic::catch_unwind(|| modules_verify(vec![Arc::new(rejected)], host, "a broken module"))
             .expect_err("the verifier rejects a function without its terminator");
         let message = harness::sim::panic_message(payload.as_ref()).unwrap_or_default();
         assert!(message.starts_with("code generation failed on a broken module: "), "{message}");

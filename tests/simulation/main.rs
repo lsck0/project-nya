@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
+use backend::codegen_llvm::{CodegenOptions, Object, TARGETS, modules_generate};
 use backend::ir::opcode::Opcode;
 use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type};
 use backend::link::{CONTROL_MAIN, LINKER, LinkError, executable_link};
@@ -49,6 +49,10 @@ const CODEGEN_EXECUTABLE_PATH: &str = "/project/out/bin/main";
 /// The rate of the seeded write fault the link step meets, in writes per thousand: a link writes 13 files, so about
 /// one link in three meets one.
 const LINK_WRITE_ERROR_PER_MILLE: u16 = 30;
+/// The same rate in a cross-target build of hello, which writes two objects: about half the builds meet one.
+const CROSS_WRITE_ERROR_PER_MILLE: u16 = 300;
+/// What a build for a row other than the host's reports at its link.
+const CROSS_LINK_PHASE: &str = "not supported yet: P8";
 /// The OS error a failing simulated write gives, `ENOSPC`.
 const LINK_WRITE_ERROR_CODE: i32 = 28;
 const LINK_FAULT_STREAM: u64 = 0x6c69_6e6b;
@@ -618,8 +622,8 @@ fn format_command_run(platform: &Platform, seed: Seed) -> (u8, Vec<u8>, String) 
 }
 
 /// `nya format` over a directory writes what the formatter gives under every schedule, with one output; under faulted
-/// reads and writes every file is as it was or formatted whole, nothing stays beside one, a run exiting 0 or 1 failed no
-/// write, and the next run without faults finishes the work.
+/// reads and writes every file is as it was or formatted whole, nothing stays beside one, a run exiting 0 or 1 failed
+/// no write, and the next run without faults finishes the work.
 #[test]
 fn format_command_schedules() {
     let broken = (PathBuf::from("/project/broken.nl"), b"scope broken;\nconst a := (;\n".to_vec());
@@ -1084,6 +1088,17 @@ struct WriteFaultedFiles {
     failed: Mutex<Option<PathBuf>>,
 }
 
+impl WriteFaultedFiles {
+    fn new(files: Arc<dyn FileSystem>, seed: Seed, per_mille: u16) -> Self {
+        let random = Mutex::new(Random::from_seed(seed.stream(LINK_FAULT_STREAM)));
+        Self { files, random, per_mille, failed: Mutex::new(None) }
+    }
+
+    fn failed_path(&self) -> Option<PathBuf> {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
 impl FileSystem for WriteFaultedFiles {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         self.files.read(path)
@@ -1178,12 +1193,7 @@ impl Processes for ScriptedProcesses {
 /// even the last build's, and a link that succeeds wrote every object and left no temporary output beside them.
 fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<(), String> {
     let simulated = Platform::simulated(seed, Faults::STANDARD);
-    let files = Arc::new(WriteFaultedFiles {
-        files: simulated.files.clone(),
-        random: Mutex::new(Random::from_seed(seed.stream(LINK_FAULT_STREAM))),
-        per_mille: LINK_WRITE_ERROR_PER_MILLE,
-        failed: Mutex::new(None),
-    });
+    let files = Arc::new(WriteFaultedFiles::new(simulated.files.clone(), seed, LINK_WRITE_ERROR_PER_MILLE));
     let platform = Platform {
         files: files.clone(),
         processes: Arc::new(ScriptedProcesses { outcome, files: simulated.files.clone() }),
@@ -1195,7 +1205,7 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let linked = executable_link(&platform, objects, Path::new(CODEGEN_OBJECT_DIRECTORY), output);
     session.end();
-    let failed_write = files.failed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let failed_write = files.failed_path();
     let expected = match (&failed_write, outcome) {
         (Some(path), _) => matches!(&linked, Err(LinkError::Write { path: written, message })
             if written == path && message.contains(&io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE).to_string())),
@@ -1245,6 +1255,85 @@ fn codegen_schedules() {
             return Err(format!("the objects under schedule {seed:?} differ from one thread's"));
         }
         LINKER_OUTCOMES.iter().try_for_each(|outcome| link_check(seed, *outcome, &objects))
+    });
+}
+
+/// Every row of the target table generates the same objects under any schedule as on one thread, R-012, R-015.
+#[test]
+fn codegen_schedules_for_every_target() {
+    let corpus = codegen_corpus();
+    let references: Vec<(CodegenOptions, Vec<Object>)> = TARGETS
+        .iter()
+        .map(|target| {
+            let options = CodegenOptions { target: target.options(), ..CodegenOptions::host() };
+            let objects = objects_bytes(modules_generate(&ThreadExecutor::new(1), corpus.clone(), &options));
+            (options, objects.unwrap_or_else(|error| panic!("the corpus generates for {}: {error}", target.name)))
+        })
+        .collect();
+    let test = SeededTest { target: "simulation", name: "codegen_schedules_for_every_target", seeds_full: 24 };
+    seeded_run(&test, |seed| {
+        let (options, reference) = &references[seed.0 as usize % references.len()];
+        let objects = objects_bytes(modules_generate(&SimulatedExecutor::new(seed), corpus.clone(), options))?;
+        if objects == *reference {
+            return Ok(());
+        }
+        Err(format!("the objects for {} under schedule {seed:?} differ from one thread's", options.target.triple))
+    });
+}
+
+/// `nya build -target` for each row but the host's under seeded write faults: a failed object write is one error
+/// naming its path and ends the build with exit 3, and a build without one leaves every object byte-equal to a
+/// faultless build's and stops at P8's link.
+#[test]
+fn cross_target_write_faults() {
+    let source = Platform::real().files.read(Path::new("examples/hello/main.nl")).expect("hello reads");
+    let source = String::from_utf8(source).expect("hello is UTF-8");
+    // The exit code, what both streams said, the objects written and the path whose write failed: a diagnostic goes to
+    // standard output, an unsupported phase's end to standard error.
+    let build = |seed: Seed, target: &str, error_per_mille: u16| {
+        let simulated = platform_with(seed, &[(MAIN_PATH, &source)]);
+        let files = Arc::new(WriteFaultedFiles::new(simulated.files.clone(), seed, error_per_mille));
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = Platform { files: files.clone(), console: console.clone(), ..simulated };
+        let code = cli::run(&["build", MAIN_PATH, "-target", target].map(str::to_owned), &platform);
+        let directory = Path::new(CODEGEN_OBJECT_DIRECTORY).join(target);
+        let objects = ["main.o", "std-_io.o"].map(|name| platform.files.read(&directory.join(name)).ok());
+        let text = [console.output(), console.error()].concat();
+        (code, String::from_utf8_lossy(&text).into_owned(), objects, files.failed_path())
+    };
+    let host = backend::codegen_llvm::Target::host();
+    let references: Vec<_> = TARGETS
+        .iter()
+        .filter(|target| Some(*target) != host)
+        .map(|target| {
+            let (code, error, objects, _) = build(Seed(0), target.name, 0);
+            assert!(code == 2 && error.contains(CROSS_LINK_PHASE), "{} reaches the link: {error}", target.name);
+            assert!(objects.iter().all(Option::is_some), "{} writes each object", target.name);
+            (target.name, objects)
+        })
+        .collect();
+    let test = SeededTest { target: "simulation", name: "cross_target_write_faults", seeds_full: 40 };
+    seeded_run(&test, |seed| {
+        let (target, reference) = &references[seed.0 as usize % references.len()];
+        for error_per_mille in [CROSS_WRITE_ERROR_PER_MILLE, 1000] {
+            let (code, error, objects, failed) = build(seed, target, error_per_mille);
+            let expected = match &failed {
+                Some(path) => {
+                    let system = io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE).to_string();
+                    code == 3
+                        && path.starts_with(Path::new(CODEGEN_OBJECT_DIRECTORY).join(target))
+                        && error.contains(&format!("{} could not be written: {system}", path.display()))
+                        && !error.contains(CROSS_LINK_PHASE)
+                }
+                None => {
+                    error_per_mille < 1000 && code == 2 && error.contains(CROSS_LINK_PHASE) && objects == *reference
+                }
+            };
+            if !expected {
+                return Err(format!("{target} with the failed write {failed:?} exits {code}: {error}"));
+            }
+        }
+        Ok(())
     });
 }
 

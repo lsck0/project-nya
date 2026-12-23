@@ -1,10 +1,13 @@
 //! The conversions and the floats of `codegen_llvm/number.rs`, as rows run natively and compared with the exact result,
 //! `ir/rows.rs`.
 
-use backend::ir::Class;
-use backend::ir::opcode::Opcode;
+use std::collections::BTreeSet;
 
-use super::{generate_one, opcode_module};
+use backend::ir::opcode::Opcode;
+use backend::ir::{Class, Module, Symbols, Type, Value};
+use harness::sim::Platform;
+
+use super::{RowsModule, fastisel_fallbacks, generate_one, opcode_module};
 use crate::ir::rows::{
     COMPARES, Row, compared, edges_few, float, float_bits, float_integer, integer, integer_bits, integer_float_bits,
     mask, pair_row, pairs, rows_run, typed, unary_row,
@@ -220,4 +223,75 @@ fn multiply_add_never_calls_a_libm() {
     let object = generate_one(opcode_module(Opcode::FloatMultiplyAdd)).expect("it generates");
     let named = |name: &[u8]| object.bytes.windows(name.len()).any(|window| window == name);
     assert!(!named(b"\0fma\0") && !named(b"\0fmaf\0"), "the object names libm's `fma`");
+}
+
+/// The instructions no FastISel of LLVM 23.1.7 selects out of the scalar float rows, per triple: each opcode, the types
+/// it converts from and the ones it converts to, or a whole instruction where it converts nothing.
+type Refused = (&'static str, &'static [&'static str], &'static [&'static str]);
+const FLOATS: &[&str] = &["float", "double"];
+const NARROW: &[&str] = &["i8", "i16"];
+const WHOLE: &[&str] = &["i32", "i64"];
+const REFUSED_NARROW: &[Refused] = &[("fptosi", FLOATS, NARROW), ("fptoui", FLOATS, NARROW)];
+const REFUSED_FROM_INTEGERS: &[Refused] =
+    &[("fptoui", FLOATS, WHOLE), ("sitofp", NARROW, FLOATS), ("uitofp", NARROW, FLOATS), ("uitofp", WHOLE, FLOATS)];
+const REFUSED_FUSED: &[Refused] = &[("call", &["llvm.fma.f32", "llvm.fma.f64"], &[])];
+const REFUSED_BETWEEN_FLOATS: &[Refused] =
+    &[("fcmp one", &["double"], &[]), ("fpext", &["float"], &["double"]), ("fptrunc", &["double"], &["float"])];
+const REFUSED: [(&str, &[&[Refused]]); 3] = [
+    ("x86_64-unknown-linux-gnu", &[REFUSED_NARROW, REFUSED_FROM_INTEGERS]),
+    ("aarch64-unknown-linux-gnu", &[REFUSED_NARROW, REFUSED_FUSED]),
+    ("wasm64-unknown-unknown", &[REFUSED_NARROW, REFUSED_FROM_INTEGERS, REFUSED_BETWEEN_FLOATS]),
+];
+
+/// The instruction a FastISel remark quotes, without its values: `fptoui float to i8`, `fcmp one double`,
+/// `call llvm.fma.f32`.
+fn remark_instruction(remark: &str) -> String {
+    let (_, quoted) = remark.split_once(" = ").expect("a remark quotes an instruction with a result");
+    let (quoted, _) = quoted.split_once(" (in function: ").expect("a remark names its function");
+    if let Some((_, callee)) = quoted.split_once(" @") {
+        return format!("call {}", callee.split('(').next().unwrap_or_default());
+    }
+    let words = quoted.split_whitespace().filter(|word| !word.starts_with('%'));
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Every scalar float and conversion row of classes of 64 bits or fewer but `f16` falls back on the instructions of
+/// `REFUSED` and no other, TODO.md's question on R-294, so an LLVM that selects one more is seen here. The module's own
+/// fused multiply-add, which a target without the instruction calls, computes on 128 bits, whose rows fall back, and is
+/// left out.
+#[test]
+fn scalar_float_rows_fall_back_on_the_listed_instructions_alone() {
+    let platform = Platform::real();
+    let is_scalar = |class: &Class| !matches!(class, Class::B1 | Class::F16) && class.bits() <= 64;
+    for (triple, refused) in REFUSED {
+        let mut functions = RowsModule { symbols: Symbols::default(), functions: Vec::new() };
+        for row in float_rows().into_iter().chain(conversion_rows()) {
+            if !row.operands.iter().chain([&row.result]).all(is_scalar) {
+                continue;
+            }
+            let parameters: Vec<Type> = row.operands.iter().copied().map(Type::class).collect();
+            functions.function(&row.name, &parameters, Type::class(row.result), |builder, _| {
+                let operands: Vec<Value> =
+                    (0..row.operands.len() as u32).map(|index| builder.parameter(index)).collect();
+                (row.build)(builder, &operands, 1)
+            });
+        }
+        let RowsModule { symbols, functions } = functions;
+        let module = Module { name: "float_rows".to_owned(), symbols, functions, entry: None };
+        let found: BTreeSet<String> = fastisel_fallbacks(&platform, triple, module)
+            .iter()
+            .filter(|(remark, _)| !remark.contains("(in function: __nya_float_multiply_add_"))
+            .map(|(remark, _)| remark_instruction(remark))
+            .collect();
+        let mut listed = BTreeSet::new();
+        for (opcode, sources, targets) in refused.iter().copied().flatten() {
+            for source in *sources {
+                if targets.is_empty() {
+                    listed.insert(format!("{opcode} {source}"));
+                }
+                listed.extend(targets.iter().map(|target| format!("{opcode} {source} to {target}")));
+            }
+        }
+        assert_eq!(found, listed, "{triple}");
+    }
 }

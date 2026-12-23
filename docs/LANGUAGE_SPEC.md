@@ -3829,10 +3829,12 @@ pub const version_get := fn() -> Version {
       states `variadic = true`, `@c_import(.{ library = "sdl", variadic = true }) const SDL_Log: fn(format: *u8);`, its
       type holding the fixed parameters alone. A call then takes any number of arguments behind them, each of a type C
       can pass, promoted as R-303 says, an untyped literal taking R-261's default. Such a function is only called by its
-      name: as a value, or in a `c_fn`, it is an error, since that type could not say it. A C pointer that may be null
-      is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. Every `@c_import` is an effect a grant
-      names, `std/crypto`'s excepted, R-130: a module that reaches one is granted its library as `"c/<library>"`, so a
-      simulation lists every C call and swaps or fixes it.
+      name: as a value, or in a `c_fn`, it is an error, since that type could not say it. On `wasm64-web`, R-285, an
+      object types each function it imports, so there two declarations of one C function whose parameters or results
+      differ in width, in being a float or in being a pointer are an error once a program calls both. A C pointer that
+      may be null is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. Every `@c_import` is an effect
+      a grant names, `std/crypto`'s excepted, R-130: a module that reaches one is granted its library as
+      `"c/<library>"`, so a simulation lists every C call and swaps or fixes it.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
       field is an error, since C bit-fields exist only in a `.ni` as `bits(n)`, R-227, R-239, and so is one with no

@@ -486,8 +486,8 @@ pub(crate) fn body_check(db: &dyn salsa::Database, declaration: Declaration) -> 
     Arc::new(body)
 }
 
-/// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a query
-/// or the language server alone, never by a check.
+/// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a
+/// query or the language server alone, never by a check.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn declaration_names(db: &dyn salsa::Database, declaration: Declaration) -> Arc<DeclarationNames> {
     let _span = harness::probe!("declaration_names");
@@ -812,6 +812,39 @@ impl Database {
     /// which lower again what `function_code` hashed, COMPILER_SPEC, Salsa.
     pub fn function_input(&self, declaration: Declaration) -> Option<FunctionInput> {
         check::function_input_build(self, declaration)
+    }
+
+    /// One error, N0045, per `@c_import` the program calls that gives a C function another signature than the first
+    /// called one does, for a target whose objects type each import, each with its files, which its spans index.
+    pub fn c_imports_check(&self) -> Vec<(Diagnostic, Vec<SourceFile>)> {
+        let _span = harness::probe!("c_imports_check", self.files().len() as u64);
+        let declarations: Vec<Declaration> = self.files().iter().flat_map(|&file| self.declarations(file)).collect();
+        let clashing = check::c_imports_clashing(self, &declarations);
+        clashing
+            .into_iter()
+            .map(|(first, second)| {
+                let mut files = vec![second.file(self)];
+                let mut span = |declaration: Declaration| {
+                    let file = declaration.file(self);
+                    let index = files.iter().position(|held| *held == file).unwrap_or_else(|| {
+                        files.push(file);
+                        files.len() - 1
+                    });
+                    let start = self.declaration_start(declaration).unwrap_or(0);
+                    let length = self.declaration_syntax(declaration).map_or(0, |syntax| syntax.source.len() as u32);
+                    Span::new(FileId(index as u32), start, start + length)
+                };
+                let message = format!(
+                    "the C function `{}` is called by two signatures, and an import of this target has one",
+                    self.function_symbol(second)
+                );
+                let diagnostic = Diagnostic::error(Code::ImportSignatures, message)
+                    .with_primary(span(second), "declared here with another signature")
+                    .with_secondary(span(first), "declared here first")
+                    .with_help("declare the function once, with the signature C gives it, and call that declaration");
+                (diagnostic, files)
+            })
+            .collect()
     }
 
     /// The declaration's diagnostics from its signature and its body, moved from its copy into its file.
