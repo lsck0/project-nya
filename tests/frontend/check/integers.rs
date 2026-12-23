@@ -53,6 +53,7 @@ fn integer_operands_one_widening_into_the_other_wait_for_the_join() {
     let (_, code, diagnostics) = check_run(&platform, unrelated);
     assert_eq!(code, 1, "{diagnostics:?}");
     assert_eq!(codes_and_lines(&diagnostics), [("N0015".to_owned(), 4)], "neither of u8 and s8 widens to the other");
+    assert_eq!(diagnostics[0]["message"], "no operator `+` takes `u8` and `s8`");
 }
 
 #[test]
