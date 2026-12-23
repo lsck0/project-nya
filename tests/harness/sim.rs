@@ -286,24 +286,63 @@ fn file_systems_replace_a_file_and_leave_nothing_beside_it() {
     }
 }
 
-/// A kept old text may stand under any name beside its file, another process's with this one's id among them, so the
-/// staged file takes a name that is free.
+/// A kept old text stands beside its file until someone takes it, so each staged file gets a name that no file has, for
+/// one file staged again and for a file of the same directory alike.
 #[test]
-fn real_file_system_stages_over_no_file_beside() {
-    let files = RealFileSystem::new();
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stage_beside");
-    let path = directory.join("a.nl");
-    files.write(&path, b"old").expect("the file writes");
-    let beside: Vec<PathBuf> =
-        (0..64).map(|count| directory.join(format!(".a.nl.{}.{count}.replace", std::process::id()))).collect();
-    for beside in &beside {
-        files.write(beside, b"kept").expect("the file writes");
+fn file_systems_stage_over_no_file_beside() {
+    let real = RealFileSystem::new();
+    let simulated = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    let directories = [&Path::new(env!("CARGO_TARGET_TMPDIR")).join("stage_beside"), Path::new("/p")];
+    for (files, directory) in [&real as &dyn FileSystem, &simulated].into_iter().zip(directories) {
+        let paths = [directory.join("a.nl"), directory.join("b.nl")];
+        for path in &paths {
+            files.write(path, b"old").expect("the file writes");
+        }
+        let staged: Vec<PathBuf> = (0..64_usize)
+            .map(|count| files.replace_stage(&paths[count % 2], &[count as u8]).expect("the file stages").beside)
+            .collect();
+        let kept = (0..64_u8).zip(&staged).filter(|(count, beside)| files.read(beside).ok() == Some(vec![*count]));
+        let kept = kept.count();
+        let inside = staged.iter().filter(|beside| beside.parent().is_some_and(|parent| parent.ends_with(directory)));
+        let inside = inside.count();
+        files_remove(files, directory).expect("the files are removed");
+        assert_eq!((kept, inside), (64, 64), "each stands whole in the directory of its file: {staged:?}");
     }
-    let replaced = files.replace(&path, b"new");
-    let kept = beside.iter().filter(|beside| files.read(beside).is_ok_and(|bytes| bytes == b"kept")).count();
-    files_remove(&files, &directory).expect("the files are removed");
-    replaced.expect("the file is replaced");
-    assert_eq!(kept, beside.len());
+}
+
+/// A file name holds 255 bytes, so a file of the longest name is replaced as any other, and both file systems refuse a
+/// longer one, of a file or of a directory, wherever a path has it.
+#[test]
+fn file_systems_replace_the_longest_file_name_and_refuse_a_longer_one() {
+    let real = RealFileSystem::new();
+    let simulated = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    let directories = [&Path::new(env!("CARGO_TARGET_TMPDIR")).join("longest_name"), Path::new("/p")];
+    for (files, directory) in [&real as &dyn FileSystem, &simulated].into_iter().zip(directories) {
+        let longest = directory.join("n".repeat(255));
+        files.write(&longest, b"old").expect("the longest name writes");
+        files.replace(&longest, b"new").expect("the longest name is replaced");
+        assert_eq!(files.read(&longest).ok(), Some(b"new".to_vec()));
+        assert_eq!(files.read_dir(directory).ok(), Some(vec![longest.clone()]), "nothing stays beside it");
+        for name in ["n".repeat(256), "\u{e9}".repeat(128)] {
+            let long = directory.join(name);
+            let refusals = [
+                files.read(&long).map(|_| ()),
+                files.write(&long, b"new"),
+                files.write(&long.join("a.nl"), b"new"),
+                files.read_dir(&long).map(|_| ()),
+                files.remove_file(&long),
+                files.rename(&longest, &long),
+                files.rename(&long, &longest),
+                files.replace(&long, b"new"),
+                files.canonicalize(&long).map(|_| ()),
+            ];
+            for (index, refusal) in refusals.into_iter().enumerate() {
+                assert_eq!(refusal.map_err(|error| error.kind()), Err(io::ErrorKind::InvalidFilename), "call {index}");
+            }
+            assert!(!files.exists(&long));
+        }
+        files_remove(files, directory).expect("the files are removed");
+    }
 }
 
 /// Every path of one file has one canonical path, on the simulated and the real file system alike, and a path that

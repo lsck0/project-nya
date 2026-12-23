@@ -241,3 +241,21 @@ fn format_keeps_modes_and_links_on_the_real_file_system() {
     assert_eq!(left.len(), 1, "nothing stays beside the formatted file: {left:?}");
     machine_run(&platform, &["rm", "-rf", root]);
 }
+
+/// A file name of 255 bytes, the longest a file system holds, is formatted in place, though no name beside it could
+/// hold it and more.
+#[test]
+fn format_writes_a_file_of_the_longest_name() {
+    let name = format!("{}.nl", "a".repeat(252));
+    let real_root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("format_longest_name");
+    for (platform, root) in [(Platform::real(), real_root.as_path()), (project(&[]), Path::new("/project"))] {
+        let path = root.join(&name);
+        platform.files.write(&path, UNFORMATTED.as_bytes()).expect("the file writes");
+        let run = nya(&platform, &["format", path.to_str().expect("UTF-8")], "");
+        let text = platform.files.read(&path).expect("the file reads");
+        let entries = platform.files.read_dir(root).expect("the directory lists");
+        harness::sim::files_remove(platform.files.as_ref(), root).expect("the files are removed");
+        assert_eq!((run.code, run.stdout.as_str()), (0, "format: changed 1\n"), "{}", run.stderr);
+        assert_eq!((text, entries), (FORMATTED.as_bytes().to_vec(), vec![path]), "nothing stays beside it");
+    }
+}

@@ -135,6 +135,9 @@ impl Faults {
 /// The longest virtual delay a slow read adds, 500 ms.
 pub const READ_SLOW_NS_MAX: u64 = 500_000_000;
 
+/// The most bytes a simulated file or directory name holds, `NAME_MAX` of Linux and its file systems.
+pub const FILE_NAME_BYTES_MAX: usize = 255;
+
 /// The OS error a failing simulated read gives, `EIO`.
 pub const READ_ERROR_CODE: i32 = 5;
 /// The OS error a failing simulated write to standard output gives, `ENOSPC`.
@@ -182,13 +185,15 @@ pub trait FileSystem: Send + Sync {
         replaced
     }
     /// `replace`'s first half: writes the hidden file, which a rename onto the staged path then puts in place, and
-    /// leaves none behind when it fails.
+    /// leaves none behind when it fails. A file system without an entropy source counts its digits up from the hash of
+    /// `path`, so files replaced at once in one directory draw different names.
     fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
-        let mut beside = path_beside(path, "")?;
-        let mut count = 0;
+        file_names_check(path)?;
+        let mut digits = xxhash_rust::xxh3::xxh3_64(path.as_os_str().as_encoded_bytes());
+        let mut beside = path_beside(path, digits)?;
         while self.exists(&beside) {
-            count += 1;
-            beside = path_beside(path, &format!("{count}."))?;
+            digits = digits.wrapping_add(1);
+            beside = path_beside(path, digits)?;
         }
         if !self.exists(path) {
             return Err(error_not_found(path));
@@ -203,6 +208,7 @@ pub trait FileSystem: Send + Sync {
     /// links, so two paths of one file compare equal; a file system without links resolves the `..` alone, each after a
     /// directory.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        file_names_check(path)?;
         let mut resolved = PathBuf::new();
         for part in path.components() {
             match part {
@@ -250,12 +256,13 @@ pub trait Watch: Send {
     fn window_ns(&self) -> u64;
 }
 
-/// The hidden path beside `path` that `FileSystem::replace` writes first, `.<name>.<unique>replace`.
-fn path_beside(path: &Path, unique: &str) -> io::Result<PathBuf> {
-    let Some(name) = path.file_name() else {
+/// The hidden path beside `path` that `FileSystem::replace` writes first, `.<digits>.replace` with 16 hexadecimal
+/// digits: `path`'s own name may be as long as a file name can be, so the name holds none of it.
+fn path_beside(path: &Path, digits: u64) -> io::Result<PathBuf> {
+    if path.file_name().is_none() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: names no file", path.display())));
-    };
-    Ok(path.with_file_name(format!(".{}.{unique}replace", name.to_string_lossy())))
+    }
+    Ok(path.with_file_name(format!(".{digits:016x}.replace")))
 }
 
 /// One file of `files_replace`: its path, the contents it has and the contents it gets.
@@ -670,17 +677,17 @@ impl FileSystem for RealFileSystem {
     }
 
     /// Follows a symbolic link to the file it names, keeps the file's permissions and refuses a read-only one; the
-    /// file beside it is this call's alone, created under a name that no file has.
+    /// file beside it is this call's alone, created under a name of random digits that no file has.
     fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
-        static REPLACE_COUNT: AtomicU64 = AtomicU64::new(0);
         let path = std::fs::canonicalize(path)?;
         let permissions = std::fs::metadata(&path)?.permissions();
         if permissions.readonly() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: read-only", path.display())));
         }
         let (beside, mut file) = loop {
-            let count = REPLACE_COUNT.fetch_add(1, Ordering::Relaxed);
-            let beside = path_beside(&path, &format!("{}.{count}.", std::process::id()))?;
+            let mut digits = [0; 8];
+            RealEntropy::new().fill(&mut digits);
+            let beside = path_beside(&path, u64::from_le_bytes(digits))?;
             match std::fs::File::create_new(&beside) {
                 Ok(file) => break (beside, file),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -1093,6 +1100,14 @@ fn error_not_found(path: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("{}: no such file or directory", path.display()))
 }
 
+/// Refuses a path with a file or directory name longer than `FILE_NAME_BYTES_MAX`, as the OS does in every call.
+fn file_names_check(path: &Path) -> io::Result<()> {
+    if path.components().any(|component| component.as_os_str().len() > FILE_NAME_BYTES_MAX) {
+        return Err(io::Error::new(io::ErrorKind::InvalidFilename, format!("{}: file name too long", path.display())));
+    }
+    Ok(())
+}
+
 /// `path` as the simulated files hold it: a relative path below the simulated current directory, as the OS resolves
 /// one, each `..` folded with the segment before it, the root its own parent, and the empty path naming nothing. The
 /// fold is lexical, as the simulated files hold no symbolic link, so the folded segment need not exist and may be
@@ -1101,6 +1116,7 @@ fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
     if path.as_os_str().is_empty() {
         return Err(error_not_found(path));
     }
+    file_names_check(path)?;
     let absolute = if path.is_absolute() {
         Cow::Borrowed(path)
     } else {

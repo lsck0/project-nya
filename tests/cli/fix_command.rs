@@ -59,6 +59,26 @@ fn fix_applies_the_certain_edits_of_every_file_of_the_program() {
     assert_eq!((again.code, again.stdout.as_str()), (0, ""), "a second run changes nothing");
 }
 
+/// A file name of 255 bytes, the longest a file system holds, is fixed in place, though no name beside it could hold it
+/// and more.
+#[test]
+fn fix_writes_a_file_of_the_longest_name() {
+    let stem = "a".repeat(252);
+    let real_root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fix_longest_name");
+    let source = "const main := fn() {};\n";
+    for (platform, root) in [(Platform::real(), real_root.as_path()), (project(&[]), Path::new("/project"))] {
+        let path = root.join(format!("{stem}.nl"));
+        platform.files.write(&path, source.as_bytes()).expect("the file writes");
+        let run = nya(&platform, &["fix", path.to_str().expect("the path is UTF-8")]);
+        let text = platform.files.read(&path).expect("the file reads");
+        let entries = platform.files.read_dir(root).expect("the directory lists");
+        harness::sim::files_remove(platform.files.as_ref(), root).expect("the files are removed");
+        assert_eq!((run.code, run.stderr.as_str()), (0, ""), "{}", run.stdout);
+        assert_eq!(String::from_utf8(text).expect("UTF-8"), format!("scope {stem};\n\n{source}"));
+        assert_eq!(entries, [path], "nothing stays beside it");
+    }
+}
+
 #[test]
 fn fix_reports_what_it_cannot_fix_over_the_fixed_text() {
     let source = "const main := fn() {\n    let count: u8 = 300;\n};\n";

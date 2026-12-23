@@ -7964,3 +7964,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   bodies built row by row, until the differential of `interpret` runs against LLVM. An expression 1024 deep, which only
   a chain folded into calls or to the right reaches, reports P3. Rejected: a step per instruction (every change of the
   bytecode would move the budget) and counting the host's allocations.
+- 2026-12-23, the file a replace writes first, decided by the agent, under the principles of R-004 and of COMPILER_SPEC,
+  Deterministic simulation with seeds and faults. `FileSystem::replace` and `files_replace` stage new and old contents
+  beside their file as `.<digits>.replace`, 16 hexadecimal digits from the entropy source and none of the file's own
+  name, so that `nya format` and `nya fix` write a file whose name has the 255 bytes a file system allows; the file
+  stays in the same directory, so its rename is atomic. An old text that `nya fix` could not put back is found by the
+  path its message names, no longer by its name. The simulated file system draws no entropy for it and counts up from
+  the hash of the path, so a run replays, and refuses a name past 255 bytes in every call, as the real one does.
+  Rejected: a cut form of the file's name before the digits (it needs a rule for the cut and tells nothing the message
+  does not).
