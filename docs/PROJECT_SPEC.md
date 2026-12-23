@@ -7560,7 +7560,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   `writev` in `println` (its array of texts is a local the lowering does not support yet), a copy of the line in
   allocated memory for one `write` (an allocation at each line, for a promise nobody made), and joining neighbouring
   events in `nya run` (it would hold back what a program has written).
-- 2026-12-23, a newer version under `serde.mend`, decided by the designer, R-407: it reads a document of a newer version
+- 2026-12-23, a newer version under `serde.mend`, decided by the designer, R-177: it reads a document of a newer version
   as far as it can and always names that among the faults, `version_differs`, where it refused it before. An older build
   would otherwise start without the settings a newer one wrote, and its next save would replace them. Every other reader
   goes on refusing a newer version, a game's save among them, and `mend` a newer format. Decided by the agent under the
