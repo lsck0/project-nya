@@ -259,3 +259,21 @@ fn the_load_dump_names_the_outlined_files() {
     assert!(named, "an outline's names are dumped: {io}");
     assert_eq!(outlined.iter().filter(|&&outlined| outlined).count(), 3, "core, io and meta: {outlined:?}");
 }
+
+/// The check of an outlined file asks all the program reads and passes over the forms of a later phase it meets, which
+/// the file that holds one still names after it.
+#[test]
+fn a_form_of_a_later_phase_is_named_by_its_file_whichever_is_checked_first() {
+    let source = b"scope main;\n\nconst Kind := enum { first; };\n";
+    for std_first in [false, true] {
+        let platform = platform_with_std(Seed(0));
+        platform.files.write(Path::new(MAIN_PATH), source).expect("the simulated file system writes");
+        let loaded = program_load(&platform);
+        let mut files = loaded.database.files().to_vec();
+        files.sort_by_key(|&file| loaded.database.path(file).starts_with(STD_PATH) != std_first);
+        let forms: Vec<_> = files.iter().map(|&file| (file, loaded.file_check(file).1)).collect();
+        let main = loaded.database.file(Path::new(MAIN_PATH)).expect("main loads");
+        let form = forms.iter().find(|(file, _)| *file == main).and_then(|(_, form)| form.as_ref());
+        assert_eq!(form.map(|form| form.0), Some("P6"), "std/ checked first: {std_first}");
+    }
+}

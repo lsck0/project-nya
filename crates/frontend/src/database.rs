@@ -1987,13 +1987,24 @@ impl Database {
     }
 
     /// `file_check_diagnostics` past the forms a later phase brings: a signature or body holding one gives no
-    /// diagnostics, every other one gives its own, and the first form met comes beside them.
+    /// diagnostics, every other one gives its own, and the first form met comes beside them. A form that the check of
+    /// another file met first gives this one an echo alone, `panic_is_echo`, and is then read from a database of the
+    /// same files that nothing else asked. One that a file of `std/` holds is told by the file that reached it.
     pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
         let mut unsupported = None;
-        let Ok(diagnostics) = self.file_check_by(file, &mut |_, step| {
-            let found = supported(|| step(self));
-            Ok::<_, Infallible>(found.map_err(|form| unsupported = unsupported.or(form)).ok())
+        let mut is_echoed = false;
+        let Ok(diagnostics) = self.file_check_by(file, &mut |_, step| match supported(|| step(self)) {
+            Ok(found) => Ok::<_, Infallible>(Some(found)),
+            Err(form) => {
+                is_echoed |= form.is_none();
+                unsupported = unsupported.or(form);
+                Ok(None)
+            }
         });
+        if is_echoed && unsupported.is_none() && !is_outlined(self, file) {
+            let rebuilt = self.rebuilt();
+            unsupported = rebuilt.file(file.path(self)).and_then(|file| rebuilt.file_check(file).1);
+        }
         (diagnostics, unsupported)
     }
 
@@ -3224,15 +3235,21 @@ fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
 /// when it is valid UTF-8, so no declaration allocates its name here.
 type Ordinals<'source> = BTreeMap<(Cow<'source, str>, u128), u32>;
 
-/// Adds the declaration `statement` holds to a summary, or each name its scope pattern binds, in source order; `faults`
-/// are the tree's `fault_tokens`, and `by_name` is for a file of `std/`, whose declarations' key is their name's.
+/// Tokens of a tree, in order, that a declaration's entry asks for: where its syntax errors stand, `fault_tokens`, and
+/// where its operator chains begin, `chain_tokens`.
+struct TokensFound {
+    faults: Vec<u32>,
+    chains: Vec<u32>,
+}
+
+/// Adds the declaration `statement` holds to a summary, or each name its scope pattern binds, in source order;
+/// `by_name` is for a file of `std/`, whose declarations' key is their name's.
 fn entry_push<'source>(
     summary: &mut FileSummary,
     ordinals: &mut Ordinals<'source>,
     tree: &SyntaxTree,
     source: &'source [u8],
-    faults: &[u32],
-    chains: &[u32],
+    found: &TokensFound,
     statement: NodeIndex,
     by_name: bool,
 ) {
@@ -3242,7 +3259,8 @@ fn entry_push<'source>(
     let (kind, body) = declaration_shape(tree, declaration);
     let is_bodiless = kind == DeclarationKind::Function && tree.slot(declaration, 2).is_none();
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
-    let fault = fault_within(faults, first, last, body_tokens(tree, body));
+    let fault = fault_within(&found.faults, first, last, body_tokens(tree, body));
+    let chains = &found.chains;
     let has_chains = chains.get(chains.partition_point(|&chain| chain < first)).is_some_and(|&chain| chain <= last);
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
     let expands = declaration_expands(tree, source, declaration);
@@ -3336,12 +3354,12 @@ fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     }
     constants.sort_unstable_by_key(|&(node, _)| tree.main_token(node).0);
     let mut ordinals = Ordinals::new();
-    let chains = chain_tokens(tree);
+    // A body is read only when it holds no syntax error.
+    let found = TokensFound { faults: Vec::new(), chains: chain_tokens(tree) };
     let mut uses: Vec<([u32; 2], TokenIndex, bool)> = Vec::new();
     for (node, block) in constants {
         let first = summary.names.entries.len() as u32;
-        // A body is read only when it holds no syntax error.
-        entry_push(&mut summary.names, &mut ordinals, tree, source, &[], &chains, node, false);
+        entry_push(&mut summary.names, &mut ordinals, tree, source, &found, node, false);
         summary.entry_blocks.resize(summary.names.entries.len(), block);
         let entries = [first, summary.names.entries.len() as u32];
         let Some(constant) = declaration_node(tree, node) else { continue };
@@ -3645,8 +3663,7 @@ fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], lost: &mut NamesLost) 
 fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary {
     let mut summary = FileSummary::default();
     let mut ordinals = Ordinals::new();
-    let faults = fault_tokens(tree);
-    let chains = chain_tokens(tree);
+    let found = TokensFound { faults: fault_tokens(tree), chains: chain_tokens(tree) };
     for statement in tree.children(SyntaxTree::ROOT) {
         if tree.kind(statement) == NodeKind::ScopeLine {
             if let Some(name) = tree.slot(statement, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier) {
@@ -3657,7 +3674,7 @@ fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary
             }
             continue;
         }
-        entry_push(&mut summary, &mut ordinals, tree, source, &faults, &chains, statement, by_name);
+        entry_push(&mut summary, &mut ordinals, tree, source, &found, statement, by_name);
     }
     summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
@@ -3682,7 +3699,7 @@ fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary
     let mut diagnostics = tree.diagnostics.clone();
     diagnostics.extend(pattern_names_check(tree, source, FileId(0)));
     summary.diagnostics = Arc::new(diagnostics);
-    summary.names_lost = Arc::new(names_lost_build(tree, source, &faults));
+    summary.names_lost = Arc::new(names_lost_build(tree, source, &found.faults));
     summary
 }
 

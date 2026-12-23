@@ -434,8 +434,8 @@ fn check_lowers_a_program_that_checks_and_dumps_its_ir() {
     assert_eq!((code, dumps.len()), (1, 0), "a program with an error lowers nothing");
 }
 
-/// The driver gives each trap site its place in the file, R-121: the functions of two files, one behind a mark, and a
-/// function after others, each at the token whose check fails.
+/// The driver gives each trap site its place in the file, R-121: the functions of two files, one of `std/` that the
+/// program calls, behind a mark, and a function after others, each at the token whose check fails.
 #[test]
 fn codegen_dump_places_each_trap_site_in_its_file() {
     const JOINED: &str = "\n@precedence(.add)\npub const String.(_ + _) := fn(left: String, right: String) -> String {\n    \
@@ -447,7 +447,8 @@ fn codegen_dump_places_each_trap_site_in_its_file() {
     platform.files.write(Path::new(&core_path), &core).expect("the simulated file system writes");
     let source = "scope main;\n\nconst first := fn(value: u8) -> u8 {\n    return value + 1;\n};\n\n\
                   // A comment before it is part of no declaration.\nconst second := fn(value: u8) -> u8 {\n    \
-                  let twice := value * 2;\n    return twice - value;\n};\n";
+                  let twice := value * 2;\n    return twice - value;\n};\n\n\
+                  const both := fn(left: String, right: String) -> String {\n    return left + right;\n};\n";
     platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
     let line = ["check", SOURCE_PATH, "-compiler_dump", "codegen", "-format", "json"];
     assert_eq!(cli::run(&arguments(&line), &platform), 0);

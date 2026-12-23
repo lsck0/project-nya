@@ -39,11 +39,16 @@ fn nya_path(platform: &Platform) -> String {
 
 /// Writes `source` as `target/cli/programs/<name>/main.nl` and runs it with `$NYA_BIN run -format json`.
 fn nya_run(name: &str, source: &str) -> ProcessOutput {
+    nya_command_run("run", name, source)
+}
+
+/// Writes `source` as `target/cli/programs/<name>/main.nl` and gives it to `$NYA_BIN <command> -format json`.
+fn nya_command_run(command: &str, name: &str, source: &str) -> ProcessOutput {
     let platform = Platform::real();
     let nya = nya_path(&platform);
     let path = Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
-    let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();
+    let arguments = [command, &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();
     platform
         .processes
         .run(&ProcessCommand { program: nya.into(), arguments, directory: None, environment: Vec::new() })
@@ -581,4 +586,12 @@ fn format_of_standard_input_to_a_full_device_fails() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.code, Some(3), "{error}");
     assert!(error.contains("nya: the output was not written: "), "{error}");
+}
+
+/// A form of a later phase is refused with its phase, whichever of the program's files the threads check first.
+#[test]
+fn a_form_of_a_later_phase_is_refused_with_its_phase() {
+    let output = nya_command_run("check", "later_phase", "scope main;\n\nconst Kind := enum { first; };\n");
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!((output.code, error.as_str()), (Some(2), "nya check: not supported yet: P6\n"));
 }

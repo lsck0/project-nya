@@ -1679,7 +1679,9 @@ fn pattern_names_fixed(source: &str) -> String {
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     assert_eq!(code, 1, "{source} reports its names: {diagnostics:?}");
     let mut text = source.as_bytes().to_vec();
-    for diagnostic in diagnostics.iter().rev() {
+    // A name around the pattern that the program declares nowhere is an error of its own.
+    let undeclared = Code::NameUnknown.to_string();
+    for diagnostic in diagnostics.iter().rev().filter(|diagnostic| diagnostic["code"] != undeclared) {
         assert_eq!(diagnostic["code"], Code::PatternNameInvalid.to_string(), "{source}: {diagnostic}");
         assert!(diagnostic_edits(diagnostic).iter().all(|edit| edit.3 == "certain"), "{source}: {diagnostic}");
         text = edits_apply(&text, diagnostic);

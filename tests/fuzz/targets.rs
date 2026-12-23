@@ -10,6 +10,7 @@ use fuzz::checkout::std_reached;
 use fuzz::fuzz::{MutationRun, mutation_run};
 use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::model::first_light_case;
+use fuzz::checkout::std_sources;
 use fuzz::targets::Plant;
 use fuzz::targets::{OverloadVerdict, Resolution};
 use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, ci_budget, seeded_run, seeds_pick};
@@ -202,9 +203,7 @@ const OUTLINE_INPUTS: &[&str] = &[
 ];
 
 fn outline_corpus() -> Vec<Vec<u8>> {
-    let files = RealFileSystem::new();
-    let std = files.read_dir(Path::new("std")).expect("std/ lists");
-    let std = std.iter().map(|path| files.read(path).expect("a std file reads"));
+    let std = std_sources().map(|(_, source)| source.to_vec());
     OUTLINE_INPUTS.iter().map(|text| text.as_bytes().to_vec()).chain(std).collect()
 }
 
