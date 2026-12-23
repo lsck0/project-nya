@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 frontend.workspace = true
 harness.workspace = true
-nya_native.workspace = true
+nya_native = { workspace = true, features = ["llvm"] }
 serde_json.workspace = true
 xxhash-rust.workspace = true
 

@@ -24,7 +24,7 @@ backend.workspace = true
 cli.workspace = true
 divan.workspace = true
 frontend.workspace = true
-fuzz = { workspace = true, features = ["backend"] }
+fuzz = { workspace = true, features = ["backend", "tree_sitter"] }
 gungraun.workspace = true
 harness.workspace = true
 lsp-server.workspace = true
@@ -188,6 +188,8 @@ proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 salsa = { version = "=0.29.0", default-features = false, features = ["macros", "inventory", "salsa_unstable"] }
 syn = { version = "=3.0.10", features = ["full", "visit"] }
 toml = "=1.2.3"
+tree-sitter = "=0.27.3"
+tree-sitter-language = "=0.1.9"
 xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
 
 [profile.dev]

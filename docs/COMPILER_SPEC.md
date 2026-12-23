@@ -2059,7 +2059,8 @@ a pure-Rust git client over TLS, so cloning needs no system git or OpenSSL. `gix
 `blocking-http-transport-reqwest-rust-tls`, `sha1` and `parallel`; `rustls` uses its default provider, `aws-lc-rs`, the
 faster of its two and the one it maintains first, at about 15 s of a cold build of `nya` and none after. Certificates
 come from the system's store through `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of
-`crates/nya_native` and `crates/fuzz`, each behind its `tree_sitter` feature, for the parser differential, R-007. Behind
+`crates/nya_native` and `crates/fuzz`, each behind its `tree_sitter` feature, for the parser differential, R-007, and
+`tree-sitter-language` 0.1.9, whose `LanguageFn` it takes a language from, of `crates/nya_native` alone. Behind
 it `crates/nya_native` holds the one `extern "C"` declaration of the generated parser and the one `from_raw` over it,
 and returns a safe `tree_sitter::Language`; its `build.rs` runs the pinned `tree-sitter generate` and compiles
 `editors/tree-sitter-nya/src/parser.c` through `cc`. `crates/fuzz`'s feature turns that one on and never the crate's

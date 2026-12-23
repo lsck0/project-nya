@@ -176,8 +176,6 @@ crates/
     runner.rs               the runner per target: qemu-user, qemu-system, Wine, adb, a headless browser, R-287
     bin/nya-sim.rs          the simulation driver, behind the `simulation` feature
   fuzz/
-    build.rs                behind `tree_sitter`, the pinned `tree-sitter generate` and `cc`'s compile of the
-                            grammar's `parser.c`, R-007
     src/generate.rs         the seeded choice-sequence generator of valid P1a core programs, replayed from its choices
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
     src/model.rs            the generator's own typed model and the C twin clang builds, an oracle outside the checker
