@@ -374,14 +374,27 @@ pub enum ChainRole {
     Postfix,
 }
 
-/// A token of a chain: its text, the byte it starts at in the chain, and an operator's group, `None` for one that
-/// joined none.
+/// What the program says of an operator's group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OperatorGroup {
+    /// It joined none, or nothing declares it: tighter than every group.
+    Ungrouped,
+    Declared(usize),
+    /// A group whose entry did not read: tighter and looser than nothing known, itself included.
+    Unread,
+    /// A failed import or literal may declare it, so nothing about it is known.
+    Hidden,
+    /// An infix run no scope declares.
+    Undeclared,
+}
+
+/// A token of a chain: its text, the byte it starts at in the chain, and an operator's group.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ChainToken {
     pub text: &'static str,
     pub start: u32,
     pub role: ChainRole,
-    pub group: Option<usize>,
+    pub group: OperatorGroup,
 }
 const _: () = assert!(size_of::<ChainToken>() == 40);
 
@@ -392,30 +405,46 @@ pub enum ChainError {
     NoChain(u32),
     /// Two groups without a path, or a grouped prefix or postfix beside a tighter operator.
     Parentheses(u32),
+    /// An infix run no scope declares.
+    Undeclared(u32),
+    /// Only what a failed import or literal hides, which has its own diagnostic, could say.
+    Hidden,
+}
+
+/// Which of two operators takes the operand between them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Takes {
+    Left,
+    Right,
+    /// Neither: one group that does not chain.
+    NoChain,
+    Unrelated,
+    Hidden,
 }
 
 impl GroupGraph {
     /// Whether a path of relations leads from `from` down to `to`.
-    fn above(&self, from: usize, to: usize) -> bool {
+    pub fn above(&self, from: usize, to: usize) -> bool {
         self.tighter.iter().any(|&[tighter, looser]| tighter == from && (looser == to || self.above(looser, to)))
     }
 
-    /// Whether `left` takes the operand between it and `right`: `Err` when the groups do not say, `None` for two
-    /// operators of a group that does not chain.
-    fn left_takes(&self, left: Option<usize>, right: Option<usize>) -> Result<Option<bool>, ()> {
+    fn takes(&self, left: OperatorGroup, right: OperatorGroup) -> Takes {
+        use OperatorGroup::{Declared, Hidden, Undeclared, Ungrouped, Unread};
         match (left, right) {
+            (Hidden | Undeclared, _) | (_, Hidden | Undeclared) => Takes::Hidden,
             // Two ungrouped operators around an operand are a prefix and a postfix, and the postfix binds first.
-            (None, None) => Ok(Some(false)),
-            (None, Some(_)) => Ok(Some(true)),
-            (Some(_), None) => Ok(Some(false)),
-            (Some(left), Some(right)) if left == right => Ok(match self.associativities[left] {
-                Associates::Left => Some(true),
-                Associates::Right => Some(false),
-                Associates::None => None,
-            }),
-            (Some(left), Some(right)) if self.above(left, right) => Ok(Some(true)),
-            (Some(left), Some(right)) if self.above(right, left) => Ok(Some(false)),
-            _ => Err(()),
+            (Ungrouped, Ungrouped) => Takes::Right,
+            (Ungrouped, _) => Takes::Left,
+            (_, Ungrouped) => Takes::Right,
+            (Unread, _) | (_, Unread) => Takes::Hidden,
+            (Declared(left), Declared(right)) if left == right => match self.associativities[left] {
+                Associates::Left => Takes::Left,
+                Associates::Right => Takes::Right,
+                Associates::None => Takes::NoChain,
+            },
+            (Declared(left), Declared(right)) if self.above(left, right) => Takes::Left,
+            (Declared(left), Declared(right)) if self.above(right, left) => Takes::Right,
+            _ => Takes::Unrelated,
         }
     }
 }
@@ -449,22 +478,27 @@ impl Climber<'_> {
         }
         let mut postfix: Option<&ChainToken> = None;
         while let Some(next) = tokens.get(self.position) {
+            if next.group == OperatorGroup::Undeclared {
+                return Err(ChainError::Undeclared(next.start));
+            }
             if let Some(postfix) = postfix.take_if(|_| next.role == ChainRole::Infix) {
-                match self.graph.left_takes(postfix.group, next.group) {
-                    Err(()) => return Err(ChainError::Parentheses(next.start)),
-                    Ok(None) => return Err(ChainError::NoChain(next.start)),
-                    Ok(Some(false)) if postfix.group != next.group => {
+                match self.graph.takes(postfix.group, next.group) {
+                    Takes::Hidden => return Err(ChainError::Hidden),
+                    Takes::Unrelated => return Err(ChainError::Parentheses(next.start)),
+                    Takes::NoChain => return Err(ChainError::NoChain(next.start)),
+                    Takes::Right if postfix.group != next.group => {
                         return Err(ChainError::Parentheses(postfix.start));
                     }
-                    Ok(Some(_)) => {}
+                    Takes::Left | Takes::Right => {}
                 }
             }
             if let Some(outer) = outer {
-                match self.graph.left_takes(outer.group, next.group) {
-                    Err(()) => return Err(ChainError::Parentheses(next.start)),
-                    Ok(None) => return Err(ChainError::NoChain(next.start)),
-                    Ok(Some(true)) => break,
-                    Ok(Some(false)) => {}
+                match self.graph.takes(outer.group, next.group) {
+                    Takes::Hidden => return Err(ChainError::Hidden),
+                    Takes::Unrelated => return Err(ChainError::Parentheses(next.start)),
+                    Takes::NoChain => return Err(ChainError::NoChain(next.start)),
+                    Takes::Left => break,
+                    Takes::Right => {}
                 }
             }
             self.position += 1;
@@ -480,14 +514,12 @@ impl Climber<'_> {
 
     /// A prefix stands right of `outer` unless `outer` binds tighter or no path joins them, R-269.
     fn prefix_stands(&self, outer: &ChainToken, prefix: &ChainToken) -> Result<(), ChainError> {
-        if prefix.group.is_none() {
-            return Ok(());
-        }
-        match self.graph.left_takes(outer.group, prefix.group) {
-            Ok(None) => Err(ChainError::NoChain(prefix.start)),
-            Ok(Some(true)) if outer.group != prefix.group => Err(ChainError::Parentheses(prefix.start)),
-            Err(()) => Err(ChainError::Parentheses(prefix.start)),
-            Ok(Some(_)) => Ok(()),
+        match self.graph.takes(outer.group, prefix.group) {
+            Takes::Hidden => Err(ChainError::Hidden),
+            Takes::Unrelated => Err(ChainError::Parentheses(prefix.start)),
+            Takes::NoChain => Err(ChainError::NoChain(prefix.start)),
+            Takes::Left if outer.group != prefix.group => Err(ChainError::Parentheses(prefix.start)),
+            Takes::Left | Takes::Right => Ok(()),
         }
     }
 }

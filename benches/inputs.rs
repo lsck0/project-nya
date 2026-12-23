@@ -68,6 +68,12 @@ pub const INPUTS: &[Input] = &[
     Input { name: "load", run: load, prepare: None, items: lines_count(HELLO) + lines_count(&GENERATED) },
     Input { name: "fold", run: fold, prepare: Some(fold_prepare), items: lines_count(&CHAINS) },
     Input {
+        name: "precedence_table",
+        run: precedence_table,
+        prepare: Some(precedence_table_prepare),
+        items: lines_count(STD_CORE),
+    },
+    Input {
         name: "check",
         run: check,
         prepare: None,
@@ -671,9 +677,8 @@ pub fn load() {
 
 static CHAINS: [u8; generated_length(&CHAIN_INPUT)] = generated(&CHAIN_INPUT);
 
-/// Loads the chains beside the checkout's `std/core` and splits both into declarations; the measured part reads the
-/// group literal and every operator head, builds the table and folds each declaration's chains.
-fn fold_prepare() -> Measured {
+/// The chains beside the checkout's `std/core`, both split into declarations and each declaration's copies read.
+fn chains_database() -> Database {
     let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
     let mut database = Database::new(layout, 1);
     let files = [(LOAD_ROOT, &CHAINS[..]), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
@@ -688,9 +693,19 @@ fn fold_prepare() -> Measured {
             black_box(database.signature_syntax(declaration));
         }
     }
+    database
+}
+
+/// The measured part folds every declaration of the chains, the table built.
+fn fold_prepare() -> Measured {
+    let database = chains_database();
+    assert!(database.precedence_table().problems().is_empty(), "std/'s groups join");
+    let main = database.file(Path::new(LOAD_ROOT)).expect("the chains are held");
+    let declarations = database.file_summary(main).declarations.clone();
     Box::new(move || {
-        for &file in database.files() {
-            assert!(database.file_fold_diagnostics(file).is_empty(), "the chains and std/ fold clean");
+        for &declaration in &declarations {
+            let folded = database.expression_fold(declaration);
+            assert!(folded.diagnostics.is_empty(), "the chains fold clean");
         }
         Box::new(database)
     })
@@ -699,6 +714,20 @@ fn fold_prepare() -> Measured {
 /// `fold_prepare` and its measured part, as `tests/checklist.rs` runs the input.
 pub fn fold() {
     black_box(fold_prepare()());
+}
+
+/// The measured part reads the group literal and every operator head of `std/core` and builds the table.
+fn precedence_table_prepare() -> Measured {
+    let database = chains_database();
+    Box::new(move || {
+        assert!(database.precedence_table().problems().is_empty(), "std/'s groups join");
+        Box::new(database)
+    })
+}
+
+/// `precedence_table_prepare` and its measured part, as `tests/checklist.rs` runs the input.
+pub fn precedence_table() {
+    black_box(precedence_table_prepare()());
 }
 
 // -------------------------------------------------------------------------------------------------------------- check

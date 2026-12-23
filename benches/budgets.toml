@@ -40,7 +40,7 @@ dump = "load"
 sources = ["crates/frontend/src/precedence.rs"]
 bench = "compile_frontend::fold"
 gate = "compile_frontend::fold"
-instructions = 6742832
+instructions = 2183720
 fuzz = "fold"
 tests = { unit = "crates/frontend/src/precedence.rs", property = "tests/properties.rs::fold_keeps_operands_in_order_and_refolds_to_itself", simulation = "tests/simulation/main.rs::fold_schedules" }
 probes = ["file_precedence", "precedence_table", "expression_fold"]
@@ -191,6 +191,11 @@ counters = [
     "codegen.target_machines",
 ]
 dump = "codegen"
+
+# The groups and operator heads of `std/core`, beside the `fold` row, whose bench has them read.
+[bench.precedence_table]
+bench = "compile_frontend::precedence_table"
+instructions = 591691
 
 [bench.hot_reload]
 bench = "hot_reload::session"

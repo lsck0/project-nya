@@ -10,6 +10,7 @@
 //!
 //! Every position here is in the declaration's copy, R-381; `Database::file_fold_diagnostics` moves them to the file.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -70,6 +71,8 @@ struct GroupEntry {
     place: Place,
     associativity: Associativity,
     public: bool,
+    /// A part of the entry did not read, which its one diagnostic says.
+    unread: bool,
 }
 const _: () = assert!(size_of::<GroupEntry>() == 24);
 
@@ -126,6 +129,8 @@ const _: () = assert!(size_of::<Problem>() == 72);
 pub struct FilePrecedence {
     /// The file did not read or parse; it declares nothing here and what it would declare is not missed aloud, R-380.
     broken: bool,
+    /// An entry or a whole literal did not read as far as its name, so a group missing here may be the one it declares.
+    partial: bool,
     /// The stated name of its scope.
     scope: TextRange,
     imports: Vec<ImportBinding>,
@@ -137,6 +142,7 @@ pub struct FilePrecedence {
 }
 
 /// A copy's tree with its source.
+#[derive(Clone, Copy)]
 struct View<'syntax> {
     tree: &'syntax SyntaxTree,
     source: &'syntax [u8],
@@ -209,22 +215,17 @@ impl<'syntax> View<'syntax> {
         }
     }
 
-    /// The `key = value` items of `.{ ... }`; `Err` at the first node that is none.
-    fn pairs(&self, literal: NodeIndex) -> Result<Vec<(NodeIndex, NodeIndex)>, NodeIndex> {
-        self.items(literal)?
-            .into_iter()
-            .map(|item| {
-                let mut children = self.tree.children(item);
-                match (children.next(), children.next(), children.next(), children.next()) {
-                    (Some(key), Some(operator), Some(value), None)
-                        if self.tree.kind(item) == NodeKind::Chain && self.first(operator) == "=" =>
-                    {
-                        Ok((key, value))
-                    }
-                    _ => Err(item),
-                }
-            })
-            .collect()
+    /// The key and the value of `key = value`; `Err` at an item of another shape.
+    fn pair(&self, item: NodeIndex) -> Result<(NodeIndex, NodeIndex), NodeIndex> {
+        let mut children = self.tree.children(item);
+        match (children.next(), children.next(), children.next(), children.next()) {
+            (Some(key), Some(operator), Some(value), None)
+                if self.tree.kind(item) == NodeKind::Chain && self.first(operator) == "=" =>
+            {
+                Ok((key, value))
+            }
+            _ => Err(item),
+        }
     }
 
     /// The items of `.{ ... }`; `Err` at a node that is no such literal.
@@ -300,59 +301,78 @@ impl FilePrecedence {
             return;
         }
         let arguments: Vec<NodeIndex> = tree.slot(call, 1).into_iter().flat_map(|list| tree.children(list)).collect();
-        let read = match arguments.as_slice() {
+        match arguments.as_slice() {
             [literal] => self.literal_read(view, declaration, *literal, public),
-            _ => Err(call),
-        };
-        if let Err(node) = read {
-            let message = "a group literal is read without running code: \
-                           `.{ .name = .{ higher_than = .{ .group }, lower_than = .{ .group }, \
-                           associativity = .none } }`";
-            self.problems.push(Problem {
-                place: Place { declaration, span: view.span(node) },
-                label: "not read",
-                message: message.to_owned(),
-                other: None,
-            });
+            _ => self.unread(view, declaration, call, true),
         }
     }
 
-    /// Reads the literal's entries; `Err` at the first node that is not of its shape, the entries before it kept.
-    fn literal_read(
+    /// Reports a node that is not of a group literal's shape; `nameless` when it may hide a group's name.
+    fn unread(&mut self, view: &View<'_>, declaration: Declaration, node: NodeIndex, nameless: bool) {
+        let message = "a group literal is read without running code: `.{ .name = .{ higher_than = .{ .group }, \
+                       lower_than = .{ .group }, associativity = .none } }`";
+        self.problems.push(Problem {
+            place: Place { declaration, span: view.span(node) },
+            label: "not read",
+            message: message.to_owned(),
+            other: None,
+        });
+        self.partial |= nameless;
+    }
+
+    /// Reads the literal's entries, one diagnostic for each that is not of its shape.
+    fn literal_read(&mut self, view: &View<'_>, declaration: Declaration, literal: NodeIndex, public: bool) {
+        let items = match view.items(literal) {
+            Ok(items) => items,
+            Err(node) => return self.unread(view, declaration, node, true),
+        };
+        for item in items {
+            let (key, value) = match view.pair(item) {
+                Ok((key, value)) if view.tree.kind(key) == NodeKind::EnumLiteral => (key, value),
+                Ok((node, _)) | Err(node) => {
+                    self.unread(view, declaration, node, true);
+                    continue;
+                }
+            };
+            let group = self.groups.len();
+            let name = text_push(&mut self.text, view.last(key));
+            let place = Place { declaration, span: view.span(key) };
+            self.groups.push(GroupEntry { name, place, associativity: Associativity::Left, public, unread: false });
+            if let Err(node) = self.entry_read(view, declaration, group, value) {
+                self.groups[group].unread = true;
+                self.unread(view, declaration, node, false);
+            }
+        }
+    }
+
+    /// Reads one entry's fields; `Err` at the first node that is not of its shape, the fields before it kept.
+    fn entry_read(
         &mut self,
         view: &View<'_>,
         declaration: Declaration,
-        literal: NodeIndex,
-        public: bool,
+        group: usize,
+        entry: NodeIndex,
     ) -> Result<(), NodeIndex> {
-        for (key, value) in view.pairs(literal)? {
-            if view.tree.kind(key) != NodeKind::EnumLiteral {
-                return Err(key);
-            }
-            let group = self.groups.len() as u32;
-            let name = text_push(&mut self.text, view.last(key));
-            let place = Place { declaration, span: view.span(key) };
-            self.groups.push(GroupEntry { name, place, associativity: Associativity::Left, public });
-            for (field, value) in view.pairs(value)? {
-                let higher = match view.first(field) {
-                    "higher_than" => true,
-                    "lower_than" => false,
-                    "associativity" if view.tree.kind(value) == NodeKind::EnumLiteral => {
-                        self.groups[group as usize].associativity = match view.last(value) {
-                            "left" => Associativity::Left,
-                            "right" => Associativity::Right,
-                            "none" => Associativity::None,
-                            _ => return Err(value),
-                        };
-                        continue;
-                    }
-                    "associativity" => return Err(value),
-                    _ => return Err(field),
-                };
-                for node in view.items(value)? {
-                    let target = self.group_name(view, declaration, node).ok_or(node)?;
-                    self.relations.push(RelationEntry { group, higher, target });
+        for item in view.items(entry)? {
+            let (field, value) = view.pair(item)?;
+            let higher = match view.first(field) {
+                "higher_than" => true,
+                "lower_than" => false,
+                "associativity" if view.tree.kind(value) == NodeKind::EnumLiteral => {
+                    self.groups[group].associativity = match view.last(value) {
+                        "left" => Associativity::Left,
+                        "right" => Associativity::Right,
+                        "none" => Associativity::None,
+                        _ => return Err(value),
+                    };
+                    continue;
                 }
+                "associativity" => return Err(value),
+                _ => return Err(field),
+            };
+            for node in view.items(value)? {
+                let target = self.group_name(view, declaration, node).ok_or(node)?;
+                self.relations.push(RelationEntry { group: group as u32, higher, target });
             }
         }
         Ok(())
@@ -408,17 +428,30 @@ pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecede
 
 // ---------------------------------------------------------------------------------------------------------- the table
 
-/// A group of the program by its index in `PrecedenceTable::groups`, or one of the four below.
+/// A group of the program: one of the four below, or a declared one, by its place in `PrecedenceTable::groups` after
+/// them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct GroupId(u32);
 
 impl GroupId {
     /// The group of an operator that joined none: tighter than every group, R-269.
-    const TIGHTEST: Self = Self(u32::MAX);
+    const TIGHTEST: Self = Self(0);
     /// `=` and the compound assignments: looser than every group.
-    const ASSIGNMENT: Self = Self(u32::MAX - 1);
-    /// A group a failed file, import or mark hides: no comparison with it says anything.
-    const UNKNOWN: Self = Self(u32::MAX - 2);
+    const ASSIGNMENT: Self = Self(1);
+    /// A group a failed file, import, literal or mark hides: no comparison with it says anything.
+    const UNKNOWN: Self = Self(2);
+    /// An infix operator no scope declares, an error where a chain holds it.
+    const UNDECLARED: Self = Self(3);
+    const DECLARED_START: usize = 4;
+
+    fn declared(index: usize) -> Self {
+        Self((index + Self::DECLARED_START) as u32)
+    }
+
+    /// The index in `PrecedenceTable::groups`, `None` for the four built in.
+    fn index(self) -> Option<usize> {
+        (self.0 as usize).checked_sub(Self::DECLARED_START)
+    }
 }
 const _: () = assert!(size_of::<GroupId>() == 4);
 
@@ -427,36 +460,73 @@ const _: () = assert!(size_of::<GroupId>() == 4);
 struct Group {
     name: TextRange,
     scope: TextRange,
-    associativity: Associativity,
 }
-const _: () = assert!(size_of::<Group>() == 20);
+const _: () = assert!(size_of::<Group>() == 16);
 
-/// A symbol of one fixity and its group, sorted by both.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct SymbolEntry {
-    symbol: TextRange,
-    fixity: Fixity,
-    group: GroupId,
-}
-const _: () = assert!(size_of::<SymbolEntry>() == 16);
-
-/// How one group stands to another.
+/// How a group stands to the group of an operator after it.
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Order {
     Tighter,
     Looser,
-    Same,
+    /// One group, folding from the left.
+    SameLeft,
+    /// One group, folding from the right.
+    SameRight,
+    /// One group, not chaining.
+    SameNone,
     /// No path between them.
     Unrelated,
     Unknown,
 }
+const _: () = assert!(size_of::<Order>() == 1);
 
-/// The groups of the program, tighter than which each is, and every operator symbol's group.
+/// A symbol in one fixity and its group: the symbol's bytes from the lowest, then the fixity's word plus one, so no
+/// key is 0, an empty slot's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct SymbolSlot {
+    key: u64,
+    group: GroupId,
+}
+const _: () = assert!(size_of::<SymbolSlot>() == 16);
+
+/// A symbol longer than a key holds, its text in `PrecedenceTable::text`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct LongSymbol {
+    symbol: TextRange,
+    fixity: Fixity,
+    group: GroupId,
+}
+const _: () = assert!(size_of::<LongSymbol>() == 16);
+
+const SYMBOL_KEY_BYTES: usize = 7;
+const SYMBOL_KEY_BITS: u32 = 8 * SYMBOL_KEY_BYTES as u32;
+/// The odd 64-bit integer nearest 2^64 over the golden ratio, which spreads a key into the product's high bits.
+const SYMBOL_HASH_FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// The key of the symbol at `range` of `source`, `None` for one of more than `SYMBOL_KEY_BYTES` bytes.
+fn symbol_key(source: &[u8], range: Range<usize>, fixity: Fixity) -> Option<u64> {
+    let length = range.end - range.start;
+    if length > SYMBOL_KEY_BYTES {
+        return None;
+    }
+    let bytes = match source.get(range.start..).and_then(|rest| rest.first_chunk::<8>()) {
+        Some(chunk) => u64::from_le_bytes(*chunk) & ((1 << (8 * length)) - 1),
+        None => source.get(range)?.iter().rev().fold(0, |key, &byte| key << 8 | u64::from(byte)),
+    };
+    Some(bytes | (fixity as u64 + 1) << SYMBOL_KEY_BITS)
+}
+
+/// The groups of the program, how each stands to each, and every operator symbol's group.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct PrecedenceTable {
     groups: Vec<Group>,
-    tighter: Reach,
-    symbols: Vec<SymbolEntry>,
+    /// A row per `GroupId` of the left operator, a column per one of the right.
+    orders: Vec<Order>,
+    order_width: usize,
+    /// Open addressing over a power of two of slots, at most a quarter of them used.
+    symbols: Vec<SymbolSlot>,
+    symbols_long: Vec<LongSymbol>,
     /// A file or an import failed, so a symbol nothing declares may be one it would have, R-380.
     incomplete: bool,
     text: String,
@@ -506,46 +576,92 @@ impl PrecedenceTable {
         &self.text[range[0] as usize..range[1] as usize]
     }
 
-    /// The group of a declared symbol, `None` when nothing declares it in this fixity.
-    fn symbol_group(&self, symbol: &str, fixity: Fixity) -> Option<GroupId> {
-        let key = (fixity as u32, symbol);
-        let found =
-            self.symbols.binary_search_by(|entry| (entry.fixity as u32, self.text_of(entry.symbol)).cmp(&key)).ok()?;
-        Some(self.symbols[found].group)
+    /// The group of the operator symbol at `range` of `source`. One nothing declares is unknown while a file is
+    /// missing; else a prefix or a postfix is tightest, which the checker reports, and an infix undeclared.
+    fn symbol_group(&self, source: &[u8], range: Range<usize>, fixity: Fixity) -> GroupId {
+        let found = match symbol_key(source, range.clone(), fixity) {
+            Some(key) => self.slot_group(key),
+            None => {
+                let symbol = source.get(range).unwrap_or_default();
+                let same =
+                    |entry: &&LongSymbol| entry.fixity == fixity && self.text_of(entry.symbol).as_bytes() == symbol;
+                self.symbols_long.iter().find(same).map(|entry| entry.group)
+            }
+        };
+        found.unwrap_or(match fixity {
+            _ if self.incomplete => GroupId::UNKNOWN,
+            Fixity::Infix => GroupId::UNDECLARED,
+            _ => GroupId::TIGHTEST,
+        })
     }
 
-    fn associativity(&self, group: GroupId) -> Associativity {
-        match group {
-            GroupId::TIGHTEST | GroupId::UNKNOWN => Associativity::Right,
-            GroupId::ASSIGNMENT => Associativity::None,
-            GroupId(index) => self.groups[index as usize].associativity,
+    /// Whether the language or a scope declares the symbol in this fixity.
+    fn declares(&self, symbol: &str, fixity: Fixity) -> bool {
+        match symbol_key(symbol.as_bytes(), 0..symbol.len(), fixity) {
+            Some(key) => self.slot_group(key).is_some(),
+            None => {
+                self.symbols_long.iter().any(|entry| entry.fixity == fixity && self.text_of(entry.symbol) == symbol)
+            }
+        }
+    }
+
+    fn slot_group(&self, key: u64) -> Option<GroupId> {
+        let mut index = symbol_slot(key, self.symbols.len());
+        loop {
+            let slot = self.symbols.get(index)?;
+            if slot.key == key {
+                return Some(slot.group);
+            }
+            if slot.key == 0 {
+                return None;
+            }
+            index = (index + 1) & (self.symbols.len() - 1);
+        }
+    }
+
+    /// Fills the symbol slots; of two entries of one symbol and fixity the first stands.
+    fn symbols_fill(&mut self, entries: &[(&str, Fixity, GroupId)]) {
+        let empty = SymbolSlot { key: 0, group: GroupId::UNKNOWN };
+        self.symbols = vec![empty; (4 * entries.len()).next_power_of_two()];
+        let count = self.symbols.len();
+        for &(symbol, fixity, group) in entries {
+            let Some(key) = symbol_key(symbol.as_bytes(), 0..symbol.len(), fixity) else {
+                let symbol = text_push(&mut self.text, symbol);
+                self.symbols_long.push(LongSymbol { symbol, fixity, group });
+                continue;
+            };
+            let mut index = symbol_slot(key, count);
+            while self.symbols[index].key != 0 && self.symbols[index].key != key {
+                index = (index + 1) & (count - 1);
+            }
+            if self.symbols[index].key == 0 {
+                self.symbols[index] = SymbolSlot { key, group };
+            }
         }
     }
 
     fn order(&self, left: GroupId, right: GroupId) -> Order {
-        match (left, right) {
-            (GroupId::UNKNOWN, _) | (_, GroupId::UNKNOWN) => Order::Unknown,
-            _ if left == right => Order::Same,
-            (GroupId::TIGHTEST, _) | (_, GroupId::ASSIGNMENT) => Order::Tighter,
-            (GroupId::ASSIGNMENT, _) | (_, GroupId::TIGHTEST) => Order::Looser,
-            (GroupId(left), GroupId(right)) if self.tighter.has(left as usize, right as usize) => Order::Tighter,
-            (GroupId(left), GroupId(right)) if self.tighter.has(right as usize, left as usize) => Order::Looser,
-            _ => Order::Unrelated,
-        }
+        self.orders[left.0 as usize * self.order_width + right.0 as usize]
     }
 
     /// The group as a message writes it, under its scope's stated name, R-269.
     fn group_name(&self, group: GroupId) -> String {
-        match group {
-            GroupId::TIGHTEST => "no group, which binds tighter than every group".to_owned(),
-            GroupId::ASSIGNMENT => "the assignments".to_owned(),
-            GroupId::UNKNOWN => "an unknown group".to_owned(),
-            GroupId(index) => {
-                let group = self.groups[index as usize];
+        match (group, group.index()) {
+            (_, Some(index)) => {
+                let group = self.groups[index];
                 format!("`{}.{}`", self.text_of(group.scope), self.text_of(group.name))
             }
+            (GroupId::TIGHTEST, None) => "no group, which binds tighter than every group".to_owned(),
+            (GroupId::ASSIGNMENT, None) => "the assignments".to_owned(),
+            (_, None) => "an unknown group".to_owned(),
         }
     }
+}
+
+/// The first of `count` slots, a power of two, to look for a key at: the high bits of the product, which every bit of
+/// the key reaches.
+fn symbol_slot(key: u64, count: usize) -> usize {
+    ((u128::from(key.wrapping_mul(SYMBOL_HASH_FACTOR)) * count as u128) >> 64) as usize
 }
 
 /// Joins the files' groups and heads into the table.
@@ -559,6 +675,9 @@ struct TableBuilder<'files> {
     by_name: BTreeMap<(usize, &'files str), usize>,
     /// Each group's file and entry.
     entries: Vec<(usize, GroupEntry)>,
+    /// Per group, whether a relation of its own, or of a group it is placed by, is missing after a diagnostic: no path
+    /// between it and another then says nothing, R-380.
+    uncertain: Vec<bool>,
     table: PrecedenceTable,
 }
 
@@ -580,7 +699,7 @@ impl<'files> TableBuilder<'files> {
             if let Some(&group) = own.or_else(prelude) {
                 return Some(group);
             }
-            if self.has_prelude && files[0].broken {
+            if read.partial || self.has_prelude && (files[0].broken || files[0].partial) {
                 return None;
             }
             format!("no precedence group is named `{written}` here or in `std/core`")
@@ -590,6 +709,7 @@ impl<'files> TableBuilder<'files> {
                 Some(import) => {
                     let target = self.imported[file][import].filter(|&target| !files[target].broken)?;
                     match self.by_name.get(&(target, written)) {
+                        None if files[target].partial => return None,
                         Some(&group) if self.entries[group].1.public => return Some(group),
                         Some(_) => format!("the literal declaring `{qualifier}.{written}` is not `pub`"),
                         None => format!("`{qualifier}` declares no precedence group `{written}`"),
@@ -609,14 +729,16 @@ impl<'files> TableBuilder<'files> {
                 let name = read.text_of(entry.name);
                 if let Some(&first) = self.by_name.get(&(file, name)) {
                     let other = self.entries[first].1.place;
+                    self.uncertain[first] = true;
                     let message = format!("this scope declares the precedence group `{name}` twice");
                     self.problem(entry.place, "declared again", message, Some(other));
                     continue;
                 }
                 self.by_name.insert((file, name), self.entries.len());
                 self.entries.push((file, *entry));
+                self.uncertain.push(entry.unread);
                 let name = text_push(&mut self.table.text, name);
-                self.table.groups.push(Group { name, scope, associativity: entry.associativity });
+                self.table.groups.push(Group { name, scope });
             }
         }
     }
@@ -625,7 +747,7 @@ impl<'files> TableBuilder<'files> {
     fn relations_join(&mut self) {
         let files = self.files;
         let mut tighter = Reach::new(self.entries.len());
-        let mut edges: Vec<[usize; 2]> = Vec::new();
+        let mut edges: Vec<Edge> = Vec::new();
         for (file, read) in files.iter().enumerate() {
             let mut refused = None;
             for relation in &read.relations {
@@ -636,88 +758,165 @@ impl<'files> TableBuilder<'files> {
                 let Some(own) = own.filter(|&own| self.entries[own].1 == entry && refused != Some(own)) else {
                     continue;
                 };
-                let Some(target) = self.resolve(file, relation.target) else { continue };
-                let [from, to] = if relation.higher { [own, target] } else { [target, own] };
+                let Some(target) = self.resolve(file, relation.target) else {
+                    self.uncertain[own] = true;
+                    continue;
+                };
+                let edge = Edge { file, own, target, higher: relation.higher };
+                let [from, to] = edge.ends();
                 if from == to || tighter.has(to, from) {
                     let message =
                         format!("the precedence group `{name}` closes a cycle: it would bind tighter than itself");
                     self.problem(entry.place, "closes the cycle", message, Some(relation.target.place));
+                    self.uncertain[own] = true;
                     refused = Some(own);
                     continue;
                 }
                 tighter.add(from, to);
-                edges.push([from, to]);
+                edges.push(edge);
             }
         }
         self.imported_pairs_check(&tighter, &edges);
-        self.table.tighter = tighter;
+        loop {
+            let placed = edges.iter().filter(|edge| self.uncertain[edge.target] && !self.uncertain[edge.own]);
+            let placed: Vec<usize> = placed.map(|edge| edge.own).collect();
+            if placed.is_empty() {
+                break;
+            }
+            placed.into_iter().for_each(|own| self.uncertain[own] = true);
+        }
+        self.orders_fill(&tighter);
     }
 
     /// A library's group may stand between two imported ones and never relate two that no path joined, R-269. Whether
     /// that is an error or a relation of the declaring file alone is a question in `TODO.md`, and libraries' groups
-    /// are P2's, so such a group ends the run there.
-    fn imported_pairs_check(&self, tighter: &Reach, edges: &[[usize; 2]]) {
-        for file in
-            (usize::from(self.has_prelude)..self.files.len()).filter(|&file| !self.files[file].groups.is_empty())
-        {
-            let mut without = Reach::new(self.entries.len());
-            for &[from, to] in edges {
-                if self.entries[from].0 != file && self.entries[to].0 != file {
-                    without.add(from, to);
-                }
+    /// are P2's, so such a group ends the run there. Only the groups a file's own relations name can be the two it
+    /// relates: a path it opens enters and leaves its relations at them.
+    fn imported_pairs_check(&self, tighter: &Reach, edges: &[Edge]) {
+        for file in usize::from(self.has_prelude)..self.files.len() {
+            let own = edges.iter().filter(|edge| edge.file == file);
+            let mut named: Vec<usize> =
+                own.map(|edge| edge.target).filter(|&target| self.entries[target].0 != file).collect();
+            named.sort_unstable();
+            named.dedup();
+            let pairs = || named.iter().flat_map(|&from| named.iter().map(move |&to| [from, to]));
+            if !pairs().any(|[from, to]| tighter.has(from, to)) {
+                continue;
             }
-            let imported = |group: &usize| self.entries[*group].0 != file;
-            let related = (0..self.entries.len()).filter(imported).any(|from| {
-                (0..self.entries.len()).filter(imported).any(|to| tighter.has(from, to) && !without.has(from, to))
-            });
-            if related {
+            let mut without = Reach::new(self.entries.len());
+            for [from, to] in edges.iter().filter(|edge| edge.file != file).map(Edge::ends) {
+                without.add(from, to);
+            }
+            if pairs().any(|[from, to]| tighter.has(from, to) && !without.has(from, to)) {
                 harness::not_supported("P2");
             }
         }
     }
 
-    /// One group per symbol and fixity, R-269: the first a declaration names, a declaration naming another an error,
-    /// and an infix symbol none of whose declarations names one an error at the first.
+    fn orders_fill(&mut self, tighter: &Reach) {
+        let width = self.entries.len() + GroupId::DECLARED_START;
+        let order = |left: GroupId, right: GroupId| match (left.index(), right.index()) {
+            _ if [left, right].iter().any(|group| [GroupId::UNKNOWN, GroupId::UNDECLARED].contains(group)) => {
+                Order::Unknown
+            }
+            (Some(left), Some(right)) if left == right => match self.entries[left].1 {
+                GroupEntry { unread: true, .. } => Order::Unknown,
+                GroupEntry { associativity: Associativity::Left, .. } => Order::SameLeft,
+                GroupEntry { associativity: Associativity::Right, .. } => Order::SameRight,
+                GroupEntry { associativity: Associativity::None, .. } => Order::SameNone,
+            },
+            (Some(left), Some(right)) if tighter.has(left, right) => Order::Tighter,
+            (Some(left), Some(right)) if tighter.has(right, left) => Order::Looser,
+            (Some(left), Some(right)) if self.uncertain[left] || self.uncertain[right] => Order::Unknown,
+            (Some(_), Some(_)) => Order::Unrelated,
+            // Two unary operators around an operand: the postfix binds first.
+            _ if left == right => {
+                if left == GroupId::TIGHTEST {
+                    Order::SameRight
+                } else {
+                    Order::SameNone
+                }
+            }
+            _ if left == GroupId::TIGHTEST || right == GroupId::ASSIGNMENT => Order::Tighter,
+            _ => Order::Looser,
+        };
+        let ids = || (0..width as u32).map(GroupId);
+        self.table.orders =
+            ids().flat_map(|left| ids().map(move |right| (left, right))).map(|(l, r)| order(l, r)).collect();
+        self.table.order_width = width;
+    }
+
+    /// One group per symbol, whatever its fixity, R-269: the first a declaration names, a declaration naming another an
+    /// error. A prefix or a postfix may join none; an infix symbol none of whose declarations names one is an error at
+    /// the first, unless a failed file may hold the one that does.
     fn symbols_join(&mut self) {
         let files = self.files;
+        let mut named: BTreeMap<&str, (Place, GroupId)> = BTreeMap::new();
         let mut symbols: BTreeMap<(u32, &str), (OperatorHead, Option<GroupId>)> = BTreeMap::new();
         for (file, read) in files.iter().enumerate() {
+            // What the prelude leaves without a group no library it cannot see gives one.
+            let unmarked = (self.has_prelude && file == 0).then_some(GroupId::TIGHTEST);
             for head in &read.heads {
                 let symbol = read.text_of(head.symbol);
                 let group = match head.group {
-                    HeadGroup::Unmarked => None,
+                    HeadGroup::Unmarked => unmarked.filter(|_| head.fixity != Fixity::Infix),
                     HeadGroup::Malformed => Some(GroupId::UNKNOWN),
                     HeadGroup::Named(name) => {
-                        Some(self.resolve(file, name).map_or(GroupId::UNKNOWN, |group| GroupId(group as u32)))
+                        Some(self.resolve(file, name).map_or(GroupId::UNKNOWN, GroupId::declared))
                     }
                 };
-                let (first, joined) = symbols.entry((head.fixity as u32, symbol)).or_insert((*head, None));
-                match (*joined, group) {
-                    (None | Some(GroupId::UNKNOWN), Some(_)) => (*first, *joined) = (*head, group),
-                    (Some(known), Some(second)) if second != GroupId::UNKNOWN && known != second => {
-                        let other = first.place;
-                        let message = format!(
-                            "`{symbol}` joins {} here and {} in another declaration; a symbol has one group in the \
-                             whole program",
-                            self.table.group_name(second),
-                            self.table.group_name(known)
-                        );
-                        self.problem(head.place, "a second group", message, Some(other));
-                    }
-                    _ => {}
+                let (_, joined) = symbols.entry((head.fixity as u32, symbol)).or_insert((*head, None));
+                let Some(declared) = group.filter(|group| group.index().is_some()) else {
+                    *joined = joined.or(group);
+                    continue;
+                };
+                let &mut (place, known) = named.entry(symbol).or_insert((head.place, declared));
+                if known == declared {
+                    *joined = group;
+                    continue;
                 }
+                *joined = joined.or(Some(GroupId::UNKNOWN));
+                let message = format!(
+                    "`{symbol}` joins {} here and {} in another declaration; a symbol has one group in the \
+                     whole program",
+                    self.table.group_name(declared),
+                    self.table.group_name(known)
+                );
+                self.problem(head.place, "a second group", message, Some(place));
             }
         }
+        // The language's own first, which no declaration changes.
+        let assignments = ASSIGNMENTS.iter().map(|&symbol| (symbol, Fixity::Infix, GroupId::ASSIGNMENT));
+        let prefixes = BUILT_IN_PREFIXES.iter().map(|&symbol| (symbol, Fixity::Prefix, GroupId::TIGHTEST));
+        let mut entries: Vec<(&str, Fixity, GroupId)> = assignments.chain(prefixes).collect();
         for ((_, symbol), (head, group)) in symbols {
-            if group.is_none() && head.fixity == Fixity::Infix && !ASSIGNMENTS.contains(&symbol) {
+            let infix = head.fixity == Fixity::Infix;
+            if group.is_none() && infix && !self.table.incomplete && !ASSIGNMENTS.contains(&symbol) {
                 let message = format!("the infix operator `{symbol}` joins no precedence group: `@precedence(.add)`");
                 self.problem(head.place, "names no group", message, None);
             }
-            let ungrouped = if head.fixity == Fixity::Infix { GroupId::UNKNOWN } else { GroupId::TIGHTEST };
-            let symbol = text_push(&mut self.table.text, symbol);
-            let group = group.unwrap_or(ungrouped);
-            self.table.symbols.push(SymbolEntry { symbol, fixity: head.fixity, group });
+            let ungrouped = if infix || self.table.incomplete { GroupId::UNKNOWN } else { GroupId::TIGHTEST };
+            entries.push((symbol, head.fixity, group.unwrap_or(ungrouped)));
         }
+        self.table.symbols_fill(&entries);
+        harness::log!(Level::Debug, "fold.table", self.entries.len() as u64, entries.len() as u64);
+    }
+}
+
+/// A relation between two groups, declared by `own`'s entry in `file`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Edge {
+    file: usize,
+    own: usize,
+    target: usize,
+    higher: bool,
+}
+const _: () = assert!(size_of::<Edge>() == 32);
+
+impl Edge {
+    /// The tighter group, then the looser.
+    fn ends(&self) -> [usize; 2] {
+        if self.higher { [self.own, self.target] } else { [self.target, self.own] }
     }
 }
 
@@ -743,6 +942,7 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
         has_prelude: prelude.is_some(),
         by_name: BTreeMap::new(),
         entries: Vec::new(),
+        uncertain: Vec::new(),
         table: PrecedenceTable {
             incomplete: files.iter().any(|read| read.broken) || imported.iter().flatten().any(Option::is_none),
             problems: files.iter().flat_map(|read| read.problems.iter().cloned()).collect(),
@@ -754,7 +954,6 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     builder.relations_join();
     builder.symbols_join();
     let table = builder.table;
-    harness::log!(Level::Debug, "fold.table", table.groups.len() as u64, table.symbols.len() as u64);
     harness::counter!("fold.groups", table.groups.len() as u64);
     table
 }
@@ -905,215 +1104,291 @@ impl FoldedChains {
     }
 }
 
-/// An operator with its group: on the stack, one whose right operand is still open.
+/// A child of a chain as the fold reads it: an operand stands alone, `Nullary`, as a nullary operator does, its group
+/// unread.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Item {
+    node: NodeIndex,
+    group: GroupId,
+    fixity: Fixity,
+}
+const _: () = assert!(size_of::<Item>() == 12);
+
+/// An operator whose right operand is still open, and its left one, absent for a prefix.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Pending {
     operator: NodeIndex,
     group: GroupId,
-    prefix: bool,
+    left: FoldRef,
 }
 const _: () = assert!(size_of::<Pending>() == 12);
+
+/// Why a chain does not fold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stop {
+    /// Another diagnostic says why: the parser's, a failed import's or a group literal's.
+    Reported,
+    Undeclared(NodeIndex),
+    /// A second operator of a group that does not chain.
+    NoChain(NodeIndex),
+    /// Two operators whose groups no path joins, and the operand between them as far as it folded, absent before a
+    /// prefix.
+    Unrelated {
+        open: Beside,
+        next: Beside,
+        folded: FoldRef,
+    },
+    /// A grouped prefix right of a tighter operator, or a grouped postfix left of one, with the postfix's tree.
+    Exposed {
+        unary: Beside,
+        tighter: Beside,
+        folded: FoldRef,
+    },
+}
+
+/// An operator an error names, with its group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Beside {
+    operator: NodeIndex,
+    group: GroupId,
+}
+
+thread_local! {
+    /// The folder's stack between two declarations, so that a fold allocates for its result alone.
+    static PENDING: Cell<Vec<Pending>> = const { Cell::new(Vec::new()) };
+}
 
 struct Folder<'fold> {
     view: View<'fold>,
     table: &'fold PrecedenceTable,
     /// The open operators, each looser than the one above it, or of its group where that folds from the right.
     pending: Vec<Pending>,
-    /// The operands no closed operator took, the last one the operand just read.
-    operands: Vec<FoldRef>,
     folded: FoldedChains,
 }
 
 /// `expression_fold`'s body: every chain of the copy folded by the table, nested chains each on its own.
 pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> FoldedChains {
+    let kinds = syntax.tree.kinds.as_slice();
+    let (chains, operators) = kinds.iter().fold((0, 0), |(chains, operators), &kind| {
+        (chains + usize::from(kind == NodeKind::Chain), operators + usize::from(kind == NodeKind::Operator))
+    });
+    if chains == 0 {
+        return FoldedChains::default();
+    }
+    let view = View::new(syntax);
     let mut folder = Folder {
-        view: View::new(syntax),
+        view,
         table,
-        pending: Vec::new(),
-        operands: Vec::new(),
-        folded: FoldedChains::default(),
+        pending: PENDING.take(),
+        folded: FoldedChains {
+            chains: Vec::with_capacity(chains),
+            nodes: Vec::with_capacity(operators),
+            diagnostics: Vec::new(),
+        },
     };
-    for index in (0..syntax.tree.count()).filter(|&index| syntax.tree.kinds[index as usize] == NodeKind::Chain) {
-        let chain = NodeIndex(index);
+    for (index, _) in kinds.iter().enumerate().filter(|&(_, &kind)| kind == NodeKind::Chain) {
+        let chain = NodeIndex(index as u32);
         let start = folder.folded.nodes.len();
-        let root = folder.chain_fold(chain);
-        if root.is_none() {
-            folder.folded.nodes.truncate(start);
-        }
+        let root = match folder.items_fold(chain_items(view, table, chain)) {
+            Ok(root) => Some(root),
+            Err(stop) => {
+                folder.stop_report(chain, stop);
+                folder.folded.nodes.truncate(start);
+                None
+            }
+        };
         folder.folded.chains.push(FoldedChain { chain, root });
     }
     harness::counter!("fold.chains", folder.folded.chains.len() as u64);
     harness::counter!("fold.nodes", folder.folded.nodes.len() as u64);
+    PENDING.set(folder.pending);
     folder.folded
 }
 
+/// A chain's children as the fold reads them.
+fn chain_items<'syntax>(
+    view: View<'syntax>,
+    table: &'syntax PrecedenceTable,
+    chain: NodeIndex,
+) -> impl Iterator<Item = Item> + 'syntax {
+    let [start, end] = view.tree.data(chain);
+    let children = view.tree.extra.get(start as usize..end as usize).unwrap_or_default();
+    children.iter().map(move |&child| item_read(view, table, NodeIndex(child)))
+}
+
+fn item_read(view: View<'_>, table: &PrecedenceTable, node: NodeIndex) -> Item {
+    let tree = view.tree;
+    let operand = Item { node, group: GroupId::TIGHTEST, fixity: Fixity::Nullary };
+    if tree.kind(node) != NodeKind::Operator {
+        return operand;
+    }
+    let fixity = Fixity::from_word(tree.data(node)[0]);
+    let token = tree.main_token(node).0 as usize;
+    // `Eof` ends the tokens, so an operator's token has one after it.
+    let Some(&[start, end]) = tree.tokens.starts.get(token..).and_then(|starts| starts.first_chunk::<2>()) else {
+        return operand;
+    };
+    match fixity {
+        Fixity::Nullary => operand,
+        _ => Item { node, group: table.symbol_group(view.source, start as usize..end as usize, fixity), fixity },
+    }
+}
+
 impl Folder<'_> {
-    /// Folds one chain; `None` once it is an error, or for a list the parser recovered from, reported by it.
-    fn chain_fold(&mut self, chain: NodeIndex) -> Option<FoldRef> {
+    /// Folds a chain's items, appending its operators in post-order.
+    fn items_fold(&mut self, items: impl Iterator<Item = Item>) -> Result<FoldRef, Stop> {
         self.pending.clear();
-        self.operands.clear();
-        let tree = self.view.tree;
-        let mut operand_next = true;
-        // The grouped postfix the last operand ends in, exposed to the infix after it.
-        let mut postfix = None;
-        for (position, child) in tree.children(chain).enumerate() {
-            let fixity = (tree.kind(child) == NodeKind::Operator).then(|| Fixity::from_word(tree.data(child)[0]));
-            match (operand_next, fixity) {
-                (true, None | Some(Fixity::Nullary)) => {
-                    self.operands.push(FoldRef(child.0));
-                    operand_next = false;
+        // The operand just read or folded, absent where one is to come.
+        let mut operand = FoldRef::ABSENT;
+        // The postfix the operand ends in, exposed to the infix after it.
+        let mut postfix: Option<Beside> = None;
+        for Item { node, group, fixity } in items {
+            if (operand == FoldRef::ABSENT) != matches!(fixity, Fixity::Nullary | Fixity::Prefix) {
+                return Err(Stop::Reported);
+            }
+            let next = Beside { operator: node, group };
+            match fixity {
+                Fixity::Nullary => operand = FoldRef(node.0),
+                Fixity::Prefix => {
+                    self.prefix_stands(next)?;
+                    self.pending.push(Pending { operator: node, group, left: FoldRef::ABSENT });
                 }
-                (true, Some(Fixity::Prefix)) => self.prefix_open(chain, position, child)?,
-                (false, Some(Fixity::Postfix)) => postfix = Some(self.postfix_close(child)?),
-                (false, Some(Fixity::Infix)) => {
-                    self.infix_open(child, postfix.take())?;
-                    operand_next = true;
+                Fixity::Postfix => {
+                    let left = self.settle(next, operand)?;
+                    operand = self.node_push(FoldNode { operator: node, left, right: FoldRef::ABSENT });
+                    postfix = Some(next);
                 }
-                _ => return None,
+                Fixity::Infix => {
+                    if group == GroupId::UNDECLARED {
+                        return Err(Stop::Undeclared(node));
+                    }
+                    if let Some(postfix) = postfix.take() {
+                        self.postfix_stands(postfix, next, operand)?;
+                    }
+                    let left = self.settle(next, operand)?;
+                    self.pending.push(Pending { operator: node, group, left });
+                    operand = FoldRef::ABSENT;
+                }
             }
         }
-        if operand_next {
-            return None;
+        if operand == FoldRef::ABSENT {
+            return Err(Stop::Reported);
         }
         while let Some(open) = self.pending.pop() {
-            self.close(open)?;
+            operand = self.node_push(FoldNode { operator: open.operator, left: open.left, right: operand });
         }
-        self.operands.pop()
+        Ok(operand)
     }
 
-    /// The group of a prefix or postfix operator, tightest when none is declared, which the checker reports.
-    fn unary_group(&self, operator: NodeIndex, fixity: Fixity) -> GroupId {
-        let symbol = self.view.first(operator);
-        if fixity == Fixity::Prefix && BUILT_IN_PREFIXES.contains(&symbol) {
-            return GroupId::TIGHTEST;
-        }
-        self.table.symbol_group(symbol, fixity).unwrap_or(GroupId::TIGHTEST)
-    }
-
-    /// Gives an open operator the last operand as its right one, and an infix the one before as its left.
-    fn close(&mut self, open: Pending) -> Option<()> {
-        let right = self.operands.pop()?;
-        let left = if open.prefix { FoldRef::ABSENT } else { self.operands.pop()? };
-        self.node_push(FoldNode { operator: open.operator, left, right });
-        Some(())
-    }
-
-    fn node_push(&mut self, node: FoldNode) {
-        self.operands.push(FoldRef::operator(self.folded.nodes.len()));
+    fn node_push(&mut self, node: FoldNode) -> FoldRef {
         self.folded.nodes.push(node);
+        FoldRef::operator(self.folded.nodes.len() - 1)
     }
 
-    fn prefix_open(&mut self, chain: NodeIndex, position: usize, operator: NodeIndex) -> Option<()> {
-        let group = self.unary_group(operator, Fixity::Prefix);
-        let next = Pending { operator, group, prefix: true };
-        if let Some(&open) = self.pending.last() {
-            match self.table.order(open.group, group) {
-                Order::Looser => {}
-                Order::Same if self.table.associativity(group) != Associativity::None => {}
-                Order::Same => return self.error_no_chain(operator),
-                Order::Tighter => {
-                    let grouped = self.prefix_extent(chain, position, next);
-                    return self.error_exposed(next, open, grouped);
-                }
-                Order::Unrelated => {
-                    let grouped = self.prefix_extent(chain, position, next);
-                    return self.error_unrelated(open, next, grouped);
-                }
-                Order::Unknown => return None,
-            }
+    /// A prefix stands right of the last open operator unless that one is tighter or unrelated.
+    fn prefix_stands(&self, next: Beside) -> Result<(), Stop> {
+        let Some(open) = self.pending.last() else { return Ok(()) };
+        let beside = Beside { operator: open.operator, group: open.group };
+        let folded = FoldRef::ABSENT;
+        match self.table.order(open.group, next.group) {
+            Order::Looser | Order::SameLeft | Order::SameRight => Ok(()),
+            Order::SameNone => Err(Stop::NoChain(next.operator)),
+            Order::Tighter => Err(Stop::Exposed { unary: next, tighter: beside, folded }),
+            Order::Unrelated => Err(Stop::Unrelated { open: beside, next, folded }),
+            Order::Unknown => Err(Stop::Reported),
         }
-        self.pending.push(next);
-        Some(())
     }
 
-    /// Closes every open operator that takes the last operand before `next` does.
-    fn settle(&mut self, next: Pending) -> Option<()> {
+    /// A postfix stands left of an infix unless that one is tighter or unrelated; `folded` is the postfix's tree.
+    fn postfix_stands(&self, postfix: Beside, next: Beside, folded: FoldRef) -> Result<(), Stop> {
+        match self.table.order(postfix.group, next.group) {
+            Order::Tighter | Order::SameLeft | Order::SameRight => Ok(()),
+            Order::SameNone => Err(Stop::NoChain(next.operator)),
+            Order::Looser => Err(Stop::Exposed { unary: postfix, tighter: next, folded }),
+            Order::Unrelated => Err(Stop::Unrelated { open: postfix, next, folded }),
+            Order::Unknown => Err(Stop::Reported),
+        }
+    }
+
+    /// Closes every open operator that takes `operand` before `next` does, and returns what `next` takes.
+    fn settle(&mut self, next: Beside, mut operand: FoldRef) -> Result<FoldRef, Stop> {
         while let Some(&open) = self.pending.last() {
-            match self.table.order(open.group, next.group) {
-                Order::Tighter => {}
-                Order::Looser => break,
-                Order::Same => match self.table.associativity(next.group) {
-                    Associativity::Left => {}
-                    Associativity::Right => break,
-                    Associativity::None => return self.error_no_chain(next.operator),
-                },
-                Order::Unrelated => {
-                    self.pending.pop();
-                    self.close(open)?;
-                    let grouped = self.operand_span();
-                    return self.error_unrelated(open, next, grouped);
-                }
-                Order::Unknown => return None,
+            let order = self.table.order(open.group, next.group);
+            match order {
+                Order::Tighter | Order::SameLeft | Order::Unrelated => {}
+                Order::Looser | Order::SameRight => break,
+                Order::SameNone => return Err(Stop::NoChain(next.operator)),
+                Order::Unknown => return Err(Stop::Reported),
             }
             self.pending.pop();
-            self.close(open)?;
+            operand = self.node_push(FoldNode { operator: open.operator, left: open.left, right: operand });
+            if order == Order::Unrelated {
+                let open = Beside { operator: open.operator, group: open.group };
+                return Err(Stop::Unrelated { open, next, folded: operand });
+            }
         }
-        Some(())
+        Ok(operand)
     }
 
-    fn postfix_close(&mut self, operator: NodeIndex) -> Option<Pending> {
-        let next = Pending { operator, group: self.unary_group(operator, Fixity::Postfix), prefix: false };
-        self.settle(next)?;
-        let left = self.operands.pop()?;
-        self.node_push(FoldNode { operator, left, right: FoldRef::ABSENT });
-        Some(next)
+    /// Whether the items fold without an error.
+    fn folds(&mut self, items: impl Iterator<Item = Item>) -> bool {
+        self.items_fold(items).is_ok()
     }
 
-    fn infix_open(&mut self, operator: NodeIndex, postfix: Option<Pending>) -> Option<()> {
-        let symbol = self.view.first(operator);
-        let group = match self.table.symbol_group(symbol, Fixity::Infix) {
-            _ if ASSIGNMENTS.contains(&symbol) => GroupId::ASSIGNMENT,
-            Some(group) => group,
-            None if self.table.incomplete => GroupId::UNKNOWN,
-            None => return self.error_undeclared(operator),
+    /// The end of what the prefix at `start` takes in parentheses of its own: the first operator after its operand
+    /// that does not bind tighter.
+    fn prefix_end(&self, items: &[Item], start: usize) -> usize {
+        let group = items[start].group;
+        let ends = |item: &Item| {
+            matches!(item.fixity, Fixity::Infix | Fixity::Postfix)
+                && self.table.order(item.group, group) != Order::Tighter
         };
-        let next = Pending { operator, group, prefix: false };
-        if let Some(postfix) = postfix {
-            match self.table.order(postfix.group, group) {
-                Order::Tighter => {}
-                Order::Same if self.table.associativity(group) != Associativity::None => {}
-                Order::Same => return self.error_no_chain(operator),
-                Order::Looser => return self.error_exposed(postfix, next, self.operand_span()),
-                Order::Unrelated => return self.error_unrelated(postfix, next, self.operand_span()),
-                Order::Unknown => return None,
-            }
-        }
-        self.settle(next)?;
-        self.pending.push(next);
-        Some(())
+        items[start..].iter().position(ends).map_or(items.len(), |length| start + length)
     }
 
-    fn operand_span(&self) -> TextRange {
-        self.operands.last().map_or([0, 0], |&operand| self.folded.span(self.view.tree, operand))
-    }
-
-    /// The bytes of the prefix at `position` and what it would take in parentheses of its own: up to the first
-    /// operator after it that does not bind tighter.
-    fn prefix_extent(&self, chain: NodeIndex, position: usize, prefix: Pending) -> TextRange {
+    /// Gives a chain that did not fold its one diagnostic, or none where another says why.
+    fn stop_report(&mut self, chain: NodeIndex, stop: Stop) {
         let tree = self.view.tree;
-        let [start, mut end] = self.view.span(prefix.operator);
-        for child in tree.children(chain).skip(position + 1) {
-            if tree.kind(child) == NodeKind::Operator {
-                let fixity = Fixity::from_word(tree.data(child)[0]);
-                let group = match fixity {
-                    Fixity::Infix => self.table.symbol_group(self.view.first(child), fixity),
-                    Fixity::Postfix => Some(self.unary_group(child, fixity)),
-                    Fixity::Prefix | Fixity::Nullary => Some(GroupId::TIGHTEST),
-                };
-                if group.is_none_or(|group| self.table.order(group, prefix.group) != Order::Tighter) {
-                    break;
-                }
+        let items: Vec<Item> = chain_items(self.view, self.table, chain).collect();
+        let position = |node: NodeIndex| items.iter().position(|item| item.node == node).unwrap_or(0);
+        let extent = |folder: &Self, unary: Beside, folded: FoldRef| -> TextRange {
+            if folded != FoldRef::ABSENT {
+                return folder.folded.span(tree, folded);
             }
-            end = self.view.span(child)[1];
-        }
-        [start, end]
+            let start = position(unary.operator);
+            let end = folder.prefix_end(&items, start);
+            [folder.view.span(items[start].node)[0], folder.view.span(items[end - 1].node)[1]]
+        };
+        let diagnostic = match stop {
+            Stop::Reported => return,
+            Stop::Undeclared(operator) => self.error_undeclared(&items, position(operator)),
+            Stop::NoChain(operator) => self.error_no_chain(operator),
+            Stop::Unrelated { open, next, folded } => self.error_unrelated(open, next, extent(self, next, folded)),
+            Stop::Exposed { unary, tighter, folded } => {
+                let certain = self.extent_certain(&items, position(unary.operator));
+                self.error_exposed(unary, tighter, certain, extent(self, unary, folded))
+            }
+        };
+        self.folded.diagnostics.push(diagnostic);
     }
 
-    // Each of the four gives the chain its one diagnostic and ends its fold.
-
-    fn error<Folded>(&mut self, diagnostic: Diagnostic) -> Option<Folded> {
-        self.folded.diagnostics.push(diagnostic);
-        None
+    /// Whether the exposed prefix or postfix at `position` has one operand its parentheses can hold, and the chain
+    /// folds once they stand. After a prefix nothing but prefixes and the last operand may follow, `a == not not b`:
+    /// any operator after the operand could stand inside or outside. A postfix takes the chain's first operand alone,
+    /// `n.. * x`.
+    fn extent_certain(&mut self, items: &[Item], position: usize) -> bool {
+        let (start, end) = match items[position].fixity {
+            Fixity::Prefix => (position, items.len()),
+            _ => (0, position + 1),
+        };
+        let grouped = &items[start..end];
+        let single = match items[position].fixity {
+            Fixity::Prefix => grouped[..grouped.len() - 1].iter().all(|item| item.fixity == Fixity::Prefix),
+            _ => position == 1,
+        };
+        let whole = Item { fixity: Fixity::Nullary, ..items[position] };
+        let around = items[..start].iter().copied().chain([whole]).chain(items[end..].iter().copied());
+        single && self.folds(grouped.iter().copied()) && self.folds(around)
     }
 
     fn operator_span(&self, operator: NodeIndex) -> Span {
@@ -1121,66 +1396,68 @@ impl Folder<'_> {
         Span::new(FileId(0), start, end)
     }
 
+    fn group_label(&self, beside: Beside) -> String {
+        format!("joins {}", self.table.group_name(beside.group))
+    }
+
     /// Two operators whose groups no path joins; `grouped` is the tree the fix parenthesizes, one of the two readings.
-    fn error_unrelated<Folded>(&mut self, open: Pending, next: Pending, grouped: TextRange) -> Option<Folded> {
+    fn error_unrelated(&self, open: Beside, next: Beside, grouped: TextRange) -> Diagnostic {
         let (left, right) = (self.view.first(open.operator), self.view.first(next.operator));
         let message = format!("`{left}` and `{right}` have no order between them; one needs parentheses");
-        let names = [open, next].map(|pending| format!("joins {}", self.table.group_name(pending.group)));
-        let [open_name, next_name] = names;
         let diagnostic = Diagnostic::error(Code::ParenthesesNeeded, message)
-            .with_primary(self.operator_span(next.operator), next_name)
-            .with_secondary(self.operator_span(open.operator), open_name)
+            .with_primary(self.operator_span(next.operator), self.group_label(next))
+            .with_secondary(self.operator_span(open.operator), self.group_label(open))
             .with_help(format!("group `{}` first, or parenthesize the other", self.view.text(grouped[0]..grouped[1])));
-        self.error(parenthesized(diagnostic, Applicability::Suggested, grouped))
+        parenthesized(diagnostic, Applicability::Suggested, grouped)
     }
 
     /// A grouped prefix right of a tighter operator, or a grouped postfix left of one: `a == not b`, `n.. * x`.
-    fn error_exposed<Folded>(&mut self, unary: Pending, tighter: Pending, grouped: TextRange) -> Option<Folded> {
+    fn error_exposed(&self, unary: Beside, tighter: Beside, certain: bool, grouped: TextRange) -> Diagnostic {
         let (symbol, beside) = (self.view.first(unary.operator), self.view.first(tighter.operator));
-        let side = if unary.prefix { "right" } else { "left" };
+        let side = if unary.operator.0 > tighter.operator.0 { "right" } else { "left" };
         let message = format!("`{symbol}` binds looser than `{beside}` and stands {side} of it; it needs parentheses");
         let diagnostic = Diagnostic::error(Code::ParenthesesNeeded, message)
-            .with_primary(self.operator_span(unary.operator), format!("joins {}", self.table.group_name(unary.group)))
-            .with_secondary(
-                self.operator_span(tighter.operator),
-                format!("joins {}", self.table.group_name(tighter.group)),
-            )
+            .with_primary(self.operator_span(unary.operator), self.group_label(unary))
+            .with_secondary(self.operator_span(tighter.operator), self.group_label(tighter))
             .with_help(format!("group `{}`", self.view.text(grouped[0]..grouped[1])));
-        self.error(parenthesized(diagnostic, Applicability::Certain, grouped))
+        let applicability = if certain { Applicability::Certain } else { Applicability::Suggested };
+        parenthesized(diagnostic, applicability, grouped)
     }
 
     /// A second operator of a group whose `associativity` is `.none`.
-    fn error_no_chain<Folded>(&mut self, operator: NodeIndex) -> Option<Folded> {
+    fn error_no_chain(&self, operator: NodeIndex) -> Diagnostic {
         let symbol = self.view.first(operator);
         let message = format!("`{symbol}` does not chain: its group is `associativity = .none`; parenthesize one pair");
-        let span = self.operator_span(operator);
-        self.error(Diagnostic::error(Code::ChainInvalid, message).with_primary(span, "a second operator"))
+        Diagnostic::error(Code::ChainInvalid, message).with_primary(self.operator_span(operator), "a second operator")
     }
 
     /// An infix run no scope declares, R-257. One written unspaced that is an infix and a prefix, `x=-1`, gets the
-    /// spaces that make it both.
-    fn error_undeclared<Folded>(&mut self, operator: NodeIndex) -> Option<Folded> {
+    /// spaces that make it both, a certain edit when the chain then folds.
+    fn error_undeclared(&mut self, items: &[Item], position: usize) -> Diagnostic {
+        let operator = items[position].node;
         let symbol = self.view.first(operator);
         let tokens = &self.view.tree.tokens;
         let token = self.view.tree.main_token(operator);
         let message = format!("no scope declares an infix operator `{symbol}`");
         let span = self.operator_span(operator);
-        let mut diagnostic = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
+        let diagnostic = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
         let unspaced = token.0 > 0 && !tokens.kind(TokenIndex(token.0 - 1)).is_trivia();
         let number_next = tokens.kind(TokenIndex(token.0 + 1)) == TokenKind::Number;
+        let group = |part: &str, fixity: Fixity| self.table.symbol_group(part.as_bytes(), 0..part.len(), fixity);
         let split = (1..symbol.len()).rev().filter_map(|at| symbol.split_at_checked(at)).find(|&(infix, prefix)| {
-            let infix_known = ASSIGNMENTS.contains(&infix) || self.table.symbol_group(infix, Fixity::Infix).is_some();
-            infix_known
-                && (BUILT_IN_PREFIXES.contains(&prefix)
-                    || (prefix == "-" && number_next)
-                    || self.table.symbol_group(prefix, Fixity::Prefix).is_some())
+            group(infix, Fixity::Infix) != GroupId::UNDECLARED
+                && (self.table.declares(prefix, Fixity::Prefix) || (prefix == "-" && number_next))
         });
-        if let Some((infix, prefix)) = split.filter(|_| unspaced) {
-            diagnostic = diagnostic
-                .with_help(format!("a run of symbols is one operator; `{infix}` and a prefix `{prefix}` take a space"))
-                .with_edit(Applicability::Certain, span, format!(" {infix} {prefix}"));
-        }
-        self.error(diagnostic)
+        let Some((infix, prefix)) = split.filter(|_| unspaced) else { return diagnostic };
+        let parts = [
+            Item { node: operator, group: group(infix, Fixity::Infix), fixity: Fixity::Infix },
+            Item { node: operator, group: group(prefix, Fixity::Prefix), fixity: Fixity::Prefix },
+        ];
+        let spaced = items[..position].iter().copied().chain(parts).chain(items[position + 1..].iter().copied());
+        let applicability = if self.folds(spaced) { Applicability::Certain } else { Applicability::Suggested };
+        diagnostic
+            .with_help(format!("a run of symbols is one operator; `{infix}` and a prefix `{prefix}` take a space"))
+            .with_edit(applicability, span, format!(" {infix} {prefix}"))
     }
 }
 
@@ -1434,6 +1711,122 @@ mod tests {
         let missing = program(&core, &[(MAIN, main)]);
         assert_eq!(problems(&missing, MAIN), [], "the loader reports the import");
         assert_eq!(tree(&missing, "value"), None);
+    }
+
+    const PREFIX: &str = "const (+++ _) := fn(value: b8) -> b8 { return value; };\n";
+    const INFIX: &str = "const (_ <+> _) := fn(left: u32, right: u32) -> u32 { return left; };\n";
+
+    #[test]
+    fn a_group_related_to_an_imported_one_bridges_nothing() {
+        let core = core();
+        let library = grouped(".merge = .{ lower_than = .{ .add }, higher_than = .{ .compare } }", "")
+            .replace("scope main", "scope ops")
+            .replace("const GROUPS", "pub const GROUPS");
+        let rest = format!(
+            "const ops := scope \"ops\";\n@precedence(.tight) {INFIX}\
+             const value := fn() {{\n    let value := a <+> b < c;\n}};\n"
+        );
+        let main = grouped(".tight = .{ higher_than = .{ ops.merge } }", &rest);
+        let database = program(&core, &[(MAIN, &main), ("/project/ops.nl", &library)]);
+        assert_eq!(problems(&database, MAIN), []);
+        assert_eq!(tree(&database, "value").as_deref(), Some("((a <+> b) < c)"));
+    }
+
+    /// An open question in `TODO.md`, so not decided by either answer.
+    #[test]
+    fn a_group_relating_two_imported_ones_is_not_supported_yet() {
+        let source = grouped(".bridge = .{ lower_than = .{ .bit_and }, higher_than = .{ .add } }", "");
+        let database = program(&core(), &[(MAIN, &source)]);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| database.precedence_table()));
+        let payload = ran.expect_err("the table relates `bit_and` and `add`");
+        assert!(payload.downcast_ref::<harness::crash::NotSupported>().is_some());
+    }
+
+    #[test]
+    fn a_failed_import_silences_what_it_may_have_declared() {
+        let core = core();
+        for expression in ["+++a == b", "a+++ == b", "+++a!!", "a <+> b + c"] {
+            let source = format!("{}const gone := scope \"gone\";\n{INFIX}", function(expression));
+            let database = program(&core, &[(MAIN, &source)]);
+            assert_eq!(problems(&database, MAIN), [], "the loader reports the import, `{expression}`");
+            assert_eq!(tree(&database, "value"), None, "`{expression}` may group either way");
+        }
+    }
+
+    #[test]
+    fn a_bad_literal_entry_is_one_error_and_the_rest_is_read() {
+        let core = core();
+        let marks = |group: &str| {
+            format!(
+                "@precedence(.{group}) {INFIX}const value := fn() {{\n    let one := a <+> b < c;\n    \
+                 let two := a <+> b <+> c;\n}};\n"
+            )
+        };
+        let after = ".after = .{ higher_than = .{ .compare } }";
+        for (entry, group, folds) in [
+            (".bad = .{ higher = .{ .add } }", "after", true),
+            (".bad = .{ higher = .{ .add } }", "bad", false),
+            (".bad = .{ associativity = .both }", "bad", false),
+            (".bad = .{ higher_than = .{ .sum } }", "after", true),
+            (".bad = 7", "bad", false),
+            ("7", "after", true),
+            // The entry's name does not read, so any name may be the one it hides.
+            ("bad = .{}", "bad", false),
+            // A group placed by the unread one is placed as little as it.
+            (".bad = .{ higher = .{ .compare } }, .near = .{ higher_than = .{ .bad } }", "near", false),
+        ] {
+            let database = program(&core, &[(MAIN, &grouped(&format!("{entry}, {after}"), &marks(group)))]);
+            let found = problems(&database, MAIN);
+            assert_eq!((found.len(), found[0].code), (1, Code::PrecedenceInvalid), "`{entry}`, {group}: {found:?}");
+            let main = database.file(std::path::Path::new(MAIN)).expect("main.nl is held");
+            let declaration = *database.file_summary(main).declarations.last().expect("a declaration");
+            let chains = database.expression_fold(declaration).chains.clone();
+            assert_eq!(chains[0].root.is_some(), folds, "`{entry}`, {group}");
+        }
+    }
+
+    #[test]
+    fn a_symbol_has_one_group_in_every_fixity() {
+        let core = core();
+        let infix = INFIX.replace("<+>", "+++");
+        let marked = format!("scope main;\n@precedence(.not) {PREFIX}@precedence(.add) {infix}");
+        let found = problems(&program(&core, &[(MAIN, &marked)]), MAIN);
+        assert_eq!((found.len(), found[0].code), (1, Code::PrecedenceInvalid), "{found:?}");
+        assert!(found[0].message.contains("core.not") && found[0].message.contains("core.add"), "{found:?}");
+        let ungrouped = format!("scope main;\n{PREFIX}@precedence(.add) {infix}");
+        assert_eq!(problems(&program(&core, &[(MAIN, &ungrouped)]), MAIN), [], "a prefix may join no group");
+    }
+
+    #[test]
+    fn a_fix_is_certain_only_when_one_extent_parses() {
+        let core = core();
+        for (chain, certain) in [
+            ("a == not b", true),
+            ("a == not not b", true),
+            ("a + c == not -b", true),
+            ("n.. * x", true),
+            ("n.. * x + y", true),
+            ("a == not b and c", false),
+            ("a == not b < c", false),
+            ("a * ..not b", false),
+            ("a * ..not b and c", false),
+            ("a + n.. * x", false),
+            ("-n.. * x", false),
+            ("n.. * x < y < z", false),
+            ("a & m == 0", false),
+            ("x=-1", true),
+            ("x=-1 < 2 < 3", false),
+        ] {
+            let source = function(chain);
+            let found = problems(&program(&core, &[(MAIN, &source)]), MAIN);
+            assert_eq!(found.len(), 1, "`{chain}`: {found:?}");
+            let every = found[0].edits.iter().all(|edit| edit.applicability == Applicability::Certain);
+            assert_eq!((every, found[0].edits.is_empty()), (certain, false), "`{chain}`: {found:?}");
+            if certain {
+                let repaired = fixed(&source, &found[0]);
+                assert_eq!(problems(&program(&core, &[(MAIN, &repaired)]), MAIN), [], "`{repaired}` folds");
+            }
+        }
     }
 
     #[test]

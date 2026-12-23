@@ -5943,10 +5943,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   `std/core`'s, as every name resolves, and `scope.name` a `pub` literal's group in the imported scope. Two operators
   only parentheses order, their groups unrelated or a grouped prefix or postfix beside a tighter operator, are
   `N0023`; a group literal or an operator's group the graph refuses is `N0024`, a cycle at the entry whose relation
-  closes it. A chain gives one error at most, at the first operator that shows it, and has no tree. The parentheses of
-  a prefix or a postfix are a certain edit, since one placement parses, and those between unrelated groups a suggested
-  one, since two do. The fold reports an infix run nothing declares as `N0015`, with the certain edit that spaces
-  `x=-1` into `x = -1`; it stays silent where a file or an import failed. A second group of one symbol in another file
-  names that file and line in a note. `-compiler_dump fold` is one event per chain with its `name`, `span` and `tree`,
-  the chain written with every pair of parentheses, null for one that did not fold. Rejected: folding on past an error
-  with a guessed order, which types a tree the source does not state, and one diagnostic per pair of a chain.
+  closes it. A symbol's one group holds across its fixities, `(+++ _)` in one and `(_ +++ _)` in another an error
+  naming both, and a prefix or a postfix may join none, prefix `-`. A chain gives one error at most, at the first
+  operator that shows it, and has no tree. The parentheses of a prefix or a postfix are a certain edit where one operand
+  alone can stand in them and the chain then folds, `a == (not b)`, and a suggested one elsewhere, `a == not b and c`;
+  those between unrelated groups are always suggested, since two readings parse. The fold reports an infix run nothing
+  declares as `N0015`, with the edit that spaces `x=-1` into `x = -1`, certain where the chain then folds. What a
+  failure hides gives no second error, R-380: with a file or an import missing, a symbol nothing declares, in any
+  fixity, and one whose declarations here name no group have an unknown group; a literal's entry that does not read is
+  one error, the others are read, and a group whose own relations are missing, or that is placed by such a group, is
+  unknown beside every group no path joins it to. A chain that compares an unknown group has no tree and no error. A
+  second group of one symbol in another file names that file and line in a note. `-compiler_dump fold` is one event per
+  chain with its `name`, `span` and `tree`, the chain written with every pair of parentheses, null for one that did not
+  fold. The `fold` bench folds with the table built, and `precedence_table` has a bench and a budget of its own.
+  Rejected: folding on past an error with a guessed order, which types a tree the source does not state, and one
+  diagnostic per pair of a chain.

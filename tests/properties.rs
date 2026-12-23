@@ -4,6 +4,7 @@
 //! of `std` and passes its own corpus and highlight assertions; compile time values have one canonical encoding,
 //! R-289; declaration copies are position-free.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -918,6 +919,8 @@ fn check_literals_take_their_type_or_one_error() {
 /// The infix operators `std/core` declares.
 const INFIXES: &[&str] = &["*", "/", "%", "+", "-", "<", "<=", ">", ">=", "==", "!=", "&", "^", "|"];
 const CHAIN_OPERANDS_MAX: u64 = 12;
+/// The fewest of the seeds whose chain folds to a tree; the others' operators do not chain or are unrelated.
+const CHAINS_FOLDED_MIN: u64 = 60;
 
 /// The first chain of `value`'s body, folded by the checkout's `std/core`, as its fully parenthesized text; `None`
 /// when it gives its one diagnostic instead.
@@ -951,7 +954,9 @@ fn chain_folded(std: &(Vec<PathBuf>, Vec<SourceText>), chain: &str) -> Result<Op
 fn fold_keeps_operands_in_order_and_refolds_to_itself() {
     let test = SeededTest::new("properties", "fold_keeps_operands_in_order_and_refolds_to_itself", 300);
     let std = std_texts();
+    let (ran, trees) = (Cell::new(0u64), Cell::new(0u64));
     seeded_run(&test, |seed: Seed| {
+        ran.set(ran.get() + 1);
         let mut random = Random::from_seed(seed);
         let mut chain = "a0".to_owned();
         for index in 1..=1 + random.below(CHAIN_OPERANDS_MAX) {
@@ -960,6 +965,7 @@ fn fold_keeps_operands_in_order_and_refolds_to_itself() {
             chain.push_str(&format!(" {infix} {prefix}a{index}"));
         }
         let Some(tree) = chain_folded(&std, &chain)? else { return Ok(()) };
+        trees.set(trees.get() + 1);
         if tree.replace(['(', ')'], "") != chain {
             return Err(format!("`{chain}` folds to `{tree}`, which reorders it"));
         }
@@ -971,4 +977,8 @@ fn fold_keeps_operands_in_order_and_refolds_to_itself() {
         }
         Ok(())
     });
+    // A replay of one seed runs that one alone.
+    if ran.get() >= test.seeds_full {
+        assert!(trees.get() >= CHAINS_FOLDED_MIN, "{} of {} chains fold to a tree", trees.get(), ran.get());
+    }
 }
