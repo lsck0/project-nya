@@ -95,6 +95,12 @@ const PIECES: &[&[u8]] = &[
     b"=",
     b"_",
     b"mut",
+    b"not ",
+    b" with ",
+    b"-x",
+    b"(a)",
+    b" 1.2",
+    b" -> fn(x: u32) ",
 ];
 
 fn input_draw(random: &mut Random) -> Vec<u8> {

@@ -187,10 +187,11 @@ fn parse_target_holds_on_edge_inputs() {
 /// Inputs fuzzing found: a `requires` after a `limit`, which stored the clauses out of source order; form operands
 /// touching, which spacing turned into words; a token running to the end or a line break at the edge of a statement
 /// kept as written; a `:` touching a comment; a number before a member `.` and a digit; an empty list item; a blank
-/// line after a `|>`.
+/// line after a `|>`; and inputs a review found: `not` before a symbol, a symbol before a comment where a list gains
+/// its comma, a field `1.2` after a spaced member `.`, a function returning a function type, a `;` after a block.
 #[test]
 fn parse_target_holds_on_found_inputs() {
-    let found: [&[u8]; 12] = [
+    let found: [&[u8]; 18] = [
         b"scope main;\nconst f := fn() limit depth 8 requires x {};\n",
         b"scope main;\nf a'c';\n",
         b"unroll aunion'c'true1isis;",
@@ -203,6 +204,12 @@ fn parse_target_holds_on_found_inputs() {
         b"const 0x1.8p3pair.1.2;",
         b"scope main;\nconst x := f(items!, ,);\n",
         b"scope main;\nconst x := f(a |>\n\nb, c, entity_health_threshold, entity_health_threshold, total, x);\n",
+        b"scope main;\nconst x := not !b;\n",
+        b"scope main;\nlet v := values[1..// the rest\n];\n",
+        b"scope main;\nlet p := pair. 1.2;\n",
+        b"scope main;\nconst f := fn(n: u32) -> fn(x: u32) { return g; };\n",
+        b"scope main;\nconst f := fn() { {}; if a {}; };\n",
+        b"scope my-file;\nconst a := 1;\n",
     ];
     for input in found {
         fuzz::targets::parse(input);

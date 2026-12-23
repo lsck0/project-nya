@@ -327,6 +327,7 @@ struct Construct {
     last_item_start: u32,
     last_item_end: u32,
     pipeline: bool,
+    /// The source has the comma after the last item, or the list takes none that its layout would add.
     trailing_comma: bool,
 }
 
@@ -584,6 +585,8 @@ impl<'tree> Layout<'tree> {
             NodeKind::Operator => {
                 let (left, right) = match Fixity::from_word(tree.data(node)[0]) {
                     Fixity::Infix => (Glue::Space, Glue::Space),
+                    // A word operator stands apart from its operand: in `not!b` the `!` would be infix, R-257.
+                    Fixity::Prefix if self.kind(first) == TokenKind::Not => (Glue::Neutral, Glue::Space),
                     Fixity::Prefix => (Glue::Neutral, Glue::Touch),
                     Fixity::Postfix => (Glue::Touch, Glue::Neutral),
                     Fixity::Nullary => (Glue::Neutral, Glue::Neutral),
@@ -695,6 +698,10 @@ impl<'tree> Layout<'tree> {
         let before_close = self.before(closer);
         let trailing_comma = self.kind(before_close) == TokenKind::Comma && count > 0;
         let single_tuple = tree.kind(node) == NodeKind::Tuple && count == 1;
+        // An index, stored right after its list, holds one value and no comma, R-270.
+        let parent = NodeIndex(node.0 + 1);
+        let is_index =
+            parent.0 < tree.count() && tree.kind(parent) == NodeKind::Index && tree.slot(parent, 1) == Some(node);
         let (last_item_start, last_item_end) = match last_item {
             Some(last) => (self.first(last), self.last(last)),
             None => (closer, closer),
@@ -706,7 +713,7 @@ impl<'tree> Layout<'tree> {
             last_item_start,
             last_item_end,
             pipeline: false,
-            trailing_comma: trailing_comma || single_tuple,
+            trailing_comma: trailing_comma || single_tuple || is_index,
         });
         if trailing_comma && !single_tuple {
             self.role(before_close).flags |= TRAILING_COMMA;
@@ -1153,10 +1160,7 @@ impl<'tree> Layout<'tree> {
             if newlines == 0 && seen_any && !self.content_empty() {
                 let gap_start = self.output.len();
                 self.output.extend(spaces.iter().copied().filter(|&byte| byte == b' ' || byte == b'\t'));
-                // A symbol touching `//` stays so: a `:` lexes as a symbol only while one touches it, R-257.
-                let symbol_before =
-                    previous.and_then(|token| self.text(token).last()).is_some_and(|&byte| symbol_edge(byte));
-                if self.output.len() == gap_start && !symbol_before {
+                if self.output.len() == gap_start {
                     self.output.push(b' ');
                 }
                 self.column += self.output.len() - gap_start;

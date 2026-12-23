@@ -3775,40 +3775,40 @@ confirmed it. Requirement ids point to where the rule lives now.
   `@ single` and `@gpu. layout` are error nodes as in the parser, and any word may follow the `@`, `@not`, R-073; the
   scope's two marks are the strings `@single` and `@override_syntax`, which a longer name, as `@singleton`, outlexes
   into a declaration's mark. The flat summary `tree_sitter_parse` gives the parser differential starts a mark's name
-  after its `@`, so it compares with the parser's `@` and name tokens. `else` and `in` are the reserved words a form
-  takes as words. A symbol run is one `operator` node over the symbol characters, `$` joining between two as in `<$>`,
-  R-192, `:` leading before a symbol character and `..` taking dots; a lone `=` is never one. A form opens at a leading
-  name only where a statement or a whole value starts, and at a reserved one, `if`, `for`, `while`, `unroll`, `tail` and
-  `with`, `std/core`'s form of R-267 as in `with context.clock = &mut simulated {`; inside a form only R-270's list
-  nests, `if`, `for`, `while`, `unroll` and `tail` as a form taking the rest of the outer one, so `else if` nests, and
-  `switch` and `loop` as themselves, so `} else switch x {` holds a `switch_expression`. A name after a block continues
-  the form when it stands on the closing `}`'s line, its token taking the blanks before it, so `let x := if a { 1 } else
-  { 2 };` reads `else` as the form's and never a `let ... else`; such a `word` node's range therefore starts at the
-  first blank after the `}`, and the flat summary starts it at its first non-blank byte, so it compares with the hand
-  parser's word. The highlight query captures a form's reserved words, and `else` and `in` after a block by their text,
-  and leaves every other word of a form to semantic tokens, R-007. Type parameters touch their keyword,
-  `struct(T: type)`, as a mark's arguments touch the mark, `@align(8)`, and `defer`'s condition `defer`,
-  `defer(.error)`, so `distinct (A, B)` keeps a tuple as its base. The grammar declares no `links` and no loader yet:
-  `crates/fuzz`'s `build.rs` generates and compiles `parser.c` behind the `tree_sitter` feature, regenerating when
-  `src/` is missing, older than `grammar.js` or stamped by another CLI version than the pin, which it reads from the
-  `tree_sitter = "..."` line under `[tools]` of `benches/budgets.toml` by hand, since `toml` is no dependency of
-  `crates/fuzz`; it reruns only when `grammar.js`, the CLI's binary or `PATH` changes, never on the `src/` it writes
-  itself, so a generate does not recompile `parser.c` on the next build. The `tree-sitter` crate joins `crates/fuzz`
-  with the loader the question in `TODO.md` settles.
+  after its `@`, so it compares with the parser's `@` and name tokens. `else`, `in` and, since 2026-12-23, `with` are
+  the reserved words a form takes as words. A symbol run is one `operator` node over the symbol characters, `$` joining
+  between two as in `<$>`, R-192, `:` leading before a symbol character and `..` taking dots; a lone `=` is never one. A
+  form opens at a leading name only where a statement or a whole value starts, and at a reserved one, `if`, `for`,
+  `while`, `unroll`, `tail` and `with`, `std/core`'s form of R-267 as in `with context.clock = &mut simulated {`; inside
+  a form only R-270's list nests, `if`, `for`, `while`, `unroll` and `tail` as a form taking the rest of the outer one,
+  so `else if` nests, and `switch` and `loop` as themselves, so `} else switch x {` holds a `switch_expression`. A name
+  after a block continues the form when it stands on the closing `}`'s line, its token taking the blanks before it, so
+  `let x := if a { 1 } else { 2 };` reads `else` as the form's and never a `let ... else`; such a `word` node's range
+  therefore starts at the first blank after the `}`, and the flat summary starts it at its first non-blank byte, so it
+  compares with the hand parser's word. The highlight query captures a form's reserved words, and `else`, `in` and
+  `with` after a block by their text, and leaves every other word of a form to semantic tokens, R-007. Type parameters
+  touch their keyword, `struct(T: type)`, as a mark's arguments touch the mark, `@align(8)`, and `defer`'s condition
+  `defer`, `defer(.error)`, so `distinct (A, B)` keeps a tuple as its base. The grammar declares no `links` and no
+  loader yet: `crates/fuzz`'s `build.rs` generates and compiles `parser.c` behind the `tree_sitter` feature,
+  regenerating when `src/` is missing, older than `grammar.js` or stamped by another CLI version than the pin, which it
+  reads from the `tree_sitter = "..."` line under `[tools]` of `benches/budgets.toml` by hand, since `toml` is no
+  dependency of `crates/fuzz`; it reruns only when `grammar.js`, the CLI's binary or `PATH` changes, never on the `src/`
+  it writes itself, so a generate does not recompile `parser.c` on the next build. The `tree-sitter` crate joins
+  `crates/fuzz` with the loader the question in `TODO.md` settles.
   `tests/properties.rs::grammar_passes_its_corpus_and_highlight_assertions` runs the pinned CLI's `generate` and `test`
   over a copy of the grammar, its corpus and its highlight query under the test's `CARGO_TARGET_TMPDIR`, so it never
   writes the checkout; it is week 2's test of the grammar's own corpus and listed under no requirement, R-007's clauses
-  being P1a's r007 gate tests, which parse every source file. Measured
-  2026-12-22: CLI 0.26.9 generates `src/parser.c` at ABI 15, its `LANGUAGE_VERSION`, and the `tree-sitter` 0.27.3
-  runtime, `LANGUAGE_VERSION` 15 and `MIN_COMPATIBLE_LANGUAGE_VERSION` 13, loads it: a scratch crate outside the
-  repository, depending on `tree-sitter` 0.27.3 and `cc` 1.15.0, compiled that `parser.c`, took `Parser::set_language`
-  without an error, read the language's ABI as 15, and parsed `examples/hello/main.nl` without an error node, so the pin
-  holds, COMPILER_SPEC, Dependencies. Rejected: a required scope line (every `.nc` file an error node), keywords kept
-  contextual (`let if := 3;` would parse), `$` as its own token in a run (R-192 names `<$>`), a mark's name as its own
-  token after the `@` (a token after `@` can either touch it or be told apart from the scope's marks by its name through
-  the keyword table, never both, so `@ name` would parse where the parser rejects it). What the grammar's tokens cannot
-  read without looking past their end, `/` before `//` in a run and a reserved word after a block, and whether R-270's
-  `while count < limit {}` keeps `limit` a name, are questions in `TODO.md`.
+  being P1a's r007 gate tests, which parse every source file. Measured 2026-12-22: CLI 0.26.9 generates `src/parser.c`
+  at ABI 15, its `LANGUAGE_VERSION`, and the `tree-sitter` 0.27.3 runtime, `LANGUAGE_VERSION` 15 and
+  `MIN_COMPATIBLE_LANGUAGE_VERSION` 13, loads it: a scratch crate outside the repository, depending on `tree-sitter`
+  0.27.3 and `cc` 1.15.0, compiled that `parser.c`, took `Parser::set_language` without an error, read the language's
+  ABI as 15, and parsed `examples/hello/main.nl` without an error node, so the pin holds, COMPILER_SPEC, Dependencies.
+  Rejected: a required scope line (every `.nc` file an error node), keywords kept contextual (`let if := 3;` would
+  parse), `$` as its own token in a run (R-192 names `<$>`), a mark's name as its own token after the `@` (a token after
+  `@` can either touch it or be told apart from the scope's marks by its name through the keyword table, never both, so
+  `@ name` would parse where the parser rejects it). What the grammar's tokens cannot read without looking past their
+  end, `/` before `//` in a run and a reserved word after a block, and whether R-270's `while count < limit {}` keeps
+  `limit` a name, are questions in `TODO.md`.
 
 - 2026-12-22, the bench gate's edges, decided by the agent under the principles of COMPILER_SPEC, Benchmarks and
   budgets, and of Development: `benches/compile_frontend_ir.rs` lifts `disallowed-methods` and `disallowed-macros` by
@@ -5211,25 +5211,25 @@ confirmed it. Requirement ids point to where the rule lives now.
   lossless so `nya format` never refuses a file: a statement, a child of the file, a block or a struct's members, that
   holds an error node, or stands on either side of a diagnostic's position, is kept as written, its tokens, commas and
   the space inside it, and the space at its two edges when the source has no line break there, while the rest of the
-  file is formatted around it; the scope line's own `N0001` and `N0006` mark nothing, the structure being
-  whole; after a statement kept as written, the file's end stays as written, so an unterminated string running to the
-  end gains no line break. After formatting, the output is parsed again with the file's stem, and its diagnostics'
-  codes, node kinds, data words and `extra`, which hold no token position and so are equal exactly when the structure
-  is, its significant tokens but commas, numbers compared by their canonical spelling, and its comments are compared
-  with the input's; a difference refuses to write, a formatter fault R-004's comment rule covers, which the `parse` fuzz
-  target and the property tests treat as a failure. A number of R-262's forms is written with hex digits uppercase and
-  its base prefix and exponent lowercase, any other number token as written. A list, `( )`, `[ ]` or `.{ }`, stays on
-  one line when it and the rest of its line fit in 120 columns, the trailing comma dropped; otherwise, a line break
-  inside it included, it breaks one item per line with a trailing comma, R-004; a one-element tuple keeps its comma. A
-  chain with `|>` stays on one line when it fits, else breaks before each `|>` one level in. A comment, or a blank line
-  where a broken list or chain keeps one, after the opener or a `,`, before the closer or a `|>`, breaks it; after a
-  `|>` and before a `,` the rules fix the line, so a blank line there is dropped. A function's `requires` and `limit`
-  stand at its line's level, each on its own line, its body's `{` on the line after them; every other clause follows
-  what it constrains after one space. Prefix and postfix operators, `.`, and the inside of `( )` and `[ ]` touch, but a
-  number literal without a `.` keeps the space after a member `.` before a digit, `888. 731`, which touching would lex
-  as one number; a non-empty `{ }` has a space inside each brace. A comment on a code line follows its token after its
-  spacing as written, one space where there was none, except after a symbol, which keeps touching `//` since a lone `:`
-  lexes otherwise. Indentation is four spaces per bracket whose content starts on a new line, and a line that continues
+  file is formatted around it; the scope line's own `N0001` and `N0006` mark nothing, the structure being whole; after a
+  statement kept as written, the file's end stays as written, so an unterminated string running to the end gains no line
+  break. After formatting, the output is parsed again with the file's stem, and its diagnostics' codes, node kinds, data
+  words and `extra`, which hold no token position and so are equal exactly when the structure is, its significant tokens
+  but commas, numbers compared by their canonical spelling, and its comments are compared with the input's; a difference
+  refuses to write, a formatter fault R-004's comment rule covers, which the `parse` fuzz target and the property tests
+  treat as a failure. A number of R-262's forms is written with hex digits uppercase and its base prefix and exponent
+  lowercase, any other number token as written. A list, `( )`, `[ ]` or `.{ }`, stays on one line when it and the rest
+  of its line fit in 120 columns, the trailing comma dropped; otherwise, a line break inside it included, it breaks one
+  item per line with a trailing comma, R-004; a one-element tuple keeps its comma and an index, one value, R-270, takes
+  none. A chain with `|>` stays on one line when it fits, else breaks before each `|>` one level in. A comment, or a
+  blank line where a broken list or chain keeps one, after the opener or a `,`, before the closer or a `|>`, breaks it;
+  after a `|>` and before a `,` the rules fix the line, so a blank line there is dropped. A function's `requires` and
+  `limit` stand at its line's level, each on its own line, its body's `{` on the line after them; every other clause
+  follows what it constrains after one space. Prefix and postfix symbols, `.`, and the inside of `( )` and `[ ]` touch,
+  the word `not` standing one space before any operand, `not (a)` and `not !b`, but a number literal without a `.` keeps
+  the space after a member `.` before a digit, `888. 731`, which touching would lex as one number; a non-empty `{ }` has
+  a space inside each brace. A comment on a code line follows its token after its spacing as written, one space where
+  there was none. Indentation is four spaces per bracket whose content starts on a new line, and a line that continues
   an expression, not starting a statement, a clause or a comment, sits one level further in. Blank lines, the blank
   lines a file starts and ends with included, and every other line break are kept as written; whitespace at a line's end
   is dropped, and a file with content ends in a line break. Width counts characters. Rejected: refusing a file with
@@ -5741,3 +5741,27 @@ confirmed it. Requirement ids point to where the rule lives now.
   Rejected: a seeded clock step (a second draw per job that shows nothing the schedule does not), a stable order for a
   bare run's panics (a spawn path kept per job for what `map` already gives), and hashing the inputs when the report is
   written (the file may have changed since the read).
+
+- 2026-12-23, edges of the parser, the formatter and the renderer a review found, decided by the agent under the
+  principles of R-027, R-122, R-140, R-141, R-142, R-238 and R-270: the `;` after a statement that ends in a block is
+  `N0003` at it with a `certain` edit deleting it, the statement keeping the token, so the rest of the block parses.
+  After a form with a name or a `with` next on the `}`'s line, `if a { }; go();`, the edit puts a line break in the
+  `;`'s place, since that name would otherwise go on with the form. Before an `else` or `in` there the deleted `;` lets
+  the form go on, so that word is no second error. Each such `;` is an error of its own, whatever else failed inside the
+  statement's blocks or before them, but where the parser cannot know that the block is the form's own, R-142: a form
+  took it right where an operand was missing, `if a { } else x = { 1 };` with its parentheses left out, or after a token
+  that does not lex, or the block went with the rest of an unclosed bracket, `if a[1 { b(); };`. `N0001`'s `;` after
+  `scope <name>` is `certain` where the name's line or the file ends, `suggested` before a declaration, a mark or a tag
+  on it, and not offered before anything else, `scope my-file;` being a mistyped name that an insert would cut; the rest
+  of such a line up to its `;` is one error node without a second diagnostic. `N0001` puts the scope line above the
+  first `///` below the file's `//!`, so that comment still documents its declaration. A function type anywhere in
+  another's result, `-> ?fn(x: u32) -> u32 {` as `-> fn(x: u32) {`, takes no body, `requires` or `limit`, R-240, all
+  three being the outer function's. In a form `with` is a word like `in` and `else`, R-270's list of nesting words
+  leaving it out, so it stands after an operand or a block and never right after a name that would be a word, `f with a
+  { }`; in a `switch`'s scrutinee and a pattern it opens a form as every reserved leading word does. A field number may
+  stand apart from its `.` as a field name may, `pair. 1`, R-262. The tree-sitter grammar reads all of these alike. The
+  formatter gives a broken index no trailing comma, since an index holds one value. The human form prints as `-` lines
+  the whole lines an edit deletes and those it leaves blank, and a help several edits share once. Rejected: a scope line
+  put between a `///` and its declaration (`N0006`'s own certain fix then turned the documentation into the file's), the
+  block after `-> fn(x: u32) -> u32` read as the inner function's (the outer one had no body), and silence about a `;`
+  after any failed statement (an error inside a block hid the independent one after it).

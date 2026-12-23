@@ -267,3 +267,65 @@ const make := fn() {
               (assignment
                 (identifier)
                 (identifier)))))))))
+
+================================================================================
+a returned function type leaves the clauses and the body to the outer function
+================================================================================
+
+scope t;
+const adder := fn(n: u32) -> fn(x: u32) -> u32 {
+    return f;
+};
+const bounded := fn(n: u32) -> made: fn(x: u32)
+requires n > 0
+limit depth 8
+{
+    return f;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (identifier)))
+      (function_literal
+        (parameters
+          (parameter
+            (identifier)
+            (identifier)))
+        (identifier))
+      (block
+        (return_statement
+          (identifier)))))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (identifier)))
+      (identifier)
+      (function_literal
+        (parameters
+          (parameter
+            (identifier)
+            (identifier))))
+      (requires_clause
+        (operator_chain
+          (identifier)
+          (operator)
+          (number)))
+      (limit_clause
+        (limit_entry
+          (identifier)
+          (number)))
+      (block
+        (return_statement
+          (identifier))))))

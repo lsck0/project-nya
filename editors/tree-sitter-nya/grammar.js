@@ -307,7 +307,14 @@ module.exports = grammar({
         "->",
         optional(seq(field("result_name", $.identifier), ":")),
         repeat($._annotation),
-        field("result", choice($._chain_or_operand, alias($._function_type, $.function_literal))),
+        field(
+          "result",
+          choice(
+            $._operand,
+            alias($._result_chain, $.operator_chain),
+            alias($._function_type, $.function_literal),
+          ),
+        ),
       ),
 
     /** A function type as another's result: the clauses and the body after it are the outer function's. */
@@ -445,7 +452,7 @@ module.exports = grammar({
     _head: ($) =>
       choice(
         $._chain_or_operand,
-        alias($._nested_form_closed, $.form),
+        alias($._reserved_form_closed, $.form),
         $.switch_expression,
         $.loop_expression,
       ),
@@ -603,10 +610,10 @@ module.exports = grammar({
         field("right", choice($._operand, alias($._form_chain, $.operator_chain))),
       ),
 
-    /** A form's word: a name, or `else` and `in`, the reserved words `std/core`'s forms use as words, R-270. */
-    word: ($) => choice($.identifier, "else", "in"),
+    /** A form's word: a name, or `else`, `in` and `with`, the reserved words that open no nested form, R-270. */
+    word: ($) => choice($.identifier, "else", "in", "with"),
     _word_name: ($) => $.identifier,
-    _word_reserved: (_) => choice("else", "in"),
+    _word_reserved: (_) => choice("else", "in", "with"),
 
     /** The name after a block, on the closing `}`'s line: its leading spaces are part of the token. */
     _word_after_block: (_) => token.immediate(prec(1, /[ \t]*[A-Za-z_][A-Za-z0-9_]*/)),
@@ -663,6 +670,12 @@ module.exports = grammar({
       ($) => $._operand,
       ["and", "or", "is", "in"],
       ($) => alias($._function_operand, $.function_literal),
+    ),
+    ...chainRules(
+      "_result_chain",
+      ($) => $._operand,
+      ["and", "or", "is", "in"],
+      ($) => alias($._function_type, $.function_literal),
     ),
     ...chainRules("_form_chain", ($) => choice($._operand, $.let_condition), ["and", "or", "is"]),
     _form_chain_unnamed: ($) => chainStart($, "_form_chain", choice($._operand_unnamed, $.let_condition)),
@@ -725,13 +738,14 @@ module.exports = grammar({
     index_expression: ($) =>
       prec(2, seq(field("target", $._operand), token.immediate("["), optional(field("index", $._value)), "]")),
 
+    /** The `.` touches the operand before it, R-257, and nothing need touch the field after it, `pair. 1`, R-262. */
     member_expression: ($) =>
       prec(
         2,
         seq(
           field("target", $._suffixed),
           $._touching_dot,
-          field("field", choice($._member_name, alias(token.immediate(/[0-9]+/), $.number))),
+          field("field", choice($._member_name, alias(token(/[0-9]+/), $.number))),
         ),
       ),
 

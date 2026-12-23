@@ -419,3 +419,84 @@ fn format_drops_a_blank_line_after_a_pipe_and_joins_what_fits() {
     let expected: &[u8] = b"scope main;\nconst x := a |> b;\n";
     assert_eq!(format(source, FileId(0), "main").as_deref(), Ok(expected));
 }
+
+/// Asserts that `source` parses clean and formats to `expected`, which formats to itself.
+fn formatted_assert(source: &str, expected: &str) {
+    assert!(!parse(source.as_bytes(), FileId(0), "main").has_errors(), "{source:?} parses");
+    for input in [source, expected] {
+        match format(input.as_bytes(), FileId(0), "main") {
+            Ok(output) => assert_eq!(String::from_utf8_lossy(&output), expected, "from {input:?}"),
+            Err(refusal) => panic!("{input:?} is refused: {refusal}"),
+        }
+    }
+}
+
+/// R-240, R-270: after a returned function type the clauses are the outer function's, at its line's level.
+#[test]
+fn format_lays_the_clauses_after_a_returned_function_type_out_as_the_outer_function_s() {
+    let source = "scope main;\nconst f := fn(n: u32) -> fn(x: u32) -> u32\n    requires n > 0\n{ return g; };\n\
+                  const h := fn(n: u32) -> fn(x: u32) requires n > 0 limit depth 8 {\nreturn g;\n};\n\
+                  const k := fn(n: u32) -> ?fn(x: u32) -> u32 requires n > 0 { return g; };\n";
+    let expected = "scope main;\nconst f := fn(n: u32) -> fn(x: u32) -> u32\nrequires n > 0\n{ return g; };\n\
+                    const h := fn(n: u32) -> fn(x: u32)\nrequires n > 0\nlimit depth 8\n{\n    return g;\n};\n\
+                    const k := fn(n: u32) -> ?fn(x: u32) -> u32\nrequires n > 0\n{ return g; };\n";
+    formatted_assert(source, expected);
+}
+
+/// R-004, R-257: a word operator keeps the space to its operand, whatever starts it, and a prefix symbol touches it.
+#[test]
+fn format_spaces_not_from_every_operand_and_touches_prefix_symbols() {
+    let operands = [
+        "(a and b)",
+        "!b",
+        "-next",
+        "..3",
+        ".a",
+        ".{}",
+        "&x",
+        "a",
+        "\"s\"",
+        "'c'",
+        "1",
+        "f(a)",
+        "$T",
+        "not b",
+        "not -b",
+        "not (b)",
+        "fn() {}",
+    ];
+    for operand in operands {
+        for (source, expected) in [
+            (format!("not   {operand}"), format!("not {operand}")),
+            (format!("a and not  {operand}"), format!("a and not {operand}")),
+        ] {
+            let file = |value: &str| format!("scope main;\nconst x := {value};\n");
+            formatted_assert(&file(&source), &file(&expected));
+        }
+    }
+    formatted_assert("scope main;\nconst x := not(a);\n", "scope main;\nconst x := not (a);\n");
+    formatted_assert("scope main;\nif not (a) { }\n", "scope main;\nif not (a) {}\n");
+    formatted_assert("scope main;\nconst x := -(a) + !(b);\n", "scope main;\nconst x := -(a) + !(b);\n");
+}
+
+/// R-004: a comment touching a symbol gets the one space every trailing comment gets, before and after a broken list
+/// gains its comma.
+#[test]
+fn format_spaces_a_comment_touching_a_symbol_once() {
+    formatted_assert(
+        "scope main;\nlet v := values[1..// the rest\n];\n",
+        "scope main;\nlet v := values[\n    1.. // the rest\n];\n",
+    );
+    formatted_assert("scope main;\nOneOf(...//c\n);\n", "scope main;\nOneOf(\n    ..., //c\n);\n");
+    formatted_assert(
+        "scope main;\nconst a:// the count\n u32 = 1;\n",
+        "scope main;\nconst a: // the count\n    u32 = 1;\n",
+    );
+    formatted_assert("scope main;\nconst a := b +// c\n d;\n", "scope main;\nconst a := b + // c\n    d;\n");
+}
+
+/// R-262: a field after a member `.` and a space is one decimal integer, so joining them keeps the fields.
+#[test]
+fn format_joins_a_member_digit_to_its_dot() {
+    formatted_assert("scope main;\nlet p := pair. 1.2;\n", "scope main;\nlet p := pair.1.2;\n");
+}

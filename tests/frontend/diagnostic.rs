@@ -1067,3 +1067,42 @@ fn r143_initialization_error_shows_the_path_that_breaks_it() {
         .collect();
     assert_eq!(path_lines, vec![5], "the path is `if strict` taken false: {diagnostics:?}");
 }
+
+/// The human form of the diagnostics of `source`, one string.
+fn human_of(source: &[u8]) -> String {
+    let lines = LineIndex::new(source);
+    let files = [SourceView { path: "main.nl", source, lines: &lines }];
+    let tree = frontend::syntax::parse(source, FileId(0), "main");
+    tree.diagnostics.iter().map(|diagnostic| render_human(diagnostic, &files)).collect()
+}
+
+/// R-140: columns count bytes, so a line is cut at them before its invalid bytes become replacement characters.
+#[test]
+fn render_human_underlines_and_edits_after_invalid_bytes_where_they_are() {
+    let human = human_of(b"scope main;\nconst a := \"\xff\xff\xff\" 1;\n");
+    let expected = " --> main.nl:2:18\n  |\n2 | const a := \"\u{FFFD}\u{FFFD}\u{FFFD}\" 1;\n  |                  ^ expected `;`\n\
+                    help: apply this edit\n  |\n2 | const a := \"\u{FFFD}\u{FFFD}\u{FFFD}\"; 1;\n  |                 ~\n  |\n\n";
+    assert!(human.ends_with(expected), "{human}");
+}
+
+/// R-140: whole lines an edit deletes stand as `-` lines, and one help over several edits prints once.
+#[test]
+fn render_human_shows_deleted_lines_and_a_shared_help_once() {
+    let moved = human_of(b"const a := 1;\nscope main;\nconst b := 2;\n");
+    let expected = "help: move the scope line up\n  |\n1 + scope main;\n  |\n2 - scope main;\n  |\n\n";
+    assert!(moved.ends_with(expected), "{moved}");
+    assert_eq!(moved.matches("help:").count(), 1, "{moved}");
+    let last = human_of(b"const a := 1;\nscope main;\n@single");
+    let expected =
+        "help: move the scope line up\n  |\n1 + scope main;\n2 + @single\n  |\n2 - scope main;\n3 - @single\n  |\n\n";
+    assert!(last.ends_with(expected), "{last}");
+    for (indent, line) in [("", ";"), ("    ", "    ;"), ("  ", "  ;  ")] {
+        let emptied = human_of(format!("scope main;\nconst main := fn() {{\n{indent}{{}}\n{line}\n}};\n").as_bytes());
+        let expected = format!("help: delete the `;`\n  |\n4 - {line}\n  |\n\n");
+        assert!(emptied.ends_with(&expected), "{emptied}");
+    }
+    let source = b"/// a\n// b\n/// c\nscope main;\n";
+    let shared = human_of(source);
+    let expected = "help: make it file documentation, `//!`\n  |\n1 | //! a\n  | ~~~\n  |\n3 | //! c\n  | ~~~\n  |\n\n";
+    assert!(shared.ends_with(expected), "{shared}");
+}

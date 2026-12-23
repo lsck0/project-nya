@@ -15,6 +15,17 @@ fn agreement(body: &str) -> Agreement {
 }
 
 const ACCEPTED: &[&str] = &[
+    "open path with options { go(); }",
+    "open f(x) with -y { go(); }",
+    "switch with a { } { case _ {} }",
+    "if a { b(); } else with x { c(); }",
+    "if a { b(); } with x { c(); }",
+    "if a { with x { c(); } }",
+    "let p := pair. 1.2;",
+    "let p := pair.\n1;",
+    "const g := fn(n: u32) -> ?fn(x: u32) -> u32 { return f; };",
+    "const g := fn(n: u32) -> *fn(x: u32) requires n > 0 { return f; };",
+    "const g := fn(n: u32) -> made: ?fn(x: u32) -> !fn() -> u8 limit depth 8 { return f; };",
     "f a b;",
     "f a b {}",
     "f a b c;",
@@ -217,6 +228,12 @@ const ACCEPTED: &[&str] = &[
 ];
 
 const REFUSED: &[&str] = &[
+    "f with a {}",
+    "if a with limit depth 3 {}",
+    "switch fn(x: u32) { case _ {} }",
+    "switch g == fn() { case _ {} }",
+    "if fn() x { }",
+    "if a { b(); }; go();",
     "f *x += 3;",
     "if a { b } c(d);",
     "let x := if a { 1 } else { 2 } + 3;",

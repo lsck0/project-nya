@@ -148,6 +148,9 @@ examples/hello/main.nl`, prints `hello, world`.
   u8.(0o0)` and `728165856303480591 % ((0 - u64.(0)) ^ 0b0)`, seed 17 `u8.(1) >> 169`), where R-346 asks for operands
   steered into range and traps planted at a set rate.
 
+- `crates/fuzz/src/generate.rs` drawing `not` before `(`, `.name` and prefix symbols, once `std/core` declares
+  `(not _)` at P1a: until then a program holding one would not check.
+
 ## Spec gaps decided by the agent
 
 - 2026-12-22, P2's query-counter gate: a body edit executes `file_parse`, `file_summary` and `file_diagnostics` once
@@ -1192,6 +1195,12 @@ examples/hello/main.nl`, prints `hello, world`.
   holds today.
 
 ## Last stop
+
+2026-12-23: fixed the review's eleven findings on the lexer, the parser, the formatter and the renderer: `not` before
+any operand, the clauses and the block after a returned function type, a `;` after a block, `N0001`'s two fixes, a `:`
+before a comment, a member's digits after trivia, `with` inside a form, invalid UTF-8 before an underline and deleted
+lines in the human form; the tree-sitter grammar reads `with`, a returned `?fn(...)` and a member's digits
+alike; PROJECT_SPEC, Decisions.
 
 2026-12-23: landed `nya format` from `wip/p1a-format-command`: `crates/cli/src/format_command.rs`, in place, `+check`,
 directories and `-`; `FileSystem::replace` and standard input in `sim.rs`; the golden runner feeding `stdin:`;

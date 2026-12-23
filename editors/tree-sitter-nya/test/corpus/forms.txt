@@ -445,8 +445,7 @@ const f := fn() {
                   (arguments))))))))))
 
 ================================================================================
-with nests no form
-:error
+with nests no form and is a word inside one
 ================================================================================
 
 scope t;
@@ -456,8 +455,56 @@ const f := fn() {
     } else with x {
         c();
     }
+    open path with options {
+        go();
+    }
+    open "x" with options {
+        go();
+    }
 };
 
 --------------------------------------------------------------------------------
 
-
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))
+          (word)
+          (word)
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))
+        (form
+          (word)
+          (identifier)
+          (word)
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))
+        (form
+          (word)
+          (string)
+          (word)
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))))))

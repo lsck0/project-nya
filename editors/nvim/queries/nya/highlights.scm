@@ -63,7 +63,7 @@
   (#match? @keyword.conditional "^\\s*else$"))
 
 ((word) @keyword
-  (#match? @keyword "^\\s*in$"))
+  (#match? @keyword "^\\s*(in|with)$"))
 
 (limit_entry
   kind: (identifier) @keyword)

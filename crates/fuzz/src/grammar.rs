@@ -557,7 +557,8 @@ impl GrammarTree {
     fn names_after(&self, index: usize, form: usize, source: &[u8]) -> Vec<(usize, Class)> {
         let is_name = |child: usize| {
             matches!(self.name(child), "word" | "identifier")
-                && !matches!(self.text(child, source), b"else" | b"in" | b"if" | b"for" | b"while")
+                && !is_form_word(self.text(child, source))
+                && !matches!(self.text(child, source), b"if" | b"for" | b"while")
         };
         let siblings: Vec<usize> = self.children(form).skip_while(|&child| child != index).skip(1).collect();
         let mut names = Vec::new();
@@ -785,7 +786,7 @@ impl GrammarTree {
         }
         let children: Vec<usize> = self.children(index).collect();
         if self.name(index) == "form" {
-            let nameless = children.get(1).is_some_and(|&next| matches!(self.text(next, source), b"else" | b"in"));
+            let nameless = children.get(1).is_some_and(|&next| is_form_word(self.text(next, source)));
             if nameless && self.name(children[0]) == "word" && self.starts[children[0]] == at {
                 return Some(format!("the name at {at} stands before no operand, R-270"));
             }
@@ -795,8 +796,7 @@ impl GrammarTree {
                 return Some(format!("the name at {at} touches its hole, R-270"));
             }
             // `(step -_ step)`: between a name and a hole a symbol is infix, so the name is no word.
-            let is_name =
-                |word: usize| self.name(word) == "word" && !matches!(self.text(word, source), b"else" | b"in");
+            let is_name = |word: usize| self.name(word) == "word" && !is_form_word(self.text(word, source));
             let is_infix = |chain: usize| self.name(chain) == "operator_chain" && self.name(chain + 1) == "operator";
             return children
                 .windows(2)
@@ -831,7 +831,7 @@ impl GrammarTree {
     }
 
     /// Why the form at `index` is none: a name is a word only before a spaced operand, R-270, so neither `a'c'` nor
-    /// `a - {` opens one, and a `limit` clause bounds what stands before it, which `in` and `else` still lack.
+    /// `a - {` opens one, and a `limit` clause bounds what stands before it, which `in`, `else` and `with` still lack.
     fn form_refusal(&self, index: usize, source: &[u8]) -> Option<String> {
         let children: Vec<usize> = self.children(index).collect();
         if children.first().is_some_and(|&first| self.name(first) == "limit_clause") {
@@ -846,7 +846,7 @@ impl GrammarTree {
                 return None;
             }
             let at = self.starts[word];
-            if matches!(self.text(word, source), b"else" | b"in") {
+            if is_form_word(self.text(word, source)) {
                 return (self.name(next) == "limit_clause")
                     .then(|| format!("no operand after the word at {at}, R-270"));
             }
@@ -855,7 +855,7 @@ impl GrammarTree {
             if touches && (follows_word || self.name(next) != "block") {
                 return Some(format!("the word at {at} touches its operand, R-270"));
             }
-            if position == 0 && matches!(self.text(next, source), b"else" | b"in") {
+            if position == 0 && is_form_word(self.text(next, source)) {
                 return Some(format!("the name at {at} stands before no operand, R-270"));
             }
             let mut first = next;
@@ -866,6 +866,11 @@ impl GrammarTree {
             alone.then(|| format!("an operator stands alone after the word at {at}, R-257"))
         })
     }
+}
+
+/// The reserved words that stand as words within a form, opening none there, R-270.
+fn is_form_word(text: &[u8]) -> bool {
+    matches!(text, b"else" | b"in" | b"with")
 }
 
 /// What `chain_read` reads in a chain: its children that are words of the form around it, and each operator's fixity.
@@ -1179,8 +1184,14 @@ impl HandOutline<'_> {
             NodeKind::LetOperand => self.whole(Class::LetCondition, node),
             NodeKind::Form => {
                 self.outline.push(Class::Form, range);
-                for child in tree.children(node) {
-                    self.assigning(child, &[b"="]);
+                for (position, child) in tree.children(node).enumerate() {
+                    let word = tree.main_token(child);
+                    // `with` leads a form as a token and stands within one as a word.
+                    if position > 0 && tree.kind(child) == NodeKind::Word && tree.tokens.kind(word) == TokenKind::With {
+                        self.leaf(Class::Word, word);
+                    } else {
+                        self.assigning(child, &[b"="]);
+                    }
                 }
             }
             NodeKind::Word => {

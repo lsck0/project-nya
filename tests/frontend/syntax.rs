@@ -1253,3 +1253,233 @@ fn r219_braceless_literal_stands_only_as_argument_assigned_value_or_return() {
     let (line, column, text) = primary_site(&diagnostics[0]);
     assert_eq!((line, column, text.as_str()), (19, 35, "{ value + 1 }"), "the error is at the braced body");
 }
+
+/// The kinds of the tree's nodes in source order, each indented by its depth below the root.
+fn tree_shape(source: &[u8]) -> String {
+    let tree = parse(source, FileId(0), "main");
+    assert!(tree.diagnostics.is_empty(), "{:?}: {:?}", String::from_utf8_lossy(source), tree.diagnostics);
+    assert_eq!(print(&tree, source).as_deref(), Ok(source));
+    let items = tree.items(source);
+    items.iter().map(|item| format!("{}{}\n", "  ".repeat(item.depth as usize), item.kind.name())).collect()
+}
+
+/// A diagnostic's code, its primary span's start and its edits.
+type Problem = (Code, u32, Vec<(Applicability, String)>);
+
+fn problems(source: &[u8]) -> Vec<Problem> {
+    let tree = parse(source, FileId(0), "main");
+    assert_eq!(print(&tree, source).as_deref(), Ok(source));
+    let start = |diagnostic: &frontend::diagnostic::Diagnostic| {
+        diagnostic.labels.iter().find(|label| label.primary).map_or(u32::MAX, |label| label.span.start)
+    };
+    tree.diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let edits = diagnostic.edits.iter().map(|edit| (edit.applicability, edit.text.clone())).collect();
+            (diagnostic.code, start(diagnostic), edits)
+        })
+        .collect()
+}
+
+/// R-270: a `{` at depth zero ends a function type's result, so the block is the outer function's body.
+#[test]
+fn parse_gives_the_block_after_a_returned_function_type_to_the_outer_function() {
+    for result in ["fn(x: u32) -> u32", "fn(x: u32)", "?fn(x: u32) -> u32", "made: fn(x: u32)", "fn() -> fn()"] {
+        let source = format!("scope main;\nconst adder := fn(n: u32) -> {result} {{ return f; }};\n");
+        let shape = tree_shape(source.as_bytes());
+        let blocks: Vec<&str> = shape.lines().filter(|line| line.trim_start() == "block").collect();
+        assert_eq!(blocks, ["    block"], "the block is the outer function's own child for {result}:\n{shape}");
+    }
+    for result in ["fn(x: u32) -> u32", "fn(x: u32)", "?fn(x: u32) -> u32", "made: fn(x: u32)", "fn() -> fn()"] {
+        for (clause, kind) in [("requires n > 0", "requires"), ("limit depth 8", "limit")] {
+            let source = format!("scope main;\nconst f := fn(n: u32) -> {result} {clause} {{ return g; }};\n");
+            let shape = tree_shape(source.as_bytes());
+            let own: Vec<&str> = shape.lines().filter_map(|line| line.strip_prefix("    ")).collect();
+            let own: Vec<&&str> = own.iter().filter(|line| [kind, "block"].contains(&line.trim_start())).collect();
+            assert_eq!(own, [&kind, &"block"], "R-240: `{clause}` is the outer function's after {result}:\n{shape}");
+        }
+    }
+    let value = tree_shape(b"scope main;\nconst f := fn() { return fn(x: u32) -> u32 { return x; }; };\n");
+    assert_eq!(value.matches("block").count(), 2, "a function in a value keeps its body:\n{value}");
+}
+
+/// R-027, R-142: nya has no empty statement. Each `;` after a statement that ends in a block is an error of its own,
+/// whatever failed inside the blocks, and one pass of the certain edits parses clean where nothing else failed. A `;`
+/// that keeps the next name off the form, R-270, becomes a line break.
+#[test]
+fn parse_reports_every_semicolon_after_a_block_and_the_errors_inside_it() {
+    let cases = [
+        ("const f := fn() { if a { {}§ }§ go(); };", "const f := fn() { if a { {} }\n go(); };"),
+        ("loop { if a { b(); }§ if c { d(); }§ }§", "loop { if a { b(); } if c { d(); } }"),
+        ("if a { }§§ go();", "if a { }\n go();"),
+        ("if a { }§ with b { }", "if a { }\n with b { }"),
+        ("if a { }§\ngo();", "if a { }\ngo();"),
+        ("if a { }§ else { }", "if a { } else { }"),
+        ("if a { }§§ else { }", "if a { } else { }"),
+        ("if a { }§ else { }§ else { }§", "if a { } else { } else { }"),
+        ("if a { }§ else { }§ go();", "if a { } else { }\n go();"),
+        ("if a { }§ else loop { }§ go();", "if a { } else loop { }\n go();"),
+        ("defer if a { }§ else { }", "defer if a { } else { }"),
+        ("if a { }§ else if b { }§ else { c(); }", "if a { } else if b { } else { c(); }"),
+        ("if a { }\n§ go();", "if a { }\n go();"),
+        ("{ }§ go();", "{ } go();"),
+        ("switch x { case _ { } }§ go();", "switch x { case _ { } } go();"),
+        ("loop { break; }§ go();", "loop { break; } go();"),
+        ("block:done { break done; }§ go();", "block:done { break done; } go();"),
+        ("[x] { go(); }§ go();", "[x] { go(); } go();"),
+        ("@trace { go(); }§ go();", "@trace { go(); } go();"),
+        ("defer { if a { }§ }§", "defer { if a { } }"),
+    ];
+    for (marked, expected) in cases {
+        let (source, wrong) = marks_take(marked);
+        let found = problems(source.as_bytes());
+        assert_eq!(found.iter().map(|problem| problem.1).collect::<Vec<u32>>(), wrong, "{source:?}");
+        let fixed = certain_edits_apply(source.as_bytes(), &parse(source.as_bytes(), FileId(0), "main"));
+        assert_eq!(String::from_utf8_lossy(&fixed), format!("scope main;\n{expected}\n"));
+        assert_eq!(problems(&fixed), [], "{expected:?} parses clean");
+        assert!(frontend::format::format(source.as_bytes(), FileId(0), "main").is_ok(), "{source:?} formats");
+    }
+    // The first of each is another error, inside a block or before the statement's last one.
+    for marked in [
+        "if a { let b §1; }§",
+        "if a { let b §1; c(); }§",
+        "if (1 §2) { c(); }§",
+        "if a { } else if b { let c §1; }§",
+        "block §{ go(); }§",
+        "if a { if b { } else x = §{ 1 }; }§",
+        "if a { }§\n§else { }",
+        "x = if a { 1 }; §else { 2 }",
+        "defer x = if a { 1 } else if b { 2 }; §else { 3 }",
+        "let x := if a { 1 }; §else { 2 }",
+    ] {
+        let (source, wrong) = marks_take(marked);
+        let found: Vec<u32> = problems(source.as_bytes()).iter().map(|problem| problem.1).collect();
+        assert_eq!(found, wrong, "{source:?}");
+    }
+}
+
+/// `marked` as a file, and where its reported tokens start: a `§` after a `}` or a `§` stands for a `;`, and any other
+/// only before the token.
+fn marks_take(marked: &str) -> (String, Vec<u32>) {
+    let mut source = "scope main;\n".to_owned();
+    let mut starts = Vec::new();
+    for part in marked.split_inclusive('§') {
+        let text = part.trim_end_matches('§');
+        source.push_str(text);
+        if text.len() < part.len() {
+            starts.push(source.len() as u32);
+            if text.is_empty() || text.trim_end().ends_with('}') {
+                source.push(';');
+            }
+        }
+    }
+    source.push('\n');
+    (source, starts)
+}
+
+/// R-142: a form may take a block only because the operand before it failed, `else (x = { 1 })` with its parentheses
+/// left out, so the `;` after it is no second error and no certain edit deletes it.
+#[test]
+fn parse_reports_no_semicolon_after_a_block_a_failed_operand_left() {
+    let cases: [(&[u8], Code, &str); 5] = [
+        (b"if a { } else y limit depth N + { 1 };", Code::UnexpectedToken, "{ 1 }"),
+        (b"if let x := { 1 };", Code::UnexpectedToken, "{ 1 }"),
+        (b"if a { } else x = { 1 };", Code::UnexpectedToken, "{ 1 }"),
+        (b"if a { } else x = \x01 { 1 };", Code::InvalidToken, "\x01"),
+        (b"if a { } else if b { } else x = { 1 };", Code::UnexpectedToken, "{ 1 }"),
+    ];
+    for (statement, code, wrong) in cases {
+        let statement = String::from_utf8_lossy(statement);
+        let source = format!("scope main;\nconst f := fn() {{ {statement} go(); }};\n");
+        let at = source.find(wrong).unwrap_or(0) as u32;
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        let found: Vec<(Code, u32)> =
+            problems(source.as_bytes()).into_iter().map(|(code, start, _)| (code, start)).collect();
+        assert_eq!(found, [(code, at)], "{statement:?}");
+        assert_eq!(certain_edits_apply(source.as_bytes(), &tree), source.as_bytes(), "{statement:?}");
+        let calls = tree.kinds.iter().filter(|&&kind| kind == NodeKind::Call).count();
+        assert_eq!(calls, 1, "the next statement of {statement:?} survives");
+    }
+}
+
+/// R-141: the missing `;` of a scope line is certain only where the line ends and suggested before a declaration; a
+/// name with anything else after it is mistyped, so no edit cuts it and the rest of its line is no statement.
+#[test]
+fn n0001_ends_the_scope_line_certainly_only_where_its_line_ends() {
+    let edit = |applicability| vec![(applicability, ";".to_owned())];
+    for source in ["scope main", "scope main\nconst x := 1;\n", "scope main // note\nconst x := 1;\n", "scope main\n"] {
+        let expected = vec![(Code::MissingScopeLine, 0, edit(Applicability::Certain))];
+        assert_eq!(problems(source.as_bytes()), expected, "{source:?}");
+    }
+    let mistyped = ["scope my-file;\nconst x := 1;\n", "scope my.file;\n", "scope my file;\n"];
+    let joined = ("scope main const x := 1;\n", edit(Applicability::Suggested));
+    for (source, edits) in mistyped.map(|source| (source, Vec::new())).into_iter().chain([joined]) {
+        let expected = vec![(Code::MissingScopeLine, 0, edits)];
+        assert_eq!(problems(source.as_bytes()), expected, "{source:?}");
+        assert!(frontend::format::format(source.as_bytes(), FileId(0), "main").is_ok(), "{source:?} formats");
+    }
+    let tree = parse(b"scope main const x := 1;\nconst y := 2;\n", FileId(0), "main");
+    let kinds: Vec<NodeKind> = tree.children(SyntaxTree::ROOT).map(|node| tree.kind(node)).collect();
+    assert_eq!(kinds, [NodeKind::ScopeLine, NodeKind::Declaration, NodeKind::Declaration], "a declaration stays one");
+}
+
+/// R-122, R-238: `///` documents the declaration below, so the scope line goes above it, below `//!` and `//`.
+#[test]
+fn n0001_puts_the_scope_line_above_the_doc_comment_of_the_declaration_below() {
+    let cases: [(&str, &str); 7] = [
+        ("/// Adds.\npub const add: u32 = 1;\n", "scope main;\n\n/// Adds.\npub const add: u32 = 1;\n"),
+        (
+            "//! File.\n// Note.\n/// A.\n/// B.\nconst a := 1;\n",
+            "//! File.\n// Note.\nscope main;\n\n/// A.\n/// B.\nconst a := 1;\n",
+        ),
+        ("/// A.\n// Note.\n/// B.\nconst a := 1;\n", "scope main;\n\n/// A.\n// Note.\n/// B.\nconst a := 1;\n"),
+        ("/// A.\n// Note.\nconst a := 1;\n", "scope main;\n\n/// A.\n// Note.\nconst a := 1;\n"),
+        ("/// A.\nconst a := 1;\nscope main;\n", "scope main;\n/// A.\nconst a := 1;\n"),
+        ("//! File.\n/// A.\n@single\nscope main;\n", "//! File.\nscope main;\n/// A.\n@single\n"),
+        ("/// Of nothing yet.\n", "scope main;\n\n/// Of nothing yet.\n"),
+    ];
+    for (source, expected) in cases {
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+        assert_eq!(codes, [Code::MissingScopeLine], "{source:?}");
+        let fixed = certain_edits_apply(source.as_bytes(), &tree);
+        assert_eq!(String::from_utf8_lossy(&fixed), expected);
+        assert_eq!(problems(&fixed), [], "{expected:?} parses clean");
+    }
+}
+
+/// R-257, R-122, R-262: `:` leads a run only when a symbol character touches it, and a comment holds none; after a
+/// member `.` only a decimal integer lexes, whatever trivia stands between them.
+#[test]
+fn lex_a_colon_and_a_member_digit_beside_trivia_as_themselves() {
+    let source = b"scope m;\nconst a:// the count\n u32 = 1;";
+    assert_eq!(problems(source), []);
+    let tokens = lex(source);
+    assert!(tokens.kinds.contains(&TokenKind::Colon) && tokens.kinds.contains(&TokenKind::Comment));
+    let run = b"a :>// c\nb :/ c";
+    assert_eq!(significant_texts(&lex(run), run), ["a", ":>", "b", ":/", "c"], "a run still ends at the comment");
+    for source in ["pair. 1.2", "pair.\n1.2", "pair. // first\n 1.2", "pair . 1.2"] {
+        let texts = significant_texts(&lex(source.as_bytes()), source.as_bytes());
+        let expected: &[&str] =
+            if source.starts_with("pair.") { &["pair", ".", "1", ".", "2"] } else { &["pair", ".", "1.2"] };
+        assert_eq!(texts, expected, "{source:?}");
+    }
+    let shape = tree_shape(b"scope main;\nlet p := pair. 1.2;\n");
+    assert_eq!(shape.matches("member").count(), 2, "two fields:\n{shape}");
+}
+
+/// R-270: inside a form only the listed reserved words open a nested form, and `with` is none of them.
+#[test]
+fn parse_reads_with_inside_a_form_as_its_word_whatever_stands_before_it() {
+    for (operand, kind) in [("path", "identifier"), ("\"x\"", "string"), ("f(x)", "call")] {
+        let shape = tree_shape(format!("scope main;\nopen {operand} with options {{ go(); }}\n").as_bytes());
+        assert_eq!(shape.matches("form\n").count(), 1, "one form after {operand}:\n{shape}");
+        let elements: Vec<&str> =
+            shape.lines().filter_map(|line| line.strip_prefix("    ")).filter(|line| !line.starts_with(' ')).collect();
+        assert_eq!(elements, ["word", kind, "word", "identifier", "block"], "{shape}");
+    }
+    let shape = tree_shape(b"scope main;\nif a { b(); } else with x { c(); }\n");
+    assert_eq!(shape.matches("form\n").count(), 1, "{shape}");
+    let shape = tree_shape(b"scope main;\nif a { with x { c(); } }\n");
+    assert_eq!(shape.matches("form\n").count(), 2, "a form in a block is no part of the outer one:\n{shape}");
+}

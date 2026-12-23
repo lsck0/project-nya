@@ -117,6 +117,44 @@ const c := ..=n;
       (identifier))))
 
 ================================================================================
+trivia between a member dot and its digits
+================================================================================
+
+scope t;
+const a := pair.1.2;
+const b := pair. 1.2;
+const c := pair. // first
+  1. 2;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (member_expression
+      (member_expression
+        (identifier)
+        (number))
+      (number)))
+  (const_declaration
+    (identifier)
+    (member_expression
+      (member_expression
+        (identifier)
+        (number))
+      (number)))
+  (const_declaration
+    (identifier)
+    (member_expression
+      (member_expression
+        (identifier)
+        (comment)
+        (number))
+      (number))))
+
+================================================================================
 colon operator run
 ================================================================================
 

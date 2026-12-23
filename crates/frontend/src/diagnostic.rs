@@ -4,6 +4,7 @@
 //! its one renderer live here too, so every event of every command, a diagnostic among them, renders through
 //! `Event::render`.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write as _;
 
@@ -452,11 +453,11 @@ pub struct SourceView<'a> {
 }
 
 impl SourceView<'_> {
-    fn line_text(&self, line: u32) -> String {
+    /// The line's bytes, which its columns count, without its line break.
+    fn line_bytes(&self, line: u32) -> &[u8] {
         let (start, end) = self.lines.line_range(line);
         let bytes = self.source.get(start as usize..end as usize).unwrap_or_default();
-        let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-        String::from_utf8_lossy(bytes).into_owned()
+        bytes.strip_suffix(b"\r").unwrap_or(bytes)
     }
 
     fn text(&self, span: Span) -> String {
@@ -481,10 +482,15 @@ fn location(files: &[SourceView<'_>], span: Span) -> String {
 
 // -------------------------------------------------------------------------------------------------------- rendering
 
-/// The line's text up to `column` as blanks, tabs kept, one blank per character, so an underline sits under it.
-fn underline_indent(line: &str, column: u32) -> String {
-    let prefix = line.as_bytes().get(..(column - 1) as usize).unwrap_or(line.as_bytes());
-    String::from_utf8_lossy(prefix).chars().map(|character| if character == '\t' { '\t' } else { ' ' }).collect()
+/// The line's text before `column`. A column counts the source's bytes, so a line is cut before it is decoded, invalid
+/// bytes each taking a replacement character of another length.
+fn text_before(line: &[u8], column: u32) -> Cow<'_, str> {
+    String::from_utf8_lossy(line.get(..(column - 1) as usize).unwrap_or(line))
+}
+
+/// The line's text before `column` as blanks, tabs kept, one blank per character, so an underline sits under it.
+fn underline_indent(line: &[u8], column: u32) -> String {
+    text_before(line, column).chars().map(|character| if character == '\t' { '\t' } else { ' ' }).collect()
 }
 
 fn digits(number: u32) -> usize {
@@ -500,52 +506,58 @@ fn snippet_write(output: &mut String, file: &SourceView<'_>, labels: &[&Label], 
     let width = gutter.len();
     let mut last_line = None;
     for (line, label) in &lines {
-        let text = file.line_text(*line);
+        let text = file.line_bytes(*line);
         if last_line != Some(*line) {
             if last_line.is_some_and(|last| line - last > 1) {
                 let _ = writeln!(output, "...");
             }
-            let _ = writeln!(output, "{line:>width$} | {text}");
+            let _ = writeln!(output, "{line:>width$} | {}", String::from_utf8_lossy(text));
         }
         last_line = Some(*line);
         let start = file.lines.position(label.span.start);
         let end = file.lines.position(label.span.end);
         let end_column = if end.line == start.line { end.column } else { text.len() as u32 + 1 };
-        let covered = text.as_bytes().get((start.column - 1) as usize..(end_column - 1) as usize).unwrap_or_default();
+        let covered = text.get((start.column - 1) as usize..(end_column - 1) as usize).unwrap_or_default();
         let length = String::from_utf8_lossy(covered).chars().count().max(1);
         let mark = if label.primary { "^" } else { "-" };
         let underline = mark.repeat(length);
-        let indent = underline_indent(&text, start.column);
+        let indent = underline_indent(text, start.column);
         let label_text = if label.text.is_empty() { String::new() } else { format!(" {}", label.text) };
         let _ = writeln!(output, "{gutter} | {indent}{underline}{label_text}");
     }
 }
 
-/// An edit as the lines it gives: an insertion of whole lines at a line's start as `+` lines, any other edit as the
-/// edited lines with `~` under the new text.
+/// An edit as the lines it gives, a `|` line after them: an insertion of whole lines at a line's start as `+` lines, a
+/// deletion of whole lines or of all but the blanks on its lines as `-` lines, any other edit as the edited lines with
+/// `~` under the new text.
 fn edit_write(output: &mut String, file: &SourceView<'_>, edit: &Edit, width: usize) {
     let gutter = " ".repeat(width);
     let start = file.lines.position(edit.span.start);
     let end = file.lines.position(edit.span.end);
-    let _ = writeln!(output, "{gutter} |");
-    let whole_lines = edit.span.start == edit.span.end && start.column == 1 && edit.text.ends_with('\n');
-    if whole_lines {
+    let empty = edit.span.start == edit.span.end;
+    let first = file.line_bytes(start.line);
+    let last = file.line_bytes(end.line);
+    let before = text_before(first, start.column);
+    let after = String::from_utf8_lossy(last.get((end.column - 1) as usize..).unwrap_or_default());
+    let whole_lines = start.column == 1 && end.column == 1;
+    let leaves_blanks = before.trim().is_empty() && after.trim().is_empty();
+    if start.column == 1 && empty && edit.text.ends_with('\n') {
         for (offset, line) in edit.text.lines().enumerate() {
             let number = start.line as usize + offset;
             let _ = writeln!(output, "{number:>width$} + {line}");
         }
+    } else if edit.text.is_empty() && !empty && (whole_lines || leaves_blanks) {
+        for number in start.line..end.line + u32::from(end.column > 1) {
+            let _ = writeln!(output, "{number:>width$} - {}", String::from_utf8_lossy(file.line_bytes(number)));
+        }
     } else {
-        let first = file.line_text(start.line);
-        let last = file.line_text(end.line);
-        let before = first.get(..(start.column - 1) as usize).unwrap_or(&first);
-        let after = last.get((end.column - 1) as usize..).unwrap_or_default();
         let edited = format!("{before}{}{after}", edit.text);
         for (offset, line) in edited.lines().enumerate() {
             let number = start.line as usize + offset;
             let _ = writeln!(output, "{number:>width$} | {line}");
             if offset == 0 {
                 let length = edit.text.lines().next().unwrap_or_default().chars().count().max(1);
-                let _ = writeln!(output, "{gutter} | {}{}", underline_indent(&first, start.column), "~".repeat(length));
+                let _ = writeln!(output, "{gutter} | {}{}", underline_indent(first, start.column), "~".repeat(length));
             }
         }
     }
@@ -553,7 +565,8 @@ fn edit_write(output: &mut String, file: &SourceView<'_>, edit: &Edit, width: us
 }
 
 /// `-format human`, R-140: rustc's layout without colour, the title, `--> file:line:column`, the underlined source
-/// lines of each file, the notes, then each edit under its help, and a blank line after.
+/// lines of each file, the notes, then each edit under its help, a help several edits share once, and a blank line
+/// after.
 pub fn render_human(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> String {
     let mut output = String::new();
     let _ = writeln!(output, "{}", diagnostic.title());
@@ -595,8 +608,10 @@ pub fn render_human(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> String
     }
     let helps: Vec<&Note> = diagnostic.notes.iter().filter(|note| note.kind == NoteKind::Help).collect();
     for (index, edit) in diagnostic.edits.iter().enumerate() {
-        let help = helps.get(index).or(helps.last()).map_or("apply this edit", |note| note.text.as_str());
-        let _ = writeln!(output, "help: {help}");
+        if index == 0 || index < helps.len() {
+            let help = helps.get(index).map_or("apply this edit", |note| note.text.as_str());
+            let _ = writeln!(output, "help: {help}\n{gutter} |");
+        }
         match view(files, edit.span.file) {
             Some(file) => edit_write(&mut output, file, edit, width),
             None => {

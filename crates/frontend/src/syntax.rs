@@ -172,6 +172,11 @@ impl TokenKind {
         matches!(self, Self::Whitespace | Self::Comment | Self::DocComment | Self::FileComment)
     }
 
+    /// The first token of a declaration with its marks and tags, or the file's end where one may follow.
+    fn starts_declaration(self) -> bool {
+        matches!(self, Self::Pub | Self::Const | Self::Let | Self::At | Self::Hash | Self::Eof)
+    }
+
     /// A token no source may hold: an unknown character, bytes that are not UTF-8, or an unterminated literal.
     pub fn is_error(self) -> bool {
         matches!(
@@ -352,10 +357,10 @@ fn token_next(source: &[u8], position: usize, previous: &[TokenKind]) -> (TokenK
         b'#' => (TokenKind::Hash, position + 1),
         b'$' => (TokenKind::Dollar, position + 1),
         b':' if next == Some(b'=') => (TokenKind::ColonEqual, position + 2),
-        b':' if next.is_some_and(is_symbol) && !source[position + 1..].starts_with(b"//") => {
-            (TokenKind::Symbol, symbol_end(source, position + 1, false))
-        }
-        b':' => (TokenKind::Colon, position + 1),
+        b':' => match symbol_end(source, position + 1, false) {
+            end if end > position + 1 => (TokenKind::Symbol, end),
+            end => (TokenKind::Colon, end),
+        },
         b'.' if next == Some(b'.') => (TokenKind::Symbol, symbol_end(source, position + 2, true)),
         b'.' => (TokenKind::Dot, position + 1),
         _ if is_symbol(byte) => (TokenKind::Symbol, symbol_end(source, position, false)),
@@ -389,9 +394,10 @@ fn word_scan(source: &[u8], position: usize) -> (TokenKind, usize) {
 
 /// R-262's one wide token: digits, letters and `_`, one `.` before a digit or, in a `0x` token, before hexadecimal
 /// digits ending in `p` as `0x1.FFFFFEp127` needs, and a sign right after the exponent letter. After a member `.`, a
-/// `.` touching its left operand, only decimal digits lex, so `pair.1.2` is two fields.
+/// `.` touching its left operand, only decimal digits lex, so `pair.1.2` and `pair. 1.2` are two fields.
 fn number_end(source: &[u8], position: usize, previous: &[TokenKind]) -> usize {
-    let member = match previous {
+    let significant = previous.iter().rposition(|kind| !kind.is_trivia()).map_or(0, |last| last + 1);
+    let member = match &previous[..significant] {
         [.., before, TokenKind::Dot] => !before.is_trivia(),
         _ => false,
     };
@@ -495,9 +501,11 @@ fn non_ascii_scan(source: &[u8], position: usize) -> (TokenKind, usize) {
 }
 
 /// N0001 from the tokens alone, R-238: the file's first token that is not a comment opens its scope line, `scope`, a
-/// name and `;`, or `(` for parameters, or `requires`. A scope line standing below moves up where the line belongs,
-/// below any comment; otherwise the fix inserts `scope <stem>;` there, `certain` only when the stem is an identifier
-/// and no `scope name` the parser could read as a misplaced scope line stands below.
+/// name and `;`, or `(` for parameters, or `requires`. A missing `;` is a `certain` fix where the line ends after the
+/// name, `suggested` before a declaration on it, and none before anything else, the rest of a mistyped name. A scope
+/// line standing below moves up where the line belongs, below the file's comments and above the `///` of the
+/// declaration there, R-122; otherwise the fix inserts `scope <stem>;` there, `certain` only when the stem is an
+/// identifier and no `scope name` the parser could read as a misplaced scope line stands below.
 pub fn scope_line_missing(tokens: &Tokens, source: &[u8], file: FileId, stem: &str) -> Option<Diagnostic> {
     let first = tokens.significant(TokenIndex(0));
     let name = tokens.significant(TokenIndex(first.0 + 1));
@@ -517,15 +525,23 @@ pub fn scope_line_missing(tokens: &Tokens, source: &[u8], file: FileId, stem: &s
     let diagnostic = Diagnostic::error(Code::MissingScopeLine, "missing scope line");
     if opens_scope {
         let end = tokens.range(name).end;
+        let line_ends = tokens.kind(after) == TokenKind::Eof
+            || source[end as usize..tokens.range(after).start as usize].contains(&b'\n');
         let label = "the scope line ends with `;`";
-        return Some(
-            diagnostic
-                .with_primary(Span::new(file, tokens.range(first).start, end), label)
-                .with_help("end the scope line with `;`")
-                .with_edit(Applicability::Certain, Span::new(file, end, end), ";"),
-        );
+        let diagnostic = diagnostic.with_primary(Span::new(file, tokens.range(first).start, end), label);
+        if !line_ends && !tokens.kind(after).starts_declaration() {
+            return Some(diagnostic.with_help("name the scope with one identifier, then `;`"));
+        }
+        let applicability = if line_ends { Applicability::Certain } else { Applicability::Suggested };
+        return Some(diagnostic.with_help("end the scope line with `;`").with_edit(
+            applicability,
+            Span::new(file, end, end),
+            ";",
+        ));
     }
     let range = tokens.range(first);
+    let documentation = declaration_documentation(tokens, first);
+    let place = documentation.map_or(range.start, |comment| tokens.range(comment).start);
     if let Some(misplaced) = scope_line_misplaced(tokens, source, first) {
         return Some(
             diagnostic
@@ -533,11 +549,7 @@ pub fn scope_line_missing(tokens: &Tokens, source: &[u8], file: FileId, stem: &s
                 .with_secondary(Span::new(file, misplaced.start, misplaced.end), "it stands here")
                 .with_note("every file's first line that is not a comment states its scope")
                 .with_help("move the scope line up")
-                .with_edit(
-                    Applicability::Certain,
-                    Span::new(file, range.start, range.start),
-                    format!("{}\n", misplaced.line),
-                )
+                .with_edit(Applicability::Certain, Span::new(file, place, place), format!("{}\n", misplaced.line))
                 .with_edit(
                     Applicability::Certain,
                     Span::new(file, misplaced.removed.start as u32, misplaced.removed.end as u32),
@@ -547,11 +559,10 @@ pub fn scope_line_missing(tokens: &Tokens, source: &[u8], file: FileId, stem: &s
     }
     let at_end = tokens.kind(first) == TokenKind::Eof;
     let mut text = format!("scope {stem};\n");
-    if at_end && source.last().is_some_and(|&byte| byte != b'\n') {
-        text.insert(0, '\n');
-    }
-    if !at_end {
+    if place < range.end {
         text.push('\n');
+    } else if source.last().is_some_and(|&byte| byte != b'\n') {
+        text.insert(0, '\n');
     }
     let label = if at_end {
         format!("the file needs `scope {stem};` as its first line that is not a comment")
@@ -563,8 +574,17 @@ pub fn scope_line_missing(tokens: &Tokens, source: &[u8], file: FileId, stem: &s
             .with_primary(Span::new(file, range.start, range.end), label)
             .with_note("every file's first line that is not a comment states its scope, named as the file")
             .with_help("insert the scope line")
-            .with_edit(applicability, Span::new(file, range.start, range.start), text),
+            .with_edit(applicability, Span::new(file, place, place), text),
     )
+}
+
+/// The first `///` of the declaration at `first`: of those above it, the first below every `//!`, since `///` documents
+/// what stands below it and nothing above the scope line, R-122, R-238.
+fn declaration_documentation(tokens: &Tokens, first: TokenIndex) -> Option<TokenIndex> {
+    let above = &tokens.kinds[..first.0 as usize];
+    let file_comments = above.iter().rposition(|&kind| kind == TokenKind::FileComment).map_or(0, |last| last + 1);
+    let offset = above[file_comments..].iter().position(|&kind| kind == TokenKind::DocComment)?;
+    Some(TokenIndex((file_comments + offset) as u32))
 }
 
 /// A scope line below the file's first significant token: its text, `scope` to its `;` and the `@single` and
@@ -1173,6 +1193,8 @@ fn tree_build(tokens: Tokens, source: &[u8], file: FileId, stem: &str) -> Syntax
         limit_reached: false,
         deep_reported: false,
         diagnosed_at: usize::MAX,
+        operand_missing_at: usize::MAX,
+        guessed_end: usize::MAX,
         recovery_pending: false,
         scope_line_reported: missing.is_some(),
         in_operator_name: false,
@@ -1202,6 +1224,8 @@ fn is_assignment(text: &[u8]) -> bool {
 enum Whole {
     None,
     Function,
+    /// A function type alone, another's result: the clauses and the body after it are the outer function's, R-240.
+    FunctionType,
     /// A form of a reserved leading word, a `switch` and a `loop`, where a `{` ends the expression, R-270.
     Reserved,
     All,
@@ -1229,6 +1253,8 @@ struct Context {
     and_ends: bool,
     bindings: bool,
     interfaces: bool,
+    /// The expression is a whole statement, so a form that ends in a block ends the statement, R-027.
+    statement: bool,
 }
 
 const OPERAND: Context = Context {
@@ -1238,11 +1264,13 @@ const OPERAND: Context = Context {
     and_ends: false,
     bindings: false,
     interfaces: false,
+    statement: false,
 };
 const NORMAL: Context = Context { whole: Whole::All, ..OPERAND };
-const STATEMENT: Context = Context { assigns: Assigns::Statement, ..NORMAL };
+const STATEMENT: Context = Context { assigns: Assigns::Statement, statement: true, ..NORMAL };
 const FIELD: Context = Context { assigns: Assigns::Field, ..NORMAL };
 const TYPE: Context = Context { whole: Whole::Function, ..OPERAND };
+const RESULT: Context = Context { whole: Whole::FunctionType, ..OPERAND };
 const RESTRICTED: Context = Context { whole: Whole::Reserved, ..OPERAND };
 const FORM: Context = Context { in_ends: true, assigns: Assigns::Form, bindings: true, ..RESTRICTED };
 const GUARD: Context = Context { and_ends: true, ..RESTRICTED };
@@ -1284,6 +1312,9 @@ struct OperandStart {
 enum Element {
     Word,
     Operand,
+    /// An operand that wants another where it stops, or ends at a token of no kind: a block after it may be that one,
+    /// `else x = { 1 }`, and not the form's.
+    OperandFailed,
     Block,
 }
 
@@ -1303,6 +1334,10 @@ struct Parser<'source> {
     deep_reported: bool,
     /// The position of the last diagnostic, so one bad token reports once.
     diagnosed_at: usize,
+    /// The position of the last operand missing.
+    operand_missing_at: usize,
+    /// The position after the last block a form took behind an operand that failed, `else x = { 1 }`.
+    guessed_end: usize,
     /// A statement ended without its `;` and the rest of its line is to be skipped.
     recovery_pending: bool,
     /// N0001 already reports the scope line, its missing `;` included.
@@ -1510,20 +1545,34 @@ impl Parser<'_> {
     }
 
     /// Reports the token at the parser's position as not what `what` names, once per position, and never next to a
-    /// token the lexer already reported.
-    fn expected(&mut self, what: &str) {
-        let lexer_reported = |kind: TokenKind| kind.is_error();
-        let before = self.tree.tokens.kind(TokenIndex(self.previous()));
-        let reported = self.position == self.diagnosed_at || self.limit_reached;
-        if reported || lexer_reported(self.peek()) || lexer_reported(before) {
-            return;
+    /// token the lexer already reported; whether it reported.
+    fn expected(&mut self, what: &str) -> bool {
+        if !self.report_begins() {
+            return false;
         }
-        self.diagnosed_at = self.position;
         let found = self.found_describe();
         let range = self.tree.tokens.range(TokenIndex(self.token(0)));
         let diagnostic = Diagnostic::error(Code::UnexpectedToken, format!("expected {what}, found {found}"))
             .with_primary(Span::new(self.file, range.start, range.end), format!("expected {what}"));
         self.tree.diagnostics.push(diagnostic);
+        true
+    }
+
+    /// Reports the operand that is missing at the parser's position, where a block may be the one meant.
+    fn operand_expected(&mut self, what: &str) {
+        self.operand_missing_at = self.position;
+        self.expected(what);
+    }
+
+    /// Whether the token here may be reported: once per position, and never next to a token the lexer reported.
+    fn report_begins(&mut self) -> bool {
+        let before = self.tree.tokens.kind(TokenIndex(self.previous()));
+        let reported = self.position == self.diagnosed_at || self.limit_reached;
+        if reported || self.peek().is_error() || before.is_error() {
+            return false;
+        }
+        self.diagnosed_at = self.position;
+        true
     }
 
     fn found_describe(&self) -> String {
@@ -1545,9 +1594,7 @@ impl Parser<'_> {
         if self.eat(TokenKind::Semicolon) {
             return;
         }
-        let reported = self.diagnostics_count();
-        self.expected("`;`");
-        if self.diagnostics_count() > reported {
+        if self.expected("`;`") {
             let end = self.tree.tokens.range(TokenIndex(self.previous())).end;
             if let Some(diagnostic) = self.tree.diagnostics.pop() {
                 let edit = diagnostic.with_edit(Applicability::Suggested, Span::new(self.file, end, end), ";");
@@ -1559,8 +1606,43 @@ impl Parser<'_> {
         }
     }
 
-    fn diagnostics_count(&self) -> usize {
-        self.tree.diagnostics.len()
+    /// The `;` after a block that ends a statement, which is no empty statement but an error, R-027, whose fix writes
+    /// `replacement` for it; the statement keeps the token. Where a form took that block only because an operand before
+    /// it failed, `guessed_end`, the `;` may be right and goes unreported, R-142; no other error of the statement, nor
+    /// any inside its blocks, excuses it.
+    fn semicolon_reject(&mut self, replacement: &str) {
+        if self.guessed_end != self.position && self.report_begins() {
+            let range = self.tree.tokens.range(TokenIndex(self.token(0)));
+            let span = Span::new(self.file, range.start, range.end);
+            let message = "a statement that ends in a block takes no `;`";
+            let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
+                .with_primary(span, "the statement ends before this")
+                .with_help("delete the `;`")
+                .with_edit(Applicability::Certain, span, replacement);
+            self.tree.diagnostics.push(diagnostic);
+        }
+        self.advance();
+    }
+
+    /// What follows the `;`s here on their line, `None` when a line break comes first.
+    fn after_semicolons(&self) -> Option<TokenKind> {
+        let next = (0..).find(|&offset| self.newline_before(offset) || self.kind_at(offset) != TokenKind::Semicolon)?;
+        (!self.newline_before(next)).then(|| self.kind_at(next))
+    }
+
+    /// Whether an `else` or `in` after the `;`s here goes on with the form whose block ends before them.
+    fn form_resumes(&self) -> bool {
+        self.guessed_end != self.position && matches!(self.after_semicolons(), Some(TokenKind::Else | TokenKind::In))
+    }
+
+    /// Recovers when a statement left the rest of its line to skip, the `Error` node pushed on the stack.
+    fn recovery_push(&mut self) {
+        if self.recovery_pending {
+            let skipped = self.recover();
+            if skipped != 0 {
+                self.stack.push(skipped);
+            }
+        }
     }
 
     /// Skips to the end of the statement's line, balanced over brackets: past a `;`, or before a `}`, the end, or a
@@ -1683,6 +1765,7 @@ impl Parser<'_> {
         if self.peek() == TokenKind::Scope && self.kind_at(1) == TokenKind::Identifier {
             let line = self.scope_line(self.scope_line_reported);
             self.stack.push(line);
+            self.recovery_push();
         }
         self.statements(Statements::File);
         let start = self.tree.extra.len() as u32;
@@ -1708,7 +1791,11 @@ impl Parser<'_> {
         self.stack.push(parameters);
         let requires = if self.peek() == TokenKind::Requires { self.requires() } else { 0 };
         self.stack.push(requires);
-        if !self.eat(TokenKind::Semicolon) && !semicolon_reported {
+        if semicolon_reported {
+            // What follows a reported line's name is the rest of a mistyped one, unless a declaration starts there.
+            let rest = !self.eat(TokenKind::Semicolon) && !self.newline_before(0) && !self.peek().starts_declaration();
+            self.recovery_pending |= rest;
+        } else {
             self.semicolon_expect();
         }
         let marks_first = self.token(0);
@@ -1747,12 +1834,7 @@ impl Parser<'_> {
             if statement != 0 {
                 self.stack.push(statement);
             }
-            if self.recovery_pending {
-                let skipped = self.recover();
-                if skipped != 0 {
-                    self.stack.push(skipped);
-                }
-            }
+            self.recovery_push();
             if self.position == start {
                 let skipped = self.skip_group();
                 if skipped == 0 {
@@ -1807,9 +1889,7 @@ impl Parser<'_> {
                 self.node(NodeKind::Defer, first, [arguments, expression])
             }
             TokenKind::Semicolon => {
-                let reported = self.diagnostics_count();
-                self.expected("a statement");
-                if self.diagnostics_count() > reported
+                if self.expected("a statement")
                     && let Some(diagnostic) = self.tree.diagnostics.pop()
                 {
                     // nya has no empty statement, so the `;` goes, R-027.
@@ -1852,10 +1932,17 @@ impl Parser<'_> {
     fn statement_end(&mut self, expression: u32, mode: Statements) {
         let value = self.peek() == TokenKind::BraceClose
             && (mode == Statements::Quote || (mode == Statements::Block && !self.is_assignment(expression)));
-        if expression != 0 && (value || self.tree.ends_in_block(NodeIndex(expression))) {
-            return;
+        if expression != 0 && self.tree.ends_in_block(NodeIndex(expression)) {
+            if self.peek() == TokenKind::Semicolon {
+                // Without the `;` a name on the `}`'s line would go on with the form, R-270: `if a { }; go();`.
+                let next = self.after_semicolons();
+                let joins = self.tree.kind(NodeIndex(expression)) == NodeKind::Form
+                    && matches!(next, Some(TokenKind::Identifier | TokenKind::PrefixedString | TokenKind::With));
+                self.semicolon_reject(if joins { "\n" } else { "" });
+            }
+        } else if expression == 0 || !value {
+            self.semicolon_expect();
         }
-        self.semicolon_expect();
     }
 
     fn is_assignment(&self, node: u32) -> bool {
@@ -2115,11 +2202,13 @@ impl Parser<'_> {
         let first = self.token(0);
         let mark = self.stack.len();
         let mut place = context;
-        let functions = matches!(context.whole, Whole::All | Whole::Function);
+        let is_type = matches!(context.whole, Whole::Function | Whole::FunctionType);
+        let functions = is_type || context.whole == Whole::All;
         loop {
             if place.whole != Whole::None && self.whole_starts(0, place) {
-                let is_type = place.whole == Whole::Function;
-                let whole = if is_type { self.function_operand() } else { self.bounded(Self::whole) };
+                let context = Context { statement: place.statement, ..context };
+                let whole =
+                    if is_type { self.function_operand(context) } else { self.bounded(|parser| parser.whole(context)) };
                 if whole != 0 {
                     self.stack.push(whole);
                 }
@@ -2134,7 +2223,7 @@ impl Parser<'_> {
                 let operator = self.operator(Fixity::Nullary);
                 self.stack.push(operator);
             } else if functions && self.peek() == TokenKind::Fn && self.stack.len() > mark {
-                let function = self.function_operand();
+                let function = self.function_operand(if is_type { context } else { TYPE });
                 if function != 0 {
                     self.stack.push(function);
                 }
@@ -2147,7 +2236,7 @@ impl Parser<'_> {
                 self.stack.push(operand);
             } else {
                 if self.stack.len() > mark {
-                    self.expected("an operand");
+                    self.operand_expected("an operand");
                 }
                 break;
             }
@@ -2165,6 +2254,8 @@ impl Parser<'_> {
             if place.assigns != Assigns::Never && self.assignment_starts(place, mark) {
                 place.whole = if place.assigns == Assigns::Form { Whole::None } else { Whole::All };
                 place.assigns = Assigns::Never;
+                // The assignment ends the statement with its own `;`, not the form that is its value.
+                place.statement = false;
             } else {
                 let infix = match self.peek() {
                     TokenKind::And => !place.and_ends,
@@ -2242,7 +2333,7 @@ impl Parser<'_> {
         }
         let operand = if self.mutable_starts(mark) { self.nested(Self::mutable) } else { self.operand(OPERAND) };
         if operand == 0 {
-            self.expected(what);
+            self.operand_expected(what);
         }
         if self.stack.len() == mark {
             return operand;
@@ -2255,8 +2346,8 @@ impl Parser<'_> {
 
     /// A function literal after an operator, the last operand of its chain: one without braces stands in parentheses
     /// there, R-219.
-    fn function_operand(&mut self) -> u32 {
-        let function = self.operand(TYPE);
+    fn function_operand(&mut self, context: Context) -> u32 {
+        let function = self.operand(context);
         let body = match self.tree.kinds.get(function as usize) {
             Some(NodeKind::Function) => self.tree.extra[self.tree.data[function as usize][1] as usize - 1],
             _ => 0,
@@ -2344,6 +2435,8 @@ impl Parser<'_> {
         !self.adjacent(offset)
             && match self.kind_at(offset) {
                 TokenKind::Let | TokenKind::Limit => true,
+                // A word of the form, as `in` and `else`, which start no expression, are.
+                TokenKind::With => false,
                 TokenKind::Symbol => !self.spaced_right(offset) && self.operator_at(offset) && !self.postfix_at(offset),
                 _ => self.operand_starts(offset, context) || self.whole_starts(offset, context),
             }
@@ -2363,7 +2456,7 @@ impl Parser<'_> {
             | TokenKind::With
             | TokenKind::Switch
             | TokenKind::Loop => all || context.whole == Whole::Reserved,
-            TokenKind::Fn => all || context.whole == Whole::Function,
+            TokenKind::Fn => all || matches!(context.whole, Whole::Function | Whole::FunctionType),
             TokenKind::Block
             | TokenKind::Quote
             | TokenKind::Asm
@@ -2414,7 +2507,7 @@ impl Parser<'_> {
     fn operand(&mut self, context: Context) -> u32 {
         self.bounded(|parser| {
             let whole = context.whole != Whole::None && parser.whole_starts(0, context);
-            let primary = if whole { parser.whole() } else { parser.primary() };
+            let primary = if whole { parser.whole(context) } else { parser.primary() };
             if whole || primary == 0 || parser.limit_reached { primary } else { parser.suffixes(primary) }
         })
     }
@@ -2472,10 +2565,7 @@ impl Parser<'_> {
                         self.close_expect(TokenKind::ParenClose, "`)`");
                         node = self.node(NodeKind::Convert, first, [node, value]);
                     }
-                    kind if kind == TokenKind::Identifier
-                        || (kind == TokenKind::Number && self.adjacent(1))
-                        || kind.is_keyword() =>
-                    {
+                    kind if kind == TokenKind::Identifier || kind == TokenKind::Number || kind.is_keyword() => {
                         self.advance();
                         self.advance();
                         node = self.node(NodeKind::Member, first, [node, 0]);
@@ -2509,7 +2599,7 @@ impl Parser<'_> {
     }
 
     /// An expression that stands whole, `whole_starts` having found one.
-    fn whole(&mut self) -> u32 {
+    fn whole(&mut self, context: Context) -> u32 {
         let first = self.token(0);
         match self.peek() {
             TokenKind::BracketOpen => self.nested(|parser| {
@@ -2526,7 +2616,7 @@ impl Parser<'_> {
                 let block = parser.block_expect();
                 parser.node(NodeKind::Annotated, first, [annotations, block])
             }),
-            TokenKind::Fn => self.nested(|parser| parser.function(true)),
+            TokenKind::Fn => self.nested(|parser| parser.function(context.whole != Whole::FunctionType)),
             TokenKind::Switch => self.nested(Self::switch),
             TokenKind::Loop => self.nested(Self::loop_parse),
             TokenKind::Block => self.nested(|parser| {
@@ -2548,7 +2638,7 @@ impl Parser<'_> {
                 parser.node(NodeKind::Quote, first, [block, 0])
             }),
             TokenKind::Asm => self.nested(Self::asm),
-            _ => self.nested(Self::form),
+            _ => self.nested(|parser| parser.form(context)),
         }
     }
 
@@ -2943,11 +3033,7 @@ impl Parser<'_> {
         let first = self.token(0);
         let annotated = matches!(self.peek(), TokenKind::At | TokenKind::Hash);
         let annotations = if annotated { self.annotations().0 } else { 0 };
-        let result = if self.peek() == TokenKind::Fn {
-            self.bounded(|parser| parser.nested(|parser| parser.function(false)))
-        } else {
-            self.chain(OPERAND)
-        };
+        let result = self.chain(RESULT);
         if result == 0 {
             self.expected("a result type");
         }
@@ -3136,7 +3222,7 @@ impl Parser<'_> {
         }
         let value = self.chain(BINDING);
         if value == 0 {
-            self.expected("a value");
+            self.operand_expected("a value");
         }
         self.node(NodeKind::LetOperand, first, [pattern, value])
     }
@@ -3177,10 +3263,10 @@ impl Parser<'_> {
     }
 
     /// A form from its leading word, R-270: words, operands, `limit` clauses and blocks, `unroll for` one skeleton. An
-    /// operand ends at a `{`, at `in` and at a name, which is then a word, and two never stand side by side; after a
+    /// operand ends at a `{`, at `in`, at `with` and at a name, which is then a word, and two never stand side by side; after a
     /// block only a word on the `}`'s line goes on; and only a reserved word after a word opens a nested form, which
     /// takes the rest of this one, so `else if` nests.
-    fn form(&mut self) -> u32 {
+    fn form(&mut self, context: Context) -> u32 {
         let first = self.token(0);
         let mark = self.stack.len();
         let unrolls = self.peek() == TokenKind::Unroll;
@@ -3195,8 +3281,15 @@ impl Parser<'_> {
         loop {
             let after_word = previous == Element::Word;
             let (element, next) = match self.peek() {
+                // `if a { }; else { }`: the form goes on once the `;` is gone, so its word is no second error, R-142.
+                TokenKind::Semicolon if context.statement && previous == Element::Block && self.form_resumes() => {
+                    while self.peek() == TokenKind::Semicolon {
+                        self.semicolon_reject("");
+                    }
+                    continue;
+                }
                 _ if previous == Element::Block && self.newline_before(0) => break,
-                TokenKind::In | TokenKind::Else => (self.word(false), Element::Word),
+                TokenKind::In | TokenKind::Else | TokenKind::With => (self.word(false), Element::Word),
                 TokenKind::Identifier if !self.hole_at(0) && self.word_at(previous) => {
                     (self.word(false), Element::Word)
                 }
@@ -3212,7 +3305,7 @@ impl Parser<'_> {
                     if self.adjacent(0) && self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Identifier {
                         self.expected("a space between the form's word and its block");
                     }
-                    (self.whole(), Element::Block)
+                    (self.whole(NORMAL), Element::Block)
                 }
                 // `for x in limit { }`: a clause bounds what stands before it, and `in` and `else` still lack that.
                 TokenKind::Limit if after_word && self.tree.tokens.kind(TokenIndex(self.previous())).is_keyword() => {
@@ -3223,7 +3316,7 @@ impl Parser<'_> {
                 TokenKind::If | TokenKind::For | TokenKind::While | TokenKind::Unroll | TokenKind::Tail
                     if after_word =>
                 {
-                    let nested = self.operand(FORM);
+                    let nested = self.operand(Context { statement: context.statement, ..FORM });
                     self.stack.push(nested);
                     break;
                 }
@@ -3242,7 +3335,12 @@ impl Parser<'_> {
                 break;
             }
             self.stack.push(element);
-            previous = next;
+            if next == Element::Block && previous == Element::OperandFailed {
+                self.guessed_end = self.position;
+            }
+            let last = self.tree.tokens.kind(TokenIndex(self.previous()));
+            let failed = next == Element::Operand && (self.operand_missing_at == self.position || last.is_error());
+            previous = if failed { Element::OperandFailed } else { next };
         }
         if self.stack.len() == opening {
             self.expected("an operand or a block of the form");
@@ -3255,7 +3353,7 @@ impl Parser<'_> {
     /// assignment follows, `if a { b } c = 1;`, R-270.
     fn word_at(&self, previous: Element) -> bool {
         match previous {
-            Element::Operand => true,
+            Element::Operand | Element::OperandFailed => true,
             Element::Word => {
                 let suffixed =
                     matches!(self.kind_at(2), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)
