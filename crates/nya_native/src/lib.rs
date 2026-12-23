@@ -723,6 +723,7 @@ mod llvm {
             architecture,
             optimization: options.optimization,
             tail_calls: 0,
+            intrinsics: Vec::new(),
             functions: Vec::new(),
             globals: Vec::new(),
             values: Vec::new(),
@@ -809,6 +810,9 @@ mod llvm {
         optimization: Optimization,
         /// The tail calls written so far.
         tail_calls: u32,
+        /// The intrinsics declared so far, each with the type it is overloaded on: LLVM finds one by its name's text and
+        /// again by its mangled name.
+        intrinsics: Vec<(&'static str, Option<BasicTypeEnum<'context>>, FunctionValue<'context>)>,
         functions: Vec<FunctionValue<'context>>,
         globals: Vec<GlobalValue<'context>>,
         values: Vec<BasicValueEnum<'context>>,
@@ -1093,16 +1097,15 @@ mod llvm {
         pub fn lanes_constant(&mut self, value_type: ValueType, lanes: &[u128]) -> Result<ValueId, NativeError> {
             let lane = value_type.lane().ok_or_else(|| NativeError::new("a constant of pointers"))?;
             let integer_type = self.integer_type(lane.bits())?;
-            let values: Vec<IntValue<'context>> = lanes
-                .iter()
-                .map(|value| integer_type.const_int_arbitrary_precision(&[*value as u64, (*value >> 64) as u64]))
-                .collect();
-            let bits: BasicValueEnum<'context> = match (value_type, values.as_slice()) {
-                (ValueType::Vector(_, count), values) if values.len() == count as usize => {
-                    VectorType::const_vector(values).into()
+            let constant =
+                |value: &u128| integer_type.const_int_arbitrary_precision(&[*value as u64, (*value >> 64) as u64]);
+            let bits: BasicValueEnum<'context> = match (value_type, lanes) {
+                (ValueType::Vector(_, count), lanes) if lanes.len() == count as usize => {
+                    let values: Vec<IntValue<'context>> = lanes.iter().map(constant).collect();
+                    VectorType::const_vector(&values).into()
                 }
                 (ValueType::Vector(..), _) => return Err(NativeError::new("a constant of too few or too many lanes")),
-                (_, [value]) => (*value).into(),
+                (_, [value]) => constant(value).into(),
                 _ => return Err(NativeError::new("a scalar constant of more than one lane")),
             };
             let value = match lane {
@@ -1117,8 +1120,10 @@ mod llvm {
 
         /// A constant whose every lane has the bits `value`.
         pub fn splat_constant(&mut self, value_type: ValueType, value: u128) -> Result<ValueId, NativeError> {
-            let lanes = if let ValueType::Vector(_, lanes) = value_type { lanes } else { 1 };
-            self.lanes_constant(value_type, &vec![value; lanes as usize])
+            match value_type {
+                ValueType::Vector(_, lanes) => self.lanes_constant(value_type, &vec![value; lanes as usize]),
+                _ => self.lanes_constant(value_type, &[value]),
+            }
         }
 
         /// A vector whose `lanes` lanes are all `value`.
@@ -1358,17 +1363,32 @@ mod llvm {
             self.intrinsic_call("llvm.fma", operand_type, &operands).map(|value| self.value_push(value))
         }
 
+        /// The intrinsic `name`, overloaded on `overload` when it is, declared once.
+        fn intrinsic_declare(
+            &mut self,
+            name: &'static str,
+            overload: Option<BasicTypeEnum<'context>>,
+        ) -> Result<FunctionValue<'context>, NativeError> {
+            let declared = self.intrinsics.iter().find(|(held, on, _)| *held == name && *on == overload);
+            if let Some((_, _, declaration)) = declared {
+                return Ok(*declaration);
+            }
+            let intrinsic = Intrinsic::find(name).ok_or_else(|| NativeError::new(format!("LLVM lacks {name}")))?;
+            let declaration = intrinsic
+                .get_declaration(&self.module, overload.as_slice())
+                .ok_or_else(|| NativeError::new(format!("{name} has no declaration")))?;
+            self.intrinsics.push((name, overload, declaration));
+            Ok(declaration)
+        }
+
         /// A call of an intrinsic overloaded on one type.
         fn intrinsic_call(
-            &self,
-            name: &str,
+            &mut self,
+            name: &'static str,
             overload: BasicTypeEnum<'context>,
             operands: &[ValueId],
         ) -> Result<BasicValueEnum<'context>, NativeError> {
-            let intrinsic = Intrinsic::find(name).ok_or_else(|| NativeError::new(format!("LLVM lacks {name}")))?;
-            let declaration = intrinsic
-                .get_declaration(&self.module, &[overload])
-                .ok_or_else(|| NativeError::new(format!("{name} has no declaration")))?;
+            let declaration = self.intrinsic_declare(name, Some(overload))?;
             let operands = self.arguments(operands)?;
             call_result(self.builder.build_call(declaration, &operands, "").map_err(builder_error)?)
         }
@@ -1771,9 +1791,7 @@ mod llvm {
                 self.builder.build_indirect_call(trap_type, assembly, &[], "").map_err(builder_error)?;
                 return self.builder.build_unreachable().map_err(builder_error).map(|_| ());
             }
-            let intrinsic = Intrinsic::find("llvm.trap").ok_or_else(|| NativeError::new("LLVM lacks llvm.trap"))?;
-            let declaration =
-                intrinsic.get_declaration(&self.module, &[]).ok_or_else(|| NativeError::new("llvm.trap undeclared"))?;
+            let declaration = self.intrinsic_declare("llvm.trap", None)?;
             self.builder.build_call(declaration, &[], "").map_err(builder_error)?;
             self.builder.build_unreachable().map_err(builder_error).map(|_| ())
         }

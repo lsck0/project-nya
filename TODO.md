@@ -164,10 +164,10 @@ corpus waits for the question on where its table is printed, Questions.
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
   Open around it: the trap kind reaching the crash handler, R-158; `-mode dev`, R-002's `-O1`, which reports `not
   supported yet: P1a`.
-- The backend's aggregate arguments, `crates/backend`. `call_write` copies every aggregate a call passes; a `load`'s or
-  call's result no later instruction uses already lies in a slot of its own, which the callee may write, so that copy can
-  go. `IrFunction::frame_bytes` counts one slot for each aggregate a `tail_call` passes, where codegen gives one only to a
-  parameter passed at another position, so the frame it reports can be too large, never too small.
+- The backend's aggregate arguments, `crates/backend`. `IrFunction::frame_bytes` counts one slot for each aggregate a
+  call passes, where codegen gives none to one that lies in a slot of its own no later instruction reads, and one to a
+  `tail_call`'s only for a parameter passed at another position, so the frame it reports can be too large, never too
+  small.
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
   `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
   change.

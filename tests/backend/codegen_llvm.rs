@@ -1465,6 +1465,60 @@ fn every_nya_function_takes_the_context_first_and_passes_it_on() {
     assert!(!text.contains("@write(ptr"), "a C call passes no context: {text}");
 }
 
+/// A call passes an aggregate in the slot it lies in when nothing else reads it, R-390, and a copy when a second operand
+/// does, in the call itself, after it or in a block a loop comes back to, and when it is a constant or a parameter.
+#[test]
+fn a_call_copies_an_aggregate_only_when_something_else_reads_it() {
+    type Write = fn(&mut FunctionBuilder, SymbolIndex, Type, Value);
+    let cases: [(&str, usize, Write); 6] = [
+        ("read by the call alone", 1, |builder, callee, layout, place| {
+            let loaded = builder.load(layout, place);
+            builder.call(callee, layout, &[loaded]);
+        }),
+        ("a call's result", 1, |builder, callee, layout, place| {
+            let loaded = builder.load(layout, place);
+            let first = builder.call(callee, layout, &[loaded]);
+            builder.call(callee, layout, &[first]);
+        }),
+        ("passed twice", 3, |builder, callee, layout, place| {
+            let loaded = builder.load(layout, place);
+            builder.call(callee, layout, &[loaded, loaded]);
+        }),
+        ("read after the call", 3, |builder, callee, layout, place| {
+            let loaded = builder.load(layout, place);
+            builder.call(callee, layout, &[loaded]);
+            builder.copy(layout, place, loaded);
+        }),
+        ("called in a loop", 2, |builder, callee, layout, place| {
+            let loaded = builder.load(layout, place);
+            let (body, end) = (builder.label(), builder.label());
+            builder.jump(body.block(), &[]);
+            builder.label_begin(body, &[]);
+            builder.call(callee, layout, &[loaded]);
+            let again = builder.integer(Class::B1, 1);
+            builder.branch(again, (body.block(), &[]), (end.block(), &[]));
+            builder.label_begin(end, &[]);
+        }),
+        ("a constant", 1, |builder, callee, layout, _| {
+            let constant = builder.constant(layout, &[0; 16], &[]);
+            builder.call(callee, layout, &[constant]);
+        }),
+    ];
+    for (name, copies, write) in cases {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.passes");
+        let callee = symbols.add(SymbolKind::Function, b"other.takes");
+        let mut builder = FunctionBuilder::new(symbol, &[Type::class(Class::Pointer)], Type::VOID);
+        let layout = string_layout(&mut builder);
+        let place = builder.parameter(0);
+        write(&mut builder, callee, layout, place);
+        builder.return_value(None);
+        let module = Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None };
+        let text = generate_one(module).expect("the calls generate").text.expect("text was asked");
+        assert_eq!(text.matches("call void @llvm.memcpy").count(), copies, "{name}: {text}");
+    }
+}
+
 #[test]
 fn c_main_builds_the_empty_context_and_calls_the_root_main() {
     let object = generate_one(hello_module()).expect("hello generates");

@@ -2367,6 +2367,53 @@ impl IrFunction {
         }
     }
 
+    /// Per instruction, whether it is an aggregate whose one operand in the function is an argument of a later call of
+    /// its own block, and it lies in a slot of its own, a `load`'s or a call's result: the callee may write those bytes,
+    /// which the block fills again before it calls again. Empty when no call passes such a result.
+    pub fn aggregates_given(&self) -> Vec<bool> {
+        let mut candidates = Vec::new();
+        for block in &self.blocks {
+            let range = block.instructions_start..block.instructions_start + block.instruction_count;
+            for call in range.clone().filter_map(|index| self.instruction(index)) {
+                if !matches!(call.opcode, Opcode::Call | Opcode::CallValue) {
+                    continue;
+                }
+                let arguments = self.list(call.operands[1]).unwrap_or_default();
+                for index in arguments.iter().filter_map(|argument| Value(*argument).as_instruction()) {
+                    let is_owner = self.instruction(index).is_some_and(|owner| {
+                        matches!(owner.opcode, Opcode::Load | Opcode::Call | Opcode::CallValue)
+                            && owner.type_word.as_layout().is_some()
+                    });
+                    if is_owner && range.contains(&index) {
+                        candidates.push(index);
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let mut uses = vec![0u32; self.instructions.len()];
+        let mut count = |values: &[u32]| {
+            for index in values.iter().filter_map(|value| Value(*value).as_instruction()) {
+                if let Some(uses) = uses.get_mut(index as usize) {
+                    *uses += 1;
+                }
+            }
+        };
+        for instruction in &self.instructions {
+            self.operands_visit(instruction, |operand| match operand {
+                Operand::Value(value) => count(&[value.0]),
+                Operand::Arguments(values) => count(values),
+                Operand::Edge(_, edge) => count(edge.arguments),
+                _ => {}
+            });
+        }
+        let mut given = vec![false; self.instructions.len()];
+        candidates.into_iter().for_each(|index| given[index as usize] = uses[index as usize] == 1);
+        given
+    }
+
     /// The types of a block's arguments, none when they lie outside `extra`.
     fn block_types(&self, block: &Block) -> impl Iterator<Item = Type> + '_ {
         let words = self.words(block.arguments_start, block.argument_count as usize).unwrap_or_default();

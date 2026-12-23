@@ -643,6 +643,8 @@ struct Body<'module> {
     /// Each block argument's value, in block order, and where an edge passes it, `None` for a parameter.
     arguments: Vec<(ValueId, Option<ArgumentId>)>,
     instructions: Vec<Option<(ValueId, Type)>>,
+    /// `IrFunction::aggregates_given`.
+    given: Vec<bool>,
 }
 
 impl Body<'_> {
@@ -662,6 +664,11 @@ impl Body<'_> {
 
     fn value(&self, operand: u32) -> Result<ValueId, NativeError> {
         self.operand(operand).map(|(value, _)| value)
+    }
+
+    /// Whether the one call that names the aggregate `value` gets the slot it lies in and no copy.
+    fn gives(&self, value: Value) -> bool {
+        value.as_instruction().and_then(|index| self.given.get(index as usize)).is_some_and(|given| *given)
     }
 
     /// Where the edges into `block` pass its arguments.
@@ -806,6 +813,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         for argument in list {
             let (value, argument_type) = body.operand(*argument)?;
             arguments.push(match body.function.layout(argument_type) {
+                Some(_) if body.gives(Value(*argument)) => value,
                 Some(layout) => self.aggregate_copy(value, layout)?,
                 None => self.prototype_enter(value, argument_type)?,
             });
@@ -826,7 +834,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     }
 
     /// The address of a copy of the aggregate at `from` in a stack slot of its own. A callee owns the bytes of its
-    /// aggregate parameters, R-390, so a call passes a copy: the value itself may be read-only data or read again.
+    /// aggregate parameters, R-390, so a call passes a copy, but where `Body::gives` it the value itself.
     fn aggregate_copy(&mut self, from: ValueId, layout: &Layout) -> Result<ValueId, NativeError> {
         let slot = self.writer.stack_slot(layout.size, layout.align)?;
         self.writer.memory_copy(slot, from, layout.size, layout.align)?;
@@ -940,6 +948,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             argument_starts: Vec::with_capacity(function.blocks.len()),
             arguments: Vec::with_capacity(function.parameters().len()),
             instructions: Vec::with_capacity(function.instructions.len()),
+            given: function.aggregates_given(),
         };
         for (index, block) in function.blocks.iter().enumerate() {
             body.argument_starts.push(body.arguments.len() as u32);
@@ -1594,6 +1603,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             return self.writer.pointer_null();
         }
         let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
+        if lanes == 1 {
+            let mut bytes = [0u8; 16];
+            bytes.iter_mut().zip(constant.bytes()).for_each(|(slot, byte)| *slot = byte);
+            return self.writer.splat_constant(value_type(instruction.type_word), u128::from_le_bytes(bytes));
+        }
         let bytes: Vec<u8> = constant.bytes().collect();
         let value = |bytes: &[u8]| bytes.iter().rev().fold(0, |value, byte| value << 8 | u128::from(*byte));
         let values: Vec<u128> = bytes.chunks(lane.bytes() as usize).take(lanes as usize).map(value).collect();
