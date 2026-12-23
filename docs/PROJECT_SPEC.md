@@ -197,6 +197,8 @@ crates/
     debug_adapter.rs        nya debug: the Debug Adapter Protocol over the agent, record and replay, R-163, R-165
     macro_native.rs         user macro bodies to native code through ORC, the MacroCompiler the driver injects, R-274
   lsp/src/language_server.rs  the LSP, R-005, R-312
+  lsp/src/document.rs         an open document: its text and line index, positions in the negotiated encoding, file
+                              URIs, and the overlay a load reads open documents through, R-005
   documentation/src/documentation.rs   nya doc, R-006
   cli/src/
     lib.rs                  `cli::run`, the library `nya`, `nya-sim` and the tests call, Source layout, and
@@ -231,6 +233,7 @@ crates/
                             P6's model of std's equal pairs
     src/grammar.rs          behind `tree_sitter`, the grammar's tree as a flat summary and its comparison with the hand
                             parser's, R-007
+    src/session.rs          the scripted language server client the fuzz target, the tests and the bench share, R-005
     src/targets.rs          every fuzz target's body, one per row of the table under Fuzzing
   nya_native/               the one crate allowing unsafe code: the safe LLVM facade, C++ shims, clang, signal handler,
                             the tree-sitter grammar's loader behind `tree_sitter`, R-007, OrcTargetProcess mapping and
@@ -8100,3 +8103,54 @@ confirmed it. Requirement ids point to where the rule lives now.
   store path of the file the tests use. The markers search leaves out `tests/bind/<library>/`, the headers `nya bind`
   is tested on, which stay as their authors wrote them. Rejected: editing the headers (they would no longer be what
   their `SOURCE` names), and leaving the six out of `[tools]` (a changed driver would change what the tests compare).
+- 2026-12-23, the first language server, decided by the agent under the principles of R-005, R-081, R-141 and
+  COMPILER_SPEC, LSP and the tool surface: `crates/lsp` serves diagnostics, formatting, document symbols and code
+  actions, and advertises nothing else until it lands. A program is what `nya check <file>` loads for an open file, one
+  for each open file no other open file's program holds, so an importer opened after its import takes it over; a file
+  two programs hold takes its diagnostics from the first by its root's path. A load reads through a `FileSystem` over
+  the open documents, so the loader knows no editor. An edit goes through `apply_edit` alone while the file names the
+  same imports; when they changed, when a file that an import names appears or one it holds goes, and at every change
+  after a load that failed, `Loaded::refresh` runs the loader's fixpoint again over the same database, reads only the
+  files it does not hold, and takes out those no import reaches, whose inputs a later import takes up again, so the
+  memory follows the files ever named and not the edits. Only a parser that crashed gives a program a new database. What
+  a later phase brings is one error, `not supported yet: P<n>`, on the line of the declaration that reached it, or on
+  the file's first line when the load or a check of the whole file did, beside every diagnostic `nya check` reports; a
+  body's value that waits for a later phase, `phase_awaited`, is that error at each declaration holding one, and a
+  declaration that uses what crashed before says that it was not checked; a panic is the same with its crash report, one
+  for each message and place in a session, however many edits meet it. A message of `nya check` stays as it is, its
+  labels and notes being related information for a client that shows it. The server lowers nothing, COMPILER_SPEC,
+  Pipeline and data structures, so it does not show what `nya check` reports only from the lowered code, `N0026` and a
+  later phase's construct the lowering meets; whether it should is the open question on `function_code` in `TODO.md`.
+  Files on disk are read again when the client's watcher names them, and at each `didSave` for a client that registers
+  none or refuses to, files added to a directory whose scope is named among them; a file whose text is the same is not
+  checked again. An open file's check and the requests are `Spawner::spawn`'s jobs, a program's other files
+  `spawn_background`'s, one job a file, COMPILER_SPEC, Parallelism. Positions are UTF-8 for a client that offers it,
+  else UTF-16. `nya lsp` reads and writes its frames through `Console`, a reader and a writer thread beside the server's
+  executor, and not through `Connection::stdio`, which would take threads and streams past the harness, nor through
+  `Message::read`, which allocates whatever length a header names: `frame_read` takes a content of at most 256 MiB,
+  answers one that is no message with `ParseError` or `InvalidRequest` under its id, or `null` where none can be read,
+  and ends the session at a header after which no frame can be found; its summary, R-336, follows the last frame only
+  when the line gives `-format`, since the protocol owns the output. A client that initialized the server and ends its
+  input without `shutdown` ends it with 1, as the protocol asks of `exit`; one that never initialized it ends it with 0.
+  A message checks again only the programs it changed and the files that pass from one program to another. A
+  diagnostic's certain edits are one code action, as `nya fix` applies them together, each suggested edit its own. The
+  checker's queries stop through `Database::read_catch`, `read_token` and `readers_cancel`, so no crate but `frontend`
+  names salsa. Its instruction budget is the count measured when it landed, 49 134 577. A program that names a
+  directory's scope, R-021, lists it again at every follow, an open document not saved yet among its files, and a file
+  added to it, or a directory made after its import, is followed; a file the scope leaves out, one beside an `index.nl`,
+  is not. Rejected: one database for every open file (its imports resolve from one project root, R-021, and `nya check`
+  on a second root would differ), and stopping the server at a construct not supported.
+- 2026-12-23, which diagnostics the editor test compares, decided by the agent under the words of R-402, "the
+  diagnostics it receives equal `nya check -format json`'s for that file": `nya check <file>` prints those of the whole
+  program, each with its file, and the server publishes each file's under that file's URI. So the gate test
+  `tests/editors.rs::r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check` expects those whose
+  primary span is in the opened file, where it expected all, and is rehashed; line, column, code and message are
+  compared as before. It stays open while a file of `std/` holds what a later phase brings, which the server shows at
+  its declaration and `nya check` writes to standard error, R-336. Rejected: leaving `not supported yet` out of the
+  comparison, which would weaken the gate.
+- 2026-12-23, `nya lsp` in the every-command test, decided by the agent under the principle of R-336: the gate test
+  `tests/cli/commands.rs::r336_every_command_writes_json_lines_ending_in_one_summary` runs each command of the table,
+  so a landed command moves from its list of later commands to one of the landed. `&["lsp"]` joins
+  `landed_simulated` and the test is rehashed: over an empty input `nya lsp -format json` ends with 0 and writes its
+  one summary. Nothing the test asked before is dropped. Rejected: an exception for `lsp`, whose output is the
+  protocol's, since the requirement says every command.

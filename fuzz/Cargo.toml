@@ -60,6 +60,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "language_server"
+path = "fuzz_targets/language_server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "check"
 path = "fuzz_targets/check.rs"
 required-features = ["backend"]

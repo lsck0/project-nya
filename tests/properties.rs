@@ -1461,3 +1461,31 @@ fn fix_breaks_no_program_and_is_idempotent() {
         "nya fix changes {changed} of {drawn} programs"
     );
 }
+
+/// Texts an edit inserts: characters of one to four UTF-8 bytes and one and two UTF-16 units, and each line end.
+const EDIT_PIECES: &[&str] =
+    &["x", "\u{e4}", "\u{20ac}", "\u{1d11e}", "\n", "\r\n", "\r", "// ", "\"", ";", " := 1;\n", "{", "}"];
+const EDIT_COUNT_MAX: u64 = 6;
+const EDIT_REMOVED_MAX: u64 = 12;
+
+/// A document changed by random ranged changes, positions in UTF-16 over characters of every width, answers as one
+/// opened with the last text, and its formatting's edits give the formatter's text, R-005, R-081.
+#[test]
+fn language_server_edits_equal_a_fresh_open() {
+    let test = SeededTest::new("properties", "language_server_edits_equal_a_fresh_open", 50);
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let mut texts =
+            vec![String::from_utf8_lossy(&program_generate(seed, &GenerateOptions::STANDARD).source).into_owned()];
+        for _ in 0..=random.below(EDIT_COUNT_MAX) {
+            let mut characters: Vec<char> = texts[texts.len() - 1].chars().collect();
+            let start = random.below(characters.len() as u64 + 1) as usize;
+            let end = (start + random.below(EDIT_REMOVED_MAX) as usize).min(characters.len());
+            let piece = EDIT_PIECES[random.below(EDIT_PIECES.len() as u64) as usize];
+            characters.splice(start..end, piece.chars());
+            texts.push(characters.into_iter().collect());
+        }
+        fuzz::targets::language_server_edits(&texts, seed);
+        Ok(())
+    });
+}

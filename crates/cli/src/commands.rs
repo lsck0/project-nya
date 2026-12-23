@@ -107,6 +107,7 @@ pub const DUMP_STAGES: &[&str] = &[
     "bind",
     "llvm",
     "llvm_passes",
+    "language_server",
 ];
 pub const MODES: &[&str] = &["debug", "dev", "release", "profile"];
 pub const LOG_VARIABLE: &str = "NYA_COMPILER_LOG";
@@ -349,7 +350,7 @@ pub const COMMANDS: &[Command] = &[
         choices: &[],
         program_arguments: false,
         hidden: false,
-        phase: Some("P2"),
+        phase: None,
     },
     Command {
         name: "mcp",
@@ -901,7 +902,7 @@ mod tests {
         assert_eq!(parsed("build x -mode release").expect("parses").phase_needed(), Some("P3"));
         assert_eq!(parsed("build x -mode debug -target wasm64-web").expect("parses").phase_needed(), None);
         assert_eq!(parsed("build x -target x86_64-none").expect("parses").phase_needed(), Some("P5"));
-        assert_eq!(parsed("lsp").expect("parses").phase_needed(), Some("P2"));
+        assert_eq!(parsed("lsp").expect("parses").phase_needed(), None);
     }
 
     #[test]

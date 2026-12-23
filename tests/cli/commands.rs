@@ -29,7 +29,6 @@ const COMMIT_HEX_LENGTH: usize = 40;
 const COMMANDS_LATER: &[&[&str]] = &[
     &["watch", SOURCE_PATH],
     &["doc"],
-    &["lsp"],
     &["test", SOURCE_PATH],
     &["fuzz", SOURCE_PATH, "-runs", "1"],
     &["bench", SOURCE_PATH],
@@ -870,7 +869,8 @@ fn r336_every_command_writes_json_lines_ending_in_one_summary() {
         (&["format", "+check", &source_path], EXIT_SUCCESS),
         (&["version"], EXIT_SUCCESS),
     ];
-    let landed_simulated: &[&[&str]] = &[&["develop", "corpus", "-lines", "10", "-seed", "1"], &["bind", HEADER_PATH]];
+    let landed_simulated: &[&[&str]] =
+        &[&["lsp"], &["develop", "corpus", "-lines", "10", "-seed", "1"], &["bind", HEADER_PATH]];
     let checked: Vec<&str> = landed
         .iter()
         .map(|(words, _)| words[0])

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, modules_generate};
@@ -38,6 +39,7 @@ use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadE
 use harness::log::Level;
 use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
 use harness::trace::{self, SessionOptions};
+use lsp::language_server::{self, Frame, Settings};
 use nya_native::SignalWatch;
 use serde_json::{Map, Value, json};
 
@@ -183,7 +185,7 @@ pub fn run(arguments: &[String], platform: &Platform) -> u8 {
 fn line_run(
     arguments: &[String],
     platform: &Platform,
-    build_metadata: &BuildMetadata,
+    build_metadata: &'static BuildMetadata,
     started_ns: u64,
     counts: Counts,
 ) -> u8 {
@@ -208,12 +210,16 @@ fn command_name(arguments: &[String]) -> Option<&'static str> {
     arguments.first().and_then(|name| commands::command_find(name)).map(|command| command.name)
 }
 
-/// Writes the line's one summary and returns the process's exit code.
+/// Writes the line's one summary and returns the process's exit code. The protocol owns `nya lsp`'s output, so its
+/// summary is written only where the line asks for a form, after the last frame, R-336.
 fn line_end(arguments: &[String], platform: &Platform, started_ns: u64, output: &Output<'_>, mut exit_code: u8) -> u8 {
     let time_ms = platform.clock.now_ns().saturating_sub(started_ns) / 1_000_000;
     // Asked before the summary, whose exit code is the process's, and again after it, for the summary's own write.
     let lost_before = output_lost(output, &mut exit_code);
-    output.event(&summary_event(command_name(arguments), exit_code, &output.counts.all(), time_ms));
+    let parsed = commands::parse(arguments, platform.environment.as_ref());
+    if !matches!(parsed, Ok(Parsed::Run(line)) if line.command.name == "lsp" && line.text("format").is_none()) {
+        output.event(&summary_event(command_name(arguments), exit_code, &output.counts.all(), time_ms));
+    }
     if !lost_before {
         output_lost(output, &mut exit_code);
     }
@@ -235,8 +241,127 @@ fn output_lost(output: &Output<'_>, exit_code: &mut u8) -> bool {
 /// `exit`: `nya lsp` serves stdio's connection, the tests `lsp_server::Connection::memory()`'s, in process,
 /// COMPILER_SPEC, LSP and the tool surface. On a simulated platform it schedules its jobs on the `SimulatedExecutor` of
 /// the platform's seed, as `run` does, so a seeded session replays.
-pub fn language_server(_connection: lsp_server::Connection, _platform: &Platform) -> u8 {
-    harness::not_supported("P2")
+pub fn language_server(connection: lsp_server::Connection, platform: &Platform) -> u8 {
+    let executor: io::Result<Arc<dyn Executor>> = if platform.simulated {
+        Ok(Arc::new(SimulatedExecutor::new(platform.seed)))
+    } else {
+        ThreadExecutor::try_new(platform.environment.thread_count().max(SERVER_THREADS_MIN))
+            .map(|executor| -> Arc<dyn Executor> { Arc::new(executor) })
+    };
+    match executor {
+        Ok(executor) => {
+            language_server_serve(connection, platform, &BuildMetadata::UNSTAMPED, &executor, platform.seed)
+        }
+        Err(error) => {
+            let message = format!("nya lsp: the executor's worker threads cannot start: {error}\n");
+            platform.console.error_write(message.as_bytes());
+            EXIT_ENVIRONMENT
+        }
+    }
+}
+
+/// The threads a server needs at least: one handles the messages, another runs the jobs an edit cancels.
+const SERVER_THREADS_MIN: usize = 2;
+/// The threads of `nya lsp`'s transport, each blocked on its end: the reader, the writer and the server's loop.
+const TRANSPORT_THREADS: usize = 3;
+
+fn language_server_serve(
+    connection: lsp_server::Connection,
+    platform: &Platform,
+    build_metadata: &BuildMetadata,
+    executor: &Arc<dyn Executor>,
+    seed: Seed,
+) -> u8 {
+    crash::hook_install();
+    let root = platform.environment.current_directory().unwrap_or_default();
+    let context = CrashContext { compiler_version: build_metadata.line(), command: vec!["lsp".to_owned()], seed, root };
+    let settings = Settings { std_checkout: std_checkout(), context, version: build_metadata.commit.to_owned() };
+    language_server::serve(connection, platform, executor, settings)
+}
+
+/// Standard input as `lsp_server` reads its frames.
+struct ConsoleInput(Arc<dyn Console>);
+
+impl io::Read for ConsoleInput {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.input_read(buffer)
+    }
+}
+
+/// Reads the client's frames until `exit`, the input's end or a header after which no frame can be found, which ends
+/// the session as the end does; a content that is no message is answered here.
+fn frames_read(console: &Arc<dyn Console>, mut send: impl FnMut(lsp_server::Message) -> bool) {
+    let mut input = io::BufReader::new(ConsoleInput(console.clone()));
+    loop {
+        match language_server::frame_read(&mut input) {
+            Ok(Frame::Message(message)) => {
+                let exit = matches!(&message, lsp_server::Message::Notification(sent) if sent.method == "exit");
+                if !send(message) || exit {
+                    return;
+                }
+            }
+            Ok(Frame::Refused(answer)) => {
+                harness::log!(Level::Warn, "cli.content_refused", text = &String::from_utf8_lossy(&answer));
+                console.output_write(&answer);
+            }
+            Ok(Frame::End) => return,
+            Err(error) => {
+                harness::log!(Level::Error, "cli.frame_refused", text = &error.to_string());
+                console.error_write(format!("nya lsp: the input holds no message: {error}\n").as_bytes());
+                return;
+            }
+        }
+    }
+}
+
+fn frame_write(console: &Arc<dyn Console>, message: &lsp_server::Message) {
+    let mut frame = Vec::new();
+    match message.write(&mut frame) {
+        Ok(()) => console.output_write(&frame),
+        Err(error) => harness::log!(Level::Error, "cli.frame_unwritten", text = &error.to_string()),
+    }
+}
+
+/// `nya lsp`: serves the frames of standard input and output. On an executor of one thread, a seeded run's, it reads
+/// the whole input first and writes every answer last, so the session replays; else the reader and the writer have a
+/// thread each beside the server's.
+fn language_server_command(
+    invocation: &Invocation,
+    platform: &Platform,
+    build_metadata: &'static BuildMetadata,
+) -> io::Result<u8> {
+    let seed_given = invocation.number("compiler_seed").map(Seed);
+    let seed = seed_given.unwrap_or(platform.seed);
+    let (server, client) = lsp_server::Connection::memory();
+    let lsp_server::Connection { sender, receiver } = client;
+    let console = platform.console.clone();
+    if platform.simulated || seed_given.is_some() {
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(seed));
+        frames_read(&console, |message| sender.send(message).is_ok());
+        drop(sender);
+        let code = language_server_serve(server, platform, build_metadata, &executor, seed);
+        receiver.iter().for_each(|message| frame_write(&console, &message));
+        return Ok(code);
+    }
+    let threads = match invocation.number("compiler_threads") {
+        Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
+        None => platform.environment.thread_count(),
+    };
+    let executor: Arc<dyn Executor> = Arc::new(ThreadExecutor::try_new(threads.max(SERVER_THREADS_MIN))?);
+    let transport = ThreadExecutor::try_new(TRANSPORT_THREADS)?;
+    let code = Arc::new(AtomicU8::new(EXIT_INTERNAL));
+    let ended = code.clone();
+    let server_platform = platform.clone();
+    transport.run(Box::new(move |spawner| {
+        let output = console.clone();
+        spawner.spawn(Box::new(move |_| {
+            frames_read(&console, |message| sender.send(message).is_ok());
+        }));
+        spawner.spawn(Box::new(move |_| receiver.iter().for_each(|message| frame_write(&output, &message))));
+        ended
+            .store(language_server_serve(server, &server_platform, build_metadata, &executor, seed), Ordering::Release);
+    }));
+    Ok(code.load(Ordering::Acquire))
 }
 
 /// One `nya lsp` server's state over the project `platform` holds, stepped one message at a time on the calling
@@ -327,11 +452,14 @@ impl Counts {
     }
 }
 
-/// The toolchain's `std/`: beside the executable, or else the checkout's, `crates/cli/../../std` without the `..`,
-/// which diagnostics would show.
+/// The toolchain's `std/`: beside the executable, or else the checkout's.
 fn std_directory(platform: &Platform) -> PathBuf {
-    let checkout = Path::new(CRATE_DIRECTORY).ancestors().nth(2).unwrap_or(Path::new("/")).join("std");
-    loader::std_directory(platform, &checkout)
+    loader::std_directory(platform, &std_checkout())
+}
+
+/// The checkout's `std/`, `crates/cli/../../std` without the `..`, which diagnostics would show.
+fn std_checkout() -> PathBuf {
+    Path::new(CRATE_DIRECTORY).ancestors().nth(2).unwrap_or(Path::new("/")).join("std")
 }
 
 /// Builds the executor and runs the command inside a trace session and the crash funnel, then writes the trace.
@@ -339,7 +467,7 @@ fn invocation_run(
     invocation: &Invocation,
     arguments: &[String],
     platform: &Platform,
-    build_metadata: &BuildMetadata,
+    build_metadata: &'static BuildMetadata,
     output: &Output<'_>,
 ) -> u8 {
     let name = invocation.command.name;
@@ -438,7 +566,9 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "interpret", "codegen"],
+        "check" => {
+            &["tokens", "syntax", "format", "load", "fold", "check", "names", "interpret", "codegen", "language_server"]
+        }
         "build" | "run" => &[
             "tokens",
             "syntax",
@@ -451,6 +581,7 @@ fn dump_stages(command: &str) -> &'static [&'static str] {
             "codegen",
             "llvm",
             "llvm_passes",
+            "language_server",
         ],
         "format" => &["tokens", "syntax", "format"],
         "bind" => &["bind"],
@@ -491,7 +622,7 @@ fn command_run(
     invocation: &Invocation,
     target: &Target,
     platform: &Platform,
-    build_metadata: &BuildMetadata,
+    build_metadata: &'static BuildMetadata,
     executor: &dyn Executor,
     output: &Output<'_>,
 ) -> u8 {
@@ -514,6 +645,13 @@ fn command_run(
         "bind" => bind_command::bind(invocation, platform, executor, output),
         "fix" => fix_command::fix(invocation, target, platform, executor, output),
         "query" => queries::query(invocation, target, platform, executor, output),
+        "lsp" => match language_server_command(invocation, platform, build_metadata) {
+            Ok(code) => code,
+            Err(error) => {
+                output.error(&format!("nya lsp: the server's threads cannot start: {error}"));
+                EXIT_ENVIRONMENT
+            }
+        },
         "version" => {
             let _span = harness::probe!("version");
             output.event(&build_metadata.event());
@@ -556,6 +694,11 @@ fn check(
         Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
         Some("load") => load_dump(&loaded, output),
         Some("fold") => fold_dump(&loaded, output),
+        Some("language_server") => {
+            for (fields, line) in language_server::symbols_dump(&loaded) {
+                output.event(&dump_event("language_server", fields, &line));
+            }
+        }
         _ => {}
     }
     let unsupported: Cell<Option<NotSupported>> = Cell::new(None);

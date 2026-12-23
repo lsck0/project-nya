@@ -1021,7 +1021,9 @@ fn r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check()
     assert!(paths.iter().any(|path| path.ends_with(HELLO_PATH)), "the walk reaches {HELLO_PATH}: {paths:?}");
     let mut expected = serde_json::Map::new();
     let mut checked = Vec::new();
-    for (path, diagnostics) in paths.iter().zip(files_check(&platform, &paths)) {
+    for (path, mut diagnostics) in paths.iter().zip(files_check(&platform, &paths)) {
+        let path_text = path.display().to_string();
+        diagnostics.retain(|diagnostic| primary_span(diagnostic)["file"] == path_text);
         expected.insert(path.display().to_string(), serde_json::Value::from(diagnostics.len()));
         checked.push((path.display().to_string(), diagnostics));
     }

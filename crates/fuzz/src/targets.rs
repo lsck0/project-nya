@@ -42,6 +42,7 @@ use crate::generate_header::header_random;
 use crate::generate_ir::{module_random, module_random_blocks};
 #[cfg(feature = "backend")]
 use crate::generate_shader::{DEPTH_MAX, naga_accepts, shader_random};
+use crate::session::{SESSION_STD_PATH, Script, edits_apply};
 
 /// The most functions one `codegen` input's module holds.
 #[cfg(feature = "backend")]
@@ -737,6 +738,55 @@ fn query_run(bytes: &[u8]) {
         uses.iter().copied().for_each(within);
         assert!(declared == location || uses.contains(&location), "{location:?} is no use of {target:?}");
     }
+}
+
+const LANGUAGE_SERVER_URI: &str = "file:///project/main.nl";
+
+/// An edited document answers as a fresh one, R-081: the first byte splits the rest into a document's text before and
+/// after an edit, invalid UTF-8 replaced, since a client sends text. A session that opens the first and changes it by
+/// the ranged change between them publishes, formats, lists symbols and offers edits as one that opens the second; no
+/// job panics; and the formatting's edits give `nya format`'s text.
+pub fn language_server(bytes: &[u8]) {
+    let Some((&split, rest)) = bytes.split_first() else { return };
+    let (before, after) = rest.split_at(usize::from(split) * rest.len() / usize::from(u8::MAX));
+    language_server_edits(&[String::from_utf8_lossy(before), String::from_utf8_lossy(after)], Seed(u64::from(split)))
+}
+
+/// `language_server`'s property over a document's texts in turn, its jobs in the order `seed` draws.
+pub fn language_server_edits<Text: AsRef<str>>(texts: &[Text], seed: Seed) {
+    let Some(last) = texts.last().map(AsRef::as_ref) else { return };
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    // A text with an import of a later phase, which the server reports, brings no file of `std/` along.
+    let imported = texts.iter().filter_map(|text| supported_run(|| std_reached(&[text.as_ref().as_bytes()])));
+    for (path, text) in std_reached(&[]).into_iter().chain(imported.flatten()) {
+        platform.files.write(&Path::new(SESSION_STD_PATH).join(path), text).expect("the simulated file system writes");
+    }
+    let answers = |texts: &[&str]| {
+        let mut script = Script::new();
+        script.open(LANGUAGE_SERVER_URI, 1, texts[0]);
+        for (version, pair) in (2..).zip(texts.windows(2)) {
+            script.edit(LANGUAGE_SERVER_URI, version, pair[0], pair[1]);
+        }
+        let requests = [
+            script.formatting(LANGUAGE_SERVER_URI),
+            script.symbols(LANGUAGE_SERVER_URI),
+            script.actions(LANGUAGE_SERVER_URI),
+        ];
+        let transcript = script.run(&platform, seed);
+        transcript.crash_free();
+        let published: Vec<_> = transcript.publishes().filter(|params| params["uri"] == LANGUAGE_SERVER_URI).collect();
+        assert_eq!(published.len(), texts.len(), "one publish a version: {published:?}");
+        assert_eq!(published[texts.len() - 1]["version"], texts.len(), "the last publish is the last version's");
+        (transcript.diagnostics(LANGUAGE_SERVER_URI), requests.map(|id| transcript.result(id).clone()))
+    };
+    let texts: Vec<&str> = texts.iter().map(AsRef::as_ref).collect();
+    let edited = answers(&texts);
+    assert_eq!(edited, answers(&[last]), "the edited document's answers are the fresh one's");
+    let formatted = match frontend::format::format(last.as_bytes(), FileId(0), "main") {
+        Ok(formatted) => String::from_utf8_lossy(&formatted).into_owned(),
+        Err(_) => last.to_owned(),
+    };
+    assert_eq!(edits_apply(last, &edited.1[0]), formatted, "the formatting's edits give the formatter's text");
 }
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving

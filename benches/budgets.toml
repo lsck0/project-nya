@@ -109,6 +109,18 @@ log = ["interpret"]
 counters = ["interpret.steps", "interpret.bytes_peak", "interpret.frames_peak", "interpret.memo_hits", "interpret.instructions"]
 dump = "interpret"
 
+[stage.language_server]
+sources = ["crates/lsp/src/document.rs", "crates/lsp/src/language_server.rs"]
+bench = "compile_frontend::language_server"
+gate = "compile_frontend::language_server"
+instructions = 49134577
+fuzz = "language_server"
+tests = { unit = "crates/lsp/src/language_server.rs", property = "tests/properties.rs::language_server_edits_equal_a_fresh_open", simulation = "tests/simulation/main.rs::language_server_schedules" }
+probes = ["lsp.message", "lsp.update", "lsp.load", "lsp.check", "lsp.request"]
+log = ["lsp.message", "lsp.program", "lsp.program_files"]
+counters = ["lsp.messages", "lsp.bytes", "lsp.publishes", "lsp.diagnostics", "lsp.cache_hits", "lsp.tree_bytes_peak"]
+dump = "language_server"
+
 [stage.harness]
 infrastructure = true
 sources = ["crates/harness/src/**"]
@@ -454,7 +466,7 @@ cpu_hours = 2
 "tests/cli/commands.rs::r336_short_writes_secondary_spans_as_note_lines" = "081ab04a2b745ed24f584e13b5c61b65"
 "tests/cli/commands.rs::r336_run_writes_program_output_as_output_events" = "76c033421e6687ff7eee8f65d7fa0ff1"
 "tests/cli/commands.rs::r336_human_on_a_terminal_short_otherwise" = "c92f1c62a97dca977f8dcde56ea98393"
-"tests/cli/commands.rs::r336_every_command_writes_json_lines_ending_in_one_summary" = "b8b85162f586add5c413f25023832141"
+"tests/cli/commands.rs::r336_every_command_writes_json_lines_ending_in_one_summary" = "90da45ec1e4d65ab74d269bf2bccc4a8"
 "tests/cli/commands.rs::r336_diagnostic_event_carries_every_field" = "7fdd247c90ea8073634b8d24f8fa466f"
 "tests/cli/commands.rs::r002_run_builds_ahead_of_time_and_runs_the_executable" = "f5988a77f43b78b10da27720a1d8c2b9"
 "tests/cli/commands.rs::r001_one_executable_carries_the_p1a_commands" = "52393fea791e068cd7a3a1fe4daae026"
@@ -957,7 +969,7 @@ rename_candidate_rate = 0.0
 "tests/editors.rs::r402_neovim_0_13_is_the_tools_pin_and_on_path" = "feab42f6d06216f6c42e387221dc16bc"
 "tests/editors.rs::r402_lsp_started_through_vim_lsp_config_with_semantic_tokens" = "29c3b4d65cd717b13ddd764fecd3bc89" # gitleaks:allow, an xxh3 hash its key word trips
 "tests/editors.rs::r402_injections_reach_holes_asm_and_literals_only_where_installed" = "7069e14bad13d4f720ddbd4fab6af901"
-"tests/editors.rs::r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check" = "0f2727f2281c9db9bde9382899945ebb"
+"tests/editors.rs::r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check" = "f25a0427da5a70f4b6e7df7d13207ecd"
 "tests/editors.rs::r402_format_on_save_is_the_servers_formatting" = "fd1f9c84da8b468560729104cea2ceb3"
 "tests/editors.rs::r402_filetype_nya_for_nl_ni_nc_over_neovims_mapping" = "fbf00d3b85d5599b624bef21b9a658b8"
 "tests/determinism.rs::r014_warm_build_of_1m_lines_from_the_cache_under_1_s" = "c629c7799215f19e80018b1e80c30868"

@@ -15,6 +15,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
@@ -106,7 +107,8 @@ thread_local! {
 static HOOK: Once = Once::new();
 
 /// The context and the trace session of the last `catch` entered and still running, which `signal_report` reads from
-/// another thread than the one that crashed.
+/// another thread than the one that crashed. `catch_once` leaves it as it is: the jobs of `nya lsp`, each in one of its
+/// own, run inside the command's one `catch`.
 static RUNNING: Mutex<Option<(CrashContext, JobContext)>> = Mutex::new(None);
 
 pub(crate) fn panic_message_or_phase(payload: &(dyn Any + Send)) -> String {
@@ -185,17 +187,44 @@ pub fn catch<Output, Work>(context: &CrashContext, platform: &Platform, work: Wo
 where
     Work: FnOnce() -> Output + std::panic::UnwindSafe,
 {
-    let reported = reported_enter(true);
     *lock(&RUNNING) = Some((context.clone(), JobContext::capture()));
-    let result = panic_catch(work);
+    let result = catch_once(context, platform, &CrashesReported::default(), work);
     lock(&RUNNING).take();
-    drop(reported);
+    result
+}
+
+/// The crashes a long session reported: each message and place, with its report.
+#[derive(Default)]
+pub struct CrashesReported(Mutex<BTreeMap<(String, Option<String>), PathBuf>>);
+
+/// `catch` in a session that meets one panic many times, as `nya lsp` does while its cause is typed on: a panic
+/// `reported` holds gives the report written for it and writes none.
+pub fn catch_once<Output, Work>(
+    context: &CrashContext,
+    platform: &Platform,
+    reported: &CrashesReported,
+    work: Work,
+) -> Result<Output, Crash>
+where
+    Work: FnOnce() -> Output + std::panic::UnwindSafe,
+{
+    let guard = reported_enter(true);
+    let result = panic_catch(work);
+    drop(guard);
     let record = match result {
         Ok(output) => return Ok(output),
         Err(Caught::NotSupported(NotSupported(phase))) => return Err(Crash::NotSupported(phase)),
         Err(Caught::Panic(record)) => record,
     };
+    let place = (record.message.clone(), record.location.clone());
+    let mut reported = lock(&reported.0);
+    if let Some(report) = reported.get(&place) {
+        return Err(Crash::Internal { message: record.message, report: report.clone() });
+    }
     let (message, report) = report_write(context, platform, record);
+    if message == place.0 {
+        reported.insert(place, report.clone());
+    }
     Err(Crash::Internal { message, report })
 }
 

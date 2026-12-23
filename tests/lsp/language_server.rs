@@ -3259,3 +3259,129 @@ fn r351_attached_check_reports_a_body_edit_under_200_ms_on_the_corpus() {
         );
     }
 }
+
+/// A value a later phase checks stops no other check of its body, and is still the error `nya check` refuses the program
+/// with, R-081, at its declaration, once, until an edit takes it out.
+#[test]
+fn a_value_of_a_later_phase_is_one_error_at_its_declaration() {
+    let clean = "scope main;\n\nconst g := fn() { };\n";
+    for value in ["1 + 2", "1e-9"] {
+        let source = format!("scope main;\n\nconst g := fn() {{ }};\nconst f := fn() {{\n    let x := {value};\n}};\n");
+        let platform = platform_with_std(Seed(0));
+        let mut session = session_on(&source);
+        session.change(SOURCE_URI, 2, clean);
+        session.change(SOURCE_URI, 3, &source);
+        let transcript = session.run(&platform);
+        let shown = transcript.diagnostics_last(SOURCE_URI);
+        platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+        let (code, events) = cli_events(&platform, &["check", SOURCE_PATH]);
+        assert_eq!(code, 2, "{value}: {events:?}");
+        assert_eq!(shown.len(), 1, "{value}: {shown:?}");
+        assert_eq!(range_start(&shown[0]["range"]).0, 3, "{value}: {shown:?}");
+    }
+}
+
+/// A name declared twice, which `nya check` reports after the declarations, is one error of the server too, R-081,
+/// until an edit renames it; an overload of a later phase is one error at its declaration, never a second on line 0.
+#[test]
+fn a_name_declared_twice_is_one_error_until_an_edit_renames_it() {
+    let shown = |session: Session, platform: &Platform| {
+        let transcript = session.run(platform);
+        let diagnostics = transcript.diagnostics_last(SOURCE_URI);
+        let shown =
+            |each: &Value| (range_start(&each["range"]).0, each["message"].as_str().expect("a message").to_owned());
+        diagnostics.iter().map(shown).collect::<Vec<_>>()
+    };
+    let constants = "scope main;\n\nconst f := 1;\nconst f := 1;\n";
+    let functions = "scope main;\n\nconst f := fn() { };\nconst f := fn() { };\n";
+    let later = "scope main;\n\nconst g := fn(x: f32) { };\nconst g := fn(x: f16) { };\n";
+    let renamed = "scope main;\n\nconst f := 1;\nconst h := 1;\n";
+    let twice = "a second function of one name in one scope, whose parameter and result types tell no use of it from the \
+                 first";
+    let (constant, overload) = ("`f` is declared twice in one scope", "not supported yet: P3");
+    for (source, line, message, code) in
+        [(constants, 3, constant, 1), (functions, 3, twice, 1), (later, 3, overload, 2)]
+    {
+        let platform = platform_with_std(Seed(0));
+        let error = vec![(line, message.to_owned())];
+        assert_eq!(shown(session_on(source), &platform), error, "{source}");
+        platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+        assert_eq!(cli_events(&platform, &["check", SOURCE_PATH]).0, code, "{source}");
+
+        let mut edited = session_on(source);
+        edited.change(SOURCE_URI, 2, renamed);
+        assert_eq!(shown(edited, &platform), [], "renamed: {source}");
+        let mut edited = session_on(renamed);
+        edited.change(SOURCE_URI, 2, source);
+        assert_eq!(shown(edited, &platform), error, "declared twice by an edit: {source}");
+    }
+}
+
+/// Hello, which has no errors, and files of `std/` that have some or import files that do.
+const AGREEMENT_PATHS: &[&str] = &[
+    SOURCE_PATH,
+    "/toolchain/std/core.nl",
+    "/toolchain/std/context.nl",
+    "/toolchain/std/list.nl",
+    "/toolchain/std/file.nl",
+    "/toolchain/std/math/index.nl",
+];
+
+/// Each file's diagnostics with a code, sorted; a file without one is left out.
+type FileDiagnostics = BTreeMap<String, Vec<(DiagnosticKey, String)>>;
+
+/// `nya check`'s diagnostics of the program of `path`, by the file each primary span is in.
+fn files_checked(platform: &Platform, path: &str) -> FileDiagnostics {
+    let mut files = FileDiagnostics::new();
+    for event in cli_events(platform, &["check", path]).1 {
+        if event["event"] != "diagnostic" {
+            continue;
+        }
+        let file = span_primary(&event)["file"].as_str().expect("a span names its file");
+        let code = event["code"].as_str().expect("a diagnostic of `nya check` has a code");
+        files.entry(file.to_owned()).or_default().push((check_diagnostic_key(&event), code.to_owned()));
+    }
+    files.values_mut().for_each(|diagnostics| diagnostics.sort());
+    files
+}
+
+/// What a server that opens `path` alone publishes last of each file.
+fn files_published(platform: &Platform, path: &str) -> FileDiagnostics {
+    let text = platform.files.read(Path::new(path)).expect("the file reads");
+    let mut session = Session::start();
+    session.open(&format!("file://{path}"), &String::from_utf8(text).expect("the file is UTF-8"));
+    let mut files = FileDiagnostics::new();
+    for notification in session.run(platform).notifications {
+        if notification["method"] != "textDocument/publishDiagnostics" {
+            continue;
+        }
+        let uri = notification["params"]["uri"].as_str().expect("a published file has a URI");
+        let file = uri.strip_prefix("file://").expect("a file's URI");
+        let mut diagnostics = Vec::new();
+        for shown in notification["params"]["diagnostics"].as_array().expect("published diagnostics are an array") {
+            // What waits for a later phase has no code, and `nya check` writes it to standard error, R-336.
+            if let Some(code) = shown["code"].as_str() {
+                diagnostics.push((lsp_diagnostic_key(shown), code.to_owned()));
+            }
+        }
+        diagnostics.sort();
+        files.insert(file.to_owned(), diagnostics);
+    }
+    files.retain(|_, diagnostics| !diagnostics.is_empty());
+    files
+}
+
+/// Of every file of a program the server publishes what `nya check` reports in that file, R-081, R-402.
+#[test]
+fn every_file_of_a_program_is_published_as_nya_check_reports_it() {
+    let platform = platform_with_std(Seed(0));
+    let hello = Platform::real().files.read(Path::new("examples/hello/main.nl")).expect("hello reads");
+    platform.files.write(Path::new(SOURCE_PATH), &hello).expect("the simulated file system writes");
+    let mut files_with_diagnostics = 0;
+    for path in AGREEMENT_PATHS {
+        let checked = files_checked(&platform, path);
+        assert_eq!(files_published(&platform, path), checked, "{path}");
+        files_with_diagnostics += checked.len();
+    }
+    assert!(files_with_diagnostics > 0, "no program has a diagnostic, so nothing was compared");
+}

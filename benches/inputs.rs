@@ -27,6 +27,7 @@ use fuzz::generate::{GenerateOptions, program_generate, program_replay};
 use fuzz::generate_body::{Rows, Written, database_of, declared};
 use fuzz::generate_ir::{hello_module, module_random};
 use fuzz::generate_shader::{DEPTH_MAX, image_fragment, image_vertex, shader_random};
+use fuzz::session::Script;
 use harness::intern::{NameInterner, TypeId, TypePool};
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
@@ -72,6 +73,13 @@ pub const INPUTS: &[Input] = &[
         run: language_server_edit,
         prepare: Some(language_server_edit_prepare),
         items: (CORPUS_FILES * CORPUS_FUNCTIONS * FUNCTION_LINES) as u64,
+    },
+    Input {
+        name: "language_server",
+        run: language_server,
+        prepare: None,
+        items: SERVER_EDITS
+            * (lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META)),
     },
     Input { name: "generate", run: generate, prepare: None, items: GENERATED_PROGRAMS },
     Input { name: "load", run: load, prepare: None, items: lines_count(HELLO) + lines_count(&GENERATED) },
@@ -839,8 +847,8 @@ const STD_CORE: &[u8] = include_bytes!("../std/core.nl");
 const STD_IO: &[u8] = include_bytes!("../std/io.nl");
 const STD_META: &[u8] = include_bytes!("../std/meta.nl");
 
-/// `files`, the first the root, and the checkout's `std/` loaded on `platform`, the simulated file system.
-fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8])]) -> frontend::loader::Loaded {
+/// `files`, the first the root, and the checkout's `std/` written on `platform`, the simulated file system.
+fn std_write(platform: &Platform, files: &[(&str, &[u8])]) {
     let std =
         [("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/io.nl", STD_IO), ("/toolchain/std/meta.nl", STD_META)];
     for &(path, bytes) in files.iter().chain(&std) {
@@ -848,8 +856,54 @@ fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8
             panic!("the simulated file system refused {path}");
         }
     }
+}
+
+/// `std_write`'s files loaded.
+fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8])]) -> frontend::loader::Loaded {
+    std_write(platform, files);
     let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
     frontend::loader::load(platform, executor, layout, black_box(Path::new(files[0].0)))
+}
+
+/// The simulated platform with hello as `/project/main.nl` over the checkout's `std/`.
+fn hello_platform() -> Platform {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    std_write(&platform, &[(LOAD_ROOT, HELLO)]);
+    platform
+}
+
+const SERVER_URI: &str = "file:///project/main.nl";
+/// The edits one `language_server` run types, each checked to its end.
+const SERVER_EDITS: u64 = 32;
+/// The edits after which the client asks for formatting, symbols and code actions, as a save and an outline do.
+const SERVER_EDITS_PER_REQUEST: u64 = 8;
+
+/// A session over hello and `std/`: the cold open, then a body typed one digit at a time, every fourth text with a
+/// type error to publish, and the requests an editor sends beside it.
+pub fn language_server() {
+    let platform = hello_platform();
+    let hello = String::from_utf8_lossy(HELLO).into_owned();
+    let text = |edit: u64| match edit {
+        0 => hello.clone(),
+        _ => {
+            let value = if edit.is_multiple_of(4) { "300".to_owned() } else { edit.to_string() };
+            format!("{hello}\nconst typed := fn() -> u8 {{\n    return {value};\n}};\n")
+        }
+    };
+    let mut script = Script::new();
+    script.open(SERVER_URI, 0, &text(0));
+    for edit in 1..=SERVER_EDITS {
+        script.edit(SERVER_URI, edit as i32, &text(edit - 1), &text(edit));
+        if edit % SERVER_EDITS_PER_REQUEST == 0 {
+            script.formatting(SERVER_URI);
+            script.symbols(SERVER_URI);
+            script.actions(SERVER_URI);
+        }
+    }
+    let transcript = black_box(script).run(&platform, Seed(0));
+    assert_eq!(transcript.code, 0, "the session ends with `shutdown` and `exit`");
+    assert_eq!(transcript.diagnostics(SERVER_URI).len(), 1, "the last text holds one type error");
+    black_box(transcript);
 }
 
 /// Hello over the checkout's `std/` on the simulated file system, loaded on one thread.

@@ -5,6 +5,7 @@
 //! while it serves, which makes this target full tier. The sessions over the language server's corpus build their
 //! projects with the bench inputs' functions, so a test and the bench it gates share one project.
 
+mod document;
 #[path = "../../benches/inputs.rs"]
 #[allow(dead_code, reason = "the sessions build their projects with a few of the bench inputs' functions")]
 mod inputs;

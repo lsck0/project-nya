@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use fuzz::checkout::std_write;
+use fuzz::checkout::{std_reached, std_write};
 use harness::jobs::{ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{Faults, Platform, Seed, SimulatedClock, SimulatedConsole, SimulatedEnvironment};
@@ -235,13 +235,13 @@ pub fn lsp_session(platform: &Platform, opened: &str, changes: &[String], hovers
 
 /// The program's files besides `main.nl`: the project's other sources, then std's, each sorted by path.
 fn program_files(platform: &Platform) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    for directory in [PROJECT_PATH, STD_PATH] {
-        let entries = platform.files.read_dir(Path::new(directory)).expect("the program's directories list");
-        files.extend(entries.into_iter().filter(|path| {
-            path.extension().is_some_and(|extension| extension == SOURCE_EXTENSION) && path != Path::new(MAIN_PATH)
-        }));
-    }
+    let mut files = platform.files.read_dir(Path::new(PROJECT_PATH)).expect("the project's directory lists");
+    files.retain(|path| path.extension().is_some_and(|extension| extension == SOURCE_EXTENSION));
+    let texts: Vec<Vec<u8>> =
+        files.iter().map(|path| platform.files.read(path).expect("a project file reads")).collect();
+    let sources: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+    files.retain(|path| path != Path::new(MAIN_PATH));
+    files.extend(std_reached(&sources).into_iter().map(|(path, _)| Path::new(STD_PATH).join(path)));
     files
 }
 

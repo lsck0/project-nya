@@ -14,6 +14,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
@@ -680,6 +681,8 @@ fn tree_bytes(tree: &SyntaxTree) -> u64 {
 pub struct Database {
     storage: salsa::Storage<Self>,
     cache_hits: Arc<AtomicU64>,
+    /// The files that left the program, by path: an input is never freed, so a file that comes back takes its own.
+    files_left: Arc<BTreeMap<PathBuf, SourceFile>>,
 }
 
 #[salsa::db]
@@ -704,6 +707,45 @@ fn query_event(event: salsa::Event) {
 pub struct Edit {
     pub added: Vec<SourceFile>,
     pub changed: Vec<Declaration>,
+}
+
+/// Why a reader's queries stopped before they answered, COMPILER_SPEC, LSP and the tool surface.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReadStop {
+    /// The handle's own `ReadToken` was cancelled.
+    Cancelled,
+    /// A write is waiting: the reader's revision is over.
+    Edited,
+    /// Another handle's execution of a query this one waited for panicked, or an earlier one of this revision did in a
+    /// query that recovers from cycles, `panic_is_echo`, which no later ask runs again.
+    Crashed,
+}
+
+/// What one step of a file's check found: its diagnostics, moved into their files, and the phase its declaration's body
+/// waits for, `CheckedBody::waits_for`.
+#[derive(Default)]
+pub struct StepFound {
+    pub diagnostics: Vec<Diagnostic>,
+    pub waits_for: Option<&'static str>,
+}
+
+impl FromIterator<Diagnostic> for StepFound {
+    fn from_iter<Found: IntoIterator<Item = Diagnostic>>(diagnostics: Found) -> Self {
+        Self { diagnostics: diagnostics.into_iter().collect(), waits_for: None }
+    }
+}
+
+/// What runs the steps of a file's check, `Database::file_check_by`.
+pub type CheckRun<'run, Stop> =
+    &'run mut dyn FnMut(u32, &mut dyn FnMut(&Database) -> StepFound) -> Result<Option<StepFound>, Stop>;
+
+/// Cancels the queries of the handle that gave it.
+pub struct ReadToken(salsa::CancellationToken);
+
+impl ReadToken {
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
 }
 
 /// A declaration's stable key, the order of every list of declarations, R-025.
@@ -739,7 +781,8 @@ impl Database {
 
     /// `new` over `events` as salsa's event hook.
     fn with_events(layout: Layout, threads: usize, events: Box<dyn Fn(salsa::Event) + Send + Sync>) -> Self {
-        let mut database = Self { storage: salsa::Storage::new(Some(events)), cache_hits: Arc::default() };
+        let mut database =
+            Self { storage: salsa::Storage::new(Some(events)), cache_hits: Arc::default(), files_left: Arc::default() };
         let _program = Program::builder(Vec::new(), Vec::new(), layout).durability(Durability::HIGH).new(&database);
         let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
@@ -994,24 +1037,49 @@ impl Database {
     /// `file_check_diagnostics` past the forms a later phase brings: a signature or body holding one gives no
     /// diagnostics, every other one gives its own, and the first form met comes beside them.
     pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
-        let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let mut unsupported = None;
-        let mut part_check = |start: u32, part: &dyn Fn() -> Vec<Diagnostic>| match supported(part) {
-            Ok(found) => diagnostics.extend(found.iter().map(|found| self.diagnostic_moved(found, start))),
-            Err(form) => unsupported = unsupported.or(form),
+        let Ok(diagnostics) = self.file_check_by(file, &mut |_, step| {
+            let found = supported(|| step(self));
+            Ok::<_, Infallible>(found.map_err(|form| unsupported = unsupported.or(form)).ok())
+        });
+        (diagnostics, unsupported)
+    }
+
+    /// `file_check` in steps, for a caller that goes on past one that fails: `run` gets the byte a step's failure
+    /// belongs to and the step, and answers what it found, `None` when it failed, or why to stop.
+    pub fn file_check_by<Stop>(&self, file: SourceFile, run: CheckRun<'_, Stop>) -> Result<Vec<Diagnostic>, Stop> {
+        let mut declarations: Vec<(Declaration, u32)> = Vec::new();
+        run(0, &mut |database| {
+            let starts = database.declarations(file).into_iter();
+            declarations = starts.filter_map(|named| Some((named, database.declaration_start(named)?))).collect();
+            StepFound::default()
+        })?;
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let mut step_run = |at: u32, step: &mut dyn FnMut(&Self) -> StepFound| {
+            diagnostics.extend(run(at, step)?.unwrap_or_default().diagnostics);
+            Ok(())
         };
-        let declarations = self.declarations(file);
-        for &declaration in &declarations {
-            let Some(start) = self.declaration_start(declaration) else { continue };
-            part_check(start, &|| self.declaration_signature(declaration).diagnostics.clone());
-            part_check(start, &|| self.body_check(declaration).diagnostics.clone());
+        for &(declaration, start) in &declarations {
+            step_run(start, &mut |database| {
+                let signature = database.declaration_signature(declaration);
+                signature.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect()
+            })?;
+            step_run(start, &mut |database| {
+                let body = database.body_check(declaration);
+                let found = body.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect();
+                StepFound { diagnostics: found, waits_for: body.waits_for }
+            })?;
         }
-        part_check(0, &|| self.asked(|database| scope_diagnostics(database, file)).to_vec());
-        for &declaration in &declarations {
-            part_check(0, &|| self.duplicate_diagnostic(declaration).into_iter().collect());
+        step_run(0, &mut |database| {
+            let found = database.asked(|database| scope_diagnostics(database, file));
+            found.iter().map(|found| database.diagnostic_moved(found, 0)).collect()
+        })?;
+        // It reads the signatures of every function of the name, so its failure is the file's and not the declaration's.
+        for &(declaration, _) in &declarations {
+            step_run(0, &mut |database| database.duplicate_diagnostic(declaration).into_iter().collect())?;
         }
-        part_check(0, &|| check::directory_diagnostics(self, file));
-        part_check(0, &|| check::scope_path_diagnostics(self, file).into_iter().collect());
+        step_run(0, &mut |database| check::directory_diagnostics(database, file).into_iter().collect())?;
+        step_run(0, &mut |database| check::scope_path_diagnostics(database, file).into_iter().collect())?;
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         // Each name a scope pattern binds reads the statement's own parts, whose one mistake is one error, R-142.
         let mut distinct: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
@@ -1023,7 +1091,7 @@ impl Database {
                 distinct.push(diagnostic);
             }
         }
-        (distinct, unsupported)
+        Ok(distinct)
     }
 
     /// The file's declarations in source order, each followed by the constants of its body.
@@ -1120,6 +1188,12 @@ impl Database {
     pub fn program_set(&mut self, mut files: Vec<SourceFile>, listed: BTreeMap<PathBuf, Vec<PathBuf>>) {
         files.sort_by(|left, right| left.path(self).cmp(right.path(self)));
         if files != self.files() {
+            let mut left = self.files().to_vec();
+            left.retain(|file| !files.contains(file));
+            for file in left {
+                let path = file.path(self).clone();
+                Arc::make_mut(&mut self.files_left).insert(path, file);
+            }
             Program::get(self).set_files(self).with_durability(Durability::HIGH).to(files);
         }
         let known: BTreeMap<PathBuf, SourceDirectory> =
@@ -1213,6 +1287,32 @@ impl Database {
         salsa::Database::trigger_lru_eviction(self);
     }
 
+    /// Runs `read` over this handle, giving why its queries stopped when they unwound instead of answering, so a
+    /// caller outside this file needs no salsa. A panic that is no stop goes on unwinding.
+    pub fn read_catch<Answer>(&self, read: impl FnOnce(&Self) -> Answer) -> Result<Answer, ReadStop> {
+        salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| read(self))).map_err(|cancelled| match cancelled {
+            salsa::Cancelled::Local => ReadStop::Cancelled,
+            salsa::Cancelled::PropagatedPanic => ReadStop::Crashed,
+            _ => ReadStop::Edited,
+        })
+    }
+
+    /// What stops this handle's queries from another thread, and no other handle's.
+    pub fn read_token(&self) -> ReadToken {
+        ReadToken(salsa::Database::cancellation_token(self))
+    }
+
+    /// Begins a revision without a change, so a query that panicked in this one, `panic_is_echo`, runs again and names its
+    /// cause; it stops every other handle's queries as a write does. The memos of what stands are verified and kept.
+    pub fn revision_begin(&mut self) {
+        salsa::Database::synthetic_write(self, Durability::LOW);
+    }
+
+    /// Stops every other handle's queries and waits until those handles are dropped, as a write does.
+    pub fn readers_cancel(&mut self) {
+        salsa::Database::trigger_cancellation(self);
+    }
+
     pub fn declaration_key(&self, declaration: Declaration) -> DeclarationKey<'_> {
         DeclarationKey {
             path: declaration.file(self).path(self),
@@ -1251,6 +1351,12 @@ impl Database {
             .into_iter()
             .map(|(path, text)| {
                 let durability = self.durability(path);
+                if let Some(file) = Arc::make_mut(&mut self.files_left).remove(path) {
+                    if *file.text(self) != text {
+                        file.set_text(self).with_durability(durability).to(text);
+                    }
+                    return file;
+                }
                 SourceFile::builder(path.clone(), text)
                     .path_durability(Durability::HIGH)
                     .text_durability(durability)

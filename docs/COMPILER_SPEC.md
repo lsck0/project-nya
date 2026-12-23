@@ -1950,6 +1950,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `implicit_relations`         | generated type pairs and values | `types.subtype` holding implies `types.converts` holds, and `widen` twice equals `widen` once, the native mirrors from P2, the `std` bodies through the interpreter from P5, R-279, R-401 |
 | `build_loop`                 | generated program, job orders | message order equals canonical order         |
 | `incremental_edit`           | program plus edit script      | incremental equals fresh                     |
+| `language_server`            | a document's text before and after an edit | the session's answers equal a fresh open's, the formatting's edits give `nya format`'s text, never a panic, R-005, R-081 |
 | `fold`                       | chains over random group graphs | equals precedence climbing over the graph  |
 | `hygiene`                    | templates and callers         | alpha-equivalent under renames in the caller |
 | `expansion`                  | generated program written with the templates | runs as its core `switch` and `loop` expansion does: one exit code, output and trap, R-268, R-271, R-275 |

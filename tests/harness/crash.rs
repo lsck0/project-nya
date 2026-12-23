@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harness::crash::{Crash, CrashContext, catch, hook_install, panic_resume};
+use harness::crash::{Crash, CrashContext, CrashesReported, catch, catch_once, hook_install, panic_resume};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
@@ -202,6 +202,27 @@ fn panic_writes_report_named_by_its_hash() {
     assert_eq!(events[1]["text"], "the last words");
     assert_eq!(events[1]["level"], "warn");
     assert_eq!(events[2]["arguments"], serde_json::json!([3, 4]));
+}
+
+/// A session that meets one panic again reports it once, and another one of its own.
+#[test]
+fn a_panic_met_again_has_one_report() {
+    hook_install();
+    let (platform, files) = platform_with_memory_files();
+    let reported = CrashesReported::default();
+    let crash = |text: &str| {
+        // The events of a session differ at each panic, and so would the reports.
+        let work = AssertUnwindSafe(|| panic!("{text}"));
+        match catch_once::<(), _>(&context(), &platform, &reported, work) {
+            Err(Crash::Internal { message, report }) => (message, report),
+            other => panic!("the work panics: {other:?}"),
+        }
+    };
+    let first = crash("one");
+    assert_eq!(crash("one"), first);
+    let second = crash("two");
+    assert_ne!(second.1, first.1);
+    assert_eq!(files.files.lock().unwrap().len(), 2);
 }
 
 #[test]

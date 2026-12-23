@@ -131,6 +131,34 @@ which `r122_limit_is_no_name_anywhere` needs. The parser differential reads a fi
 a number token as accepted by both, except at a `.` that misses its digit, `5.`, `.5` or `5. and y`, whose nodes are
 error nodes and where the grammar still reads `5. and` as a member.
 
+The first `nya lsp`, P2's item begun early, landed on 2026-12-23 from `wip/p2-lsp`: `crates/lsp` with documents as
+overlay files, diagnostics of open files and what they import, cancelled by the next edit, formatting, document symbols
+and code actions, the `[stage.language_server]` row, the `language_server` fuzz target and `crates/fuzz/src/session.rs`,
+the scripted client its tests share. Open of R-005: hover, completion, definition, references, rename and semantic
+tokens, none advertised, with `crates/cli/src/queries.rs`'s requests, R-351. A panic while a load runs on the server's
+thread ends that program alone; a load itself is not cancelled by the next edit, and it may run an open file's queued
+check or a request while it waits for its own jobs. The dump shows a file's symbols and not the server's own state, its
+documents, programs and missing imports, which the log names alone, `lsp.program` and `lsp.program_files`. Of two open
+files that import each other, the one opened first is the root of their program, so what the server shows of a program
+can depend on the order of opening. Once `Database::precedence_hold` is on master, `Program::load` and `Program::follow`
+of `crates/lsp/src/language_server.rs` call it between the load and the first check, with a test that counts the memos
+one body edit visits in the server: without it every body edit visits all files again, correct but slow.
+`r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check`, P4, stays open until `std/` checks without
+`not supported yet`. That is no fault of the server: it shows the error at its declaration, where `nya check` writes it
+to standard error, R-336. The diagnostics with a code are equal, which
+`every_file_of_a_program_is_published_as_nya_check_reports_it` in `tests/lsp/language_server.rs` holds.
+The time from an edit of an import to its diagnostics on the 1M-line corpus, R-312, was not measured since
+`Loaded::refresh` asks for each held file whether it still stands on disk; it needs the machine without other load.
+
+The designer on what the server owes next, 2026-12-23: "Important for me also inlay type hints. As well as hovers. Auto
+import, auto completion, and things like that. From LSP." The same day the designer moved full completion and auto import
+from P5 to P2; completion inside macro arguments stays in P5. `wip/p2-lsp-features` holds the requirements, the Plan rows
+and their Decisions entries, and the code of inlay hints, hover, completion with auto import and signature help. Rename
+and semantic tokens, R-005, are not built. What a rename has to know: `query::references` also finds the places where an
+alias stands for its target, whose text is the alias's name and has to stay; a rename whose uses the checker cannot all
+reach, or whose new name is taken there, has to be refused with the reason. A semantic token is wanted for a use of an
+operator whose declaration has a body, and for nothing the grammar already colours.
+
 ## Next
 
 - From the twenty and the ten decisions of 2026-12-23, for whoever writes the code: the golden cases their entries name
@@ -981,7 +1009,10 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   watch` criterion; (c) the language server lowers each edited body to hash its IR, the Live invariants' IR hashes,
   which the measured "an LSP open lowering every body, 35% more work" argues against. Recommended: (a), keeping both
   texts' intent. P2's gate counts `body_check` and `declaration_signature` meanwhile, and `function_code` only as 0
-  after an inserted line, true under every option.
+  after an inserted line, true under every option. Since 2026-12-23 `nya check` also reports from the lowered code,
+  `N0026` and `not supported yet: P<n>`, and R-081 wants the server's diagnostics equal: under (a) and (b) those errors
+  show in `nya check` alone and R-081 has to say so; under (c) the server shows them, at that cost. `nya lsp` lowers
+  nothing until this is decided.
 - The memory budget table's surface. R-003 reports the type pool's and every interned kind's count and bytes in the
   memory budget table, COMPILER_SPEC, Speed and memory budgets, but no spec names where that table is printed: a
   `-compiler_dump` stage, trace counters, or `cargo xtask bench`. Options: (a) trace counters `intern.<kind>.count` and
@@ -1609,6 +1640,9 @@ alike; PROJECT_SPEC, Decisions.
 `names`. R-340, R-351 and R-141 stay unticked: the gate tests of the first three kinds and of R-351 need the checker's
 P1b and P2 forms (`mut`, `if`, `.{}`), R-141's a certain edit for a missing `;` and a misspelt name, and `nya query
 compiler-stats` the per-query counters.
+
+2026-12-23: landed `wip/p2-lsp`: the first `nya lsp`, checked headless in Neovim through `editors/nvim`: a missing
+`;` shown, its code action applied, the diagnostic gone; PROJECT_SPEC, Decisions, "the first language server".
 
 2026-12-23: landed `nya format` from `wip/p1a-format-command`: `crates/cli/src/format_command.rs`, in place, `+check`,
 directories and `-`; `FileSystem::replace` and standard input in `sim.rs`; the golden runner feeding `stdin:`;

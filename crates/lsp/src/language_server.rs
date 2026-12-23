@@ -1,0 +1,2197 @@
+//! The language server, R-005, COMPILER_SPEC, LSP and the tool surface: diagnostics of the open files and of what they
+//! import, formatting, document symbols and the edits of a diagnostic as code actions, R-141, over the database `nya
+//! check` reads, so both report the same, R-081.
+//!
+//! The server holds one `Program` per open file that no other open file's program reaches: what `nya check` on that
+//! file loads, with the open documents' texts over the files on disk. A message is handled on one thread, which alone
+//! writes the databases, and gives back jobs, each a reader over a database clone of its own: the checks that publish
+//! diagnostics, and the requests. A write unwinds the readers of the revision before it, `ReadStop::Edited`, and
+//! `$/cancelRequest` one reader. An edit writes the changed text alone; the program's imports are followed again over
+//! the same database only when a file names others, when one that an import names appeared, or when one it held went.
+//!
+//! Something a later phase brings, `harness::not_supported`, is one error where the server met it, and a panic one
+//! error naming its crash report, so an open file never ends the session.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, BufRead, Read as _};
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use frontend::database::{Database, FileSummary, ReadStop, ReadToken, SourceFile, SourceText};
+use frontend::diagnostic::{self, Applicability, Diagnostic, FileId, Severity};
+use frontend::format::tree_format;
+use frontend::loader::{self, ImportPath, Layout, Loaded};
+use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
+use harness::crash::{self, Crash, CrashContext, CrashesReported};
+use harness::jobs::{Executor, Job, Spawner};
+use harness::log::Level;
+use harness::sim::{FileSystem, Platform};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_types::{
+    ClientCapabilities, CodeAction, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
+    DiagnosticRelatedInformation, DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
+    DocumentSymbol, DocumentSymbolResponse, Location, NumberOrString, OneOf, PublishDiagnosticsParams, SaveOptions,
+    ServerCapabilities, SymbolInformation, SymbolKind, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit, notification, request,
+};
+use serde_json::{Map, Value, json};
+
+use crate::document::{Document, Documents, Encoding, Lines, Overlay, path_uri, uri_path};
+
+const EXIT_SUCCESS: u8 = 0;
+/// How often a read that another job's crash ended is asked again.
+const READS_MAX: usize = 8;
+const ECHO_MESSAGE: &str = "not checked: something it uses could not be checked";
+/// `exit` or the input's end before `shutdown`, as the protocol asks.
+const EXIT_WITHOUT_SHUTDOWN: u8 = 1;
+const EXIT_INTERNAL: u8 = 4;
+
+/// The id of the one request the server sends, which registers its file watcher.
+const WATCH_REGISTRATION_ID: &str = "nya/watch";
+const WATCH_GLOB: &str = "**/*.nl";
+/// The `source` of every diagnostic, which an editor shows beside its code.
+const DIAGNOSTIC_SOURCE: &str = "nya";
+/// The most characters of a source text a code action's title quotes.
+const TITLE_TEXT_CHARACTERS_MAX: usize = 40;
+
+fn lock<Held>(mutex: &Mutex<Held>) -> MutexGuard<'_, Held> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// ----------------------------------------------------------------------------------------------------------- frames
+
+/// The largest message the server takes. A document past it is no source a person edits, and a length past it no
+/// frame's.
+const FRAME_BYTES_MAX: u64 = 256 << 20;
+/// The longest line of a frame's header; the protocol's two are under a hundred bytes.
+const HEADER_LINE_BYTES_MAX: u64 = 4096;
+const LENGTH_HEADER: &str = "content-length";
+
+/// What `frame_read` found.
+#[derive(Debug)]
+pub enum Frame {
+    Message(Message),
+    /// A whole frame whose content is no message, with the frame that answers it; the next one can still be read.
+    Refused(Vec<u8>),
+    /// The input's end.
+    End,
+}
+
+/// Reads one frame of the protocol. `lsp_server::Message::read` allocates whatever length the header names and ends
+/// the session at a content that is no message; this reads what is there, up to `FRAME_BYTES_MAX`, and answers such a
+/// content, COMPILER_SPEC, LSP and the tool surface. An error is a header after which no next frame can be found.
+pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
+    let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+    let mut length = None;
+    let mut started = false;
+    loop {
+        let mut line = Vec::new();
+        input.take(HEADER_LINE_BYTES_MAX).read_until(b'\n', &mut line)?;
+        if line.is_empty() && !started {
+            return Ok(Frame::End);
+        }
+        started = true;
+        let Some(line) = line.strip_suffix(b"\n") else {
+            return Err(invalid("a header line does not end".to_owned()));
+        };
+        let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned();
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(invalid(format!("`{line}` is no header")));
+        };
+        if name.trim().eq_ignore_ascii_case(LENGTH_HEADER) {
+            let read = value.trim().parse::<u64>().ok().filter(|&length| length <= FRAME_BYTES_MAX);
+            let Some(read) = read else {
+                return Err(invalid(format!("`{}` is no length up to {FRAME_BYTES_MAX} bytes", value.trim())));
+            };
+            length = Some(read);
+        }
+    }
+    let Some(length) = length else { return Err(invalid("a header without `Content-Length`".to_owned())) };
+    let mut content = Vec::new();
+    input.take(length).read_to_end(&mut content)?;
+    if (content.len() as u64) < length {
+        return Err(invalid(format!("the input ends after {} of {length} bytes", content.len())));
+    }
+    Ok(match serde_json::from_slice(&content) {
+        Ok(message) => Frame::Message(message),
+        Err(error) => {
+            let (code, id) = match serde_json::from_slice::<Value>(&content) {
+                Ok(parsed) => (ErrorCode::InvalidRequest, parsed.get("id").cloned()),
+                Err(_) => (ErrorCode::ParseError, None),
+            };
+            let id = id.filter(|id| id.is_string() || id.is_number()).unwrap_or(Value::Null);
+            Frame::Refused(frame_refusal(&id, code, &error.to_string()))
+        }
+    })
+}
+
+/// The error answer to a content that is no message, under its id, or the id `null` JSON-RPC asks for where none can be
+/// read, which `lsp_server::Response` has no form for.
+fn frame_refusal(id: &Value, code: ErrorCode, message: &str) -> Vec<u8> {
+    let error = json!({ "code": code as i32, "message": message });
+    let content = json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string();
+    format!("Content-Length: {}\r\n\r\n{content}", content.len()).into_bytes()
+}
+
+// ---------------------------------------------------------------------------------------------------------- serving
+
+/// What the driver gives the server.
+pub struct Settings {
+    /// The `std/` of the checkout the executable was built from, for `loader::std_directory`.
+    pub std_checkout: PathBuf,
+    /// What a crash report records.
+    pub context: CrashContext,
+    /// `nya version`'s commit, the server's version in its answer to `initialize`.
+    pub version: String,
+}
+
+/// Serves one client over `connection` until it sends `exit` or closes its end, and returns the exit code. On an
+/// executor of one thread each message's jobs end before the next message is read, so a seeded session replays; on
+/// more, the loop is the run's root job and the jobs run beside it.
+pub fn serve(connection: Connection, platform: &Platform, executor: &Arc<dyn Executor>, settings: Settings) -> u8 {
+    let connection = Arc::new(connection);
+    let mut server = LanguageServer::new(connection.clone(), platform, executor.clone(), settings);
+    if executor.thread_count() == 1 {
+        while !server.ended()
+            && let Ok(message) = connection.receiver.recv()
+        {
+            let jobs = server.handle(message);
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+        }
+        return server.finish();
+    }
+    let code = Arc::new(AtomicU8::new(EXIT_INTERNAL));
+    let ended = code.clone();
+    executor.run(Box::new(move |spawner| {
+        while !server.ended()
+            && let Ok(message) = connection.receiver.recv()
+        {
+            server.handle(message).into_iter().for_each(|job| spawner.spawn(job));
+        }
+        ended.store(server.finish(), Ordering::Release);
+    }));
+    code.load(Ordering::Acquire)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    /// Before `initialize`.
+    Started,
+    Running,
+    /// After `shutdown`.
+    ShutDown,
+    /// After `exit`, with whether `shutdown` came before it.
+    Exited {
+        shut_down: bool,
+    },
+}
+
+/// What the client's capabilities ask of the answers.
+#[derive(Clone, Copy, Debug)]
+struct Client {
+    encoding: Encoding,
+    related_information: bool,
+    hierarchical_symbols: bool,
+    watch_registration: bool,
+}
+
+impl Client {
+    fn new(capabilities: &ClientCapabilities) -> Self {
+        let text_document = capabilities.text_document.as_ref();
+        let encodings = capabilities.general.as_ref().and_then(|general| general.position_encodings.as_deref());
+        let publish = text_document.and_then(|text_document| text_document.publish_diagnostics.as_ref());
+        let symbols = text_document.and_then(|text_document| text_document.document_symbol.as_ref());
+        let watched = capabilities.workspace.as_ref().and_then(|workspace| workspace.did_change_watched_files);
+        Self {
+            encoding: Encoding::negotiate(encodings),
+            related_information: publish.and_then(|publish| publish.related_information).unwrap_or(false),
+            hierarchical_symbols: symbols
+                .and_then(|symbols| symbols.hierarchical_document_symbol_support)
+                .unwrap_or(false),
+            watch_registration: watched.and_then(|watched| watched.dynamic_registration).unwrap_or(false),
+        }
+    }
+}
+
+/// A file whose diagnostics the server gives, from the check started last until no program holds it.
+struct Checked {
+    uri: Uri,
+    /// The root of the program that checks it.
+    root: PathBuf,
+    /// The check that may publish it; an earlier one is outdated.
+    generation: u64,
+    /// Whether the client shows diagnostics of it.
+    shown: bool,
+}
+
+/// What the server's thread and its jobs share.
+struct Shared {
+    platform: Platform,
+    context: CrashContext,
+    /// Every check of a text that makes the compiler panic meets the panic: one report, not one a keystroke.
+    crashes: CrashesReported,
+    connection: Arc<Connection>,
+    /// By path; the server's thread alone adds, replaces and removes entries, a job marks its own `shown`.
+    checked: Mutex<BTreeMap<PathBuf, Checked>>,
+    /// The running requests, for `$/cancelRequest`.
+    requests: Mutex<BTreeMap<RequestId, ReadToken>>,
+}
+
+/// Why a job gives no answer.
+enum Stop {
+    /// `$/cancelRequest` reached it.
+    Cancelled,
+    /// A newer edit ended its revision.
+    Edited,
+    /// It met something a later phase brings, or panicked.
+    Failed(String),
+}
+
+impl Shared {
+    /// Runs `work` in the crash funnel, COMPILER_SPEC, The crash funnel.
+    fn catch<Answer>(&self, work: impl FnOnce() -> Answer) -> Result<Answer, Stop> {
+        crash::catch_once(&self.context, &self.platform, &self.crashes, AssertUnwindSafe(work)).map_err(|crash| {
+            Stop::Failed(match crash {
+                Crash::NotSupported(phase) => format!("not supported yet: {phase}"),
+                Crash::Internal { message, report } => {
+                    harness::log!(Level::Error, "lsp.crash", text = &message);
+                    format!("internal error: {message}, the crash report: {}", report.display())
+                }
+            })
+        })
+    }
+
+    /// `catch` for a whole job, which has its own reasons to stop.
+    fn catch_job<Answer>(&self, work: impl FnOnce() -> Result<Answer, Stop>) -> Result<Answer, Stop> {
+        self.catch(work).and_then(|answer| answer)
+    }
+
+    /// Runs `read` over a database clone in the crash funnel. One that waited on a query another job crashed in runs it
+    /// again and meets the crash itself; one that meets only the echo of a crash, `ReadStop::Crashed`, each time ends as
+    /// failed, its crash being reported where it was met first.
+    fn read<Answer>(&self, database: &Database, mut read: impl FnMut(&Database) -> Answer) -> Result<Answer, Stop> {
+        for _ in 0..READS_MAX {
+            match self.catch(|| database.read_catch(&mut read))? {
+                Ok(answer) => return Ok(answer),
+                Err(ReadStop::Cancelled) => return Err(Stop::Cancelled),
+                Err(ReadStop::Edited) => return Err(Stop::Edited),
+                Err(ReadStop::Crashed) => {}
+            }
+        }
+        Err(Stop::Failed(ECHO_MESSAGE.to_owned()))
+    }
+
+    /// Sends a message; a client that closed its end reads no more.
+    fn send(&self, message: Message) {
+        let _sent = self.connection.sender.send(message);
+    }
+
+    fn respond(&self, id: RequestId, answer: Result<Value, (ErrorCode, String)>) {
+        let response = match answer {
+            Ok(value) => Response::new_ok(id, value),
+            Err((code, message)) => Response::new_err(id, code as i32, message),
+        };
+        self.send(response.into());
+    }
+
+    /// Publishes a file's diagnostics as the check `generation` found them, unless a later check of it started or no
+    /// program holds it any more: an open document's always, with its version, another file's only while it has some
+    /// or the client still shows some.
+    fn publish(&self, target: &Target, generation: u64, diagnostics: Vec<lsp_types::Diagnostic>) {
+        let mut checked = lock(&self.checked);
+        let Some(file) = checked.get_mut(&target.path).filter(|file| file.generation == generation) else { return };
+        if target.version.is_some() || !diagnostics.is_empty() || file.shown {
+            file.shown = !diagnostics.is_empty();
+            self.publish_send(target.uri.clone(), target.version, diagnostics);
+        }
+    }
+
+    fn publish_send(&self, uri: Uri, version: Option<i32>, diagnostics: Vec<lsp_types::Diagnostic>) {
+        harness::counter!("lsp.publishes", 1);
+        harness::counter!("lsp.diagnostics", diagnostics.len() as u64);
+        let params = PublishDiagnosticsParams { uri, diagnostics, version };
+        self.send(Notification::new("textDocument/publishDiagnostics".to_owned(), params).into());
+    }
+}
+
+/// A file whose diagnostics a check publishes; the version is an open document's.
+#[derive(Clone)]
+struct Target {
+    path: PathBuf,
+    uri: Uri,
+    version: Option<i32>,
+}
+
+const _: () = assert!(size_of::<Target>() == 104);
+
+/// A check on its way through its files, each a job of its own that spawns the next one's, so what the client asks
+/// for waits for one file and not for a program.
+struct Check {
+    shared: Arc<Shared>,
+    client: Client,
+    generation: u64,
+    reader: Reader,
+    targets: std::vec::IntoIter<Target>,
+}
+
+const _: () = assert!(size_of::<Check>() == 240);
+
+impl Check {
+    /// Publishes the next target's diagnostics, and goes on in the background, until an edit ends its revision. A
+    /// file whose check crashed publishes the crash.
+    fn step(mut self, spawner: &Spawner) {
+        let _span = harness::probe!("lsp.check");
+        let Some(target) = self.targets.next() else { return };
+        let found = self.shared.catch_job(|| {
+            let report = self.reader.report(&self.shared, &target.path)?;
+            Ok(report.published(&target.uri, self.client))
+        });
+        let diagnostics = match found {
+            Ok(diagnostics) => diagnostics,
+            Err(Stop::Failed(message)) => vec![failure_published(lsp_types::Range::default(), message)],
+            Err(Stop::Cancelled | Stop::Edited) => {
+                harness::log!(Level::Debug, "lsp.check_cancelled", self.generation, 0);
+                return;
+            }
+        };
+        self.shared.publish(&target, self.generation, diagnostics);
+        if self.targets.len() > 0 {
+            spawner.spawn_background(Box::new(move |spawner| self.step(spawner)));
+        }
+    }
+}
+
+/// One server's state, on the thread that handles its messages.
+struct LanguageServer {
+    shared: Arc<Shared>,
+    executor: Arc<dyn Executor>,
+    std: PathBuf,
+    version: String,
+    phase: Phase,
+    client: Client,
+    documents: Documents,
+    /// By root, the order in which a file takes its diagnostics from the first program that holds it.
+    programs: BTreeMap<PathBuf, Program>,
+    /// Counts the messages that started checks, so a later check's publish is never followed by an earlier one's.
+    generation: u64,
+}
+
+impl LanguageServer {
+    fn new(connection: Arc<Connection>, platform: &Platform, executor: Arc<dyn Executor>, settings: Settings) -> Self {
+        Self {
+            std: loader::std_directory(platform, &settings.std_checkout),
+            shared: Arc::new(Shared {
+                platform: platform.clone(),
+                context: settings.context,
+                crashes: CrashesReported::default(),
+                connection,
+                checked: Mutex::default(),
+                requests: Mutex::default(),
+            }),
+            executor,
+            version: settings.version,
+            phase: Phase::Started,
+            client: Client::new(&ClientCapabilities::default()),
+            documents: Documents::new(),
+            programs: BTreeMap::new(),
+            generation: 0,
+        }
+    }
+
+    fn ended(&self) -> bool {
+        matches!(self.phase, Phase::Exited { .. })
+    }
+
+    /// Stops every job and gives the exit code: a client that initialized the server shuts it down before it leaves.
+    fn finish(&mut self) -> u8 {
+        for program in self.programs.values_mut() {
+            program.close();
+        }
+        self.programs.clear();
+        match self.phase {
+            Phase::Started | Phase::ShutDown | Phase::Exited { shut_down: true } => EXIT_SUCCESS,
+            Phase::Running | Phase::Exited { shut_down: false } => EXIT_WITHOUT_SHUTDOWN,
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------- messages
+
+    /// Handles one message and returns the jobs it starts. A panic ends the message, never the server.
+    fn handle(&mut self, message: Message) -> Vec<Job> {
+        let _span = harness::probe!("lsp.message");
+        harness::counter!("lsp.messages", 1);
+        let shared = self.shared.clone();
+        match message {
+            Message::Request(request) => {
+                harness::log!(Level::Debug, "lsp.message", text = &request.method);
+                let id = request.id.clone();
+                shared.catch(|| self.request(request)).unwrap_or_else(|stop| {
+                    shared.respond(id, Err(stop_error(stop)));
+                    Vec::new()
+                })
+            }
+            Message::Notification(notification) => {
+                harness::log!(Level::Debug, "lsp.message", text = &notification.method);
+                shared.catch(|| self.notification(notification)).unwrap_or_default()
+            }
+            // The one request the server sends registers its watcher: a client that refuses it reports no change on
+            // disk, so its saves stand for them again.
+            Message::Response(response) => {
+                if let Err(error) = &response.response_result {
+                    harness::log!(Level::Warn, "lsp.watch_refused", text = &error.message);
+                    self.client.watch_registration = false;
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    fn request(&mut self, request: Request) -> Vec<Job> {
+        let Request { id, method, params } = request;
+        let refused = match (self.phase, method.as_str()) {
+            (Phase::Started, "initialize") => None,
+            (Phase::Started, _) => Some((ErrorCode::ServerNotInitialized, "`initialize` comes first".to_owned())),
+            (Phase::Running, "initialize") => Some((ErrorCode::InvalidRequest, "initialized already".to_owned())),
+            (Phase::Running, _) => None,
+            _ => Some((ErrorCode::InvalidRequest, "the server is shut down".to_owned())),
+        };
+        if let Some(error) = refused {
+            self.shared.respond(id, Err(error));
+            return Vec::new();
+        }
+        let started = match method.as_str() {
+            "initialize" => self.initialize(params).map(|answer| {
+                self.shared.respond(id.clone(), Ok(answer));
+                None
+            }),
+            "shutdown" => {
+                self.phase = Phase::ShutDown;
+                self.shared.respond(id.clone(), Ok(Value::Null));
+                Ok(None)
+            }
+            "textDocument/formatting" => self.formatting(id.clone(), params).map(Some),
+            "textDocument/documentSymbol" => self.document_symbols(id.clone(), params).map(Some),
+            "textDocument/codeAction" => self.code_actions(id.clone(), params).map(Some),
+            _ => Err((ErrorCode::MethodNotFound, format!("`{method}` is no request this server answers"))),
+        };
+        match started {
+            Ok(job) => job.into_iter().collect(),
+            Err(error) => {
+                self.shared.respond(id, Err(error));
+                Vec::new()
+            }
+        }
+    }
+
+    fn initialize(&mut self, params: Value) -> Result<Value, (ErrorCode, String)> {
+        let params = request_params::<request::Initialize>(params)?;
+        self.client = Client::new(&params.capabilities);
+        self.phase = Phase::Running;
+        let capabilities = ServerCapabilities {
+            position_encoding: Some(self.client.encoding.kind()),
+            text_document_sync: Some(TextDocumentSyncCapability::Options(TextDocumentSyncOptions {
+                open_close: Some(true),
+                change: Some(TextDocumentSyncKind::INCREMENTAL),
+                save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions { include_text: Some(false) })),
+                ..TextDocumentSyncOptions::default()
+            })),
+            document_formatting_provider: Some(OneOf::Left(true)),
+            document_symbol_provider: Some(OneOf::Left(true)),
+            code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+                code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                ..CodeActionOptions::default()
+            })),
+            ..ServerCapabilities::default()
+        };
+        Ok(json!({ "capabilities": capabilities, "serverInfo": { "name": "nya", "version": self.version } }))
+    }
+
+    /// A notification whose parameters do not parse is logged and dropped, since it has no answer.
+    fn notification(&mut self, notification: Notification) -> Vec<Job> {
+        let Notification { method, params } = notification;
+        if method == "exit" {
+            self.phase = Phase::Exited { shut_down: self.phase == Phase::ShutDown };
+            return Vec::new();
+        }
+        if self.phase != Phase::Running {
+            return Vec::new();
+        }
+        let changed = match method.as_str() {
+            "initialized" => {
+                self.watch_register();
+                Ok(BTreeSet::new())
+            }
+            "$/cancelRequest" => notification_params::<notification::Cancel>(params).map(|params| {
+                let id = match params.id {
+                    NumberOrString::Number(number) => RequestId::from(number),
+                    NumberOrString::String(text) => RequestId::from(text),
+                };
+                if let Some(token) = lock(&self.shared.requests).get(&id) {
+                    token.cancel();
+                }
+                BTreeSet::new()
+            }),
+            "textDocument/didOpen" => notification_params::<notification::DidOpenTextDocument>(params)
+                .map(|params| self.document_open(params)),
+            "textDocument/didChange" => notification_params::<notification::DidChangeTextDocument>(params)
+                .map(|params| self.document_change(params)),
+            "textDocument/didClose" => {
+                notification_params::<notification::DidCloseTextDocument>(params).map(|params| {
+                    let path = uri_path(&params.text_document.uri);
+                    path.filter(|path| self.documents.remove(path).is_some()).into_iter().collect()
+                })
+            }
+            // A client that watches no files says so by its saves alone, so each of them looks at every file on disk.
+            "textDocument/didSave" if !self.client.watch_registration => Ok(self.files_on_disk()),
+            "workspace/didChangeWatchedFiles" => notification_params::<notification::DidChangeWatchedFiles>(params)
+                .map(|params| {
+                    let paths = params.changes.iter().filter_map(|change| uri_path(&change.uri));
+                    paths.filter(|path| !self.documents.contains_key(path)).collect()
+                }),
+            _ => Ok(BTreeSet::new()),
+        };
+        match changed {
+            Ok(changed) if changed.is_empty() => Vec::new(),
+            Ok(changed) => {
+                let updated = self.programs_update(&changed);
+                self.checks_start(&updated)
+            }
+            Err((_, message)) => {
+                harness::log!(Level::Warn, "lsp.notification_refused", text = &format!("{method}: {message}"));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Asks a client that can to report changes of the project's files on disk.
+    fn watch_register(&self) {
+        if !self.client.watch_registration {
+            return;
+        }
+        let registration = json!({
+            "id": WATCH_REGISTRATION_ID,
+            "method": "workspace/didChangeWatchedFiles",
+            "registerOptions": { "watchers": [{ "globPattern": WATCH_GLOB }] },
+        });
+        let params = json!({ "registrations": [registration] });
+        let id = RequestId::from(WATCH_REGISTRATION_ID.to_owned());
+        self.shared.send(Request::new(id, "client/registerCapability".to_owned(), params).into());
+    }
+
+    // --------------------------------------------------------------------------------------------------- documents
+
+    /// Each returns the paths whose text changed, for `programs_update`.
+    fn document_open(&mut self, params: DidOpenTextDocumentParams) -> BTreeSet<PathBuf> {
+        let document = params.text_document;
+        let Some(path) = uri_path(&document.uri) else {
+            harness::log!(Level::Warn, "lsp.document_without_path", text = document.uri.as_str());
+            return BTreeSet::new();
+        };
+        harness::counter!("lsp.bytes", document.text.len() as u64);
+        self.documents.insert(path.clone(), Document::new(document.uri, document.version, document.text));
+        BTreeSet::from([path])
+    }
+
+    fn document_change(&mut self, params: DidChangeTextDocumentParams) -> BTreeSet<PathBuf> {
+        let open = uri_path(&params.text_document.uri)
+            .and_then(|path| self.documents.get_mut(&path).map(|document| (path, document)));
+        let Some((path, document)) = open else {
+            harness::log!(Level::Warn, "lsp.document_not_open", text = params.text_document.uri.as_str());
+            return BTreeSet::new();
+        };
+        let bytes: usize = params.content_changes.iter().map(|change| change.text.len()).sum();
+        harness::counter!("lsp.bytes", bytes as u64);
+        document.change(params.text_document.version, params.content_changes, self.client.encoding);
+        BTreeSet::from([path])
+    }
+
+    /// Every file a program read from disk, or would read there now; a program that failed to load missed files it does
+    /// not know, so its root stands for them.
+    fn files_on_disk(&self) -> BTreeSet<PathBuf> {
+        let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
+        for program in self.programs.values() {
+            let on_disk = |path: &PathBuf| !self.documents.contains_key(path);
+            paths.extend(program.paths(self.shared.platform.files.as_ref()).into_iter().filter(on_disk));
+            paths.extend(program.failure.is_some().then(|| program.root.clone()));
+        }
+        paths
+    }
+
+    // ---------------------------------------------------------------------------------------------------- programs
+
+    /// Brings the programs to the documents and the files on disk after `changed` changed: each program takes its
+    /// changed files and follows its imports, a program whose root closed ends, an open file no program holds loads its
+    /// own, and a program whose open files others hold ends, so opening an importer takes its imports over. Returns the
+    /// roots of the programs that changed or whose open documents did.
+    fn programs_update(&mut self, changed: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+        let _span = harness::probe!("lsp.update");
+        let files = Arc::new(Overlay::new(self.shared.platform.files.clone(), &self.documents));
+        let platform = Platform { files, ..self.shared.platform.clone() };
+        let mut updated = BTreeSet::new();
+        for (root, mut program) in std::mem::take(&mut self.programs) {
+            if !self.documents.contains_key(&root) {
+                program.close();
+                continue;
+            }
+            if program.changed_by(changed) {
+                let edited = program.edit(&self.shared, &platform, self.executor.as_ref(), changed);
+                // A document's version is published whether its text changed or not.
+                let has_new_version =
+                    changed.iter().any(|path| self.documents.contains_key(path) && program.holds(path));
+                if has_new_version && !edited {
+                    // What failed in this revision would name no cause again.
+                    program.loaded.database.revision_begin();
+                }
+                if edited || has_new_version {
+                    updated.insert(root.clone());
+                }
+            }
+            self.programs.insert(root, program);
+        }
+        let open: Vec<PathBuf> = self.documents.keys().cloned().collect();
+        for path in &open {
+            if !self.programs.values().any(|program| program.holds(path)) {
+                let program = Program::load(&self.shared, &platform, self.executor.as_ref(), &self.std, path);
+                self.programs.insert(path.clone(), program);
+                updated.insert(path.clone());
+            }
+        }
+        let roots: Vec<PathBuf> = self.programs.keys().rev().cloned().collect();
+        for root in roots {
+            let held_elsewhere =
+                |path: &PathBuf| self.programs.iter().any(|(other, program)| *other != root && program.holds(path));
+            let superseded = self
+                .programs
+                .get(&root)
+                .is_some_and(|program| open.iter().filter(|path| program.holds(path)).all(held_elsewhere));
+            if superseded && let Some(mut program) = self.programs.remove(&root) {
+                program.close();
+            }
+        }
+        updated
+    }
+
+    /// Starts the checks an update asks for: a job for each open document, and in the background, COMPILER_SPEC, LSP
+    /// and the tool surface, each program's other files, spread over as many checks as threads: those of the `updated`
+    /// programs and the files another program checked before. A file two programs hold is the first
+    /// one's. What the client shows of a file no program holds any more is cleared.
+    fn checks_start(&mut self, updated: &BTreeSet<PathBuf>) -> Vec<Job> {
+        self.generation += 1;
+        let shared = self.shared.clone();
+        let mut checked = lock(&shared.checked);
+        let mut before = std::mem::take(&mut *checked);
+        let mut jobs: Vec<Job> = Vec::new();
+        let mut background: Vec<Check> = Vec::new();
+        for (root, program) in &self.programs {
+            let mut imported = Vec::new();
+            for path in program.files() {
+                if checked.contains_key(&path) {
+                    continue;
+                }
+                let earlier = before.remove(&path);
+                if let Some(file) = &earlier
+                    && file.root == *root
+                    && !updated.contains(root)
+                {
+                    checked.extend(earlier.map(|file| (path, file)));
+                    continue;
+                }
+                let document = self.documents.get(&path);
+                let Some(uri) = document.map(|document| document.uri.clone()).or_else(|| path_uri(&path)) else {
+                    continue;
+                };
+                let shown = earlier.as_ref().is_some_and(|file| file.shown && file.uri == uri);
+                // A client may show what it was sent under the URI it spelled itself, which is not `path_uri`'s.
+                if let Some(file) = earlier.filter(|file| file.shown && file.uri != uri) {
+                    shared.publish_send(file.uri, None, Vec::new());
+                }
+                let file = Checked { uri: uri.clone(), root: root.clone(), generation: self.generation, shown };
+                checked.insert(path.clone(), file);
+                match document {
+                    Some(document) => {
+                        let target = Target { path, uri, version: Some(document.version) };
+                        let check = self.check(program, vec![target]);
+                        jobs.push(Box::new(move |spawner| check.step(spawner)));
+                    }
+                    None => imported.push(Target { path, uri, version: None }),
+                }
+            }
+            let mut spread: Vec<Vec<Target>> = Vec::new();
+            spread.resize_with(self.executor.thread_count().min(imported.len()), Vec::new);
+            let count = spread.len();
+            for (index, target) in imported.into_iter().enumerate() {
+                spread[index % count].push(target);
+            }
+            background.extend(spread.into_iter().map(|targets| self.check(program, targets)));
+        }
+        for file in before.into_values().filter(|file| file.shown) {
+            shared.publish_send(file.uri, None, Vec::new());
+        }
+        if !background.is_empty() {
+            jobs.push(Box::new(move |spawner| {
+                for check in background {
+                    spawner.spawn_background(Box::new(move |spawner| check.step(spawner)));
+                }
+            }));
+        }
+        jobs
+    }
+
+    /// The check of `targets` over `program`.
+    fn check(&self, program: &Program, targets: Vec<Target>) -> Check {
+        Check {
+            shared: self.shared.clone(),
+            client: self.client,
+            generation: self.generation,
+            reader: program.reader(),
+            targets: targets.into_iter(),
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------- requests
+
+    /// The open document a request names, and the reader of the first program that holds it.
+    fn document_reader(&self, uri: &Uri) -> Result<(PathBuf, Reader), (ErrorCode, String)> {
+        uri_path(uri)
+            .filter(|path| self.documents.contains_key(path))
+            .and_then(|path| {
+                let program = self.programs.values().find(|program| program.holds(&path))?;
+                Some((path, program.reader()))
+            })
+            .ok_or_else(|| (ErrorCode::InvalidParams, format!("`{}` is not open", uri.as_str())))
+    }
+
+    /// The job that answers one request over `reader`, cancelled by `$/cancelRequest` and by the next edit.
+    fn request_job<Answer>(&self, id: RequestId, reader: Reader, answer: Answer) -> Job
+    where
+        Answer: FnOnce(&Shared, &Reader) -> Result<Value, Stop> + Send + 'static,
+    {
+        let shared = self.shared.clone();
+        if let Reader::Loaded(loaded) = &reader {
+            lock(&shared.requests).insert(id.clone(), loaded.database.read_token());
+        }
+        Box::new(move |_| {
+            let _span = harness::probe!("lsp.request");
+            let answer = shared.catch_job(|| answer(&shared, &reader)).map_err(stop_error);
+            lock(&shared.requests).remove(&id);
+            shared.respond(id, answer);
+        })
+    }
+
+    /// Whole-document formatting, R-004: one edit replacing the text, none when it is formatted already or refused.
+    fn formatting(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::Formatting>(params)?;
+        let (path, reader) = self.document_reader(&params.text_document.uri)?;
+        let encoding = self.client.encoding;
+        Ok(self.request_job(id, reader, move |shared, reader| {
+            let formatted = reader.tree(shared, &path, |tree, text| match tree_format(tree, text, &stem(&path)) {
+                Ok(formatted) if formatted != text => {
+                    let lines = Lines::new(text);
+                    let range = lines.range(text, [0, text.len() as u32], encoding);
+                    vec![TextEdit::new(range, String::from_utf8_lossy(&formatted).into_owned())]
+                }
+                Ok(_) => Vec::new(),
+                Err(refusal) => {
+                    harness::log!(Level::Warn, "lsp.format_refused", text = &refusal.to_string());
+                    Vec::new()
+                }
+            })?;
+            Ok(json!(formatted))
+        }))
+    }
+
+    fn document_symbols(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::DocumentSymbolRequest>(params)?;
+        let uri = params.text_document.uri;
+        let (path, reader) = self.document_reader(&uri)?;
+        let client = self.client;
+        Ok(self.request_job(id, reader, move |shared, reader| {
+            let answer = reader.tree(shared, &path, |tree, text| {
+                let symbols = symbols(tree);
+                if client.hierarchical_symbols {
+                    DocumentSymbolResponse::Nested(symbols_nested(&symbols, text, client.encoding))
+                } else {
+                    DocumentSymbolResponse::Flat(symbols_flat(&symbols, text, client.encoding, &uri))
+                }
+            })?;
+            Ok(json!(answer))
+        }))
+    }
+
+    /// The edits of the diagnostics in the range, every certain fix first, R-141. The
+    /// diagnostics are the server's own, whatever the client sends back.
+    fn code_actions(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::CodeActionRequest>(params)?;
+        let uri = params.text_document.uri;
+        let (path, reader) = self.document_reader(&uri)?;
+        let client = self.client;
+        let wanted = params.context.only.is_none_or(|kinds| {
+            kinds.iter().any(|kind| [CodeActionKind::EMPTY, CodeActionKind::QUICKFIX].contains(kind))
+        });
+        Ok(self.request_job(id, reader, move |shared, reader| {
+            if !wanted {
+                return Ok(json!([]));
+            }
+            let report = reader.report(shared, &path)?;
+            Ok(json!(report.actions(&uri, params.range, client)))
+        }))
+    }
+}
+
+/// A request's error for why its job stopped.
+fn stop_error(stop: Stop) -> (ErrorCode, String) {
+    match stop {
+        Stop::Cancelled => (ErrorCode::RequestCanceled, "cancelled by the client".to_owned()),
+        Stop::Edited => (ErrorCode::ContentModified, "the document changed".to_owned()),
+        Stop::Failed(message) => (ErrorCode::InternalError, message),
+    }
+}
+
+fn request_params<Method: request::Request>(params: Value) -> Result<Method::Params, (ErrorCode, String)> {
+    serde_json::from_value(params).map_err(|error| (ErrorCode::InvalidParams, error.to_string()))
+}
+
+fn notification_params<Method: notification::Notification>(
+    params: Value,
+) -> Result<Method::Params, (ErrorCode, String)> {
+    serde_json::from_value(params).map_err(|error| (ErrorCode::InvalidParams, error.to_string()))
+}
+
+/// The name a file's scope line states, its file's stem, R-238.
+fn stem(path: &Path) -> String {
+    path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+// --------------------------------------------------------------------------------------------------------- programs
+
+/// The program of one open file.
+struct Program {
+    root: PathBuf,
+    loaded: Loaded,
+    /// Where its imports name a file that does not stand there: the directory beside it is the scope, or neither is
+    /// there and the import is missing.
+    unfiled: BTreeSet<ImportPath>,
+    /// Why following its imports failed, something a later phase brings or a panic: the root alone is shown then.
+    failure: Option<Failed>,
+}
+
+/// A load's failure and the root's text.
+#[derive(Clone)]
+struct Failed {
+    message: String,
+    text: Arc<Vec<u8>>,
+}
+
+impl Program {
+    /// The program `nya check <root>` loads.
+    fn load(shared: &Shared, platform: &Platform, executor: &dyn Executor, std: &Path, root: &Path) -> Self {
+        let (project, root) = loader::project_root(platform.files.as_ref(), root, Path::new("/"));
+        let layout = Layout { std: std.to_path_buf(), project };
+        let loaded = Loaded::new(layout, executor.thread_count(), std::slice::from_ref(&root));
+        let mut program = Self { root, loaded, unfiled: BTreeSet::new(), failure: None };
+        program.follow(shared, platform, executor);
+        program
+    }
+
+    /// Brings its files to what its imports name, `Loaded::refresh`, which reads only those it does not hold.
+    fn follow(&mut self, shared: &Shared, platform: &Platform, executor: &dyn Executor) {
+        let _span = harness::probe!("lsp.load");
+        let unfiled = shared.catch(|| {
+            self.loaded.refresh(platform, executor);
+            imports_unfiled(&self.loaded.database)
+        });
+        self.failure = match unfiled {
+            Ok(unfiled) => {
+                self.unfiled = unfiled;
+                None
+            }
+            Err(stop) => {
+                let text = Arc::new(platform.files.read(&self.root).unwrap_or_default());
+                Some(Failed { message: stop_error(stop).1, text })
+            }
+        };
+        harness::log!(Level::Debug, "lsp.program", text = &self.root.to_string_lossy());
+        harness::log!(
+            Level::Debug,
+            "lsp.program_files",
+            self.loaded.database.files().len() as u64,
+            self.unfiled.len() as u64
+        );
+    }
+
+    /// Whether it shows the file at `path`.
+    fn holds(&self, path: &Path) -> bool {
+        match self.failure {
+            None => self.loaded.database.file(path).is_some(),
+            Some(_) => self.root == path,
+        }
+    }
+
+    /// The files it shows, by path.
+    fn files(&self) -> Vec<PathBuf> {
+        match self.failure {
+            None => self.paths_read().cloned().collect(),
+            Some(_) => vec![self.root.clone()],
+        }
+    }
+
+    fn paths_read(&self) -> impl Iterator<Item = &PathBuf> {
+        self.loaded.database.files().iter().map(|file| file.path(&self.loaded.database))
+    }
+
+    /// Whether a change of these files can change it; what a failed load did not reach is not known, so any can.
+    fn changed_by(&self, changed: &BTreeSet<PathBuf>) -> bool {
+        self.failure.is_some() || changed.iter().any(|path| self.holds(path) || self.may_name(path))
+    }
+
+    /// Whether a file at `path` can be one that an import without a file of its own names, R-021.
+    fn may_name(&self, path: &Path) -> bool {
+        self.unfiled_naming(path).next().is_some()
+    }
+
+    fn unfiled_naming(&self, path: &Path) -> impl Iterator<Item = &ImportPath> {
+        self.unfiled.iter().filter(move |import| import.file == path || path.starts_with(&import.directory))
+    }
+
+    /// Whether a load would read the file at `path`, which it does not hold: one its imports missed, or one added to a
+    /// directory whose scope they name. A file such a scope leaves out, as beside an `index.nl`, is none.
+    fn would_read(&self, files: &dyn FileSystem, path: &PathBuf) -> bool {
+        self.loaded.database.file(path).is_none()
+            && self.unfiled_naming(path).any(|import| loader::import_files(files, import.clone()).contains(path))
+    }
+
+    /// Every path whose change on disk changes it: the files it read, and those a load would read now.
+    fn paths(&self, files: &dyn FileSystem) -> BTreeSet<PathBuf> {
+        let mut paths: BTreeSet<PathBuf> = self.paths_read().chain([&self.root]).cloned().collect();
+        paths.extend(self.unfiled.iter().flat_map(|import| loader::import_files(files, import.clone())));
+        paths
+    }
+
+    /// Writes the changed files it holds into its database, which ends the readers of the revision before, and
+    /// follows its imports again when a file names others, one it missed or of its directories appeared or one it held
+    /// went, COMPILER_SPEC, Packages and the loader. False when no text it holds changed.
+    fn edit(
+        &mut self,
+        shared: &Shared,
+        platform: &Platform,
+        executor: &dyn Executor,
+        changed: &BTreeSet<PathBuf>,
+    ) -> bool {
+        let is_new = |path: &PathBuf| self.would_read(platform.files.as_ref(), path);
+        let mut follow = self.failure.is_some() || changed.iter().any(is_new);
+        let database = &mut self.loaded.database;
+        let mut files = Vec::new();
+        let mut paths = Vec::new();
+        let mut texts = Vec::new();
+        for path in changed {
+            let Some(file) = database.file(path) else { continue };
+            let text = match platform.files.read(path) {
+                Ok(bytes) => SourceText::read(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    follow = true;
+                    continue;
+                }
+                Err(error) => SourceText::Failed(error.to_string()),
+            };
+            if *database.text(file) != text {
+                files.push(file);
+                paths.push(path.clone());
+                texts.push(text);
+            }
+        }
+        if !follow && paths.is_empty() {
+            return false;
+        }
+        let loaded = &mut self.loaded;
+        let moved = shared.catch(|| {
+            let before: Vec<Arc<FileSummary>> = files.iter().map(|&file| loaded.database.file_summary(file)).collect();
+            loaded.database.apply_edit(&paths, texts);
+            files.iter().zip(before).all(|(&file, before)| imports_move(loaded, file, &before))
+        });
+        follow |= !matches!(moved, Ok(true));
+        if moved.is_err() {
+            // The parser crashed over the text before or the one after, and an edit compares both: a new database.
+            let layout = self.loaded.database.layout().clone();
+            self.close();
+            self.loaded = Loaded::new(layout, executor.thread_count(), std::slice::from_ref(&self.root));
+        }
+        if follow {
+            self.follow(shared, platform, executor);
+        }
+        true
+    }
+
+    /// Ends its readers and waits for them, before it is dropped.
+    fn close(&mut self) {
+        let database = &mut self.loaded.database;
+        database.readers_cancel();
+        harness::counter!("lsp.cache_hits", database.cache_hits());
+        harness::counter!("lsp.tree_bytes_peak", database.trees_peak().bytes);
+    }
+
+    /// A job's own handle on it.
+    fn reader(&self) -> Reader {
+        match &self.failure {
+            None => Reader::Loaded(Loaded {
+                database: self.loaded.database.clone(),
+                files: Vec::new(),
+                import_diagnostics: self.loaded.import_diagnostics.clone(),
+                roots: Vec::new(),
+            }),
+            Some(failed) => Reader::Failed(failed.clone()),
+        }
+    }
+}
+
+/// The imports of a program that name no file it holds, `Program::unfiled`.
+fn imports_unfiled(database: &Database) -> BTreeSet<ImportPath> {
+    let mut unfiled = BTreeSet::new();
+    for &file in database.files() {
+        let summary = database.file_summary(file);
+        for import in &summary.imports {
+            if let Ok(path) = loader::import_resolve(database.layout(), summary.import_path(import))
+                && database.file(&path.file).is_none()
+            {
+                unfiled.insert(path);
+            }
+        }
+    }
+    unfiled
+}
+
+/// Moves the loader's diagnostics of `file`'s imports to where the edit left them; false when the file no longer names
+/// the same imports in the same order.
+fn imports_move(loaded: &mut Loaded, file: SourceFile, before: &FileSummary) -> bool {
+    let after = loaded.database.file_summary(file);
+    let same = before.imports.len() == after.imports.len()
+        && before
+            .imports
+            .iter()
+            .zip(&after.imports)
+            .all(|(old, new)| before.import_path(old) == after.import_path(new));
+    if !same {
+        return false;
+    }
+    let mut diagnostics = loaded.import_diagnostics.iter_mut().filter(|(importer, _)| *importer == file);
+    for label in diagnostics.by_ref().flat_map(|(_, diagnostic)| &mut diagnostic.labels) {
+        let moved = before.imports.iter().position(|import| import.span == [label.span.start, label.span.end]);
+        if let Some(index) = moved {
+            [label.span.start, label.span.end] = after.imports[index].span;
+        }
+    }
+    true
+}
+
+/// A job's view of a program.
+enum Reader {
+    Loaded(Loaded),
+    /// The program failed to load: its root's text alone.
+    Failed(Failed),
+}
+
+impl Reader {
+    /// Runs `read` over the tree and the text of the file at `path`.
+    fn tree<Answer>(
+        &self,
+        shared: &Shared,
+        path: &Path,
+        read: impl Fn(&SyntaxTree, &[u8]) -> Answer,
+    ) -> Result<Answer, Stop> {
+        match self {
+            Self::Loaded(loaded) => shared.read(&loaded.database, |database| {
+                let file = file_held(database, path);
+                database.syntax_tree(file, |tree| read(tree, database.text(file).bytes()))
+            }),
+            Self::Failed(Failed { text, .. }) => shared.catch(|| read(&parse(text, FileId(0), &stem(path)), text)),
+        }
+    }
+
+    /// What `nya check` reports in the file at `path`, `Loaded::file_check_by`, and what the checker could not check.
+    fn report(&self, shared: &Shared, path: &Path) -> Result<Report, Stop> {
+        let loaded = match self {
+            Self::Loaded(loaded) => loaded,
+            Self::Failed(Failed { message, text }) => {
+                let mut report = Report::new(text.clone());
+                match self.tree(shared, path, |tree, _| tree.diagnostics.clone()) {
+                    Ok(diagnostics) => report.diagnostics = diagnostics,
+                    // The parser's own crash, which ended the load too: `message` names it.
+                    Err(Stop::Failed(_)) => {}
+                    Err(stop) => return Err(stop),
+                }
+                report.fail(0, message.clone());
+                return Ok(report);
+            }
+        };
+        let database = &loaded.database;
+        let file = shared.read(database, |database| file_held(database, path))?;
+        let mut report = Report::new(match loaded.database.text(file) {
+            SourceText::Read(text) => text.clone(),
+            SourceText::Failed(_) => Arc::default(),
+        });
+        report.diagnostics = loaded.file_check_by(file, &mut |at, step| match shared.read(&loaded.database, step) {
+            Ok(found) => {
+                // `nya check` refuses the program for the first of these, R-081.
+                if let Some(phase) = found.waits_for {
+                    report.fail(at, format!("not supported yet: {phase}"));
+                }
+                Ok(Some(found))
+            }
+            Err(Stop::Failed(message)) => {
+                report.fail(at, message);
+                Ok(None)
+            }
+            Err(stop) => Err(stop),
+        })?;
+        for diagnostic in &mut report.diagnostics {
+            diagnostic.spans_map(|span| match database.diagnostic_file(file, span.file) {
+                named if named == file => diagnostic::Span { file: FileId(0), ..span },
+                named => {
+                    report.named.entry(span.file).or_insert_with(|| NamedFile::new(database, named));
+                    span
+                }
+            });
+        }
+        Ok(report)
+    }
+}
+
+/// The file at `path` of a program the server found to hold it; no edit removes a file.
+fn file_held(database: &Database, path: &Path) -> SourceFile {
+    match database.file(path) {
+        Some(file) => file,
+        None => panic!("a program lost its file `{}`", path.display()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------- reports
+
+/// A place the server could not check: its bytes and why.
+struct Failure {
+    bytes: [u32; 2],
+    message: String,
+}
+
+const _: () = assert!(size_of::<Failure>() == 32);
+
+fn failure_published(range: lsp_types::Range, message: String) -> lsp_types::Diagnostic {
+    lsp_types::Diagnostic {
+        range,
+        severity: Some(DiagnosticSeverity::ERROR),
+        source: Some(DIAGNOSTIC_SOURCE.to_owned()),
+        message,
+        ..lsp_types::Diagnostic::default()
+    }
+}
+
+/// One file's diagnostics over the text they were found in.
+struct Report {
+    text: Arc<Vec<u8>>,
+    lines: Lines,
+    diagnostics: Vec<Diagnostic>,
+    failures: Vec<Failure>,
+    /// The other files the diagnostics point into; the report's own is `FileId(0)`.
+    named: BTreeMap<FileId, NamedFile>,
+}
+
+/// Another file a report's diagnostics point into.
+struct NamedFile {
+    uri: Uri,
+    text: Arc<Vec<u8>>,
+    lines: Lines,
+}
+
+impl NamedFile {
+    fn new(database: &Database, file: SourceFile) -> Self {
+        let path = database.path(file);
+        let Some(uri) = path_uri(path) else { panic!("`{}` is no path of a file URI", path.display()) };
+        let text = Arc::new(database.text(file).bytes().to_vec());
+        Self { uri, lines: Lines::new(&text), text }
+    }
+}
+
+impl Report {
+    fn new(text: Arc<Vec<u8>>) -> Self {
+        Self { lines: Lines::new(&text), text, diagnostics: Vec::new(), failures: Vec::new(), named: BTreeMap::new() }
+    }
+
+    /// Records a failure on the rest of the line at `start`, the first of its line alone: a declaration that failed in
+    /// one step of its check fails in the next ones too. One of the whole file, at its first byte, is told only when no
+    /// declaration's was before it.
+    fn fail(&mut self, start: u32, message: String) {
+        let is_told = self.failures.iter().any(|failure| start == 0 || failure.bytes[0] == start);
+        if is_told {
+            return;
+        }
+        let line = self.lines.position(&self.text, start, Encoding::Utf8).line;
+        let end = self.lines.content(&self.text, line).end.max(start);
+        self.failures.push(Failure { bytes: [start, end], message });
+    }
+
+    fn published(&self, uri: &Uri, client: Client) -> Vec<lsp_types::Diagnostic> {
+        let failures = self.failures.iter().map(|failure| {
+            failure_published(self.lines.range(&self.text, failure.bytes, client.encoding), failure.message.clone())
+        });
+        self.diagnostics.iter().map(|diagnostic| self.diagnostic(diagnostic, uri, client)).chain(failures).collect()
+    }
+
+    /// A diagnostic as the protocol holds it: its message is `nya check`'s, its other labels and its notes the related
+    /// information of a client that shows it.
+    fn diagnostic(&self, diagnostic: &Diagnostic, uri: &Uri, client: Client) -> lsp_types::Diagnostic {
+        let place = |span: diagnostic::Span| {
+            let bytes = [span.start, span.end];
+            match self.named.get(&span.file) {
+                Some(named) => Location::new(named.uri.clone(), named.lines.range(&named.text, bytes, client.encoding)),
+                None => Location::new(uri.clone(), self.lines.range(&self.text, bytes, client.encoding)),
+            }
+        };
+        let primary = diagnostic.primary().map(|label| place(label.span).range).unwrap_or_default();
+        let labels = diagnostic.labels.iter().map(|label| (place(label.span), &label.text));
+        let notes = diagnostic.notes.iter().map(|note| (Location::new(uri.clone(), primary), &note.text));
+        let related: Vec<DiagnosticRelatedInformation> = labels
+            .chain(notes)
+            .filter(|(_, text)| client.related_information && !text.is_empty())
+            .map(|(location, text)| DiagnosticRelatedInformation { location, message: text.clone() })
+            .collect();
+        lsp_types::Diagnostic {
+            range: primary,
+            severity: Some(match diagnostic.severity {
+                Severity::Error => DiagnosticSeverity::ERROR,
+                Severity::Warning => DiagnosticSeverity::WARNING,
+            }),
+            code: Some(NumberOrString::String(diagnostic.code.to_string())),
+            source: Some(DIAGNOSTIC_SOURCE.to_owned()),
+            message: diagnostic.message.clone(),
+            related_information: (!related.is_empty()).then_some(related),
+            ..lsp_types::Diagnostic::default()
+        }
+    }
+
+    /// The fixes of the diagnostics that lie on a line of `range`, or have an edit there, so a cursor anywhere on the
+    /// line finds them, a missing `;` being reported at the line after its edit. A diagnostic's certain edits are one
+    /// action, since `nya fix` applies them together and one alone can break the file; each suggested edit is its own.
+    fn actions(&self, uri: &Uri, range: lsp_types::Range, client: Client) -> Vec<CodeAction> {
+        let start = self.lines.content(&self.text, range.start.line).start;
+        let end = self.lines.content(&self.text, range.end.line).end.max(start);
+        let touched = |span: diagnostic::Span| span.start <= end && start <= span.end;
+        let mut certain = Vec::new();
+        let mut suggested = Vec::new();
+        for diagnostic in &self.diagnostics {
+            let reported = diagnostic.primary().is_some_and(|label| touched(label.span));
+            let action = |edits: &[&diagnostic::Edit], preferred: bool| {
+                let offered = reported || edits.iter().any(|edit| touched(edit.span));
+                (offered && !edits.is_empty()).then(|| CodeAction {
+                    title: self.action_title(edits),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    diagnostics: Some(vec![self.diagnostic(diagnostic, uri, client)]),
+                    edit: Some(WorkspaceEdit::new(
+                        [(uri.clone(), edits.iter().map(|edit| self.text_edit(edit, client)).collect())]
+                            .into_iter()
+                            .collect(),
+                    )),
+                    is_preferred: preferred.then_some(true),
+                    ..CodeAction::default()
+                })
+            };
+            let (together, alone): (Vec<_>, Vec<_>) =
+                diagnostic.edits.iter().partition(|edit| edit.applicability == Applicability::Certain);
+            certain.extend(action(&together, true));
+            suggested.extend(alone.iter().filter_map(|&edit| action(&[edit], false)));
+        }
+        certain.extend(suggested);
+        certain
+    }
+
+    fn text_edit(&self, edit: &diagnostic::Edit, client: Client) -> TextEdit {
+        let bytes = [edit.span.start, edit.span.end];
+        TextEdit::new(self.lines.range(&self.text, bytes, client.encoding), edit.text.clone())
+    }
+
+    /// What a fix does: its edits' titles, each once, those past the second counted.
+    fn action_title(&self, edits: &[&diagnostic::Edit]) -> String {
+        let mut titles: Vec<String> = Vec::new();
+        for edit in edits {
+            let title = self.edit_title([edit.span.start, edit.span.end], &edit.text);
+            if !titles.contains(&title) {
+                titles.push(title);
+            }
+        }
+        match titles.len() {
+            0..=2 => titles.join(" and "),
+            count => format!("{} and {} more edits", titles[0], count - 1),
+        }
+    }
+
+    /// What an edit does: "insert `;`", "remove `x`" or "replace `totla` with `total`".
+    fn edit_title(&self, bytes: [u32; 2], text: &str) -> String {
+        let old = String::from_utf8_lossy(&self.text[bytes[0] as usize..bytes[1] as usize]);
+        match (old.is_empty(), text.is_empty()) {
+            (true, _) => format!("insert `{}`", title_text(text)),
+            (false, true) => format!("remove `{}`", title_text(&old)),
+            (false, false) => format!("replace `{}` with `{}`", title_text(&old), title_text(text)),
+        }
+    }
+}
+
+/// A source text on one line of a title, cut past `TITLE_TEXT_CHARACTERS_MAX`.
+fn title_text(text: &str) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match words.char_indices().nth(TITLE_TEXT_CHARACTERS_MAX) {
+        Some((end, _)) => format!("{}...", &words[..end]),
+        None => words,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------- symbols
+
+/// What a document symbol is, by its declaration's syntax.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SymbolClass {
+    Constant,
+    Function,
+    /// A function attached to a type, `Entity.damage`.
+    Method,
+    /// An operator's or a word form's function, `Price.(_ + _)`.
+    Operator,
+    Struct,
+    Enum,
+    Import,
+    Field,
+    EnumMember,
+}
+
+impl SymbolClass {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Constant => "constant",
+            Self::Function => "function",
+            Self::Method => "method",
+            Self::Operator => "operator",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Import => "import",
+            Self::Field => "field",
+            Self::EnumMember => "enum_member",
+        }
+    }
+
+    fn kind(self) -> SymbolKind {
+        match self {
+            Self::Constant => SymbolKind::CONSTANT,
+            Self::Function => SymbolKind::FUNCTION,
+            Self::Method => SymbolKind::METHOD,
+            Self::Operator => SymbolKind::OPERATOR,
+            Self::Struct => SymbolKind::STRUCT,
+            Self::Enum => SymbolKind::ENUM,
+            Self::Import => SymbolKind::MODULE,
+            Self::Field => SymbolKind::FIELD,
+            Self::EnumMember => SymbolKind::ENUM_MEMBER,
+        }
+    }
+}
+
+/// A named declaration or member of a file, in bytes: all of it, its marks included, and its name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Symbol {
+    bytes: [u32; 2],
+    name: [u32; 2],
+    /// The symbol it is a member of, by its index, `u32::MAX` at the top level.
+    parent: u32,
+    class: SymbolClass,
+}
+
+const _: () = assert!(size_of::<Symbol>() == 24);
+
+impl Symbol {
+    /// Its name as written, on one line.
+    fn name(&self, text: &[u8]) -> String {
+        let name = String::from_utf8_lossy(&text[self.name[0] as usize..self.name[1] as usize]);
+        name.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// The file's declarations and their members, each parent before its members, in source order.
+fn symbols(tree: &SyntaxTree) -> Vec<Symbol> {
+    let mut symbols = Vec::new();
+    let mut pending: Vec<(NodeIndex, u32, NodeKind)> =
+        tree.children(SyntaxTree::ROOT).rev().map(|item| (item, u32::MAX, NodeKind::File)).collect();
+    while let Some((item, parent, parent_kind)) = pending.pop() {
+        let declaration = match tree.kind(item) {
+            NodeKind::Annotated => tree.slot(item, 1),
+            _ => Some(item),
+        };
+        let named = declaration
+            .filter(|&node| matches!(tree.kind(node), NodeKind::Declaration | NodeKind::Field))
+            .and_then(|node| Some((node, tree.slot(node, 0)?)));
+        let Some((declaration, name)) = named else { continue };
+        let value = tree.slot(declaration, 2).or(tree.slot(declaration, 1));
+        let value_kind = value.map_or(NodeKind::Error, |value| tree.kind(value));
+        let index = symbols.len() as u32;
+        let (bytes, name_bytes) = (tree.byte_range(item), tree.byte_range(name));
+        if name_bytes.is_empty() {
+            continue;
+        }
+        symbols.push(Symbol {
+            bytes: [bytes.start, bytes.end],
+            name: [name_bytes.start, name_bytes.end],
+            parent,
+            class: match (tree.kind(declaration), tree.kind(name), value_kind) {
+                (NodeKind::Field, _, _) if parent_kind == NodeKind::Enum => SymbolClass::EnumMember,
+                (NodeKind::Field, _, _) => SymbolClass::Field,
+                (_, NodeKind::OperatorName | NodeKind::MemberOperator, _) => SymbolClass::Operator,
+                (_, NodeKind::Member, NodeKind::Function) => SymbolClass::Method,
+                (_, _, NodeKind::Function) => SymbolClass::Function,
+                (_, _, NodeKind::Struct | NodeKind::Union | NodeKind::Distinct) => SymbolClass::Struct,
+                (_, _, NodeKind::Enum) => SymbolClass::Enum,
+                (_, _, NodeKind::ScopeImport) => SymbolClass::Import,
+                _ => SymbolClass::Constant,
+            },
+        });
+        let members = value
+            .filter(|_| matches!(value_kind, NodeKind::Struct | NodeKind::Union | NodeKind::Enum))
+            .and_then(|value| tree.slot(value, 2));
+        if let Some(members) = members {
+            pending.extend(tree.children(members).rev().map(|member| (member, index, value_kind)));
+        }
+    }
+    symbols
+}
+
+#[allow(deprecated, reason = "the protocol's `deprecated` field has no default to leave out")]
+fn symbols_nested(symbols: &[Symbol], text: &[u8], encoding: Encoding) -> Vec<DocumentSymbol> {
+    let lines = Lines::new(text);
+    let mut roots = Vec::new();
+    let mut children: Vec<Vec<DocumentSymbol>> = symbols.iter().map(|_| Vec::new()).collect();
+    // Members follow their parent, so from the last to the first each symbol's own are complete, in reverse.
+    for symbol in symbols.iter().rev() {
+        let mut members: Vec<DocumentSymbol> = children.pop().unwrap_or_default();
+        members.reverse();
+        let nested = DocumentSymbol {
+            name: symbol.name(text),
+            detail: None,
+            kind: symbol.class.kind(),
+            tags: None,
+            deprecated: None,
+            range: lines.range(text, symbol.bytes, encoding),
+            selection_range: lines.range(text, symbol.name, encoding),
+            children: (!members.is_empty()).then_some(members),
+        };
+        children.get_mut(symbol.parent as usize).unwrap_or(&mut roots).push(nested);
+    }
+    roots.reverse();
+    roots
+}
+
+#[allow(deprecated, reason = "the protocol's `deprecated` field has no default to leave out")]
+fn symbols_flat(symbols: &[Symbol], text: &[u8], encoding: Encoding, uri: &Uri) -> Vec<SymbolInformation> {
+    let lines = Lines::new(text);
+    symbols
+        .iter()
+        .map(|symbol| SymbolInformation {
+            name: symbol.name(text),
+            kind: symbol.class.kind(),
+            tags: None,
+            deprecated: None,
+            // The protocol's range to reveal, which for a flat answer is the name.
+            location: Location::new(uri.clone(), lines.range(text, symbol.name, encoding)),
+            container_name: symbols.get(symbol.parent as usize).map(|parent| parent.name(text)),
+        })
+        .collect()
+}
+
+/// `-compiler_dump language_server`: one item per document symbol of every loaded file, in load order, its fields and
+/// its line.
+pub fn symbols_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
+    let mut items = Vec::new();
+    for loaded_file in &loaded.files {
+        let text = loaded.database.text(loaded_file.file).bytes();
+        let path = loaded.database.path(loaded_file.file).to_string_lossy();
+        let lines = Lines::new(text);
+        for symbol in loaded.database.syntax_tree(loaded_file.file, symbols) {
+            let (name, kind) = (symbol.name(text), symbol.class.name());
+            let position = lines.position(text, symbol.name[0], Encoding::Utf8);
+            let (line, column) = (position.line + 1, position.character + 1);
+            let mut fields = Map::new();
+            fields.insert("file".to_owned(), path.as_ref().into());
+            fields.insert("line".to_owned(), line.into());
+            fields.insert("column".to_owned(), column.into());
+            fields.insert("kind".to_owned(), kind.into());
+            fields.insert("name".to_owned(), name.as_str().into());
+            items.push((fields, format!("{path}:{line}:{column} {kind} {name}")));
+        }
+    }
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use harness::jobs::{SimulatedExecutor, ThreadExecutor};
+    use harness::sim::{Faults, Seed};
+
+    use super::*;
+
+    const MAIN: &str = "file:///project/main.nl";
+    const OTHER: &str = "file:///project/other.nl";
+    const CLEAN: &str = "scope main;\n\nconst one := fn() -> u8 {\n    return 1;\n};\n";
+    const WRONG: &str = "scope main;\n\nconst one := fn() -> u8 {\n    return 300;\n};\n";
+    const IMPORTER: &str = "scope main;\n\nconst other := scope \"other\";\n";
+
+    fn platform(files: &[(&str, &str)]) -> Platform {
+        let platform = Platform::simulated(Seed(0), Faults::NONE);
+        for (path, text) in files {
+            platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+        }
+        platform
+    }
+
+    fn settings() -> Settings {
+        let root = PathBuf::from("/project");
+        let context = CrashContext { compiler_version: String::new(), command: Vec::new(), seed: Seed(0), root };
+        Settings { std_checkout: PathBuf::from("/toolchain/std"), context, version: "test".to_owned() }
+    }
+
+    fn notify(method: &str, params: Value) -> Message {
+        Notification { method: method.to_owned(), params }.into()
+    }
+
+    fn ask(id: i32, method: &str, params: Value) -> Message {
+        Request { id: id.into(), method: method.to_owned(), params }.into()
+    }
+
+    fn initialize(capabilities: Value) -> Vec<Message> {
+        vec![ask(0, "initialize", json!({ "capabilities": capabilities })), notify("initialized", json!({}))]
+    }
+
+    fn open(uri: &str, text: &str) -> Message {
+        let document = json!({ "uri": uri, "languageId": "nya", "version": 1, "text": text });
+        notify("textDocument/didOpen", json!({ "textDocument": document }))
+    }
+
+    fn replace(uri: &str, version: i32, text: &str) -> Message {
+        let params =
+            json!({ "textDocument": { "uri": uri, "version": version }, "contentChanges": [{ "text": text }] });
+        notify("textDocument/didChange", params)
+    }
+
+    fn end() -> Vec<Message> {
+        vec![ask(99, "shutdown", Value::Null), notify("exit", Value::Null)]
+    }
+
+    /// Sends `messages`, serves them on `executor` and gives the exit code and every message sent back.
+    fn session(platform: &Platform, executor: Arc<dyn Executor>, messages: Vec<Message>) -> (u8, Vec<Message>) {
+        let (server, client) = Connection::memory();
+        for message in messages {
+            client.sender.send(message).expect("the server's end is open");
+        }
+        let Connection { sender, receiver } = client;
+        drop(sender);
+        (serve(server, platform, &executor, settings()), receiver.iter().collect())
+    }
+
+    fn simulated(platform: &Platform, parts: Vec<Vec<Message>>) -> (u8, Vec<Message>) {
+        session(platform, Arc::new(SimulatedExecutor::new(Seed(0))), parts.concat())
+    }
+
+    /// Each publish as its URI, its version and its messages.
+    fn publishes(sent: &[Message]) -> Vec<(String, Option<i64>, Vec<String>)> {
+        let params = sent.iter().filter_map(|message| match message {
+            Message::Notification(sent) => Some(&sent.params),
+            _ => None,
+        });
+        params
+            .map(|params| {
+                let messages = params["diagnostics"].as_array().expect("a list").iter();
+                let messages = messages.map(|each| each["message"].as_str().expect("a message").to_owned()).collect();
+                (params["uri"].as_str().expect("a URI").to_owned(), params["version"].as_i64(), messages)
+            })
+            .collect()
+    }
+
+    fn response(sent: &[Message], id: i32) -> Result<Value, i32> {
+        let id = RequestId::from(id);
+        let found = sent.iter().find_map(|message| match message {
+            Message::Response(response) if response.id == id => Some(response.response_result.clone()),
+            _ => None,
+        });
+        found.expect("every request is answered").map_err(|error| error.code)
+    }
+
+    /// Whatever a client's bytes are, reading them allocates no more than they hold and panics never; a content that
+    /// is no message is answered, and the frame after it read.
+    #[test]
+    fn a_frame_is_bounded_and_a_bad_content_answered() {
+        let framed =
+            |content: &[u8]| [format!("Content-Length: {}\r\n\r\n", content.len()).as_bytes(), content].concat();
+        let good = framed(br#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#);
+        for (content, id, code) in [
+            (&b"{"[..], Value::Null, ErrorCode::ParseError),
+            (b"\"\xff\"", Value::Null, ErrorCode::ParseError),
+            (b"", Value::Null, ErrorCode::ParseError),
+            (b"[1]", Value::Null, ErrorCode::InvalidRequest),
+            (br#"{"id":7,"method":1}"#, json!(7), ErrorCode::InvalidRequest),
+        ] {
+            let bytes = [framed(content), good.clone()].concat();
+            let mut input = &bytes[..];
+            let Ok(Frame::Refused(answer)) = frame_read(&mut input) else { panic!("{content:?} is no message") };
+            let answer = String::from_utf8(answer).expect("the answer is UTF-8");
+            let (header, answer) = answer.split_once("\r\n\r\n").expect("a header");
+            assert_eq!(header, format!("Content-Length: {}", answer.len()));
+            let answer: Value = serde_json::from_str(answer).expect("the answer is JSON");
+            assert_eq!((&answer["id"], &answer["error"]["code"]), (&id, &json!(code as i32)));
+            assert!(matches!(frame_read(&mut input), Ok(Frame::Message(Message::Notification(_)))));
+            assert!(matches!(frame_read(&mut input), Ok(Frame::End)));
+        }
+        let long = [b"Content-Length: ".to_vec(), vec![b'1'; 10_000], b"\r\n\r\n".to_vec()].concat();
+        for refused in [
+            &b"Content-Length: 99999999999999\r\n\r\n{}"[..],
+            b"Content-Length: 18446744073709551615\r\n\r\n{}",
+            b"Content-Length: 99999999999999999999\r\n\r\n{}",
+            b"Content-Length: -1\r\n\r\n{}",
+            b"Content-Length: 100\r\n\r\n{}",
+            b"Content-Type: x\r\n\r\n{}",
+            b"nothing\r\n\r\n",
+            b"Content-Length: 2",
+            &long,
+        ] {
+            let mut input = refused;
+            assert!(frame_read(&mut input).is_err(), "{:?}", String::from_utf8_lossy(refused));
+        }
+    }
+
+    /// A client that watches its files is never read behind: a save reads nothing, an import that comes and goes
+    /// takes the file it named again and reads none of the others.
+    #[test]
+    fn an_edit_of_the_imports_keeps_the_files_held() {
+        let broken = "scope other;\n\nconst x := ;\n";
+        let platform = platform(&[("/project/other.nl", "scope other;\n"), ("/project/more.nl", broken)]);
+        let (server, client) = Connection::memory();
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+        let mut step = |message| {
+            let jobs = server.handle(message);
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            publishes(&client.receiver.try_iter().collect::<Vec<_>>())
+        };
+        let watch = json!({ "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } } });
+        for message in initialize(watch) {
+            step(message);
+        }
+        step(open(MAIN, IMPORTER));
+        platform.files.write(Path::new("/project/other.nl"), broken.as_bytes()).expect("the file writes");
+        assert_eq!(step(notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } }))), []);
+
+        let more = "file:///project/more.nl";
+        let both = format!("{IMPORTER}const more := scope \"more\";\n");
+        for version in [2, 4] {
+            let shown = step(replace(MAIN, version, &both));
+            assert_eq!(shown.iter().filter(|(uri, ..)| uri == more).count(), 1, "the new import is read: {shown:?}");
+            assert!(shown.iter().all(|(uri, ..)| uri != OTHER), "the held one is not read again: {shown:?}");
+            let shown = step(replace(MAIN, version + 1, IMPORTER));
+            assert!(shown.contains(&(more.to_owned(), None, Vec::new())), "it left the program: {shown:?}");
+        }
+        let changed = json!({ "changes": [{ "uri": OTHER, "type": 2 }] });
+        let shown = step(notify("workspace/didChangeWatchedFiles", changed.clone()));
+        assert!(shown.iter().any(|(uri, _, found)| uri == OTHER && found.len() == 1), "{shown:?}");
+        assert_eq!(step(notify("workspace/didChangeWatchedFiles", changed)), [], "no text changed");
+
+        platform.files.write(Path::new("/project/other.nl"), b"scope other;\n").expect("the file writes");
+        let refused = Response::new_err(RequestId::from(WATCH_REGISTRATION_ID.to_owned()), -32601, String::new());
+        step(refused.into());
+        let shown = step(notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } })));
+        assert!(shown.contains(&(OTHER.to_owned(), None, Vec::new())), "no watcher, so the save reads: {shown:?}");
+    }
+
+    #[test]
+    fn a_session_answers_by_its_phase() {
+        let document = json!({ "textDocument": { "uri": MAIN } });
+        let early = vec![ask(5, "textDocument/documentSymbol", document.clone())];
+        let running = vec![
+            ask(6, "initialize", json!({ "capabilities": {} })),
+            ask(7, "textDocument/hover", document.clone()),
+            ask(8, "textDocument/documentSymbol", document),
+            ask(9, "textDocument/documentSymbol", json!({})),
+        ];
+        let late = vec![ask(98, "shutdown", Value::Null), ask(10, "textDocument/documentSymbol", json!({}))];
+        let (code, sent) = simulated(&platform(&[]), vec![early, initialize(json!({})), running, late, end()]);
+        assert_eq!(code, 0);
+        assert_eq!(response(&sent, 5), Err(ErrorCode::ServerNotInitialized as i32));
+        assert_eq!(response(&sent, 6), Err(ErrorCode::InvalidRequest as i32));
+        assert_eq!(response(&sent, 7), Err(ErrorCode::MethodNotFound as i32));
+        assert_eq!(response(&sent, 8), Err(ErrorCode::InvalidParams as i32), "a document that is not open");
+        assert_eq!(response(&sent, 9), Err(ErrorCode::InvalidParams as i32));
+        assert_eq!(response(&sent, 10), Err(ErrorCode::InvalidRequest as i32));
+        let exit = || vec![notify("exit", Value::Null)];
+        assert_eq!(simulated(&platform(&[]), vec![initialize(json!({})), exit()]).0, EXIT_WITHOUT_SHUTDOWN);
+        assert_eq!(simulated(&platform(&[]), vec![]).0, EXIT_SUCCESS, "a client that asked for nothing");
+    }
+
+    #[test]
+    fn capabilities_name_what_the_server_answers() {
+        let general = json!({ "general": { "positionEncodings": ["utf-16", "utf-8"] } });
+        let (_, sent) = simulated(&platform(&[]), vec![initialize(general), end()]);
+        let capabilities = response(&sent, 0).expect("initialize answers")["capabilities"].clone();
+        let names: Vec<&String> = capabilities.as_object().expect("an object").keys().collect();
+        let expected = [
+            "codeActionProvider",
+            "documentFormattingProvider",
+            "documentSymbolProvider",
+            "positionEncoding",
+            "textDocumentSync",
+        ];
+        assert_eq!(names, expected);
+        assert_eq!(capabilities["positionEncoding"], "utf-8");
+        let watch = json!({ "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } } });
+        let (_, sent) = simulated(&platform(&[]), vec![initialize(watch), end()]);
+        let asked =
+            |message: &Message| matches!(message, Message::Request(sent) if sent.method == "client/registerCapability");
+        assert!(sent.iter().any(asked), "a client that registers watchers is asked for one");
+        assert_eq!(response(&sent, 0).expect("initialize answers")["capabilities"]["positionEncoding"], "utf-16");
+    }
+
+    #[test]
+    fn an_edit_moves_the_diagnostics_of_the_open_text() {
+        let platform = platform(&[("/project/main.nl", CLEAN)]);
+        let edits = vec![open(MAIN, WRONG), replace(MAIN, 2, CLEAN), replace(MAIN, 3, WRONG)];
+        let (_, sent) = simulated(&platform, vec![initialize(json!({})), edits, end()]);
+        let counts: Vec<_> = publishes(&sent).into_iter().map(|(_, version, found)| (version, found.len())).collect();
+        assert_eq!(counts, [(Some(1), 1), (Some(2), 0), (Some(3), 1)]);
+    }
+
+    #[test]
+    fn an_import_that_appears_is_loaded_and_one_that_closes_is_read_from_disk() {
+        let platform = platform(&[]);
+        let broken = "scope other;\n\nconst x := ;\n";
+        let close = notify("textDocument/didClose", json!({ "textDocument": { "uri": OTHER } }));
+        let messages = vec![open(MAIN, IMPORTER), open(OTHER, broken), close];
+        let (_, sent) = simulated(&platform, vec![initialize(json!({})), messages, end()]);
+        let shown = publishes(&sent);
+        let of = |uri: &str| shown.iter().filter(|(shown, ..)| shown == uri).collect::<Vec<_>>();
+        let main: Vec<usize> = of(MAIN).iter().map(|(.., found)| found.len()).collect();
+        assert_eq!(main, [1, 0, 1], "the import is missing, open, then missing again: {shown:?}");
+        let other: Vec<(Option<i64>, bool)> =
+            of(OTHER).iter().map(|(_, version, found)| (*version, found.is_empty())).collect();
+        assert_eq!(other, [(Some(1), false), (None, true)], "a file no program holds is cleared: {shown:?}");
+    }
+
+    /// A server that is handed one message at a time and runs its jobs to their end.
+    struct Steps {
+        server: LanguageServer,
+        executor: Arc<dyn Executor>,
+        client: Connection,
+    }
+
+    impl Steps {
+        fn start(platform: &Platform, capabilities: Value) -> Self {
+            let (server, client) = Connection::memory();
+            let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+            let server = LanguageServer::new(Arc::new(server), platform, executor.clone(), settings());
+            let mut steps = Self { server, executor, client };
+            for message in initialize(capabilities) {
+                steps.step(message);
+            }
+            steps
+        }
+
+        /// What `message` made the server publish.
+        fn step(&mut self, message: Message) -> Vec<(String, Option<i64>, Vec<String>)> {
+            let jobs = self.server.handle(message);
+            self.run(jobs)
+        }
+
+        fn run(&mut self, jobs: Vec<Job>) -> Vec<(String, Option<i64>, Vec<String>)> {
+            self.executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            let sent: Vec<Message> = self.client.receiver.try_iter().collect();
+            publishes(&sent)
+        }
+
+        /// The roots of the programs the server holds.
+        fn roots(&self) -> Vec<String> {
+            self.server.programs.keys().map(|root| root.display().to_string()).collect()
+        }
+    }
+
+    const DIRECTORY_IMPORTER: &str = "scope main;\n\nconst game := scope \"game\";\n";
+    const ENEMY: &str = "file:///project/game/enemy.nl";
+    const ENEMY_WRONG: &str = "scope enemy;\n\nconst x := ;\n";
+
+    fn watches() -> Value {
+        json!({ "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } } })
+    }
+
+    fn created(uri: &str) -> Message {
+        notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": uri, "type": 1 }] }))
+    }
+
+    fn saved(uri: &str) -> Message {
+        notify("textDocument/didSave", json!({ "textDocument": { "uri": uri } }))
+    }
+
+    fn enemy_write(platform: &Platform) {
+        let path = Path::new("/project/game/enemy.nl");
+        platform.files.write(path, ENEMY_WRONG.as_bytes()).expect("the file writes");
+    }
+
+    #[test]
+    fn a_file_added_to_an_imported_directory_is_checked() {
+        let platform = platform(&[("/project/game/world.nl", "scope world;\n")]);
+        let mut steps = Steps::start(&platform, watches());
+        steps.step(open(MAIN, DIRECTORY_IMPORTER));
+        enemy_write(&platform);
+        let shown = steps.step(created(ENEMY));
+        assert!(shown.iter().any(|(uri, _, found)| uri == ENEMY && found.len() == 1), "{shown:?}");
+    }
+
+    /// A client that watches no files says so by its save alone.
+    #[test]
+    fn a_save_finds_a_file_added_to_an_imported_directory() {
+        let platform = platform(&[("/project/game/world.nl", "scope world;\n")]);
+        let mut steps = Steps::start(&platform, json!({}));
+        steps.step(open(MAIN, DIRECTORY_IMPORTER));
+        enemy_write(&platform);
+        let shown = steps.step(saved(MAIN));
+        assert!(shown.iter().any(|(uri, _, found)| uri == ENEMY && found.len() == 1), "{shown:?}");
+    }
+
+    #[test]
+    fn a_directory_created_after_its_import_is_found() {
+        let platform = platform(&[]);
+        let mut steps = Steps::start(&platform, watches());
+        let shown = steps.step(open(MAIN, DIRECTORY_IMPORTER));
+        assert!(shown.iter().any(|(uri, _, found)| uri == MAIN && found.len() == 1), "{shown:?}");
+        enemy_write(&platform);
+        let shown = steps.step(created(ENEMY));
+        assert!(shown.iter().any(|(uri, _, found)| uri == MAIN && found.is_empty()), "{shown:?}");
+        assert!(shown.iter().any(|(uri, _, found)| uri == ENEMY && found.len() == 1), "{shown:?}");
+    }
+
+    /// A file made in the editor joins the program that names its directory before it is on disk, and stays once saved.
+    #[test]
+    fn a_file_not_saved_yet_joins_the_directory_it_is_made_in() {
+        let platform = platform(&[("/project/game/world.nl", "scope world;\n")]);
+        let mut steps = Steps::start(&platform, watches());
+        steps.step(open(MAIN, DIRECTORY_IMPORTER));
+        let shown = steps.step(open(ENEMY, ENEMY_WRONG));
+        assert_eq!(steps.roots(), ["/project/main.nl"]);
+        assert!(shown.iter().any(|(uri, _, found)| uri == ENEMY && found.len() == 1), "{shown:?}");
+
+        enemy_write(&platform);
+        steps.step(created(ENEMY));
+        steps.step(saved(ENEMY));
+        assert_eq!(steps.roots(), ["/project/main.nl"]);
+        let shown = steps.step(replace(ENEMY, 2, "scope enemy;\n"));
+        assert!(
+            shown.iter().any(|(uri, version, found)| uri == ENEMY && *version == Some(2) && found.is_empty()),
+            "{shown:?}"
+        );
+    }
+
+    /// A file closed without a save leaves the program again.
+    #[test]
+    fn a_file_closed_without_a_save_leaves_its_directory() {
+        let platform = platform(&[("/project/game/world.nl", "scope world;\n")]);
+        let mut steps = Steps::start(&platform, watches());
+        steps.step(open(MAIN, DIRECTORY_IMPORTER));
+        steps.step(open(ENEMY, ENEMY_WRONG));
+        let shown = steps.step(notify("textDocument/didClose", json!({ "textDocument": { "uri": ENEMY } })));
+        assert!(shown.iter().any(|(uri, _, found)| uri == ENEMY && found.is_empty()), "{shown:?}");
+    }
+
+    /// `index.nl` is the whole scope of its directory, so typing in a file beside it checks nothing of the importer.
+    #[test]
+    fn typing_beside_an_index_leaves_the_importer_alone() {
+        let platform = platform(&[("/project/game/index.nl", "scope game;\n")]);
+        let mut steps = Steps::start(&platform, watches());
+        steps.step(open(MAIN, DIRECTORY_IMPORTER));
+        steps.step(open(ENEMY, ENEMY_WRONG));
+        assert_eq!(steps.roots(), ["/project/game/enemy.nl", "/project/main.nl"]);
+        let shown = steps.step(replace(ENEMY, 2, "scope enemy;\n"));
+        assert!(shown.iter().all(|(uri, ..)| uri == ENEMY), "{shown:?}");
+    }
+
+    #[test]
+    fn an_imported_file_is_published_only_while_it_has_diagnostics() {
+        let platform = platform(&[("/project/other.nl", "scope other;\n\nconst x := ;\n")]);
+        let changed = notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } }));
+        let (server, client) = Connection::memory();
+        for message in [initialize(json!({})), vec![open(MAIN, IMPORTER)]].concat() {
+            client.sender.send(message).expect("the server's end is open");
+        }
+        let connection = Arc::new(server);
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let mut server = LanguageServer::new(connection.clone(), &platform, executor.clone(), settings());
+        let mut step = |message| {
+            let jobs = server.handle(message);
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            let sent: Vec<Message> = client.receiver.try_iter().collect();
+            publishes(&sent.into_iter().filter(|sent| matches!(sent, Message::Notification(_))).collect::<Vec<_>>())
+        };
+        let opened: Vec<_> =
+            connection.receiver.try_iter().collect::<Vec<_>>().into_iter().flat_map(&mut step).collect();
+        assert!(
+            opened.iter().any(|(uri, version, found)| uri == OTHER && version.is_none() && found.len() == 1),
+            "{opened:?}"
+        );
+        platform.files.write(Path::new("/project/other.nl"), b"scope other;\n").expect("the file writes");
+        let saved = step(changed.clone());
+        assert!(saved.contains(&(OTHER.to_owned(), None, Vec::new())), "the fixed file is cleared: {saved:?}");
+        assert!(step(changed).iter().all(|(uri, ..)| uri == MAIN), "a clean file is published no more");
+    }
+
+    /// A new version of the same text is checked again, and its errors name their causes as before.
+    #[test]
+    fn a_version_without_a_change_names_the_same_causes() {
+        let source = "scope main;\n\nconst B := enum { a; };\nconst A := struct { x: B; };\n\
+                      const C := struct { x: A; };\n";
+        let messages = vec![open(MAIN, source), replace(MAIN, 2, source)];
+        let (code, sent) = simulated(&platform(&[]), vec![initialize(json!({})), messages, end()]);
+        let shown = publishes(&sent);
+        assert_eq!(code, 0);
+        assert_eq!((shown[0].1, shown[1].1), (Some(1), Some(2)), "{shown:?}");
+        assert_eq!(shown[0].2, shown[1].2);
+    }
+
+    /// A file named as changed whose text is the same ends no check still queued: none would start it again.
+    #[test]
+    fn an_unchanged_file_leaves_the_queued_checks_alone() {
+        let platform = platform(&[("/project/other.nl", "scope other;\n\nconst x := ;\n")]);
+        let mut steps = Steps::start(&platform, watches());
+        let waiting =
+            "scope main;\n\nconst other := scope \"other\";\nconst B := enum { a; };\nconst A := struct { x: B; };\n";
+        let mut jobs = steps.server.handle(open(MAIN, waiting));
+        let queued = jobs.split_off(1);
+        let shown = steps.run(jobs);
+        assert!(shown.iter().any(|(uri, _, found)| uri == MAIN && !found.is_empty()), "{shown:?}");
+        assert_eq!(steps.step(created(OTHER)), []);
+        let shown = steps.run(queued);
+        assert!(shown.iter().any(|(uri, _, found)| uri == OTHER && found.len() == 1), "{shown:?}");
+    }
+
+    /// Every declaration behind `B` reads its layout, which a later phase brings: the first ask crashed, each later one
+    /// gets its echo alone, and that ends the read instead of being asked for ever.
+    #[test]
+    fn the_echo_of_a_crash_ends_the_read() {
+        let platform = platform(&[]);
+        let source = "scope main;\n\nconst B := enum { a; };\nconst A := struct { x: B; };\n\
+                      const C := struct { x: A; };\nconst D := struct { x: A; };\nconst E := struct { x: C; y: D; };\n";
+        let (code, sent) = simulated(&platform, vec![initialize(json!({})), vec![open(MAIN, source)], end()]);
+        let shown = publishes(&sent);
+        assert_eq!(code, 0);
+        let (phase, echo) = ("not supported yet: P6", ECHO_MESSAGE);
+        assert_eq!(shown[0].2, [phase, echo, echo, echo, echo], "{shown:?}");
+    }
+
+    #[test]
+    fn a_later_phases_construct_is_one_error_and_the_server_lives() {
+        let platform = platform(&[]);
+        let unsupported = "scope main;\n\nconst git := scope \"example.com/one\";\nconst x := ;\n";
+        let symbols = ask(1, "textDocument/documentSymbol", json!({ "textDocument": { "uri": MAIN } }));
+        let messages = vec![open(MAIN, unsupported), symbols, replace(MAIN, 2, CLEAN)];
+        let (code, sent) = simulated(&platform, vec![initialize(json!({})), messages, end()]);
+        let shown = publishes(&sent);
+        assert!(shown[0].2.contains(&"not supported yet: P5".to_owned()), "{shown:?}");
+        assert_eq!(shown[0].2.len(), 2, "the syntax error is reported beside it: {shown:?}");
+        assert_eq!(response(&sent, 1).expect("symbols answer").as_array().map(Vec::len), Some(2));
+        assert_eq!((code, shown[1].2.len()), (0, 0), "{shown:?}");
+    }
+
+    /// Checks start for the programs a message changed alone, a save loads a failed program again, and a check still
+    /// queued when its document closes publishes nothing.
+    #[test]
+    fn checks_follow_what_changed() {
+        let unsupported = "scope other;\n\nconst git := scope \"example.com/one\";\n";
+        let platform = platform(&[("/project/other.nl", unsupported), ("/project/alone.nl", "scope alone;\n")]);
+        let (server, client) = Connection::memory();
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+        let run = |jobs: Vec<Job>| {
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            publishes(&client.receiver.try_iter().collect::<Vec<_>>())
+        };
+        for message in initialize(json!({})) {
+            run(server.handle(message));
+        }
+        let alone = "file:///project/alone.nl";
+        run(server.handle(open(alone, "scope alone;\n")));
+        let failed = run(server.handle(open(MAIN, IMPORTER)));
+        assert_eq!(failed, [(MAIN.to_owned(), Some(1), vec!["not supported yet: P5".to_owned()])]);
+
+        platform.files.write(Path::new("/project/other.nl"), b"scope other;\n").expect("the file writes");
+        let saved = run(server.handle(notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } }))));
+        assert!(saved.contains(&(MAIN.to_owned(), Some(1), Vec::new())), "the save loads it again: {saved:?}");
+        let edited = run(server.handle(replace(MAIN, 2, IMPORTER)));
+        assert_eq!(edited, [(MAIN.to_owned(), Some(2), Vec::new())], "the other program is not checked again");
+
+        run(server.handle(replace(MAIN, 3, "scope main;\n\nconst git := scope \"example.com/one\";\n")));
+        let queued = server.handle(replace(MAIN, 4, "scope main;\n\nconst git := scope \"example.com/one\";\n"));
+        let close = notify("textDocument/didClose", json!({ "textDocument": { "uri": MAIN } }));
+        assert_eq!(run(server.handle(close)), [(MAIN.to_owned(), None, Vec::new())], "the closed file is cleared");
+        assert_eq!(run(queued), [], "its queued check publishes no more");
+
+        run(server.handle(open(MAIN, IMPORTER)));
+        let spelled = "file:///project/%6Fther.nl";
+        run(server.handle(open(spelled, "scope other;\n\nconst x := ;\n")));
+        let closed = run(server.handle(notify("textDocument/didClose", json!({ "textDocument": { "uri": spelled } }))));
+        assert!(
+            closed.contains(&(spelled.to_owned(), None, Vec::new())),
+            "the client's own URI is cleared: {closed:?}"
+        );
+    }
+
+    #[test]
+    fn files_importing_each_other_are_one_program() {
+        let other = "scope other;\n\nconst main := scope \"main\";\n\nconst one := fn() -> u8 {\n    return 300;\n};\n";
+        let (_, sent) = simulated(
+            &platform(&[]),
+            vec![initialize(json!({})), vec![open(MAIN, IMPORTER), open(OTHER, other)], end()],
+        );
+        let shown = publishes(&sent);
+        let last = |uri: &str| shown.iter().rfind(|(shown, ..)| shown == uri).map(|(.., found)| found.len());
+        assert_eq!((last(MAIN), last(OTHER)), (Some(0), Some(1)), "{shown:?}");
+        assert_eq!(shown.len(), 3, "one publish a document each time: {shown:?}");
+    }
+
+    #[test]
+    fn code_actions_put_the_certain_edits_first() {
+        let platform = platform(&[]);
+        // `scope` is missing, a certain insert, and so is the `;` after `1`.
+        let text = "// \u{1d11e}\nconst x := 1\nconst y := 2;\n";
+        let range = |start: u32, end: u32| json!({ "start": { "line": start, "character": 0 }, "end": { "line": end, "character": 0 } });
+        let actions = |id, range, context| {
+            let params = json!({ "textDocument": { "uri": MAIN }, "range": range, "context": context });
+            ask(id, "textDocument/codeAction", params)
+        };
+        let messages = vec![
+            open(MAIN, text),
+            actions(1, range(0, 9), json!({ "diagnostics": [] })),
+            actions(2, range(0, 9), json!({ "diagnostics": [], "only": ["refactor"] })),
+            actions(3, range(1, 1), json!({ "diagnostics": [] })),
+        ];
+        let (_, sent) = simulated(&platform, vec![initialize(json!({})), messages, end()]);
+        let offered = response(&sent, 1).expect("code actions answer");
+        let offered = offered.as_array().expect("a list");
+        assert!(offered.len() >= 2, "{offered:?}");
+        for action in offered {
+            let edits = action["edit"]["changes"][MAIN].as_array().expect("its edits");
+            assert_eq!(edits.len(), 1, "each of these fixes is one edit: {action}");
+            assert_eq!(action["diagnostics"].as_array().map(Vec::len), Some(1));
+        }
+        let preferred: Vec<bool> = offered.iter().map(|action| action["isPreferred"] == true).collect();
+        assert!(preferred.is_sorted_by(|left, right| left >= right), "certain first: {offered:?}");
+        assert_eq!(response(&sent, 2), Ok(json!([])), "no refactoring is offered");
+        let on_line = response(&sent, 3).expect("code actions answer");
+        let titles: Vec<&Value> = on_line.as_array().expect("a list").iter().map(|action| &action["title"]).collect();
+        assert!(
+            titles.contains(&&json!("insert `;`")),
+            "the `;` missing at the line's end is offered on it: {titles:?}"
+        );
+    }
+
+    #[test]
+    fn a_fix_of_several_edits_is_one_action() {
+        let text = "const x := 1;\nscope main;\n";
+        let whole = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } });
+        let params = json!({ "textDocument": { "uri": MAIN }, "range": whole, "context": { "diagnostics": [] } });
+        let messages = vec![open(MAIN, text), ask(1, "textDocument/codeAction", params)];
+        let (_, sent) = simulated(&platform(&[]), vec![initialize(json!({})), messages, end()]);
+        let offered = response(&sent, 1).expect("code actions answer");
+        let offered = offered.as_array().expect("a list");
+        assert_eq!(offered.len(), 1, "the insert and the removal go together: {offered:?}");
+        assert_eq!(offered[0]["edit"]["changes"][MAIN].as_array().map(Vec::len), Some(2), "{offered:?}");
+        assert_eq!(offered[0]["title"], "insert `scope main;` and remove `scope main;`");
+    }
+
+    #[test]
+    fn symbols_nest_members_under_their_declaration() {
+        let text = "scope main;\n\npub const Entity := struct {\n    health: u32;\n    armor: u32;\n};\n\n\
+            const Color := enum {\n    red;\n};\n\nconst Entity.damage := fn(entity: *mut Entity) {};\n\n\
+            const Entity.(_ + _) := fn(a: Entity, b: Entity) -> Entity {\n    return a;\n};\n";
+        let tree = parse(text.as_bytes(), FileId(0), "main");
+        assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+        let symbols = symbols(&tree);
+        let nested = symbols_nested(&symbols, text.as_bytes(), Encoding::Utf16);
+        let shape = |symbol: &DocumentSymbol| {
+            let children: Vec<String> = symbol.children.iter().flatten().map(|child| child.name.clone()).collect();
+            (symbol.name.clone(), symbol.kind, children)
+        };
+        let shapes: Vec<_> = nested.iter().map(shape).collect();
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            shapes,
+            [
+                ("Entity".to_owned(), SymbolKind::STRUCT, names(&["health", "armor"])),
+                ("Color".to_owned(), SymbolKind::ENUM, names(&["red"])),
+                ("Entity.damage".to_owned(), SymbolKind::METHOD, names(&[])),
+                ("Entity.(_ + _)".to_owned(), SymbolKind::OPERATOR, names(&[])),
+            ]
+        );
+    }
+
+    /// Edits sent faster than their checks end, on threads: the versions published never go back, the last one is the
+    /// last text's, and each request is answered once, by a result, its cancellation or a newer edit.
+    #[test]
+    fn edits_on_threads_end_the_checks_before_them() {
+        const EDITS: i32 = 200;
+        let platform = platform(&[("/project/other.nl", "scope other;\n")]);
+        let mut messages = vec![open(MAIN, WRONG)];
+        for version in 2..=EDITS {
+            let text = match version % 4 {
+                0 => IMPORTER,
+                1 | 3 => WRONG,
+                _ => CLEAN,
+            };
+            messages.push(replace(MAIN, version, text));
+            messages.push(ask(
+                1000 + version,
+                "textDocument/documentSymbol",
+                json!({ "textDocument": { "uri": MAIN } }),
+            ));
+            if version % 3 == 0 {
+                messages.push(notify("$/cancelRequest", json!({ "id": 1000 + version })));
+            }
+        }
+        messages.push(replace(MAIN, EDITS + 1, WRONG));
+        let (server, client) = Connection::memory();
+        let (sent, code) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicU8::new(EXIT_INTERNAL)));
+        let (received, ended) = (sent.clone(), code.clone());
+        ThreadExecutor::new(2).run(Box::new(move |spawner| {
+            spawner.spawn(Box::new(move |_| {
+                for message in [initialize(json!({})), messages].concat() {
+                    client.sender.send(message).expect("the server's end is open");
+                }
+                for message in &client.receiver {
+                    let last = publishes(std::slice::from_ref(&message))
+                        .iter()
+                        .any(|(_, version, _)| *version == Some(i64::from(EDITS + 1)));
+                    lock(&received).push(message);
+                    if last {
+                        break;
+                    }
+                }
+                for message in end() {
+                    client.sender.send(message).expect("the server's end is open");
+                }
+                lock(&received).extend(&client.receiver);
+            }));
+            let executor: Arc<dyn Executor> = Arc::new(ThreadExecutor::new(4));
+            ended.store(serve(server, &platform, &executor, settings()), Ordering::Release);
+        }));
+        let sent = std::mem::take(&mut *lock(&sent));
+        assert_eq!(code.load(Ordering::Acquire), 0);
+        let last = publishes(&sent).pop().expect("the last text is published");
+        assert_eq!((last.1, last.2.len()), (Some(i64::from(EDITS + 1)), 1), "the last text's one error");
+        let versions: Vec<Option<i64>> = publishes(&sent).iter().map(|(_, version, _)| *version).collect();
+        assert!(versions.is_sorted(), "{versions:?}");
+        for version in 2..=EDITS {
+            let answered = response(&sent, 1000 + version);
+            let stopped = [ErrorCode::ContentModified as i32, ErrorCode::RequestCanceled as i32];
+            assert!(answered.as_ref().map_or_else(|code| stopped.contains(code), Value::is_array), "{answered:?}");
+        }
+        let count = sent.iter().filter(|message| matches!(message, Message::Response(_))).count();
+        assert_eq!(count, EDITS as usize - 1 + 2, "each request is answered once");
+    }
+}

@@ -17,7 +17,7 @@ use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform};
 
-use crate::database::{Database, FileSummary, Import, SourceFile, SourceText};
+use crate::database::{CheckRun, Database, FileSummary, Import, SourceFile, SourceText};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 
 /// The variable that names the toolchain's `std/` for tests, over both other places.
@@ -92,7 +92,7 @@ pub enum ImportProblem {
 }
 
 /// The two places an import's path may name: a file, and the directory whose scope it is when no file stands there.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ImportPath {
     pub file: PathBuf,
     pub directory: PathBuf,
@@ -229,6 +229,12 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// The program of `roots` before its first `refresh`: it holds nothing. `threads` is `Database::new`'s.
+    pub fn new(layout: Layout, threads: usize, roots: &[PathBuf]) -> Self {
+        let database = Database::new(layout, threads);
+        Self { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: roots.to_vec() }
+    }
+
     /// A file's diagnostics, its own and its imports', in position order.
     pub fn diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let mut diagnostics: Vec<Diagnostic> = self.database.file_diagnostics(file).as_ref().clone();
@@ -250,6 +256,15 @@ impl Loaded {
         diagnostics.extend(checked);
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         (diagnostics, form)
+    }
+
+    /// `file_check` in steps, `Database::file_check_by`.
+    pub fn file_check_by<Stop>(&self, file: SourceFile, run: CheckRun<'_, Stop>) -> Result<Vec<Diagnostic>, Stop> {
+        let own = run(0, &mut |_| self.diagnostics(file).into_iter().collect())?;
+        let Some(mut diagnostics) = own.map(|found| found.diagnostics) else { return Ok(Vec::new()) };
+        diagnostics.extend(self.database.file_check_by(file, run)?);
+        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        Ok(diagnostics)
     }
 
     /// The files that imports reach from a file directly in the project root, that file among them: a program whose
@@ -439,8 +454,7 @@ pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: 
 /// Loads the program of `roots`, which no import names, and the prelude, `std/core.nl`, R-258, by `Loaded::refresh`
 /// from nothing.
 pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, roots: &[PathBuf]) -> Loaded {
-    let database = Database::new(layout, executor.thread_count());
-    let mut loaded = Loaded { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: roots.to_vec() };
+    let mut loaded = Loaded::new(layout, executor.thread_count(), roots);
     loaded.refresh(platform, executor);
     loaded
 }

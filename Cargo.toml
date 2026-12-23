@@ -4,6 +4,7 @@ members = [
     "crates/harness",
     "crates/frontend",
     "crates/backend",
+    "crates/lsp",
     "crates/nya_native",
     "crates/cli",
     "crates/nya",
@@ -28,6 +29,7 @@ frontend.workspace = true
 fuzz = { workspace = true, features = ["backend", "tree_sitter"] }
 gungraun.workspace = true
 harness.workspace = true
+lsp.workspace = true
 lsp-server.workspace = true
 nya_native = { workspace = true, features = ["clang"] }
 regex.workspace = true
@@ -169,6 +171,7 @@ backend = { path = "crates/backend" }
 cli = { path = "crates/cli" }
 frontend = { path = "crates/frontend" }
 fuzz = { path = "crates/fuzz" }
+lsp = { path = "crates/lsp" }
 nya_native = { path = "crates/nya_native" }
 cc = "=1.15.0"
 crossbeam-deque = "=0.8.8"
@@ -188,6 +191,7 @@ naga = { version = "=31.0.1", default-features = false, features = ["wgsl-in", "
 gungraun = "=0.20.1"
 gungraun-runner = "=0.20.1"
 lsp-server = "=0.10.0"
+lsp-types = "=0.97.0"
 hashbrown = { version = "=0.17.2", default-features = false }
 serde_json = "=1.0.157"
 shuttle = "=0.9.12"

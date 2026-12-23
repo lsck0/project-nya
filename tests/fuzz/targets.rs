@@ -1201,3 +1201,45 @@ fn check_target_holds_over_mutated_places() {
 fn check_target_holds_over_mutated_control_flow() {
     check_mutations(Seed(0x666c_6f77), CONTROL_SOURCES);
 }
+
+/// Each input runs two sessions over `std/`.
+const LANGUAGE_SERVER_MUTATIONS: u64 = 500;
+const LANGUAGE_SERVER_INPUT_NS_LIMIT: u64 = 60_000_000_000;
+const LANGUAGE_SERVER_EDITS: &[(&str, &str)] = &[
+    ("", ""),
+    ("", "scope main;\n"),
+    ("scope main;\nconst f := fn() -> u8 { return 1; };\n", "scope main;\nconst f := fn() -> u8 { return true; };\n"),
+    ("// \u{e4}\u{1d11e}\nscope main;\n", "// \u{e4}x\u{1d11e}\nscope main;\n"),
+    ("scope main;\r\nconst x := 1;\r\n", "scope main;\r\n\r\nconst x := 1;\r\n"),
+    ("scope main;\rconst x := 1;\r", "scope main;\nconst x := 1;\r"),
+    ("scope main;\nconst x := 1\n", "scope main;\nconst x := 1;\n"),
+    ("scope main;\nconst io := scope \"std/io\";\n", "scope main;\nconst io := scope \"std/oi\";\n"),
+    ("scope main;\nconst all := scope \"std\";\n", "scope main;\nconst all := scope \"a.b/c\";\n"),
+    ("scope main;\nconst S := struct { a: u8; };\n", "scope main;\nconst S := enum { a; };\n"),
+];
+
+#[test]
+fn language_server_target_holds_on_edge_edits() {
+    fuzz::targets::language_server(b"");
+    for (before, after) in LANGUAGE_SERVER_EDITS {
+        fuzz::targets::language_server_edits(&[before, after, before], Seed(0));
+    }
+}
+
+#[test]
+fn language_server_target_holds_over_mutated_sources() {
+    let hello = RealFileSystem::new().read(Path::new(HELLO_PATH)).expect("hello reads");
+    let edits = LANGUAGE_SERVER_EDITS.iter();
+    let mut corpus: Vec<Vec<u8>> =
+        edits.filter_map(|(before, after)| incremental_input(before.as_bytes(), after.as_bytes())).collect();
+    corpus.extend(incremental_input(&hello, &hello[..hello.len() / 2]));
+    let run = MutationRun {
+        seed: Seed(0x6c73_7000),
+        inputs: LANGUAGE_SERVER_MUTATIONS,
+        corpus,
+        input_ns_limit: LANGUAGE_SERVER_INPUT_NS_LIMIT,
+    };
+    let report = mutation_run(fuzz::targets::language_server, &run, Platform::real().clock.as_ref());
+    let messages: Vec<&str> = report.findings.iter().map(|finding| finding.message.as_str()).collect();
+    assert!(messages.is_empty(), "the language_server target panicked: {messages:?}");
+}

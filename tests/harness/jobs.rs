@@ -135,6 +135,60 @@ fn run_reraises_a_job_panic_after_the_other_jobs_finish() {
     }
 }
 
+/// `spawn_background`'s jobs run once no other job is ready, those of a job that runs meanwhile among them; a run a
+/// job waits for ends though only its own jobs could end it.
+#[test]
+fn background_jobs_run_after_the_others() {
+    let order = |executor: &dyn Executor| {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let recorded = order.clone();
+        executor.run(Box::new(move |spawner: &Spawner| {
+            for index in 0..8 {
+                let order = recorded.clone();
+                spawner.spawn_background(Box::new(move |_: &Spawner| order.lock().unwrap().push((1, index))));
+            }
+            for index in 0..8 {
+                let order = recorded.clone();
+                spawner.spawn(Box::new(move |spawner: &Spawner| {
+                    let spawned = order.clone();
+                    spawner.spawn(Box::new(move |_: &Spawner| spawned.lock().unwrap().push((0, index + 8))));
+                    order.lock().unwrap().push((0, index));
+                }));
+            }
+        }));
+        let order = order.lock().unwrap().clone();
+        assert_eq!(order.len(), 24, "run returned after every job");
+        order
+    };
+    for seed in 0..100 {
+        let order = order(&SimulatedExecutor::new(Seed(seed)));
+        assert!(order.is_sorted_by_key(|&(priority, _)| priority), "seed {seed}: {order:?}");
+    }
+    assert!(order(&ThreadExecutor::new(1)).is_sorted_by_key(|&(priority, _)| priority));
+    for threads in [2, 8] {
+        order(&ThreadExecutor::new(threads));
+        let executor = Arc::new(ThreadExecutor::new(threads));
+        let count = Arc::new(AtomicUsize::new(0));
+        let (inner, total) = (executor.clone(), count.clone());
+        executor.run(Box::new(move |spawner: &Spawner| {
+            for _ in 0..32 {
+                let (inner, total) = (inner.clone(), total.clone());
+                spawner.spawn_background(Box::new(move |_: &Spawner| {
+                    inner.run(Box::new(move |spawner: &Spawner| {
+                        for _ in 0..4 {
+                            let total = total.clone();
+                            spawner.spawn_background(Box::new(move |_: &Spawner| {
+                                total.fetch_add(1, Ordering::SeqCst);
+                            }));
+                        }
+                    }));
+                }));
+            }
+        }));
+        assert_eq!(count.load(Ordering::SeqCst), 128, "{threads} threads");
+    }
+}
+
 #[test]
 fn run_nested_inside_a_job_finishes() {
     let executor = Arc::new(ThreadExecutor::new(2));

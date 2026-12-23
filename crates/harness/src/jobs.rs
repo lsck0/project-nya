@@ -98,15 +98,18 @@ struct Run {
     finished: Mutex<bool>,
     finished_signal: Condvar,
     panic_first: Mutex<Option<Caught>>,
+    /// Whether a job of the same pool waits for it.
+    nested: bool,
 }
 
 impl Run {
-    fn new() -> Arc<Self> {
+    fn new(nested: bool) -> Arc<Self> {
         Arc::new(Self {
             pending: AtomicUsize::new(1),
             finished: Mutex::new(false),
             finished_signal: Condvar::new(),
             panic_first: Mutex::new(None),
+            nested,
         })
     }
 
@@ -177,7 +180,14 @@ impl Task {
 #[derive(Clone)]
 enum SpawnTarget {
     Pool(Arc<Pool>),
-    Local(Arc<Mutex<VecDeque<Task>>>),
+    Local(Arc<Mutex<Ready>>),
+}
+
+/// A local run's tasks by priority, `Spawner::spawn_background`'s last.
+#[derive(Default)]
+struct Ready {
+    tasks: VecDeque<Task>,
+    background: VecDeque<Task>,
 }
 
 /// The handle a running job spawns further jobs through.
@@ -192,7 +202,26 @@ impl Spawner {
         let task = Task::new(job, self.run.clone());
         match &self.target {
             SpawnTarget::Pool(pool) => pool.push(task),
-            SpawnTarget::Local(queue) => lock(queue).push_back(task),
+            SpawnTarget::Local(ready) => lock(ready).tasks.push_back(task),
+        }
+    }
+
+    /// Spawns at priority one, COMPILER_SPEC, Parallelism: a worker takes the job only when it finds none of `spawn`'s.
+    /// In a run a job waits for, it is `spawn`, since a job that waits helps with `spawn`'s jobs alone: a long one of
+    /// the background would hold it up.
+    pub fn spawn_background(&self, job: Job) {
+        if self.run.nested {
+            return self.spawn(job);
+        }
+        self.run.pending.fetch_add(1, Ordering::AcqRel);
+        let task = Task::new(job, self.run.clone());
+        match &self.target {
+            SpawnTarget::Pool(pool) => {
+                pool.background.push(task);
+                // Not `wake_one`, which could wake a job that waits and takes none of the background.
+                pool.wake_all();
+            }
+            SpawnTarget::Local(ready) => lock(ready).background.push_back(task),
         }
     }
 }
@@ -236,22 +265,25 @@ pub struct JobContextGuard {
     _reported: crate::crash::ReportedGuard,
 }
 
-/// Runs `root` and its jobs on the calling thread, `pick` choosing the next among the ready ones.
+/// Runs `root` and its jobs on the calling thread, `pick` choosing the next among the ready ones, of the background
+/// only when no other is ready.
 fn run_local(root: Job, mut pick: impl FnMut(usize) -> usize) {
-    let run = Run::new();
-    let queue = Arc::new(Mutex::new(VecDeque::new()));
-    lock(&queue).push_back(Task::new(root, run.clone()));
+    let run = Run::new(false);
+    let ready = Arc::new(Mutex::new(Ready::default()));
+    lock(&ready).tasks.push_back(Task::new(root, run.clone()));
     loop {
         let task = {
-            let mut ready = lock(&queue);
-            let count = ready.len();
+            let mut ready = lock(&ready);
+            let Ready { tasks, background } = &mut *ready;
+            let queue = if tasks.is_empty() { background } else { tasks };
+            let count = queue.len();
             if count == 0 {
                 break;
             }
-            ready.remove(pick(count))
+            queue.remove(pick(count))
         };
         if let Some(task) = task {
-            task.execute(SpawnTarget::Local(queue.clone()));
+            task.execute(SpawnTarget::Local(ready.clone()));
         }
     }
     run.panic_resume();
@@ -262,6 +294,8 @@ fn run_local(root: Job, mut pick: impl FnMut(usize) -> usize) {
 /// The pool's shared half: the injector, every worker's stealer and the sleep signal.
 struct Pool {
     injector: Injector<Task>,
+    /// `Spawner::spawn_background`'s tasks.
+    background: Injector<Task>,
     stealers: Vec<Stealer<Task>>,
     /// Bumped at each push and each run's end, so a worker that found nothing sleeps only while nothing changed.
     epoch: Mutex<u64>,
@@ -316,8 +350,9 @@ impl Pool {
         }
     }
 
-    /// The next task for the worker owning `deque`: its own first, then the injector's, then another worker's.
-    fn task_find(&self, deque: &Worker<Task>) -> Option<Task> {
+    /// The next task for the worker owning `deque`: its own first, then the injector's, then another worker's, and one
+    /// of the background last, unless the worker looks from a job that `waits`.
+    fn task_find(&self, deque: &Worker<Task>, waits: bool) -> Option<Task> {
         if let Some(task) = deque.pop() {
             return Some(task);
         }
@@ -335,6 +370,13 @@ impl Pool {
                     Steal::Empty => {}
                 }
             }
+            if !retry && !waits {
+                match self.background.steal() {
+                    Steal::Success(task) => return Some(task),
+                    Steal::Retry => retry = true,
+                    Steal::Empty => {}
+                }
+            }
             if !retry {
                 return None;
             }
@@ -343,13 +385,13 @@ impl Pool {
 
     /// Runs tasks on the calling worker until `done` holds; the worker loop and a run nested inside a job. The epoch is
     /// read before `done`, so a run that finishes between the two moves the epoch and the sleep returns at once.
-    fn work_until(self: &Arc<Self>, done: impl Fn() -> bool) {
+    fn work_until(self: &Arc<Self>, waits: bool, done: impl Fn() -> bool) {
         loop {
             let seen = self.epoch();
             if done() {
                 break;
             }
-            let task = WORKER.with_borrow(|local| local.as_ref().and_then(|local| self.task_find(&local.deque)));
+            let task = WORKER.with_borrow(|local| local.as_ref().and_then(|local| self.task_find(&local.deque, waits)));
             match task {
                 Some(task) => {
                     if task.execute(SpawnTarget::Pool(self.clone())) {
@@ -400,6 +442,7 @@ impl ThreadExecutor {
         let deques: Vec<Worker<Task>> = (0..thread_count).map(|_| Worker::new_lifo()).collect();
         let pool = Arc::new(Pool {
             injector: Injector::new(),
+            background: Injector::new(),
             stealers: deques.iter().map(Worker::stealer).collect(),
             epoch: Mutex::new(0),
             wake: Condvar::new(),
@@ -420,7 +463,7 @@ impl ThreadExecutor {
 
 fn worker_main(pool: Arc<Pool>, deque: Worker<Task>) {
     WORKER.set(Some(WorkerLocal { pool: pool.clone(), deque }));
-    pool.work_until(|| pool.shutdown.load(Ordering::Acquire));
+    pool.work_until(false, || pool.shutdown.load(Ordering::Acquire));
     WORKER.set(None);
 }
 
@@ -430,10 +473,11 @@ impl Executor for ThreadExecutor {
             run_local(root, |_| 0);
             return;
         };
-        let run = Run::new();
+        let nested = pool.is_own_worker();
+        let run = Run::new(nested);
         pool.push(Task::new(root, run.clone()));
-        if pool.is_own_worker() {
-            pool.work_until(|| run.is_finished());
+        if nested {
+            pool.work_until(true, || run.is_finished());
         } else {
             run.wait();
         }

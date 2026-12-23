@@ -9,6 +9,7 @@ backend.workspace = true
 frontend.workspace = true
 fuzz.workspace = true
 harness.workspace = true
+lsp.workspace = true
 lsp-server.workspace = true
 nya_native = { workspace = true, features = ["signal"] }
 serde_json.workspace = true

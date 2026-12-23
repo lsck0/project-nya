@@ -19,8 +19,8 @@ use backend::ir::opcode::Opcode;
 use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type};
 use backend::link::{CONTROL_MAIN, LINKER, LinkError, executable_link};
 use editor::{
-    MAIN_PATH, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session, platform_with,
-    span_count,
+    MAIN_PATH, MAIN_URI, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session,
+    platform_with, span_count,
 };
 use frontend::database::SourceText;
 use frontend::diagnostic::{Code, FileId, Label, Severity};
@@ -32,6 +32,7 @@ use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
 use fuzz::checkout;
 use fuzz::generate_header::header_random;
 use fuzz::generate_shader::{DEPTH_DRIVEN, shader_random};
+use fuzz::session::{Script, Transcript};
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
@@ -41,7 +42,7 @@ use harness::sim::{
     SimulatedProgram, failed_reads_assert, files_remove, seeded_run, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const FILE_COUNT: u64 = 16;
 const FILE_LENGTH_MAX: u64 = 512;
@@ -3097,4 +3098,128 @@ fn r260_late_generated_import_stays_pending_never_hung_under_100_schedules() {
     if let Some((index, failure)) = failures.lock().unwrap_or_else(PoisonError::into_inner).first() {
         panic!("seed {} failed: {failure}\n{}", seeds[*index].0, replay(*index));
     }
+}
+
+const LSP_HELPER_PATH: &str = "/project/helper.nl";
+const LSP_HELPER_URI: &str = "file:///project/helper.nl";
+/// What the simulated client types: programs with and without `helper`, errors, characters past ASCII, an import of
+/// no file and one a later phase resolves.
+const LSP_MAIN_TEXTS: &[&str] = &[
+    "scope main;\n\nconst helper := scope \"helper\";\n\nconst main := fn() -> u8 {\n    return helper.one();\n};\n",
+    "scope main;\n\nconst helper := scope \"helper\";\n\nconst main := fn() -> u8 {\n    return helper.two();\n};\n",
+    "// \u{1d11e}\nscope main;\n\nconst helper := scope \"helper\";\nconst none := scope \"none\";\n",
+    "scope main;\n\nconst main := fn() -> u8 {\n    let \u{e4} := 1;\n    return 300;\n};\n",
+    "scope main;\n\nconst main := fn() -> u8 {\n    return 1;\n};\n",
+];
+const LSP_HELPER_TEXTS: &[&str] = &[
+    "scope helper;\n\npub const one := fn() -> u8 {\n    return 1;\n};\n",
+    "scope helper;\n\npub const one := fn() -> u16 {\n    return 1;\n};\n",
+    "scope helper;\n\npub const one := fn() -> u8 {\n    return missing;\n};\n",
+    "scope helper;\n\nconst one := fn( -> u8 {\n",
+];
+const LSP_STEPS_MAX: u64 = 10;
+
+/// `nya check`'s diagnostics or the client's, each a code, a message and a line from 1, sorted.
+type LspReported = Vec<(String, String, u64)>;
+
+/// A seeded session over `main.nl` and `helper.nl`: opens, changes to another text and lines inserted above the
+/// scope line, which move every diagnostic below them, closes and saves on disk the client's
+/// watcher reports. Gives what the client shows at the end, `main.nl`'s last text, and whether `helper.nl` is open.
+fn lsp_schedule(platform: &Platform, seed: Seed) -> (Transcript, String, bool) {
+    let mut random = Random::from_seed(seed);
+    let pick = |random: &mut Random, texts: &[&'static str]| texts[random.below(texts.len() as u64) as usize];
+    let mut script = Script::new();
+    let mut main = pick(&mut random, LSP_MAIN_TEXTS).to_owned();
+    let mut helper: Option<&str> = None;
+    script.open(MAIN_URI, 1, &main);
+    for version in 2..random.below(LSP_STEPS_MAX) as i32 + 2 {
+        match (random.below(5), helper) {
+            (0, Some(open)) => {
+                let text = pick(&mut random, LSP_HELPER_TEXTS);
+                script.edit(LSP_HELPER_URI, version, open, text);
+                helper = Some(text);
+            }
+            (0, None) => {
+                let text = pick(&mut random, LSP_HELPER_TEXTS);
+                script.open(LSP_HELPER_URI, version, text);
+                helper = Some(text);
+            }
+            (1, Some(_)) => {
+                script.close(LSP_HELPER_URI);
+                helper = None;
+            }
+            (1, None) => {
+                let changes = json!([{ "uri": LSP_HELPER_URI, "type": 2 }]);
+                script.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+            }
+            (draw, _) => {
+                let text = match draw {
+                    2 => pick(&mut random, LSP_MAIN_TEXTS).to_owned(),
+                    _ => format!("// \u{20ac}\n\n{main}"),
+                };
+                script.edit(MAIN_URI, version, &main, &text);
+                main = text;
+            }
+        }
+    }
+    let transcript = script.run(platform, seed);
+    // The server reads an open document's text before the disk's, so the check after it reads the texts saved.
+    if platform.files.write(Path::new(MAIN_PATH), main.as_bytes()).is_err()
+        || helper.is_some_and(|text| platform.files.write(Path::new(LSP_HELPER_PATH), text.as_bytes()).is_err())
+    {
+        panic!("the simulated file system writes");
+    }
+    (transcript, main, helper.is_some())
+}
+
+/// What the client shows at a session's end, over every file.
+fn lsp_shown(transcript: &Transcript) -> LspReported {
+    let mut last: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for params in transcript.publishes() {
+        let diagnostics = params["diagnostics"].as_array().cloned().unwrap_or_default();
+        last.insert(params["uri"].to_string(), diagnostics);
+    }
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let line = |diagnostic: &Value| diagnostic["range"]["start"]["line"].as_u64().map_or(0, |line| line + 1);
+    let mut shown: LspReported =
+        last.values().flatten().map(|each| (text(&each["code"]), text(&each["message"]), line(each))).collect();
+    shown.sort();
+    shown
+}
+
+/// The language server under seeded edits and schedules shows at the end what `nya check` reports for the same texts,
+/// R-081, one outcome for a seed; under the standard faults, whose failed reads it reports, no job panics.
+#[test]
+fn language_server_schedules() {
+    let test = SeededTest::new("simulation", "language_server_schedules", 60);
+    seeded_run(&test, |seed| {
+        let saved = LSP_HELPER_TEXTS[seed.0 as usize % LSP_HELPER_TEXTS.len()];
+        let session = |seed| {
+            let platform = platform_with(seed, &[(MAIN_PATH, ""), (LSP_HELPER_PATH, saved)]);
+            (lsp_schedule(&platform, seed), platform)
+        };
+        let ((transcript, main, helper_open), platform) = session(seed);
+        transcript.crash_free();
+        let mut checked = check_run(&platform, MAIN_PATH, &[]).1;
+        if helper_open && !main.contains("scope \"helper\"") {
+            checked.extend(check_run(&platform, LSP_HELPER_PATH, &[]).1);
+        }
+        checked.sort();
+        let shown = lsp_shown(&transcript);
+        if shown != checked {
+            return Err(format!("the client shows {shown:?}, `nya check` reports {checked:?}, over {main:?}"));
+        }
+        let messages = |transcript: &Transcript| format!("{:?}", transcript.messages);
+        if messages(&session(seed).0.0) != messages(&transcript) {
+            return Err(format!("two sessions of {seed:?} differ"));
+        }
+        let faulted = std_write(Platform::simulated(seed, Faults::STANDARD));
+        let _written = faulted.files.write(Path::new(LSP_HELPER_PATH), saved.as_bytes());
+        let mut script = Script::new();
+        script.open(MAIN_URI, 1, LSP_MAIN_TEXTS[0]);
+        script.edit(MAIN_URI, 2, LSP_MAIN_TEXTS[0], LSP_MAIN_TEXTS[2]);
+        script.notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN_URI } }));
+        script.run(&faulted, seed).crash_free();
+        Ok(())
+    });
 }
