@@ -139,18 +139,18 @@ pub const parts := fn(source: String, hole: Hole) -> Parts {
         split.width = .some(.{ offset = at, text = source[at + 1 .. end] });
         at = end + 1;
     } else {
-        let (width, end) := digits_read(source, bytes, at);
-        split.options.width = width.or(0);
-        at = end;
+        let width := digits_read(source, bytes, at);
+        split.options.width = width.value.or(0);
+        at = width.end;
     }
     if at < bytes.count and bytes[at] == '.' {
         split.precision_at = .some(at);
-        let (precision, end) := digits_read(source, bytes, at + 1);
-        if precision is .none {
+        let precision := digits_read(source, bytes, at + 1);
+        if precision.value is .none {
             meta.fail_at(source, at, "digits follow the `.` of a precision");
         }
-        split.options.precision = precision;
-        at = end;
+        split.options.precision = precision.value;
+        at = precision.end;
     }
     if at < bytes.count and (bytes[at] == 'x' or bytes[at] == '?') {
         split.form_at = .some(at);
@@ -174,8 +174,14 @@ const alignment_of := fn(byte: u8) -> ?text.Alignment {
 
 const WIDTH_MAX: u64 = 1_000_000;
 
-/// The number at `start` and the byte after it, `.none` where no digit stands.
-const digits_read := fn(source: String, bytes: Slice(*u8), start: u64) -> (?u64, u64) {
+/// A number of a hole's options, `.none` where no digit stands, and the byte after it.
+const Digits := struct {
+    value: ?u64;
+    end: u64;
+};
+
+/// The number at `start`.
+const digits_read := fn(source: String, bytes: Slice(*u8), start: u64) -> Digits {
     let mut value: u64 = 0;
     let mut at := start;
     while at < bytes.count and text.is_digit(bytes[at]) limit none {
@@ -185,7 +191,7 @@ const digits_read := fn(source: String, bytes: Slice(*u8), start: u64) -> (?u64,
         }
         at += 1;
     }
-    return (if at == start { .none } else { .some(value) }, at);
+    return .{ value = if at == start { .none } else { .some(value) }, end = at };
 };
 
 // Writing a literal
