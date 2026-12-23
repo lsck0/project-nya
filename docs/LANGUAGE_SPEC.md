@@ -187,16 +187,14 @@ const variables_tour := fn() {
 ```
 
 ```nya
-// std/job.nl
-scope job(workers_max: u64 = 8) requires workers_max > 0;
-
-const thread := scope "std/thread";
+// lib/ring.nl
+scope ring(slots: u64 = 8) requires slots > 0;
 
 @opaque
-pub const Pool := struct { workers: thread.Thread[workers_max]; };
+pub const Ring := struct { samples: f32[slots]; };
 
 // an importer
-const job := scope "std/job"(.{ workers_max = 32 });
+const ring := scope "lib/ring"(.{ slots = 1024 });
 ```
 
 ```nya
@@ -211,11 +209,10 @@ pub const step: fn(body: *mut Body, seconds: f32);
 
 - [ ] **R-238** Scopes are first class, beside types and functions: a value of type `scope` at compile time, holding
       declarations. There is one keyword for every way to make one: `scope { ... }` declares one in place, wherever a
-      constant may stand, a body included, `const geometry := scope { pub const area := fn(...) ... };`,
-      `scope "std/io"` is a file's, and `scope "std/job"(.{ workers_max = 32 })` is a file's with its parameters set.
-      Every file's first line that is not a comment states its scope, as a Rust `mod` does, `scope job;`, or with
-      parameters and what they must satisfy,
-      `scope job(workers_max: u64 = 8, profiling: b8 = false) requires workers_max > 0;`, R-240; only `//!`
+      constant may stand, a body included, `const geometry := scope { pub const area := fn(...) ... };`, `scope
+      "std/io"` is a file's, and `scope "lib/ring"(.{ slots = 1024 })` is a file's with its parameters set. Every file's
+      first line that is not a comment states its scope, as a Rust `mod` does, `scope job;`, or with parameters and what
+      they must satisfy, `scope ring(slots: u64 = 8, profiling: b8 = false) requires slots > 0;`, R-240; only `//!`
       documentation and `//` comments stand above it, and a mark on the file's scope, `@single`, R-229, stands on the
       line after it. The file is that scope's body, as if written `const job := scope { ... };`. The stated name is any
       name, by convention the file's name without its extension. A `.ni` file opens with its scope line too, R-086. An
@@ -228,16 +225,16 @@ pub const step: fn(body: *mut Body, seconds: f32);
       every declaration, import constants included, when the call stands inside the scope or a scope nested in it, and
       only the `pub` ones elsewhere. `pub` exports a declaration from its scope; an unexported one is visible only
       inside the scope that declares it and the scopes nested in it. A scope that takes parameters is a function: `scope
-      job(workers_max: u64 = 8);` makes the file a compile time function from its parameters to a scope, `scope
-      "std/job"(.{ ... })` calls it, and equal arguments give the same scope by the rule that gives `Stack(u32, 8)` one
-      type, R-071, a generic struct being a function to a type the same way. So the language holds two things, scopes of
-      declarations and functions, and every parameterised or value-yielding form is the second. `.{ }` takes
-      declarations out of any scope by name, `const .{ area } := geometry;`, R-212; there is no `using` and no form that
-      takes them all, so every name in a file is traced to the line that brought it or to the prelude, R-258. The stated
-      name binds nothing inside its own file, so `build.nl` opens with `scope build;` and still binds `const build :=
-      scope "std/build";`, and a file names its own scope with `meta.module()`, R-160. A stated name differing from the
-      file's name is an error of the `std/check` check of R-246, not a warning, with a fix writing the file's name, so a
-      search for the name finds the file.
+      ring(slots: u64 = 8);` makes the file a compile time function from its parameters to a scope, `scope "lib/ring"(.{
+      ... })` calls it, and equal arguments give the same scope by the rule that gives `Stack(u32, 8)` one type, R-071,
+      a generic struct being a function to a type the same way. So the language holds two things, scopes of declarations
+      and functions, and every parameterised or value-yielding form is the second. `.{ }` takes declarations out of any
+      scope by name, `const .{ area } := geometry;`, R-212; there is no `using` and no form that takes them all, so
+      every name in a file is traced to the line that brought it or to the prelude, R-258. The stated name binds nothing
+      inside its own file, so `build.nl` opens with `scope build;` and still binds `const build := scope "std/build";`,
+      and a file names its own scope with `meta.module()`, R-160. A stated name differing from the file's name is an
+      error of the `std/check` check of R-246, not a warning, with a fix writing the file's name, so a search for the
+      name finds the file.
 - [ ] **R-026** A file is a scope, R-238, and a path names it without the extension: `scope "std/io"` reads `std/io.nl`.
       A module is a scope that is a file; the word means nothing else in the language. A package is a directory of
       files, a git repository under `vendor/`, R-286.
@@ -279,7 +276,7 @@ scope game;
 const .{ io, math, meta } := scope "std";
 const parse := scope "codeberg.org/someone/thing/parse"; // vendor/codeberg.org/someone/thing/parse.nl
 const engine := scope "github.com/someone/engine@v2.1.0"; // fetched at that tag by the first build
-const job := scope "std/job"(.{ workers_max = 32 });
+const job := scope "std/job";
 
 // `Option`, `String` and `?` need no line: they are `std/core`'s.
 const first_digit := fn(digits: String) -> ?u8 {
@@ -288,7 +285,7 @@ const first_digit := fn(digits: String) -> ?u8 {
 
 const main := fn() {
     const declaration_count := meta.declarations(engine).count;
-    let pool := job.Pool.create();
+    let pool := job.Pool.create(.{ workers = 32 });
     defer pool.destroy();
     let lives := first_digit("7 lives").or(0);
     io.println(f"{math.sqrt(2.0)}, {declaration_count} declarations, {lives} lives");
@@ -1511,44 +1508,44 @@ requires divisor > 0 and quotient * divisor + remainder == dividend and remainde
       statement or bare block that writes into it, in any frame, so a callee writing through a `*mut` into it is checked
       at the end of its own writing statement, the bare block and a local of `meta.unwritten`, below, being the two ways
       to defer a check, when a call that took a `*mut` into it returns, and when a `*mut` to it, or a pointer derived
-      from one, is stored into memory; a scope's parameters, `scope job(workers_max: u64 = 8) requires workers_max >
-      0;`, checked at each import that sets them; a function's inputs, `requires stack.count < capacity` on the line
-      after `fn(stack: *mut Stack($T, $capacity), item: T)`, checked at entry after the defaults, in written order,
-      R-326, and its named return, R-319; a distinct type's values, `distinct u8 requires value <= 10`, R-154, checked
-      on conversion and, over a struct, wherever a struct's own clause is, since its fields can be written, R-033; and a
-      variable, `let mut health: u32 = 100 requires health <= HEALTH_MAX;`, checked on its initializer and after every
-      assignment, and `&mut` of it stands only directly as a call argument, the clause checked when that call returns. A
-      field has no clause of its own: the struct's one clause, after its body, says what the struct keeps true. `&mut`
-      of a field the clause reads stands only directly as a call argument, which the checker enforces once it knows the
-      field's struct, so the check when that call returns follows every such write. A clause is checked at run time, not
-      proved. The checker decides an entry only when it reads nothing but constants and compile time parameters. An
-      entry it decides false is a compile error whose primary span starts at the construct where this requirement checks
-      it, R-143: the type instantiation for a type's parameter entry, the struct literal, its `.{`, for a field entry of
-      a constant, the `scope` import expression for a scope's parameters, and the call for a function's input entry. A
-      clause syntax error spans what the reader wrote wrong: the unparenthesised `or`, the `requires` of a field, the
-      `&mut` that does not stand directly as a call argument, the impure call inside an entry, and a named return's name
-      that is a parameter's or is `result`. Every other entry is input to the two main tests. Under deterministic
-      simulation, R-224, `sim.run` checks at every step every struct and variable clause of every value reachable from
-      the model state and `context.state`, walked by reflection as the digest walks it, each pointer followed once;
-      other values are checked by the write schedule alone. Under property tests and fuzzing, R-166, only the clauses
-      the generated values meet directly reject a draw, within a budget: the test function's parameter types, their
-      distinct predicates and their struct clauses. Any clause failing deeper is a finding, reported with its seed and
-      shrunk. So a rare failure is found by a seed, and a program with a known one still builds and runs while its
-      author works on something else: correctness comes from the tests, the compiler stays fast. A failed entry traps
-      with kind `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the
-      seed that reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the
-      entry as the trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a
-      + b < bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;`
-      is the same check at one point in a body, and its condition is pure by the same rule, so removing it removes
-      nothing else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build
-      by default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`,
-      or per module, `checks_off = .{ "src/hot" }`, and then they are neither compiled nor run, except in `debug`,
-      `test` and `fuzz` builds, which ignore `checks = .off`, R-121. A distinct type's clause is its checked constructor
-      and stays on, R-154. Bounds, overflow and tag checks, R-121, are not clauses and stay, and a removed clause is
-      never an assumption, R-121. Clauses over type and scope parameters are part of the build and always hold. Input
-      crosses into a clause through `convert.checked`, a checked `math` call, R-032, or a `parse` returning a `Result`,
-      R-234, never by trapping on what a user typed. `convert.checked` rests on `meta.value_broken(T: type, value: *$V)
-      -> ?meta.Expression`, which gives the first entry of `T`'s own clause that the value breaks, a distinct type's
+      from one, is stored into memory; a scope's parameters, `scope ring(slots: u64 = 8) requires slots > 0;`, checked
+      at each import that sets them; a function's inputs, `requires stack.count < capacity` on the line after `fn(stack:
+      *mut Stack($T, $capacity), item: T)`, checked at entry after the defaults, in written order, R-326, and its named
+      return, R-319; a distinct type's values, `distinct u8 requires value <= 10`, R-154, checked on conversion and,
+      over a struct, wherever a struct's own clause is, since its fields can be written, R-033; and a variable, `let mut
+      health: u32 = 100 requires health <= HEALTH_MAX;`, checked on its initializer and after every assignment, and
+      `&mut` of it stands only directly as a call argument, the clause checked when that call returns. A field has no
+      clause of its own: the struct's one clause, after its body, says what the struct keeps true. `&mut` of a field the
+      clause reads stands only directly as a call argument, which the checker enforces once it knows the field's struct,
+      so the check when that call returns follows every such write. A clause is checked at run time, not proved. The
+      checker decides an entry only when it reads nothing but constants and compile time parameters. An entry it decides
+      false is a compile error whose primary span starts at the construct where this requirement checks it, R-143: the
+      type instantiation for a type's parameter entry, the struct literal, its `.{`, for a field entry of a constant,
+      the `scope` import expression for a scope's parameters, and the call for a function's input entry. A clause syntax
+      error spans what the reader wrote wrong: the unparenthesised `or`, the `requires` of a field, the `&mut` that does
+      not stand directly as a call argument, the impure call inside an entry, and a named return's name that is a
+      parameter's or is `result`. Every other entry is input to the two main tests. Under deterministic simulation,
+      R-224, `sim.run` checks at every step every struct and variable clause of every value reachable from the model
+      state and `context.state`, walked by reflection as the digest walks it, each pointer followed once; other values
+      are checked by the write schedule alone. Under property tests and fuzzing, R-166, only the clauses the generated
+      values meet directly reject a draw, within a budget: the test function's parameter types, their distinct
+      predicates and their struct clauses. Any clause failing deeper is a finding, reported with its seed and shrunk. So
+      a rare failure is found by a seed, and a program with a known one still builds and runs while its author works on
+      something else: correctness comes from the tests, the compiler stays fast. A failed entry traps with kind
+      `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the seed that
+      reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the entry as the
+      trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a + b <
+      bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;` is the
+      same check at one point in a body, and its condition is pure by the same rule, so removing it removes nothing
+      else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build by
+      default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`, or
+      per module, `checks_off = .{ "src/hot" }`, and then they are neither compiled nor run, except in `debug`, `test`
+      and `fuzz` builds, which ignore `checks = .off`, R-121. A distinct type's clause is its checked constructor and
+      stays on, R-154. Bounds, overflow and tag checks, R-121, are not clauses and stay, and a removed clause is never
+      an assumption, R-121. Clauses over type and scope parameters are part of the build and always hold. Input crosses
+      into a clause through `convert.checked`, a checked `math` call, R-032, or a `parse` returning a `Result`, R-234,
+      never by trapping on what a user typed. `convert.checked` rests on `meta.value_broken(T: type, value: *$V) ->
+      ?meta.Expression`, which gives the first entry of `T`'s own clause that the value breaks, a distinct type's
       predicate or the clause of a struct or a union, and `.none` where it breaks none. `V` is `T`, or, where `T` has a
       clause, the form of it that has none: the base of a distinct type, a struct whose fields have the same names,
       order and types in the same layout, R-252, or a `const`-bound union whose variants have, its tag's type the same,
@@ -3911,26 +3908,26 @@ A library is configured by the parameters of its scope line, which are data, nev
 a library check.
 
 ```nya
-// std/job.nl
-scope job(workers_max: u64 = 8) requires workers_max > 0;
-
-const thread := scope "std/thread";
+// lib/ring.nl
+scope ring(slots: u64 = 8) requires slots > 0;
 
 @opaque
-pub const Pool := struct { workers: thread.Thread[workers_max]; };
+pub const Ring := struct { samples: f32[slots]; };
 
 // an importer
-const job := scope "std/job"(.{ workers_max = 32 });
+const ring := scope "lib/ring"(.{ slots = 1024 });
 ```
 
-- [ ] **R-229** A library's build time configuration is its file scope's parameters, R-238:
-      `scope job(workers_max: u64 = 8);` on the first line of `std/job`, set by the importer,
-      `const job := scope "std/job"(.{ workers_max = 32 });`, with the defaults where nobody sets them. The values are
-      data, never code removal, R-197: a ceiling, a pool size, a feature that a function checks with `if`, and the
-      linker drops what that `if` makes unreachable. Two imports with different arguments are two instances, and an
-      engine singleton that must be one says so with `@single` on the line after its scope line, R-238, which makes a
-      second set of arguments an error naming both imports. Of two `@single` instances the error stands at the later
-      import in a depth-first walk from the root in import line order, the earlier a secondary span.
+- [ ] **R-229** A library's build time configuration is its file scope's parameters, R-238: `scope ring(slots: u64 =
+      8);` on the first line of `lib/ring`, set by the importer, `const ring := scope "lib/ring"(.{ slots = 1024 });`,
+      with the defaults where nobody sets them. The values are data, never code removal, R-197: an array's size, a
+      ceiling, a feature that a function checks with `if`, and the linker drops what that `if` makes unreachable. What a
+      program learns only when it runs is no such parameter: `std/job` takes the number of its workers when a pool is
+      made, `job.Pool.create(.{ workers = 32 })`, so one import serves pools of every size. Two imports with different
+      arguments are two instances, and an engine singleton that must be one says so with `@single` on the line after its
+      scope line, R-238, which makes a second set of arguments an error naming both imports. Of two `@single` instances
+      the error stands at the later import in a depth-first walk from the root in import line order, the earlier a
+      secondary span.
 - [ ] **R-228** A library check, `std/check`, not the language: a module whose path has a segment `internal` is
       importable only from modules under the directory that holds that segment, as in Go, so a package keeps helpers
       private without a second visibility keyword. That it needs nothing more is the acceptance test of R-246 and R-248.
@@ -6976,54 +6973,64 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       backend.
 - [ ] **R-092** `std/gpu` is the one library whose marks the compiler owns, since the SPIR-V backend reads them:
       `@gpu.position`, `@gpu.uniform(n)`, `@gpu.storage(n)`, `@gpu.sampler(n)`, `@gpu.texture(n)`, `@gpu.target(n)`,
-      `@gpu.workgroup(n)`, `@gpu.invocation`, `@gpu.vertex_index`, `@gpu.instance_index` and `@gpu.layout`, listed with
-      the compiler's marks of R-073. They resolve as names do, so they keep their meaning through any import of
-      `std/gpu`, `const graphics := scope "std/gpu";` and `@graphics.layout(.std140)`. Buffer layout is the mark
-      `@gpu.layout(.std140)` or `.std430`, one of the `@gpu` marks: a struct marked with it has that layout on the CPU
-      too, each field's offset and the size and alignment computed by the rules through `meta.struct_make`, R-252, a
-      scalar after an `f32x3` packed into its tail as the GPU packs it, unlike the CPU layout of R-045, so host code and
-      shader share one declaration. A field's offset reads as `meta.type_info(T).fields[i].offset`, a `u64` in bytes,
-      beside its `name` and `type`, R-225. A struct-typed field of a struct marked `@gpu.layout(x)` must itself be
-      marked `@gpu.layout(x)`, an error at the field otherwise, so no type has two layouts. In a compute entry a
-      `@gpu.storage(n)` of `Slice(*T)` is read-only and one of `Slice(*mut T)` read-write; in a vertex or fragment entry
-      the second is an error at the parameter, R-406. The `n` of `@gpu.uniform`, `@gpu.storage`, `@gpu.sampler` and
-      `@gpu.texture` is the slot SDL's bind calls take, counted from 0 per stage and kind, read-only and read-write
-      resources of compute counting apart, and a gap or a repeat is an error at the parameter, so `@gpu.uniform(0)` and
-      `@gpu.storage(0)` stand in one entry. `@gpu.sampler(n) albedo: gpu.Texture2D(f32x4)` is a sampled texture with its
-      sampler, as SDL binds the pair, and `@gpu.texture(n)` a storage texture, read-only or, as `*mut
-      gpu.Texture2D(f32x4)` in a compute entry, writable. A writable texture states its texel format in the mark,
-      `@gpu.texture(0, .rgba16_float) image: *mut gpu.Texture2D(f32x4)`, since SPIR-V must declare it and SDL enables no
-      access without one; leaving it out is an error at the mark naming the formats. They are the ones SDL guarantees
-      for storage or for simultaneous reads and writes and SPIR-V's `Shader` capability declares, R-094, each named
-      after its `SDL_GPUTextureFormat`, `.rgba16_float` for `R16G16B16A16_FLOAT`: `.rgba8_unorm`, `.rgba8_snorm`,
-      `.rgba8_uint`, `.rgba8_int`, `.rgba16_float`, `.rgba16_uint`, `.rgba16_int`, `.rgba32_float`, `.r32_float`,
-      `.r32_uint` and `.r32_int`. The texel type has a lane per channel, of `u32` for `uint`, `s32` for `int` and `f32`
-      for the rest, so `.r32_float` goes with `gpu.Texture2D(f32)`; another type is an error at the mark. Every one but
-      `.r32_uint` and `.r32_int` can be written alone, the texture created with SDL's `COMPUTE_STORAGE_WRITE` usage. One
-      entry may both read and write only `.r32_float`, `.r32_uint` and `.r32_int`, the texture created with
-      `COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE`, which the two integer ones always need; reading a writable texture of
-      another format is an error at the read, naming the three. A read-only texture is bound as a sampled image and
-      needs no format, so one stated there is an error at the mark. A texture is read and written by functions attached
-      to it, `T` being its texel type. `texture.sample(at: f32x2) -> T` reads through the sampler at `at`, 0 to 1 across
-      from the left and down from the top, at the level the GPU picks from how `at` changes between neighbouring pixels,
-      so only code a fragment entry reaches may call it. `texture.sample_level(at: f32x2, level: f32) -> T` does so at
-      the level the call states, 0 being the largest, in every stage. `texture.load(at: u32x2, level: u32 = 0) -> T`
-      reads the one texel in column `at.x` and row `at.y`, with no sampler and no filter, in every stage. The first two
-      take a `@gpu.sampler(n)` texture whose lanes are `f32`; `load` takes that, a `@gpu.texture(n)` one of any texel
-      type, and a writable one of the three formats above, whose one level leaves `level` out. A `sample` that a vertex
-      or compute entry reaches is an error at the entry's declared name with the call path, as R-091's violations are,
-      its help naming `sample_level`. `sample` or `sample_level` on a texture bound without a sampler is an error at the
-      call, the parameter's mark a secondary span; on a texel of `u32` or `s32` it fails their `requires` at the call,
-      R-143; and a `level` stated for a writable texture is an error at that argument. `texture.gather(at: f32x2) ->
-      f32x4`, of a `gpu.Texture2D(f32)` with a sampler, gives the four texels a linear `sample` would mix, unmixed, in
-      every stage: `x` bottom left, `y` bottom right, `z` top right, `w` top left. `texture.store(at: u32x2, texel: T)`
-      writes one texel of a writable texture. `texture.size() -> u32x2` is the width and height of the largest level, of
-      any texture in every stage. A `load` or a `store` past the texture's last column, row or level traps with kind
-      `bounds`, R-091. `gpu.ddx(value)`, `gpu.ddy(value)` and `gpu.fwidth(value)`, over an `f32` or a vector of them,
-      tell how much `value` changes to the next pixel across, down, and the sum of both without their signs;
-      `gpu.discard()`, a `noreturn`, ends its pixel undrawn. These four stand only in code a fragment entry reaches, by
-      the rule and with the error of `sample`. In a branch that neighbouring pixels may take differently the level
-      `sample` picks is undefined, and a browser refuses the shader, so `sample_level` is the form there.
+      `@gpu.workgroup(n)`, `@gpu.invocation`, `@gpu.local_invocation`, `@gpu.shared`, `@gpu.vertex_index`,
+      `@gpu.instance_index` and `@gpu.layout`, listed with the compiler's marks of R-073. They resolve as names do, so
+      they keep their meaning through any import of `std/gpu`, `const graphics := scope "std/gpu";` and
+      `@graphics.layout(.std140)`. Buffer layout is the mark `@gpu.layout(.std140)` or `.std430`, one of the `@gpu`
+      marks: a struct marked with it has that layout on the CPU too, each field's offset and the size and alignment
+      computed by the rules through `meta.struct_make`, R-252, a scalar after an `f32x3` packed into its tail as the GPU
+      packs it, unlike the CPU layout of R-045, so host code and shader share one declaration. A field's offset reads as
+      `meta.type_info(T).fields[i].offset`, a `u64` in bytes, beside its `name` and `type`, R-225. A struct-typed field
+      of a struct marked `@gpu.layout(x)` must itself be marked `@gpu.layout(x)`, an error at the field otherwise, so no
+      type has two layouts. In a compute entry a `@gpu.storage(n)` of `Slice(*T)` is read-only and one of `Slice(*mut
+      T)` read-write; in a vertex or fragment entry the second is an error at the parameter, R-406. The `n` of
+      `@gpu.uniform`, `@gpu.storage`, `@gpu.sampler` and `@gpu.texture` is the slot SDL's bind calls take, counted from
+      0 per stage and kind, read-only and read-write resources of compute counting apart, and a gap or a repeat is an
+      error at the parameter, so `@gpu.uniform(0)` and `@gpu.storage(0)` stand in one entry. `@gpu.sampler(n) albedo:
+      gpu.Texture2D(f32x4)` is a sampled texture with its sampler, as SDL binds the pair, and `@gpu.texture(n)` a
+      storage texture, read-only or, as `*mut gpu.Texture2D(f32x4)` in a compute entry, writable. A writable texture
+      states its texel format in the mark, `@gpu.texture(0, .rgba16_float) image: *mut gpu.Texture2D(f32x4)`, since
+      SPIR-V must declare it and SDL enables no access without one; leaving it out is an error at the mark naming the
+      formats. They are the ones SDL guarantees for storage or for simultaneous reads and writes and SPIR-V's `Shader`
+      capability declares, R-094, each named after its `SDL_GPUTextureFormat`, `.rgba16_float` for `R16G16B16A16_FLOAT`:
+      `.rgba8_unorm`, `.rgba8_snorm`, `.rgba8_uint`, `.rgba8_int`, `.rgba16_float`, `.rgba16_uint`, `.rgba16_int`,
+      `.rgba32_float`, `.r32_float`, `.r32_uint` and `.r32_int`. The texel type has a lane per channel, of `u32` for
+      `uint`, `s32` for `int` and `f32` for the rest, so `.r32_float` goes with `gpu.Texture2D(f32)`; another type is an
+      error at the mark. Every one but `.r32_uint` and `.r32_int` can be written alone, the texture created with SDL's
+      `COMPUTE_STORAGE_WRITE` usage. One entry may both read and write only `.r32_float`, `.r32_uint` and `.r32_int`,
+      the texture created with `COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE`, which the two integer ones always need;
+      reading a writable texture of another format is an error at the read, naming the three. A read-only texture is
+      bound as a sampled image and needs no format, so one stated there is an error at the mark. A texture is read and
+      written by functions attached to it, `T` being its texel type. `texture.sample(at: f32x2) -> T` reads through the
+      sampler at `at`, 0 to 1 across from the left and down from the top, at the level the GPU picks from how `at`
+      changes between neighbouring pixels, so only code a fragment entry reaches may call it. `texture.sample_level(at:
+      f32x2, level: f32) -> T` does so at the level the call states, 0 being the largest, in every stage.
+      `texture.load(at: u32x2, level: u32 = 0) -> T` reads the one texel in column `at.x` and row `at.y`, with no
+      sampler and no filter, in every stage. The first two take a `@gpu.sampler(n)` texture whose lanes are `f32`;
+      `load` takes that, a `@gpu.texture(n)` one of any texel type, and a writable one of the three formats above, whose
+      one level leaves `level` out. A `sample` that a vertex or compute entry reaches is an error at the entry's
+      declared name with the call path, as R-091's violations are, its help naming `sample_level`. `sample` or
+      `sample_level` on a texture bound without a sampler is an error at the call, the parameter's mark a secondary
+      span; on a texel of `u32` or `s32` it fails their `requires` at the call, R-143; and a `level` stated for a
+      writable texture is an error at that argument. `texture.gather(at: f32x2) -> f32x4`, of a `gpu.Texture2D(f32)`
+      with a sampler, gives the four texels a linear `sample` would mix, unmixed, in every stage: `x` bottom left, `y`
+      bottom right, `z` top right, `w` top left. `texture.store(at: u32x2, texel: T)` writes one texel of a writable
+      texture. `texture.size() -> u32x2` is the width and height of the largest level, of any texture in every stage. A
+      `load` or a `store` past the texture's last column, row or level traps with kind `bounds`, R-091.
+      `gpu.ddx(value)`, `gpu.ddy(value)` and `gpu.fwidth(value)`, over an `f32` or a vector of them, tell how much
+      `value` changes to the next pixel across, down, and the sum of both without their signs; `gpu.discard()`, a
+      `noreturn`, ends its pixel undrawn. These four stand only in code a fragment entry reaches, by the rule and with
+      the error of `sample`. A compute entry's parameter `@gpu.local_invocation cell: u32x3` is the invocation's place
+      in its workgroup, and `@gpu.shared cells: *mut u32[64]` memory that one workgroup shares, whose contents are
+      undefined until it writes them. `gpu.atomic_add(target: *mut T, value: T) -> T`, `gpu.atomic_max`,
+      `gpu.atomic_min` and `gpu.atomic_exchange` alike, and `gpu.atomic_compare_exchange(target, expected, value)`
+      change one `u32` or `s32` of a read-write storage buffer or of shared memory as one step among all invocations,
+      and return what it held before; `atomic_add` wraps. `gpu.workgroup_barrier()` waits until every invocation of the
+      workgroup has reached it and lets each see what the others wrote to shared memory, `gpu.storage_barrier()` what
+      they wrote to storage buffers. All of these stand only in code a compute entry reaches, with the error of
+      `sample`, and a barrier that only some invocations of a workgroup reach is undefined. In a branch that
+      neighbouring pixels may take differently the level `sample` picks is undefined, and a browser refuses the shader,
+      so `sample_level` is the form there.
 - [ ] **R-093** `gpu.spirv(entry)` is a compile time function returning the entry's SPIR-V as `Slice(*u8)`, its 32-bit
       words in little-endian byte order, the order of every v1 target, so the slice starts with the magic number's bytes
       `0x03 0x02 0x23 0x07`, so a program embeds its shaders as constants with no build step.
@@ -7059,19 +7066,22 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       `sample_level` give the linear mix of the four texels nearest to `at`, clamped to the edge, at that level whatever
       `level` says, and `load` the texel; `gather`, `store` and `size` do what they do on the GPU. A pixel has no
       neighbour there, so `gpu.ddx`, `gpu.ddy` and `gpu.fwidth` give 0, and `gpu.discard` traps with kind `unreachable`,
-      R-121. A sampler's filter, wrapping and levels are the program's and the device's, so the GPU run is compared with
+      R-121. So does a barrier, since one invocation runs alone there and none other could reach it; an atomic does its
+      step. A sampler's filter, wrapping and levels are the program's and the device's, so the GPU run is compared with
       the CPU run, R-090, for `load`, `store` and `size`, and never for `sample`, `sample_level`, `gather` and what
-      `ddx`, `ddy` and `fwidth` give. Shader code is outside R-042, since GPUs may flush denormals and round
-      transcendental functions loosely: its GPU run is compared with its CPU run as R-090 states, bit for bit only where
-      the device preserves denormals, and within the stated bound elsewhere. Shader code is outside R-032 too, since a
-      GPU has no trap: its integer arithmetic wraps, and its division follows WGSL, a signed division by zero or of the
-      minimum by `-1` giving the left operand and the remainder there `0`, so `a + b` on two `s32` in a shader wraps.
-      Its CPU and compile time runs compile the code the entry reaches under these rules, so they equal the GPU run; a
-      function an entry reaches that host code also calls compiles twice, under these rules inside the entry's runs and
-      under R-032 and R-042 at the host calls, where `a + b` traps, and a `std/check` check, R-246, flags
-      overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at each `+`, `-` or `*` on signed integers
-      in code an entry reaches whose operands are not compile time constants, at the operator, with a `suggested` help
-      writing `+%`, `-%` or `*%`, the explicit form that silences it.
+      `ddx`, `ddy` and `fwidth` give. `std` tells the two runs apart with `meta.in_shader()`, true in the code the
+      SPIR-V backend writes and false in every other. It is private to `std`, and a call elsewhere is an error at the
+      name: a shader that asked would differ from the run that tests it. Shader code is outside R-042, since GPUs may
+      flush denormals and round transcendental functions loosely: its GPU run is compared with its CPU run as R-090
+      states, bit for bit only where the device preserves denormals, and within the stated bound elsewhere. Shader code
+      is outside R-032 too, since a GPU has no trap: its integer arithmetic wraps, and its division follows WGSL, a
+      signed division by zero or of the minimum by `-1` giving the left operand and the remainder there `0`, so `a + b`
+      on two `s32` in a shader wraps. Its CPU and compile time runs compile the code the entry reaches under these
+      rules, so they equal the GPU run; a function an entry reaches that host code also calls compiles twice, under
+      these rules inside the entry's runs and under R-032 and R-042 at the host calls, where `a + b` traps, and a
+      `std/check` check, R-246, flags overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at each
+      `+`, `-` or `*` on signed integers in code an entry reaches whose operands are not compile time constants, at the
+      operator, with a `suggested` help writing `+%`, `-%` or `*%`, the explicit form that silences it.
 - [ ] **R-096** `gpu.shader_info(entry)` returns the entry's resource counts and bindings at compile time, the values
       SDL_GPU's shader create info needs, from nya's own typed program. Its result holds `stage`, `entry_name`,
       `sampler_count`, `storage_texture_count`, `storage_buffer_count` and `uniform_buffer_count`, each count a `u32`,
@@ -7301,7 +7311,8 @@ ns 1 2 096b6a9c12d76735
       *mut text.Buffer, value, options: serde.JsonOptions = .{}, $secrets: serde.Secrets = .refused)` and
       `serde.ns_write`, R-408, return `Result(void, serde.Error)`, R-107, failing on a value they cannot write. The
       reader and the writer of a type are derived from it at compile time through `meta`, so no format builds a tree of
-      dynamic values on the way. One set of field rules holds for all three: a struct is filled by field name, in any
+      dynamic values on the way. No tag leaves a field out of what is written, for now: a program that must not save one
+      writes a struct without it. One set of field rules holds for all three: a struct is filled by field name, in any
       order, and a missing field, an unknown one and one given twice are errors, a field's default never standing in for
       a missing one unless `json_parse` is asked to, with `absent = .fill`, which also reads an option left out as
       `.none`, so a file always holds every value, as nyangine's configuration does; beside it only a file of an older

@@ -4048,7 +4048,7 @@ diagnostics:
 
 ### Scope parameters set by the importer
 
-A file with parameters is set by a `.{ }` literal at its import, as `std/job` is.
+A file with parameters is set by a `.{ }` literal at its import.
 
 <!-- case: s02_scope_parameters_set | requires: R-238, R-240, R-281 | phase: P5 | kind: run -->
 ```nya path=main.nl
@@ -96463,6 +96463,89 @@ stdout:
 stderr:
 diagnostics:
 - error main.nl:6:7
+```
+
+### A program cannot ask whether it runs in a shader
+
+`meta.in_shader` is `std`'s own, so the error stands at the name.
+
+<!-- case: s31_in_shader_outside_std_error | requires: R-095, R-247 | phase: P10 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const meta := scope "std/meta";
+
+const main := fn() {
+    let inside := meta.in_shader();
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:6:24
+```
+
+### A compute entry counts together
+
+Each invocation adds to the workgroup's memory, and one of them hands the sum on behind the barrier.
+
+<!-- case: s31_atomics_and_a_barrier_in_a_compute_entry | requires: R-092 | phase: P10 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+@shader(.compute) @gpu.workgroup(64)
+const total_compute := fn(
+    @gpu.invocation id: u32x3,
+    @gpu.local_invocation cell: u32x3,
+    @gpu.shared sums: *mut u32[1],
+    @gpu.storage(0) totals: Slice(*mut u32),
+) {
+    if cell.x == 0 {
+        _ = gpu.atomic_exchange(&mut sums[0], 0);
+    }
+    gpu.workgroup_barrier();
+    _ = gpu.atomic_add(&mut sums[0], id.x);
+    gpu.workgroup_barrier();
+    if cell.x == 0 {
+        _ = gpu.atomic_add(&mut totals[0], sums[0]);
+    }
+};
+
+const TOTAL_COMPUTE_SPIRV := gpu.spirv(total_compute);
+
+const main := fn() {};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### An atomic on the CPU
+
+One invocation runs there, so the step is the plain one, and the old value comes back.
+
+<!-- case: s31_atomic_add_on_the_cpu | requires: R-092, R-095, R-209 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ gpu, io } := scope "std";
+
+const main := fn() {
+    let mut count: u32 = 5;
+    let before := gpu.atomic_add(&mut count, 3);
+    io.println(f"{before} {count}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 5 8
+stderr:
+diagnostics:
 ```
 
 ## Every kind of program

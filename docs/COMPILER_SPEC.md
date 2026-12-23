@@ -916,12 +916,12 @@ address comparison, lowering to `equal` on `ptr`, R-110. A new name is a row cha
 | atomics            | `atomic.load`, `atomic.store`, `atomic.rmw`, `atomic.compare_exchange`, `atomic.compare_exchange_weak`, `atomic.fence` | `std/atomic` | the atomic opcodes, R-297 |
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
-| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order` among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
+| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order`, `meta.in_shader`, callable from `std` alone, R-095, among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
 | `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
 | `meta` results     | `meta.Use := struct { span: meta.Span; user: meta.Declaration; field: ?String; }`, `field` the field that the same word names in a `.{ width }`; `meta.Body := struct { statements: Slice(*meta.Node); expressions: Slice(*meta.Expression); stores: Slice(*meta.Expression); }`, R-244; `meta.Origin := enum u8 { own; handed; foreign; }`, what the handle field `meta.Expression.origin` gives, R-244; `meta.Written := struct { form: String; span: meta.Span; sign_span: meta.Span; operands: Slice(**meta.Written); type_span: ?meta.Span; expression: ?meta.Expression; callee: ?meta.Declaration; expected: ?type; reads_expected: b8; }`, a piece of a body as it was written, before any template was expanded, R-268, `expected` the type its place states and `reads_expected` whether that type had a part in what stands there | `std/meta` | what `meta.uses(declaration) -> Slice(*meta.Use)`, `meta.body(function) -> meta.Body` and `meta.written(function) -> Slice(*meta.Written)`, over a `meta.Scope` too, return, built by the checker for `@check` functions, R-244 to R-246; beside them `meta.names_bound(scope) -> Slice(*String)`, every name a file declares or binds, once each |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
-| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read`, `gpu.sample`, `gpu.sample_level`, `gpu.load`, `gpu.gather`, `gpu.store`, `gpu.size`, `gpu.ddx`, `gpu.ddy`, `gpu.fwidth`, `gpu.discard` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091; the texture calls behind `Texture2D`'s functions, whose CPU run is nya, R-092, R-095 |
+| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read`, `gpu.sample`, `gpu.sample_level`, `gpu.load`, `gpu.gather`, `gpu.store`, `gpu.size`, `gpu.ddx`, `gpu.ddy`, `gpu.fwidth`, `gpu.discard`, `gpu.atomic_add`, `gpu.atomic_max`, `gpu.atomic_min`, `gpu.atomic_exchange`, `gpu.atomic_compare_exchange`, `gpu.workgroup_barrier`, `gpu.storage_barrier` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091; the texture calls behind `Texture2D`'s functions, whose CPU run is nya, R-092, R-095 |
 
 An intrinsic with an effect is declared `.{ effect = true }`, R-247: atomics, volatile access, `meta.trap`, `meta.check`
 and the cycle counter, `cpu.cycles`; `#pure` and R-130 read that flag.
@@ -1358,6 +1358,13 @@ which needs the `ImageQuery` capability, R-094, declared only then. `gather` is 
 combined image sampler. `store` is `OpImageWrite` behind the same check, and `size` the `OpImageQuerySizeLod` of level 0
 or the `OpImageQuerySize`. `gpu.ddx`, `gpu.ddy`, `gpu.fwidth` and `gpu.discard` are `OpDPdx`, `OpDPdy`, `OpFwidth` and
 `OpKill`, which need no capability beyond `Shader`.
+
+The atomics of R-092 are `OpAtomicIAdd`, `OpAtomicUMax` or `OpAtomicSMax`, `OpAtomicUMin` or `OpAtomicSMin`,
+`OpAtomicExchange` and `OpAtomicCompareExchange`, relaxed, of `Device` scope on a storage buffer and `Workgroup` scope on
+shared memory, a variable of the `Workgroup` storage class. In an entry that uses one on an array, each plain read and
+write of that array is an atomic one too, since WGSL asks for it. Both barriers are an `OpControlBarrier` of `Workgroup`
+scope, over workgroup memory and over uniform memory. `@gpu.local_invocation` is `BuiltIn LocalInvocationId`. None needs
+a capability beyond `Shader`; each enters the subset with R-094's three tests.
 
 A shader's GPU run is compared with its CPU run within the bounds the Vulkan specification's "Precision and Operation of
 SPIR-V Instructions" gives a conforming device, R-090, copied here per operation, for 32-bit floats:
@@ -2245,6 +2252,12 @@ for `out/cache/`, Incremental model and queries; the `ignore` crate and blake3, 
 jemalloc, which does not build for MSVC, and snmalloc, which doubled its resident memory at 4 threads. Measured
 2026-12-22 on cross-thread query-result churn at 4 threads: glibc's malloc took 2 to 3.5 times the CPU of mimalloc,
 while array-built phases do not see the allocator (design repo: `experiments/bench-data/REPORT.md` 1).
+
+The engine's UI, P12, shows its tree to screen readers through AccessKit, which covers AT-SPI on Linux, UI Automation on
+Windows and `NSAccessibility` on macOS. `nya` itself does not link it. It is taken as its C library, `accesskit-c`
+0.24.0, released 2026-12-06, from the release archive `accesskit-c-0.24.0.zip`, sha256
+`648da01c966ad94aef91d15b3af3ffb1f988c137368608b441e3ca4e949cc186`, since building it would need cargo beside the
+engine; it lies under `vendor/` with its `SOURCE`, R-302, and is bound by `nya bind` as R-403's libraries are.
 
 ## Porting nyangine: one form each
 

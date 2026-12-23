@@ -110,6 +110,13 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Next
 
+- From the twenty and the ten decisions of 2026-12-23, for whoever writes the code: the golden cases their entries name
+  wait in `tests/golden/language.md` for their phases. In `editors/tree-sitter-nya/`, `escape_sequence` takes a `\`
+  before a line end, with a corpus case. In the frontend, `N0003` for `..value` in a struct literal goes, and with it
+  the test `parse_refuses_another_value_s_fields_in_a_struct_literal`.
+- The phases of the gate tests and golden cases of R-035, R-036, R-060, R-408 and R-177, in `tests/requirements.toml`
+  and in `benches/budgets.toml`'s `[gate.P5.tests]` and `[gate.P6.tests]`, follow the Phases table in the change that
+  lands them: the first three P5, the text writer and the refusal of a secret P6.
 - Golden cases that the eleven decisions of 2026-12-23 name and that join `tests/golden/language.md` in the change that
   lands what they show. With the binder, R-304, P8: `s22_r304_bound_struct_fields_default_to_zero` and
   `s22_r304_bound_union_field_has_no_default_error`. With the shader backend, R-092, P10: `s31_texture_load_on_the_cpu`,
@@ -321,17 +328,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Questions
 
-- 2026-12-23, what P5 needs of the P6 row, R-408, R-277. `build.write_data` runs `serde.ns_write` at P5, which returns
-  `Result(void, serde.Error)` and passes failures up with `!`. `Result` and `!`, R-035 and R-036, and `noreturn`, R-060,
-  are in the P6 row, and so is the induction of shapes, R-237, by which a type is `Serializable`, that shape itself
-  being P8's. `std/list` needs a part of it at P5 too, whatever becomes of `write_data`: a list that grows returns
-  `Result(T, arena.OutOfMemory)`, and a P5 exit criterion fills a local `DynamicArray`, R-391. Options: (a) all of it
-  moves to P5, R-035, R-036, R-060 and R-237 with `Serializable`, which serves both; (b) `build.write_data`, the text
-  writer, R-177's refusal of a secret and their P5 exit fixture move to P6, with `Serializable` for writing, which
-  leaves `std/list` without its `Result` at P5; (c) `Result`, `!` and `noreturn` move to P5 for `std/list`, with what
-  they need of R-211, and `write_data` moves to P6 as in (b). Recommended: (c): `std/list` cannot do without the first,
-  and the second would pull the induction of shapes into P5 for one library call. It changes the phase order, so it
-  waits for the designer; the plan stays as it is until then.
 - 2026-12-23, the edit that splits an unspaced run, R-257. Its text makes the help machine-applicable for every run that
   names no operator, `x=-1`; the fold gives a certain edit only where the split is what the writer most likely meant,
   and a suggested one for `a&&b`, `a**b`, the statement `x<-1;` and an assignment where none may stand, `f(x=-1)`.
