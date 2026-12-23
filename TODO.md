@@ -182,6 +182,10 @@ operator whose declaration has a body, and for nothing the grammar already colou
   `Program::follow` of `crates/lsp/src/language_server.rs` call the hold between the load and the first check, with a
   test that removes an import and edits on, and one that counts the memos a body edit visits. `nya watch` calls it too
   once it lands.
+- Three tests of `tests/frontend/exact.rs`, on the branch `wip/exact-tests`, for the next change of tests alone:
+  `a_malformed_literal_is_named_at_its_first_wrong_byte_with_its_fix`, R-262,
+  `an_operator_over_two_untyped_literals_waits_for_folding`, R-261, and `a_boolean_constant_checks_and_is_used_by_name`,
+  R-115. They passed before the number literals landed, so beside sources `cargo xtask parent` refuses them as vacuous.
 - From the twenty and the ten decisions of 2026-12-23, for whoever writes the code: the golden cases their entries name
   wait in `tests/golden/language.md` for their phases. In `editors/tree-sitter-nya/`, `escape_sequence` takes a `\`
   before a line end, with a corpus case. In the frontend, `N0003` for `..value` in a struct literal goes, and with it
