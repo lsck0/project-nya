@@ -348,7 +348,8 @@ pub struct DiagnosticMutation {
     /// range where it stood.
     pub mutated_start: u32,
     pub mutated_end: u32,
-    /// Whether R-141 gives the mutation a `certain` fix, a renamed name's closest name or a deleted `;`.
+    /// Whether R-141 gives the mutation a `certain` fix, a renamed name's closest name or a deleted `;`, which has only a
+    /// `suggested` one where the next token stands on its line and is no `}`, R-309.
     pub fix_certain: bool,
     /// A rename's original name, which the diagnostic's candidates of R-140 should hold; `None` for the others.
     pub original_name: Option<String>,

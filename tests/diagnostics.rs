@@ -297,13 +297,23 @@ enum MutationKind {
 const MUTATION_KINDS: &[MutationKind] =
     &[MutationKind::Rename, MutationKind::TokenDeleted, MutationKind::ArgumentsSwapped, MutationKind::TypeChanged];
 
-/// One mutated program: its source, the bytes the mutation wrote, a deletion's being empty at its offset, whether
-/// R-141 names a certain fix for it, a misspelt name and a missing `;` or `mut`, and for a rename the name it misspelt.
+/// The edit R-141 names for a mutation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fix {
+    /// A certain one, a misspelt name's and a missing `;`'s or `mut`'s.
+    Certain,
+    /// A suggested `;`, where the statement goes on on the same line and may lack an operator or a comma instead.
+    SemicolonSuggested,
+    None,
+}
+
+/// One mutated program: its source, the bytes the mutation wrote, a deletion's being empty at its offset, the fix R-141
+/// names for it, and for a rename the name it misspelt.
 struct Mutant {
     kind: MutationKind,
     source: String,
     mutated: std::ops::Range<usize>,
-    fix_certain: bool,
+    fix: Fix,
     original_name: Option<String>,
 }
 
@@ -367,17 +377,25 @@ fn mutants(source: &str, kind: MutationKind) -> Vec<Mutant> {
                     kind,
                     source: replaced(source, token.range.clone(), &misspelt),
                     mutated: start..start + misspelt.len(),
-                    fix_certain: true,
+                    fix: Fix::Certain,
                     original_name: Some(name.clone()),
                 });
             }
             MutationKind::TokenDeleted => {
                 let start = token.range.start;
+                let goes_on = tokens.get(index + 1).is_some_and(|next| {
+                    next.kind != TokenKind::BraceClose && !source[token.range.end..next.range.start].contains('\n')
+                });
+                let fix = match token.kind {
+                    TokenKind::Semicolon if goes_on => Fix::SemicolonSuggested,
+                    TokenKind::Semicolon | TokenKind::Mut => Fix::Certain,
+                    _ => Fix::None,
+                };
                 found.push(Mutant {
                     kind,
                     source: replaced(source, token.range.clone(), ""),
                     mutated: start..start,
-                    fix_certain: matches!(token.kind, TokenKind::Semicolon | TokenKind::Mut),
+                    fix,
                     original_name: None,
                 });
             }
@@ -405,7 +423,7 @@ fn mutants(source: &str, kind: MutationKind) -> Vec<Mutant> {
                     kind,
                     source: swapped,
                     mutated: first.range.start..second.range.end,
-                    fix_certain: false,
+                    fix: Fix::None,
                     original_name: None,
                 });
             }
@@ -420,7 +438,7 @@ fn mutants(source: &str, kind: MutationKind) -> Vec<Mutant> {
                     kind,
                     source: replaced(source, token.range.clone(), MUTATION_TYPE),
                     mutated: start..start + MUTATION_TYPE.len(),
-                    fix_certain: false,
+                    fix: Fix::None,
                     original_name: None,
                 });
             }
@@ -480,8 +498,15 @@ fn certain_fix(source: &str, diagnostic: &Value) -> Option<String> {
     Some(fixed)
 }
 
+/// Whether the diagnostic suggests the missing `;`, R-309.
+fn semicolon_suggested(diagnostic: &Value) -> bool {
+    let suggests = |edit: &Value| edit["applicability"] == "suggested" && edit["text"] == ";";
+    diagnostic["edits"].as_array().is_some_and(|edits| edits.iter().any(suggests))
+}
+
 /// Whether the mutant passes R-309: one diagnostic, its primary span over the mutated bytes, and its certain fix, which
-/// a mutant R-141 names one for must have, restoring a program that checks.
+/// a mutant R-141 names one for must have, restoring a program that checks; one whose `;` R-141 only suggests carries
+/// that edit.
 fn mutant_passes(platform: &Platform, mutant: &Mutant) -> bool {
     let (_, diagnostics) = checked(platform, &mutant.source);
     let [diagnostic] = diagnostics.as_slice() else { return false };
@@ -497,9 +522,12 @@ fn mutant_passes(platform: &Platform, mutant: &Mutant) -> bool {
     if !overlaps {
         return false;
     }
+    if mutant.fix == Fix::SemicolonSuggested {
+        return semicolon_suggested(diagnostic);
+    }
     match certain_fix(&mutant.source, diagnostic) {
         Some(fixed) => checked(platform, &fixed) == (0, Vec::new()),
-        None => !mutant.fix_certain,
+        None => mutant.fix == Fix::None,
     }
 }
 
