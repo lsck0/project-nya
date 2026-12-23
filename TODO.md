@@ -161,6 +161,13 @@ operator whose declaration has a body, and for nothing the grammar already colou
 
 ## Next
 
+- The trap report, R-121, P1a: until it lands a trap ends the program by a signal, without `trap: <kind> at
+  path:line:column` and without status 101, which is no end state, and `trap_without_report` stays. `wip/trap-report`
+  holds it, whole but for one thing: each module names its trap sites by the addresses of their blocks, and LLVM inlines
+  no function whose block's address is taken, so a checked function stays a call at `-O2`, against R-069 and P3's exit
+  criterion for `Range.next` and `Option._?`. It lands once sites are recorded another way. It also has to give
+  `-compiler_dump llvm` an answer for the handler's object, which lowers no file. The gate tests that read a trap's
+  line, those of R-067, R-121 and R-268 among them, are open until then.
 - The first program that stays open for edits, `nya lsp` or `nya watch`, calls `Database::precedence_hold` between its
   load and its first check, COMPILER_SPEC, Incremental model and queries. Without it each body edit asks every file's
   `file_precedence`: right answers, in time that grows with the program.
@@ -219,8 +226,8 @@ operator whose declaration has a body, and for nothing the grammar already colou
   output equal to its C twin's `main.c`; `hello` to an object for every target row; the CI check finding `inkwell` and
   `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
   `benches/compile_cold` with its fallback counts, the two `cargo build` times and the ORC, lld and IR per line
-  measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap; the
-  fix of `0x1.8`, R-262. At P2, with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
+  measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap.
+  At P2, with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
 - P10's gate for R-406, `tests/shaders.rs`: SDL creates every shader of `examples/` from `gpu.spirv` and
   `gpu.shader_info`, and a pipeline of the test is drawn and held against its CPU run. Drawing or dispatching each
   example itself needs its inputs, so that clause joins when `examples/` holds shaders, `overview.nl` first.
