@@ -910,7 +910,8 @@ fn float_conversions_module() -> (Module, Vec<(String, Class, Class)>) {
 
 /// What of one LLVM instruction FastISel does not select on every target: a 128-bit intrinsic, an `f16`, an atomic, the
 /// value of the loop LLVM may write for one, `%newloaded`, among them, a fused multiply-add and a call that replaces
-/// its frame. `is_unselected` adds the vectors, the conversions and `wasm64`'s `f64` compare.
+/// its frame. `is_unselected` adds the vectors, the conversions, `wasm64`'s `f64` compare and, off `x86_64`, the
+/// variadic C calls.
 const UNSELECTED: [&str; 9] =
     [".i128", "half", " atomic ", "atomicrmw ", "cmpxchg ", "%newloaded", "@llvm.fma.", "fence ", "musttail "];
 

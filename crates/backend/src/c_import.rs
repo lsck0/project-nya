@@ -84,7 +84,8 @@ pub struct CSignatureTable {
 
 impl CSignatureTable {
     /// Classifies the signatures of every module of a build for the target `triple`, in the order of `modules`; clang
-    /// is asked once, or not at all where no module has one. The file's header lists the steps.
+    /// is asked once, or not at all where no module has one, and once more for each module where it refuses one. The
+    /// file's header lists the steps.
     pub fn classify_build(modules: Vec<ModuleSignatures>, triple: &str) -> Vec<Result<Self, NativeError>> {
         let joined = signatures_join(&modules);
         if let Ok(build) = ClassifiedSignatures::classify(&joined.tables, triple) {

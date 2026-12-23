@@ -1,8 +1,8 @@
 //! nya IR built without the frontend, for the backend's tests, its bench and the `codegen` fuzz target: hello as week
 //! 4's lowering gives it, and a seeded generator of valid IR over the opcode table's rows, each value's type tracked so
 //! every operand fits its row and `module_verify` accepts every module: `module_random` writes one block per function,
-//! `module_random_blocks` adds branches, switches, loops, slots, checks, calls through function values, the
-//! rows of vectors, floats and conversions, atomics, yields, cleanup scopes and tail calls.
+//! `module_random_blocks` adds branches, switches, loops, slots, checks, calls through function values, variadic C
+//! calls, the rows of vectors, floats and conversions, atomics, yields, cleanup scopes and tail calls.
 
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
@@ -843,8 +843,8 @@ pub fn module_random(random: &mut Random, name: &str, function_count: u64) -> Mo
 }
 
 /// `module_random` with functions of many blocks: branches, switches, loops and cleanup scopes nested, block arguments,
-/// slots, copies, aggregates loaded and returned, elements, checks with sites, calls through function values, tail
-/// calls, vectors, floats and atomics.
+/// slots, copies, aggregates loaded and returned, elements, checks with sites, calls through function values,
+/// variadic C calls, tail calls, vectors, floats and atomics.
 pub fn module_random_blocks(random: &mut Random, name: &str, function_count: u64) -> Module {
     module_generate(random, name, function_count, true)
 }

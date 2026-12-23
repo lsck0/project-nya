@@ -401,30 +401,37 @@ impl VerifiedModule {
     }
 }
 
+/// A verified module and clang's answers for its C signatures.
+struct ClassifiedModule {
+    verified: VerifiedModule,
+    c_signatures: CSignatureTable,
+}
+
 /// The modules of one build with their C signatures classified, in their order, a rejected one as its error. Clang is
-/// opened once for all of them.
+/// opened once for all of them, so this alone runs on the calling thread, between two rounds of jobs, R-015.
 fn modules_classify(
     mut modules: Vec<Result<VerifiedModule, CodegenError>>,
     triple: &str,
-) -> Vec<Result<OrderedModule, CodegenError>> {
+) -> Vec<Result<ClassifiedModule, CodegenError>> {
     let mut described = Vec::with_capacity(modules.len());
     for module in modules.iter_mut().flatten() {
         described.push(std::mem::take(&mut module.c_signatures));
     }
-    let mut classified = CSignatureTable::classify_build(described, triple).into_iter();
-    let mut ordered = Vec::with_capacity(modules.len());
+    let mut answers = CSignatureTable::classify_build(described, triple).into_iter();
+    let mut classified = Vec::with_capacity(modules.len());
     for module in modules {
-        ordered.push(module.and_then(|module| {
-            let c_signatures = classified.next().unwrap_or_else(|| Ok(CSignatureTable::default()));
-            let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&module.module, &error))?;
-            Ok(OrderedModule::new(module, c_signatures))
+        classified.push(module.and_then(|verified| {
+            let c_signatures = answers.next().unwrap_or_else(|| Ok(CSignatureTable::default()));
+            let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&verified.module, &error))?;
+            Ok(ClassifiedModule { verified, c_signatures })
         }));
     }
-    ordered
+    classified
 }
 
 impl OrderedModule {
-    fn new(verified: VerifiedModule, c_signatures: CSignatureTable) -> Self {
+    fn new(classified: ClassifiedModule) -> Self {
+        let ClassifiedModule { verified, c_signatures } = classified;
         let VerifiedModule { module, order, import_signatures, .. } = verified;
         let c_prototypes = c_import_prototypes(&module, &order, &c_signatures);
         Self { module, order, import_signatures, c_prototypes, c_signatures }
@@ -436,7 +443,7 @@ impl OrderedModule {
         let described = std::mem::take(&mut verified.c_signatures);
         let c_signatures = CSignatureTable::classify_module(described, triple);
         let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&verified.module, &error))?;
-        Ok(Self::new(verified, c_signatures))
+        Ok(Self::new(ClassifiedModule { verified, c_signatures }))
     }
 
     /// The function defining the symbol with `name`, a binary search of the order.
@@ -491,28 +498,45 @@ fn module_parts(module: Arc<OrderedModule>) -> Vec<ModulePart> {
         .collect()
 }
 
-/// Generates every module, one job of `jobs::map` per LLVM module, and returns their objects in the order of
-/// `modules` and, within a split module, of its parts. Each module is verified and ordered once, one job per module,
-/// before its parts are generated, and between the two clang classifies the C signatures of all, once, R-303; a module
-/// the verifier or clang rejects is one error in place of its parts. The stage's
-/// counters are recorded once, over every part that generated, zero included.
+/// The outcome of one job per module, a job that panicked as its module's error.
+fn module_outcomes<T>(
+    outcomes: Vec<Result<Result<T, CodegenError>, PanicRecord>>,
+    names: &[String],
+) -> Vec<Result<T, CodegenError>> {
+    let mut results = Vec::with_capacity(outcomes.len());
+    for (outcome, name) in outcomes.into_iter().zip(names) {
+        results.push(outcome.unwrap_or_else(|record| Err(CodegenError::crashed(name, record))));
+    }
+    results
+}
+
+/// Generates every module and returns their objects in the order of `modules` and, within a split module, of its parts.
+/// The steps, each but the second in jobs of `jobs::map`:
+///
+/// 1. Each module is verified and ordered and its C signatures are described, one job per module.
+/// 2. Clang classifies the C signatures of all modules, once, R-303.
+/// 3. Each module's C prototypes are gathered, one job per module.
+/// 4. Each part is generated, one job per LLVM module.
+///
+/// A module the verifier or clang rejects is one error in place of its parts. The stage's counters are recorded once,
+/// over every part that generated, zero included.
 pub fn modules_generate(
     executor: &dyn Executor,
     modules: Vec<Arc<Module>>,
     options: &CodegenOptions,
 ) -> Vec<Result<Object, CodegenError>> {
     let names: Vec<String> = modules.iter().map(|module| module.name.clone()).collect();
-    let mut verified = Vec::with_capacity(modules.len());
-    for (result, module) in map(executor, modules, Arc::new(VerifiedModule::new)).into_iter().zip(names) {
-        verified.push(result.unwrap_or_else(|record| Err(CodegenError::crashed(&module, record))));
-    }
+    let verified = module_outcomes(map(executor, modules, Arc::new(VerifiedModule::new)), &names);
+    let classified = modules_classify(verified, &options.target.triple);
+    let module_order = |module: Result<ClassifiedModule, CodegenError>| module.map(OrderedModule::new);
+    let ordered = module_outcomes(map(executor, classified, Arc::new(module_order)), &names);
     let mut results: Vec<Option<Result<Object, CodegenError>>> = Vec::new();
     let mut parts = Vec::new();
     let mut part_slots = Vec::new();
-    for ordered in modules_classify(verified, &options.target.triple) {
-        match ordered {
-            Ok(ordered) => {
-                for part in module_parts(Arc::new(ordered)) {
+    for module in ordered {
+        match module {
+            Ok(module) => {
+                for part in module_parts(Arc::new(module)) {
                     part_slots.push(results.len());
                     results.push(None);
                     parts.push(part);

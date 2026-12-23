@@ -170,14 +170,16 @@ operator whose declaration has a body, and for nothing the grammar already colou
   Phases table in the change that lands them: the last three P5, the text writer and the refusal of a secret P6.
 - P5's row closes parts of R-046, R-120, R-211, R-212, R-236 and R-253, which list no P5 test yet. They are written with
   P5's gate tests, before its first item, or `cargo xtask trace` fails once P5 is the current phase.
-- C signatures with structs by value, R-303, P3: the back end lowers them, both ways and variadic, and the frontend's half
-  waits for `wip/p3-values` on `master`. `c_import_types_check` in `check/signatures.rs` still refuses them. Missing:
-  `FunctionInput` carrying a union's mark, a field's own alignment and an array's element, where `LayoutKind::Storage`
-  gives none today, for `FunctionBuilder::layout_add_c`; the errors of R-303 at the call, a record aligned over 16 bytes
-  by value and an `f16` where C has none, which code generation alone states; `variadic` on
+- C signatures with structs by value, R-303, P3: the back end lowers them, both ways and variadic, and the frontend's
+  half waits for `wip/p3-values` on `master`. `c_import_types_check` in `check/signatures.rs` still refuses them.
+  Missing: `FunctionInput` carrying a union's mark, a field's own alignment and an array's element, where
+  `LayoutKind::Storage` gives none today, for `FunctionBuilder::layout_add_c`; the errors of R-303 at the call, a record
+  aligned over 16 bytes by value and an `f16` where C has none, which code generation alone states; `variadic` on
   `Implementation::CImport`, with the arguments' promotion before `call_c_variadic`, whose verifier refuses an argument
-  not promoted, and with it the error of R-057 in `function_push`; and `@c_export` and `@c_layout` in the checker, for
-  which the gate test `tests/c_abi/aggregate.rs` waits.
+  not promoted, and with it the error of R-057 in `check/signatures.rs`; and `@c_export` and `@c_layout` in the
+  checker, for which the gate test `tests/c_abi/aggregate.rs` waits.
+- P4: clang classifies the C signatures of all modules to generate at once, R-015, R-303. An incremental build looks at
+  that wait again: an edit in one module must not ask for every module's signatures.
 - The `tag` trap of R-329 for a closed enum that comes from C and holds none of its values, P6, once `wip/p6-enums` and
   the entry above are on `master`. An enum is its backing scalar in the layout and in the IR. The checker's
   `EnumSignature` in `check/enums.rs` has each value's bits and says whether the enum is `open`, which needs no check. A

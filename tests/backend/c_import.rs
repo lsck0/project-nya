@@ -2,12 +2,16 @@
 
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 use backend::c_import::{CSignatureTable, CSignatureView, ModuleSignatures};
+use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 use backend::ir::{Class, Field, FunctionBuilder, Module, SymbolKind, Symbols, Type};
 use fuzz::differential::{clang_link, object_build, process_run};
+use harness::jobs::ThreadExecutor;
 use harness::sim::{Platform, Random, Seed};
 use nya_native::NativeError;
+use nya_native::c_abi::Passing;
 
 use crate::program_run;
 
@@ -145,6 +149,34 @@ fn call_module(argument: impl FnOnce(&mut FunctionBuilder) -> Type, fixed: Optio
     Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
 }
 
+/// A function that C calls, which hands its one value of the type `exchanged` adds to a C function and returns what
+/// that gives back.
+fn exchange_module(exchanged: impl FnOnce(&mut FunctionBuilder) -> Type) -> Module {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.exchange");
+    let aggregate = Type::layout(0);
+    let mut builder = FunctionBuilder::new(symbol, &[aggregate], aggregate);
+    assert_eq!(exchanged(&mut builder), aggregate);
+    builder.c_symbol_set(symbols.add(SymbolKind::CFunction, b"exchange"));
+    let address = builder.address(symbols.add(SymbolKind::CFunction, b"c_function"));
+    let returned = builder.call_c(address, aggregate, &[builder.parameter(0)]);
+    builder.return_value(Some(returned));
+    Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
+}
+
+fn pair_add(builder: &mut FunctionBuilder) -> Type {
+    builder.layout_add(16, 8, &[(0, Type::class(Class::U64)), (8, Type::class(Class::F64))])
+}
+
+fn vector_and_word_add(builder: &mut FunctionBuilder) -> Type {
+    builder.layout_add(32, 16, &[(0, Type::vector(Class::F32, 4)), (16, Type::class(Class::U64))])
+}
+
+/// A record aligned so far that no C call takes it by value.
+fn wide_add(builder: &mut FunctionBuilder) -> Type {
+    builder.layout_add(32, 32, &[(0, Type::class(Class::U64))])
+}
+
 fn classify(module: &Module, triple: &str) -> Result<CSignatureTable, NativeError> {
     CSignatureTable::classify_module(ModuleSignatures::describe(module)?, triple)
 }
@@ -208,30 +240,39 @@ fn equal_signatures_share_one_classification() {
     assert!(classify(&module, "no target").is_ok(), "clang is not asked");
 }
 
-/// A build asks clang once: the modules share what they have in common, each keeps its own answers, and a module whose
-/// signature is refused is the only one with an error.
+/// Asserts that two views state one classification: the prototype, the result's passing and each parameter's.
+fn assert_same_passing(shared: &CSignatureView<'_>, alone: &CSignatureView<'_>) {
+    assert_eq!(shared.prototype, alone.prototype);
+    let assert_same = |left: Passing, right: Passing| {
+        assert_eq!(left.kind, right.kind);
+        assert_eq!(shared.parts(left), alone.parts(right));
+    };
+    assert_same(shared.result, alone.result);
+    assert_eq!(shared.parameters.len(), alone.parameters.len());
+    for (left, right) in shared.parameters.iter().zip(alone.parameters) {
+        assert_same(*left, *right);
+    }
+}
+
+/// A build asks clang once: the modules share what they have in common, each keeps its own answers, those of its calls,
+/// their results and its wrappers, and a module whose signature is refused is the only one with an error.
 #[test]
 fn a_builds_modules_share_one_classification() {
     let triple = "x86_64-unknown-linux-gnu";
     let word = |_: &mut FunctionBuilder| Type::class(Class::U32);
-    let pair = |builder: &mut FunctionBuilder| {
-        builder.layout_add(16, 8, &[(0, Type::class(Class::U64)), (8, Type::class(Class::F64))])
-    };
-    let vectors = |builder: &mut FunctionBuilder| {
-        builder.layout_add(32, 16, &[(0, Type::vector(Class::F32, 4)), (16, Type::class(Class::U64))])
-    };
-    let wide = |builder: &mut FunctionBuilder| builder.layout_add(32, 32, &[(0, Type::class(Class::U64))]);
     let modules = [
         call_module(word, None),
         Module { name: "empty".to_owned(), symbols: Symbols::default(), functions: Vec::new(), entry: None },
-        call_module(pair, None),
-        call_module(vectors, None),
-        call_module(pair, None),
+        call_module(pair_add, None),
+        exchange_module(vector_and_word_add),
+        call_module(vector_and_word_add, None),
+        exchange_module(pair_add),
+        call_module(pair_add, None),
         call_module(word, Some(1)),
     ];
     let call_of = |module: &Module| {
-        let calls = module.functions.first()?.instructions.iter();
-        calls.clone().position(|found| found.opcode.name().starts_with("call_c")).map(|index| index as u32)
+        let mut instructions = module.functions.first()?.instructions.iter();
+        instructions.position(|found| found.opcode.name().starts_with("call_c")).map(|index| index as u32)
     };
     let build_classify = |modules: &[Module]| {
         let described = modules.iter().map(|module| ModuleSignatures::describe(module).expect("described")).collect();
@@ -240,25 +281,56 @@ fn a_builds_modules_share_one_classification() {
     let tables: Vec<CSignatureTable> =
         build_classify(&modules).into_iter().map(|table| table.expect("a classification")).collect();
     assert_eq!(tables.len(), modules.len());
+    let mut wrapper_count = 0;
     for (table, module) in tables.iter().zip(&modules) {
         let alone = classify(module, triple).expect("a classification");
         let Some(call) = call_of(module) else {
             assert!(table.is_without_calls());
             continue;
         };
-        let (shared, alone) = (table.call(0, call).expect("a call"), alone.call(0, call).expect("a call"));
-        assert_eq!(shared.prototype, alone.prototype);
-        let parts = |view: &CSignatureView<'_>| view.parameters.iter().map(|one| view.parts(*one).to_vec()).collect();
-        let (shared, alone): (Vec<_>, Vec<_>) = (parts(&shared), parts(&alone));
-        assert_eq!(shared, alone);
+        assert_same_passing(&table.call(0, call).expect("a call"), &alone.call(0, call).expect("a call"));
+        assert_eq!(table.wrapper(0).is_some(), alone.wrapper(0).is_some());
+        if let (Some(shared), Some(alone)) = (table.wrapper(0), alone.wrapper(0)) {
+            assert_same_passing(&shared, &alone);
+            wrapper_count += 1;
+        }
     }
+    assert_eq!(wrapper_count, 2);
     let prototype = |index: usize| {
         let call = call_of(&modules[index]).expect("a call");
         std::ptr::from_ref(tables[index].call(0, call).expect("a call").prototype)
     };
-    assert_eq!(prototype(2), prototype(4), "one row for equal signatures of two modules");
+    assert_eq!(prototype(2), prototype(6), "one row for equal signatures of two modules");
 
-    let results = build_classify(&[call_module(word, None), call_module(wide, None), call_module(pair, None)]);
+    let results = build_classify(&[call_module(word, None), call_module(wide_add, None), call_module(pair_add, None)]);
     let refused: Vec<bool> = results.iter().map(Result::is_err).collect();
     assert_eq!(refused, [false, true, false]);
+}
+
+/// A module that the verifier or clang refuses takes no other module's signatures: the ones around it, which pass
+/// different values to C, generate what each generates by itself.
+#[test]
+fn a_refused_module_leaves_the_others_their_signatures() {
+    let generate = |modules: Vec<Module>| {
+        let modules = modules.into_iter().map(Arc::new).collect();
+        modules_generate(&ThreadExecutor::new(2), modules, &CodegenOptions::host())
+    };
+    let alone = |module: Module| {
+        let object = generate(vec![module]).pop().expect("a result").expect("the module generates");
+        object.bytes
+    };
+    let mut unterminated = exchange_module(pair_add);
+    unterminated.functions[0].instructions.pop();
+    unterminated.functions[0].blocks[0].instruction_count -= 1;
+    let before = alone(exchange_module(pair_add));
+    let after = alone(exchange_module(vector_and_word_add));
+    assert_ne!(before, after);
+    for (refused, is_invalid) in [(unterminated, true), (exchange_module(wide_add), false)] {
+        let results = generate(vec![exchange_module(pair_add), refused, exchange_module(vector_and_word_add)]);
+        let [first, middle, last] = results.try_into().expect("one result per module");
+        assert!(first.expect("the first generates").bytes == before, "the module before the refused one");
+        assert!(last.expect("the last generates").bytes == after, "the module after the refused one");
+        let error = middle.expect_err("the module is refused");
+        assert_eq!(matches!(error, CodegenError::Invalid(_)), is_invalid, "{error}");
+    }
 }

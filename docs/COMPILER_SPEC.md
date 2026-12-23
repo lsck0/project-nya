@@ -578,16 +578,19 @@ byte-identical executables over 1, 2 and 8 threads and four simulated orders on 
 | signatures, layouts | one per scope                        | the summaries it reads           |
 | constants           | one per constant, demand-driven      | salsa dependencies               |
 | bodies, IR hashes   | one per instance, `body_check` then `function_code` | the signatures it calls |
-| codegen             | one per file module, at most 100 functions each | its functions' IR hashes  |
+| C signatures        | one, after one per file module that describes its own | every module to generate, R-303 |
+| codegen             | one per file module, at most 100 functions each | its functions' IR hashes, the C signatures |
 | tagged sets, checks | one per check and per tag, consuming the canonical stream | every declaration, R-015 |
 | build loop          | one dedicated thread                 | the messages it consumes, R-260  |
 | link                | one                                  | every function                   |
 
-Four steps wait on the whole program, R-015: a constant whose value reads `meta.tagged`, the `@check` functions of
-R-246, the build loop's `.checked`, R-260, and the link. The compiler's own handlers, tag checks and `@check` functions,
-consume the canonical message stream in parallel, and their diagnostics merge by the reorder key; the build's loop runs
-on its own thread. A constant's type may depend on its evaluation, so evaluation is ordered by dependency rather than
-run in one pass, and independent constants run in parallel.
+Five steps wait on the whole program, R-015: a constant whose value reads `meta.tagged`, the `@check` functions of
+R-246, the build loop's `.checked`, R-260, clang's classification of the C signatures, R-303, and the link. The
+classification waits until each module to generate has described its signatures, and code generation waits for it, since
+clang is opened once for all of them; nothing else happens in that wait. The compiler's own handlers, tag checks and
+`@check` functions, consume the canonical message stream in parallel, and their diagnostics merge by the reorder key;
+the build's loop runs on its own thread. A constant's type may depend on its evaluation, so evaluation is ordered by
+dependency rather than run in one pass, and independent constants run in parallel.
 
 - [ ] **R-015** Files parse in parallel, function bodies check in parallel, and functions generate code in parallel. The
       whole-program waits are only those that Parallelism, under Compiler architecture, lists. Constants evaluate in
@@ -698,10 +701,10 @@ native macros too. A vendored package's macros run in the interpreter unless the
 `u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a vector of one but `ptr`, or an index into `layouts` for an
 aggregate, never a `TypeId`. A layout also says what C alone reads beside its bytes, R-303: whether it is a C union,
 and the alignment a field was given by itself. An array is a layout of one field repeated to its size. A function C
-calls, R-058, carries the C symbol it is called by. `f16` is only moved and converted, R-199: no arithmetic and no compare takes it. A row over
-vectors traps when any lane does, before any lane's result is used. A compare's predicate is part of the opcode, and a
-conversion's source type, signedness included, is its operand's machine class, since two operand words leave no room for
-either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s `InstanceId` hashes as its stable symbol plus
+calls, R-058, carries the C symbol it is called by. `f16` is only moved and converted, R-199: no arithmetic and no
+compare takes it. A row over vectors traps when any lane does, before any lane's result is used. A compare's predicate
+is part of the opcode, and a conversion's source type, signedness included, is its operand's machine class, since two
+operand words leave no room for either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s `InstanceId` hashes as its stable symbol plus
 canonical arguments and a layout as its canonical type key, the keys of Interned ids and arenas, so one function's IR
 hashes equal in every process. Interned ids are first come, first served, so a hash over them would miss the disk cache
 across processes and could let two different IRs hash equal and serve wrong code. A test builds one program in two

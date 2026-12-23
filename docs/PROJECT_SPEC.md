@@ -8169,6 +8169,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   generation, `crates/backend/src/c_import.rs`, and a build without one asks nothing; `codegen_llvm/c_call.rs` moves the
   bytes by the answer. This replaces the temporary `c_scalar_classes`, and with it a 128-bit scalar crosses on
   `x86_64-windows` too.
+  - The classification is a fifth wait on the whole program in R-015's list, decided by the agent under R-015 itself,
+    which allows the waits that Parallelism lists: functions still generate code in parallel, what waits is one short
+    step, and an opening of clang for each module, in parallel, is more work than the wait saves. Where clang refuses a
+    signature, it is asked once more for each module, so that the error names the right one. Describing the signatures
+    and gathering the prototypes stay in each module's jobs. P4 looks at it again for incremental builds.
   - The unit clang classifies in is put together from its parts, without a `CompilerInstance`, whose command line and
     preprocessor with the target's macros are over half the cost and serve only the reading of source.
   - An IR layout says whether it is a C union and what alignment a field was given by itself, since clang passes both

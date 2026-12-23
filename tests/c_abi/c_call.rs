@@ -544,7 +544,7 @@ fn checks_count(signatures: &[Signature]) -> usize {
     signatures.iter().map(crossing).sum()
 }
 
-// ------------------------------------------------------------------------------------------------------ on this machine
+// ----------------------------------------------------------------------------------------------------- on this machine
 
 /// What the program printed and what it prints when every value crossed.
 struct Counted {
