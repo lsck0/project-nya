@@ -6575,3 +6575,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   case and no frozen hash changes. Rejected: no frame pointers in `release` (a crash report's stack is what a shipped
   program leaves behind), and by the agent a walk over DWARF unwind tables on the other targets (a walk in the running
   program would have to read and trust large tables).
+- 2026-12-23, locals named as the prelude's names, decided by the designer: a `let`, a `let mut`, a pattern binding or a
+  parameter may take a name the prelude has, `tag` or `program`. R-210, R-258; P2 for the names R-258 has there, the
+  rest with their names, as before. Reverses R-258's clause that any binding named `tag` is the shadowing error, for
+  locals alone; a constant of a prelude name stays that error, in a file scope and in a body, since a file whose
+  `Option` is another type than its neighbour's reads wrongly. Taken with it by the agent, under R-271's hygiene: the
+  prelude's templates keep their own meaning under such a local, so a parameter named `Option` changes no `for`. The
+  golden case `s10_shadow_prelude_tag_error`, P6, `let tag: u32 = 1;`, becomes a running case that prints `one`,
+  `s10_local_named_tag_run`; the file-scope cases `s10_shadow_prelude_name_error`, `s05_prelude_name_shadow_error`,
+  `s01_prelude_*` and `s02_prelude_shadow_*` stay. No frozen hash changes, since the frozen tests of R-210 and R-258
+  bind constants. Rejected: the error for every binding (each name the prelude gains would break programs that use the
+  word for a local), and by the agent the same freedom for constants (they are seen by a whole file or handed on with
+  `pub`).

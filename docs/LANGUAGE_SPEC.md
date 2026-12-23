@@ -396,16 +396,18 @@ const main := fn() {
       and `widen`, the one implicit conversion, R-279; the scalar operators and the precedence groups, R-269; the tags
       `test`, `bench`, `invariant`, `traps` and `pure`, R-391, and the scopes `tag`, `resource` and `program` of
       `#tag.Key`, `#resource.Release`, R-318, `#program.Startup` and `#program.Shutdown`, R-206, R-064, R-073, so a
-      binding named `tag` is the shadowing error below; the attachments that give `?`, `!`, `..`, `..=`, indexing and
-      `for`, R-036, R-059, R-236, R-278; the free `(_ in _)` over a slice, which requires `Equatable`, R-192; and the
-      free `(_ |> _)` macro, R-218. The rest of `std` is imported: `std/list`, `std/bits`, `std/hash`, `std/random`,
-      `std/slice`'s algorithms and the other data structures. The list is `std/core`'s `pub` declarations, the loader
-      knowing only the path, `nya doc` documents it, and no library adds to it. `Self` is no declaration: it names the
-      member type inside a shape's attached declarations, R-223, and nowhere else. A file-scope binding of a prelude
-      name is the shadowing error of R-210, naming both, so a file reaches `std/bench` under another name,
-      `const benchmark := scope "std/bench";`. Any other name a file uses comes from a `const` line in it, R-238; the
-      one exception is the free operators, foreign attachments and `@implicit` conversions a scope declares, which the
-      import of that scope brings into candidate sets, R-192, R-222, R-279, and that import counts as used, R-124.
+      constant named `tag` is the shadowing error below, while a local may be named so; the attachments that give `?`,
+      `!`, `..`, `..=`, indexing and `for`, R-036, R-059, R-236, R-278; the free `(_ in _)` over a slice, which requires
+      `Equatable`, R-192; and the free `(_ |> _)` macro, R-218. The rest of `std` is imported: `std/list`, `std/bits`,
+      `std/hash`, `std/random`, `std/slice`'s algorithms and the other data structures. The list is `std/core`'s `pub`
+      declarations, the loader knowing only the path, `nya doc` documents it, and no library adds to it. `Self` is no
+      declaration: it names the member type inside a shape's attached declarations, R-223, and nowhere else. A constant
+      that takes a prelude name, in a file scope or in a body, is the shadowing error of R-210, naming both, so a file
+      reaches `std/bench` under another name, `const benchmark := scope "std/bench";`. A local may take one, `let tag :=
+      token.tag;`, R-210, since the prelude grows with the language and holds common words. Any other name a file uses
+      comes from a `const` line in it, R-238; the one exception is the free operators, foreign attachments and
+      `@implicit` conversions a scope declares, which the import of that scope brings into candidate sets, R-192, R-222,
+      R-279, and that import counts as used, R-124.
 
 ### Visibility
 
@@ -1735,10 +1737,13 @@ const main: fn() -> Result(void, error.Error);
       case. A struct field keeps
       `name: Type = default;` with no keyword, so a keyword at the start of a line always opens a declaration. A `let`
       or a pattern binding in an inner block may shadow a parameter or a read-only local of an enclosing block, and
-      inside that block the name means the inner binding. Shadowing an outer `let mut`, binding one name twice in one
-      block, except as overloads of a function, R-186, or as `const _`, R-064, or shadowing a constant is a compile
-      error naming both. `value` in a clause, R-154, and a name a macro's quote writes, R-255, shadow by their own
-      rules.
+      inside that block the name means the inner binding. A `let`, a `let mut`, a pattern binding or a parameter, a `$`
+      one included, may take a name of the prelude, R-258, at any level of a body, and in its block the name means the
+      local wherever the program writes it, `#tag.Key` included; what the prelude's own templates and shorthands write
+      still means the prelude's, R-271. A reserved word, R-270, is no name and stays refused. Shadowing an outer `let
+      mut`, binding one name twice in one block, except as overloads of a function, R-186, or as `const _`, R-064, or
+      shadowing a constant is a compile error naming both, a local over a prelude name alone excepted. `value` in a
+      clause, R-154, and a name a macro's quote writes, R-255, shadow by their own rules.
 - [ ] ~~**R-103** `const NAME: Type = value;` declares a constant with a stated type.~~ Replaced by R-210, which
       states every declaration form.
 - [ ] **R-256** A scope may open with a header block of forward declarations: `const Entity: type;`,
