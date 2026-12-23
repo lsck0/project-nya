@@ -120,7 +120,7 @@ impl BodyChecker<'_> {
                 if self.local_find(name).is_some() {
                     return None;
                 }
-                name_find(self.db, self.file, name)
+                name_find(self.db, self.scope, name)
             }
             NodeKind::Member => {
                 let target = self.scope_of(self.view.slot(node, 0)?)?;

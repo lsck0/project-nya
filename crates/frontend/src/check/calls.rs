@@ -25,7 +25,7 @@ impl BodyChecker<'_> {
                     let is_function = self.body.locals[local as usize].local_type.as_function(self.db).is_some();
                     harness::not_supported(if is_function { "P3" } else { "P1a" });
                 }
-                (name_find(self.db, self.file, name), name, self.view.token_span(callee))
+                (name_find(self.db, self.scope, name), name, self.view.token_span(callee))
             }
             NodeKind::Member => {
                 let Some(object) = self.view.slot(callee, 0) else { return Callees::Silent };

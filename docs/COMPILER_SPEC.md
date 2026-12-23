@@ -125,6 +125,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes copied out, position-free, R-381, compared by value | per declaration |
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
 | scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |
+| body constants   | `body_summary(function)`, `body_declarations(function)` | the constants a function's body declares, with their positions in its copy, and their `DeclarationTable` with each one's block, position-free | per function whose body declares one |
 | imports          | `import_graph(program)`              | edge list, cycles allowed, R-024, unused imports, R-124      | whole, cheap     |
 | file precedence  | `file_precedence(file)`              | the file's group literals and operators' `@precedence`, syntax only | per file  |
 | precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |

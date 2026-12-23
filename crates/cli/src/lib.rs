@@ -406,7 +406,7 @@ fn check_dump(loaded: &Loaded, output: &Output<'_>) {
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
         let path = database.path(file).to_string_lossy().into_owned();
-        for &declaration in &database.file_summary(file).declarations {
+        for declaration in database.declarations(file) {
             let (mut fields, line) = database.declaration_item(declaration);
             fields.insert("path".to_owned(), path.clone().into());
             output.event(&dump_event("check", fields, &format!("{path} {line}")));
@@ -425,7 +425,7 @@ fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
         let mut inputs = Vec::new();
         let mut starts = Vec::new();
         let mut entry = None;
-        for &declaration in &database.file_summary(file).declarations {
+        for declaration in database.declarations(file) {
             if database.function_code(declaration).is_none() {
                 continue;
             }
@@ -433,7 +433,8 @@ fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
             let returns_void = database.declaration_signature(declaration).function().is_some_and(|function| {
                 function.result.as_named(database).is_some_and(|result| Some(result) == database.language_items().void)
             });
-            let is_main = database.declaration_key(declaration).name == ROOT_FUNCTION
+            let is_main = declaration.owner(database).is_none()
+                && database.declaration_key(declaration).name == ROOT_FUNCTION
                 && input.parameters.is_empty()
                 && returns_void;
             if database.path(file) == root && is_main && entry.is_none() {

@@ -17,9 +17,12 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
+use self::names::Scope;
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Program, SourceFile, declaration_name,
+    self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, Program, SourceFile,
+    declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::{self, Intrinsic, Scalar};
@@ -112,9 +115,22 @@ pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
     prefix.map(str::to_owned).into_iter().chain(segments).collect::<Vec<String>>().join(".")
 }
 
-/// A declaration's kind, from its scope's declaration table; `None` once its file no longer declares it.
+/// A declaration's own path, R-025: its scope path and name or, for a constant of a body, the symbol of the function
+/// that holds it and its name, with its ordinal when the body declares its equal more than once, R-065.
+fn declaration_path(db: Db<'_>, declaration: Declaration, name: &str) -> String {
+    match (declaration.owner(db), declaration.ordinal(db)) {
+        (None, _) => format!("{}.{name}", scope_path(db, declaration.file(db))),
+        (Some(owner), 0) => format!("{}.{name}", function_symbol(db, owner)),
+        (Some(owner), ordinal) => format!("{}.{name}#{ordinal}", function_symbol(db, owner)),
+    }
+}
+
+/// A declaration's kind, from its scope's declaration table; `None` once its scope no longer declares it.
 pub fn declaration_kind(db: Db<'_>, declaration: Declaration) -> Option<DeclarationKind> {
-    let names = queries::scope_declarations(db, declaration.file(db));
+    let names = match declaration.owner(db) {
+        Some(owner) => queries::body_declarations(db, owner).names.clone(),
+        None => queries::scope_declarations(db, declaration.file(db)),
+    };
     let found = names.named(declaration_name(db, declaration));
     found.map(|position| names.ordered(position)).find(|entry| entry.declaration == declaration).map(|entry| entry.kind)
 }
@@ -541,7 +557,10 @@ impl CheckedBody {
 
 struct BodyChecker<'checker> {
     db: Db<'checker>,
-    file: SourceFile,
+    /// Where the names of the block being checked are looked up past its locals.
+    scope: Scope,
+    /// The body's constants, when it declares any.
+    constants: Option<(Declaration, Arc<BodySummary>)>,
     view: View<'checker>,
     body: CheckedBody,
     /// The names in scope, innermost last, with their locals.
@@ -616,9 +635,12 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     if view.kind(block) != NodeKind::Block {
         harness::not_supported("P6");
     }
+    let constants =
+        queries::constants_within(view.tree, block).then(|| (declaration, queries::body_summary(db, declaration)));
     let mut checker = BodyChecker {
         db,
-        file: declaration.file(db),
+        scope: Scope::of(db, declaration),
+        constants,
         view,
         body: CheckedBody::default(),
         names: Vec::new(),
@@ -690,7 +712,7 @@ impl BodyChecker<'_> {
     /// A type written in the body, its diagnostics the body's.
     fn type_read(&mut self, node: NodeIndex) -> Type {
         let view = View { tree: self.view.tree, source: self.view.source };
-        let (written, mut diagnostics) = signatures::type_read(self.db, self.file, view, node);
+        let (written, mut diagnostics) = signatures::type_read(self.db, self.scope, view, node);
         self.body.diagnostics.append(&mut diagnostics);
         written
     }

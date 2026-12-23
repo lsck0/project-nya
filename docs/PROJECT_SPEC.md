@@ -6392,3 +6392,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   P3, with R-102's fix, and a compound assignment P2, with R-116's. Rejected: two declarations of `meta.element`, one
   for each pointer (P5 lists each primitive once), and `$P` for the pointer (a bare `$P` reads a pointer given it,
   R-283).
+
+- 2026-12-23, constants of a function's body, decided by the agent under the principles of R-025 (one symbol in every
+  build), R-198 (order says nothing), R-210 and R-381: a constant a body declares, a function among them, is a
+  declaration like a file's, its key holding the function that declares it, so its signature, its body, its layout, its
+  code and its diagnostics are the same queries'. `body_summary` lists a body's constants with their blocks and
+  `body_declarations` the same without positions; a name is looked up in the blocks around it, innermost first, then in
+  the file. A block's constants are visible in the whole block, and a function sees those around it and no local. Its
+  symbol is R-065's, whose text gains it. An operator or conversion declared in a body reports P2, with user operators.
+  Rejected: a body checked as part of the function around it (one edit would check and generate both, and a function in
+  a body would need a second way through every query), and a symbol of the scope and the two names alone (two overloads
+  holding one name would collide).

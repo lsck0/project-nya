@@ -2,7 +2,7 @@
 
 use backend::ir::module_verify;
 
-use super::{HELLO_OUTPUT, database_with, exiting, module_run, program_module, root_function};
+use super::{HELLO_OUTPUT, database_with, exiting, module_run, printing, program_module, root_function, source_run};
 
 #[test]
 fn a_string_result_reaches_its_caller_through_its_slot() {
@@ -25,4 +25,34 @@ fn a_function_returning_a_function_type_has_its_body() {
     assert_eq!(module_verify(&module), Ok(()));
     let pick = root_function(&module, "pick");
     assert_eq!(pick.instructions.len(), 2, "the call of itself and its `return`");
+}
+
+/// Runs a program of `printing` and gives what it printed.
+fn printed(name: &str, source: &str) -> String {
+    let run = source_run(name, &printing(source));
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""), "{name} exits 0: {}", run.stdout);
+    run.stdout
+}
+
+#[test]
+fn functions_of_a_body_run_and_have_symbols_of_their_own() {
+    let source = "const main := fn() {\n    const Pair := struct {\n        text: String;\n    };\n    \
+        const twice := fn(value: s32) -> s32 {\n        const add := fn(left: s32, right: s32) -> s32 {\n            \
+        return left + right;\n        };\n        return add(value, value);\n    };\n    {\n        \
+        const next := fn(value: s32) -> s32 {\n            return value + 1;\n        };\n        \
+        digit_print(next(twice(2)));\n    }\n    {\n        const next := fn(value: s32) -> s32 {\n            \
+        return value + 2;\n        };\n        digit_print(next(twice(2)));\n    }\n};\n";
+    assert_eq!(printed("calls_body_functions", source), "56");
+    let module = program_module(&database_with(&printing(source)), "lower_body_functions");
+    assert_eq!(module_verify(&module), Ok(()));
+    let holder = "main.main() -> std.core.void";
+    let symbols: Vec<String> = module.functions.iter().map(|function| module.symbols.text(function.symbol)).collect();
+    for symbol in [
+        format!("{holder}.twice(s32) -> s32"),
+        format!("{holder}.twice(s32) -> s32.add(s32, s32) -> s32"),
+        format!("{holder}.next(s32) -> s32"),
+        format!("{holder}.next#1(s32) -> s32"),
+    ] {
+        assert!(symbols.contains(&symbol), "R-065: `{symbol}` among {symbols:?}");
+    }
 }

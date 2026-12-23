@@ -415,10 +415,9 @@ fn check_run(bytes: &[u8]) {
     #[cfg(feature = "backend")]
     for &file in database.files() {
         let inputs: Vec<_> = database
-            .file_summary(file)
-            .declarations
-            .iter()
-            .filter_map(|&declaration| database.function_input(declaration))
+            .declarations(file)
+            .into_iter()
+            .filter_map(|declaration| database.function_input(declaration))
             .collect();
         modules.push(Arc::new(backend::lower::module_lower("check", &inputs, None)));
     }

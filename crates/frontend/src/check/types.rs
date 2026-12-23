@@ -4,7 +4,7 @@
 
 use harness::intern::{TypeId, TypePool};
 
-use super::{Db, SignatureKind, scope_path};
+use super::{Db, SignatureKind, declaration_path};
 use crate::database::{Declaration, declaration_name, declaration_signature, type_pool};
 use crate::lang::Scalar;
 
@@ -204,9 +204,7 @@ pub fn type_name(db: Db<'_>, written: Type) -> String {
 
 /// The type as a stable symbol writes it, R-025: a declared type by its scope path, `std.core.String`.
 pub fn type_symbol(db: Db<'_>, written: Type) -> String {
-    type_text(db, written, &|declaration| {
-        format!("{}.{}", scope_path(db, declaration.file(db)), declaration_name(db, declaration))
-    })
+    type_text(db, written, &|declaration| declaration_path(db, declaration, declaration_name(db, declaration)))
 }
 
 #[cfg(test)]

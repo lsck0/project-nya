@@ -6,11 +6,50 @@ use std::sync::Arc;
 
 use super::{BodyChecker, Db, Expression, Local, Place, SignatureKind, Statement, Type, file_broken, prelude};
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationTable, NameEntry, SourceFile, declaration_name,
+    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, NameEntry, SourceFile, declaration_name,
 };
 use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::Scalar;
 use crate::syntax::{NodeIndex, NodeKind};
+
+/// Where a name is looked up: in a file and, inside a function, in the constants of the blocks around it first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Scope {
+    pub(super) file: SourceFile,
+    /// The function and the block of its body, by its index in the function's `BodyTable`.
+    pub(super) block: Option<(Declaration, u32)>,
+}
+
+impl Scope {
+    /// The scope a declaration stands in.
+    pub(super) fn of(db: Db<'_>, declaration: Declaration) -> Self {
+        let block = declaration.owner(db).and_then(|owner| {
+            let table = queries::body_declarations(db, owner);
+            let entries = &table.names.entries;
+            let index = entries.iter().position(|entry| entry.declaration == declaration)?;
+            Some((owner, table.entry_blocks[index]))
+        });
+        Self { file: declaration.file(db), block }
+    }
+
+    /// The constants of the innermost block that declares `name`, through the functions around it.
+    pub(super) fn constants_find(self, db: Db<'_>, name: &str) -> Option<Named> {
+        let mut scope = self;
+        while let Some((owner, innermost)) = scope.block {
+            let table = queries::body_declarations(db, owner);
+            let mut block = innermost;
+            while block != BLOCK_NONE {
+                let positions = table.named(name, block);
+                if !positions.is_empty() {
+                    return Some(Named { names: table.names.clone(), positions, public_only: false });
+                }
+                block = table.parents[block as usize];
+            }
+            scope = Self::of(db, owner);
+        }
+        None
+    }
+}
 
 /// The declarations a name found in one file, in source order: a run of its declaration table, its public ones alone
 /// when `public_only`.
@@ -55,8 +94,13 @@ pub(super) enum Found {
     },
 }
 
-/// A name in a file, R-258: the file's own declarations, then the prelude's public ones, then the scalars.
-pub(super) fn name_find(db: Db<'_>, file: SourceFile, name: &str) -> Found {
+/// A name in a scope, R-258: the constants of the blocks around it, innermost first, the file's own declarations, then
+/// the prelude's public ones, then the scalars.
+pub(super) fn name_find(db: Db<'_>, scope: Scope, name: &str) -> Found {
+    if let Some(constants) = scope.constants_find(db, name) {
+        return Found::Declarations(constants);
+    }
+    let file = scope.file;
     if let Some(own) = Named::find(db, file, name, false) {
         return Found::Declarations(own);
     }
@@ -111,6 +155,27 @@ pub(super) fn member_find(db: Db<'_>, target: Option<SourceFile>, name: &str) ->
 }
 
 impl<'checker> BodyChecker<'checker> {
+    /// Enters a block's scope, its constants visible from its first statement on, since order says nothing, R-198;
+    /// returns the scope around it.
+    pub(super) fn scope_enter(&mut self, block: NodeIndex) -> Scope {
+        let around = self.scope;
+        if let Some((declaration, summary)) = &self.constants
+            && let Some(index) = summary.blocks.iter().position(|declaring| declaring.node == block)
+        {
+            self.scope.block = Some((*declaration, index as u32));
+            // A constant shadowing a local of the body is R-210's error.
+            let names = &summary.names;
+            let shadows =
+                names.entries.iter().zip(&summary.entry_blocks).any(|(entry, &holder)| {
+                    holder == index as u32 && self.local_find(names.text_of(entry.name)).is_some()
+                });
+            if shadows {
+                harness::not_supported("P1a");
+            }
+        }
+        around
+    }
+
     /// Binds `text` to a local in the block being checked, a parameter's in the function's own. What R-210 refuses is an
     /// error naming both bindings: a name bound twice in one block, one shadowing an outer `let mut`, one shadowing a
     /// constant.
@@ -119,7 +184,10 @@ impl<'checker> BodyChecker<'checker> {
         let refused = bound.is_some_and(|position| {
             position >= self.block_names || self.body.locals[self.names[position].1 as usize].mutable
         });
-        if refused || Named::find(self.db, self.file, text, false).is_some() {
+        if refused
+            || self.scope.constants_find(self.db, text).is_some()
+            || Named::find(self.db, self.scope.file, text, false).is_some()
+        {
             harness::not_supported("P1a");
         }
         self.names.push((text, local));
@@ -127,9 +195,6 @@ impl<'checker> BodyChecker<'checker> {
 
     /// `let name := value`, `let mut` when it may be written, R-047.
     pub(super) fn let_check(&mut self, statement: NodeIndex) -> Statement {
-        if self.view.token_text(statement) != "let" {
-            harness::not_supported("P1a");
-        }
         for slot in [3, 4] {
             if self.view.slot(statement, slot).is_some() {
                 harness::not_supported("P1a");
@@ -166,7 +231,7 @@ impl<'checker> BodyChecker<'checker> {
             let place = self.place_push(Place::Local(local), local_type);
             return self.push(Expression::Read(place), local_type);
         }
-        let found = name_find(self.db, self.file, name);
+        let found = name_find(self.db, self.scope, name);
         self.declaration_value(found, name, node)
     }
 
@@ -216,7 +281,7 @@ impl<'checker> BodyChecker<'checker> {
         if self.local_find(name).is_some() {
             return None;
         }
-        let Found::Declarations(named) = name_find(self.db, self.file, name) else { return None };
+        let Found::Declarations(named) = name_find(self.db, self.scope, name) else { return None };
         match queries::declaration_signature(self.db, named.first()).kind {
             SignatureKind::Import(target) => Some(target),
             _ => None,

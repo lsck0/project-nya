@@ -32,10 +32,12 @@ impl BodyChecker<'_> {
     /// `block_check` once `block_names` says where the block's names start, `outer` where the enclosing block's do.
     fn block_statements(&mut self, block: NodeIndex, outer: usize) -> (u32, bool) {
         let depth = self.names.len();
+        let scope_around = self.scope_enter(block);
         let ended_before = std::mem::replace(&mut self.path_ended, false);
         let statements: Vec<Statement> =
             self.view.children(block).into_iter().filter_map(|statement| self.statement_check(statement)).collect();
         let ends = std::mem::replace(&mut self.path_ended, ended_before);
+        self.scope = scope_around;
         self.names.truncate(depth);
         self.block_names = outer;
         let start = self.body.statements.len() as u32;
@@ -68,10 +70,19 @@ impl BodyChecker<'_> {
                 self.path_ended = true;
                 Some(Statement::Return(value))
             }
-            NodeKind::Declaration => Some(self.let_check(statement)),
+            NodeKind::Declaration if self.view.token_text(statement) == "let" => Some(self.let_check(statement)),
             NodeKind::Break => self.break_check(statement),
             NodeKind::Continue => self.continue_check(statement),
             NodeKind::Defer => harness::not_supported("P3"),
+            // A constant is a declaration of its own, which its queries check, and runs nothing where it stands.
+            NodeKind::Declaration => None,
+            NodeKind::Annotated
+                if self.view.slot(statement, 1).is_some_and(|item| {
+                    self.view.kind(item) == NodeKind::Declaration && self.view.token_text(item) != "let"
+                }) =>
+            {
+                None
+            }
             _ => harness::not_supported("P1a"),
         }
     }

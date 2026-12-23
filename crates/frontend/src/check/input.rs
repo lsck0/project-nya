@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, file_broken, scope_path, type_symbol};
+use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, file_broken, declaration_path, type_symbol};
 use crate::database::{self as queries, Declaration, declaration_index, declaration_name, name_text};
 use crate::lang::Scalar;
 use crate::layout::{LayoutKind, type_layout};
@@ -24,6 +24,9 @@ pub enum Shape {
     Aggregate(u32),
 }
 const _: () = assert!(size_of::<Shape>() == 8);
+const _: () = assert!(size_of::<AggregateLayout>() == 24);
+const _: () = assert!(size_of::<CalleeInput>() == 20);
+const _: () = assert!(size_of::<Conversion>() == 8);
 
 /// An aggregate's size and alignment and its parts, a range of `FunctionInput::parts`: a struct's fields in
 /// declaration order, or a union's tag and then each variant's payload, all at the payload area's offset, a variant
@@ -34,7 +37,6 @@ pub struct AggregateLayout {
     pub parts: [u32; 2],
     pub size: u64,
 }
-const _: () = assert!(size_of::<AggregateLayout>() == 24);
 
 /// A function a body names: its symbol, a range of `FunctionInput::text`, whether it is a C function, and the shape
 /// of its result.
@@ -44,7 +46,6 @@ pub struct CalleeInput {
     pub c: bool,
     pub result: Shape,
 }
-const _: () = assert!(size_of::<CalleeInput>() == 20);
 
 /// What code turns an expression's value into the one its place wants, `CheckedBody::converted`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,7 +57,6 @@ pub enum Conversion {
     /// An integer widened to this scalar, R-031.
     Widen(Scalar),
 }
-const _: () = assert!(size_of::<Conversion>() == 8);
 
 /// What the lowering reads for one function, position-free: its stable symbol, the shapes of its result and of each
 /// expression, place and local, its checked body, each callee by the body's callee index, and the layout of every
@@ -94,10 +94,9 @@ impl FunctionInput {
 }
 
 /// The function's stable symbol, R-025: `<scope path>.<name>(<parameter types>) -> <result type>`, a C function's
-/// its C symbol, R-057.
+/// its C symbol, R-057. A function of a body has the symbol of the function that holds it as its scope path, R-065.
 pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
     let signature = queries::declaration_signature(db, declaration);
-    let scope = scope_path(db, declaration.file(db));
     let name = match &signature.kind {
         SignatureKind::Operator(operator) if name_text(db, operator.operator).is_empty() => {
             format!("{}.(_)", type_symbol(db, operator.owner))
@@ -107,12 +106,13 @@ pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
         }
         _ => declaration_name(db, declaration).to_owned(),
     };
-    let Some(function) = signature.function() else { return format!("{scope}.{name}") };
+    let Some(function) = signature.function() else { return declaration_path(db, declaration, &name) };
     if let Implementation::CImport { symbol, .. } = &function.implementation {
         return name_text(db, *symbol).to_owned();
     }
     let parameters: Vec<String> = function.parameters.iter().map(|parameter| type_symbol(db, *parameter)).collect();
-    format!("{scope}.{name}({}) -> {}", parameters.join(", "), type_symbol(db, function.result))
+    let path = declaration_path(db, declaration, &name);
+    format!("{path}({}) -> {}", parameters.join(", "), type_symbol(db, function.result))
 }
 
 /// The input of a function whose body checked clean and whose types have a size, `None` for any other declaration, one

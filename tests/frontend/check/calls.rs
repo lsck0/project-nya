@@ -55,3 +55,59 @@ fn an_overload_a_pointer_reaches_by_a_conversion_waits_for_the_parameter_choice(
         assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "{parameters} {argument}");
     }
 }
+
+/// Checks `source` and gives the code and line of each diagnostic.
+fn checked(source: &str) -> Vec<(String, u64)> {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!(code == 0, diagnostics.is_empty(), "{diagnostics:?}");
+    codes_and_lines(&diagnostics)
+}
+
+#[test]
+fn a_body_function_is_seen_in_its_whole_block_and_the_blocks_inside_it() {
+    let source = "scope main;\n\nconst f := fn(value: u32) -> u32 {\n    let first := later(value);\n    {\n        \
+                  let second := later(first);\n    }\n    const later := fn(value: u32) -> u32 {\n        \
+                  return other(value);\n    };\n    const other := fn(value: u32) -> u32 {\n        \
+                  return later(value + LIMIT);\n    };\n    const LIMIT: u32 = 2;\n    return later(LIMIT);\n};\n";
+    assert_eq!(checked(source), [], "order says nothing, R-198, and two functions of a body call each other");
+}
+
+#[test]
+fn a_body_function_is_unknown_outside_its_block() {
+    let source = "scope main;\n\nconst f := fn() -> u32 {\n    {\n        const inner := fn() -> u32 {\n            \
+                  return 1;\n        };\n        let seen := inner();\n    }\n    return inner();\n};\n\n\
+                  const g := fn() -> u32 {\n    return inner();\n};\n";
+    let unknown = "N0008".to_owned();
+    assert_eq!(checked(source), [(unknown.clone(), 10), (unknown, 14)], "past its block and in another function");
+}
+
+#[test]
+fn blocks_of_one_body_each_have_their_own_function_of_a_name() {
+    let source = "scope main;\n\nconst f := fn() {\n    {\n        const g := fn() -> u8 {\n            return 1;\n        \
+                  };\n        let value: u8 = g();\n    }\n    {\n        const g := fn() -> u16 {\n            \
+                  return 1;\n        };\n        let value: u16 = g();\n    }\n};\n";
+    assert_eq!(checked(source), []);
+    let inner = "scope main;\n\nconst g := fn() -> u8 {\n    return 1;\n};\n\nconst f := fn() -> u16 {\n    \
+                 const h := fn() -> u16 {\n        const deep := fn() -> u16 {\n            return h();\n        };\n        \
+                 return deep();\n    };\n    return h();\n};\n";
+    assert_eq!(checked(inner), [], "a function inside a body's function sees the functions around it");
+}
+
+#[test]
+fn an_error_in_a_body_function_stands_at_its_line_once() {
+    let source = "scope main;\n\nconst f := fn(count: u32) -> u32 {\n    let hidden: u32 = 1;\n    \
+                  const inner := fn() -> u32 {\n        const text := fn(value: Missing) -> u32 {\n            \
+                  return count;\n        };\n        return hidden;\n    };\n    return inner() + hidden;\n};\n";
+    let unknown = "N0008".to_owned();
+    let expected = [(unknown.clone(), 6), (unknown.clone(), 7), (unknown, 9)];
+    assert_eq!(checked(source), expected, "a type, and the locals of the functions around, R-210");
+}
+
+#[test]
+fn a_type_of_a_body_is_a_type_of_its_functions() {
+    let source = "scope main;\n\nconst f := fn() {\n    const Pair := struct {\n        left: u8;\n        right: u16;\n    \
+                  };\n    const right := fn(pair: Pair) -> u16 {\n        return pair.right;\n    };\n    \
+                  const wrong := fn(pair: Pair) -> u16 {\n        return pair.middle;\n    };\n};\n\n\
+                  const g := fn(pair: Pair) {};\n";
+    assert_eq!(checked(source), [("N0020".to_owned(), 12), ("N0008".to_owned(), 16)]);
+}

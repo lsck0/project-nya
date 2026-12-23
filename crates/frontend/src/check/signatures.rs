@@ -2,7 +2,7 @@
 //! `declaration_signature`'s body.
 
 use super::integers::number_problem_describe;
-use super::names::{Found, member_find, name_find};
+use super::names::{Found, Scope, member_find, name_find};
 use super::{
     C_LIBRARY, Db, Type, TypeKey, View, declaration_kind, file_at, file_is_std, layout, marks, prelude, prelude_broken,
     scope_path, type_name,
@@ -185,7 +185,7 @@ impl Signature {
 /// Reads types and marks out of a signature copy, collecting its diagnostics.
 struct SignatureReader<'reader> {
     db: Db<'reader>,
-    file: SourceFile,
+    scope: Scope,
     view: View<'reader>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -232,7 +232,7 @@ impl SignatureReader<'_> {
             NodeKind::Error => Type::ERROR,
             NodeKind::Identifier => {
                 let name = view.token_text(node);
-                let found = name_find(self.db, self.file, name);
+                let found = name_find(self.db, self.scope, name);
                 self.type_of_found(found, name, node)
             }
             NodeKind::Member => {
@@ -307,7 +307,7 @@ impl SignatureReader<'_> {
         }
         let name = self.view.token_text(object);
         let span = self.view.token_span(object);
-        match name_find(self.db, self.file, name) {
+        match name_find(self.db, self.scope, name) {
             Found::Declarations(named) => {
                 let signature = queries::declaration_signature(self.db, named.first());
                 match signature.kind {
@@ -558,8 +558,8 @@ impl SignatureReader<'_> {
 }
 
 /// The type a type expression of `view` names, with the diagnostics of reading it: for a type written in a body.
-pub(super) fn type_read(db: Db<'_>, file: SourceFile, view: View<'_>, node: NodeIndex) -> (Type, Vec<Diagnostic>) {
-    let mut reader = SignatureReader { db, file, view, diagnostics: Vec::new() };
+pub(super) fn type_read(db: Db<'_>, scope: Scope, view: View<'_>, node: NodeIndex) -> (Type, Vec<Diagnostic>) {
+    let mut reader = SignatureReader { db, scope, view, diagnostics: Vec::new() };
     let written = reader.type_read(node);
     (written, reader.diagnostics)
 }
@@ -573,7 +573,8 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     if view.has_error_node(SyntaxTree::ROOT) {
         return Signature::error();
     }
-    let mut reader = SignatureReader { db, file, view, diagnostics: Vec::new() };
+    let scope = Scope::of(db, declaration);
+    let mut reader = SignatureReader { db, scope, view, diagnostics: Vec::new() };
     if reader.view.token_text(node) == "let" {
         harness::not_supported("P1a");
     }
@@ -737,6 +738,10 @@ impl SignatureReader<'_> {
     /// `Owner.(_ + _)` or `Owner.(_)`: the owner's type and the operator over the declared function.
     fn operator_read(&mut self, name: NodeIndex, kind: SignatureKind, group: Option<NameId>) -> SignatureKind {
         let SignatureKind::Function(function) = kind else { harness::not_supported("P1a") };
+        // An operator or conversion attached in a body travels no further than the body, R-185, R-192.
+        if self.scope.block.is_some() {
+            harness::not_supported("P2");
+        }
         let Some(owner_node) = self.view.slot(name, 0) else { return SignatureKind::Error };
         let owner = self.type_read(owner_node);
         let operator = match self.view.kind(name) {
@@ -758,8 +763,10 @@ impl SignatureReader<'_> {
                 name_intern(self.db, "")
             }
             // A declaration already in error is reported, not claimed for the phase of user operators, R-192.
-            _ if prelude(self.db) != Some(self.file) && !self.diagnostics.is_empty() => return SignatureKind::Error,
-            _ if prelude(self.db) != Some(self.file) => harness::not_supported("P2"),
+            _ if prelude(self.db) != Some(self.scope.file) && !self.diagnostics.is_empty() => {
+                return SignatureKind::Error;
+            }
+            _ if prelude(self.db) != Some(self.scope.file) => harness::not_supported("P2"),
             _ => {
                 let operator_name = self.view.slot(name, 1).map_or("", |node| self.view.text(node));
                 let inner = operator_name.trim().trim_start_matches('(').trim_end_matches(')');
@@ -778,9 +785,9 @@ impl SignatureReader<'_> {
     fn owns(&self, written: Type) -> bool {
         match written.key(self.db) {
             TypeKey::Error => true,
-            TypeKey::Named(declaration) => declaration.file(self.db) == self.file,
+            TypeKey::Named(declaration) => declaration.file(self.db) == self.scope.file,
             TypeKey::Pointer { pointee, .. } => self.owns(*pointee),
-            TypeKey::Scalar(_) | TypeKey::Function { .. } => prelude(self.db) == Some(self.file),
+            TypeKey::Scalar(_) | TypeKey::Function { .. } => prelude(self.db) == Some(self.scope.file),
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
         }
     }
