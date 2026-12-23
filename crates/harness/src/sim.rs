@@ -1,5 +1,15 @@
 //! Every source of nondeterminism behind one trait, real and simulated, COMPILER_SPEC, Deterministic simulation with
 //! seeds and faults. `RealFileSystem` is the one way any code touches files.
+//!
+//! In the order of this file:
+//!
+//! 1. `Seed`, the number a run replays from, `Random`, the draws made from it, and `Faults`, how often a draw fails.
+//! 2. The traits: `FileSystem`, `Clock`, `Environment`, `Console`, `Entropy`, `Processes`, `GitRemote`, `LocalSocket`
+//!    and `AgentLink`, with the functions written on `FileSystem` alone, `files_replace` among them.
+//! 3. The `Real` implementations, over the operating system.
+//! 4. The `Simulated` implementations, in memory, their faults drawn from the seed.
+//! 5. `Platform`, one implementation of each trait: `Platform::real` or `Platform::simulated`.
+//! 6. `seeded_run`, which runs a test over the seeds `seeds_pick` gives it.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
@@ -13,10 +23,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::crash::PanicRecord;
+use crate::jobs::lock;
 
 // ------------------------------------------------------------------------------------------------------------ seeds
 
@@ -128,10 +139,6 @@ pub const READ_SLOW_NS_MAX: u64 = 500_000_000;
 pub const READ_ERROR_CODE: i32 = 5;
 /// The OS error a failing simulated write to standard output gives, `ENOSPC`.
 pub const OUTPUT_ERROR_CODE: i32 = 28;
-
-fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 // ----------------------------------------------------------------------------------------------------------- traits
 
@@ -494,7 +501,7 @@ pub enum StreamEnd {
 }
 
 impl StreamEnd {
-    fn of(error: &io::Error) -> Self {
+    fn from_error(error: &io::Error) -> Self {
         if error.kind() == io::ErrorKind::BrokenPipe { Self::ReaderGone } else { Self::Failed }
     }
 }
@@ -781,7 +788,7 @@ impl Console for RealConsole {
     fn output_write(&self, bytes: &[u8]) {
         let mut output = std::io::stdout().lock();
         if let Err(error) = output.write_all(bytes).and_then(|()| output.flush()) {
-            let end = StreamEnd::of(&error);
+            let end = StreamEnd::from_error(&error);
             lock(&self.output_end).get_or_insert(end);
             if end == StreamEnd::Failed {
                 lock(&self.output_error).get_or_insert(error.to_string());
@@ -791,7 +798,7 @@ impl Console for RealConsole {
 
     fn error_write(&self, bytes: &[u8]) {
         if let Err(error) = std::io::stderr().lock().write_all(bytes) {
-            lock(&self.error_end).get_or_insert(StreamEnd::of(&error));
+            lock(&self.error_end).get_or_insert(StreamEnd::from_error(&error));
         }
     }
 
@@ -847,7 +854,7 @@ impl RealProcesses {
 /// The most bytes of a process's stream passed on at once, a pipe's capacity on Linux.
 const STREAM_READ_BYTES: usize = 64 * 1024;
 
-fn process_command(command: &ProcessCommand) -> std::process::Command {
+fn std_command_build(command: &ProcessCommand) -> std::process::Command {
     let mut process = std::process::Command::new(&command.program);
     process.args(&command.arguments).envs(command.environment.iter().map(|(name, value)| (name, value)));
     if let Some(directory) = &command.directory {
@@ -921,12 +928,12 @@ fn pipe_forward(
 
 impl Processes for RealProcesses {
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
-        let output = process_command(command).output()?;
+        let output = std_command_build(command).output()?;
         Ok(ProcessOutput { code: output.status.code(), stdout: output.stdout, stderr: output.stderr })
     }
 
     fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
-        let mut child = process_command(command).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut child = std_command_build(command).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let forwarded = child_streams_forward(&mut child, receive);
         let status = child.wait()?;
         forwarded?;
@@ -1809,17 +1816,13 @@ impl SeededTest {
     }
 }
 
-fn ci_misconfigured(value: &str) -> ! {
-    panic!("NYA_CI is `{value}`, and it is one of fast and full")
-}
-
 /// Whether the run is `cargo xtask ci full`, `NYA_CI=full`; unset reads `fast`. Panics on any other value, a
 /// misconfigured run.
 pub fn ci_full(environment: &dyn Environment) -> bool {
     match environment.variable("NYA_CI").as_deref() {
         None | Some("fast") => false,
         Some("full") => true,
-        Some(other) => ci_misconfigured(other),
+        Some(other) => panic!("NYA_CI is `{other}`, and it is one of fast and full"),
     }
 }
 
