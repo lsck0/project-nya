@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use backend::codegen_llvm::{
-    CallSlots, CodegenError, CodegenOptions, Jit, MODULE_FUNCTIONS_MAX, Object, module_generate, modules_generate,
+    CallSlots, CodegenError, CodegenOptions, Jit, MODULE_FUNCTIONS_MAX, Object, Optimization, module_generate,
+    modules_generate,
 };
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
@@ -2677,6 +2678,124 @@ fn build_counters(name: &str, path: &str, extra: &[&str]) -> (u8, BTreeMap<Strin
     let trace = platform.files.read(&trace_path).expect("the trace is written");
     let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
     (code, counter_totals(&trace))
+}
+
+/// A program of two functions and a C import, as `-compiler_dump` shows its LLVM IR.
+const DUMPED_SOURCE: &str = "scope main;
+
+@c_import const putchar: fn(character: s32) -> s32;
+
+const letter := fn(offset: s32) -> s32 {
+    return 65 + offset;
+};
+
+const main := fn() {
+    let written := putchar(letter(1));
+};
+";
+
+/// The console of `nya <command> main.nl -compiler_dump <stage>` over `DUMPED_SOURCE`, with `extra` appended.
+fn dumped(name: &str, command: &str, stage: &str, extra: &[&str]) -> String {
+    let (platform, console) = platform_real_captured();
+    let path = source_write(&platform, name, DUMPED_SOURCE.as_bytes());
+    let mut line = vec![command, path.as_str(), "-compiler_dump", stage];
+    line.extend_from_slice(extra);
+    let code = cli::run(&arguments(&line), &platform);
+    let output = String::from_utf8_lossy(&console.output()).into_owned();
+    assert_eq!(code, 0, "nya {command} dumps {stage}: {output}");
+    output
+}
+
+/// `llvm` is the module as LLVM gets it and `llvm_passes` its functions, one event each, before and after the passes,
+/// of which `-O0` runs none; the same bytes on every run and at every thread count, and none from `nya check`.
+#[test]
+fn llvm_dumps_show_the_module_and_each_function_across_the_passes() {
+    let name = "llvm_dumps";
+    let events = |stage: &str| -> Vec<serde_json::Value> {
+        dumped(name, "build", stage, &["-format", "json"])
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("one JSON event a line"))
+            .filter(|event| event["event"] == "dump")
+            .collect()
+    };
+    let modules = events("llvm");
+    assert_eq!(modules.len(), 1, "one file is one module: {modules:?}");
+    let functions = events("llvm_passes");
+    let symbols: Vec<&str> = functions.iter().filter_map(|event| event["symbol"].as_str()).collect();
+    assert_eq!(symbols.len(), 3, "`letter`, `main` and C's entry, and no import: {symbols:?}");
+    assert!(symbols[0].contains("letter") && symbols[1].contains("main") && symbols[2] == "main", "{symbols:?}");
+    let text = modules[0]["text"].as_str().expect("the module's IR");
+    let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    for event in modules.iter().chain(&functions) {
+        assert!(event["file"].as_str().is_some_and(|file| file.ends_with("main.nl")), "{event}");
+        assert_eq!((event["target"].as_str(), event["level"].as_u64()), (Some(target.as_str()), Some(0)), "{event}");
+        assert_eq!(event["global_isel"], false, "{event}");
+    }
+    for function in &functions {
+        let before = function["before"].as_str().expect("the module defines it");
+        assert!(text.contains(before.trim()), "the function as its module holds it: {before}");
+        assert_eq!(function["before"], function["after"], "`-O0` runs no pass");
+    }
+    for stage in ["llvm", "llvm_passes"] {
+        let short = dumped(name, "build", stage, &["-format", "short", "-compiler_threads", "1"]);
+        assert_eq!(short, dumped(name, "build", stage, &["-format", "short", "-compiler_threads", "8"]), "{stage}");
+        assert!(short.contains("\ndefine "), "the IR stands as LLVM writes it, a line each: {short}");
+        assert!(dumped(name, "run", stage, &["-format", "short"]).starts_with(&short), "nya run dumps {stage} too");
+        let (platform, _console) = platform_real_captured();
+        let path = source_write(&platform, name, DUMPED_SOURCE.as_bytes());
+        let line = arguments(&["check", path.as_str(), "-compiler_dump", stage]);
+        assert_eq!(cli::run(&line, &platform), cli::EXIT_USAGE, "nya check hands LLVM nothing");
+    }
+}
+
+/// The modules of a program of several files stand in one order at every thread count, each naming its own file.
+#[test]
+fn llvm_dumps_order_the_modules_of_several_files() {
+    const PARTS: usize = 6;
+    let (platform, console) = platform_real_captured();
+    let mut main = "scope main;\n\n".to_owned();
+    let mut calls = String::new();
+    for part in 0..PARTS {
+        main.push_str(&format!("const part{part} := scope \"part{part}\";\n"));
+        calls.push_str(&format!("    let value{part} := part{part}.answer{part}();\n"));
+        let path = Path::new(PROGRAM_DIRECTORY).join("llvm_dumps_files").join(format!("part{part}.nl"));
+        let source =
+            format!("scope part{part};\n\npub const answer{part} := fn() -> s32 {{\n    return {part};\n}};\n");
+        platform.files.write(&path, source.as_bytes()).expect("the part writes");
+    }
+    main.push_str(&format!("\nconst main := fn() {{\n{calls}}};\n"));
+    let path = source_write(&platform, "llvm_dumps_files", main.as_bytes());
+    for stage in ["llvm", "llvm_passes"] {
+        let dumps = ["1", "2", "8"].map(|threads| {
+            let before = console.output().len();
+            let line = ["build", &path, "-compiler_dump", stage, "-format", "short", "-compiler_threads", threads];
+            assert_eq!(cli::run(&arguments(&line), &platform), 0, "nya build dumps {stage}");
+            String::from_utf8_lossy(&console.output()[before..]).into_owned()
+        });
+        assert!(dumps.iter().all(|dump| *dump == dumps[0]), "{stage} at 1, 2 and 8 threads: {dumps:#?}");
+        for part in 0..PARTS {
+            let headers = dumps[0].lines().filter(|line| line.contains(&format!("part{part}.nl ")));
+            assert_eq!(headers.count(), 1, "one event names part{part}.nl: {}", dumps[0]);
+        }
+    }
+}
+
+/// Asking for both sides of the passes changes no object, and at `-O2` the sides differ.
+#[test]
+fn keeping_both_sides_of_the_passes_leaves_the_object_alone() {
+    for optimization in [Optimization::None, Optimization::Default] {
+        let module = Arc::new(jit_module());
+        let plain = CodegenOptions { optimization, ..CodegenOptions::host() };
+        let kept = CodegenOptions { passes: true, ..plain.clone() };
+        let plain = module_generate(&module, &plain).expect("the module generates");
+        let kept = module_generate(&module, &kept).expect("the module generates");
+        assert!(plain.bytes == kept.bytes, "{optimization:?}: one object");
+        assert_eq!(plain.passes, None);
+        let functions = kept.passes.expect("both sides were asked").functions;
+        assert_eq!(functions.len(), module.functions.len());
+        let changed = functions.iter().any(|function| function.before != function.after);
+        assert_eq!(changed, optimization == Optimization::Default, "{functions:?}");
+    }
 }
 
 /// The LLVM IR text of each module an `llvm` dump holds.

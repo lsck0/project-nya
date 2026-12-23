@@ -1305,6 +1305,15 @@ TargetMachine, `level`, the optimization level the build's mode runs the module'
 the module's LLVM IR, so a backend test reads the emitted shape of R-294, R-315 and R-348 through `cli::run`, at every
 level and for the modules `nya run` hands ORC in `debug` and `dev`.
 
+`-compiler_dump llvm_passes` shows the same modules function by function, on both sides of the passes `level` runs: one
+`dump` event per function a module defines on either side, in the module's order and then those a pass made, with the
+fields of `llvm` but `text`, and `symbol`, `before` and `after`, the function's LLVM IR as it is handed to LLVM and once
+the passes ran, before the code generator, where `clang -S -emit-llvm` shows C; `before` is null for a function a pass
+made and `after` for one the passes removed. `-O0` runs no pass, so there both are the same. Under `-format short` an
+event of either dump is a comment line naming its file and machine and then the IR over its own lines, as LLVM writes
+it, the one exception to R-336's line per event. Both dumps are the same bytes at every thread count, and asking for
+them changes no object.
+
 No mode emits `noalias`, `nocapture` or another unaliased-pointer parameter attribute on a nya function; the one
 aliasing fact the backend states is R-087's scoped `!alias.scope` and `!noalias` metadata among a call's checked
 arguments, where that check is compiled in. A test of the backend asserts that no emitted module carries the attribute

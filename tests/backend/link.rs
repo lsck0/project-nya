@@ -453,7 +453,7 @@ fn exact_rows_trap_where_the_table_says() {
 #[test]
 fn two_objects_of_one_name_are_refused_before_any_write() {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let object = Object { name: "twice".to_owned(), bytes: vec![1, 2, 3], function_count: 1, text: None };
+    let object = Object { name: "twice".to_owned(), bytes: vec![1, 2, 3], function_count: 1, text: None, passes: None };
     let objects = [object.clone(), object];
     let result = executable_link(&platform, &objects, Path::new("/out/objects"), Path::new("/out/bin/main"));
     assert_eq!(result, Err(LinkError::DuplicateObject { name: "twice".to_owned() }));
@@ -464,7 +464,7 @@ fn two_objects_of_one_name_are_refused_before_any_write() {
 fn a_path_that_is_not_utf8_is_a_write_error_not_a_lossy_argument() {
     use std::os::unix::ffi::OsStrExt;
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let object = Object { name: "main".to_owned(), bytes: vec![1], function_count: 1, text: None };
+    let object = Object { name: "main".to_owned(), bytes: vec![1], function_count: 1, text: None, passes: None };
     let directory = Path::new(std::ffi::OsStr::from_bytes(b"/out/\xffobjects"));
     let result = executable_link(&platform, &[object], directory, Path::new("/out/bin/main"));
     match result {
@@ -479,7 +479,8 @@ fn a_path_that_is_not_utf8_is_a_write_error_not_a_lossy_argument() {
 #[test]
 fn a_link_that_fails_before_the_linker_runs_removes_the_last_executable() {
     use std::os::unix::ffi::OsStrExt;
-    let object = |name: &str| Object { name: name.to_owned(), bytes: vec![1], function_count: 1, text: None };
+    let object =
+        |name: &str| Object { name: name.to_owned(), bytes: vec![1], function_count: 1, text: None, passes: None };
     let output = Path::new("/out/bin/main");
     let blocked = Path::new("/out/blocked");
     let not_utf8 = Path::new(std::ffi::OsStr::from_bytes(b"/out/\xffobjects"));

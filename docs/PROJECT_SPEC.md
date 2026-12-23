@@ -7997,3 +7997,14 @@ confirmed it. Requirement ids point to where the rule lives now.
     where it reports an error.
   Rejected: writing nothing and printing the error (the user would insert by hand what is certain), and the text
   diagnostics of every file of a stopped program (loading it may be what stopped).
+- 2026-12-23, LLVM IR after the passes, decided by the agent under the principles of R-378 and R-348: `-compiler_dump
+  llvm` stays one event per module before any pass, which R-348's scan reads, and `-compiler_dump llvm_passes` is one
+  event per function with its IR before and after, so what the compiler gives LLVM and what LLVM makes of it stand side
+  by side, COMPILER_SPEC, Backends, linking and targets. After is behind the pass pipeline and before the code
+  generator, the point `clang -S -emit-llvm` shows, so a program and its C twin compare. `-mode debug`, the mode every
+  build has, is taken from P1a, `-mode dev` reports P1a, whose gate asks it, and `release` and `profile` stay at P3. The
+  two dumps are the exception to R-336's one line per event under `-format short`: IR is read, compared and given to
+  LLVM's tools by the line. Rejected: IR escaped onto one line (no tool reads it, and `-format json` has that form), a
+  second text on the `llvm` event (its readers would hold every module twice), the module after the code generator's own
+  passes (they rewrite it for one machine, and clang shows no such form), and a flag naming one function (the symbol on
+  each event selects it).

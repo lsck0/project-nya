@@ -29,9 +29,10 @@ use harness::jobs::{Executor, map};
 use harness::log::Level;
 use nya_native::{
     Address, Architecture, ArgumentId, AtomicUpdate, BlockId, EmitOptions, Extension, Fallbacks, FloatCompare,
-    FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Optimization, Ordering,
+    FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Ordering,
     OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
+pub use nya_native::{Optimization, PassedFunction, Passes};
 
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
@@ -142,6 +143,8 @@ pub struct CodegenOptions {
     pub verify: bool,
     /// Keeps each module's LLVM IR as text beside its object, for the backend's tests.
     pub text: bool,
+    /// Keeps each module's LLVM IR on both sides of LLVM's passes, for `-compiler_dump llvm` and `llvm_passes`.
+    pub passes: bool,
     pub optimization: Optimization,
 }
 
@@ -152,6 +155,7 @@ impl CodegenOptions {
             target: TargetOptions::host(),
             verify: cfg!(debug_assertions),
             text: false,
+            passes: false,
             optimization: Optimization::None,
         }
     }
@@ -200,6 +204,8 @@ pub struct Object {
     pub function_count: u32,
     /// The module's LLVM IR, when `CodegenOptions::text` asked for it.
     pub text: Option<String>,
+    /// The module on both sides of LLVM's passes, when `CodegenOptions::passes` asked for it.
+    pub passes: Option<Passes>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -501,7 +507,12 @@ impl Jit {
 fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Generated, CodegenError> {
     let function_count = part.functions().len() as u64;
     let _span = harness::probe!("codegen", function_count);
-    let emit_options = EmitOptions { verify: options.verify, text: options.text, optimization: options.optimization };
+    let emit_options = EmitOptions {
+        verify: options.verify,
+        text: options.text,
+        passes: options.passes,
+        optimization: options.optimization,
+    };
     let emitted = nya_native::object_emit(&part.name, &options.target, emit_options, |writer| {
         PartWriter::new(part, writer, &options.target)?.write()
     })
@@ -514,6 +525,7 @@ fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Generate
         bytes: emitted.object,
         function_count: function_count as u32,
         text: emitted.text,
+        passes: emitted.passes,
     };
     Ok(Generated { object, functions, fallbacks: emitted.fallbacks })
 }

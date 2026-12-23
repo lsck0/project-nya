@@ -438,9 +438,19 @@ fn shell_quote(word: &str) -> String {
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
         "check" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "interpret", "codegen"],
-        "build" | "run" => {
-            &["tokens", "syntax", "format", "load", "fold", "check", "names", "interpret", "codegen", "llvm"]
-        }
+        "build" | "run" => &[
+            "tokens",
+            "syntax",
+            "format",
+            "load",
+            "fold",
+            "check",
+            "names",
+            "interpret",
+            "codegen",
+            "llvm",
+            "llvm_passes",
+        ],
         "format" => &["tokens", "syntax", "format"],
         _ => &[],
     }
@@ -685,12 +695,12 @@ fn build(
     }
     let modules = lower::program_lower(&loaded, &root);
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
-    let dump = invocation.text("compiler_dump") == Some("llvm");
-    let options = CodegenOptions { target: row.options(), text: dump, ..CodegenOptions::host() };
-    let paths = dump.then(|| module_paths(&loaded, &modules));
+    let llvm_stage = invocation.text("compiler_dump").filter(|stage| matches!(*stage, "llvm" | "llvm_passes"));
+    let options = CodegenOptions { target: row.options(), passes: llvm_stage.is_some(), ..CodegenOptions::host() };
+    let llvm_dumped = llvm_stage.map(|stage| (stage, module_paths(&loaded, &modules)));
     let objects = objects_or_crash(modules_generate(executor, modules, &options));
-    if let Some(paths) = paths {
-        llvm_dump(&paths, &objects, row, &options, output);
+    if let Some((stage, paths)) = llvm_dumped {
+        llvm_dump(stage, &paths, &objects, row, &options, output);
     }
     let project = &loaded.database.layout().project;
     if host != Some(row) {
@@ -767,9 +777,10 @@ fn module_paths(loaded: &Loaded, modules: &[Arc<Module>]) -> BTreeMap<String, St
 }
 
 /// `-compiler_dump llvm`: one event per LLVM module, in the order generated, with the file it lowers, the target row,
-/// the instruction selection of its TargetMachine, the level its passes run at and its IR before them, COMPILER_SPEC,
-/// Backends, linking and targets.
+/// the instruction selection of its TargetMachine, the level its passes run at and its IR before them; `llvm_passes`:
+/// one per function of each with its IR before and after the passes, COMPILER_SPEC, Backends, linking and targets.
 fn llvm_dump(
+    stage: &str,
     paths: &BTreeMap<String, String>,
     objects: &[Object],
     row: &codegen_llvm::Target,
@@ -783,9 +794,9 @@ fn llvm_dump(
         // A split module's parts are `<module>.<part>`, and no module's name holds a `.`.
         let module = object.name.split_once('.').map_or(object.name.as_str(), |(module, _part)| module);
         let path = paths.get(module).expect("each module is named after the loaded file it lowers").as_str();
-        let text = object.text.as_deref().expect("a build that dumps `llvm` asked for each module's IR");
-        let line = format!(
-            "{path} target {} fast_isel {} global_isel {} level {level}\n{text}",
+        let passes = object.passes.as_ref().expect("a build that dumps LLVM's IR asked for both sides of the passes");
+        let machine = format!(
+            "target {} fast_isel {} global_isel {} level {level}",
             row.name, selection.fast_isel, selection.global_isel
         );
         let mut fields = Map::new();
@@ -794,8 +805,29 @@ fn llvm_dump(
         fields.insert("fast_isel".to_owned(), selection.fast_isel.into());
         fields.insert("global_isel".to_owned(), selection.global_isel.into());
         fields.insert("level".to_owned(), level.into());
-        fields.insert("text".to_owned(), text.into());
-        output.event(&dump_event("llvm", fields, &line));
+        if stage == "llvm" {
+            fields.insert("text".to_owned(), passes.before.as_str().into());
+            output.event(&dump_event(stage, fields, &format!("; {path} {machine}\n{}", passes.before)));
+            continue;
+        }
+        for function in &passes.functions {
+            let mut fields = fields.clone();
+            fields.insert("symbol".to_owned(), function.symbol.as_str().into());
+            fields.insert("before".to_owned(), function.before.as_deref().into());
+            fields.insert("after".to_owned(), function.after.as_deref().into());
+            let side = |text: &Option<String>| text.as_deref().map_or("; none\n".to_owned(), str::to_owned);
+            let after = if function.after == function.before {
+                "; after the passes: the same\n".to_owned()
+            } else {
+                format!("; after the passes\n{}", side(&function.after))
+            };
+            let line = format!(
+                "; {path} {} {machine}\n; before the passes\n{}{after}",
+                function.symbol,
+                side(&function.before)
+            );
+            output.event(&dump_event(stage, fields, &line));
+        }
     }
 }
 
