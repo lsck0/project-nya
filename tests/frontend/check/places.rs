@@ -170,6 +170,15 @@ fn r028_a_visibility_word_before_a_field_is_an_error_its_certain_fix_deletes() {
     }
 }
 
+#[test]
+fn a_visibility_word_before_a_field_comes_with_the_help_that_says_what_its_edit_does() {
+    let source = b"scope main;\n\nconst Player := struct { pub health: u32; };\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+    let helps: Vec<_> = diagnostics[0]["notes"].as_array().expect("notes").iter().collect();
+    assert!(helps.contains(&&serde_json::json!({ "kind": "help", "text": "remove `pub`" })), "{helps:?}");
+}
+
 /// An operator with nothing around it reads as one without operands, R-257, which nothing declares.
 #[test]
 fn an_operator_without_its_operand_is_one_error() {

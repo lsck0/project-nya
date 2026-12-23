@@ -2158,10 +2158,12 @@ impl Parser<'_> {
         let range = |parser: &Self, offset| parser.tree.tokens.range(TokenIndex(parser.token(offset)));
         let (start, end, name) = (range(self, 0).start, range(self, words - 1).end, range(self, words).start);
         let written: Vec<_> = (0..words).map(|offset| String::from_utf8_lossy(self.text_at(offset))).collect();
-        let message = format!("a field has no visibility, and `{}` goes", written.join(" "));
+        let written = written.join(" ");
+        let message = format!("a field has no visibility, and `{written}` goes");
         let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
             .with_primary(Span::new(self.file, start, end), "no word stands before a field")
             .with_note("every field is readable wherever its type is")
+            .with_help(format!("remove `{written}`"))
             .with_edit(Applicability::Certain, Span::new(self.file, start, name), "");
         self.tree.diagnostics.push(diagnostic);
         for _ in 0..words {
