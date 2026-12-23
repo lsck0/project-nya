@@ -319,7 +319,9 @@ interpreter), `crates/backend` (nya IR, lowering to LLVM and SPIR-V, linking, ho
 `crates/lsp`, `crates/documentation`, `crates/cli`, the `nya` binary, and `crates/fuzz` (generator, model, mutator,
 reducer and every fuzz target's body in `targets.rs`), each tool depending only on what it reads. `crates/nya_native`
 beside them is the only crate where `unsafe_code` is allowed: the safe LLVM facade over `inkwell`, `llvm_sys::orc2` and
-the C++ shims for ORC's out-of-process executor control and `lldMain`, clang for C sources, and the signal handler;
+the C++ shims for ORC's out-of-process executor control and `lldMain`, clang for C sources, the signal handler, and,
+behind its `tree_sitter` feature, the loader of the tree-sitter grammar's C parser, R-007; its LLVM parts stand behind a
+feature of their own, so a build that needs only the loader links no LLVM;
 every other crate is `unsafe_code = "forbid"`, and `crates/backend` reaches LLVM only through that facade. No other
 crate names an LLVM type, `inkwell` and `llvm_sys` included, which a CI check over `crates/` holds from P1a, so the
 facade is the whole diff of an LLVM upgrade. ORC's executor side, which maps memory, applies relocations and runs
@@ -1876,7 +1878,7 @@ nya, not on machine code, and in `nya lsp` native macros run in a child process,
 the build, not trust: a dependency's run time code is trusted as much as one's own, and runs with whatever the
 program may do. The step and memory budgets stop a runaway evaluation. Nothing is logged beyond
 diagnostics and the local crash report, which holds file hashes, never file contents. `unsafe_code` is forbidden in
-every crate and allowed only in `crates/nya_native`.
+every crate and allowed only in `crates/nya_native`, the tree-sitter grammar's loader included.
 
 The hot reload agent links machine code into the running program, so any process reaching its socket could run code as
 the program: the socket is owner-only and token-checked, R-353, and so is the warm database's, R-351. Text a dependency
@@ -2002,22 +2004,23 @@ needs a C and C++ compiler and static LLVM, clang and lld libraries of the pinne
 distribution's shared LLVM does not give. The project's devenv gives them: `devenv.nix` builds LLVM, clang and lld
 23.1.7 from the `llvmorg-23.1.7` release on the nixpkgs revision `devenv.yaml` pins, `devenv.lock` holding its inputs,
 with the shared `libLLVM` and every LLVM, clang and lld component also as a static archive, and exports
-`LLVM_SYS_231_PREFIX`, one prefix holding `bin/llvm-config` and the archives. `crates/nya_native/build.rs` reads
-`llvm-config` from that prefix, never from `PATH`, and stops with `LLVM_SYS_231_PREFIX unset: enter the devenv, devenv
-shell` without it and with `LLVM <found> found, 23.1.7 required: the devenv's LLVM, PROJECT_SPEC Week 1` on any other
-version, and `./ci` checks it with the tools. Development links the shared library; from P8, where lld and clang move
-into `nya`, and for any `nya` built for someone else, `nya` links the static archives. Using `nya` needs none of it.
-They are audited in the linking phase. The LLVM major moves at most once a year, by a dated decision gated by P8's
-cross-target examples and P10's three-way differential, since each upgrade touches code generation, debug info and ORC
-at once and `inkwell` may trail a new major, though 0.11.0 shipped two months after LLVM 23.1.0; the LLVM build is a Nix
-store path cached by the pin, never rebuilt per change. Running a program on another target needs that target's runner
-on the host, R-287: `qemu-user`, `qemu-system`, Wine, `adb` or a headless browser, which `nya` finds and never ships;
-the devenv gains them before P8. The tools come from the devenv too, their versions in `benches/budgets.toml [tools]`
-and checked by `./ci`: Rust stable 1.100.1 with `clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly
-`nightly-2026-12-19` through the script `cargo-fuzz-nightly`, its `rustc` named in `NYA_FUZZ_RUSTC`, the `tree-sitter`
-CLI 0.26.9, `cargo-fuzz` 0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0,
-nixpkgs' `neovim-unwrapped`, for the plugin's headless test in `./ci` from P0, R-402, PROJECT_SPEC, Decisions, mold,
-nushell, ripgrep and git. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine.
+`LLVM_SYS_231_PREFIX`, one prefix holding `bin/llvm-config` and the archives. `crates/nya_native/build.rs`, when the
+feature of the crate's LLVM parts is on, reads `llvm-config` from that prefix, never from `PATH`, and stops with
+`LLVM_SYS_231_PREFIX unset: enter the devenv, devenv shell` without it and with `LLVM <found> found, 23.1.7 required:
+the devenv's LLVM, PROJECT_SPEC Week 1` on any other version, and `./ci` checks it with the tools. Development links the
+shared library; from P8, where lld and clang move into `nya`, and for any `nya` built for someone else, `nya` links the
+static archives. Using `nya` needs none of it. They are audited in the linking phase. The LLVM major moves at most once
+a year, by a dated decision gated by P8's cross-target examples and P10's three-way differential, since each upgrade
+touches code generation, debug info and ORC at once and `inkwell` may trail a new major, though 0.11.0 shipped two
+months after LLVM 23.1.0; the LLVM build is a Nix store path cached by the pin, never rebuilt per change. Running a
+program on another target needs that target's runner on the host, R-287: `qemu-user`, `qemu-system`, Wine, `adb` or a
+headless browser, which `nya` finds and never ships; the devenv gains them before P8. The tools come from the devenv
+too, their versions in `benches/budgets.toml [tools]` and checked by `./ci`: Rust stable 1.100.1 with `clippy`,
+`rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly `nightly-2026-12-19` through the script
+`cargo-fuzz-nightly`, its `rustc` named in `NYA_FUZZ_RUSTC`, the `tree-sitter` CLI 0.26.9, `cargo-fuzz` 0.13.2,
+`cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs' `neovim-unwrapped`, for
+the plugin's headless test in `./ci` from P0, R-402, PROJECT_SPEC, Decisions, mold, nushell, ripgrep and git. There is
+no rustup and no `rust-toolchain.toml`, and no tool comes from the machine.
 
 Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
 the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown`
@@ -2025,9 +2028,9 @@ the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash
 so the tree holds one copy, whose names live in the never-moving chunks of Interned ids and arenas, written here;
 `mimalloc` 0.1.52 as the global allocator of the `nya` binary only, set in `crates/cli`, system malloc in tests;
 `notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and
-cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 for `crates/nya_native`, and as a
-build-dependency of `crates/fuzz`, whose `build.rs` runs the pinned `tree-sitter generate` and compiles
-`editors/tree-sitter-nya/src/parser.c` for the parser differential; `getrandom` 0.4.4 for the `Entropy` trait, used only in
+cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 as a
+build-dependency of `crates/nya_native`, for its C++ shims and, behind its `tree_sitter` feature,
+`editors/tree-sitter-nya/src/parser.c`; `getrandom` 0.4.4 for the `Entropy` trait, used only in
 `sim.rs`; `object` 0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM;
 `rspirv` `0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out`
 for WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; SDL_shadercross with the SPIRV-Cross it builds on, vendored in C
@@ -2039,9 +2042,12 @@ a pure-Rust git client over TLS, so cloning needs no system git or OpenSSL. `gix
 `blocking-http-transport-reqwest-rust-tls`, `sha1` and `parallel`; `rustls` uses its default provider, `aws-lc-rs`, the
 faster of its two and the one it maintains first, at about 15 s of a cold build of `nya` and none after. Certificates
 come from the system's store through `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of
-`crates/fuzz` behind its `tree_sitter` feature, for the parser differential, R-007, and `crates/fuzz`'s `build.rs` runs
-the pinned `tree-sitter generate` and compiles `editors/tree-sitter-nya/src/parser.c` through `cc`, its build-dependency;
-`nya-tests` reaches the grammar through `crates/fuzz`; 0.27.3 loads the pinned CLI's ABI 15 `src/parser.c`, measured
+`crates/nya_native` and `crates/fuzz`, each behind its `tree_sitter` feature, for the parser differential, R-007. Behind
+it `crates/nya_native` holds the one `extern "C"` declaration of the generated parser and the one `from_raw` over it,
+and returns a safe `tree_sitter::Language`; its `build.rs` runs the pinned `tree-sitter generate` and compiles
+`editors/tree-sitter-nya/src/parser.c` through `cc`. `crates/fuzz`'s feature turns that one on and never the crate's
+LLVM parts, so `crates/fuzz` stays without `unsafe` and such a fuzz build without LLVM; `nya-tests` reaches the grammar
+through `crates/fuzz`; 0.27.3 loads the pinned CLI's ABI 15 `src/parser.c`, measured
 in PROJECT_SPEC, Decisions, or the pin moves by a dated decision. `toml` 1.2.3, checked on crates.io 2026-12-22, is a
 dependency of `xtask` and a dev-dependency of `nya-tests` only, and the `sources` globs are matched by
 `xtask/src/lines.rs`'s own `**` and `*` matcher. `syn` with `full` and `visit`, over `proc-macro2`, is a dependency of

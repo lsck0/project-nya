@@ -63,8 +63,8 @@ first line `scope name;` with the scope's `@single` and `@override_syntax` after
 the one highlight query is `editors/nvim/queries/nya/highlights.scm`, and `crates/fuzz/build.rs` generates and
 compiles `parser.c` behind `tree_sitter`. `tests/properties.rs::grammar_passes_its_corpus_and_highlight_assertions`,
 week 2's test over a copy of the grammar, passes; R-007's gate tests landed with P1a's gate commit, and this corpus test
-stays unlisted beside them. Open: the loader and its summary, waiting on the `unsafe` question, and the lexing and
-`limit` questions.
+stays unlisted beside them. Open: the loader and its summary, decided 2026-12-23 and built on
+`wip/tree-sitter-loader`, and the lexing question.
 
 Week 2's program generator and the Neovim plugin landed on 2026-12-22 too: `crates/fuzz/src/generate.rs`, the seeded
 choice-sequence generator of valid P1a core programs, which the parse and format properties and the reducer test use;
@@ -85,9 +85,10 @@ declaration's name is a `NameId` of the database's interner.
 
 ## Next
 
-- The grammar's loader once the `unsafe` question below is settled: the `tree-sitter` crate 0.27.3 as `crates/fuzz`'s
-  dependency, `tree_sitter_parse`, and its flat summary of named node kinds and byte ranges, a form's word after a
-  block starting at its first non-blank byte, which `tests/properties.rs` compares with the hand parser's tree.
+- The grammar's loader, `crates/nya_native`'s `tree_sitter` feature, PROJECT_SPEC, Decisions, 2026-12-23: the
+  `tree-sitter` crate 0.27.3, `tree_sitter_parse`, and its flat summary of named node kinds and byte ranges, a form's
+  word after a block starting at its first non-blank byte, which `tests/properties.rs` compares with the hand parser's
+  tree.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
@@ -315,18 +316,11 @@ declaration's name is a `NameId` of the database's interner.
   keep the criterion, P3's gate unable to pass until P6. Recommendation: (a), a dated decision moving the two names;
   P3's gate test `r069_release_inlines_range_next_and_emits_it_linkonce_odr` covers `Range.next` meanwhile.
 
-- Two of the designer's 2026-12-22 answers meet at `io.print_line`: the `print_line_write_results` temporary is
-  removed at P7 with "E1's quiet 141 on a broken pipe and 74 on another write failure", but the R-178 answer ticks the
-  quiet 141 at P8 with R-317 and exits by an error's `exit_code` at P10 with R-242, and E1 cites both. Options: (a)
-  P7's `print_line` exits 141 and 74 itself through `context.processes`, R-224, and the short-write loop lands then,
-  the row staying at P7, R-317's signal disposition joining at P8; (b) split the row, the loop and 74 at P7, the quiet
-  141 at P8; (c) move the row's removal to P10. Recommendation: (a), since `print_line` returns nothing and so never
-  needs R-242's `exit_code`, and R-224's process exit is P7's. The row stays at P7 meanwhile, as answered.
 - A field's trailing padding: the designer's adoption of the golden gaps' `std` names spells it `field.padding_after`,
   R-072, while the frozen P5 gate test `tests/frontend/meta.rs` reads `meta.fields(T)[i].padding`, written the same day.
   Options: (a) rehash that gate test with `padding_after`; (b) spell it `padding` in R-072 and the golden cases.
   Recommendation: (a), the name the designer adopted, gate tests being frozen to the agent.
-- Golden document gaps, public syntax the specs leave open, 29 gaps: the only golden gaps left; the designer decided the
+- Golden document gaps, public syntax the specs leave open, 28 gaps: the only golden gaps left; the designer decided the
   other themes on 2026-12-22. Each gap: the construct, the recommended form, then alternatives.
     - Modules, scopes and packages, R-238: a `///` doc comment above the scope line. Recommended: a compile error with a
       `certain` fix, R-141, rewriting it to `//!`, the text kept:
@@ -336,15 +330,6 @@ declaration's name is a `NameId` of the database's interner.
     ```
     Alternatives: `///` there accepted as file documentation, `/// A greeter.` read as `//! A greeter.`; or a plain
     comment, `/// A greeter.` read as `// A greeter.` with no documentation.
-    - Declarations and blocks, R-284: the label of a core `loop`. Recommended: `keyword:name`, as every
-      other label:
-    ```nya
-    loop:outer {
-        if done { break outer; }
-    }
-    ```
-    Alternatives: a label before the keyword, `outer: loop { break outer; }`; or no label on a core `loop`, only
-    `for:outer` and `while:outer`.
     - Declarations and blocks, R-241: an `asm` block with no operands and no clobbers. Recommended: the list left out,
     as a function's empty capture list is: `asm(.x86_64) { "pause" }`. Alternatives: the list always written,
     `asm(.x86_64)[] { "pause" }`; or both spellings accepted, `nya fmt` normalizing to the short one.
@@ -531,13 +516,6 @@ declaration's name is a `NameId` of the database's interner.
     io.print_line(f"a}b");        // error at the `}`
     ```
     Alternatives: a lone `}` is text and `}}` writes `}}` (the R-281 gap above); or `}` and `}}` both write `}`.
-- How a core `loop` takes a label. R-267 puts labelled `break` and `continue` in the core and R-230's templates
-  `(while:_ _ limit _ {_})` expand to "a labelled `loop`", but no requirement writes the label on `loop` itself, and
-  `continue name;` needs one, since R-284 makes it an error on a block. Options: (a) `loop:outer limit iterations N {
-  ... }`, the label before the `limit` clause as R-230's template orders it and as `block:name` writes it, added to
-  R-284; (b) the label after the clause, `loop limit iterations N :outer { ... }`; (c) only `std/core`'s templates
-  label a loop, through a form of their own. Recommended: (a), the one order the templates already show. P1a's gate
-  leaves nested loops through `block:rows` meanwhile, and the gate test of `continue outer;` lands with the answer.
 - What enforces the names' case of R-210: types in `PascalCase`, other constants `snake_case` or `SCREAMING_CASE`.
   No requirement says whether a wrong case is an error, a warning or a lint. Options: (a) a compile error at the
   declaration from P1a, the checker knowing whether each constant is a type, `@c_import` names kept as C spells them;
@@ -545,11 +523,6 @@ declaration's name is a `NameId` of the database's interner.
   Recommended: (a), since R-210 makes the case what a reader tells a type from a value by, which a lint left off
   would not keep; its gate test lands with the answer.
 
-- Whether `limit` is reserved. R-122 lists `limit` among the reserved words, but R-270 says only a leading word is
-  reserved, so in `while count < limit {}` `limit` is a variable. Options: (a) `limit` is reserved only as a leading
-  word, `const limit: u32 = 1;` valid, R-122's list changed to say so; (b) reserved everywhere, R-270's example
-  changed. Recommended: (a), the rule R-270 states with its example. P1a's gate test
-  `r122_reserved_words_are_no_names_and_limit_words_are` leaves `limit` out meanwhile, asserting neither.
 - When `f32` and `f64` enter `std/core`. R-262 closes whole at P1a, and its gate test
   `r262_decimal_floats_round_into_float_types_and_the_rest_are_exact_or_name_the_nearest` checks float literals into
   `f32` and `f64` through `nya check`, but no phase says when the float types are declared and R-042's float semantics
@@ -570,8 +543,8 @@ declaration's name is a `NameId` of the database's interner.
   so no test depends on it. Options: (a) a compile error naming both imports unless their types are equal; (b) allowed,
   each import its own declaration. Recommended: (a), since C itself gives a symbol one type.
 - Which part of R-267 P1a closes; its row says only "(part)". P1a's gate builds and runs a core program natively,
-  labelled `break` out of blocks included. Options: (a) name it "the core forms but a labelled `loop`", the loop label
-  following the question above; (b) close R-267 whole once that question is answered. Recommended: (a) now, then (b).
+  labelled `break` out of blocks and labelled loops included, R-284, Decisions, 2026-12-23. Options: (a) name it "the
+  core forms but a labelled `loop`"; (b) close R-267 whole. Recommended: (b), the loop label's spelling being settled.
 - P1a's CPU hours. Development has each later gate's CPU hours written with its gate tests, and no number is stated,
   so `benches/budgets.toml` has `[gate.P1a.tests]` but no `[gate.P1a]` `cpu_hours`. Options: (a) 2, as P0; (b) 4, for
   the 10k-seed model, twin and build differential, the 10k format seeds and the parallel builds; (c) the first green
@@ -731,11 +704,6 @@ declaration's name is a `NameId` of the database's interner.
   reversing three phase placements; (b) port another pure leaf of nyangine that needs only P1b's operators, if one
   exists, and rewrite the probe; (c) move the first probe, its exit criterion and the gate test to P5, where every
   operator it needs has landed. Recommended: (c), no phase order reversed and the probe kept on the file the Plan names.
-- The core spelling of a labelled `loop`, which `(for:_ _ in _ {_})` and `(while:_ _ {_})` expand to, R-230, R-275,
-  is unstated. Options: (a) `loop:name { ... }`, as `block:name` and `for:name` spell theirs; (b) no labelled `loop` in
-  the source, the templates' labels reachable only through `meta`. Recommended: (a). Meanwhile P1b's differential
-  writes the labelled `for:`'s twin with `block:` labels, R-284, which needs neither.
-
 - P1b's gate CPU hours. PROJECT_SPEC, Development, writes each later gate's CPU hours with its gate tests, and the
   spec states none for P1b, so `[gate.P1b]` has no `cpu_hours` yet; a budget is the designer's. P1b's gate runs 10k
   fold and 10k hygiene seeds, 1k generated programs each built and run twice, and about 60 single program builds.
@@ -1150,18 +1118,6 @@ declaration's name is a `NameId` of the database's interner.
   argument lowers to parameter 5 onward, R-087; `limit depth` counts per thread by P6, R-067. Recommended: state the
   first three in COMPILER_SPEC, Backends, and keep the fourth at P5's R-067 part.
 
-- 2026-12-22, loading the grammar into `crates/fuzz`: COMPILER_SPEC, Dependencies, has the `tree-sitter` 0.27.3 crate
-  load the generated `parser.c`, which needs an `unsafe extern "C" { fn tree_sitter_nya() }` and the `unsafe`
-  `LanguageFn::from_raw`; `crates/fuzz` is `unsafe_code = "forbid"`, which rejects even a `safe fn` in an
-  `unsafe extern` block, and Decisions keeps every `unsafe` in `crates/nya_native`. The runtime itself loads the parser,
-  as measured in PROJECT_SPEC, Decisions, the tree-sitter grammar's edges, so the pin holds. Options: (a)
-  `crates/nya_native` gets a `tree_sitter` feature holding the one `extern` and `from_raw`, returning a safe
-  `tree_sitter::Language`, its LLVM parts behind a feature of their own so a fuzz build without the backend stays
-  without LLVM, and `crates/fuzz`'s `build.rs` moves there with it; (b) `crates/fuzz` alone allows `unsafe_code` for one
-  module, which Decisions rejected as a convention; (c) the differential reads the pinned CLI's
-  `tree-sitter parse --cst` through `Processes`, slower and no longer the crate. Recommended: (a), the one-native-crate
-  rule kept and the loader beside the other C shims. Until then `crates/fuzz`'s `build.rs` builds `parser.c` behind
-  `tree_sitter`, and `tree_sitter_parse` waits.
 - 2026-12-22, what the grammar's tokens cannot see past their end: a tree-sitter regex token has no lookahead, and
   `src/` is generated and ignored, so no committed `scanner.c` can live there, and two rules need an external scanner
   the specs leave out.
@@ -1178,14 +1134,13 @@ declaration's name is a `NameId` of the database's interner.
   and reads a reserved word after a block on the `}`'s line as a word, the differential skipping inputs with either,
   which `nya format` never writes. Recommended: (a), one file closing both and able to carry option (b) of the
   `if a { b } c = 1;` question below, the differential then comparing tokens exactly. Until then the grammar does (b).
-- 2026-12-22, whether `limit` is reserved: R-122 lists it among the core's reserved words, while R-270 reads it as a
-  variable in `while count < limit {}` and makes `iterations` in `while … limit iterations 8 {` a word of the form. The
-  grammar follows R-122's text and reserves `limit`, so `const limit: u32;` is an error node in its corpus; an LR lexer
-  would take `limit` for the clause keyword wherever a clause may follow anyway, so `while count < limit {` gives an
-  error node either way. Options: (a) `limit` reserved as R-122 says, R-270's example renamed to
-  `while count < bound {}`, and `limit iterations 8` read as a limit clause in a form as in a `loop`; (b) `limit`
-  contextual as R-270 says, the grammar reading it as a name through the scanner of the question above. Recommended:
-  (a), one rule in both specs and one line in the grammar.
+- 2026-12-23, how `std` declares a variant named by a reserved word. R-122 keeps `limit` from naming a field, and
+  R-121's `meta.TrapKind` lists the kind `limit`, as R-170's type information has the variants `.union` and `.distinct`
+  and R-269's groups the fields `.and`, `.or` and `.not`; after a `.` each reads as a member, R-257, but no text says
+  how the declaration writes it. Options: (a) a member's name inside `struct`, `union` and `enum` may be any
+  reserved word, an exception to R-122; (b) those names change, as `bound` for the trap kind; (c) such types come from
+  the compiler as language items, R-401, and no source declares them. Recommended: (c), R-122 keeping no exception. The
+  parser refuses such a declaration meanwhile.
 - 2026-12-22, R-270's example `if a { b } c = 1;`: the text says a name after a block continues the form on the
   closing `}`'s line, and the example, on one line, says the form ends before `c`. The grammar follows the text, since
   its tokens cannot look past `c` for the `=`; the hand parser can do either. Options: (a) the example is written on
@@ -1202,6 +1157,11 @@ declaration's name is a `NameId` of the database's interner.
   holds today.
 
 ## Last stop
+
+2026-12-23: landed four answers of the designer, PROJECT_SPEC, Decisions, 2026-12-23: the grammar's loader in
+`crates/nya_native`, its code on `wip/tree-sitter-loader`; a core loop's label before its `limit`; `limit` reserved
+everywhere, the hand parser refusing it as a name; `print_line`'s own exits at P7. P1a's gate gains three tests, two of
+R-284 and one of R-122, and eleven gate tests that named something `limit` are rehashed.
 
 2026-12-22: landed P4's gate commit, `test(p4): add the p4 gate tests and the public api they call`: 91 tests listed
 with their phases in `tests/requirements.toml`, 85 at P4, and hashed under `[gate.P4.tests]` and the later gates'

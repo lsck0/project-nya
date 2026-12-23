@@ -530,7 +530,10 @@ let doubled := [items, mut total] {
       `continue name` on a block is a compile error. `unroll for` puts each copy in one, so `continue` leaves the copy
       and `break` leaves them all, R-275. A core `loop` a `break` leaves has the value `void`, and one no `break` leaves
       is `noreturn`, R-060; `break name value;` leaves only a labelled block, and with a value on a loop or its label is
-      a compile error, so a loop that yields a value stands in a `block:name` and breaks out of it.
+      a compile error, so a loop that yields a value stands in a `block:name` and breaks out of it. A core `loop` takes
+      its label as `block:name` does, touching the word and before the `limit` clause, R-067,
+      `loop:outer limit iterations N { ... }`. `break outer;` leaves that loop and `continue outer;` starts its next
+      iteration, from anywhere inside it but never out of a function.
 
 ## Values and types
 
@@ -1077,16 +1080,16 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
       pointers, functions, generics and shapes; calls, `let`, assignment and `return`; places, named by `&`, `*`, field
       access and `meta.element`, with the pointer read of R-283; blocks with a value, the labelled block of R-284,
       capture blocks, R-066, and `defer`, R-056; one branch, `switch`, with guards and let-chains, R-046, R-276; one
-      loop, `loop`, with its `limit`, R-067, and labelled `break` and `continue`; `asm`, R-241; the `meta` primitives,
-      `meta.hole`, `meta.trap`, `meta.check` and `meta.tail_call` among them, `quote` and macros, R-255; and operators
-      whose operands are lazy or eager, R-268. Everything else is `std/core` code over it, in every file without an
-      import, R-258: `if`, `if let`, `while`, `while let`, `for`, `unroll for`, `and`, `or`, `is` and `let ... else`
-      over `switch` and `loop`, R-275; `assert` over `meta.check` and the typed tree of its operand, R-255, so a failed
-      comparison prints both operands and their source text, `with` over `defer`, `todo` over `meta.hole`, R-216, `tail`
-      over `meta.tail_call`, R-390; `Option`, `Result`, `?`, `!` and `|>`, R-036, R-218; ranges, indexing, `Array`,
-      `Slice`, the type shorthands and the precedence groups, R-269, R-277, R-278; and `f"..."`, R-281. A feature joins
-      the core only when no `std` code can write it, and a core keyword is reserved, R-270. R-400 says where each
-      feature lives, and R-401 lists what the compiler finds in `std`.
+      loop, `loop`, with its label, R-284, its `limit`, R-067, and labelled `break` and `continue`; `asm`, R-241; the
+      `meta` primitives, `meta.hole`, `meta.trap`, `meta.check` and `meta.tail_call` among them, `quote` and macros,
+      R-255; and operators whose operands are lazy or eager, R-268. Everything else is `std/core` code over it, in every
+      file without an import, R-258: `if`, `if let`, `while`, `while let`, `for`, `unroll for`, `and`, `or`, `is` and
+      `let ... else` over `switch` and `loop`, R-275; `assert` over `meta.check` and the typed tree of its operand,
+      R-255, so a failed comparison prints both operands and their source text, `with` over `defer`, `todo` over
+      `meta.hole`, R-216, `tail` over `meta.tail_call`, R-390; `Option`, `Result`, `?`, `!` and `|>`, R-036, R-218;
+      ranges, indexing, `Array`, `Slice`, the type shorthands and the precedence groups, R-269, R-277, R-278; and
+      `f"..."`, R-281. A feature joins the core only when no `std` code can write it, and a core keyword is reserved,
+      R-270. R-400 says where each feature lives, and R-401 lists what the compiler finds in `std`.
 
 ### The core and std
 
@@ -1479,7 +1482,7 @@ requires divisor > 0 and quotient * divisor + remainder == dividend and remainde
       with kind `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the
       seed that reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the
       entry as the trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a
-      + b < limit`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;`
+      + b < bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;`
       is the same check at one point in a body, and its condition is pure by the same rule, so removing it removes
       nothing else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build
       by default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`,
@@ -1704,7 +1707,8 @@ const main: fn() -> Result(void, error.Error);
       `distinct`, `switch`, `case`, `loop`, `limit`, `break`, `continue`, `return`, `defer`, `asm`, `quote`, `requires`,
       `block` and `enum`, and `std/core`'s `if`, `else`, `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`,
       `with`, `tail`, `true` and `false`, R-270; a word after `limit`, as `iterations` and `calls`, is a word of that
-      form, never reserved. Numbers lex by R-262.
+      form, never reserved. `limit` itself is reserved everywhere, so it names no declaration, parameter, field or
+      label, and stands elsewhere only after a `.`, R-257. Numbers lex by R-262.
 
 ## Functions
 
@@ -2264,8 +2268,8 @@ let nodes := root.walk() |> iter.count();
       `for row in grid { for cell in row { if cell is .wall { continue row; } } }`; a loop without one is named by a
       label, `for:outer _ in 0..n`. A bare `break` and `continue` act on the innermost loop. A `while` has no loop
       variable and is named only by a label, `while:retry pending > 0`. The forms are the templates
-      `(for:_ _ in _ {_})`, `(while:_ _ {_})` and `(while:_ _ limit _ {_})` over a labelled `loop`, R-275; a tuple
-      binding labels nothing.
+      `(for:_ _ in _ {_})`, `(while:_ _ {_})` and `(while:_ _ limit _ {_})` over a labelled `loop`, R-284, R-275; a
+      tuple binding labels nothing.
 - [ ] **R-231** Containers offer `retain(fn(entry) -> b8)`, which drops the entries the predicate rejects in one pass,
       and a walk over a handle pool, R-187, may destroy the handle it is on: the pool defers the free until the walk
       moves on. The free waits for the walk's next `next`, R-187. Removing from any other container during its own walk
@@ -2616,7 +2620,7 @@ const NodeWalk := struct {
 
 let target := &mut player.health;
 *target += 5;
-let limit: ?u32 = 3;
+let bound: ?u32 = 3;
 let name: ?String = .none;
 ```
 
@@ -2666,7 +2670,7 @@ let name: ?String = .none;
       `?u8` into `??u32` part by part keeps `.none` the outer one, and wrapped into `.some` makes it `.some(.none)`.
       `Result` marks `value`, so `return x;` in a function returning `Result(T, E)` returns `.value(x)`, a returned
       `Result(T, E)` passes through unchanged, and reaching the end of a `Result(void, E)` function returns success.
-      `Option` marks `some`, so `let limit: ?u32 = 3;` and a `u32` passed for a `?u32` parameter build `.some(3)`. The
+      `Option` marks `some`, so `let bound: ?u32 = 3;` and a `u32` passed for a `?u32` parameter build `.some(3)`. The
       wrap sites, where every conversion of R-279 applies, are a `return`, an argument, an operator's operand among
       them, an initializer, the right side of an assignment and a field of a `.{ }` literal, and the expected type
       reaches the arms of an `if` or `switch` that stands in one of them; where none is given, an arm needing one, a
@@ -3271,8 +3275,8 @@ let ready := (count > 0 and open) or forced;
       a name where the expression cannot go on is a word and a `{` at depth zero is a block, so a form parses before
       its declaration is known. The same holds wherever the core puts a block after an expression: a `switch`
       scrutinee, a `case` pattern and a function type's result. There a `{` at depth zero ends the expression and only
-      a reserved leading word opens a form, so `switch shape {` and `-> u32 {` open none. Only a leading word is
-      reserved, so in `while count < limit {}` `limit` is a variable.
+      a reserved leading word opens a form, so `switch shape {` and `-> u32 {` open none. Beside the reserved words of
+      R-122, `limit` among them, only a leading word is reserved, so in `while count < bound {}` `bound` is a variable.
       After a block, a name continues the form only on the line of the closing `}`, as in `} else {`, so
       `if a { b } c = 1;` ends the form before `c`. Inside a form only a reserved leading word, `switch`, `loop`, `if`,
       `for`, `while`, `unroll` or `tail`, opens a nested form; any other name is a word of the outer form, so `else if`
@@ -6236,10 +6240,11 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
       ignores `SIGPIPE` at startup, so a closed socket is an error value. `io.print_line` returns nothing: standard
       output is line-buffered on a terminal and block-buffered otherwise, flushed before input is read, at exit and when
       a trap ends the process, the capture of R-208 writing the unflushed buffer, which is preallocated, with a raw
-      `write` before the trap line, so output printed before a trap is never lost; a broken pipe exits 141 quietly, any
-      other failed write exits 74 at exit, and `io.output().write(...)!` is the checked form, `write` taking a
-      `Slice(*u8)` or a `String` as `File.write` does and returning `Result(void, io.Error)`, `io.Error` attaching
-      `exit_code` 74 and its `broken_pipe` variant 141, R-242. `io.error_line` is the same on standard error.
+      `write` before the trap line, so output printed before a trap is never lost; a short write is retried until every
+      byte is written, a broken pipe exits 141 quietly, any other failed write exits 74 at exit, both exits
+      `print_line`'s own, through `context.processes`, R-224, and `io.output().write(...)!` is the checked form, `write`
+      taking a `Slice(*u8)` or a `String` as `File.write` does and returning `Result(void, io.Error)`, `io.Error`
+      attaching `exit_code` 74 and its `broken_pipe` variant 141, R-242. `io.error_line` is the same on standard error.
       `io.Writer` and `io.Reader` hold their buffer: `Reader.line()` returns `Result(?String, union { too_long; failed:
       io.Failure; })`, a view valid to the next call with its newline stripped, `.none` at the end and `.too_long` past
       the buffer, and `line_copy(memory)` returns the same result with a line of any length copied into `memory`.
