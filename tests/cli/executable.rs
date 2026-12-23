@@ -374,7 +374,7 @@ const CORE_OUTPUT: &str =
 #[test]
 fn a_full_standard_output_exits_3_and_a_closed_one_keeps_the_outcome() {
     let platform = Platform::real();
-    let nya = platform.environment.variable(NYA_BIN).expect("NYA_BIN names the nya executable ./ci builds");
+    let nya = platform.environment.variable(NYA_BIN).expect("NYA_BIN names the nya executable cargo xtask ci builds");
     let shell = |script: &str| {
         let arguments = ["-c", script, "sh", &nya].map(str::to_owned).to_vec();
         platform
@@ -390,12 +390,99 @@ fn a_full_standard_output_exits_3_and_a_closed_one_keeps_the_outcome() {
     assert_eq!(String::from_utf8_lossy(&closed.stderr), "0\n", "a closed pipe is no failure");
 }
 
+/// `nya run` is transparent to the program's streams outside `json`, R-336: a prompt is there before the program ends,
+/// its standard input is nya's, each stream keeps its bytes, and a reader that closes the pipe or an output that is full
+/// ends a program that would write forever.
+#[test]
+fn a_running_program_reads_and_writes_the_streams_nya_was_given() {
+    const INTERACTIVE: &str = "scope main;
+
+@c_import const read: fn(descriptor: s32, bytes: *u8, count: u64) -> u64;
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> u64;
+@c_import const malloc: fn(size: u64) -> *u8;
+
+const main := fn() {
+    let prompt := write(1, \"name? \", 6);
+    let line := malloc(64);
+    let count := read(0, line, 64);
+    let echoed := write(1, line, count);
+    let told := write(2, \"told\\n\", 5);
+};
+";
+    const ENDLESS: &str = "scope main;
+
+@c_import const system: fn(command: *u8) -> s32;
+
+const main := fn() {
+    let status := system(\"yes\");
+};
+";
+    const LARGE: &str = "scope main;
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> u64;
+@c_import const calloc: fn(count: u64, size: u64) -> *u8;
+
+const main := fn() {
+    let written := write(STREAM, calloc(1048576, 1), 1048576);
+};
+";
+    const ABORTING: &str = "scope main;
+
+@c_import const abort: fn() -> s32;
+
+const main := fn() {
+    let never := abort();
+};
+";
+    let platform = Platform::real();
+    let nya = nya_path(&platform);
+    let shell = |name: &str, source: &str, script: &str| {
+        let path = Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl");
+        platform.files.write(&path, source.as_bytes()).expect("the program writes");
+        let arguments = ["-c", script, "sh", &nya, &path.to_string_lossy()].map(str::to_owned).to_vec();
+        let output = platform
+            .processes
+            .run(&ProcessCommand { program: "bash".into(), arguments, directory: None, environment: Vec::new() })
+            .expect("the shell runs");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (output.code, text(&output.stdout), text(&output.stderr))
+    };
+    // The answer is sent only once the prompt has arrived, so a prompt held back until the end times out.
+    let answered = shell(
+        "interactive",
+        INTERACTIVE,
+        "coproc timeout 120 \"$1\" run \"$2\" -format human; exec 3<&${COPROC[0]} 4>&${COPROC[1]}
+         read -r -N 6 -t 100 prompt <&3; [ \"$prompt\" = 'name? ' ] || exit 9
+         echo Ada >&4; printf '%s' \"$prompt\"; cat <&3",
+    );
+    assert_eq!(answered, (Some(0), "name? Ada\n".to_owned(), "told\n".to_owned()));
+    let closed =
+        shell("endless", ENDLESS, "timeout 120 \"$1\" run \"$2\" -format human | head -n 1; exit ${PIPESTATUS[0]}");
+    assert_eq!(closed, (Some(0), "y\n".to_owned(), String::new()), "the program ends with its reader");
+    let (code, _, error) = shell("full", ENDLESS, "timeout 60 \"$1\" run \"$2\" -format human > /dev/full");
+    assert!(
+        code == Some(3) && error.contains("the output was not written"),
+        "a full output ends it too: {code:?} {error}"
+    );
+    // The write is larger than a pipe holds, so the signal of the closed pipe ends the program inside it.
+    let large = LARGE.replace("STREAM", "1");
+    let (code, _, error) = shell("large", &large, "timeout 60 \"$1\" run \"$2\" -format human > /dev/full");
+    assert!(code == Some(3) && error.contains("the output was not written"), "the disk's fault: {code:?} {error}");
+    let large = LARGE.replace("STREAM", "2");
+    let (code, output, _) = shell("large_error", &large, "timeout 60 \"$1\" run \"$2\" -format short 2> /dev/full");
+    assert!(code == Some(3) && output.contains("error[N0028]"), "the disk's fault: {code:?} {output}");
+    // Only `nya`'s own dump met the full output, so the signal is the program's own.
+    let script = "timeout 60 \"$1\" run \"$2\" -compiler_dump tokens > /dev/full";
+    let (code, ..) = shell("aborting", ABORTING, script);
+    assert_eq!(code, Some(1), "a program that wrote nothing lost no output");
+}
+
 /// An argument that is not UTF-8 is a usage error like any other: the summary is on standard output in the form the
 /// other arguments ask for, R-336.
 #[test]
 fn an_argument_that_is_not_utf8_ends_in_one_summary() {
     let platform = Platform::real();
-    let nya = platform.environment.variable(NYA_BIN).expect("NYA_BIN names the nya executable ./ci builds");
+    let nya = platform.environment.variable(NYA_BIN).expect("NYA_BIN names the nya executable cargo xtask ci builds");
     for (line, position, command) in [
         ("check $'\\xff' -format json", 2, serde_json::json!("check")),
         ("run ok.nl -format json -- $'a\\xffb'", 6, serde_json::json!("run")),

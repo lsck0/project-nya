@@ -6728,12 +6728,20 @@ confirmed it. Requirement ids point to where the rule lives now.
   the pipe asked for no more, so the outcome's code stands. A module's name, its object's file name, is its path with
   every byte but letters, digits and `_` escaped, `a/b.nl` as `a--b` and `a-b.nl` as `a-2db`, so no two files share one.
   `-target` takes R-012's pairs, any other a usage error naming them before `-target` lands at P8; `nya debug` takes
-  `-mode` and `-target`; `nya explain`'s code and `+list` are one choice, and its `+instances`, which R-085 gives to
-  `nya query`, leaves the table. A seeded property of `tests/cli/commands.rs` draws argument vectors, sources, read
-  faults and scripted processes and holds every line to the schema, its one summary and the exit code its events tell.
-  Rejected: exit 3 for every failed link (a misspelt import is the program's), exit 1 for every link the linker process
-  exited from (a full disk is not the program's), telling an undefined symbol from other refusals by the linker's words
-  (each linker words it its own way), the error's text only on standard error (a reader of the JSON lines would see an
-  exit code and no reason), a `json` form for usage errors (the line that would ask for it did not parse), and jumping
-  out of the signal handler back into the job (it would skip the destructors of the Rust frames that build the module,
-  which Rust leaves undefined, and the memory a faulting LLVM leaves behind is not to be trusted by the jobs after it).
+  `-mode` and `-target`. A seeded property of `tests/cli/commands.rs` draws argument vectors, sources, read faults and
+  scripted processes and holds every line to the schema, its one summary and the exit code its events tell. Rejected:
+  exit 3 for every failed link (a misspelt import is the program's), exit 1 for every link the linker process exited
+  from (a full disk is not the program's), telling an undefined symbol from other refusals by the linker's words (each
+  linker words it its own way), the error's text only on standard error (a reader of the JSON lines would see an exit
+  code and no reason), a `json` form for usage errors (the line that would ask for it did not parse), and jumping out of
+  the signal handler back into the job (it would skip the destructors of the Rust frames that build the module, which
+  Rust leaves undefined, and the memory a faulting LLVM leaves behind is not to be trusted by the jobs after it).
+
+- 2026-12-23, a program's streams under `nya run`, decided by the agent under the principles of R-336 and R-337: what
+  the program writes goes to the same stream of `nya` as it comes, and it reads `nya`'s own standard input, where `nya`
+  gave it none and held its output to its end, so no prompt showed and an endless writer under `head` or onto a full
+  disk never ended. A stream that `nya` can no longer write closes the program's own. A program that a signal ends once
+  such a write failed is the environment's `N0028`, exit 3, never its own `N0027`; a reader that left is no failure. An
+  `output` event under `json` holds whole characters, one cut by a read waiting for its rest. The program writes to
+  pipes, so it sees no terminal. Rejected: the program on `nya`'s own descriptors, which would show it the terminal,
+  since `nya` then cannot tell whether the program left a line open before its own next one, nor write the events.

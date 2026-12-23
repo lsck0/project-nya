@@ -312,6 +312,12 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   for a program the linker refused and `N0027` for one a signal ended, exit 1, compiler faults of a build through the
   crash funnel, exit 3 for an output that did not write, R-012's pairs as `-target`'s only values; PROJECT_SPEC,
   Decisions.
+- 2026-12-23, a program's streams under `nya run` passed on as they come, its standard input `nya`'s own; PROJECT_SPEC,
+  Decisions. Where an `output` event ends is one read of a pipe, so the open gate tests that compare one event per
+  write, `r063_caller_default_is_the_call_the_operator_or_the_wrap_site`,
+  `r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol`,
+  `r031_std_convert_names_its_check_or_its_rounding` and `r043_std_convert_from_a_float_checks_rounds_and_saturates`,
+  must join `run_output`'s texts before their phase lands, a dated entry naming each.
 
 ## Questions
 

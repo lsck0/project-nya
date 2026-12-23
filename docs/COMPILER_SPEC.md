@@ -2096,7 +2096,8 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
     refusal only when it exits 1 again and the control succeeds. Until P8 an `ld` that a signal ends each time over
     these objects and never over the control, under gcc's `cc`, reads as a refusal. A symbol codegen cannot declare,
     R-057, never gets this far: it is `N0013` at its `@c_import`.
-35. A signal ends the program under `nya run`: `N0027` at the root file after what the program wrote, exit 1, R-337.
+35. A signal ends the program under `nya run`: `N0027` at the root file after what the program wrote, exit 1, R-337;
+    once a write of its output failed, `N0028`, exit 3.
 
 ### Observability and accessibility
 

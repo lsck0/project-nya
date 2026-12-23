@@ -30,7 +30,7 @@ use frontend::syntax::SyntaxTree;
 use harness::crash::{self, Crash, CrashContext};
 use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::log::Level;
-use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, Seed};
+use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
 use harness::trace::{self, SessionOptions};
 use nya_native::SignalWatch;
 use serde_json::{Map, Value, json};
@@ -675,9 +675,13 @@ fn build(
     if !run {
         return exit_code;
     }
-    let (reason, code, exit_code) = match program_run(invocation, &executable, platform, output) {
-        Ok(Some(exit_code)) => return exit_code,
-        Ok(None) => ("was ended by a signal".to_owned(), Code::ProgramSignalled, EXIT_PROGRAM),
+    let ran = program_run(invocation, &executable, platform, output);
+    let (reason, code, exit_code) = match ran {
+        Ok(ProgramEnd::Exited(exit_code)) => return exit_code,
+        Ok(ProgramEnd::OutputLost) => {
+            ("ended when its output could not be written".to_owned(), Code::EnvironmentFailed, EXIT_ENVIRONMENT)
+        }
+        Ok(ProgramEnd::Signalled) => ("was ended by a signal".to_owned(), Code::ProgramSignalled, EXIT_PROGRAM),
         Err(error) => (format!("did not start: {error}"), Code::EnvironmentFailed, EXIT_ENVIRONMENT),
     };
     let failed = Diagnostic::build_failed(code, FileId(0), &format!("`{}` {reason}", executable.display()));
@@ -716,15 +720,22 @@ fn root_report(loaded: &Loaded, root: &Path, diagnostic: &Diagnostic, output: &O
     file_report(&loaded.database, file, std::slice::from_ref(diagnostic), output);
 }
 
-/// `nya run`'s second half: runs the executable with the program's arguments, writes its standard output and error
-/// as one `output` event each, R-336, and returns its exit code, R-337, `None` for a program a signal ended, or why it
-/// did not start.
+/// How a program under `nya run` ended.
+enum ProgramEnd {
+    Exited(u8),
+    Signalled,
+    /// By a signal after `nya` closed its stream, because `nya`'s own took no more of what the program wrote.
+    OutputLost,
+}
+
+/// `nya run`'s second half: runs the executable with the program's arguments on `nya`'s standard input, passes on what
+/// it writes as it comes, R-336, and returns how it ended, R-337, or why it did not start.
 fn program_run(
     invocation: &Invocation,
     executable: &Path,
     platform: &Platform,
     output: &Output<'_>,
-) -> io::Result<Option<u8>> {
+) -> io::Result<ProgramEnd> {
     let _span = harness::probe!("run");
     let command = ProcessCommand {
         program: executable.to_path_buf(),
@@ -732,20 +743,41 @@ fn program_run(
         directory: None,
         environment: Vec::new(),
     };
-    let ran = platform.processes.run(&command)?;
-    for (stream, bytes) in [(ProgramStream::Output, &ran.stdout), (ProgramStream::Error, &ran.stderr)] {
-        if !bytes.is_empty() {
+    // Under `json` a character whose bytes come in two parts waits for its rest, since an event holds text.
+    let mut waiting = [(ProcessStream::Output, Vec::new()), (ProcessStream::Error, Vec::new())];
+    let mut output_lost = false;
+    let code = platform.processes.run_streamed(&command, &mut |stream, bytes| {
+        if output.format == Format::Json {
+            let (_, text) = waiting.iter_mut().find(|(of, _)| *of == stream).expect("both streams are listed");
+            text.extend_from_slice(bytes);
+            let rest = text.split_off(character_end(text));
+            let complete = std::mem::replace(text, rest);
+            if !complete.is_empty() {
+                output.program(stream, &complete);
+            }
+        } else {
             output.program(stream, bytes);
         }
+        let end = output.console.stream_end(if output.format == Format::Json { ProcessStream::Output } else { stream });
+        output_lost |= end == Some(StreamEnd::Failed);
+        end.is_none()
+    })?;
+    for (stream, text) in waiting.iter().filter(|(_, text)| !text.is_empty()) {
+        output.program(*stream, text);
     }
-    Ok(ran.code.map(|code| u8::try_from(code).unwrap_or(EXIT_PROGRAM)))
+    Ok(match code {
+        Some(code) => ProgramEnd::Exited(u8::try_from(code).unwrap_or(EXIT_PROGRAM)),
+        None if output_lost => ProgramEnd::OutputLost,
+        None => ProgramEnd::Signalled,
+    })
 }
 
-/// A stream the program under `nya run` writes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ProgramStream {
-    Output,
-    Error,
+/// Where the last character of `text` that is not cut short ends.
+fn character_end(text: &[u8]) -> usize {
+    let cut_short = |start: &usize| {
+        std::str::from_utf8(&text[*start..]).is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+    };
+    (text.len().saturating_sub(3)..text.len()).find(cut_short).unwrap_or(text.len())
 }
 
 /// What a program wrote to one stream, R-336, a byte that is not UTF-8 as U+FFFD, since JSON holds only text;
@@ -1164,16 +1196,16 @@ impl<'console> Output<'console> {
 
     /// What the program under `nya run` wrote to `stream`: an `output` event under `json`, else its bytes untouched on
     /// the same stream of `nya`'s own.
-    fn program(&self, stream: ProgramStream, bytes: &[u8]) {
+    fn program(&self, stream: ProcessStream, bytes: &[u8]) {
         let line_open = bytes.last().is_some_and(|byte| *byte != b'\n');
         match (self.format, stream) {
-            (Format::Json, ProgramStream::Output) => self.event(&output_event("stdout", bytes)),
-            (Format::Json, ProgramStream::Error) => self.event(&output_event("stderr", bytes)),
-            (Format::Short | Format::Human, ProgramStream::Output) => {
+            (Format::Json, ProcessStream::Output) => self.event(&output_event("stdout", bytes)),
+            (Format::Json, ProcessStream::Error) => self.event(&output_event("stderr", bytes)),
+            (Format::Short | Format::Human, ProcessStream::Output) => {
                 self.console.output_write(bytes);
                 self.output_line_open.set(line_open);
             }
-            (Format::Short | Format::Human, ProgramStream::Error) => {
+            (Format::Short | Format::Human, ProcessStream::Error) => {
                 self.console.error_write(bytes);
                 self.error_line_open.set(line_open);
             }

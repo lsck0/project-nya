@@ -5093,12 +5093,14 @@ const main := fn() {
       and `nya bench`, `counts` holds `passed` and `failed`, the tests, inputs or benches that passed and failed, beside
       any key a command adds. The program's own output under `run`, `watch` and `test` is an `output` event with its
       stream and test, never interleaved raw. `short` is one line per event, `file:line:column: severity[code]:
-      message`, the frame form of R-242, with secondary spans as indented `note:` lines, ` file:line:column: note:
-      label`; an `output` event is the program's bytes as it wrote them, on the stream it wrote them to, under `short`
-      and `human`, where nya's next line on a stream the program left inside a line starts a new one, and under `json`
-      its text, a byte that is not UTF-8 as U+FFFD. Events from parallel tests are written as each finishes, and the
-      summary lists failures sorted by symbol, so two runs compare. One module renders the three forms from one schema,
-      and a CLI test checks every event kind against it.
+      message`, the frame form of R-242, with secondary spans as indented `note:` lines,
+      `    file:line:column: note: label`; an `output` event is the program's bytes as it wrote them, on the stream it
+      wrote them to, under `short` and `human`, where nya's next line on a stream the program left inside a line starts
+      a new one, and under `json` its text, a byte that is not UTF-8 as U+FFFD. The bytes come as the program writes
+      them, not at its end, under `run` the program reads `nya`'s own standard input, and a stream whose reader is gone,
+      or that takes no more, is closed to the program too, so a prompt and a pipe work as they do without `nya`. Events
+      from parallel tests are written as each finishes, and the summary lists failures sorted by symbol, so two runs
+      compare. One module renders the three forms from one schema, and a CLI test checks every event kind against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
       diagnostic, a warning under `nya check +strict`, R-144, a failed test, a surviving mutant, R-323, a bench
       regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a target pair
@@ -5110,9 +5112,10 @@ const main := fn() {
       exits 3, while `nya build` for that target, which needs no runner, still writes `out/bin/`, R-287. A linker that
       refused the program's objects, a `@c_import` no library defines, is the program's error and exits 1, and one that
       failed over anything else exits 3. A program under `nya run` that a signal ended has no code of its own: it is one
-      error diagnostic and exits 1. A declared command that has not landed exits 2 with `not supported yet`, Failure
-      modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own
-      code, which for a `std/cli` program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
+      error diagnostic and exits 1, or 3 when a write of its output had failed, which closes the program's stream. A
+      declared command that has not landed exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These
+      are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own code, which for a `std/cli`
+      program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through

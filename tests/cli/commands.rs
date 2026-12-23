@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use harness::jobs::{Executor, SIMULATED_JOB_NS, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::sim::{
     Clock, Console, Environment, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput,
-    Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed,
-    SeededTest, SimulatedConsole, SimulatedEnvironment, directory_copy, files_remove, seeds_pick,
+    ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket,
+    SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, StreamReceiver,
+    directory_copy, files_remove, seeds_pick,
 };
 
 const SOURCE_PATH: &str = "/project/main.nl";
@@ -1152,12 +1153,12 @@ enum Scripted {
     Signal,
 }
 
-const SCRIPTED_STDOUT: &[u8] = b"half a line\xff";
+const SCRIPTED_STDOUT: &[u8] = b"half a lin\xc3\xa9\xff";
 const SCRIPTED_STDERR: &[u8] = b"ld: main.o: in `main`:\n  undefined reference to `gone`\n";
 const SCRIPTED_KILL: &[u8] = b"collect2: fatal error: ld terminated with signal 9 [Killed]\ncompilation terminated.\n";
 
 /// A machine whose linker gives `linker`, writing an executable when it succeeds, and whose every other program gives
-/// `program`; each that runs writes `SCRIPTED_STDOUT` and `SCRIPTED_STDERR`.
+/// `program`; each that runs writes `SCRIPTED_STDOUT` and `SCRIPTED_STDERR`, one byte at a time where it is streamed.
 struct ScriptedProcesses {
     linker: Scripted,
     program: Scripted,
@@ -1188,6 +1189,16 @@ impl Processes for ScriptedProcesses {
             _ => SCRIPTED_STDERR,
         };
         Ok(ProcessOutput { code, stdout: SCRIPTED_STDOUT.to_vec(), stderr: stderr.to_vec() })
+    }
+
+    fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
+        let ran = self.run(command)?;
+        for (stream, bytes) in [(ProcessStream::Output, &ran.stdout), (ProcessStream::Error, &ran.stderr)] {
+            for byte in bytes.chunks(1) {
+                receive(stream, byte);
+            }
+        }
+        Ok(ran.code)
     }
 }
 
@@ -1238,9 +1249,11 @@ fn a_failed_link_or_start_is_one_error_and_exits_by_whose_fault_it_is() {
         for error in errors {
             assert_eq!(error["spans"][0]["file"], SOURCE_PATH, "{error}");
         }
+        let ran = linker == started && program != Scripted::Refused;
+        let text = if ran { String::from_utf8_lossy(SCRIPTED_STDOUT) } else { "".into() };
+        assert_eq!(output_text(&events, "stdout"), text, "a character that comes in parts is one in the events");
         let (code, console) = run("short");
         assert_eq!(code, expected);
-        let ran = linker == started && program != Scripted::Refused;
         let (stdout, stderr) = if ran { (SCRIPTED_STDOUT, SCRIPTED_STDERR) } else { (&b""[..], &b""[..]) };
         assert_eq!(console.error(), stderr, "the program's standard error is nya's");
         let output = console.output();

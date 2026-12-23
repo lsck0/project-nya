@@ -10,7 +10,9 @@ use std::fmt;
 use std::io::{self, IsTerminal, Read, Write};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -413,6 +415,10 @@ pub trait Console: Send + Sync {
     /// The first write to standard output that failed, `None` while every write went through or the reader closed the
     /// stream, whose bytes nobody waits for: a command that lost its output never exits 0, R-337.
     fn output_error(&self) -> Option<String>;
+    /// Why a write to `stream` failed first, so that nothing written after it need arrive, `None` while none did.
+    fn stream_end(&self, stream: ProcessStream) -> Option<StreamEnd> {
+        (stream == ProcessStream::Output && self.output_error().is_some()).then_some(StreamEnd::Failed)
+    }
     /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a console without fault points has
     /// nothing to reseed.
     fn fault_points_reseed(&self, _seed: Seed) {}
@@ -441,6 +447,31 @@ pub struct ProcessOutput {
     pub stderr: Vec<u8>,
 }
 
+/// One of the two streams a process writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProcessStream {
+    Output,
+    Error,
+}
+
+/// Why a stream takes no more bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StreamEnd {
+    /// Its reader closed it, having read all it wanted.
+    ReaderGone,
+    /// The environment refused a write, a full disk's.
+    Failed,
+}
+
+impl StreamEnd {
+    fn of(error: &io::Error) -> Self {
+        if error.kind() == io::ErrorKind::BrokenPipe { Self::ReaderGone } else { Self::Failed }
+    }
+}
+
+/// Takes bytes a process wrote to a stream and returns whether the stream still takes more.
+pub type StreamReceiver<'a> = dyn FnMut(ProcessStream, &[u8]) -> bool + 'a;
+
 /// A child process started by `Processes::spawn`, spoken to over its standard input and output: the macro host of
 /// R-081, which the language server restarts when it dies.
 pub trait Child: Send {
@@ -455,6 +486,19 @@ pub trait Child: Send {
 pub trait Processes: Send + Sync {
     /// Runs the command to its end and returns its exit code and output.
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput>;
+
+    /// Runs the command to its end on this process's own standard input, gives `receive` the bytes of each stream as
+    /// they come, in their order, and returns the exit code, `None` when a signal ended the process. A stream that
+    /// takes no more is closed, so the process ends as it would writing to a closed stream itself.
+    fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
+        let ran = self.run(command)?;
+        for (stream, bytes) in [(ProcessStream::Output, &ran.stdout), (ProcessStream::Error, &ran.stderr)] {
+            if !bytes.is_empty() {
+                receive(stream, bytes);
+            }
+        }
+        Ok(ran.code)
+    }
 
     /// Starts the command as a child that lives until it exits or is killed, R-081; processes that start no child
     /// refuse with an `Unsupported` error naming the program.
@@ -693,6 +737,8 @@ impl Environment for RealEnvironment {
 #[derive(Default)]
 pub struct RealConsole {
     output_error: Mutex<Option<String>>,
+    output_end: Mutex<Option<StreamEnd>>,
+    error_end: Mutex<Option<StreamEnd>>,
 }
 
 impl RealConsole {
@@ -704,15 +750,26 @@ impl RealConsole {
 impl Console for RealConsole {
     fn output_write(&self, bytes: &[u8]) {
         let mut output = std::io::stdout().lock();
-        if let Err(error) = output.write_all(bytes).and_then(|()| output.flush())
-            && error.kind() != io::ErrorKind::BrokenPipe
-        {
-            lock(&self.output_error).get_or_insert(error.to_string());
+        if let Err(error) = output.write_all(bytes).and_then(|()| output.flush()) {
+            let end = StreamEnd::of(&error);
+            lock(&self.output_end).get_or_insert(end);
+            if end == StreamEnd::Failed {
+                lock(&self.output_error).get_or_insert(error.to_string());
+            }
         }
     }
 
     fn error_write(&self, bytes: &[u8]) {
-        let _written = std::io::stderr().lock().write_all(bytes);
+        if let Err(error) = std::io::stderr().lock().write_all(bytes) {
+            lock(&self.error_end).get_or_insert(StreamEnd::of(&error));
+        }
+    }
+
+    fn stream_end(&self, stream: ProcessStream) -> Option<StreamEnd> {
+        match stream {
+            ProcessStream::Output => *lock(&self.output_end),
+            ProcessStream::Error => *lock(&self.error_end),
+        }
     }
 
     fn output_is_terminal(&self) -> bool {
@@ -757,15 +814,90 @@ impl RealProcesses {
     }
 }
 
+/// The most bytes of a process's stream passed on at once, a pipe's capacity on Linux.
+const STREAM_READ_BYTES: usize = 64 * 1024;
+
+fn process_command(command: &ProcessCommand) -> std::process::Command {
+    let mut process = std::process::Command::new(&command.program);
+    process.args(&command.arguments).envs(command.environment.iter().map(|(name, value)| (name, value)));
+    if let Some(directory) = &command.directory {
+        process.current_dir(directory);
+    }
+    process
+}
+
+/// Sends what `pipe` gives until its end or until `closed`, then closes it.
+fn pipe_forward(
+    stream: ProcessStream,
+    mut pipe: impl Read,
+    sender: &SyncSender<(ProcessStream, Vec<u8>)>,
+    closed: &AtomicBool,
+) -> io::Result<()> {
+    let mut buffer = vec![0; STREAM_READ_BYTES];
+    while !closed.load(Ordering::Relaxed) {
+        match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                if sender.send((stream, buffer[..count].to_vec())).is_err() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 impl Processes for RealProcesses {
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
-        let mut process = std::process::Command::new(&command.program);
-        process.args(&command.arguments).envs(command.environment.iter().map(|(name, value)| (name, value)));
-        if let Some(directory) = &command.directory {
-            process.current_dir(directory);
-        }
-        let output = process.output()?;
+        let output = process_command(command).output()?;
         Ok(ProcessOutput { code: output.status.code(), stdout: output.stdout, stderr: output.stderr })
+    }
+
+    fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
+        let mut child = process_command(command).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let output = child.stdout.take().expect("the child's standard output is a pipe");
+        let error = child.stderr.take().expect("the child's standard error is a pipe");
+        let (output_closed, error_closed) = (AtomicBool::new(false), AtomicBool::new(false));
+        // Holding no more than one read keeps a program that outruns the reader waiting, as a pipe does.
+        let (sender, receiver) = sync_channel(0);
+        let error_sender = sender.clone();
+        let forwarded = std::thread::scope(|scope| {
+            let threads = std::thread::Builder::new()
+                .spawn_scoped(scope, || {
+                    let sender = sender;
+                    pipe_forward(ProcessStream::Output, output, &sender, &output_closed)
+                })
+                .and_then(|output| {
+                    let error = std::thread::Builder::new().spawn_scoped(scope, || {
+                        let sender = error_sender;
+                        pipe_forward(ProcessStream::Error, error, &sender, &error_closed)
+                    })?;
+                    Ok([output, error])
+                });
+            let threads = match threads {
+                Ok(threads) => threads,
+                Err(refused) => {
+                    // The process's end closes its pipes, which ends the thread that did start.
+                    let _killed = child.kill();
+                    return Err(refused);
+                }
+            };
+            for (stream, bytes) in receiver {
+                if !receive(stream, &bytes) {
+                    let closed = match stream {
+                        ProcessStream::Output => &output_closed,
+                        ProcessStream::Error => &error_closed,
+                    };
+                    closed.store(true, Ordering::Relaxed);
+                }
+            }
+            threads.into_iter().try_for_each(|thread| thread.join().expect("a pipe's thread does not panic"))
+        });
+        let status = child.wait()?;
+        forwarded?;
+        Ok(status.code())
     }
 
     fn spawn(&self, _command: &ProcessCommand) -> io::Result<Box<dyn Child>> {

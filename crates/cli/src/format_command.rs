@@ -16,13 +16,13 @@ use frontend::syntax::parse;
 use harness::crash::panic_resume;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
-use harness::sim::{Console, FileSystem, Platform};
+use harness::sim::{Console, FileSystem, Platform, ProcessStream};
 use serde_json::Map;
 
 use crate::commands::Invocation;
 use crate::{
-    EXIT_ENVIRONMENT, EXIT_INTERNAL, EXIT_PROGRAM, EXIT_SUCCESS, EXIT_USAGE, Output, ProgramStream, diagnostics_report,
-    file_stem, tree_dump,
+    EXIT_ENVIRONMENT, EXIT_INTERNAL, EXIT_PROGRAM, EXIT_SUCCESS, EXIT_USAGE, Output, diagnostics_report, file_stem,
+    tree_dump,
 };
 
 /// The path that stands for standard input.
@@ -278,7 +278,7 @@ fn input_format(console: &dyn Console, check: bool, dump: Option<&str>, output: 
         }
         Ok((_, text)) => {
             // The bytes as they are outside `json`: a string or a comment that is not UTF-8 is the checker's to report.
-            output.program(ProgramStream::Output, &text);
+            output.program(ProcessStream::Output, &text);
             EXIT_SUCCESS
         }
         Err(formatted) => file_report(&formatted, INPUT_SHOWN, check, output),
