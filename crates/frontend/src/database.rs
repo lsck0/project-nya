@@ -330,17 +330,13 @@ pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declarati
     Arc::new(check::declaration_needs_build(db, declaration))
 }
 
-/// The declarations a run of `check::NEEDS_NEAR << doublings` needs leads to, each once. It asks only for runs half as
-/// long, so however long the needs run, the queries nest no deeper than `doublings`.
+/// The constants, aliases and types that more than `check::NEEDS_MAX` needs follow, or needs without end, found by one
+/// pass over the program on no stack of its queries, so it costs what the declarations are, however wide and deep they
+/// stand; asked only for a declaration whose needs pass what is followed for it alone.
 #[salsa::tracked(returns(clone))]
-pub(crate) fn needs_ahead(
-    db: &dyn salsa::Database,
-    declaration: Declaration,
-    needs: Needs,
-    doublings: u32,
-) -> Arc<Vec<Declaration>> {
-    let _span = harness::probe!("needs_ahead");
-    Arc::new(check::needs_ahead_build(db, declaration, needs, doublings))
+pub(crate) fn needs_past(db: &dyn salsa::Database, program: Program, needs: Needs) -> Arc<BTreeSet<u32>> {
+    let _span = harness::probe!("needs_past");
+    Arc::new(check::needs_past_build(db, program, needs))
 }
 
 /// Whether the declaration needs itself, needs one that does or needs more than `check::NEEDS_MAX` in a row, so that

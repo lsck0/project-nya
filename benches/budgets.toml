@@ -80,7 +80,7 @@ gate = "compile_frontend::names"
 instructions = 56828061
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_reports_each_cycle_of_constants_once", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_ahead", "needs_too_long", "cycles", "variant_order"]
+probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "variant_order"]
 log = ["check.input"]
 counters = ["check.declarations", "check.cache_hits"]
 dump = "check"
@@ -250,7 +250,10 @@ instructions = 491086
 [bench.shader]
 bench = "compile_frontend::shader"
 instructions = 1317187797
-
+# Types in wide, deep layers, beside the `names` row, whose input holds one cycle.
+[bench.names_layers]
+bench = "compile_frontend::names_layers"
+instructions = 252675129
 [bench.hot_reload]
 bench = "hot_reload::session"
 instructions = 0

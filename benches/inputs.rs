@@ -95,6 +95,7 @@ pub const INPUTS: &[Input] = &[
         prepare: None,
         items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
     },
+    Input { name: "names_layers", run: names_layers, prepare: None, items: NAMES_LAYERS * NAMES_LAYER },
 ];
 
 /// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
@@ -878,10 +879,14 @@ const NAMES_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -
 /// The constants of the cycle, more than `frontend::check::NEEDS_MAX`, so the one search for it is measured.
 const NAMES_RING: u64 = 300;
 
+/// The structs in layers, each holding two of the layer before by value: as many needs in a row as layers, and a whole
+/// layer ahead of each struct.
+const NAMES_LAYERS: u64 = 40;
+const NAMES_LAYER: u64 = 25;
+
 /// Checks what names cost apart from `std/`'s declarations: a file beside a directory's scope, a pattern's aliases, a
 /// body's constant, a union's variants and a file whose constants form one cycle, R-198, its one error.
 pub fn names() {
-    let platform = Platform::simulated(Seed(0), Faults::NONE);
     let mut ring = String::from("scope ring;\n\n");
     for index in 0..NAMES_RING {
         ring.push_str(&format!("const c{index}: u32 = c{};\n", (index + 1) % NAMES_RING));
@@ -891,10 +896,29 @@ pub fn names() {
         ("/project/ring.nl", ring.as_bytes()),
         ("/project/parts/shapes.nl", NAMES_SHAPES),
     ];
-    let loaded = std_load(&platform, &ThreadExecutor::new(1), &files);
+    names_check(&files, 1);
+}
+
+/// Checks a file whose types stand in layers, wide and deep, none too far, R-198.
+pub fn names_layers() {
+    let mut layers = String::from("scope scopes;\n\n");
+    for (layer, index) in (0..NAMES_LAYERS).flat_map(|layer| (0..NAMES_LAYER).map(move |index| (layer, index))) {
+        let below = |step: u64| match layer {
+            0 => String::from("u8"),
+            _ => format!("S{}x{}", layer - 1, (2 * index + step) % NAMES_LAYER),
+        };
+        layers.push_str(&format!("const S{layer}x{index} := struct {{ a: {}; b: {}; }};\n", below(0), below(1)));
+    }
+    names_check(&[("/project/scopes.nl", layers.as_bytes())], 0);
+}
+
+/// Loads and checks files beside `std/`, the first the root, which have `wanted` errors.
+fn names_check(files: &[(&str, &[u8])], wanted: usize) {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let loaded = std_load(&platform, &ThreadExecutor::new(1), files);
     let database = &loaded.database;
     let errors: usize = database.files().iter().map(|&file| database.file_check_diagnostics(file).len()).sum();
-    assert_eq!(errors, 1, "the cycle is the one error");
+    assert_eq!(errors, wanted, "a cycle is one error and nothing else is any");
     for declaration in database.declarations(loaded.files[0].file) {
         black_box(database.function_input(declaration));
     }

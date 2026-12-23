@@ -7619,7 +7619,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   the schedule).
   The limit of 256, `check::NEEDS_MAX`, is the parser's nesting limit: a row of constants, aliases or types is computed
   by nested queries, and salsa walks the recorded row again after an edit, so computing it in another order first would
-  still overflow a thread's stack. The one error stands at the first declaration too far. Two files of one scope path,
+  still overflow a thread's stack. The one error stands at the first declaration too far, and two that
+  each name the last one near enough are two such, one error each. Two files of one scope path,
   `a/b.c.nl` and `a/b/c.nl`, are an error naming both, and so are a type's member and a file's declaration of one symbol,
   since R-025 fixes the `/` of a path as the `.` of its symbols; a function's symbol holds its signature, so two of
   unlike signatures stand together. A member declared through an alias of a type is the
@@ -7630,7 +7631,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   another follows on a path needs the type it names, not that type's layout. All cycles are found by one search over the
   program, run only when some declaration cannot be computed. Names have a row of their own,
   `[stage.names]`, its budget its first count, 56 828 061 instructions over a directory's scope, aliases, a body's
-  constant and a cycle of 300 constants, so the `check` row keeps its input and its budget.
+  constant and a cycle of 300 constants, so the `check` row keeps its input and its budget. Which runs of needs pass
+  the limit is found for the whole program in one pass, once one run is past 16 needs or 256 declarations, since a set
+  per declaration grew with the square of a layer's width; `[bench.names_layers]` holds 1 000 structs in 40 layers in
+  a row of its own, so the `names` row keeps its input and its budget too.
 - 2026-12-23, no row dropped in silence, decided by the agent under the principles of R-380 and R-378: the checker drops
   a row, an arm or an expression only for a diagnostic. The debug build holds each body to it once the body is checked:
   without a diagnostic its rows are as many as the blocks, statements, arms, patterns, guard entries and jump targets

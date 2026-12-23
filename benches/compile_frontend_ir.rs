@@ -38,6 +38,7 @@ fn input_prepare(name: &str) -> inputs::Measured {
 #[bench::check_literal(args = ("check_literal"), setup = input_prepare)]
 #[bench::names(args = ("names"), setup = input_prepare)]
 #[bench::query(args = ("query"), setup = input_prepare)]
+#[bench::names_layers(args = ("names_layers"), setup = input_prepare)]
 fn input(measured: inputs::Measured) -> inputs::Kept {
     measured()
 }

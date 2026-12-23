@@ -293,3 +293,27 @@ fn a_cycle_through_files_is_one_error_at_its_smallest_key() {
     assert_eq!(places(&diagnostics[0]), [(4, "M".to_owned()), (4, "L".to_owned())]);
     assert_eq!(diagnostics[0]["spans"][0]["file"], "/project/left.nl", "left.nl sorts first");
 }
+
+/// More declarations on the way than are followed for one alone, near and far, stand within the limit all the same, and
+/// a row past it is the one error however wide its layers are.
+#[test]
+fn wide_layers_of_types_count_their_longest_row_alone() {
+    // Types of no size, which stay so however often a layer doubles them.
+    let layers = |depth: usize, width: usize| {
+        let mut source = String::from("scope main;\n");
+        for (layer, index) in (0..depth).flat_map(|layer| (0..width).map(move |index| (layer, index))) {
+            let below = |step: usize| format!("S{}x{}", layer - 1, (index + step) % width);
+            let fields = if layer == 0 { String::new() } else { format!("a: {}; b: {}; ", below(0), below(1)) };
+            source.push_str(&format!("const S{layer}x{index} := struct {{ {fields}}};\n"));
+        }
+        source
+    };
+    let fields: String = (0..300).map(|index| format!("f{index}: S0x{index}; ")).collect();
+    assert_eq!(errors(&format!("{}const Wide := struct {{ {fields}}};\n", layers(1, 300))), []);
+    assert_eq!(errors(&layers(40, 10)), []);
+    // The last layer needs 257 in a row, and nothing it needs is too far itself.
+    let source = format!("{}const One := struct {{ held: S255x0; }};\n", layers(256, 2));
+    assert_eq!(errors(&source), []);
+    let far = layers(258, 2);
+    assert_eq!(errors(&far), [("N0043".to_owned(), 516), ("N0043".to_owned(), 517)]);
+}

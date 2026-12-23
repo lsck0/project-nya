@@ -337,10 +337,10 @@ pub(crate) enum Needs {
 }
 const _: () = assert!(size_of::<Needs>() == 1);
 
-/// How many needs in a row are followed without a query of their own; nearly every declaration's stay within them.
+/// How many needs in a row are followed for one declaration alone, and how many declarations on the way; nearly every
+/// declaration's stay within both. What passes either is asked of the one pass over the program.
 pub(super) const NEEDS_NEAR: usize = 16;
-const NEEDS_DOUBLINGS: u32 = 4;
-const _: () = assert!(NEEDS_NEAR << NEEDS_DOUBLINGS == NEEDS_MAX);
+const NEEDS_NEAR_MET: usize = 256;
 
 fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Arc<Vec<Declaration>> {
     match needs {
@@ -352,39 +352,58 @@ fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Arc<Vec<Decla
     }
 }
 
-/// `needs_ahead`'s body.
-pub(crate) fn needs_ahead_build(
-    db: Db<'_>,
-    declaration: Declaration,
-    needs: Needs,
-    doublings: u32,
-) -> Vec<Declaration> {
-    let distinct = |lists: Vec<Arc<Vec<Declaration>>>| {
-        let mut seen: BTreeSet<u32> = BTreeSet::new();
-        let all = lists.iter().flat_map(|list| list.iter().copied());
-        all.filter(|&step| seen.insert(declaration_index(step))).collect::<Vec<Declaration>>()
-    };
-    if let Some(half) = doublings.checked_sub(1) {
-        let middle = queries::needs_ahead(db, declaration, needs, half);
-        return distinct(middle.iter().map(|&step| queries::needs_ahead(db, step, needs, half)).collect());
-    }
-    let mut level = vec![declaration];
-    for _ in 0..NEEDS_NEAR {
-        level = distinct(level.into_iter().map(|step| needs_of(db, step, needs)).collect());
-        if level.is_empty() {
-            break;
+/// `needs_past`' body: a declaration's run is one longer than the longest of what it needs, each found once, and what a
+/// cycle keeps waiting has no end.
+pub(crate) fn needs_past_build(db: Db<'_>, program: Program, needs: Needs) -> BTreeSet<u32> {
+    let graph = NeedsGraph::build(db, program, needs);
+    let count = graph.declarations.len();
+    let mut users: Vec<(u32, u32)> = Vec::with_capacity(graph.needs.len());
+    let (mut waiting, mut runs) = (vec![0u32; count], vec![0u32; count]);
+    for user in 0..count as u32 {
+        for &need in graph.needs_of(user) {
+            // One that needs nothing itself ends the run.
+            runs[user as usize] = 1;
+            if need != NeedsGraph::NONE {
+                waiting[user as usize] += 1;
+                users.push((need, user));
+            }
         }
     }
-    level
+    users.sort_unstable();
+    let mut ready: Vec<u32> = (0..count as u32).filter(|&index| waiting[index as usize] == 0).collect();
+    while let Some(need) = ready.pop() {
+        let first = users.partition_point(|&(of, _)| of < need);
+        for &(_, user) in users[first..].iter().take_while(|&&(of, _)| of == need) {
+            let user = user as usize;
+            runs[user] = runs[user].max(runs[need as usize] + 1);
+            waiting[user] -= 1;
+            if waiting[user] == 0 {
+                ready.push(user as u32);
+            }
+        }
+    }
+    let is_past = |&index: &usize| waiting[index] > 0 || runs[index] as usize > NEEDS_MAX;
+    (0..count).filter(is_past).map(|index| declaration_index(graph.declarations[index])).collect()
 }
 
 /// Whether more than `NEEDS_MAX` needs follow each other from the declaration on, as they do without end before a
 /// cycle. The answer depends on the declarations alone, never on the query that asks.
 pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
-    !needs_ahead_build(db, declaration, needs, 0).is_empty()
-        && queries::needs_ahead(db, declaration, needs, NEEDS_DOUBLINGS)
-            .iter()
-            .any(|&step| !needs_of(db, step, needs).is_empty())
+    let (mut level, mut met) = (vec![declaration], 0);
+    for _ in 0..NEEDS_NEAR {
+        met += level.len();
+        if met > NEEDS_NEAR_MET {
+            break;
+        }
+        let lists: Vec<Arc<Vec<Declaration>>> = level.iter().map(|&step| needs_of(db, step, needs)).collect();
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let next = lists.iter().flat_map(|list| list.iter().copied());
+        level = next.filter(|&step| seen.insert(declaration_index(step))).collect();
+        if level.is_empty() {
+            return false;
+        }
+    }
+    queries::needs_past(db, Program::get(db), needs).contains(&declaration_index(declaration))
 }
 
 /// `needs_too_long`'s body.
@@ -417,7 +436,8 @@ type Step = (Declaration, u32);
 /// The cycles by the declaration each starts at, its index the key.
 pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 
-/// Every constant, alias and type of the program, those of bodies among them, with its needs as indices into the list.
+/// Every constant, alias and type of the program, those of bodies among them, with its needs as indices into the list;
+/// the aliases alone with `Needs::FirstNames`.
 struct NeedsGraph {
     declarations: Vec<Declaration>,
     /// The needs of declaration `i` are `needs[starts[i]..starts[i + 1]]`; `NONE` is one that needs nothing itself.
@@ -428,31 +448,35 @@ struct NeedsGraph {
 impl NeedsGraph {
     const NONE: u32 = u32::MAX;
 
-    fn build(db: Db<'_>) -> Self {
+    fn build(db: Db<'_>, program: Program, needs: Needs) -> Self {
         let mut declarations = Vec::new();
         let mut open: Vec<(Declaration, bool)> = Vec::new();
-        for &file in program_files(db) {
+        for &file in program.files(db) {
             let summary = queries::file_summary(db, file);
             open.extend(summary.declared_constants());
             while let Some((declaration, has_constants)) = open.pop() {
                 if has_constants {
                     open.extend(queries::body_summary(db, declaration).names.declared_constants());
                 }
-                let kind = declaration_kind(db, declaration);
-                if matches!(kind, Some(DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Type)) {
+                let is_listed = match declaration_kind(db, declaration) {
+                    Some(DeclarationKind::Alias) => true,
+                    Some(DeclarationKind::Constant | DeclarationKind::Type) => needs == Needs::All,
+                    _ => false,
+                };
+                if is_listed {
                     declarations.push(declaration);
                 }
             }
         }
         let indices: BTreeMap<u32, u32> =
             declarations.iter().zip(0..).map(|(&declaration, index)| (declaration_index(declaration), index)).collect();
-        let (mut needs, mut starts) = (Vec::new(), vec![0]);
+        let (mut listed, mut starts) = (Vec::new(), vec![0]);
         for &declaration in &declarations {
-            let steps = queries::declaration_needs(db, declaration);
-            needs.extend(steps.iter().map(|&s| indices.get(&declaration_index(s)).copied().unwrap_or(Self::NONE)));
-            starts.push(needs.len() as u32);
+            let steps = needs_of(db, declaration, needs);
+            listed.extend(steps.iter().map(|&s| indices.get(&declaration_index(s)).copied().unwrap_or(Self::NONE)));
+            starts.push(listed.len() as u32);
         }
-        Self { declarations, needs, starts }
+        Self { declarations, needs: listed, starts }
     }
 
     fn needs_of(&self, index: u32) -> &[u32] {
@@ -562,7 +586,7 @@ impl NeedsGraph {
 /// cycle by each use through which it needs itself, the shortest way back, R-198; then what the others still are
 /// without it. So each cycle is found once, whatever query met it first.
 pub(crate) fn cycles_build(db: Db<'_>) -> Cycles {
-    let graph = NeedsGraph::build(db);
+    let graph = NeedsGraph::build(db, Program::get(db), Needs::All);
     let key = |index: &u32| {
         let declaration = graph.declarations[*index as usize];
         let name = declaration_name(db, declaration);
