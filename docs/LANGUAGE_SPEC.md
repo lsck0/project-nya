@@ -5104,12 +5104,12 @@ const main := fn() {
       wrote them to, under `short` and `human`, where nya's next line on a stream the program left inside a line starts
       a new one, and under `json` its text, a byte that is not UTF-8 as U+FFFD. The bytes come as the program writes
       them, not at its end, under `run` the program reads `nya`'s own standard input, and a stream whose reader is gone,
-      or that takes no more, is closed to the program too, so a prompt and a pipe work as they do without `nya`. Under
-      `short` and `human` `nya test` says of a test that has run for 10 s, and again each time that time has doubled,
-      `<test symbol>: still running after <time>`, on standard error and never on stdout, since it is no event and no
-      result; `json` has no such line. Events from parallel tests are written as each finishes, and the summary lists
-      failures sorted by symbol, so two runs compare. One module renders the three forms from one schema, and a CLI test
-      checks every event kind against it.
+      or that takes no more, is closed to the program too, so a prompt and a pipe work as they do without `nya`.
+      `nya test` says of a test that has run for 10 s, and again each time that time has doubled,
+      `<test symbol>: still running after <time>`, on standard error in every format and never on stdout, since it is no
+      event and no result. Events from parallel tests are written as each finishes, and the summary lists failures
+      sorted by symbol, so two runs compare. One module renders the three forms from one schema, and a CLI test checks
+      every event kind against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
       diagnostic, a warning under `nya check +strict`, R-144, a failed test, a surviving mutant, R-323, a bench
       regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a target pair

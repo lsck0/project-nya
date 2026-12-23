@@ -6821,8 +6821,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   coordinator, decided by the agent, under the principles of R-337 (a wrong flag is a usage error) and R-336 (stdout
   holds results alone). R-009, R-336, the command table; P7 as before. A test that never ends otherwise holds up the
   whole run, and a machine under load needs fewer processes. 60 s is a bound for a hung test, no budget for a slow one.
-  Rejected: a timeout for the whole run (it names no test), and the line as a `json` event (it reports a moment of real
-  time, so two runs would differ). No golden case changes.
+  Rejected: a timeout for the whole run (it names no test), and the line as an event on stdout (it reports a moment of
+  real time, so two runs would differ). No golden case changes.
 - 2026-12-23, control characters in a field's value, asked for by the coordinator, decided by the agent, under the
   principles of R-102 (one line per call) and R-106's escapes. R-209, P7 as before: `io.print_fields` quotes a value
   that holds a character that prints as nothing. Until then a line break in a value ended the line and let the value
