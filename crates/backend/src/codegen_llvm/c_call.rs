@@ -1,6 +1,19 @@
-//! Values crossing to and from C, R-303: a C call, and the function by C's convention around each nya function C calls,
-//! R-058. How each value crosses is clang's answer, `c_import.rs`; here its bytes move, through a stack slot wherever
-//! the LLVM values that carry them are not the value itself.
+//! Calls between nya and C. A C value is one or more LLVM values, or the address of its bytes: clang decides which for
+//! each target, R-303, and `c_import.rs` holds its answers. This file moves the bytes accordingly.
+//!
+//! nya calls C, `call_c_write`:
+//!
+//! 1. `result_slot_add` makes the stack slot for a result that C writes to memory.
+//! 2. `argument_to_c` turns each nya argument into the LLVM values C takes for it.
+//! 3. `ModuleWriter::call_c` calls the C function.
+//! 4. `value_from_c` turns what C returned into the nya value.
+//!
+//! C calls nya, R-058: `c_wrapper_write` writes a C function around the nya function.
+//!
+//! 1. `nya_result_address` picks where the nya function writes a result it returns through memory.
+//! 2. `nya_arguments_read` turns the C parameters into nya arguments, each by `value_from_c`.
+//! 3. The wrapper calls the nya function.
+//! 4. `nya_result_return` or `nya_result_in_memory_return` gives the result to C.
 
 use nya_native::c_abi::{Part, Passing, PassingKind};
 use nya_native::{NativeError, ValueId};
@@ -9,297 +22,312 @@ use super::{Body, PartWriter, invalid, is_result_addressed, value_type};
 use crate::c_import::{CSignatureView, part_type};
 use crate::ir::{Instruction, IrFunction, Layout, Type};
 
-/// One value's way to or from C: its type in `function` and the parts clang passes it in.
+/// A C parameter or result: its nya type and how clang passes it.
 #[derive(Clone, Copy)]
-struct Crossing<'part> {
+struct CValue<'part> {
+    /// The function whose layouts `nya_type` names.
     function: &'part IrFunction,
-    value_type: Type,
+    nya_type: Type,
     passing: Passing,
+    /// The LLVM values that carry it, none where C passes an address or nothing.
     parts: &'part [Part],
 }
 
-impl Crossing<'_> {
-    /// Whether one LLVM value carries a scalar or vector as the IR's value of it is.
-    fn is_whole(&self) -> bool {
-        let [part] = self.parts else { return false };
-        self.passing.kind == PassingKind::Direct
-            && self.value_type.as_layout().is_none()
-            && part.offset_bytes == 0
-            && part.count == 0
-            && part_type(part) == value_type(self.value_type)
+impl<'part> CValue<'part> {
+    fn new(function: &'part IrFunction, nya_type: Type, signature: &CSignatureView<'part>, passing: Passing) -> Self {
+        Self { function, nya_type, passing, parts: signature.parts(passing) }
     }
 
-    /// Whether C may read an aggregate where nya holds it, no copy of it needed.
-    fn is_read_in_place(&self, layout: &Layout) -> bool {
-        if self.passing.kind == PassingKind::Indirect {
-            // The call itself copies the bytes, by the alignment the attribute states.
+    fn is_passed_by_address(&self) -> bool {
+        self.passing.kind == PassingKind::Indirect
+    }
+
+    fn is_aggregate(&self) -> bool {
+        self.nya_type.as_layout().is_some()
+    }
+
+    /// Whether C passes a scalar or vector as the one LLVM value nya has for it, so no byte moves.
+    fn is_same_llvm_value(&self) -> bool {
+        let [part] = self.parts else { return false };
+        !self.is_aggregate()
+            && part.offset_bytes == 0
+            && part.count == 0
+            && part_type(part) == value_type(self.nya_type)
+    }
+
+    /// Whether C can read an aggregate where nya holds it. A copy is needed where C may write to the bytes, where they
+    /// are aligned too little, and where a register read whole reaches past the last of them.
+    fn is_readable_in_place(&self, layout: &Layout) -> bool {
+        if self.is_passed_by_address() {
+            // `byval`: the call itself copies the bytes.
             return self.passing.is_by_value && self.passing.align_bytes <= layout.align;
         }
         self.parts.iter().all(|part| part_end(part) <= layout.size)
     }
+
+    fn size_align(&self) -> Result<(u64, u32), NativeError> {
+        self.function.size_align(self.nya_type).ok_or_else(|| invalid("a C value without a size"))
+    }
 }
 
-/// An address and the alignment known of it.
+/// Memory that holds a value, and its alignment.
 #[derive(Clone, Copy)]
-struct Place {
+struct Memory {
     address: ValueId,
     align: u32,
 }
 
-/// The bytes a part's LLVM value reads or writes, from the value's first byte to the part's last.
+/// The offset after the last byte a part's LLVM value reads or writes.
 fn part_end(part: &Part) -> u64 {
-    let lanes = u64::from(part.lanes.max(1)) * u64::from(part.count.max(1));
-    part.offset_bytes + lanes * u64::from(part.bits / 8)
+    let scalars = u64::from(part.lanes.max(1)) * u64::from(part.count.max(1));
+    part.offset_bytes + scalars * u64::from(part.bits / 8)
 }
 
-/// The alignment a part has in a value aligned by `align`.
-fn part_align(part: &Part, align: u32) -> u32 {
+/// The alignment of a part in a value aligned to `value_align`.
+fn part_align(part: &Part, value_align: u32) -> u32 {
     if part.offset_bytes == 0 {
-        return align;
+        return value_align;
     }
-    align.min(1 << part.offset_bytes.trailing_zeros().min(31))
+    value_align.min(1 << part.offset_bytes.trailing_zeros().min(31))
 }
 
 impl<'part> PartWriter<'part, '_, '_> {
-    /// A `call_c` or `call_c_variadic` by the signature clang classified.
-    pub(super) fn c_call_write(
+    // ----------------------------------------------------------------------------------------------- nya calls C
+
+    /// Writes a `call_c` or `call_c_variadic`; the module's header lists the steps.
+    pub(super) fn call_c_write(
         &mut self,
         body: &Body<'part>,
         index: u32,
         instruction: &Instruction,
     ) -> Result<Option<ValueId>, NativeError> {
-        let [callee, _] = instruction.operands;
         let function = body.function;
-        let ordered = self.ordered;
         let call = function.c_call(instruction).ok_or_else(|| invalid("a C call without arguments"))?;
+        let ordered = self.ordered;
         let signature = ordered.c_signatures.call(body.index, index);
-        let signature = signature.ok_or_else(|| invalid("a C call unclassified"))?;
-        let result = result_crossing(function, instruction.type_word, &signature);
+        let signature = signature.ok_or_else(|| invalid("a C call clang did not classify"))?;
+        let result = CValue::new(function, instruction.type_word, &signature, signature.result);
+        let (callee, _) = body.operand(call.callee)?;
 
-        let mut passed = Vec::with_capacity(signature.prototype.parameters.len());
-        if result.passing.kind == PassingKind::Indirect {
-            passed.push(self.c_slot(&result)?.address);
-        }
+        let mut c_arguments = Vec::with_capacity(signature.prototype.parameters.len());
+        let result_slot = self.result_slot_add(&result)?;
+        c_arguments.extend(result_slot);
         for (argument, passing) in call.arguments.iter().zip(signature.parameters) {
-            let (value, value_type) = body.operand(*argument)?;
-            let crossing = Crossing { function, value_type, passing: *passing, parts: signature.parts(*passing) };
-            self.c_enter(&crossing, value, &mut passed)?;
+            let (value, nya_type) = body.operand(*argument)?;
+            let parameter = CValue::new(function, nya_type, &signature, *passing);
+            self.argument_to_c(&parameter, value, &mut c_arguments)?;
         }
-        let (callee, _) = body.operand(callee)?;
-        let returned = self.writer.call_c(callee, signature.prototype, &passed)?;
-
-        if result.passing.kind == PassingKind::Indirect {
-            return self.c_leave(&result, &passed[..1]);
+        let returned = self.writer.call_c(callee, signature.prototype, &c_arguments)?;
+        match result_slot {
+            Some(slot) => self.value_from_c(&result, &[slot]),
+            None => self.value_from_c(&result, &returned),
         }
-        self.c_leave(&result, &returned)
     }
 
-    // --------------------------------------------------------------------------------------------- one value
-
-    /// A slot for a value and what a register read or written whole reaches past it.
-    fn c_slot(&mut self, crossing: &Crossing<'_>) -> Result<Place, NativeError> {
-        // Only a target whose clang takes a register-sized scalar apart has none here: no target of R-012 does.
-        let slot = crossing.function.c_slot(crossing.value_type);
-        let slot = slot.ok_or_else(|| invalid("a scalar that C does not pass as itself"))?;
-        Ok(Place { address: self.writer.stack_slot(slot.size, slot.align)?, align: slot.align })
+    /// The slot C writes the result to, where it returns the result through memory.
+    fn result_slot_add(&mut self, result: &CValue<'_>) -> Result<Option<ValueId>, NativeError> {
+        if !result.is_passed_by_address() {
+            return Ok(None);
+        }
+        let slot = self.c_slot_add(result)?;
+        Ok(Some(slot.address))
     }
 
-    /// Gives `arguments` the LLVM values that carry `value`, an aggregate its address, to C.
-    fn c_enter(
+    /// Appends the LLVM values that pass `value` to C to `c_arguments`: the value itself, the address of its bytes, or
+    /// one value for each part.
+    fn argument_to_c(
         &mut self,
-        crossing: &Crossing<'_>,
+        parameter: &CValue<'_>,
         value: ValueId,
-        arguments: &mut Vec<ValueId>,
+        c_arguments: &mut Vec<ValueId>,
     ) -> Result<(), NativeError> {
-        if crossing.passing.kind == PassingKind::Ignore {
+        if parameter.passing.kind == PassingKind::Ignore {
             return Ok(());
         }
-        if crossing.is_whole() {
-            arguments.push(value);
+        if parameter.is_same_llvm_value() {
+            c_arguments.push(value);
             return Ok(());
         }
-        let place = self.c_enter_place(crossing, value)?;
-        if crossing.passing.kind == PassingKind::Indirect {
-            arguments.push(place.address);
+        let memory = self.value_in_memory(parameter, value)?;
+        if parameter.is_passed_by_address() {
+            c_arguments.push(memory.address);
             return Ok(());
         }
-        for part in crossing.parts {
-            let address = self.writer.offset_address(place.address, part.offset_bytes)?;
-            let align = part_align(part, place.align);
-            arguments.push(self.writer.load_array(part_type(part), part.count, address, align)?);
+        for part in parameter.parts {
+            let part_address = self.writer.offset_address(memory.address, part.offset_bytes)?;
+            let align = part_align(part, memory.align);
+            c_arguments.push(self.writer.load_array(part_type(part), part.count, part_address, align)?);
         }
         Ok(())
     }
 
-    /// Where C, or the registers it takes, reads `value` from memory.
-    fn c_enter_place(&mut self, crossing: &Crossing<'_>, value: ValueId) -> Result<Place, NativeError> {
-        let Some(layout) = crossing.function.layout(crossing.value_type) else {
-            let slot = self.c_slot(crossing)?;
-            self.place_store(crossing.value_type, value, slot.address, false)?;
+    /// Memory C can read `value` from: the aggregate's own bytes, or a slot the value is written to.
+    fn value_in_memory(&mut self, parameter: &CValue<'_>, value: ValueId) -> Result<Memory, NativeError> {
+        let Some(layout) = parameter.function.layout(parameter.nya_type) else {
+            let slot = self.c_slot_add(parameter)?;
+            self.place_store(parameter.nya_type, value, slot.address, false)?;
             return Ok(slot);
         };
-        if crossing.is_read_in_place(layout) {
-            return Ok(Place { address: value, align: layout.align });
+        if parameter.is_readable_in_place(layout) {
+            return Ok(Memory { address: value, align: layout.align });
         }
-        let slot = self.c_slot(crossing)?;
+        let slot = self.c_slot_add(parameter)?;
         self.memory_copy(slot.address, value, layout.size, layout.align)?;
         Ok(slot)
     }
 
-    /// The value that `carried` brings from C, an aggregate's its address; `None` for `void`.
-    fn c_leave(&mut self, crossing: &Crossing<'_>, carried: &[ValueId]) -> Result<Option<ValueId>, NativeError> {
-        if crossing.value_type.is_void() {
+    /// A stack slot for a C value, large enough for registers that are read or written whole.
+    fn c_slot_add(&mut self, c_value: &CValue<'_>) -> Result<Memory, NativeError> {
+        // A scalar of a register's size has no slot: every target of R-012 passes it as itself.
+        let slot = c_value.function.c_slot(c_value.nya_type);
+        let slot = slot.ok_or_else(|| invalid("a scalar that C does not pass as itself"))?;
+        let address = self.writer.stack_slot(slot.size, slot.align)?;
+        Ok(Memory { address, align: slot.align })
+    }
+
+    // ------------------------------------------------------------------------------------- from C to a nya value
+
+    /// The nya value of what C passed or returned, an aggregate as the address of its bytes; `None` for `void`.
+    fn value_from_c(&mut self, c_value: &CValue<'_>, llvm_values: &[ValueId]) -> Result<Option<ValueId>, NativeError> {
+        if c_value.nya_type.is_void() {
             return Ok(None);
         }
-        if crossing.is_whole() {
-            return Ok(carried.first().copied());
+        if c_value.is_same_llvm_value() {
+            return Ok(llvm_values.first().copied());
         }
-        let address = match crossing.passing.kind {
-            PassingKind::Indirect => self.c_leave_address(crossing, carried)?,
-            PassingKind::Direct | PassingKind::Ignore => self.c_leave_parts(crossing, carried)?,
+        let address = if c_value.is_passed_by_address() {
+            let c_address = *llvm_values.first().ok_or_else(|| invalid("an address C did not pass"))?;
+            self.aligned_address(c_value, c_address)?
+        } else {
+            self.parts_store(c_value, llvm_values)?
         };
-        if crossing.value_type.as_layout().is_some() {
+        if c_value.is_aggregate() {
             return Ok(Some(address));
         }
-        self.place_load(crossing.value_type, address).map(Some)
+        self.place_load(c_value.nya_type, address).map(Some)
     }
 
-    /// The address C gave, or that of a copy where it is aligned by less than nya reads the value by.
-    fn c_leave_address(&mut self, crossing: &Crossing<'_>, carried: &[ValueId]) -> Result<ValueId, NativeError> {
-        let given = *carried.first().ok_or_else(|| invalid("an address C did not pass"))?;
-        let given_align = crossing.passing.align_bytes;
-        let Some(layout) = crossing.function.layout(crossing.value_type) else { return Ok(given) };
-        if layout.align <= given_align {
-            return Ok(given);
+    /// `c_address`, or the address of a copy where C aligns the bytes less than nya's type.
+    fn aligned_address(&mut self, c_value: &CValue<'_>, c_address: ValueId) -> Result<ValueId, NativeError> {
+        let c_align = c_value.passing.align_bytes;
+        let (size, nya_align) = c_value.size_align()?;
+        if nya_align <= c_align {
+            return Ok(c_address);
         }
-        let slot = self.c_slot(crossing)?;
-        self.memory_copy(slot.address, given, layout.size, given_align)?;
+        let slot = self.c_slot_add(c_value)?;
+        self.memory_copy(slot.address, c_address, size, c_align)?;
         Ok(slot.address)
     }
 
-    fn c_leave_parts(&mut self, crossing: &Crossing<'_>, carried: &[ValueId]) -> Result<ValueId, NativeError> {
-        let slot = self.c_slot(crossing)?;
-        for (part, value) in crossing.parts.iter().zip(carried) {
-            let address = self.writer.offset_address(slot.address, part.offset_bytes)?;
-            self.writer.store(*value, address, part_align(part, slot.align))?;
+    /// Stores the LLVM values of a C value's parts, each at its offset, and gives the address of the whole.
+    fn parts_store(&mut self, c_value: &CValue<'_>, llvm_values: &[ValueId]) -> Result<ValueId, NativeError> {
+        let slot = self.c_slot_add(c_value)?;
+        for (part, llvm_value) in c_value.parts.iter().zip(llvm_values) {
+            let part_address = self.writer.offset_address(slot.address, part.offset_bytes)?;
+            self.writer.store(*llvm_value, part_address, part_align(part, slot.align))?;
         }
         Ok(slot.address)
     }
 
-    // ----------------------------------------------------------------------------------- a function C calls
+    // ----------------------------------------------------------------------------------------------- C calls nya
 
-    /// The function C calls the module's function `index` by, R-058: it builds the context, calls the nya function with
-    /// C's arguments and gives its result back.
-    pub(super) fn c_export_write(&mut self, index: u32, function: &'part IrFunction) -> Result<(), NativeError> {
+    /// Writes the C function around the module's function `index`, if C calls that one; the module's header lists the
+    /// steps.
+    pub(super) fn c_wrapper_write(&mut self, index: u32, function: &'part IrFunction) -> Result<(), NativeError> {
         let Some(c_symbol) = function.c_symbol else { return Ok(()) };
         let ordered = self.ordered;
-        let signature = ordered.c_signatures.export(index);
-        let signature = signature.ok_or_else(|| invalid("a function C calls unclassified"))?;
-        let result = result_crossing(function, function.result, &signature);
-        let c_function = self.c_function_declare(c_symbol, Some(signature.prototype))?;
+        let signature = ordered.c_signatures.wrapper(index);
+        let signature = signature.ok_or_else(|| invalid("a function C calls that clang did not classify"))?;
+        let result = CValue::new(function, function.result, &signature, signature.result);
+        let wrapper = self.c_function_declare(c_symbol, Some(signature.prototype))?;
         let nya_function = self.nya_function_declare(function.symbol, &Self::signature(function))?;
 
-        self.writer.body_begin(c_function)?;
+        self.writer.body_begin(wrapper)?;
         // temporary(empty_context): until P5
         let context = self.writer.stack_slot(0, 8)?;
-        let result_address = self.c_export_result_address(&result)?;
-        let mut passed = vec![context];
-        passed.extend(result_address);
-        self.c_export_parameters(function, &signature, &mut passed)?;
-        let returned = self.writer.call(nya_function, &passed)?;
-        self.c_export_return(&result, returned, result_address)
+        let result_address = self.nya_result_address(&result)?;
+        let mut nya_arguments = vec![context];
+        nya_arguments.extend(result_address);
+        self.nya_arguments_read(function, &signature, &mut nya_arguments)?;
+        let returned = self.writer.call(nya_function, &nya_arguments)?;
+        match result_address {
+            Some(address) => self.nya_result_in_memory_return(&result, address),
+            None => self.nya_result_return(&result, returned),
+        }
     }
 
-    /// Where the nya function writes a result it gives by address: C's own place where that is aligned enough.
-    fn c_export_result_address(&mut self, result: &Crossing<'_>) -> Result<Option<ValueId>, NativeError> {
-        if !is_result_addressed(result.value_type) {
+    /// Where the nya function writes a result it returns through memory: the address C passed for it, where that is
+    /// aligned enough, or a slot.
+    fn nya_result_address(&mut self, result: &CValue<'_>) -> Result<Option<ValueId>, NativeError> {
+        if !is_result_addressed(result.nya_type) {
             return Ok(None);
         }
-        let (_, align) = result_size_align(result)?;
-        if result.passing.kind == PassingKind::Indirect && align <= result.passing.align_bytes {
+        if is_written_where_c_reads(result)? {
             return self.writer.parameter(0).map(Some);
         }
-        let slot = self.c_slot(result)?;
+        let slot = self.c_slot_add(result)?;
         Ok(Some(slot.address))
     }
 
-    /// Gives `passed` the nya function's arguments, read from C's parameters.
-    fn c_export_parameters(
+    /// Appends the nya arguments that the wrapper's C parameters hold to `nya_arguments`.
+    fn nya_arguments_read(
         &mut self,
         function: &'part IrFunction,
         signature: &CSignatureView<'part>,
-        passed: &mut Vec<ValueId>,
+        nya_arguments: &mut Vec<ValueId>,
     ) -> Result<(), NativeError> {
-        let mut next = u32::from(signature.result.kind == PassingKind::Indirect);
-        for (parameter, passing) in function.parameters().iter().zip(signature.parameters) {
-            let value_type = Type(*parameter);
-            let crossing = Crossing { function, value_type, passing: *passing, parts: signature.parts(*passing) };
-            let count = if passing.kind == PassingKind::Indirect { 1 } else { crossing.parts.len() as u32 };
-            let mut carried = Vec::with_capacity(count as usize);
-            for index in next..next + count {
-                carried.push(self.writer.parameter(index)?);
+        // The address C passes for the result comes first.
+        let mut next_index = u32::from(signature.result.kind == PassingKind::Indirect);
+        for (type_word, passing) in function.parameters().iter().zip(signature.parameters) {
+            let parameter = CValue::new(function, Type(*type_word), signature, *passing);
+            let count = if parameter.is_passed_by_address() { 1 } else { parameter.parts.len() as u32 };
+            let mut llvm_values = Vec::with_capacity(count as usize);
+            for index in next_index..next_index + count {
+                llvm_values.push(self.writer.parameter(index)?);
             }
-            next += count;
-            let value = self.c_leave(&crossing, &carried)?;
-            let value = value.ok_or_else(|| invalid("a parameter of no value"))?;
-            passed.push(self.prototype_enter(value, value_type)?);
+            next_index += count;
+            let value = self.value_from_c(&parameter, &llvm_values)?;
+            let value = value.ok_or_else(|| invalid("a parameter without a value"))?;
+            nya_arguments.push(self.prototype_enter(value, parameter.nya_type)?);
         }
         Ok(())
     }
 
-    /// Returns to C what the nya function `returned` or wrote to `result_address`.
-    fn c_export_return(
-        &mut self,
-        result: &Crossing<'_>,
-        returned: Option<ValueId>,
-        result_address: Option<ValueId>,
-    ) -> Result<(), NativeError> {
-        if result.passing.kind == PassingKind::Indirect {
-            self.c_result_store(result, returned, result_address)?;
+    /// Returns a result to C that the nya function returned as an LLVM value, or none for `void`.
+    fn nya_result_return(&mut self, result: &CValue<'_>, returned: Option<ValueId>) -> Result<(), NativeError> {
+        let Some(returned) = returned else { return self.writer.return_values(&[]) };
+        let value = self.prototype_leave(returned, result.nya_type)?;
+        if result.is_passed_by_address() {
+            let c_address = self.writer.parameter(0)?;
+            self.writer.store(value, c_address, result.passing.align_bytes)?;
             return self.writer.return_values(&[]);
         }
-        let value = match (returned, result_address) {
-            (Some(returned), _) => Some(self.prototype_leave(returned, result.value_type)?),
-            (None, Some(address)) if result.value_type.as_layout().is_some() => Some(address),
-            (None, Some(address)) => Some(self.place_load(result.value_type, address)?),
-            (None, None) => None,
-        };
-        let mut carried = Vec::new();
-        if let Some(value) = value {
-            self.c_enter(result, value, &mut carried)?;
-        }
-        self.writer.return_values(&carried)
+        self.c_result_return(result, value)
     }
 
-    /// Writes the nya function's result to the place C gave, unless the nya function did.
-    fn c_result_store(
-        &mut self,
-        result: &Crossing<'_>,
-        returned: Option<ValueId>,
-        result_address: Option<ValueId>,
-    ) -> Result<(), NativeError> {
-        let c_place = self.writer.parameter(0)?;
-        let c_align = result.passing.align_bytes;
-        if let Some(returned) = returned {
-            return self.writer.store(returned, c_place, c_align);
+    /// Returns a result to C that the nya function wrote to `address`.
+    fn nya_result_in_memory_return(&mut self, result: &CValue<'_>, address: ValueId) -> Result<(), NativeError> {
+        if result.is_passed_by_address() {
+            if !is_written_where_c_reads(result)? {
+                let c_address = self.writer.parameter(0)?;
+                let (size, _) = result.size_align()?;
+                self.memory_copy(c_address, address, size, result.passing.align_bytes)?;
+            }
+            return self.writer.return_values(&[]);
         }
-        let (size, align) = result_size_align(result)?;
-        if align <= c_align {
-            return Ok(());
-        }
-        let address = result_address.ok_or_else(|| invalid("a result nowhere"))?;
-        self.memory_copy(c_place, address, size, c_align)
+        let value = if result.is_aggregate() { address } else { self.place_load(result.nya_type, address)? };
+        self.c_result_return(result, value)
+    }
+
+    fn c_result_return(&mut self, result: &CValue<'_>, value: ValueId) -> Result<(), NativeError> {
+        let mut llvm_values = Vec::new();
+        self.argument_to_c(result, value, &mut llvm_values)?;
+        self.writer.return_values(&llvm_values)
     }
 }
 
-fn result_crossing<'part>(
-    function: &'part IrFunction,
-    value_type: Type,
-    signature: &CSignatureView<'part>,
-) -> Crossing<'part> {
-    Crossing { function, value_type, passing: signature.result, parts: signature.parts(signature.result) }
-}
-
-fn result_size_align(result: &Crossing<'_>) -> Result<(u64, u32), NativeError> {
-    result.function.size_align(result.value_type).ok_or_else(|| invalid("a result without a size"))
+/// Whether the nya function writes its result straight to the address C passed for it.
+fn is_written_where_c_reads(result: &CValue<'_>) -> Result<bool, NativeError> {
+    let (_, nya_align) = result.size_align()?;
+    Ok(result.is_passed_by_address() && nya_align <= result.passing.align_bytes)
 }

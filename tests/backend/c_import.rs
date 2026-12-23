@@ -145,7 +145,7 @@ fn call_module(argument: impl FnOnce(&mut FunctionBuilder) -> Type, fixed: Optio
 }
 
 fn refusal(module: &Module, triple: &str) -> String {
-    match CSignatureTable::new(module, triple) {
+    match CSignatureTable::classify(module, triple) {
         Ok(_) => panic!("the call is refused on {triple}"),
         Err(error) => error.to_string(),
     }
@@ -167,7 +167,7 @@ fn a_c_call_no_c_declaration_matches_is_refused() {
         let field = Field { offset: 0, field_type: word, align: 0 };
         builder.layout_add_c(8, 8, true, &[field, field])
     };
-    assert!(CSignatureTable::new(&call_module(union, None), linux).is_ok(), "the same bytes as a union");
+    assert!(CSignatureTable::classify(&call_module(union, None), linux).is_ok(), "the same bytes as a union");
 
     let half = |_: &mut FunctionBuilder| Type::class(Class::F16);
     let missing = refusal(&call_module(half, None), "wasm64-unknown-unknown");
@@ -175,7 +175,7 @@ fn a_c_call_no_c_declaration_matches_is_refused() {
     let variadic = refusal(&call_module(half, Some(1)), "aarch64-pc-windows-gnu");
     assert!(variadic.contains("variadic"), "{variadic}");
     for (fixed, triple) in [(None, "aarch64-pc-windows-gnu"), (Some(1), "aarch64-unknown-linux-gnu")] {
-        assert!(CSignatureTable::new(&call_module(half, fixed), triple).is_ok(), "{fixed:?} on {triple}");
+        assert!(CSignatureTable::classify(&call_module(half, fixed), triple).is_ok(), "{fixed:?} on {triple}");
     }
 }
 
@@ -193,12 +193,12 @@ fn equal_signatures_share_one_classification() {
     module.functions.push(second);
     let instruction = module.functions[0].instructions.iter().position(|found| found.opcode.name() == "call_c");
     let instruction = instruction.expect("the call") as u32;
-    let table = CSignatureTable::new(&module, "x86_64-unknown-linux-gnu").expect("a classification");
+    let table = CSignatureTable::classify(&module, "x86_64-unknown-linux-gnu").expect("a classification");
     let [first, second] = [0, 1].map(|function| table.call(function, instruction).expect("a signature"));
     assert!(std::ptr::eq(first.prototype, second.prototype));
     assert_eq!(first.prototype.parameters.len(), 2, "an integer and a float register");
-    assert!(table.export(0).is_none() && table.call(0, 0).is_none());
+    assert!(table.wrapper(0).is_none() && table.call(0, 0).is_none());
 
     module.functions.clear();
-    assert!(CSignatureTable::new(&module, "no target").is_ok(), "clang is not asked");
+    assert!(CSignatureTable::classify(&module, "no target").is_ok(), "clang is not asked");
 }

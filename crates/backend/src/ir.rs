@@ -695,38 +695,39 @@ impl IrFunction {
         }
     }
 
-    /// The arguments of a `call_c` or a `call_c_variadic`, `None` for a record outside `extra`.
+    /// The parts of a `call_c` or a `call_c_variadic`, `None` for a record outside `extra`.
     pub fn c_call(&self, instruction: &Instruction) -> Option<CCall<'_>> {
-        let [_, record] = instruction.operands;
+        let [callee, record] = instruction.operands;
         match instruction.opcode {
-            Opcode::CallC => Some(CCall { fixed: None, arguments: self.list(record)? }),
+            Opcode::CallC => Some(CCall { callee, fixed: None, arguments: self.list(record)? }),
             Opcode::CallCVariadic => {
                 let fixed = *self.words(record, 1)?.first()?;
-                Some(CCall { fixed: Some(fixed), arguments: self.list(record.checked_add(1)?)? })
+                Some(CCall { callee, fixed: Some(fixed), arguments: self.list(record.checked_add(1)?)? })
             }
             _ => None,
         }
     }
 
-    /// The size and alignment of the slot a value crossing to or from C may take: an aggregate's, a vector's and a
+    /// The size and alignment of the slot a C argument or result may take: an aggregate's, a vector's and a
     /// 128-bit integer's, none for another scalar, which crosses as itself on every target.
-    pub fn c_slot(&self, crossing: Type) -> Option<CSlot> {
-        if crossing.as_class().is_some_and(|class| class.bits() <= 64) {
+    pub fn c_slot(&self, c_type: Type) -> Option<CSlot> {
+        if c_type.as_class().is_some_and(|class| class.bits() <= 64) {
             return None;
         }
-        let (size, align) = self.size_align(crossing)?;
+        let (size, align) = self.size_align(c_type)?;
         Some(CSlot { size: size.next_multiple_of(u64::from(C_SLOT_ALIGN)), align: align.max(C_SLOT_ALIGN) })
     }
 
     /// The slots of a C call's arguments and result, the most any target takes.
     fn c_call_slots(&self, call: CCall<'_>, result: Type) -> impl Iterator<Item = CSlot> {
         let arguments = call.arguments.iter().filter_map(|argument| self.value_type(Value(*argument)));
-        arguments.chain([result]).filter_map(|crossing| self.c_slot(crossing))
+        arguments.chain([result]).filter_map(|c_type| self.c_slot(c_type))
     }
 
     /// The bytes of the stack slots codegen gives the function: each `local`, the aggregate a `load`, a call or a
     /// flagged row gives, a call's vector and the copy of each aggregate a call passes and is not given; `u64::MAX` for
-    /// more than a `u64` counts. A `tail_call` may take fewer.
+    /// more than a `u64` counts. A `tail_call` may take fewer. The wrapper C calls the function through has a frame of
+    /// its own, which is not counted here.
     pub fn frame_bytes(&self) -> u64 {
         let given = self.aggregates_given();
         let is_given =
@@ -778,9 +779,11 @@ pub struct CSlot {
     pub align: u32,
 }
 
-/// A C call's arguments, of a variadic one with how many are its function's own parameters.
+/// The operands of a C call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CCall<'function> {
+    pub callee: u32,
+    /// Of a variadic function's call, how many arguments its own parameters take.
     pub fixed: Option<u32>,
     pub arguments: &'function [u32],
 }
@@ -1662,7 +1665,7 @@ impl<'module> FunctionVerifier<'module> {
         if function.blocks.is_empty() {
             return Err(self.error(None, "a function has an entry block"));
         }
-        if function.c_symbol.is_some() && !self.is_c_signature() {
+        if function.c_symbol.is_some() && !self.is_callable_from_c() {
             let rule = "a function C calls takes and returns scalars other than b1, vectors of numbers and aggregates";
             return Err(self.error(None, rule));
         }
@@ -1724,7 +1727,7 @@ impl<'module> FunctionVerifier<'module> {
 
     /// Whether C takes a value of a type and gives one: a scalar other than `b1`, a vector of numbers or an aggregate,
     /// what clang makes of which code generation asks it, R-303.
-    fn crosses_c(&self, value_type: Type) -> bool {
+    fn is_passable_to_c(&self, value_type: Type) -> bool {
         match value_type.as_lanes() {
             Some((class, 1)) => !matches!(class, Class::Void | Class::B1),
             Some((class, _)) => !class.is_boolean() && class != Class::Pointer,
@@ -1733,9 +1736,9 @@ impl<'module> FunctionVerifier<'module> {
     }
 
     /// Whether C can call the function by its types.
-    fn is_c_signature(&self) -> bool {
-        let is_result = self.function.result.is_void() || self.crosses_c(self.function.result);
-        is_result && self.function.parameters().iter().all(|parameter| self.crosses_c(Type(*parameter)))
+    fn is_callable_from_c(&self) -> bool {
+        let is_result = self.function.result.is_void() || self.is_passable_to_c(self.function.result);
+        is_result && self.function.parameters().iter().all(|parameter| self.is_passable_to_c(Type(*parameter)))
     }
 
     /// A `call_c` or `call_c_variadic` of `block`: a callee C gave, values C takes, and after a variadic function's own
@@ -1747,7 +1750,7 @@ impl<'module> FunctionVerifier<'module> {
         if self.operand_class(index, block, callee)? != Class::Pointer {
             return fail("the callee is a c_fn value, a ptr");
         }
-        if !result.is_void() && !self.crosses_c(result) {
+        if !result.is_void() && !self.is_passable_to_c(result) {
             return fail("a C call returns void, a scalar other than b1, a vector of numbers or an aggregate");
         }
         let call = self.function.c_call(instruction);
@@ -1758,7 +1761,7 @@ impl<'module> FunctionVerifier<'module> {
         }
         for (position, argument) in call.arguments.iter().enumerate() {
             let argument_type = self.operand(index, block, *argument)?;
-            if !self.crosses_c(argument_type) {
+            if !self.is_passable_to_c(argument_type) {
                 return fail("a C argument is a scalar other than b1, a vector of numbers or an aggregate");
             }
             if position >= own && argument_type.as_class().is_some_and(is_c_promoted) {

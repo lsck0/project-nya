@@ -275,7 +275,7 @@ struct ImportSignature<Signature> {
 /// The import signatures of one kind of function by its symbol's bytes.
 type ImportSignatures<Signature> = BTreeMap<Box<[u8]>, ImportSignature<Signature>>;
 
-fn import_note<Signature>(
+fn import_signature_record<Signature>(
     signatures: &mut ImportSignatures<Signature>,
     name: &[u8],
     signature: Signature,
@@ -325,7 +325,7 @@ fn import_signatures(module: &Module, order: &[u32]) -> ImportSignatures<Signatu
             let arguments = function.list(arguments).unwrap_or_default();
             let types = arguments.iter().filter_map(|argument| function.value_type(Value(*argument)));
             let signature = nya_signature(instruction.type_word, types);
-            import_note(&mut signatures, name, signature, PartialEq::eq);
+            import_signature_record(&mut signatures, name, signature, PartialEq::eq);
         }
     }
     signatures
@@ -343,14 +343,14 @@ fn c_import_prototypes(module: &Module, order: &[u32], c_signatures: &CSignature
             }
             let Some(name) = c_callee_name(module, function, instruction) else { continue };
             let Some(signature) = c_signatures.call(*function_index, index) else { continue };
-            import_note(&mut prototypes, name, signature.prototype.clone(), CPrototype::has_same_type);
+            import_signature_record(&mut prototypes, name, signature.prototype.clone(), CPrototype::has_same_type);
         }
     }
     for (index, function) in (0..).zip(&module.functions) {
         let Some(symbol) = function.c_symbol.and_then(|symbol| module.symbols.get(symbol)) else { continue };
-        let Some(signature) = c_signatures.export(index) else { continue };
-        let defined = ImportSignature { signature: signature.prototype.clone(), agreed: true };
-        prototypes.insert(module.symbols.symbol_bytes(symbol).into(), defined);
+        let Some(signature) = c_signatures.wrapper(index) else { continue };
+        let name = module.symbols.symbol_bytes(symbol);
+        prototypes.insert(name.into(), ImportSignature { signature: signature.prototype.clone(), agreed: true });
     }
     prototypes
 }
@@ -382,9 +382,8 @@ impl OrderedModule {
         module_verify(&module).map_err(CodegenError::Invalid)?;
         let mut order: Vec<u32> = (0..module.functions.len() as u32).collect();
         order.sort_unstable_by(|left, right| module.function_name(*left).cmp(module.function_name(*right)));
-        let c_signatures = CSignatureTable::new(&module, &target.triple).map_err(|error| CodegenError::Native {
-            module: module.name.clone(),
-            error: NativeError { message: error.to_string() },
+        let c_signatures = CSignatureTable::classify(&module, &target.triple).map_err(|error| {
+            CodegenError::Native { module: module.name.clone(), error: NativeError { message: error.to_string() } }
         })?;
         let import_signatures = import_signatures(&module, &order);
         let c_prototypes = c_import_prototypes(&module, &order, &c_signatures);
@@ -810,7 +809,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         for index in part.functions() {
             let function = self.function_at(*index)?;
             self.function_write(*index, function)?;
-            self.c_export_write(*index, function)?;
+            self.c_wrapper_write(*index, function)?;
         }
         for (class, function) in std::mem::take(&mut self.multiply_adds) {
             number::float_multiply_add_define(self.writer, function, class)?;
@@ -1660,7 +1659,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 }
                 loaded
             }
-            Opcode::CallC | Opcode::CallCVariadic => return self.c_call_write(body, index, instruction),
+            Opcode::CallC | Opcode::CallCVariadic => return self.call_c_write(body, index, instruction),
             Opcode::Return => {
                 let returned = if first == Value::NONE.0 { None } else { Some(operand(first)?) };
                 match (returned, body.result_address) {

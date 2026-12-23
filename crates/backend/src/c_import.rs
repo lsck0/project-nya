@@ -1,11 +1,19 @@
-//! The C signatures of a module, R-303: every C call's and every function's that C calls, each distinct one described
-//! to clang once, over the IR's own layouts, and clang's classification of it as the LLVM prototype it stands for. No
-//! rule of any ABI is here. `codegen_llvm/c_call.rs` moves the values by what this answers.
+//! How C passes the values of a module, R-303. The module's nya IR goes in, and out comes a `CSignatureTable`: for
+//! every C call, and for every nya function that C calls, how clang passes its parameters and its result, and the LLVM
+//! prototype that follows. No rule of any ABI is here. `CSignatureTable::classify` takes these steps:
+//!
+//! 1. `signatures_describe` describes each distinct signature to clang, over the IR's own layouts.
+//! 2. `CSignatures::classify` has clang decide how each value is passed on the target.
+//! 3. `llvm_prototype` turns each decision into the LLVM prototype of the C function.
+//! 4. `variadic_half_check` refuses the one call that LLVM cannot compile.
+//!
+//! `codegen_llvm/c_call.rs` then writes the calls.
 
 use std::collections::BTreeMap;
 
 use nya_native::c_abi::{
-    CCalls, CField, CSignature, CSignatures, CType, CTypeKind, NONE, Part, PartExtension, PartKind, Passing, PassingKind,
+    CCalls, CField, CSignature, CSignatures, CType, CTypeKind, NONE, Part, PartExtension, PartKind, Passing,
+    PassingKind,
 };
 use nya_native::{CParameter, CParameterRole, CPrototype, Extension, Lane, NativeError, ValueType};
 
@@ -33,8 +41,8 @@ struct CallSite {
     signature: u32,
 }
 
-/// A function C calls by its place in the module, and its row of the signatures.
-struct Export {
+/// A nya function that C calls through a wrapper, by its place in the module, and its row of the signatures.
+struct Wrapper {
     function: u32,
     signature: u32,
 }
@@ -47,39 +55,31 @@ pub struct CSignatureTable {
     /// In the order of the module's functions and their instructions.
     call_sites: Vec<CallSite>,
     /// In the order of the module's functions.
-    exports: Vec<Export>,
+    wrappers: Vec<Wrapper>,
+}
+
+/// A module's signatures as clang's tables hold them, and what in the module uses each.
+struct DescribedSignatures {
+    tables: CSignatures,
+    call_sites: Vec<CallSite>,
+    wrappers: Vec<Wrapper>,
 }
 
 impl CSignatureTable {
-    pub fn new(module: &Module, triple: &str) -> Result<Self, NativeError> {
-        let mut describer = Describer::default();
-        let mut call_sites = Vec::new();
-        let mut exports = Vec::new();
-        for (function_index, function) in (0..).zip(&module.functions) {
-            describer.layouts.clear();
-            if function.c_symbol.is_some() {
-                let signature = describer.export_add(function)?;
-                exports.push(Export { function: function_index, signature });
-            }
-            for (instruction_index, instruction) in (0..).zip(&function.instructions) {
-                if matches!(instruction.opcode, Opcode::CallC | Opcode::CallCVariadic) {
-                    let signature = describer.call_add(function, instruction)?;
-                    call_sites.push(CallSite { function: function_index, instruction: instruction_index, signature });
-                }
-            }
-        }
-
-        let tables = describer.tables;
+    /// Classifies the C signatures of `module` for the target `triple`; the file's header lists the steps.
+    pub fn classify(module: &Module, triple: &str) -> Result<Self, NativeError> {
+        let described = signatures_describe(module)?;
+        let tables = &described.tables;
         if tables.signatures.is_empty() {
             return Ok(Self::default());
         }
         let calls = tables.classify(triple)?;
         let mut prototypes = Vec::with_capacity(tables.signatures.len());
         for index in 0..tables.signatures.len() {
-            prototypes.push(prototype(&tables, &calls, index)?);
+            prototypes.push(llvm_prototype(tables, &calls, index)?);
         }
         variadic_half_check(triple, &prototypes)?;
-        Ok(Self { calls, prototypes, call_sites, exports })
+        Ok(Self { calls, prototypes, call_sites: described.call_sites, wrappers: described.wrappers })
     }
 
     fn view(&self, signature: u32) -> Option<CSignatureView<'_>> {
@@ -99,31 +99,38 @@ impl CSignatureTable {
         self.view(self.call_sites[found].signature)
     }
 
-    /// The signature C calls the module's function `function` by.
-    pub fn export(&self, function: u32) -> Option<CSignatureView<'_>> {
-        let found = self.exports.binary_search_by_key(&function, |export| export.function).ok()?;
-        self.view(self.exports[found].signature)
+    /// The signature of the wrapper C calls the module's function `function` through.
+    pub fn wrapper(&self, function: u32) -> Option<CSignatureView<'_>> {
+        let found = self.wrappers.binary_search_by_key(&function, |wrapper| wrapper.function).ok()?;
+        self.view(self.wrappers[found].signature)
     }
 }
 
-fn refused(reason: &str) -> NativeError {
+fn c_abi_error(reason: &str) -> NativeError {
     NativeError { message: reason.to_owned() }
 }
 
-/// LLVM 23.1.7 ends the process on a variadic call with an `f16` on `aarch64-windows`, in clang's own output too.
-fn variadic_half_check(triple: &str, prototypes: &[CPrototype]) -> Result<(), NativeError> {
-    if !(triple.starts_with("aarch64") && triple.contains("windows")) {
-        return Ok(());
-    }
-    let half = ValueType::Float(Class::F16.bits());
-    let takes_half = |call: &CPrototype| call.parameters.iter().any(|parameter| parameter.value_type == half);
-    if prototypes.iter().any(|call| call.fixed.is_some() && takes_half(call)) {
-        return Err(refused("LLVM passes no `f16` to a variadic C function on aarch64-windows"));
-    }
-    Ok(())
-}
+// ------------------------------------------------------------------------------------------- the signatures for clang
 
-// -------------------------------------------------------------------------------------------------- the IR for clang
+fn signatures_describe(module: &Module) -> Result<DescribedSignatures, NativeError> {
+    let mut describer = Describer::default();
+    let mut call_sites = Vec::new();
+    let mut wrappers = Vec::new();
+    for (function_index, function) in (0..).zip(&module.functions) {
+        describer.layouts.clear();
+        if function.c_symbol.is_some() {
+            let signature = describer.function_describe(function)?;
+            wrappers.push(Wrapper { function: function_index, signature });
+        }
+        for (instruction_index, instruction) in (0..).zip(&function.instructions) {
+            if matches!(instruction.opcode, Opcode::CallC | Opcode::CallCVariadic) {
+                let signature = describer.call_describe(function, instruction)?;
+                call_sites.push(CallSite { function: function_index, instruction: instruction_index, signature });
+            }
+        }
+    }
+    Ok(DescribedSignatures { tables: describer.tables, call_sites, wrappers })
+}
 
 /// A type's row before its fields have a place in the table, by which equal types share one.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,7 +157,7 @@ struct Describer {
 }
 
 impl Describer {
-    fn export_add(&mut self, function: &IrFunction) -> Result<u32, NativeError> {
+    fn function_describe(&mut self, function: &IrFunction) -> Result<u32, NativeError> {
         let mut parameters = Vec::with_capacity(function.parameters().len());
         for parameter in function.parameters() {
             parameters.push(self.type_add(function, Type(*parameter))?);
@@ -159,12 +166,12 @@ impl Describer {
         Ok(self.signature_add(SignatureKey { result, parameters, fixed_count: NONE }))
     }
 
-    fn call_add(&mut self, function: &IrFunction, instruction: &Instruction) -> Result<u32, NativeError> {
-        let call = function.c_call(instruction).ok_or_else(|| refused("a C call without arguments"))?;
+    fn call_describe(&mut self, function: &IrFunction, instruction: &Instruction) -> Result<u32, NativeError> {
+        let call = function.c_call(instruction).ok_or_else(|| c_abi_error("a C call without arguments"))?;
         let mut parameters = Vec::with_capacity(call.arguments.len());
         for argument in call.arguments {
             let argument_type = function.value_type(Value(*argument));
-            let argument_type = argument_type.ok_or_else(|| refused("a C argument without a type"))?;
+            let argument_type = argument_type.ok_or_else(|| c_abi_error("a C argument without a type"))?;
             parameters.push(self.type_add(function, argument_type)?);
         }
         let result = self.type_add(function, instruction.type_word)?;
@@ -188,12 +195,12 @@ impl Describer {
     }
 
     /// The row of a type without fields, `row` as it stands.
-    fn fieldless_add(&mut self, row: CType) -> u32 {
-        self.row_add(TypeKey { row, fields: Vec::new() })
+    fn type_without_fields_add(&mut self, row: CType) -> u32 {
+        self.type_row_add(TypeKey { row, fields: Vec::new() })
     }
 
     /// The row of `key`, a record's `first` naming its fields once they have a place.
-    fn row_add(&mut self, key: TypeKey) -> u32 {
+    fn type_row_add(&mut self, key: TypeKey) -> u32 {
         if let Some(known) = self.types.get(&key) {
             return *known;
         }
@@ -210,30 +217,30 @@ impl Describer {
 
     fn type_add(&mut self, function: &IrFunction, value_type: Type) -> Result<u32, NativeError> {
         if let Some(class) = value_type.as_class() {
-            return Ok(self.fieldless_add(scalar_row(class)?));
+            return Ok(self.type_without_fields_add(scalar_row(class)?));
         }
         if value_type.as_layout().is_some() {
-            return self.layout_add(function, value_type);
+            return self.aggregate_add(function, value_type);
         }
         self.vector_add(function, value_type)
     }
 
     fn vector_add(&mut self, function: &IrFunction, vector: Type) -> Result<u32, NativeError> {
-        let (class, count) = vector.as_lanes().ok_or_else(|| refused("a type that is none of the IR's"))?;
+        let (class, count) = vector.as_lanes().ok_or_else(|| c_abi_error("a type that is none of the IR's"))?;
         let (size_bytes, align_bytes) =
-            function.size_align(vector).ok_or_else(|| refused("a vector without a size"))?;
-        let lane = self.fieldless_add(scalar_row(class)?);
-        Ok(self.fieldless_add(CType { kind: CTypeKind::Vector, align_bytes, size_bytes, first: lane, count }))
+            function.size_align(vector).ok_or_else(|| c_abi_error("a vector without a size"))?;
+        let lane = self.type_without_fields_add(scalar_row(class)?);
+        Ok(self.type_without_fields_add(CType { kind: CTypeKind::Vector, align_bytes, size_bytes, first: lane, count }))
     }
 
-    fn layout_add(&mut self, function: &IrFunction, aggregate: Type) -> Result<u32, NativeError> {
-        let unknown = || refused("a layout its function does not hold");
+    fn aggregate_add(&mut self, function: &IrFunction, aggregate: Type) -> Result<u32, NativeError> {
+        let unknown = || c_abi_error("a layout its function does not hold");
         let index = aggregate.as_layout().ok_or_else(unknown)?;
         if let Some(known) = self.layouts.get(&index) {
             return Ok(*known);
         }
         let layout = function.layout(aggregate).ok_or_else(unknown)?;
-        let fields = self.fields_of(function, aggregate, layout)?;
+        let fields = self.fields_describe(function, aggregate, layout)?;
         // Clang lays out an empty record its own way, so one of any size is held against that and refused there.
         let row = CType {
             kind: if layout.is_union { CTypeKind::Union } else { CTypeKind::Record },
@@ -242,28 +249,33 @@ impl Describer {
             first: 0,
             count: fields.len() as u32,
         };
-        let row = self.row_add(TypeKey { row, fields });
+        let row = self.type_row_add(TypeKey { row, fields });
         self.layouts.insert(index, row);
         Ok(row)
     }
 
     /// The fields C declares for a layout: C passes no array by itself, so one becomes the one field of a struct.
-    fn fields_of(&mut self, function: &IrFunction, aggregate: Type, layout: &Layout) -> Result<Vec<CField>, NativeError> {
-        if array_of(function, layout).is_some() {
-            return Ok(vec![self.field(function, 0, aggregate, 0)?]);
+    fn fields_describe(
+        &mut self,
+        function: &IrFunction,
+        aggregate: Type,
+        layout: &Layout,
+    ) -> Result<Vec<CField>, NativeError> {
+        if array_layout(function, layout).is_some() {
+            return Ok(vec![self.field_describe(function, 0, aggregate, 0)?]);
         }
         let mut fields = Vec::with_capacity(layout.field_count as usize);
         for index in 0..layout.field_count {
-            let field = function.field(layout, index).ok_or_else(|| refused("a field outside its function"))?;
+            let field = function.field(layout, index).ok_or_else(|| c_abi_error("a field outside its function"))?;
             if !field.field_type.is_void() {
-                fields.push(self.field(function, field.offset, field.field_type, field.align)?);
+                fields.push(self.field_describe(function, field.offset, field.field_type, field.align)?);
             }
         }
         Ok(fields)
     }
 
     /// A field at `offset`, an array of any depth as C's `count` of its innermost elements.
-    fn field(
+    fn field_describe(
         &mut self,
         function: &IrFunction,
         offset: u64,
@@ -272,13 +284,13 @@ impl Describer {
     ) -> Result<CField, NativeError> {
         let mut element = field_type;
         let mut count = 0_u32;
-        while let Some(array) = function.layout(element).and_then(|layout| array_of(function, layout)) {
+        while let Some(array) = function.layout(element).and_then(|layout| array_layout(function, layout)) {
             let length = u32::try_from(array.length).ok();
             let elements = length.and_then(|length| length.checked_mul(count.max(1)));
-            count = elements.ok_or_else(|| refused("an array of more elements than a u32 counts"))?;
+            count = elements.ok_or_else(|| c_abi_error("an array of more elements than a u32 counts"))?;
             element = array.element;
         }
-        let offset_bits = offset.checked_mul(8).ok_or_else(|| refused("a field past the last bit a u64 counts"))?;
+        let offset_bits = offset.checked_mul(8).ok_or_else(|| c_abi_error("a field past the last bit a u64 counts"))?;
         let type_id = self.type_add(function, element)?;
         Ok(CField { offset_bits, type_id, count, bits: NONE, align_bytes })
     }
@@ -292,7 +304,7 @@ fn scalar_row(class: Class) -> Result<CType, NativeError> {
         _ if class.is_float() => CTypeKind::Float,
         _ if class.is_integer() && class.is_signed() => CTypeKind::Signed,
         _ if class.is_integer() => CTypeKind::Unsigned,
-        _ => return Err(refused("a value of a class C has no type for")),
+        _ => return Err(c_abi_error("a value of a class C has no type for")),
     };
     let size = if class == Class::Void { 0 } else { class.bytes() };
     Ok(CType { kind, align_bytes: size, size_bytes: size.into(), first: 0, count: 0 })
@@ -305,7 +317,7 @@ struct ArrayLayout {
 
 /// What a layout that is an array holds: one field at 0, aligned as the layout and repeated to its size, which no
 /// struct of the one field is.
-fn array_of(function: &IrFunction, layout: &Layout) -> Option<ArrayLayout> {
+fn array_layout(function: &IrFunction, layout: &Layout) -> Option<ArrayLayout> {
     if layout.is_union || layout.field_count != 1 {
         return None;
     }
@@ -318,7 +330,7 @@ fn array_of(function: &IrFunction, layout: &Layout) -> Option<ArrayLayout> {
     Some(ArrayLayout { element: field.field_type, length: layout.size / size })
 }
 
-// ----------------------------------------------------------------------------------------------- clang's answer for LLVM
+// ------------------------------------------------------------------------------------------------ the LLVM prototypes
 
 /// The LLVM type of a part, an array's of one element.
 pub fn part_type(part: &Part) -> ValueType {
@@ -347,8 +359,8 @@ fn address_parameter(role: CParameterRole) -> CParameter {
 }
 
 /// The LLVM prototype of the classified signature `index`: the address of a result written to memory first.
-fn prototype(tables: &CSignatures, calls: &CCalls, index: usize) -> Result<CPrototype, NativeError> {
-    let signature = tables.signatures.get(index).ok_or_else(|| refused("a signature out of range"))?;
+fn llvm_prototype(tables: &CSignatures, calls: &CCalls, index: usize) -> Result<CPrototype, NativeError> {
+    let signature = tables.signatures.get(index).ok_or_else(|| c_abi_error("a signature out of range"))?;
     let result = calls.result(index);
     let result_parts = calls.parts(result);
     let mut prototype = CPrototype {
@@ -358,7 +370,7 @@ fn prototype(tables: &CSignatures, calls: &CCalls, index: usize) -> Result<CProt
         result_extension: result_parts.first().map_or(Extension::None, part_extension),
     };
     if result.kind == PassingKind::Indirect {
-        let size = size_of_row(tables, signature.result)?;
+        let size = type_size(tables, signature.result)?;
         prototype.parameters.push(address_parameter(CParameterRole::ResultAddress { size, align: result.align_bytes }));
     }
     let types = tables.parameters.iter().skip(signature.parameters_start as usize);
@@ -366,7 +378,7 @@ fn prototype(tables: &CSignatures, calls: &CCalls, index: usize) -> Result<CProt
         if position == signature.fixed_count {
             prototype.fixed = Some(prototype.parameters.len() as u32);
         }
-        parameter_add(&mut prototype.parameters, calls, *passing, size_of_row(tables, *type_id)?);
+        llvm_parameters_add(&mut prototype.parameters, calls, *passing, type_size(tables, *type_id)?);
     }
     if signature.fixed_count == signature.parameters_count {
         prototype.fixed = Some(prototype.parameters.len() as u32);
@@ -374,13 +386,13 @@ fn prototype(tables: &CSignatures, calls: &CCalls, index: usize) -> Result<CProt
     Ok(prototype)
 }
 
-fn size_of_row(tables: &CSignatures, type_id: u32) -> Result<u64, NativeError> {
-    let row = tables.types.get(type_id as usize).ok_or_else(|| refused("a signature of no type"))?;
+fn type_size(tables: &CSignatures, type_id: u32) -> Result<u64, NativeError> {
+    let row = tables.types.get(type_id as usize).ok_or_else(|| c_abi_error("a signature of no type"))?;
     Ok(row.size_bytes)
 }
 
 /// Adds the LLVM parameters that carry one C parameter of `size` bytes.
-fn parameter_add(parameters: &mut Vec<CParameter>, calls: &CCalls, passing: Passing, size: u64) {
+fn llvm_parameters_add(parameters: &mut Vec<CParameter>, calls: &CCalls, passing: Passing, size: u64) {
     match passing.kind {
         PassingKind::Ignore => {}
         PassingKind::Direct => {
@@ -397,4 +409,19 @@ fn parameter_add(parameters: &mut Vec<CParameter>, calls: &CCalls, passing: Pass
         }
         PassingKind::Indirect => parameters.push(address_parameter(CParameterRole::Value(Extension::None))),
     }
+}
+
+// ------------------------------------------------------------------------------------------------ what LLVM cannot compile
+
+/// LLVM 23.1.7 ends the process on a variadic call with an `f16` on `aarch64-windows`, in clang's own output too.
+fn variadic_half_check(triple: &str, prototypes: &[CPrototype]) -> Result<(), NativeError> {
+    if !(triple.starts_with("aarch64") && triple.contains("windows")) {
+        return Ok(());
+    }
+    let half = ValueType::Float(Class::F16.bits());
+    let takes_half = |call: &CPrototype| call.parameters.iter().any(|parameter| parameter.value_type == half);
+    if prototypes.iter().any(|call| call.fixed.is_some() && takes_half(call)) {
+        return Err(c_abi_error("LLVM passes no `f16` to a variadic C function on aarch64-windows"));
+    }
+    Ok(())
 }
