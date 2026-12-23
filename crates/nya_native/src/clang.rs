@@ -38,14 +38,8 @@ pub struct Symbol {
     pub offset: u32,
     /// Grows in include order over all files.
     pub order: u32,
-    bound: u32,
-}
-
-impl Symbol {
     /// Whether it is declared under the include root.
-    pub fn is_bound(self) -> bool {
-        self.bound != 0
-    }
+    pub is_bound: bool,
 }
 
 #[repr(u8)]
@@ -149,37 +143,15 @@ pub struct Record {
     pub align_bytes: u64,
     pub fields_start: u32,
     pub fields_count: u32,
-    union: u8,
-    complete: u8,
-    irregular: u8,
-    anonymous: u8,
-    transparent: u32,
-}
-
-impl Record {
-    /// Whether C passes it by value as its first field, a `transparent_union`.
-    pub fn is_transparent(&self) -> bool {
-        self.transparent != 0
-    }
-
-    pub fn is_union(&self) -> bool {
-        self.union != 0
-    }
-
+    pub is_union: bool,
     /// Whether the header gives its fields.
-    pub fn is_complete(&self) -> bool {
-        self.complete != 0
-    }
-
+    pub is_complete: bool,
     /// Whether an attribute or a zero-width bit-field moves a field from where C's own rules put it.
-    pub fn is_irregular(&self) -> bool {
-        self.irregular != 0
-    }
-
+    pub is_irregular: bool,
     /// Whether neither a tag nor a typedef names it.
-    pub fn is_anonymous(&self) -> bool {
-        self.anonymous != 0
-    }
+    pub is_anonymous: bool,
+    /// Whether C passes it by value as its first field, a `transparent_union`.
+    pub is_transparent: bool,
 }
 
 #[repr(C)]
@@ -198,13 +170,7 @@ pub struct Enum {
     pub integer: u32,
     pub enumerators_start: u32,
     pub enumerators_count: u32,
-    anonymous: u32,
-}
-
-impl Enum {
-    pub fn is_anonymous(&self) -> bool {
-        self.anonymous != 0
-    }
+    pub is_anonymous: bool,
 }
 
 #[repr(C)]
@@ -235,27 +201,12 @@ pub struct Function {
     /// The first of its rows of `Header::parameters`.
     pub parameters_start: u32,
     pub parameters_count: u32,
-    variable: u8,
-    local: u8,
-    constant: u8,
-    padding: u8,
-}
-
-impl Function {
     /// Whether it is a variable, not a function.
-    pub fn is_variable(&self) -> bool {
-        self.variable != 0
-    }
-
+    pub is_variable: bool,
     /// Whether the header holds its body or it has internal linkage, so no library exports it.
-    pub fn is_local(&self) -> bool {
-        self.local != 0
-    }
-
+    pub is_local: bool,
     /// Whether it is a variable C never writes.
-    pub fn is_constant(&self) -> bool {
-        self.constant != 0
-    }
+    pub is_constant: bool,
 }
 
 #[repr(u32)]
@@ -358,19 +309,18 @@ impl ForeignText {
     }
 }
 
+/// A table a shim gives, its pointer null or dangling when it is empty.
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct Slice {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Slice {
     start: *const c_void,
     count: usize,
 }
 
 impl Slice {
-    const EMPTY: Self = Self { start: std::ptr::null(), count: 0 };
-
     /// # Safety
-    /// The slice is one the shim filled with rows of `Row`'s C twin, and its header is not yet freed.
-    unsafe fn copy<Row: Copy>(self) -> Vec<Row> {
+    /// The slice is one a shim filled with rows of `Row`'s C twin, and what the shim returned is not yet freed.
+    pub(crate) unsafe fn copy<Row: Copy>(self) -> Vec<Row> {
         if self.count == 0 {
             return Vec::new();
         }
@@ -380,6 +330,7 @@ impl Slice {
 }
 
 #[repr(C)]
+#[derive(Default)]
 struct Tables {
     text: Slice,
     files: Slice,
@@ -394,24 +345,6 @@ struct Tables {
     parameters: Slice,
     macros: Slice,
     findings: Slice,
-}
-
-impl Tables {
-    const EMPTY: Self = Self {
-        text: Slice::EMPTY,
-        files: Slice::EMPTY,
-        types: Slice::EMPTY,
-        type_lists: Slice::EMPTY,
-        records: Slice::EMPTY,
-        fields: Slice::EMPTY,
-        enums: Slice::EMPTY,
-        enumerators: Slice::EMPTY,
-        aliases: Slice::EMPTY,
-        functions: Slice::EMPTY,
-        parameters: Slice::EMPTY,
-        macros: Slice::EMPTY,
-        findings: Slice::EMPTY,
-    };
 }
 
 #[repr(C)]
@@ -483,7 +416,7 @@ pub fn header_read(header: &str, root: &str, arguments: &[String], ask: &dyn Fn(
         .collect();
     let pointers: Vec<*const c_char> = texts.iter().map(|text| text.as_ptr()).collect();
     let asked = RefCell::new(Asked { ask, kept: Vec::new(), panic: None });
-    let mut tables = Tables::EMPTY;
+    let mut tables = Tables::default();
     // SAFETY: every pointer is to a local that outlives the call, and `file_ask` matches the context it is given.
     let handle = unsafe {
         nya_clang_header_read(
@@ -497,7 +430,7 @@ pub fn header_read(header: &str, root: &str, arguments: &[String], ask: &dyn Fn(
         )
     };
     // SAFETY: the shim filled each slice with the C twin of the row it is copied as, the sizes asserted on both sides
-    // and every enum's values the shim's own, and `handle` still owns them.
+    // every enum's values the shim's own and every `bool` its `bool`, and `handle` still owns them.
     let read = unsafe {
         Header {
             text: tables.text.copy(),

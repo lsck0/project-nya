@@ -127,14 +127,14 @@ mod llvm {
     /// Every target is 64-bit, R-012.
     pub const POINTER_BYTES: u32 = 8;
 
-    /// What the facade failed at: an LLVM error or a handle the facade did not give out.
+    /// What a facade failed at: an LLVM or clang error, or a handle or a row its caller had no right to give.
     #[derive(Clone, PartialEq, Eq, Debug)]
     pub struct NativeError {
         pub message: String,
     }
 
     impl NativeError {
-        fn new(message: impl Into<String>) -> Self {
+        pub(crate) fn new(message: impl Into<String>) -> Self {
             Self { message: message.into() }
         }
     }

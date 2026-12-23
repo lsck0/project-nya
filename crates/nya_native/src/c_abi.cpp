@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -65,7 +64,7 @@ enum PassingKind : uint32_t { IGNORE, DIRECT, INDIRECT };
 struct Passing {
     uint32_t kind;
     uint32_t align_bytes;
-    uint32_t by_value;
+    bool is_by_value;
     uint32_t parts_start;
     uint32_t parts_count;
 };
@@ -255,8 +254,8 @@ private:
 
 // ------------------------------------------------------------------------------------------------- clang's decisions
 
-// One LLVM value as a part: a scalar, a vector or an array of either scalars.
-std::optional<Part> part_of(llvm::Type *type, uint64_t offset) {
+// Adds one LLVM value as a part, a scalar, a vector or an array of either scalars, or returns false for any other.
+bool part_add(llvm::Type *type, uint64_t offset, Answer &answer) {
     Part part{offset, 0, 0, 0, PART_INTEGER, EXTEND_NONE, 0};
     if (auto *array = llvm::dyn_cast<llvm::ArrayType>(type)) {
         part.count = static_cast<uint32_t>(array->getNumElements());
@@ -276,9 +275,10 @@ std::optional<Part> part_of(llvm::Type *type, uint64_t offset) {
         part.kind = PART_FLOAT;
         part.bits = type->getPrimitiveSizeInBits().getFixedValue();
     } else {
-        return std::nullopt;
+        return false;
     }
-    return part;
+    answer.parts.push_back(part);
+    return true;
 }
 
 // A result's parts, the scalars of a record at any depth, which LLVM returns one register each: `aarch64` keeps a
@@ -299,30 +299,23 @@ bool result_parts_add(llvm::Type *type, uint64_t offset, const llvm::DataLayout 
         }
         return true;
     }
-    auto part = part_of(type, offset);
-    if (part) answer.parts.push_back(*part);
-    return part.has_value();
+    return part_add(type, offset, answer);
 }
 
 // Copies one decision into `answer`, or says which clang kind has no passing here.
 const char *passing_add(
     const clang::CodeGen::ABIArgInfo &information, bool is_result, const llvm::DataLayout &data_layout, Answer &answer
 ) {
-    Passing passing{IGNORE, 0, 0, static_cast<uint32_t>(answer.parts.size()), 0};
+    Passing passing{IGNORE, 0, false, static_cast<uint32_t>(answer.parts.size()), 0};
     auto parts_add = [&](llvm::Type *type, uint64_t offset, bool is_padding_array) {
         auto *structure = llvm::dyn_cast<llvm::StructType>(type);
-        if (!structure) {
-            auto part = part_of(type, offset);
-            if (part) answer.parts.push_back(*part);
-            return part.has_value();
-        }
+        if (!structure) return part_add(type, offset, answer);
         const llvm::StructLayout *layout = data_layout.getStructLayout(structure);
         for (unsigned index = 0; index < structure->getNumElements(); index++) {
             llvm::Type *element = structure->getElementType(index);
             if (is_padding_array && clang::CodeGen::ABIArgInfo::isPaddingForCoerceAndExpand(element)) continue;
-            auto part = part_of(element, offset + layout->getElementOffset(index).getFixedValue());
-            if (!part) return false;
-            answer.parts.push_back(*part);
+            uint64_t place = offset + layout->getElementOffset(index).getFixedValue();
+            if (!part_add(element, place, answer)) return false;
         }
         return true;
     };
@@ -356,7 +349,7 @@ const char *passing_add(
         if (information.getInReg() || information.getIndirectRealign()) return "a forced register or a realigned copy";
         passing.kind = INDIRECT;
         passing.align_bytes = static_cast<uint32_t>(information.getIndirectAlign().getQuantity());
-        passing.by_value = !is_result && information.getIndirectByVal();
+        passing.is_by_value = !is_result && information.getIndirectByVal();
         break;
     default: return "a kind of its own";
     }
@@ -408,13 +401,13 @@ void classify(const Request &request, Answer &answer) {
     }
 }
 
+struct Slice {
+    const void *start;
+    size_t count;
+};
+
 struct Slices {
-    const Passing *passings;
-    size_t passings_count;
-    const Part *parts;
-    size_t parts_count;
-    const char *error;
-    size_t error_length;
+    Slice passings, parts, error;
 };
 
 }  // namespace
@@ -424,8 +417,9 @@ extern "C" {
 Answer *nya_c_abi_classify(const Request *request, Slices *slices) {
     auto answer = std::make_unique<Answer>();
     classify(*request, *answer);
-    *slices = {answer->passings.data(), answer->passings.size(), answer->parts.data(),
-               answer->parts.size(),    answer->error.data(),    answer->error.size()};
+    *slices = {{answer->passings.data(), answer->passings.size()},
+               {answer->parts.data(), answer->parts.size()},
+               {answer->error.data(), answer->error.size()}};
     return answer.release();
 }
 

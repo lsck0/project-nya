@@ -53,7 +53,7 @@ struct Symbol {
     // The expansion location's offset in clang's one address space of all files, which grows in include order.
     uint32_t order;
     // Whether the declaration stands under the include root.
-    uint32_t is_bound;
+    bool is_bound;
 };
 
 enum TypeKind : uint8_t {
@@ -130,14 +130,14 @@ struct Record {
     uint64_t align_bytes;
     uint32_t fields_start;
     uint32_t fields_count;
-    uint8_t is_union;
-    uint8_t is_complete;
+    bool is_union;
+    bool is_complete;
     // Whether an attribute or a zero-width bit-field moves a bit-field from where C's rules put it.
-    uint8_t is_irregular;
+    bool is_irregular;
     // Whether neither a tag nor a typedef names it.
-    uint8_t is_anonymous;
+    bool is_anonymous;
     // Whether C passes it by value as its first field.
-    uint32_t is_transparent;
+    bool is_transparent;
 };
 
 struct Enumerator {
@@ -150,7 +150,7 @@ struct Enum {
     uint32_t integer;
     uint32_t enumerators_start;
     uint32_t enumerators_count;
-    uint32_t is_anonymous;
+    bool is_anonymous;
 };
 
 struct Alias {
@@ -173,12 +173,11 @@ struct Function {
     uint32_t type;
     uint32_t parameters_start;
     uint32_t parameters_count;
-    uint8_t is_variable;
+    bool is_variable;
     // Whether the header gives the body or the linkage is internal, so no library exports it.
-    uint8_t is_local;
+    bool is_local;
     // Whether a variable is one C never writes.
-    uint8_t is_constant;
-    uint8_t padding;
+    bool is_constant;
 };
 
 // `MACRO_FORMLESS` is a constant no other kind holds: a pointer, an infinity, a wide string, 128 bits.
@@ -589,7 +588,7 @@ private:
             row.symbol = symbol_of(variable->getName(), variable->getLocation());
             row.link_name = link_name_of(*variable, row.symbol.name);
             row.type = type_read(variable->getType());
-            row.is_variable = 1;
+            row.is_variable = true;
             row.is_local = !variable->hasExternalFormalLinkage();
             row.is_constant = variable->getType().isConstant(*context) && !variable->getType().isVolatileQualified();
             header.functions.push_back(row);
@@ -650,7 +649,7 @@ private:
 
     void macro_read(const MacroFound &macro, const clang::VarDecl *variable, uint32_t fixed_bits) {
         Macro row{};
-        row.symbol = {header.text_add(macro.name), header.file_find(macro.file), macro.offset, macro.order, 1};
+        row.symbol = {header.text_add(macro.name), header.file_find(macro.file), macro.offset, macro.order, true};
         row.kind = macro.is_function_like ? MACRO_FUNCTION_LIKE : MACRO_UNEVALUATED;
         row.type = NONE;
         row.fixed_bits = fixed_bits == USE_DEPENDENT ? 0 : fixed_bits;
@@ -688,10 +687,9 @@ private:
 
     uint32_t alias_find(const clang::TypedefNameDecl &declaration) {
         const auto *first = declaration.getCanonicalDecl();
-        auto known = alias_rows.find(first);
-        if (known != alias_rows.end()) return known->second;
-        auto row = static_cast<uint32_t>(header.aliases.size());
-        alias_rows[first] = row;
+        auto [known, is_new] = alias_rows.try_emplace(first, header.aliases.size());
+        uint32_t row = known->second;
+        if (!is_new) return row;
         header.aliases.push_back({symbol_of(declaration.getName(), declaration.getLocation()), NONE, 0});
         uint32_t type = type_read(declaration.getUnderlyingType());
         header.aliases[row].type = type;
@@ -715,10 +713,9 @@ private:
 
     uint32_t record_find(const clang::RecordDecl &declaration) {
         const auto *first = llvm::cast<clang::RecordDecl>(declaration.getCanonicalDecl());
-        auto known = record_rows.find(first);
-        if (known != record_rows.end()) return known->second;
-        auto row = static_cast<uint32_t>(header.records.size());
-        record_rows[first] = row;
+        auto [known, is_new] = record_rows.try_emplace(first, header.records.size());
+        uint32_t row = known->second;
+        if (!is_new) return row;
         const auto *complete = declaration.getDefinition();
         Record record{};
         const clang::RecordDecl &placed = complete ? *complete : declaration;
@@ -771,17 +768,16 @@ private:
         record.align_bytes = layout.getAlignment().getQuantity();
         record.fields_start = static_cast<uint32_t>(header.fields.size());
         record.fields_count = static_cast<uint32_t>(fields.size());
-        record.is_complete = 1;
+        record.is_complete = true;
         record.is_irregular = is_irregular;
         header.fields.insert(header.fields.end(), fields.begin(), fields.end());
     }
 
     uint32_t enum_find(const clang::EnumDecl &declaration) {
         const auto *first = declaration.getCanonicalDecl();
-        auto known = enum_rows.find(first);
-        if (known != enum_rows.end()) return known->second;
-        auto row = static_cast<uint32_t>(header.enums.size());
-        enum_rows[first] = row;
+        auto [known, is_new] = enum_rows.try_emplace(first, header.enums.size());
+        uint32_t row = known->second;
+        if (!is_new) return row;
         const auto *complete = declaration.getDefinition();
         const clang::EnumDecl &placed = complete ? *complete : declaration;
         Enum enumeration{};

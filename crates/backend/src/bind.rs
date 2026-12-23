@@ -763,7 +763,7 @@ impl<'header> Writer<'header> {
                 self.enum_write(index, enumeration);
             }
         }
-        for alias in header.aliases.iter().filter(|alias| alias.symbol.is_bound()) {
+        for alias in header.aliases.iter().filter(|alias| alias.symbol.is_bound) {
             self.alias_write(alias);
         }
         for function in &header.functions {
@@ -803,7 +803,7 @@ impl<'header> Writer<'header> {
                 TypeKind::Alias => {
                     let alias = &header.aliases[found.first as usize];
                     let (behind, flags) = self.canonical_types[alias.type_id as usize];
-                    (if alias.symbol.is_bound() { 0 } else { part(alias.type_id) }, (behind, own | flags))
+                    (if alias.symbol.is_bound { 0 } else { part(alias.type_id) }, (behind, own | flags))
                 }
                 TypeKind::Pointer => (part(found.first), (id as u32, own)),
                 TypeKind::Array | TypeKind::FlexibleArray => {
@@ -825,7 +825,7 @@ impl<'header> Writer<'header> {
         let mut found = self.type_of(id);
         while found.kind == TypeKind::Alias {
             let alias = &self.header.aliases[found.first as usize];
-            if alias.symbol.is_bound() || fixed_type(self.header.text(alias.symbol.name)).is_some() {
+            if alias.symbol.is_bound || fixed_type(self.header.text(alias.symbol.name)).is_some() {
                 break;
             }
             found = self.type_of(alias.type_id);
@@ -853,7 +853,7 @@ impl<'header> Writer<'header> {
         let header = self.header;
         let mut ordinary: BTreeSet<&str> =
             header.functions.iter().map(|function| header.text(function.symbol.name)).collect();
-        for enumeration in header.enums.iter().filter(|row| row.is_anonymous()) {
+        for enumeration in header.enums.iter().filter(|row| row.is_anonymous) {
             ordinary.extend(self.enumerators(enumeration).iter().map(|row| header.text(row.name)));
         }
         let is_constant = |kind| matches!(kind, MacroKind::Integer | MacroKind::Float | MacroKind::String);
@@ -867,7 +867,7 @@ impl<'header> Writer<'header> {
                 TypeKind::Enum => Some(header.enums[target.first as usize].symbol.name),
                 _ => None,
             };
-            if alias.symbol.is_bound() && own_tag.is_none_or(|tag| header.text(tag) != name) {
+            if alias.symbol.is_bound && own_tag.is_none_or(|tag| header.text(tag) != name) {
                 ordinary.insert(name);
             }
         }
@@ -885,13 +885,13 @@ impl<'header> Writer<'header> {
             }
         };
         for (index, row) in header.enums.iter().enumerate() {
-            self.enum_names.push(tag_name("enum", row.symbol.name, row.is_anonymous(), index));
+            self.enum_names.push(tag_name("enum", row.symbol.name, row.is_anonymous, index));
             let names: Vec<&str> = self.enumerators(row).iter().map(|row| header.text(row.name)).collect();
             self.enumerator_names.extend(names_settle(&names, &mut BTreeSet::new(), identifier));
         }
         for (index, row) in header.records.iter().enumerate() {
-            let keyword = if row.is_union() { "union" } else { "struct" };
-            self.record_names.push(tag_name(keyword, row.symbol.name, row.is_anonymous(), index));
+            let keyword = if row.is_union { "union" } else { "struct" };
+            self.record_names.push(tag_name(keyword, row.symbol.name, row.is_anonymous, index));
         }
         for row in &header.aliases {
             self.anonymous_name(row.type_id, &format!("{}_record", header.text(row.symbol.name)), NONE, &mut given);
@@ -957,14 +957,13 @@ impl<'header> Writer<'header> {
     fn reach_mark(&mut self) {
         let header = self.header;
         let mut pending: Vec<(u32, bool)> = Vec::new();
-        for (index, record) in header.records.iter().enumerate().filter(|(_, record)| record.symbol.is_bound()) {
+        for (index, record) in header.records.iter().enumerate().filter(|(_, record)| record.symbol.is_bound) {
             self.record_reach_mark(index, record, true, &mut pending);
         }
         for (index, enumeration) in header.enums.iter().enumerate() {
-            self.enum_reached[index] = enumeration.symbol.is_bound();
+            self.enum_reached[index] = enumeration.symbol.is_bound;
         }
-        pending
-            .extend(header.aliases.iter().filter(|alias| alias.symbol.is_bound()).map(|alias| (alias.type_id, true)));
+        pending.extend(header.aliases.iter().filter(|alias| alias.symbol.is_bound).map(|alias| (alias.type_id, true)));
         pending.extend(header.functions.iter().map(|function| (function.type_id, true)));
         let mut seen = vec![[false; 2]; header.types.len()];
         while let Some((id, is_value)) = pending.pop() {
@@ -987,7 +986,7 @@ impl<'header> Writer<'header> {
                 TypeKind::Alias => {
                     let alias = &header.aliases[found.first as usize];
                     // A bound typedef is a declaration of its own, and a fixed type needs nothing behind it.
-                    if !alias.symbol.is_bound() && fixed_type(header.text(alias.symbol.name)).is_none() {
+                    if !alias.symbol.is_bound && fixed_type(header.text(alias.symbol.name)).is_none() {
                         pending.push((alias.type_id, is_value));
                     }
                 }
@@ -1050,7 +1049,7 @@ impl<'header> Writer<'header> {
                         || field.bits != NONE
                         || self.zero_literal(field.type_id).is_some()
                 };
-                let has_all = || !record.is_union() && self.fields(record).iter().all(has_zero);
+                let has_all = || !record.is_union && self.fields(record).iter().all(has_zero);
                 if self.record_has_zero[index] && self.record_unplaced[index].is_none() && !has_all() {
                     self.record_has_zero[index] = false;
                     is_changed = true;
@@ -1069,7 +1068,7 @@ impl<'header> Writer<'header> {
         // Clang passes a record with an array of no length, an unnamed bit-field or the attribute `transparent_union`
         // otherwise than one with the same offsets and without it.
         let is_untold = self.record_unplaced[index].is_some()
-            || record.is_transparent()
+            || record.is_transparent
             || self.fields(record).iter().any(|field| {
                 let held = self.element(field.type_id);
                 (field.bits != NONE && field.name.length == 0)
@@ -1131,7 +1130,7 @@ impl<'header> Writer<'header> {
             TypeKind::Record => Ok(self.record_names[found.first as usize].clone()),
             TypeKind::Enum => {
                 let enumeration = &header.enums[found.first as usize];
-                if enumeration.is_anonymous() {
+                if enumeration.is_anonymous {
                     self.integer_fixed(enumeration.integer).map(str::to_owned)
                 } else {
                     Ok(self.enum_names[found.first as usize].clone())
@@ -1143,7 +1142,7 @@ impl<'header> Writer<'header> {
                 if name.trim_start_matches('_').ends_with("va_list") {
                     return Err(format!("nya has no `{name}`"));
                 }
-                if alias.symbol.is_bound() {
+                if alias.symbol.is_bound {
                     return self.alias_text(alias).map(|(own, _)| own);
                 }
                 fixed_type(name).map_or_else(|| self.type_text(alias.type_id), |fixed| Ok(fixed.to_owned()))
@@ -1257,12 +1256,12 @@ impl<'header> Writer<'header> {
     /// Whether a record is bound by its name alone: the header gives no fields, or none is needed.
     fn record_is_opaque(&self, index: usize) -> bool {
         let record = &self.header.records[index];
-        !record.is_complete() || self.record_reach[index] != Reach::Value || record.size_bytes == 0
+        !record.is_complete || self.record_reach[index] != Reach::Value || record.size_bytes == 0
     }
 
     /// Why a record's fields cannot be written so that C's rules put them where clang does.
     fn unplaced_find(&self, record: &Record) -> Option<Unbound> {
-        if record.is_irregular() {
+        if record.is_irregular {
             return Some("an attribute or a zero-width bit-field moves its fields".to_owned());
         }
         let fields = self.fields(record);
@@ -1282,7 +1281,7 @@ impl<'header> Writer<'header> {
         let is_windows = self.bound.pair.ends_with("windows");
         for field in fields {
             let name = self.header.text(field.name);
-            if record.is_union() {
+            if record.is_union {
                 (end, unit_end) = (0, 0);
             }
             let start = if field.bits == NONE {
@@ -1340,7 +1339,7 @@ impl<'header> Writer<'header> {
                 element if element.kind == TypeKind::Record => self.record_has_zero[element.first as usize],
                 element if element.kind == TypeKind::Enum => {
                     let enumeration = &self.header.enums[element.first as usize];
-                    enumeration.is_anonymous() || self.enumerator_named(enumeration, 0).is_some()
+                    enumeration.is_anonymous || self.enumerator_named(enumeration, 0).is_some()
                 }
                 _ => true,
             }
@@ -1348,7 +1347,7 @@ impl<'header> Writer<'header> {
             TypeKind::Record => self.record_has_zero[found.first as usize].then(|| ".{}".to_owned()),
             TypeKind::Enum => {
                 let enumeration = &self.header.enums[found.first as usize];
-                if enumeration.is_anonymous() {
+                if enumeration.is_anonymous {
                     return Some("0".to_owned());
                 }
                 self.enumerator_named(enumeration, 0).map(|name| format!(".{name}"))
@@ -1359,7 +1358,7 @@ impl<'header> Writer<'header> {
 
     fn record_write(&mut self, index: usize, record: &Record) {
         let name = self.record_names[index].clone();
-        if !record.is_anonymous() {
+        if !record.is_anonymous {
             self.name_tell(record.symbol, self.header.text(record.symbol.name), &name);
         }
         if self.record_is_opaque(index) {
@@ -1376,7 +1375,7 @@ impl<'header> Writer<'header> {
             let _ = writeln!(text, "@align({align})");
         }
         let (mark, keyword) =
-            if record.is_union() && unplaced.is_none() { ("@c_union", "union") } else { ("@c_layout", "struct") };
+            if record.is_union && unplaced.is_none() { ("@c_union", "union") } else { ("@c_layout", "struct") };
         let _ = writeln!(text, "{mark}\npub const {name} := {keyword} {{");
         if let Some(reason) = unplaced {
             let _ = writeln!(text, "    bytes: u8[{}] = .{{}};", record.size_bytes);
@@ -1399,7 +1398,7 @@ impl<'header> Writer<'header> {
                     self.part_flags[field.type_id as usize],
                 );
                 let default = if field.bits == NONE { self.zero_literal(field.type_id) } else { Some("0".to_owned()) };
-                let default = default.filter(|_| !record.is_union());
+                let default = default.filter(|_| !record.is_union);
                 let default = default.map(|zero| format!(" = {zero}")).unwrap_or_default();
                 // `unplaced_find` has asked each field for its type.
                 let field_type = self.field_type(field).unwrap_or_default();
@@ -1457,7 +1456,7 @@ impl<'header> Writer<'header> {
             Err(reason) => return self.skip(enumeration.symbol, &name, &reason),
         };
         let enumerators = self.enumerators(enumeration);
-        if enumeration.is_anonymous() {
+        if enumeration.is_anonymous {
             // C gives each `int`, or the enum's integer where one does not fit it.
             let fits = |value: u64| if signed { i32::try_from(value as i64).is_ok() } else { value <= i32::MAX as u64 };
             let constant = if enumerators.iter().all(|row| fits(row.value)) { "c_int" } else { integer };
@@ -1558,11 +1557,11 @@ impl<'header> Writer<'header> {
     fn function_write(&mut self, function: &Function) {
         let header = self.header;
         let written = header.text(function.symbol.name);
-        if function.is_variable() {
+        if function.is_variable {
             return self.variable_write(function, written);
         }
         let wrapper = header.text(function.wrapper);
-        if function.is_local() && wrapper.is_empty() {
+        if function.is_local && wrapper.is_empty() {
             return self.skip(function.symbol, written, "it is inline and variadic, so nothing can call it on");
         }
         let signature = self.canonical(function.type_id);
@@ -1577,7 +1576,7 @@ impl<'header> Writer<'header> {
         let mut options = format!("library = \"{}\"", self.library);
         // Clang marks a name the object file takes as it is by a leading `\x01`.
         let link_name = header.text(function.link_name).trim_start_matches('\u{1}');
-        if function.is_local() {
+        if function.is_local {
             let _ = write!(options, ", symbol = \"{WRAPPER_PREFIX}{written}\"");
             let _ = writeln!(self.bound.wrappers, "{wrapper}");
         } else if link_name != name {
@@ -1599,13 +1598,13 @@ impl<'header> Writer<'header> {
         self.add(function.symbol, &name, ItemKind::Function, &declaration);
         self.name_tell(function.symbol, written, &name);
         // A body says itself that it takes nothing.
-        let told = if function.is_local() { !Type::UNPROTOTYPED } else { !0 };
+        let told = if function.is_local { !Type::UNPROTOTYPED } else { !0 };
         self.flags_tell(function.symbol, written, self.part_flags[function.type_id as usize] & told);
     }
 
     /// A variable C never writes is imported as a function is, a typed constant without a value.
     fn variable_write(&mut self, variable: &Function, written: &str) {
-        if variable.is_local() || !variable.is_constant() {
+        if variable.is_local || !variable.is_constant {
             let reason = "it is a variable, and only one that is `extern` and `const` is imported";
             return self.skip(variable.symbol, written, reason);
         }
@@ -1685,7 +1684,7 @@ impl<'header> Writer<'header> {
         }
         if canonical.kind == TypeKind::Enum {
             let enumeration = &self.header.enums[canonical.first as usize];
-            if !enumeration.is_anonymous()
+            if !enumeration.is_anonymous
                 && let Some(name) = self.enumerator_named(enumeration, found.bits)
             {
                 return Some((own, format!(".{name}")));

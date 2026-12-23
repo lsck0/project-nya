@@ -293,7 +293,7 @@ fn parameter_texts(calls: &CCalls, parameter: Passing) -> Vec<String> {
             .iter()
             .map(|part| format!("{}{}{align}", part_text(part), extension_text(part)))
             .collect(),
-        PassingKind::Indirect if parameter.is_by_value() => {
+        PassingKind::Indirect if parameter.is_by_value => {
             vec![format!("ptr byval align {}", parameter.align_bytes)]
         }
         PassingKind::Indirect => vec![format!("ptr align {}", parameter.align_bytes)],
@@ -513,7 +513,7 @@ fn crosses_alike(
     let (left_parts, right_parts) = (left_calls.parts(left), right_calls.parts(right));
     let is_same_form = left.kind == right.kind
         && left.align_bytes == right.align_bytes
-        && left.is_by_value() == right.is_by_value()
+        && left.is_by_value == right.is_by_value
         && left_parts.len() == right_parts.len();
     is_same_form
         && left_parts.iter().zip(right_parts).all(|(left, right)| {

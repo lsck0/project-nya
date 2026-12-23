@@ -3,8 +3,10 @@
 //! classification out. Neither side knows a rule of any ABI. No file is read, so a simulated run needs none.
 
 use std::ffi::{CString, c_char};
-use std::fmt;
 use std::ops::Range;
+
+use crate::NativeError;
+use crate::clang::Slice;
 
 /// The largest type described, far past any C object and small enough that its bits count in a `u64`.
 const C_TYPE_BYTES_MAX: u64 = 1 << 48;
@@ -94,16 +96,10 @@ pub struct Passing {
     pub kind: PassingKind,
     /// The alignment of an `Indirect` address; for a `Direct` one that of its stack slot, 0 the parts' own.
     pub align_bytes: u32,
-    by_value: u32,
+    /// Whether an `Indirect` parameter's bytes lie among the stack arguments themselves, LLVM's `byval`.
+    pub is_by_value: bool,
     pub parts_start: u32,
     pub parts_count: u32,
-}
-
-impl Passing {
-    /// Whether an `Indirect` parameter's bytes lie among the stack arguments themselves, LLVM's `byval`.
-    pub fn is_by_value(&self) -> bool {
-        self.by_value != 0
-    }
 }
 
 #[repr(u8)]
@@ -166,18 +162,6 @@ impl CCalls {
     }
 }
 
-/// Why clang's classification of the signatures was not taken.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct CAbiError(pub String);
-
-impl fmt::Display for CAbiError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for CAbiError {}
-
 #[repr(C)]
 struct Request {
     triple: *const c_char,
@@ -190,13 +174,11 @@ struct Request {
 }
 
 #[repr(C)]
+#[derive(Default)]
 struct Slices {
-    passings: *const Passing,
-    passings_count: usize,
-    parts: *const Part,
-    parts_count: usize,
-    error: *const c_char,
-    error_length: usize,
+    passings: Slice,
+    parts: Slice,
+    error: Slice,
 }
 
 /// The shim's own, never read here.
@@ -210,23 +192,10 @@ unsafe extern "C" {
     fn nya_c_abi_free(answer: *mut Answer);
 }
 
-/// Copies a table the shim answered with, whose pointer is null when it is empty.
-///
-/// # Safety
-///
-/// A nonzero `count` rows of `T` lie at `start`.
-unsafe fn table_copy<T: Copy>(start: *const T, count: usize) -> Vec<T> {
-    if count == 0 {
-        return Vec::new();
-    }
-    // SAFETY: the caller's promise.
-    unsafe { std::slice::from_raw_parts(start, count) }.to_vec()
-}
-
 impl CSignatures {
     /// Whether every id and range names rows, a type's own rows earlier ones, and every type is one C can declare: the
     /// shim builds clang's declarations without its semantic analysis, which would refuse the others.
-    fn check(&self) -> Result<(), CAbiError> {
+    fn check(&self) -> Result<(), NativeError> {
         let in_range = |start: u32, count: u32, length: usize| {
             (start as usize).checked_add(count as usize).is_some_and(|end| end <= length)
         };
@@ -253,11 +222,11 @@ impl CSignatures {
         };
         for (index, row_type) in self.types.iter().enumerate() {
             if row_type.kind == CTypeKind::Undescribed {
-                return Err(CAbiError(format!("C type {index} is declared with what its rows cannot say")));
+                return Err(NativeError::new(format!("C type {index} is declared with what its rows cannot say")));
             }
             let is_aligned = row_type.kind == CTypeKind::Void || row_type.align_bytes.is_power_of_two();
             if !is_aligned || row_type.size_bytes > C_TYPE_BYTES_MAX {
-                return Err(CAbiError(format!("C type {index} has a size or an alignment no C type has")));
+                return Err(NativeError::new(format!("C type {index} has a size or an alignment no C type has")));
             }
             let holds = match row_type.kind {
                 CTypeKind::Vector => {
@@ -274,7 +243,7 @@ impl CSignatures {
                 _ => true,
             };
             if !holds {
-                return Err(CAbiError(format!("C type {index} is none C declares over the rows before it")));
+                return Err(NativeError::new(format!("C type {index} is none C declares over the rows before it")));
             }
         }
         for (index, signature) in self.signatures.iter().enumerate() {
@@ -286,7 +255,7 @@ impl CSignatures {
                     .iter()
                     .all(|type_id| is_value(*type_id));
             if !holds {
-                return Err(CAbiError(format!("C signature {index} names rows its tables do not hold")));
+                return Err(NativeError::new(format!("C signature {index} names rows its tables do not hold")));
             }
         }
         Ok(())
@@ -294,9 +263,9 @@ impl CSignatures {
 
     /// How clang passes each signature for `triple`. A type clang lays out otherwise, a record aligned over 16 bytes
     /// passed by value and a decision of clang's that `Passing` does not hold are errors, never a guess.
-    pub fn classify(&self, triple: &str) -> Result<CCalls, CAbiError> {
+    pub fn classify(&self, triple: &str) -> Result<CCalls, NativeError> {
         self.check()?;
-        let triple = CString::new(triple).map_err(|_| CAbiError("a triple with a zero byte".to_owned()))?;
+        let triple = CString::new(triple).map_err(|_| NativeError::new("a triple with a zero byte"))?;
         let request = Request {
             triple: triple.as_ptr(),
             types: self.types.as_ptr(),
@@ -306,30 +275,18 @@ impl CSignatures {
             signatures: self.signatures.as_ptr(),
             signatures_count: self.signatures.len(),
         };
-        let mut slices = Slices {
-            passings: std::ptr::null(),
-            passings_count: 0,
-            parts: std::ptr::null(),
-            parts_count: 0,
-            error: std::ptr::null(),
-            error_length: 0,
-        };
+        let mut slices = Slices::default();
         // SAFETY: `check` held every id and range the shim follows, the tables outlive the call, their rows have the
         // shim's layout by the asserts of both sides, and the shim keeps no pointer to them.
         let answer = unsafe { nya_c_abi_classify(&request, &mut slices) };
         // SAFETY: the answer owns the tables its slices name until it is freed below, and wrote only values of the
-        // enums above, which mirror its own.
-        let (passings, parts, error) = unsafe {
-            (
-                table_copy(slices.passings, slices.passings_count),
-                table_copy(slices.parts, slices.parts_count),
-                table_copy(slices.error.cast::<u8>(), slices.error_length),
-            )
-        };
+        // enums above, which mirror its own, and `bool`s.
+        let (passings, parts, error): (Vec<Passing>, Vec<Part>, Vec<u8>) =
+            unsafe { (slices.passings.copy(), slices.parts.copy(), slices.error.copy()) };
         // SAFETY: the answer is the shim's own, freed once.
         unsafe { nya_c_abi_free(answer) };
         if !error.is_empty() {
-            return Err(CAbiError(String::from_utf8_lossy(&error).into_owned()));
+            return Err(NativeError::new(String::from_utf8_lossy(&error)));
         }
         let mut starts = vec![0];
         starts.extend(self.signatures.iter().scan(0, |end, signature| {
