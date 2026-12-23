@@ -115,7 +115,8 @@ mod llvm {
     };
     use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, IntPredicate, OptimizationLevel};
     use llvm_sys::core::{
-        LLVMContextSetDiagnosticHandler, LLVMDisposeMessage, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity,
+        LLVMContextSetDiagnosticHandler, LLVMContextSetDiscardValueNames, LLVMDisposeMessage,
+        LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity,
     };
     use llvm_sys::prelude::LLVMDiagnosticInfoRef;
     use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity};
@@ -749,8 +750,11 @@ mod llvm {
         };
         let diagnostics_pointer = &raw mut diagnostics;
         let context = Context::create();
+        // The names of blocks and instructions, which no object holds, are kept for a reader of the text alone.
+        let names_discard = !options.text && !options.passes;
         // SAFETY: the context is live, and `diagnostics_pointer` points at a local that outlives it.
         unsafe {
+            LLVMContextSetDiscardValueNames(context.raw(), names_discard.into());
             LLVMContextSetDiagnosticHandler(
                 context.raw(),
                 Some(diagnostic_record),
@@ -2038,6 +2042,28 @@ mod llvm {
             let text = emitted.text.expect("text was asked");
             assert!(text.contains("phi i64 [ 0, %entry ]"), "{text}");
             assert!(text.contains("br i1 "), "{text}");
+        }
+
+        #[test]
+        fn an_object_is_the_same_with_and_without_the_text() {
+            let integer = ValueType::Integer(64);
+            for optimization in [Optimization::None, Optimization::Default] {
+                let [with, without] = [true, false].map(|text| {
+                    let options = EmitOptions { verify: true, text, optimization, ..EmitOptions::default() };
+                    let emitted = object_emit("facade_test", &TargetOptions::host(), options, |writer| {
+                        let function = writer.function_declare("divide", &[integer, integer], Some(integer))?;
+                        writer.body_begin(function)?;
+                        let (dividend, divisor) = (writer.parameter(0)?, writer.parameter(1)?);
+                        let zero = writer.integer_constant(64, 0)?;
+                        let is_zero = writer.compare(Predicate::Equal, divisor, zero)?;
+                        writer.trap_when(is_zero)?;
+                        let quotient = writer.integer_binary(IntegerOperation::DivideUnsigned, dividend, divisor)?;
+                        writer.return_value(Some(quotient))
+                    });
+                    emitted.expect("the module emits").object
+                });
+                assert!(with == without, "{optimization:?}");
+            }
         }
 
         #[test]
