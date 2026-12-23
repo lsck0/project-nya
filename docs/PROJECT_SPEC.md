@@ -26,7 +26,7 @@ files in `.nc` and serialized data in `.ns`.
   requirements of compiler construction, and its open questions.
 - `PROJECT_SPEC.md`, how the project is worked on:
   1. These conventions.
-  2. File system structure: the layouts of the toolchain repository, a project, `std` and `out/`.
+  2. File system structure: the layouts of the toolchain repository, a project, `std`, `engine` and `out/`.
   3. Plan: the phases from a minimal language to the ported engine, each with its requirements and exit criteria, and
      Development: trunk-based, conventional commits, no versions before the compiler is finished.
   4. Decisions: the dated log of every decision of all three files, newest last.
@@ -224,7 +224,7 @@ bindings/                   raw bindings of the shipped C libraries, one each, s
                             `scope "sdl"`, R-403
 engine/                     the engine, in nya, shipped along with the language beside std/ and not in it
   <module>/                 one file or directory per module, as in std/, imported as `scope "engine/window"`, R-021;
-                            the cut is The standard library's
+                            its modules under `engine` below, the cut The standard library's
 games/
   gnyame/                   the game written anew in nya, a directory with build.nl, its tests ported beside it
 editors/                    editor support
@@ -280,14 +280,17 @@ tests/
                             by whoever ports the file, one plain literal an entry, since the Rust harness reads it too
   oracle/seeds.ns           gnyame's simulation seeds plus the generated ones the oracle compares
   targets.rs                every example per target through its runner, the cross-target differential, R-012, R-287
-  shaders.rs every example shader through spirv-val, naga, SPIRV-Cross and SDL's GPU API, R-406, CPU against GPU, and a
-  trapping compute shader whose error buffer, read back through SDL, holds the kind, site and lane, R-091, R-121, R-094,
-  R-095 c_abi/ seeded signatures called from nya into clang-built C and back, per target, R-057, R-303 bind/ nya bind
-  over the headers of every shipped library, every offset checked by clang and the output equal to bindings/, R-304,
-  R-403 shipped/ one program per shipped library and target, linked and run, two builds of each archive compared, R-403,
-  R-404 benches/ harness = false benchmarks, one per pipeline stage and per budget row of R-014 budgets.toml the budgets
-  per stage and component, the path map, the baseline, the reference machine, each gate's CPU hours, the frozen gate
-  tests' hashes, the mutation survivor budgets and
+  shaders.rs                every example shader through spirv-val, naga, SPIRV-Cross and SDL's GPU API, R-406, CPU
+                            against GPU, and a trapping compute shader whose error buffer, read back through SDL,
+                            holds the kind, site and lane, R-091, R-121, R-094, R-095
+  c_abi/                    seeded signatures called from nya into clang-built C and back, per target, R-057, R-303
+  bind/                     nya bind over the headers of every shipped library, every offset checked by clang and the
+                            output equal to bindings/, R-304, R-403
+  shipped/                  one program per shipped library and target, linked and run, two builds of each archive
+                            compared, R-403, R-404
+benches/                    harness = false benchmarks, one per pipeline stage and per budget row of R-014
+  budgets.toml              the budgets per stage and component, the path map, the baseline, the reference machine,
+                            each gate's CPU hours, the frozen gate tests' hashes, the mutation survivor budgets and
                             the tool versions, schema in Development; a regression fails cargo xtask ci
   compile_frontend.rs       every stage row's bench until the stage gets its own file, and the harness, driver and
                             generator rows' benches, with divan, from week 1
@@ -351,14 +354,23 @@ std/
   gpu/                                             shader builtins; the one library whose marks the compiler owns, R-092
   context/ atomic/ error/ convert/ io/ hot/        the language's own modules; hot is the program's reload agent
   resource/                                        the `#resource.Release` tag the leak checker keys on, R-318
+  live/                                            what the program holds open, `context.live`, R-432
+  start/ environment/                              how a program starts and ends, and what it was started with, R-200
+  c/                                               what a call into C needs beside its declarations
   keyed/ wire/                                     a value for each value of an enum, R-177; integers and bytes in a
                                                    slice, R-431
+  index/ share/                                    `Index(T)` into data-oriented storage; what each holder may take of a
+                                                   bounded table
+  allocation/ heap/                                who holds how much memory; the freeing allocator, R-318
   handle/ schedule/ job/                           handles into arenas, R-187; the thread schedule, R-314; the pool
-  list/ map/ slice/ hash/ random/ bits/            DynamicArray and Fixed, Map and Set, slice algorithms and sorting,
+  list/ map/ set/ slice/ hash/ random/ bits/       DynamicArray and Fixed, Map and Set, slice algorithms and sorting,
                                                    hashing, generators, BitSlice
   persistent/                                      structure-sharing List, Vector, Map and Set, R-392
   arena/ memory/ text/ time/ container/ math/      nyangine's std components, ported
   color/ rect/ xml/                                colours, rectangles, `xml"..."`, R-195
+  geometry/                                        shapes, spatial indices, splines, tiles and height fields
+  encoding/ path/ qr/ uuid/ version/ validate/     base64 and hexadecimal, paths as text, QR codes, UUIDs, versions, and
+                                                   what a field's value has to keep to
   serde/                                           JSON, `.ns` and the `.nc` evaluator, R-177, R-408 to R-411,
                                                    R-430, R-431
   platform/ crypto/ console/ permission/ trace/ crash/
@@ -368,6 +380,7 @@ std/
                                                    watched `.nc` files, R-412
   workflow/                                        durable workflows over db, retried by attempts, R-224
   http/ db/                                        of nyangine's core, ported, P11
+  orm/ accounts/                                   structs as database models, R-174; accounts and sessions
   debug/                    `debug.print`, R-161, from P10
   check/                    library checks, R-246
   sim/                      `sim.platform`, its faults `sim.Fault`, `sim.record`, `sim.replay_crossings` and
@@ -383,6 +396,44 @@ past about 3k lines. A module listed as a directory starts as one file, as week 
 directory when it splits. `std/list` holds the arrays, `DynamicArray` and `Fixed`, which `T[]` names without an import;
 `std/container` holds the other containers ported from nyangine, queues, rings and pools. `std/job` is the thread pool
 and `std/workflow` the durable workflows, two names that never differ by one letter.
+A directory has one row for the purpose its files share, never a row per file, and a row may stand before its module
+lands.
+
+## `engine`
+
+The engine's modules, one row as in `std` for each or for a few of one kind. A module is one file, or a directory whose
+`index.nl` holds what a program imports, or a file beside a directory of its name, `gpu.nl` beside `gpu/`, which then
+holds the module's parts.
+
+```
+engine/
+  app/ event/                                      the phases of a program and its loop, `app.run`; what happened
+  window/ input/                                   windows over SDL; actions, keys and gamepads
+  gpu/                                             the device, its resources, pipelines and frames over SDL's GPU API,
+                                                   and where compute shaders say that they trapped, R-091, R-406
+  render2d/                                        shapes, images, sprites, text and light in the plane, and the shipped
+                                                   fonts with their licences
+  render3d/                                        scenes: meshes, foliage, water, smoke, decals and sky under one sun
+  look/ clip/ skeleton/                            what an entity looks like; sprite animation; poses and rigs
+  asset/                                           images, meshes, fonts and data named by constants, and packs
+  audio/ synth/                                    voices, buses, effects and what walls do; sounds from numbers
+  tween/                                           values moved to a target over time, their easing and pace
+  world/ terrain/ field/                           entities as rows of the program's own struct; ground made from noise;
+                                                   wind, waves and weather
+  physics/                                         bodies in the plane over Box2D and in space over Box3D
+  nav/ behaviour/                                  ways and how to follow them; how agents decide
+  rules/ gameplay/                                 dice, loot, stats and money; health, abilities, items and shots
+  dialogue/ speaker/ story/                        conversations as checked graphs, who speaks and how; quests,
+                                                   cutscenes, achievements and hints
+  ui/                                              the interface, in calls that run every frame, and its themes
+    desktop/ game/                                 the parts of tools; the parts of a game's screen
+  save/ settings/ undo/                            what a program keeps between runs and how two states differ; what the
+                                                   person chose; what an editor takes back
+  net/ replicate/ coedit/                          how friends join; one world for many players; editing together
+  rewind/                                          a world's past, restored and run again from its inputs
+  sealed/ shown/                                   contexts that must not allocate; how the engine's values show in a
+                                                   running program, R-432
+```
 
 ## `out/`
 
@@ -826,20 +877,20 @@ among it.
 
 | module | side | why |
 | :----- | :--- | :-- |
-| `std/core`, `meta`, `types`, `build`, `context`, `iter`, `resource`, `atomic`, `error`, `convert`, `io`, `cpu`, `jit`, `mmio`, `hot` | std now | the language's own modules |
+| `std/core`, `meta`, `types`, `build`, `context`, `iter`, `resource`, `atomic`, `error`, `convert`, `io`, `cpu`, `jit`, `mmio`, `hot`, `c`, `start`, `environment`, `index` | std now | the language's own modules |
 | `std/os`, `file`, `net`, `clock`, `entropy`, `thread`, `process`, `terminal`, `platform` | std now | the platform layer and the base std |
-| `std/list`, `map`, `set`, `keyed`, `wire`, `slice`, `hash`, `random`, `bits`, `container`, `persistent`, `arena`, `memory`, `handle`, `text`, `time`, `math` | std now | data structures, strings and math |
-| `std/test`, `sim`, `fuzz`, `check`, `bench`, `log`, `crash`, `trace`, `profile`, `registry`, `debug.print` | std now | testing and observing a program |
-| `std/job`, `schedule`, `serde`, `crypto`, `cli`, `flags`, `config`, `xml`, `html`, `sql`, `shell`, `url`, `template` | std now | what every service and tool needs |
+| `std/list`, `map`, `set`, `keyed`, `wire`, `slice`, `hash`, `random`, `bits`, `container`, `persistent`, `arena`, `heap`, `allocation`, `memory`, `handle`, `share`, `text`, `encoding`, `path`, `time`, `math`, `geometry` | std now | data structures, strings and math |
+| `std/test`, `sim`, `fuzz`, `check`, `bench`, `log`, `live`, `crash`, `trace`, `profile`, `registry`, `debug.print` | std now | testing and observing a program |
+| `std/job`, `schedule`, `serde`, `crypto`, `cli`, `flags`, `config`, `xml`, `html`, `sql`, `shell`, `url`, `template`, `uuid`, `version`, `validate`, `qr` | std now | what every service and tool needs |
 | `sdl`, `curl`, `sqlite` and the other shipped bindings, no `std` modules | bindings now | R-403, P8 |
 | `std/gpu`: the marks, `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.shader_info`, `gpu.pipeline`, `gpu.trap_read` | std now | the shader compiler, P10; a program hands its results to SDL itself and reads a compute shader's trap back, R-091 |
 | `std/web` | std now | the DOM is a platform, not a wrapper of SDL |
 | `window`, `audio`, `input`, `synth` | engine, P12 | a window, sound and input wrap SDL; a program uses `sdl` until then |
 | the GPU device, all of it that is not in `std/gpu` | engine, P12 | it wraps SDL's GPU API; a program drives that itself until then, R-406 |
-| `std/http`, `std/db`, `std/workflow` | std now, P11 | nyangine keeps them in `core`, but they serve services |
+| `std/http`, `std/db`, `std/orm`, `std/accounts`, `std/workflow` | std now, P11 | they serve services, `http`, `db` and `workflow` though nyangine keeps them in `core` |
 | `std/color`, `std/rect` | std now | small, pure and of general use |
 | `std/console`, `std/permission`, `std/mcp`, `std/control`, `std/nn` | std now, last | nyangine's std, without SDL, after everything above |
-| `asset`, `world`, `physics`, `render2d`, `render3d`, `ui`, `app`, `rules`, `gameplay`, `dialogue`, `story`, `behaviour`, `nav`, `dice`, `savediff`, `plugin`, `editor`, the rest of `debug` | engine, P12 and P13 | wraps SDL or is made for games |
+| `asset`, `world`, `physics`, `render2d`, `render3d`, `ui`, `app`, `rules`, `gameplay`, `dialogue`, `story`, `behaviour`, `nav`, `dice`, `savediff`, the other modules of `engine`, File system structure, `plugin`, `editor`, the rest of `debug` | engine, P12 and P13 | wraps SDL or is made for games |
 
 P11, the v1 gate, so holds the std side alone; `synth` and `savediff` are ported with the engine, P12, whatever phase
 unlocks their row above.
@@ -6688,7 +6739,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   the agent, under R-297's race detector and R-121: pools and servers follow the same rule and refuse one named
   `allocator` for several workers. No golden case and no frozen hash changes. Rejected: a lock in every arena (each push
   of every program would pay for it), and no allocator until the call names one (every start would write the same line).
-
 - 2026-12-23, every command's output and exit code, decided by the agent under the principles of R-336, R-337, R-001,
   R-140 and COMPILER_SPEC's Failure modes: `-help` is a `help` event carrying its `text` and ends in the summary as
   every line does, and R-336 names the `version` and `dump` events beside it. A build that fails past the program's
@@ -6747,3 +6797,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   `output` event under `json` holds whole characters, one cut by a read waiting for its rest. The program writes to
   pipes, so it sees no terminal. Rejected: the program on `nya`'s own descriptors, which would show it the terminal,
   since `nya` then cannot tell whether the program left a line open before its own next one, nor write the events.
+- 2026-12-23, rows for the modules of `std` and `engine`, decided by the agent, under the principles of R-021 (a module
+  is a file or a directory imported by its path) and one place for a fact. File system structure, The standard library.
+  The map gains the modules that the trees of `std` and `engine` hold and it did not name, `engine` a block of its own,
+  each directory with one row for the purpose its files share. `cargo xtask structure` does not read the map, so a row
+  may stand before its module lands. The rows from `shaders.rs` to `budgets.toml`, which an earlier change had run
+  together into prose, are rows again. No phase and no golden case changes. Rejected: a row per file (hundreds of lines
+  that say what each file's first line says).
