@@ -296,30 +296,40 @@ fn section_end(lines: &[String], header_index: usize) -> usize {
         .map_or(lines.len(), |offset| header_index + 1 + offset)
 }
 
-/// Sets `"<id>" = "<hash>"` under `[gate.<phase>.tests]`, keeping its line's comment and every other line as written.
+/// Sets `<key> = <value>` in the section under `header`, a new line at its start when it has none, and leaves every
+/// other byte of the text: a line's comment, its spacing, its ending. `None` without the section.
+fn section_value_set(text: &str, header: &str, key: &str, value: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    let header_index = lines.iter().position(|line| line.trim() == header)?;
+    let section_end = section_end(&lines, header_index);
+    let existing = lines[header_index + 1..section_end]
+        .iter_mut()
+        .find_map(|line| (line.split_once('=')?.0.trim() == key).then_some(line));
+    if let Some(line) = existing {
+        let after = line.find('=').map_or(line.len(), |index| index + 1);
+        let start = after + line[after..].len() - line[after..].trim_start().len();
+        let end = match line[start..].strip_prefix('"') {
+            Some(quoted) => quoted.find('"').map(|index| start + index + 2),
+            None => line[start..]
+                .find(|character: char| character.is_whitespace() || character == '#')
+                .map(|index| start + index),
+        };
+        line.replace_range(start..end.unwrap_or(line.len()), value);
+    } else {
+        lines.insert(header_index + 1, format!("{key} = {value}"));
+    }
+    Some(lines.join("\n"))
+}
+
+/// Sets `"<id>" = "<hash>"` under `[gate.<phase>.tests]`, a new section at the end when there is none.
 fn budgets_text_hash_set(text: &str, phase: &str, id: &str, hash: &str) -> String {
     let header = format!("[gate.{phase}.tests]");
-    let key = format!("\"{id}\" =");
-    let entry = format!("\"{id}\" = \"{hash}\"");
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let Some(header_index) = lines.iter().position(|line| line.trim() == header) else {
-        if lines.last().is_some_and(|line| !line.is_empty()) {
-            lines.push(String::new());
-        }
-        lines.push(header);
-        lines.push(entry);
-        return lines.join("\n") + "\n";
-    };
-    let section_end = section_end(&lines, header_index);
-    match lines[header_index + 1..section_end].iter().position(|line| line.trim_start().starts_with(&key)) {
-        Some(offset) => {
-            let line = &mut lines[header_index + 1 + offset];
-            let comment = line.split_once(" #").map(|(_, comment)| format!(" #{comment}")).unwrap_or_default();
-            *line = entry + &comment;
-        }
-        None => lines.insert(header_index + 1, entry),
-    }
-    lines.join("\n") + "\n"
+    let (key, value) = (format!("\"{id}\""), format!("\"{hash}\""));
+    section_value_set(text, &header, &key, &value).unwrap_or_else(|| {
+        let line_end = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        let blank = if text.is_empty() || text.ends_with("\n\n") { "" } else { "\n" };
+        format!("{text}{line_end}{blank}{header}\n{key} = {value}\n")
+    })
 }
 
 fn hash_write(tests: &[ListedTest]) -> Result<(), Failures> {
@@ -503,26 +513,10 @@ fn phase_index(phase: &str) -> Option<usize> {
     PHASES.iter().position(|known| *known == phase)
 }
 
-/// Sets `instructions = <value>` in `[<table>.<row>]`, keeping every other line of the file as written.
+/// Sets `instructions = <value>` in `[<table>.<row>]`.
 fn budgets_text_instructions_set(text: &str, table: &str, row: &str, value: u64) -> String {
-    let header = format!("[{table}.{row}]");
-    let entry = format!("instructions = {value}");
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    if let Some(header_index) = lines.iter().position(|line| line.trim() == header) {
-        let section_end = section_end(&lines, header_index);
-        let existing = lines[header_index + 1..section_end]
-            .iter()
-            .position(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == "instructions"));
-        match existing {
-            Some(offset) => {
-                let line = &mut lines[header_index + 1 + offset];
-                let comment = line.split_once(" #").map(|(_, comment)| format!(" #{comment}")).unwrap_or_default();
-                *line = entry + &comment;
-            }
-            None => lines.insert(header_index + 1, entry),
-        }
-    }
-    lines.join("\n") + "\n"
+    section_value_set(text, &format!("[{table}.{row}]"), "instructions", &value.to_string())
+        .unwrap_or_else(|| text.to_owned())
 }
 
 /// A row's `instructions`; a row without one as an integer is never gated, so it fails.
@@ -1013,6 +1007,47 @@ mod tests {
         assert_eq!(hashed, "[gate.P0.tests]\n\"t\" = \"h\"\nlist = [\n    [\"x\"]\n]\n");
         let hashed = budgets_text_hash_set("[gate.P0.tests]\n\"t\" = \"h\" # kept\n", "P0", "t", "i");
         assert_eq!(hashed, "[gate.P0.tests]\n\"t\" = \"i\" # kept\n");
+    }
+
+    #[test]
+    fn budgets_text_set_changes_only_the_value() {
+        let text = "[gate.P0.tests]\n\n  \"s\"=  \"old\"  # gitleaks:allow, a \"word\"\t\r\n# \"t\" = \"old\"\n\
+                    \"t\"\t=\t\"old\"# near\n[stage.lex]\n instructions  =  12#x # y  \n\n\n[tools]\nlast = \"one\"  ";
+        let hashed = budgets_text_hash_set(text, "P0", "s", "new");
+        assert_eq!(hashed, text.replacen("\"old\"", "\"new\"", 1));
+        let hashed = budgets_text_hash_set(text, "P0", "t", "new");
+        assert_eq!(hashed, text.replace("\t\"old\"#", "\t\"new\"#"));
+        assert_eq!(budgets_text_instructions_set(text, "stage", "lex", 7), text.replace("12", "7"));
+        assert_eq!(budgets_text_instructions_set(text, "stage", "parse", 7), text);
+        assert_eq!(
+            budgets_text_hash_set(text, "P1a", "u", "h"),
+            format!("{text}\n\n[gate.P1a.tests]\n\"u\" = \"h\"\n")
+        );
+    }
+
+    /// Every hash of the project's own file written again as it stands leaves the file as it stands, and one changed
+    /// and changed back too.
+    #[test]
+    fn budgets_text_hash_set_gives_the_projects_own_file_back() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(BUDGETS_PATH);
+        let text = fs::read_to_string(path).expect("the budgets read");
+        let budgets: toml::Table = text.parse().expect("the budgets parse");
+        let mut hashes = Vec::new();
+        for (phase, gate) in budgets["gate"].as_table().expect("the gates are a table") {
+            let tests = gate.get("tests").and_then(toml::Value::as_table).into_iter().flatten();
+            hashes.extend(tests.filter_map(|(id, hash)| Some((phase, id, hash.as_str()?))));
+        }
+        assert!(hashes.len() > 1000, "{}", hashes.len());
+        let same = |set: &dyn Fn(&str) -> String| {
+            hashes
+                .iter()
+                .fold(text.clone(), |text, (phase, id, hash)| budgets_text_hash_set(&text, phase, id, &set(hash)))
+        };
+        assert!(same(&str::to_owned) == text);
+        let changed = same(&|_| "0".to_owned());
+        assert!(changed != text && changed.matches("gitleaks:allow").count() == text.matches("gitleaks:allow").count());
+        let back = hashes.iter().fold(changed, |text, (phase, id, hash)| budgets_text_hash_set(&text, phase, id, hash));
+        assert!(back == text);
     }
 
     #[test]
