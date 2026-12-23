@@ -7190,3 +7190,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   rehashed, and the unlisted one of the build's time. Rejected: a build script for the binary alone inside `cli` (cargo
   runs one script for the package, and its library builds again with it), and asking git when `nya version` runs (an
   installed `nya` has no repository).
+- 2026-12-23, `cargo xtask bench` takes kept counts as `--check` does, decided by the agent under the principles of
+  COMPILER_SPEC, Benchmarks and budgets. A count is a function of what its hash covers, now with valgrind's install path
+  beside its version, so counting an unchanged executable again finds nothing: an instruction or a compiler flag is in
+  the executable's bytes, and a test changes each of the others alone and sees it counted again. Reverses the rejection
+  of a kept count for `cargo xtask bench` alone in the entry on a bench run that compiles once; removing
+  `target/bench_counts.json` counts everything afresh.

@@ -1755,10 +1755,10 @@ names `benches/<file>.rs`, whose `-wall` prints `wall <input> <ns>`, and `benche
 `Ir` of its JSON summary, and fails a row above its `budgets.toml` `instructions` by more than 10%; `--callgrind-limits`
 is not the gate. The benches of a run are counted side by side, as many as cargo runs jobs, since a count does not
 depend on load; wall times are taken one after the other. A count is kept in `target/bench_counts.json` under the hash
-of the bench's executable, its id, `valgrind --version`, the runner, xtask's executable, `std/`, which a bench may read
-while it runs, and any `GUNGRAUN_*` variable; `--check` takes a kept count only when that hash is the same, printing
-`ci: bench <n> of <m> counts reused`, and `cargo xtask bench` alone always counts. Every gungraun gate runs its stage on
-a one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `cargo xtask ci full` on the reference
+of the bench's executable, its id, valgrind's version and install path, the runner, xtask's executable, `std/`, which a
+bench may read while it runs, and any `GUNGRAUN_*` variable; a run, with `--check` or without, takes a kept count only
+when that hash is the same, printing `ci: bench <n> of <m> counts reused`. Every gungraun gate runs its stage on a
+one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `cargo xtask ci full` on the reference
 machine, never a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds
 it from the lock file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs
 it. Wall time is measured on the reference machine of Development and reported beside the counts, never gated per

@@ -557,8 +557,8 @@ fn budget_next(row: &str, count: u64, budget: i64, failures: &mut Failures) -> O
 /// `bench` measures every `[stage]` and `[bench]` row's input and prints `bench <row> instructions <count> wall_ns
 /// <ns>`; `--check` fails a count more than 10% over its row's `instructions` with `ci: FAIL bench <row> <count> over
 /// <budget>`, and, against `benches/budgets.toml` itself, writes an unmeasured row's first count and lowers a budget
-/// more than 10% above its count to the count plus 10%. It takes a count an earlier run kept when neither the bench's
-/// executable nor anything else its count depends on changed, and prints how many it took. A row whose input reaches
+/// more than 10% above its count to the count plus 10%. Both take a count an earlier run kept when neither the bench's
+/// executable nor anything else its count depends on changed, and print how many they took. A row whose input reaches
 /// `harness::not_supported` prints `ci: open bench` until that phase has passed, as a listed gate test does.
 fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let options = bench_options(arguments)?;
@@ -613,17 +613,15 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
         }
     }
     let benches: Vec<&RowBench> = timed.iter().map(|(_, _, _, bench, _)| bench).collect();
-    let counts = counts_measure(&benches, &runner, options.check).unwrap_or_else(|reason| {
+    let counts = counts_measure(&benches, &runner).unwrap_or_else(|reason| {
         failures.push("bench", "gungraun", reason);
         Counts::default()
     });
-    if options.check {
-        report.push_str(&format!(
-            "ci: bench {} of {} counts reused, their benches unchanged\n",
-            counts.reused,
-            counts.by_id.len()
-        ));
-    }
+    report.push_str(&format!(
+        "ci: bench {} of {} counts reused, their benches unchanged\n",
+        counts.reused,
+        counts.by_id.len()
+    ));
     for (table, row, entry, bench, wall) in &timed {
         let count = match counts.by_id.get(&bench_id(bench)) {
             Some(Ok(count)) => *count,
