@@ -2608,6 +2608,10 @@ mod tests {
             ("let a := (1;\n\nconst GROUPS := meta.precedence_groups(.{});", true),
             ("let a := (1;\n\nconst meta := scope \"std/meta\";", true),
             ("let text := \"abc;\n};\n\nconst (_ <-> _) := join;\n\nconst last := fn() {", true),
+            (
+                "let text := \"abc;\n};\n\n@deprecated(\"old\") const (_ <-> _) := pick(\"x\");\n\nconst last := fn() {",
+                true,
+            ),
         ] {
             database.apply_edit(&[PathBuf::from(OPERATORS)], vec![SourceText::read(operators(body).into_bytes())]);
             let file = database.file(std::path::Path::new(OPERATORS)).expect("the file is held");

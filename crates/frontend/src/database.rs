@@ -1727,9 +1727,9 @@ impl NamesLost {
     }
 
     /// Adds each name a run of tokens declares or, when it is a `whole` statement, spells: declared is one between a
-    /// `const` and its type or value, `_` among an operator's. A whole statement in error may be any declaration. A body
-    /// puts the precedence table in doubt only by text that no body holds of its own, so its bounds are lost and it
-    /// swallowed the declarations below: an operator's name, a group literal's function or an import's `scope`.
+    /// `const` and its type or value, `_` among an operator's. A whole statement in error may be any declaration. A
+    /// body puts the precedence table in doubt only by text that a body seldom holds of its own, which is taken for
+    /// declarations below it that it swallowed: an operator's name, a group literal's function or an import's `scope`.
     fn tokens_push(&mut self, tokens: &Tokens, source: &[u8], run: Range<u32>, whole: bool) {
         let kinds = tokens.kinds.get(run.start as usize..run.end as usize).unwrap_or_default();
         let mut declared = false;
@@ -2693,9 +2693,11 @@ fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLo
     lost
 }
 
-/// Adds the names declared in the text of each string over several lines: one left open takes the lines up to the next
-/// quote, wherever that stands, and with them whole declarations.
+/// Adds the names declared in the text of each string from the first that spans a line's end on: one left open takes
+/// the lines up to the next quote, wherever that stands, and with them whole declarations, and the quotes after it may
+/// open a string where the source closes one.
 fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], lost: &mut NamesLost) {
+    let mut is_shifted = false;
     for (token, kind) in (0..).map(TokenIndex).zip(&tree.tokens.kinds) {
         let string = matches!(
             kind,
@@ -2704,8 +2706,12 @@ fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], lost: &mut NamesLost) 
                 | TokenKind::PrefixedString
                 | TokenKind::PrefixedStringUnterminated
         );
-        let text = if string { tree.tokens.text(token, source) } else { &[] };
-        if text.contains(&b'\n') {
+        if !string {
+            continue;
+        }
+        let text = tree.tokens.text(token, source);
+        is_shifted |= text.contains(&b'\n');
+        if is_shifted {
             let opening = text.iter().position(|&byte| byte == b'"').map_or(0, |quote| quote + 1);
             let swallowed = &text[opening..];
             let tokens = tokens_scan(swallowed);
