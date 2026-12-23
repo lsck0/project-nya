@@ -2876,11 +2876,13 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
         }
     };
     let kept_children = |node: NodeIndex| tree.children(node).filter(|&child| Some(child) != removed);
+    // Every node adds its children behind the last found, so the list is its own queue.
     let mut nodes: Vec<u32> = Vec::with_capacity(kept_tokens);
-    let mut stack: Vec<NodeIndex> = kept_children(root).collect();
-    while let Some(node) = stack.pop() {
-        nodes.push(node.0);
-        stack.extend(kept_children(node));
+    nodes.extend(kept_children(root).map(|child| child.0));
+    let mut visited = 0;
+    while let Some(&node) = nodes.get(visited) {
+        nodes.extend(kept_children(NodeIndex(node)).map(|child| child.0));
+        visited += 1;
     }
     // A subtree's nodes stand close together, so a table from the lowest to the highest puts them in their stored
     // order and gives each its place in the copy, 0 for a node that is not kept. A kept node holds 1 until the walk
@@ -2904,11 +2906,15 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
         position.copied().unwrap_or_default()
     };
     let eof = copy.tree.tokens.count() - 1;
-    copy.tree.kinds.reserve_exact(nodes.len() + 1);
-    copy.tree.main_token.reserve_exact(nodes.len() + 1);
-    copy.tree.last_token.reserve_exact(nodes.len() + 1);
-    copy.tree.data.reserve_exact(nodes.len() + 1);
-    for old in std::iter::once(root.0).chain(nodes.iter().copied()) {
+    let kept_nodes = || std::iter::once(root.0).chain(nodes.iter().copied());
+    let is_range = |node: &NodeIndex| tree.kind(*node).shape() == Shape::Range;
+    let range_slots = kept_nodes().map(NodeIndex).filter(is_range).map(|node| tree.slot_words(node).len());
+    copy.tree.kinds = Vec::with_capacity(nodes.len() + 1);
+    copy.tree.main_token = Vec::with_capacity(nodes.len() + 1);
+    copy.tree.last_token = Vec::with_capacity(nodes.len() + 1);
+    copy.tree.data = Vec::with_capacity(nodes.len() + 1);
+    copy.tree.extra = Vec::with_capacity(range_slots.sum());
+    for old in kept_nodes() {
         let node = NodeIndex(old);
         let kind = tree.kind(node);
         copy.tree.kinds.push(kind);
