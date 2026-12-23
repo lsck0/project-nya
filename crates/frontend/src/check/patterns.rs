@@ -257,8 +257,7 @@ impl BodyChecker<'_> {
     fn pattern_bind(&mut self, name: NodeIndex, bound: Type) -> u32 {
         self.body.locals.push(Local { local_type: bound, mutable: false, addressed: false });
         let local = (self.body.locals.len() - 1) as u32;
-        let text = self.view.token_text(name);
-        self.name_bind(text, local);
+        self.name_bind(name, local);
         local
     }
 

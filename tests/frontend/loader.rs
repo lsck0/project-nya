@@ -2218,25 +2218,24 @@ const b := scope \"b\";
 }
 
 #[test]
-fn an_import_of_a_directory_is_p5s() {
+fn a_directory_s_scope_loads_its_index_or_its_files() {
     let platform = platform(&[
-        (
-            "/project/main.nl",
-            "scope main;
-const game := scope \"game\";
-",
-        ),
-        (
-            "/project/game/world.nl",
-            "scope world;
-",
-        ),
+        ("/project/main.nl", "scope main;\nconst game := scope \"game\";\n"),
+        ("/project/game/world.nl", "scope world;\nconst shapes := scope \"game/shapes\";\n"),
+        ("/project/game/shapes/index.nl", "scope shapes;\n"),
+        ("/project/game/shapes/skipped.nl", "scope skipped;\n"),
+        ("/project/game/deep/inner.nl", "scope inner;\n"),
+        ("/project/game/.hidden/inner.nl", "scope inner;\n"),
+        ("/project/game/notes.txt", "none"),
     ]);
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"))
-    }));
-    let payload = crashed.err().expect("a directory's scope is not supported yet");
-    assert_eq!(payload.downcast_ref::<harness::NotSupported>().copied(), Some(harness::NotSupported("P5")));
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
+    assert!(loaded.import_diagnostics.is_empty(), "{:?}", loaded.import_diagnostics);
+    let mut paths: Vec<String> =
+        loaded.files.iter().map(|file| loaded.database.path(file.file).to_string_lossy().into_owned()).collect();
+    paths.sort();
+    let wanted = ["game/deep/inner.nl", "game/shapes/index.nl", "game/world.nl", "main.nl"]
+        .map(|path| format!("/project/{path}"));
+    assert_eq!(paths, wanted);
 }
 
 #[test]

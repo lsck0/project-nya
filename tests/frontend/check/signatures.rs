@@ -118,8 +118,8 @@ fn a_type_holding_itself_by_value_is_never_clean_though_nothing_uses_it() {
     let platform = platform_with_std(Seed(0));
     let types = "const A := struct { b: B; };\n\nconst B := struct { a: A; };\n";
     for rest in ["", "\nconst f := fn(a: *A) { };\n"] {
-        let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{types}{rest}").as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1a\n"), "R-198's error: {rest}");
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{types}{rest}").as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0036".to_owned(), 3)]), "{diagnostics:?}");
     }
 }
 

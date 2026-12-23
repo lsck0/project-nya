@@ -13,7 +13,7 @@
 //! This file holds the program, the syntax helpers, the rows of a `CheckedBody` and the choice of the check a node
 //! takes; `check/` holds the rest, a file each: `types.rs`, `signatures.rs` and `operators.rs` below the bodies,
 //! `input.rs` and `dump.rs` after them, and the parts of `BodyChecker`, `places.rs`, `calls.rs`, `control.rs`,
-//! `patterns.rs`, `integers.rs` and `names.rs`.
+//! `patterns.rs`, `integers.rs` and `names.rs`; `scopes.rs` holds what is wrong between declarations.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use self::names::Scope;
 use crate::database::{
-    self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, Program, SourceFile,
-    declaration_name,
+    self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, Program,
+    SourceFile, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::{self, Intrinsic, Scalar};
@@ -39,15 +39,17 @@ mod names;
 mod operators;
 mod patterns;
 mod places;
+mod scopes;
 mod signatures;
 mod types;
 
 pub(crate) use dump::declaration_item;
 pub(crate) use input::function_input_build;
 pub use input::{AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, function_symbol};
-pub(crate) use names::names_unique_check;
+pub(crate) use names::{Found, alias_target_build, overloads_unique_check};
 pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
+pub(crate) use scopes::{directory_diagnostics, directory_scopes_build, import_scope, scope_diagnostics_build};
 pub(crate) use signatures::signature_build;
 pub use signatures::{
     FieldSignature, FunctionSignature, Implementation, OperatorSignature, Signature, SignatureKind, VariantSignature,
@@ -103,17 +105,30 @@ fn prelude_broken(db: Db<'_>) -> bool {
     prelude(db).is_some_and(|core| file_broken(db, core))
 }
 
-/// The file's scope path, R-025: its path from the project root or, under `std/`, `std` and its path from there,
-/// without the extension, `/` turned into `.`.
+/// The file's scope path, R-025.
 pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
-    let path = file.path(db).with_extension("");
+    path_scope(db, &file.path(db).with_extension(""))
+}
+
+/// The scope path of a file's path without its extension or of a directory's: its path from the project root or, under
+/// `std/`, `std` and its path from there, `/` turned into `.`.
+fn path_scope(db: Db<'_>, path: &Path) -> String {
     let layout = layout(db);
     let (prefix, relative) = match path.strip_prefix(&layout.std) {
         Ok(relative) => (Some(loader::STD_DIRECTORY), relative),
-        Err(_) => (None, path.strip_prefix(&layout.project).unwrap_or(&path)),
+        Err(_) => (None, path.strip_prefix(&layout.project).unwrap_or(path)),
     };
     let segments = relative.iter().map(|segment| segment.to_string_lossy().into_owned());
     prefix.map(str::to_owned).into_iter().chain(segments).collect::<Vec<String>>().join(".")
+}
+
+/// The name a message gives a file's scope: the one it states, R-238, or its path when it states none.
+fn scope_name(db: Db<'_>, file: SourceFile) -> String {
+    let summary = queries::file_summary(db, file);
+    match summary.scope_name() {
+        "" => scope_path(db, file),
+        name => name.to_owned(),
+    }
 }
 
 /// A declaration's own path, R-025: its scope path and name or, for a constant of a body, the symbol of the function
@@ -131,12 +146,17 @@ fn declaration_path(db: Db<'_>, declaration: Declaration, name: &str) -> String 
     }
 }
 
-/// A declaration's kind, from its scope's declaration table; `None` once its scope no longer declares it.
-pub fn declaration_kind(db: Db<'_>, declaration: Declaration) -> Option<DeclarationKind> {
-    let names = match declaration.owner(db) {
+/// The names of the scope a declaration stands in, its file's or a body's.
+fn declaration_table(db: Db<'_>, declaration: Declaration) -> Arc<DeclarationTable> {
+    match declaration.owner(db) {
         Some(owner) => queries::body_declarations(db, owner).names.clone(),
         None => queries::scope_declarations(db, declaration.file(db)),
-    };
+    }
+}
+
+/// A declaration's kind, from its scope's declaration table; `None` once its scope no longer declares it.
+pub fn declaration_kind(db: Db<'_>, declaration: Declaration) -> Option<DeclarationKind> {
+    let names = declaration_table(db, declaration);
     let found = names.named(declaration_name(db, declaration));
     found.map(|position| names.ordered(position)).find(|entry| entry.declaration == declaration).map(|entry| entry.kind)
 }
@@ -296,6 +316,56 @@ impl<'syntax> View<'syntax> {
             _ => None,
         }
     }
+}
+
+/// A span in another declaration's signature copy, `read` picking it from the declaration's node, named by that
+/// declaration so the result holding it stays position-free, R-381.
+fn declaration_span(
+    db: Db<'_>,
+    declaration: Declaration,
+    read: impl FnOnce(&View<'_>, NodeIndex) -> Option<Span>,
+) -> Option<Span> {
+    let syntax = queries::signature_syntax(db, declaration)?;
+    let view = View::new(&syntax);
+    let span = read(&view, view.declaration()?)?;
+    Some(Span { file: queries::declaration_file_id(declaration), ..span })
+}
+
+/// The name another declaration declares.
+fn declaration_name_span(db: Db<'_>, declaration: Declaration) -> Option<Span> {
+    declaration_span(db, declaration, |view, node| {
+        binding_spans(db, view, node, declaration).map(|binding| binding.name)
+    })
+}
+
+/// Where a declaration binds its name and the names of the path it stands for, none for one that is no alias.
+struct BindingSpans {
+    name: Span,
+    path: Vec<Span>,
+}
+
+/// The spans of the declaration's own name in its copy, among a scope pattern's names that of its own, R-021.
+fn binding_spans(db: Db<'_>, view: &View<'_>, node: NodeIndex, declaration: Declaration) -> Option<BindingSpans> {
+    let name = view.slot(node, 0)?;
+    let base: Vec<Span> = match view.slot(node, 2).and_then(|value| names::path_names(view, value)) {
+        Some(path) => path.into_iter().map(|(_, span)| span).collect(),
+        None => Vec::new(),
+    };
+    if view.kind(name) != NodeKind::Literal {
+        return Some(BindingSpans { name: view.span(name), path: base });
+    }
+    let own = declaration_name(db, declaration);
+    let bindings: Vec<queries::PatternBinding> = queries::pattern_bindings(view.tree, view.source, name)?
+        .into_iter()
+        .filter(|binding| view.token_text(binding.name) == own)
+        .collect();
+    // A pattern binding one name twice is told apart by the ordinals of its aliases, the last of the scope's.
+    let names = declaration_table(db, declaration);
+    let aliases = names.named(own).filter(|&position| names.ordered(position).kind == DeclarationKind::Alias).count();
+    let after = aliases.saturating_sub(declaration.ordinal(db) as usize + 1);
+    let binding = bindings.get(bindings.len().saturating_sub(after + 1)).or(bindings.last())?;
+    let path = base.into_iter().chain(binding.path.iter().map(|&key| view.token_span(key))).collect();
+    Some(BindingSpans { name: view.token_span(binding.name), path })
 }
 
 /// A mark of the copy's declaration: its name, its node and its arguments.
@@ -594,7 +664,7 @@ struct BodyChecker<'checker> {
     view: View<'checker>,
     body: CheckedBody,
     /// The names in scope, innermost last, with their locals.
-    names: Vec<(&'checker str, u32)>,
+    names: Vec<names::Bound<'checker>>,
     /// Where the names of the block being checked start in `names`; the parameters are the function's own block's.
     block_names: usize,
     result: Type,
@@ -611,7 +681,7 @@ struct BodyChecker<'checker> {
 /// The body of a declared type: no rows, and the errors of its layout, a cycle's, R-198, or its size's, R-330.
 fn type_body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     if queries::declaration_layout(db, declaration).kind == LayoutKind::Cyclic {
-        harness::not_supported("P1a");
+        return CheckedBody::refused(scopes::cycle_diagnostics(db, declaration));
     }
     if !layout::declaration_passes_size_max(db, declaration) {
         return CheckedBody::default();
@@ -642,11 +712,17 @@ pub(crate) fn frame_diagnostic(db: Db<'_>, declaration: Declaration, frame_bytes
     Some(error.with_help("pass a large value by pointer, or keep it out of the stack"))
 }
 
-/// `body_check`'s body: the declaration's function body, when it has one, or a declared type's layout.
+/// `body_check`'s body: the declaration's function body, when it has one, a declared type's layout, or the cycle a
+/// constant is on, R-198.
 pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     let signature = queries::declaration_signature(db, declaration);
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return type_body_build(db, declaration);
+    }
+    // A constant or an alias in error is on a cycle, names one that is, or has said what is wrong with it.
+    if signature.kind == SignatureKind::Error {
+        let diagnostics = scopes::cycle_diagnostics(db, declaration);
+        return if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) };
     }
     let Some(function) = signature.function() else { return CheckedBody::default() };
     if function.implementation != Implementation::Body {
@@ -690,8 +766,7 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
         checker.body.locals.push(Local { local_type: *parameter_type, mutable: false, addressed: false });
         let name = parameter_nodes.get(index).and_then(|&parameter| checker.view.slot(parameter, 0));
         if let Some(name) = name {
-            let text = checker.view.token_text(name);
-            checker.name_bind(text, index as u32);
+            checker.name_bind(name, index as u32);
         }
     }
     checker.function_block_check(block);

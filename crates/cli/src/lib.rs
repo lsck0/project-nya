@@ -5,6 +5,8 @@
 pub mod commands;
 mod format_command;
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -13,8 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 use backend::link::executable_link;
 use backend::lower;
-
-use frontend::database::{SourceFile, SourceText};
+use frontend::database::{self, SourceFile, SourceText};
 use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_event, span_json};
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
@@ -350,18 +351,13 @@ fn check(
         Some("fold") => fold_dump(&loaded, output),
         _ => {}
     }
-    let mut outcome = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 0), ("warnings", 0)] };
-    for &file in loaded.database.files() {
-        let diagnostics = loaded.checked_diagnostics(file);
-        outcome = file_report(&loaded, file, &diagnostics, outcome, output);
-    }
+    let mut outcome = program_report(&loaded, |file| loaded.checked_diagnostics(file), output);
     let declarations = loaded.database.check_count();
     harness::log!(Level::Debug, "check.program", declarations, outcome.counts[0].1);
     if outcome.exit_code == EXIT_SUCCESS {
         loaded.database.functions_lower();
-        for &file in loaded.database.files() {
-            outcome = file_report(&loaded, file, &loaded.database.file_code_diagnostics(file), outcome, output);
-        }
+        let lowered = program_report(&loaded, |file| loaded.database.file_code_diagnostics(file), output);
+        outcome = outcomes_join(outcome, lowered);
     }
     match invocation.text("compiler_dump") {
         Some("check") => check_dump(&loaded, output),
@@ -376,24 +372,6 @@ fn check(
     }
     let root = root.clone();
     (outcome, Some((loaded, root)))
-}
-
-/// Writes a file's diagnostics and joins what they give into `outcome`.
-fn file_report(
-    loaded: &Loaded,
-    file: SourceFile,
-    diagnostics: &[Diagnostic],
-    outcome: Outcome,
-    output: &Output<'_>,
-) -> Outcome {
-    if diagnostics.is_empty() {
-        return outcome;
-    }
-    let path = loaded.database.path(file).to_string_lossy();
-    let source = loaded.database.text(file).bytes();
-    let lines = LineIndex::new(source);
-    let views = [SourceView { path: &path, source, lines: &lines }];
-    outcomes_join(outcome, diagnostics_report(diagnostics, &views, output))
 }
 
 /// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature, a
@@ -653,6 +631,38 @@ fn fold_dump(loaded: &Loaded, output: &Output<'_>) {
             }
         }
     }
+}
+
+/// Writes the diagnostics `read` gives of every file, in path order and each file's in position order, R-380, over one view of each
+/// file any of them names, so a file's line index is built once, COMPILER_SPEC, Observability and accessibility.
+fn program_report(loaded: &Loaded, read: impl Fn(SourceFile) -> Vec<Diagnostic>, output: &Output<'_>) -> Outcome {
+    let database = &loaded.database;
+    let mut named: Vec<SourceFile> = Vec::new();
+    let mut views_known: BTreeMap<FileId, FileId> = BTreeMap::new();
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    for &file in database.files() {
+        let mut own = read(file);
+        for diagnostic in &mut own {
+            diagnostic.spans_map(|span| {
+                let shown = database.diagnostic_file(file, span.file);
+                let view = *views_known.entry(database::file_id(shown)).or_insert_with(|| {
+                    named.push(shown);
+                    FileId(named.len() as u32 - 1)
+                });
+                Span::new(view, span.start, span.end)
+            });
+        }
+        diagnostics.append(&mut own);
+    }
+    let paths: Vec<Cow<'_, str>> = named.iter().map(|&file| database.path(file).to_string_lossy()).collect();
+    let lines: Vec<LineIndex> = named.iter().map(|&file| LineIndex::new(database.text(file).bytes())).collect();
+    let views: Vec<SourceView<'_>> = named
+        .iter()
+        .zip(&paths)
+        .zip(&lines)
+        .map(|((&file, path), lines)| SourceView { path, source: database.text(file).bytes(), lines })
+        .collect();
+    diagnostics_report(&diagnostics, &views, output)
 }
 
 /// Writes every diagnostic and returns the outcome they give: exit 1 on an error, R-337.

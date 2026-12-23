@@ -77,9 +77,12 @@ impl BodyChecker<'_> {
                 self.error(Code::KindWrong, message, span, "called here");
                 Callees::Silent
             }
-            Found::Nothing { silent: true } => Callees::Silent,
-            Found::Nothing { silent: false } => {
-                self.error(Code::NameUnknown, format!("no function named `{name}`"), span, "not found");
+            Found::Scope(_) => {
+                self.error(Code::KindWrong, format!("`{name}` is no function"), span, "called here");
+                Callees::Silent
+            }
+            missing @ (Found::Private(_) | Found::Nothing { .. }) => {
+                self.body.diagnostics.extend(missing.missing(self.db, "function", name, span));
                 Callees::Silent
             }
         }

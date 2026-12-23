@@ -19,10 +19,9 @@ use harness::log::Level;
 
 use crate::check::{self, Db};
 use crate::database::{
-    self as queries, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Program, SourceFile,
+    self as queries, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Program, ScopeTarget, SourceFile,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
-use crate::loader;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 /// The import and the name that make a call a group literal, `meta.precedence_groups(.{ ... })`.
@@ -718,11 +717,20 @@ impl Missing {
     }
 }
 
+/// What an import names, R-021.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Imported {
+    /// A file, by its position in the table's order.
+    File(usize),
+    /// A directory's scope, which holds scopes and declares no group.
+    Directory,
+}
+
 /// Joins the files' groups and heads into the table.
 struct TableBuilder<'files> {
     files: &'files [Arc<FilePrecedence>],
     /// The file each import of each file names: `None` when the program does not hold it.
-    imported: Vec<Vec<Option<usize>>>,
+    imported: Vec<Vec<Option<Imported>>>,
     /// The first file is the prelude, whose groups every file sees.
     has_prelude: bool,
     /// Each group's index by its file and name.
@@ -764,15 +772,16 @@ impl<'files> TableBuilder<'files> {
                     read.pattern_refuse();
                     format!("no scope named `{qualifier}` is imported here")
                 }
-                Some(import) => {
-                    let target = self.imported[file][import].filter(|&target| !files[target].broken)?;
-                    match self.by_name.get(&(target, written)) {
+                Some(import) => match self.imported[file][import]? {
+                    Imported::Directory => format!("`{qualifier}` declares no precedence group `{written}`"),
+                    Imported::File(target) if files[target].broken => return None,
+                    Imported::File(target) => match self.by_name.get(&(target, written)) {
                         None if self.partial[target] => return None,
                         Some(&group) if self.entries[group].1.public => return Some(group),
                         Some(_) => format!("the literal declaring `{qualifier}.{written}` is not `pub`"),
                         None => format!("`{qualifier}` declares no precedence group `{written}`"),
-                    }
-                }
+                    },
+                },
             }
         };
         self.problem(name.place, "names no group", message, None);
@@ -1057,11 +1066,11 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     let positions: BTreeMap<_, usize> =
         order.iter().enumerate().map(|(position, &file)| (file.path(db).as_path(), position)).collect();
     let files: Vec<Arc<FilePrecedence>> = order.iter().map(|&file| queries::file_precedence(db, file)).collect();
-    let import_find = |path: &str| {
-        let path = loader::import_resolve(program.layout(db), path).ok()?;
-        positions.get(path.as_path()).copied()
+    let import_find = |path: &str| match check::import_scope(db, path)? {
+        ScopeTarget::File(file) => positions.get(file.path(db).as_path()).copied().map(Imported::File),
+        ScopeTarget::Directory(_) => Some(Imported::Directory),
     };
-    let imported: Vec<Vec<Option<usize>>> = files
+    let imported: Vec<Vec<Option<Imported>>> = files
         .iter()
         .map(|read| read.imports.iter().map(|import| import_find(read.text_of(import.path))).collect())
         .collect();

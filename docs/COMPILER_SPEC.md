@@ -126,6 +126,9 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
 | scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |
 | body constants   | `body_summary(function)`, `body_declarations(function)` | the constants a function's body declares, with their positions in its copy, and their `DeclarationTable` with each one's block, position-free | per function whose body declares one |
+| aliases          | `alias_target(declaration)`          | what `const area := geometry.area;` or a scope pattern's name finds, followed to its end, nothing for one on a cycle | per alias |
+| directories      | `directory_scopes(directory)`        | the scopes a directory holds by name, R-021, sorted          | per directory    |
+| names bound twice | `scope_diagnostics(file)`           | R-210's errors between a file's names, by declaration, position-free | per file |
 | imports          | `import_graph(program)`              | edge list, cycles allowed, R-024, unused imports, R-124      | whole, cheap     |
 | file precedence  | `file_precedence(file)`              | the file's group literals and operators' `@precedence`, syntax only | per file  |
 | precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |

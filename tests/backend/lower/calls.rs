@@ -73,7 +73,7 @@ fn functions_of_a_body_run_and_have_symbols_of_their_own() {
     assert_eq!(printed("calls_body_functions", source), "56");
     let module = program_module(&database_with(&printing(source)), "lower_body_functions");
     assert_eq!(module_verify(&module), Ok(()));
-    let holder = "main.main() -> std.core.void";
+    let holder = "main.main() -> void";
     let symbols: Vec<String> = module.functions.iter().map(|function| module.symbols.text(function.symbol)).collect();
     for symbol in [
         format!("{holder}.twice(s32) -> s32"),

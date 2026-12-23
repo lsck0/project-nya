@@ -1,7 +1,7 @@
 //! Literals, conversions and operator chains, R-261, R-310, R-044, R-269. The item "integers, conversions and traps" of
 //! P1a is this file's.
 
-use super::names::{Found, member_find, name_find};
+use super::names::Found;
 use super::{Associativity, BodyChecker, Expression, SignatureKind, SymbolGroup, Type, View, prelude_broken};
 use crate::database as queries;
 use crate::diagnostic::{Code, FileId, Span};
@@ -114,21 +114,11 @@ impl BodyChecker<'_> {
     /// The value of the integer constant declared without a type that `name` or `scope.name` names, R-261; `None`
     /// for a local, a typed constant or anything else.
     pub(super) fn untyped_constant(&self, node: NodeIndex) -> Option<Integer> {
-        let found = match self.view.kind(node) {
-            NodeKind::Identifier => {
-                let name = self.view.token_text(node);
-                if self.local_find(name).is_some() {
-                    return None;
-                }
-                name_find(self.db, self.scope, name)
-            }
-            NodeKind::Member => {
-                let target = self.scope_of(self.view.slot(node, 0)?)?;
-                member_find(self.db, target, self.member_name(node).0)
-            }
-            _ => return None,
-        };
-        let Found::Declarations(named) = found else { return None };
+        let (names, walk) = self.path_find(node)?;
+        let Found::Declarations(named) = walk.found else { return None };
+        if walk.steps.len() < names.len() {
+            return None;
+        }
         match queries::declaration_signature(self.db, named.first()).kind {
             SignatureKind::Integer { value, declared: None } => Some(value),
             _ => None,
@@ -161,24 +151,18 @@ impl BodyChecker<'_> {
         let bytes = match lang::string_decode(self.view.token_bytes(node)) {
             Ok(bytes) => bytes,
             Err(problem) => {
-                let (offset, length, message) = match problem {
-                    StringProblem::UnknownEscape(offset, length) => (
-                        offset,
-                        length,
-                        "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`",
-                    ),
-                    StringProblem::InvalidScalar(offset, length) => {
-                        (offset, length, "`\\u{...}` takes a Unicode scalar value")
-                    }
-                    StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8"),
-                };
-                let at = Span::new(FileId(0), span.start + offset, span.start + offset + length);
+                let (at, message) = string_problem_text(&problem, span);
                 self.error(Code::LiteralInvalid, message.to_owned(), at, "here");
                 return self.error_expression();
             }
         };
+        self.text_into(&bytes, node, expected)
+    }
+
+    /// A string's bytes, a literal's or a constant's, into the type its place wants: a `String` or a `*u8`, R-106.
+    pub(super) fn text_into(&mut self, bytes: &[u8], node: NodeIndex, expected: Option<Type>) -> u32 {
         let start = self.body.text.len() as u32;
-        self.body.text.extend_from_slice(&bytes);
+        self.body.text.extend_from_slice(bytes);
         let expression = Expression::Text { start, end: self.body.text.len() as u32 };
         let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
         if expected == Some(byte_pointer) {
@@ -189,7 +173,7 @@ impl BodyChecker<'_> {
                 return self.error_expression();
             }
             let message = "a string literal is a `String`, and `std/core.nl` marks no `@lang(.string)`".to_owned();
-            self.error(Code::LanguageItemInvalid, message, span, "a string literal");
+            self.error(Code::LanguageItemInvalid, message, self.view.token_span(node), "a string literal");
             return self.error_expression();
         };
         let checked = self.push(expression, Type::named(self.db, string));
@@ -557,4 +541,35 @@ impl BodyChecker<'_> {
             }
         }
     }
+}
+
+/// The number of a value that is one, parentheses around it unwrapped, and whether a `-` stands before it.
+pub(super) fn number_literal(view: &View<'_>, node: NodeIndex) -> Option<(bool, NodeIndex)> {
+    match view.kind(node) {
+        NodeKind::Number => Some((false, node)),
+        NodeKind::Paren => number_literal(view, view.slot(node, 0)?),
+        NodeKind::Chain => match view.children(node).as_slice() {
+            &[operator, number]
+                if view.kind(operator) == NodeKind::Operator
+                    && view.token_text(operator) == "-"
+                    && view.kind(number) == NodeKind::Number =>
+            {
+                Some((true, number))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where a string literal at `span` goes wrong, and why.
+pub(super) fn string_problem_text(problem: &StringProblem, span: Span) -> (Span, &'static str) {
+    let (offset, length, message) = match *problem {
+        StringProblem::UnknownEscape(offset, length) => {
+            (offset, length, "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`")
+        }
+        StringProblem::InvalidScalar(offset, length) => (offset, length, "`\\u{...}` takes a Unicode scalar value"),
+        StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8"),
+    };
+    (Span::new(FileId(0), span.start + offset, span.start + offset + length), message)
 }

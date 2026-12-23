@@ -1,16 +1,20 @@
 //! Signatures: the marks, types, fields and constants a declaration's signature copy states, R-401, R-247, R-057, and
 //! `declaration_signature`'s body.
 
-use super::integers::number_problem_describe;
-use super::names::{Found, Scope, member_find, name_find};
+use std::sync::Arc;
+
+use super::integers::{number_literal, number_problem_describe, string_problem_text};
+use super::names::{Found, Scope, path_names, path_walk, target_walk};
+use super::scopes::import_scope;
 use super::{
-    C_LIBRARY, Db, Type, TypeKey, View, declaration_kind, file_at, file_is_std, layout, marks, prelude, prelude_broken,
-    scope_path, type_name,
+    C_LIBRARY, Db, Type, TypeKey, View, binding_spans, declaration_kind, declaration_table, file_is_std, marks,
+    path_scope, prelude, prelude_broken, scope_path, type_name,
 };
-use crate::database::{self as queries, Declaration, DeclarationKind, SourceFile, name_intern, name_text};
+use crate::database::{
+    self as queries, Declaration, DeclarationKind, ScopeTarget, declaration_name, name_intern, name_text,
+};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, NumberProblem, Operation, Primitive, Scalar};
-use crate::loader;
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 use harness::intern::NameId;
 
@@ -73,8 +77,10 @@ pub enum SignatureKind {
     Struct(Vec<FieldSignature>),
     /// A union's variants in declaration order, none for `noreturn`, R-060.
     Union(Vec<VariantSignature>),
-    /// An import and the file it names, `None` when its diagnostic is the loader's.
-    Import(Option<SourceFile>),
+    /// An import and the scope it names, `None` when its diagnostic is the loader's.
+    Import(Option<ScopeTarget>),
+    /// Another name of what the path names, R-021, which every use follows: the path, as `NameEntry::target` writes it.
+    Alias(NameId),
     /// An integer constant: its exact value, untyped unless a type is declared, R-261.
     Integer {
         value: Integer,
@@ -84,6 +90,13 @@ pub enum SignatureKind {
     /// into its place's type, untyped unless a type is declared, R-261.
     Float {
         literal: NameId,
+        declared: Option<Type>,
+    },
+    /// A `b8` constant.
+    Boolean(bool),
+    /// A string constant's bytes, R-106, a `String` unless a type is declared.
+    Text {
+        bytes: Arc<[u8]>,
         declared: Option<Type>,
     },
     /// A constant whose value the checker never reads, the `precedence` item, R-269.
@@ -99,7 +112,7 @@ pub struct Signature {
 }
 
 impl Signature {
-    fn error() -> Self {
+    pub(crate) fn error() -> Self {
         Self { kind: SignatureKind::Error, item: None, diagnostics: Vec::new() }
     }
 
@@ -162,9 +175,14 @@ impl Signature {
                     .collect();
                 format!("union {{ {} }}", variants.join("; "))
             }
-            SignatureKind::Import(file) => {
-                format!("scope {}", file.map_or("{missing}".to_owned(), |file| scope_path(db, file)))
+            SignatureKind::Import(target) => {
+                let named = target.map_or("{missing}".to_owned(), |target| match target {
+                    ScopeTarget::File(file) => scope_path(db, file),
+                    ScopeTarget::Directory(directory) => path_scope(db, directory.path(db)),
+                });
+                format!("scope {named}")
             }
+            SignatureKind::Alias(path) => format!("alias {}", name_text(db, *path)),
             SignatureKind::Integer { value, declared } => match declared {
                 Some(declared) => format!("{value}: {}", type_name(db, *declared)),
                 None => value.to_string(),
@@ -173,6 +191,11 @@ impl Signature {
                 Some(declared) => format!("{}: {}", name_text(db, *literal), type_name(db, *declared)),
                 None => name_text(db, *literal).to_owned(),
             },
+            SignatureKind::Boolean(truth) => truth.to_string(),
+            SignatureKind::Text { bytes, declared } => {
+                let text = format!("{:?}", String::from_utf8_lossy(bytes));
+                declared.map_or(text.clone(), |declared| format!("{text}: {}", type_name(db, declared)))
+            }
             SignatureKind::Skipped => "skipped".to_owned(),
         };
         match self.item {
@@ -197,7 +220,7 @@ impl SignatureReader<'_> {
 
     /// An integer constant, R-261: untyped without a declared type, else a value its declared integer type holds,
     /// R-310, the number's error when it holds none.
-    fn integer_constant_read(&mut self, value: Integer, declared: Option<Type>, number: NodeIndex) -> SignatureKind {
+    fn integer_constant_read(&mut self, value: Integer, declared: Option<Type>, span: Span) -> SignatureKind {
         let Some(declared) = declared.filter(|declared| !declared.is_error()) else {
             return match declared {
                 Some(_) => SignatureKind::Error,
@@ -208,7 +231,6 @@ impl SignatureReader<'_> {
         if declared.is_float() {
             harness::not_supported("P1a");
         }
-        let span = self.view.token_span(number);
         let Some(scalar) = declared.as_scalar().filter(|scalar| scalar.is_integer()) else {
             let message = format!("expected `{}`, found an integer literal", type_name(self.db, declared));
             self.error(Code::TypeMismatch, message, span, "an integer");
@@ -224,26 +246,51 @@ impl SignatureReader<'_> {
         }
     }
 
+    /// A `b8` constant, whose declared type, when it states one, is `b8`.
+    fn boolean_constant_read(&mut self, truth: bool, declared: Option<Type>, span: Span) -> SignatureKind {
+        match declared {
+            Some(declared) if declared != Type::scalar(Scalar::B8) => self.literal_refuse("a boolean", declared, span),
+            _ => SignatureKind::Boolean(truth),
+        }
+    }
+
+    /// A string constant, R-106: a `String` or, where declared, a `*u8`.
+    fn text_constant_read(&mut self, bytes: Arc<[u8]>, declared: Option<Type>, span: Span) -> SignatureKind {
+        let fits = declared.is_none_or(|declared| {
+            declared == Type::scalar(Scalar::U8).pointer_to(self.db, false)
+                || declared
+                    .as_named(self.db)
+                    .is_some_and(|named| queries::language_items(self.db).string == Some(named))
+        });
+        match declared {
+            Some(declared) if !fits => self.literal_refuse("a string literal", declared, span),
+            _ => SignatureKind::Text { bytes, declared },
+        }
+    }
+
+    /// The error of a literal its constant's declared type does not take, silent for a type already in error.
+    fn literal_refuse(&mut self, literal: &str, declared: Type, span: Span) -> SignatureKind {
+        if !declared.is_error() {
+            let message = format!("expected `{}`, found {literal}", type_name(self.db, declared));
+            self.error(Code::TypeMismatch, message, span, literal);
+        }
+        SignatureKind::Error
+    }
+
     /// The type a type expression names, R-030, R-106: a scalar, a declared type, `*T`, `*mut T`,
     /// `fn(T) -> U` or `scope.T`.
     fn type_read(&mut self, node: NodeIndex) -> Type {
         let view = &self.view;
         match view.kind(node) {
             NodeKind::Error => Type::ERROR,
-            NodeKind::Identifier => {
-                let name = view.token_text(node);
-                let found = name_find(self.db, self.scope, name);
-                self.type_of_found(found, name, node)
-            }
-            NodeKind::Member => {
-                let Some(object) = view.slot(node, 0) else { return Type::ERROR };
-                let name = self.view.text(node).rsplit('.').next().unwrap_or_default().trim().to_owned();
-                match self.import_target(object) {
-                    Ok(target) => {
-                        let found = member_find(self.db, target, &name);
-                        self.type_of_found(found, &name, node)
+            NodeKind::Identifier | NodeKind::Member => {
+                let Some(names) = path_names(view, node) else { harness::not_supported("P1a") };
+                match self.path_find(&names, "type") {
+                    Some(found) => {
+                        let (name, span) = names[names.len() - 1];
+                        self.type_of_found(found, name, span)
                     }
-                    Err(()) => Type::ERROR,
+                    None => Type::ERROR,
                 }
             }
             NodeKind::Chain => {
@@ -276,16 +323,20 @@ impl SignatureReader<'_> {
         }
     }
 
-    fn type_of_found(&mut self, found: Found, name: &str, node: NodeIndex) -> Type {
-        let span = self.view.token_span(node);
+    fn type_of_found(&mut self, found: Found, name: &str, span: Span) -> Type {
         match found {
             Found::Scalar(scalar) => Type::scalar(scalar),
-            Found::Nothing { silent: true } => Type::ERROR,
-            Found::Nothing { silent: false } => {
-                if let Some(phase) = lang::later_type_phase(name) {
+            Found::Scope(_) => {
+                self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
+                Type::ERROR
+            }
+            missing @ (Found::Private(_) | Found::Nothing { .. }) => {
+                if let Some(phase) =
+                    lang::later_type_phase(name).filter(|_| missing == Found::Nothing { silent: false })
+                {
                     harness::not_supported(phase);
                 }
-                self.error(Code::NameUnknown, format!("no type named `{name}`"), span, "not found");
+                self.diagnostics.extend(missing.missing(self.db, "type", name, span));
                 Type::ERROR
             }
             Found::Declarations(named) => {
@@ -300,31 +351,111 @@ impl SignatureReader<'_> {
         }
     }
 
-    /// The file an object names when it is an import, `Err` after its diagnostic or when nothing is to say.
-    fn import_target(&mut self, object: NodeIndex) -> Result<Option<SourceFile>, ()> {
-        if self.view.kind(object) != NodeKind::Identifier {
-            harness::not_supported("P1a");
+    /// What a path's last name finds; `None` once a name before it that is no scope, or that finds nothing, is reported,
+    /// or its error stands elsewhere.
+    fn path_find(&mut self, names: &[(&str, Span)], what: &str) -> Option<Found> {
+        let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
+        let walk = path_walk(self.db, self.scope, &texts);
+        if walk.steps.len() == names.len() {
+            return Some(walk.found);
         }
-        let name = self.view.token_text(object);
-        let span = self.view.token_span(object);
-        match name_find(self.db, self.scope, name) {
-            Found::Declarations(named) => {
-                let signature = queries::declaration_signature(self.db, named.first());
-                match signature.kind {
-                    SignatureKind::Import(target) => Ok(target),
-                    SignatureKind::Error => Err(()),
-                    _ => {
-                        self.error(Code::KindWrong, format!("`{name}` is no scope"), span, "a scope goes here");
-                        Err(())
-                    }
-                }
-            }
-            Found::Nothing { silent: true } => Err(()),
-            _ => {
-                self.error(Code::NameUnknown, format!("no scope named `{name}`"), span, "not found");
-                Err(())
-            }
+        let (name, span) = names[walk.steps.len() - 1];
+        match walk.found.missing(self.db, "scope", name, span) {
+            Some(error) => self.diagnostics.push(error),
+            None if what == "constant" => harness::not_supported("P3"),
+            None => self.error(Code::KindWrong, format!("`{name}` is no scope"), span, "a scope goes here"),
         }
+        None
+    }
+
+    /// An alias, its path checked to its end, so its uses need not report what it names, R-380.
+    fn alias_read(&mut self, declaration: Declaration, node: NodeIndex) -> SignatureKind {
+        let names = declaration_table(self.db, declaration);
+        let entry = names.entry(declaration_name(self.db, declaration), declaration);
+        let Some((entry, spans)) = entry.zip(binding_spans(self.db, &self.view, node, declaration)) else {
+            return SignatureKind::Error;
+        };
+        let target = names.text_of(entry.target);
+        let walk = target_walk(self.db, self.scope, target);
+        let name = |index: usize| target.rsplit('.').rev().nth(target.split('.').count() - spans.path.len() + index);
+        let last = walk.steps.len().saturating_sub(1);
+        if let (Some(name), Some(&span)) = (name(last), spans.path.get(last))
+            && let Some(error) = walk.found.missing(self.db, "declaration", name, span)
+        {
+            self.diagnostics.push(error);
+            return SignatureKind::Error;
+        }
+        if matches!(walk.found, Found::Nothing { .. }) {
+            return SignatureKind::Error;
+        }
+        // A member of a value or a type is no scope's: the interpreter's, or a pattern over a value, R-212.
+        if walk.steps.len() < spans.path.len() {
+            let pattern = self.view.slot(node, 0).is_some_and(|name| self.view.kind(name) == NodeKind::Literal);
+            harness::not_supported(if pattern { "P6" } else { "P3" });
+        }
+        SignatureKind::Alias(name_intern(self.db, target))
+    }
+
+    /// A constant with a type whose value is another constant's, R-198: an untyped one takes the type as a literal
+    /// does, R-261, and any other has it already.
+    fn constant_read(&mut self, names: &[(&str, Span)], declared: NodeIndex) -> SignatureKind {
+        let declared = self.type_read(declared);
+        let Some(found) = self.path_find(names, "constant") else { return SignatureKind::Error };
+        let (name, span) = names[names.len() - 1];
+        if let Some(error) = found.missing(self.db, "constant", name, span) {
+            self.diagnostics.push(error);
+            return SignatureKind::Error;
+        }
+        let Found::Declarations(named) = found else {
+            if found != (Found::Nothing { silent: true }) {
+                self.error(Code::KindWrong, format!("`{name}` is no value"), span, "a value goes here");
+            }
+            return SignatureKind::Error;
+        };
+        let kind = queries::declaration_signature(self.db, named.first()).kind.clone();
+        let own = match &kind {
+            SignatureKind::Integer { value, declared: None } => {
+                return self.integer_constant_read(*value, Some(declared), span);
+            }
+            SignatureKind::Integer { declared: Some(own), .. } | SignatureKind::Float { declared: Some(own), .. } => {
+                *own
+            }
+            SignatureKind::Float { literal, declared: None } if declared.is_float() => {
+                return SignatureKind::Float { literal: *literal, declared: Some(declared) };
+            }
+            SignatureKind::Float { declared: None, .. } if !declared.is_error() => {
+                let message = format!("expected `{}`, found a float literal", type_name(self.db, declared));
+                self.error(Code::TypeMismatch, message, span, "a float");
+                return SignatureKind::Error;
+            }
+            SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Import(_) => {
+                self.error(Code::KindWrong, format!("`{name}` is no value"), span, "a value goes here");
+                return SignatureKind::Error;
+            }
+            SignatureKind::Boolean(_) => Type::scalar(Scalar::B8),
+            SignatureKind::Text { declared: Some(own), .. } => *own,
+            SignatureKind::Text { bytes, declared: None } => {
+                return self.text_constant_read(bytes.clone(), Some(declared), span);
+            }
+            SignatureKind::Function(_)
+            | SignatureKind::Operator(_)
+            | SignatureKind::Primitive(_)
+            | SignatureKind::Skipped => harness::not_supported("P3"),
+            SignatureKind::Error | SignatureKind::Float { .. } | SignatureKind::Alias(_) => {
+                return SignatureKind::Error;
+            }
+        };
+        if own == declared {
+            return kind;
+        }
+        if own.widens_to(declared) {
+            harness::not_supported("P2");
+        }
+        if !declared.is_error() {
+            let message = format!("expected `{}`, found `{}`", type_name(self.db, declared), type_name(self.db, own));
+            self.error(Code::TypeMismatch, message, span, "of another type");
+        }
+        SignatureKind::Error
     }
 
     /// The signature of a function type or literal: its parameters and result, `void` when it names none. A type takes
@@ -579,7 +710,9 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     let scope = Scope::of(db, declaration);
     let mut reader = SignatureReader { db, scope, view, diagnostics: Vec::new() };
     if reader.view.token_text(node) == "let" {
-        harness::not_supported("P1a");
+        let message = "a file scope holds only `const`: there is no `let` outside a body, R-210".to_owned();
+        reader.error(Code::UnexpectedToken, message, reader.view.token_span(node), "a `let` in a file scope");
+        return Signature { diagnostics: reader.diagnostics, ..Signature::error() };
     }
     for slot in [3, 4] {
         if reader.view.slot(node, slot).is_some() {
@@ -602,7 +735,10 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     if let (Some(primitive), Some(_), None) = (marks.primitive, function_type, value) {
         return Signature { kind: SignatureKind::Primitive(primitive), item: None, diagnostics: reader.diagnostics };
     }
+    let is_alias = declaration_kind(db, declaration) == Some(DeclarationKind::Alias);
+    let named_value = value.and_then(|value| path_names(&reader.view, value));
     let kind = match (function_type, value.map(|value| (value, reader.view.kind(value)))) {
+        _ if is_alias => reader.alias_read(declaration, node),
         (Some(function), None) => {
             // A body on the type, a `:` written for `:=`, is `function_read`'s one error, R-380.
             let bodied = reader.view.slot(function, 5).is_some();
@@ -669,24 +805,46 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
                 harness::not_supported("P5");
             }
             let path = reader.view.slot(import, 0).and_then(|path| string_value(&reader.view, path));
-            let target = path.and_then(|path| loader::import_resolve(layout(db), &path).ok());
-            SignatureKind::Import(target.and_then(|target| file_at(db, &target)))
+            SignatureKind::Import(path.and_then(|path| import_scope(db, &path)))
         }
-        (_, Some((number, NodeKind::Number))) => {
+        (_, Some((value, _))) if let Some((negative, number)) = number_literal(&reader.view, value) => {
             let declared = declared_type.map(|node| reader.type_read(node));
             match lang::integer_parse(reader.view.token_bytes(number)) {
-                Ok(value) => reader.integer_constant_read(value, declared, number),
+                Ok(value) => {
+                    let value = if negative { Integer::negative(value.magnitude) } else { value };
+                    reader.integer_constant_read(value, declared, reader.view.token_span(number))
+                }
                 Err(NumberProblem::Float) => harness::not_supported("P1a"),
                 Err(problem) => {
                     let (message, span, label) =
-                        number_problem_describe(problem, &reader.view, number, false, declared);
+                        number_problem_describe(problem, &reader.view, number, negative, declared);
                     reader.error(Code::LiteralInvalid, message, span, label);
+                    SignatureKind::Error
+                }
+            }
+        }
+        (_, Some((literal, NodeKind::Boolean))) => {
+            let declared = declared_type.map(|node| reader.type_read(node));
+            let truth = reader.view.token_text(literal) == "true";
+            reader.boolean_constant_read(truth, declared, reader.view.token_span(literal))
+        }
+        (_, Some((literal, NodeKind::String))) => {
+            let declared = declared_type.map(|node| reader.type_read(node));
+            let span = reader.view.token_span(literal);
+            match lang::string_decode(reader.view.token_bytes(literal)) {
+                Ok(bytes) => reader.text_constant_read(bytes.into(), declared, span),
+                Err(problem) => {
+                    let (at, message) = string_problem_text(&problem, span);
+                    reader.error(Code::LiteralInvalid, message.to_owned(), at, "here");
                     SignatureKind::Error
                 }
             }
         }
         (None, Some(_)) if marks.item.is_some_and(|(row, _)| row.name == "precedence") => SignatureKind::Skipped,
         (Some(_), Some((_, NodeKind::Function))) => harness::not_supported("P1a"),
+        (None, Some(_)) if let (Some(names), Some(declared)) = (&named_value, declared_type) => {
+            reader.constant_read(names, declared)
+        }
         (_, Some((_, NodeKind::Enum | NodeKind::Tuple))) => harness::not_supported("P6"),
         (_, Some((_, NodeKind::Distinct))) => harness::not_supported("P2"),
         // Every other value is a constant the interpreter evaluates at compile time, R-070.
@@ -708,6 +866,7 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     };
     let kind = match name_node.map(|name| (name, reader.view.kind(name))) {
         Some((_, NodeKind::Identifier)) => kind,
+        Some((_, NodeKind::Literal)) if is_alias => kind,
         Some((name, NodeKind::MemberOperator | NodeKind::Convert)) => {
             reader.operator_read(name, kind, marks.precedence.as_deref().map(|group| name_intern(db, group)))
         }

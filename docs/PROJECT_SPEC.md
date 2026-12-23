@@ -143,6 +143,7 @@ crates/
     check/operators.rs      the index of operators and conversions and their precedence groups
     check/names.rs          names in a body and in scopes, `let`
     check/places.rs         places, fields and pointers
+    check/scopes.rs         imports, directories, names bound twice, cycles
     check/calls.rs          calls and the choice of an overload
     check/control.rs        blocks, statements, labels, `loop` and what each gives its place
     check/patterns.rs       `switch`: patterns, guards and the check that the arms cover every value
@@ -6424,3 +6425,20 @@ confirmed it. Requirement ids point to where the rule lives now.
   struct holding such a type by value. Patterns inside a payload's pattern, ranges and those of strings, structs, floats
   and pointers report P6, with R-212. Rejected: widening the arms to a common type (the place would not say which
   conversion runs), and a signed bound checked as it is entered (a trap where the type already says it).
+
+- 2026-12-23, names of scopes, decided by the agent under the principles of R-021, R-142 (one cause, one error), R-198
+  (order says nothing) and R-380: directory scopes and the scope pattern `.{ area, volume = size }` are
+  part of P1a's R-021, since names, imports and cycles are resolved in one place and both only name a scope's
+  declarations; dotted paths, scope parameters and `std`'s own directory modules stay P5's. `N0027` is a name bound
+  twice or shadowing, `N0036` a cycle and `N0037` a `let mut` that states no type.
+  A constant without a type whose value is a name or a path of names, and each name a scope pattern binds, is an alias:
+  it names what its path names, a whole overload set, a type, a scope or an untyped constant included, and the path's
+  own error is reported once, at the alias. A directory's entries whose names start with a dot and its symbolic links are
+  no part of its scope, so a load ends and reads no editor's or tool's files. When one directory holds several scopes of
+  one name, the one kept is a directory, then the file whose own name is the stated one, then the first by path, and each
+  other file is an error at its stated name. A cycle is reported at the step with the smallest file path, name, signature
+  and ordinal, along the shortest way back from each of that step's uses, so no query order changes it. A constant in an
+  inner block shadowing any local is an error, a read-only one included: R-210 lets only a `let` or a pattern shadow one,
+  and a constant is visible before the line that declares it. Rejected: a pattern copied into one constant per name with
+  a value of its own (an overload set has none), and reporting a cycle where the query that met it stood (it depends on
+  the schedule).

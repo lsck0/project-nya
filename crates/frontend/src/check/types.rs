@@ -5,7 +5,7 @@
 use harness::intern::{TypeId, TypePool};
 
 use super::{Db, SignatureKind, declaration_path};
-use crate::database::{Declaration, declaration_name, declaration_signature, type_pool};
+use crate::database::{self as queries, Declaration, declaration_name, declaration_signature, type_pool};
 use crate::lang::Scalar;
 
 /// A type as the checker holds it, its id in the database's `TypePool`. It has no order, since ids differ between
@@ -202,9 +202,17 @@ pub fn type_name(db: Db<'_>, written: Type) -> String {
     type_text(db, written, &|declaration| declaration_name(db, declaration).to_owned())
 }
 
-/// The type as a stable symbol writes it, R-025: a declared type by its scope path, `std.core.String`.
+/// The type as a stable symbol writes it, R-025: a declared type by its scope path, `std.core.String`, and one of the
+/// language's own that `std/core` declares, `void` and `noreturn`, R-210, by its name alone.
 pub fn type_symbol(db: Db<'_>, written: Type) -> String {
-    type_text(db, written, &|declaration| declaration_path(db, declaration, declaration_name(db, declaration)))
+    type_text(db, written, &|declaration| {
+        let items = queries::language_items(db);
+        let name = declaration_name(db, declaration);
+        match [items.void, items.noreturn].contains(&Some(declaration)) {
+            true => name.to_owned(),
+            false => declaration_path(db, declaration, name),
+        }
+    })
 }
 
 #[cfg(test)]

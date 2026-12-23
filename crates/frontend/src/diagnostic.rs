@@ -188,7 +188,8 @@ pub enum Code {
     TypeTooLarge = 25,
     /// A function whose values need more stack than `layout::FRAME_BYTES_MAX`, R-330.
     FrameTooLarge = 26,
-    /// A name a type or a literal has already: a field or variant declared twice, or a field given twice, R-102.
+    /// A name taken already: a field or variant declared twice, a field given twice, R-102, a name one scope binds twice,
+    /// or one shadowing a constant or a `let mut`, R-210, R-258, R-021.
     NameTaken = 27,
     /// A struct literal without a field that has no default, R-049.
     FieldMissing = 28,
@@ -207,6 +208,10 @@ pub enum Code {
     /// A block used as a value that control leaves at its end without one, R-061, or a value where a function's body
     /// ends, R-050.
     BlockValueInvalid = 35,
+    /// A constant, type or alias whose computation needs itself, once per cycle, R-198.
+    NeedsItself = 36,
+    /// A `let mut` from an untyped value that states no type, R-210.
+    TypeUnstated = 37,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -251,6 +256,8 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::JumpInvalid, summary: "invalid break or continue" },
     CodeEntry { code: Code::LimitInvalid, summary: "invalid limit" },
     CodeEntry { code: Code::BlockValueInvalid, summary: "invalid block value" },
+    CodeEntry { code: Code::NeedsItself, summary: "a value or type that needs itself" },
+    CodeEntry { code: Code::TypeUnstated, summary: "type not stated" },
 ];
 
 impl Code {
@@ -437,6 +444,15 @@ impl Diagnostic {
 
     fn title(&self) -> String {
         format!("{}[{}]: {}", self.severity.name(), self.code, self.message_shown())
+    }
+
+    /// Puts each span of the labels and the edits through `map`, as a caller holding the files they name places them.
+    pub fn spans_map(&mut self, mut map: impl FnMut(Span) -> Span) {
+        for span in
+            self.labels.iter_mut().map(|label| &mut label.span).chain(self.edits.iter_mut().map(|edit| &mut edit.span))
+        {
+            *span = map(*span);
+        }
     }
 }
 

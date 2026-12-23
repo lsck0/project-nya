@@ -1,15 +1,18 @@
-//! Names, R-258, and what they give: the lookup in a file, the prelude and the scalars, a local's scope, a
-//! declaration used as a value, and `let`. The item "constants, scopes and names" of P1a is this file's.
+//! Names, R-258, and what they give: the lookup in a file, the prelude and the scalars, a path through scopes, an alias
+//! followed to what it names, a local's scope, a declaration used as a value, and `let`.
 
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{BodyChecker, Db, Expression, Local, Place, SignatureKind, Statement, Type, file_broken, prelude};
+use super::{BodyChecker, Db, Expression, Local, Place, SignatureKind, Statement, Type, View, file_broken, prelude};
+use super::{declaration_name_span, declaration_table, scope_name, scopes};
 use crate::database::{
-    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, NameEntry, SourceFile, declaration_name, };
-use crate::diagnostic::{Code, FileId, Span};
+    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, NameEntry, ScopeTarget, SourceFile,
+    declaration_name,
+};
+use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::Scalar;
-use crate::syntax::{NodeIndex, NodeKind};
+use crate::syntax::{NodeIndex, NodeKind, TokenIndex};
 
 /// Where a name is looked up: in a file and, inside a function, in the constants of the blocks around it first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,7 +56,7 @@ impl Scope {
 /// The declarations a name found in one file, in source order: a run of its declaration table, its public ones alone
 /// when `public_only`.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) struct Named {
+pub(crate) struct Named {
     names: Arc<DeclarationTable>,
     positions: Range<usize>,
     public_only: bool,
@@ -80,22 +83,75 @@ impl Named {
     pub(super) fn first(&self) -> Declaration {
         self.names.ordered(self.positions.start).declaration
     }
+
+    fn kind(&self) -> DeclarationKind {
+        self.names.ordered(self.positions.start).kind
+    }
 }
 
-/// What a name finds.
+/// What a name finds, an alias followed to what it names.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) enum Found {
+pub(crate) enum Found {
     Declarations(Named),
+    /// A scope no declaration of its own binds: one a directory's scope holds, R-021.
+    Scope(ScopeTarget),
     Scalar(Scalar),
-    /// Nothing; `silent` when a file that did not read or parse could have declared it.
+    /// A declaration of an imported file that is not `pub`, R-022.
+    Private(Declaration),
+    /// Nothing; `silent` when a diagnostic elsewhere says why, a file that did not read or parse among them.
     Nothing {
         silent: bool,
     },
 }
 
+impl Found {
+    /// The scope this names, its target `None` when a diagnostic elsewhere says why it has none; `None` for what is no
+    /// scope.
+    pub(super) fn scope(&self, db: Db<'_>) -> Option<Option<ScopeTarget>> {
+        match self {
+            Self::Scope(target) => Some(Some(*target)),
+            Self::Nothing { silent: true } => Some(None),
+            Self::Declarations(named) if named.kind() == DeclarationKind::Import => {
+                match queries::declaration_signature(db, named.first()).kind {
+                    SignatureKind::Import(target) => Some(target),
+                    _ => Some(None),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The error of a name that finds nothing its file may name, `what` the kind of thing wanted; `None` for any other
+    /// name and for one reported elsewhere.
+    pub(super) fn missing(&self, db: Db<'_>, what: &str, name: &str, span: Span) -> Option<Diagnostic> {
+        match self {
+            Self::Nothing { silent: false } => {
+                let message = format!("no {what} named `{name}`");
+                Some(Diagnostic::error(Code::NameUnknown, message).with_primary(span, "not found"))
+            }
+            Self::Private(declaration) => {
+                let scope = scope_name(db, declaration.file(db));
+                let mut error =
+                    Diagnostic::error(Code::NameUnknown, format!("`{name}` is not `pub` in `{scope}`, R-022"))
+                        .with_primary(span, "seen only inside its scope");
+                if let Some(declared) = declaration_name_span(db, *declaration) {
+                    error = error.with_secondary(declared, "declared here without `pub`");
+                }
+                Some(error)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A name in a scope, R-258: the constants of the blocks around it, innermost first, the file's own declarations, then
 /// the prelude's public ones, then the scalars.
 pub(super) fn name_find(db: Db<'_>, scope: Scope, name: &str) -> Found {
+    alias_follow(db, name_declared(db, scope, name))
+}
+
+/// `name_find` before an alias it finds is followed.
+fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
     if let Some(constants) = scope.constants_find(db, name) {
         return Found::Declarations(constants);
     }
@@ -113,9 +169,8 @@ pub(super) fn name_find(db: Db<'_>, scope: Scope, name: &str) -> Found {
     Found::Nothing { silent: file_broken(db, file) || core.is_some_and(|core| file_broken(db, core)) }
 }
 
-/// Refuses a file whose scope declares a name twice, R-210, until the error naming both declarations lands, but for
-/// `const _` and a function's overloads, which differ in their parameters or their result, R-186.
-pub(crate) fn names_unique_check(db: Db<'_>, file: SourceFile) {
+/// Refuses a file that declares two functions of one name, parameters and result, R-186.
+pub(crate) fn overloads_unique_check(db: Db<'_>, file: SourceFile) {
     let names = queries::scope_declarations(db, file);
     let mut position = 0;
     while position < names.order.len() {
@@ -129,7 +184,7 @@ pub(crate) fn names_unique_check(db: Db<'_>, file: SourceFile) {
         let mut overloads: Vec<(Vec<Type>, Type)> = Vec::new();
         for entry in run.map(|position| names.ordered(position)) {
             if entry.kind != DeclarationKind::Function {
-                harness::not_supported("P1a");
+                continue;
             }
             let signature = queries::declaration_signature(db, entry.declaration);
             let Some(function) = signature.function().filter(|_| signature.diagnostics.is_empty()) else { continue };
@@ -144,59 +199,186 @@ pub(crate) fn names_unique_check(db: Db<'_>, file: SourceFile) {
     }
 }
 
-/// A public name of an imported file, `None` when the import names no file of the program.
-pub(super) fn member_find(db: Db<'_>, target: Option<SourceFile>, name: &str) -> Found {
-    let Some(target) = target else { return Found::Nothing { silent: true } };
-    match Named::find(db, target, name, true) {
-        Some(public) => Found::Declarations(public),
-        None => Found::Nothing { silent: file_broken(db, target) },
+/// A name of an imported scope: a file's public declarations or a directory's scopes; nothing to say when the import
+/// names no scope of the program.
+pub(super) fn member_find(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found {
+    alias_follow(db, member_declared(db, target, name))
+}
+
+/// `member_find` before an alias it finds is followed.
+fn member_declared(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found {
+    match target {
+        None => Found::Nothing { silent: true },
+        Some(ScopeTarget::File(file)) => match Named::find(db, file, name, true) {
+            Some(public) => Found::Declarations(public),
+            None => match Named::find(db, file, name, false) {
+                Some(private) => Found::Private(private.first()),
+                None => Found::Nothing { silent: file_broken(db, file) },
+            },
+        },
+        Some(ScopeTarget::Directory(directory)) => {
+            let held = queries::directory_scopes(db, directory);
+            match held.named(name) {
+                [entry] => Found::Scope(entry.target),
+                [] => Found::Nothing { silent: held.broken },
+                // Two scopes of one name are an error at their stated names, R-021.
+                _ => Found::Nothing { silent: true },
+            }
+        }
     }
+}
+
+/// What an alias names, anything else unchanged.
+fn alias_follow(db: Db<'_>, found: Found) -> Found {
+    match &found {
+        Found::Declarations(named) if named.kind() == DeclarationKind::Alias => {
+            queries::alias_target(db, named.first())
+        }
+        _ => found,
+    }
+}
+
+/// How far a path of names, `scope.inner.name`, leads.
+pub(super) struct Walk {
+    /// What each name reached declares, an alias itself rather than what it names; `None` for one that finds no
+    /// declaration of its own. Shorter than the path when a name before the last is no scope.
+    pub steps: Vec<Option<Declaration>>,
+    /// What the last name reached finds.
+    pub found: Found,
+}
+
+impl Walk {
+    fn over<'name>(db: Db<'_>, mut found: Found, names: impl Iterator<Item = &'name str>, whole: bool) -> Self {
+        let declared = |found: &Found| match found {
+            Found::Declarations(named) => Some(named.first()),
+            _ => None,
+        };
+        let mut steps = if whole { vec![declared(&found)] } else { Vec::new() };
+        found = alias_follow(db, found);
+        for name in names {
+            let Some(target) = found.scope(db) else { break };
+            found = member_declared(db, target, name);
+            steps.push(declared(&found));
+            found = alias_follow(db, found);
+        }
+        Self { steps, found }
+    }
+}
+
+/// The names of a path from a scope, its first found as `name_find` finds one.
+pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
+    let first = names.first().map_or(Found::Nothing { silent: true }, |name| name_declared(db, scope, name));
+    Walk::over(db, first, names.iter().copied().skip(1), true)
+}
+
+/// The path an alias states, `NameEntry::target`, from its scope: after an import's quoted path, the names in it.
+pub(super) fn target_walk(db: Db<'_>, scope: Scope, target: &str) -> Walk {
+    if !target.starts_with('"') {
+        return path_walk(db, scope, &target.split('.').collect::<Vec<&str>>());
+    }
+    let (path, names) = target[1..].rsplit_once('"').unwrap_or_default();
+    let import = scopes::import_scope(db, path).map_or(Found::Nothing { silent: true }, Found::Scope);
+    Walk::over(db, import, names.split('.').skip(1), false)
+}
+
+/// `alias_target`'s body.
+pub(crate) fn alias_target_build(db: Db<'_>, alias: Declaration) -> Found {
+    let names = declaration_table(db, alias);
+    let Some(entry) = names.entry(declaration_name(db, alias), alias) else {
+        return Found::Nothing { silent: true };
+    };
+    match target_walk(db, Scope::of(db, alias), names.text_of(entry.target)) {
+        // A path that stops early or finds nothing is the alias's own error, once, R-380.
+        Walk { steps, found }
+            if steps.len() == target_names(names.text_of(entry.target))
+                && !matches!(found, Found::Nothing { .. } | Found::Private(_)) =>
+        {
+            found
+        }
+        _ => Found::Nothing { silent: true },
+    }
+}
+
+/// How many names an alias's path has, an import's not among them.
+pub(super) fn target_names(target: &str) -> usize {
+    match target.rsplit_once('"') {
+        Some((_, names)) => names.split('.').skip(1).count(),
+        None => target.split('.').count(),
+    }
+}
+
+/// The names of `name` or `scope.name` with their spans, R-143; `None` for any other expression.
+pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Option<Vec<(&'syntax str, Span)>> {
+    let name = |token: TokenIndex| {
+        let range = view.tree.tokens.range(token);
+        let text = std::str::from_utf8(view.tree.tokens.text(token, view.source)).unwrap_or_default();
+        (text, Span::new(FileId(0), range.start, range.end))
+    };
+    queries::path_tokens(view.tree, node).map(|tokens| tokens.into_iter().map(name).collect())
+}
+
+/// A name bound in a body: its text, the local it is and where it is bound.
+#[derive(Clone, Copy)]
+pub(super) struct Bound<'checker> {
+    pub text: &'checker str,
+    pub local: u32,
+    pub span: Span,
 }
 
 impl<'checker> BodyChecker<'checker> {
     /// Enters a block's scope, its constants visible from its first statement on, since order says nothing, R-198;
-    /// returns the scope around it.
+    /// returns the scope around it. A constant bound twice in the block or shadowing a name around it is R-210's error.
     pub(super) fn scope_enter(&mut self, block: NodeIndex) -> Scope {
         let around = self.scope;
-        if let Some((declaration, summary)) = &self.constants
-            && let Some(index) = summary.blocks.iter().position(|declaring| declaring.node == block)
-        {
-            self.scope.block = Some((*declaration, index as u32));
-            // A constant shadowing a local of the body is R-210's error.
-            let names = &summary.names;
-            let shadows =
-                names.entries.iter().zip(&summary.entry_blocks).any(|(entry, &holder)| {
-                    holder == index as u32 && self.local_find(names.text_of(entry.name)).is_some()
-                });
-            if shadows {
-                harness::not_supported("P1a");
-            }
-        }
+        let Some((owner, summary)) = &self.constants else { return around };
+        let Some(index) = summary.blocks.iter().position(|declaring| declaring.node == block) else { return around };
+        let (owner, index) = (*owner, index as u32);
+        self.scope.block = Some((owner, index));
+        let shadowed = |name: &str, span: Span| match self.names.iter().rfind(|bound| bound.text == name) {
+            Some(bound) => Some(
+                Diagnostic::error(Code::NameTaken, format!("`{name}` shadows a local, R-210"))
+                    .with_primary(span, "bound again here")
+                    .with_secondary(bound.span, "first bound here"),
+            ),
+            None => scopes::shadow_error(self.db, around, name, span),
+        };
+        let table = queries::body_declarations(self.db, owner);
+        let errors = scopes::names_diagnostics(self.db, &table.names, |name| table.named(name, index), shadowed);
+        self.body.diagnostics.extend(errors);
         around
     }
 
-    /// Binds `text` to a local in the block being checked, a parameter's in the function's own. What R-210 refuses is an
-    /// error naming both bindings: a name bound twice in one block, one shadowing an outer `let mut`, one shadowing a
-    /// constant.
-    pub(super) fn name_bind(&mut self, text: &'checker str, local: u32) {
-        let bound = self.names.iter().rposition(|(bound, _)| *bound == text);
-        let refused = bound.is_some_and(|position| {
-            position >= self.block_names || self.body.locals[self.names[position].1 as usize].mutable
+    /// Binds a name to a local in the block being checked, a parameter's in the function's own. What R-210 refuses is
+    /// an error naming both bindings, and the name still binds, so its uses are not errors too: a name bound twice in
+    /// one block, one shadowing an outer `let mut`, one shadowing a constant.
+    pub(super) fn name_bind(&mut self, name: NodeIndex, local: u32) {
+        let text = self.view.token_text(name);
+        let span = self.view.token_span(name);
+        let outer = self.names.iter().rposition(|bound| bound.text == text);
+        let refused = outer.and_then(|position| {
+            let bound = self.names[position];
+            if position >= self.block_names {
+                return Some((format!("`{text}` is bound twice in one block, R-210"), bound.span));
+            }
+            let mutable = self.body.locals[bound.local as usize].mutable;
+            mutable.then(|| (format!("`{text}` shadows an outer `let mut`, R-210"), bound.span))
         });
-        if refused
-            || self.scope.constants_find(self.db, text).is_some()
-            || Named::find(self.db, self.scope.file, text, false).is_some()
-        {
-            harness::not_supported("P1a");
+        if let Some((message, first)) = refused {
+            let error = Diagnostic::error(Code::NameTaken, message)
+                .with_primary(span, "bound again here")
+                .with_secondary(first, "first bound here");
+            self.body.diagnostics.push(error);
+        } else if let Some(error) = scopes::shadow_error(self.db, self.scope, text, span) {
+            self.body.diagnostics.push(error);
         }
-        self.names.push((text, local));
+        self.names.push(Bound { text, local, span });
     }
 
     /// `let name := value`, `let mut` when it may be written, R-047.
     pub(super) fn let_check(&mut self, statement: NodeIndex) -> Statement {
         for slot in [3, 4] {
             if self.view.slot(statement, slot).is_some() {
-                harness::not_supported("P1a");
+                harness::not_supported("P1b");
             }
         }
         let Some(name) = self.view.slot(statement, 0).filter(|&name| self.view.kind(name) == NodeKind::Identifier)
@@ -204,23 +386,38 @@ impl<'checker> BodyChecker<'checker> {
             harness::not_supported("P6")
         };
         let text = self.view.token_text(name);
-        let mutable = self.view.follows_mut(name);
-        let Some(value) = self.view.slot(statement, 2) else { harness::not_supported("P1a") };
-        let declared = self.view.slot(statement, 1).map(|node| self.type_read(node));
-        // The error of a `let mut` whose untyped value would make it an `s32` by default, R-210.
-        if mutable && declared.is_none() && self.is_untyped(value) {
-            harness::not_supported("P1a");
+        // The discard, R-061.
+        if text == "_" {
+            harness::not_supported("P6");
         }
-        let checked = self.expression_check(value, declared);
+        let mutable = self.view.follows_mut(name);
+        let declared = self.view.slot(statement, 1).map(|node| self.type_read(node));
+        let checked = match self.view.slot(statement, 2) {
+            Some(value) => {
+                if mutable && declared.is_none() && self.is_untyped(value) {
+                    let message = format!("`let mut {text}` starts from an untyped value and states no type, R-210");
+                    let error = Diagnostic::error(Code::TypeUnstated, message)
+                        .with_primary(self.view.token_span(name), "of which type?")
+                        .with_help(format!("state it, `let mut {text}: s32 = ...`"));
+                    self.body.diagnostics.push(error);
+                }
+                self.expression_check(value, declared)
+            }
+            None => {
+                let message = format!("`let {text}` takes a value, `let {text} := ...`");
+                self.error(Code::BodyMissing, message, self.view.token_span(name), "no value");
+                self.error_expression()
+            }
+        };
         let local_type = declared.unwrap_or(self.type_of(checked));
         self.body.locals.push(Local { local_type, mutable, addressed: false });
         let local = (self.body.locals.len() - 1) as u32;
-        self.name_bind(text, local);
+        self.name_bind(name, local);
         Statement::Let { local, value: checked }
     }
 
     pub(super) fn local_find(&self, name: &str) -> Option<u32> {
-        self.names.iter().rev().find(|(local_name, _)| *local_name == name).map(|(_, local)| *local)
+        self.names.iter().rev().find(|bound| bound.text == name).map(|bound| bound.local)
     }
 
     pub(super) fn identifier_check(&mut self, node: NodeIndex) -> u32 {
@@ -236,7 +433,7 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The value a declaration a name found gives: an integer constant's value; anything else is no value at week 4.
     pub(super) fn declaration_value(&mut self, found: Found, name: &str, node: NodeIndex) -> u32 {
-        let span = self.view.token_span(node);
+        let span = self.member_name(node).1;
         let named = match found {
             Found::Declarations(named) => named,
             Found::Scalar(_) => {
@@ -244,17 +441,23 @@ impl<'checker> BodyChecker<'checker> {
                 self.error(Code::KindWrong, message, span, "a value goes here");
                 return self.error_expression();
             }
-            Found::Nothing { silent: true } => return self.error_expression(),
-            Found::Nothing { silent: false } => {
-                self.error(Code::NameUnknown, format!("no value named `{name}`"), span, "not found");
+            Found::Scope(_) => {
+                self.error(Code::KindWrong, format!("`{name}` is a scope, used as a value"), span, "a value goes here");
+                return self.error_expression();
+            }
+            missing @ (Found::Private(_) | Found::Nothing { .. }) => {
+                self.body.diagnostics.extend(missing.missing(self.db, "value", name, span));
                 return self.error_expression();
             }
         };
         let signature = queries::declaration_signature(self.db, named.first());
         match &signature.kind {
-            SignatureKind::Error => self.error_expression(),
+            // An alias is followed before it is asked, so one that stands here names nothing.
+            SignatureKind::Error | SignatureKind::Alias(_) => self.error_expression(),
             SignatureKind::Integer { value, declared } => self.integer_into(*value, node, *declared),
             SignatureKind::Float { .. } => harness::not_supported("P1a"),
+            SignatureKind::Boolean(truth) => self.push(Expression::Boolean(*truth), Type::scalar(Scalar::B8)),
+            SignatureKind::Text { bytes, declared } => self.text_into(bytes, node, *declared),
             SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Primitive(_) => {
                 harness::not_supported("P3")
             }
@@ -271,23 +474,27 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// The file an object names when it is an import; `None` when it is a value.
-    pub(super) fn scope_of(&self, object: NodeIndex) -> Option<Option<SourceFile>> {
-        if self.view.kind(object) != NodeKind::Identifier {
-            return None;
-        }
-        let name = self.view.token_text(object);
-        if self.local_find(name).is_some() {
-            return None;
-        }
-        let Found::Declarations(named) = name_find(self.db, self.scope, name) else { return None };
-        match queries::declaration_signature(self.db, named.first()).kind {
-            SignatureKind::Import(target) => Some(target),
-            _ => None,
-        }
+    /// How far the path a node writes leads; `None` for one whose first name is a local and for any other expression.
+    pub(super) fn path_find(&self, node: NodeIndex) -> Option<(Vec<(&'checker str, Span)>, Walk)> {
+        let names = path_names(&self.view, node).filter(|names| self.local_find(names[0].0).is_none())?;
+        let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
+        let walk = path_walk(self.db, self.scope, &texts);
+        Some((names, walk))
     }
 
-    /// The name after a member's `.`, which R-143 points at, and its span.
+    /// The scope an object names, for a member of it, `Some(None)` when a diagnostic says why it has none, a name of
+    /// its path that finds nothing reported here; `None` when it is a value or a type.
+    pub(super) fn scope_of(&mut self, object: NodeIndex) -> Option<Option<ScopeTarget>> {
+        let (names, walk) = self.path_find(object)?;
+        let (name, span) = names[walk.steps.len().saturating_sub(1)];
+        if let Some(error) = walk.found.missing(self.db, "scope or value", name, span) {
+            self.body.diagnostics.push(error);
+            return Some(None);
+        }
+        walk.found.scope(self.db).filter(|target| target.is_none() || walk.steps.len() == names.len())
+    }
+
+    /// The name after a member's `.`, which R-143 points at, or any other node's last token, and its span.
     pub(super) fn member_name(&self, node: NodeIndex) -> (&'checker str, Span) {
         let last = self.view.tree.last_token(node);
         let range = self.view.tree.tokens.range(last);

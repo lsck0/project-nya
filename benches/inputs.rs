@@ -78,7 +78,12 @@ pub const INPUTS: &[Input] = &[
         name: "check",
         run: check,
         prepare: None,
-        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
+        items: lines_count(HELLO)
+            + lines_count(CHECK_SCOPES)
+            + lines_count(CHECK_SHAPES)
+            + lines_count(STD_CORE)
+            + lines_count(STD_IO)
+            + lines_count(STD_META),
     },
 ];
 
@@ -768,13 +773,22 @@ const STD_CORE: &[u8] = include_bytes!("../std/core.nl");
 const STD_IO: &[u8] = include_bytes!("../std/io.nl");
 const STD_META: &[u8] = include_bytes!("../std/meta.nl");
 
-/// Checks hello over the checkout's `std/` on the simulated file system: every declaration's signature and body, the
-/// prelude's hundreds of operators among them, then lowers each of hello's functions to nya IR as `nya check` does,
+/// The check's root: hello and a directory under names of their own, and a constant of a body.
+const CHECK_ROOT: &str = "/project/scopes.nl";
+const CHECK_SCOPES: &[u8] =
+    b"scope scopes;\n\nconst hello := scope \"main\";\nconst .{ shapes = .{ area } } := scope \"parts\";\n\n\
+    const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n";
+const CHECK_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
+
+/// Checks hello and a file naming it over the checkout's `std/` on the simulated file system: every declaration's
+/// signature and body, the prelude's hundreds of operators among them, then lowers each of the program's functions to nya IR as `nya check` does,
 /// through `function_code`, and once more into one module per file as `nya build` does.
 pub fn check() {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let files = [
         (LOAD_ROOT, HELLO),
+        (CHECK_ROOT, CHECK_SCOPES),
+        ("/project/parts/shapes.nl", CHECK_SHAPES),
         ("/toolchain/std/core.nl", STD_CORE),
         ("/toolchain/std/io.nl", STD_IO),
         ("/toolchain/std/meta.nl", STD_META),
@@ -786,18 +800,17 @@ pub fn check() {
     }
     let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
     let executor = ThreadExecutor::new(1);
-    let mut loaded = frontend::loader::load(&platform, &executor, layout, black_box(Path::new(LOAD_ROOT)));
+    let mut loaded = frontend::loader::load(&platform, &executor, layout, black_box(Path::new(CHECK_ROOT)));
     loaded.database.code_hasher_install(lower::function_hash);
     let database = &loaded.database;
     for &file in database.files() {
-        assert!(database.file_check_diagnostics(file).is_empty(), "hello and std/ check clean");
+        assert!(database.file_check_diagnostics(file).is_empty(), "the program and std/ check clean");
     }
     database.check_count();
-    assert_eq!(database.functions_lower(), 2, "hello's `main` and `io.print_line` lower");
+    assert_eq!(database.functions_lower(), 4, "`main`, `io.print_line`, `twice` and `area` lower");
     for &file in database.files() {
-        let declarations = database.file_summary(file).declarations.clone();
-        let inputs: Vec<_> =
-            declarations.iter().filter_map(|&declaration| database.function_input(declaration)).collect();
+        let declarations = database.declarations(file).into_iter();
+        let inputs: Vec<_> = declarations.filter_map(|declaration| database.function_input(declaration)).collect();
         if !inputs.is_empty() {
             black_box(lower::module_lower(&database.scope_path(file), &inputs, None));
         }
