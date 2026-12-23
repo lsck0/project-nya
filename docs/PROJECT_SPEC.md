@@ -7891,8 +7891,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-122, R-141, R-142 and R-276: the lexer keeps one wide number token and the parser judges it where an operand or a
   tuple field takes it, `syntax::number_fault`, the one reading of R-262's forms, which the formatter's respelling and
   the checker's `integer_parse` use in place of their own. A malformed number is `N0010`, invalid literal, once per
-  number, and the tree around it is whole, so the checker checks the rest of its body and its file, and the formatter
-  writes the number as written and formats its statement. `5.` and `.5` stand at their `.`, one error node over the
+  number, and the tree around it is whole, so the checker checks the rest of its body and its file, where the entry on
+  syntax errors in the checker skips the part an error stands in, and the formatter writes the number as written and
+  formats its statement. `5.` and `.5` stand at their `.` and do skip that part, one error node over the
   whole number: a `.` touching a number is the number's unless a field, a conversion or a literal touches it in turn, so
   `x > 5. and y` and `if x == 5. {` hold the float `5.`, where `x. y` stays a member. Such a number is judged with its
   missing `0` in place, so one with a second fault, `.5__0` or `1.5.`, is still one error, and an edit writes a literal

@@ -9,10 +9,15 @@ use super::{BodyChecker, Expression, Place, SignatureKind, Statement, Type};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Code, FileId, Span};
 use crate::query::Target;
-use crate::syntax::{Fixity, NodeIndex, NodeKind};
+use crate::syntax::{Fixity, NodeIndex, NodeKind, number_fault};
 
 /// `=` and R-116's compound assignments, whose list is fixed: any other symbol ending in `=` is an operator.
 const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
+
+/// Whether the name after a `.` is a number that is no literal of R-262, which the parser reported.
+fn is_malformed_number(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_ascii_digit()) && number_fault(name.as_bytes()).is_some()
+}
 
 impl BodyChecker<'_> {
     /// The place an expression names, for a part of it: the place a read is of, or else the value itself.
@@ -47,8 +52,12 @@ impl BodyChecker<'_> {
             Some(SignatureKind::Error) => return self.error_expression(),
             _ => None,
         };
+        let two_pointers = pointee.is_some_and(|pointee| pointee.is_pointer(self.db));
+        if is_malformed_number(name) && !two_pointers {
+            return self.error_expression();
+        }
         let Some(fields) = fields else {
-            let message = if pointee.is_some_and(|pointee| pointee.is_pointer(self.db)) {
+            let message = if two_pointers {
                 format!("`.` reads through one pointer, and `{}` has two", self.name(written))
             } else {
                 format!("`{}` has no fields", self.name(object_type))

@@ -229,6 +229,13 @@ error nodes and where the grammar still reads `5. and` as a member.
 
 - `crates/fuzz/src/generate.rs` drawing `not` before `(`, `.name` and prefix symbols, once `std/core` declares
   `(not _)` at P1a: until then a program holding one would not check.
+- `crates/frontend/src/database.rs`, `fault_tokens`, and `check/signatures.rs`: a statement that may not stand at file
+  scope, `let k := 1;`, is two `N0003` at one byte, the parser's and the checker's, and the parser's, which has no
+  `Error` node, puts the declaration before it in doubt, so an unknown name in that one is not reported.
+- `crates/frontend/src/check/patterns.rs`, `names_number`: a constant whose integer is in error, `const L := 0755;` or
+  `const L: u8 = 300;`, reads as no number, so `case L {` is also `N0030`, "`L` shadows a constant of this file".
+- `crates/frontend/src/database.rs`, `names_lost_build`: a reserved word as a declaration's name, `const if := 1;`,
+  silences every unknown name of the file, though the lost name is known and nothing can refer to it.
 - A private declaration added to a file checks every body that names one of its public ones again: what a name finds
   holds the file's whole `DeclarationTable`, compared by value. Measured 2026-12-23, debug build: one private constant
   added to a file whose one function 1000 functions of another file call executes 1002 `body_check`s and 2

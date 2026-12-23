@@ -17111,6 +17111,31 @@ fn a_malformed_number_leaves_the_rest_of_its_body_checked() {
     assert_eq!(constant, expected(&[("N0010", 3), ("N0009", 6)]), "a constant's number is one error");
 }
 
+/// A field is looked up by no malformed number: the number is the one mistake, R-142, and what stands before its `.` is
+/// checked all the same.
+#[test]
+fn a_malformed_number_after_a_dot_is_one_error() {
+    let cases = [
+        ("return pair.01;", &["N0010"][..]),
+        ("pair.01 = 3;", &["N0010"]),
+        ("return pair.01.a;", &["N0010"]),
+        ("return count.01;", &["N0010"]),
+        ("return count.01();", &["N0010"]),
+        ("let b: Pair.01 = 3;", &["N0010"]),
+        ("return gone.01;", &["N0008", "N0010"]),
+        ("return pair.1;", &["N0020"]),
+        ("return deep.01;", &["N0010", "N0020"]),
+    ];
+    for (statement, codes) in cases {
+        let source = format!(
+            "scope main;\n\nconst Pair := struct {{ a: u32; }};\n\nconst count: u32 = 2;\n\n\
+             const b := fn(pair: *mut Pair, deep: **Pair) -> u32 {{\n    {statement}\n    return 1;\n}};\n"
+        );
+        let found: Vec<_> = check_alone(&source).into_iter().map(|(code, _)| code).collect();
+        assert_eq!(found, codes, "{statement}");
+    }
+}
+
 /// What a declaration with a syntax error would have given is missed in silence, R-380: each of these is one mistake.
 #[test]
 fn a_name_a_syntax_error_lost_is_not_missed_aloud() {
