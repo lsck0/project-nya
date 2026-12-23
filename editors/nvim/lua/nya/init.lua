@@ -2,7 +2,8 @@
 --- the CLI with the quickfix list, and the buffer settings that wire in folds, text objects and the language server.
 local M = {}
 
-local source = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')
+-- Resolved, since a package directory may hold a symlink to this plugin.
+local source = assert(vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)))
 local plugin_root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(source)))
 local repository_root = vim.fs.dirname(vim.fs.dirname(plugin_root))
 

@@ -10,6 +10,12 @@ vim.fn.mkdir(scratch, 'p')
 -- The parser is built from a copy of the grammar into the scratch directory, leaving the checkout's own alone.
 local grammar_copy = vim.fs.joinpath(scratch, 'tree-sitter-nya')
 assert(vim.system({ 'cp', '-R', nya.grammar_root, grammar_copy }):wait().code == 0, 'the grammar does not copy')
+local link = vim.fs.joinpath(scratch, 'link')
+assert(vim.uv.fs_symlink(vim.fs.dirname(test_root), link))
+local linked = vim
+  .system({ vim.v.progpath, '--headless', '--clean', '--cmd', 'set rtp^=' .. link, '+lua io.write(require("nya").grammar_root)', '+qa' }, { text = true })
+  :wait()
+local linked_root = nya.grammar_root
 nya.grammar_root = grammar_copy
 nya.parser_path = vim.fs.joinpath(scratch, 'parser', 'nya.so')
 vim.o.foldenable = false
@@ -31,6 +37,8 @@ local function check_equal(name, actual, expected)
   end
   return check(name, vim.deep_equal(actual, expected), ('got %s, want %s'):format(show(actual), show(expected)))
 end
+
+check_equal('root through a symlink', linked.stdout, linked_root)
 
 local messages = {}
 vim.notify = function(message)
