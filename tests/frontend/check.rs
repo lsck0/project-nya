@@ -2462,8 +2462,6 @@ const fold := fn() {
     let toward_zero_below: u8 = -7 / 2 + 2; // error: -7 / 2 is -3
     let remainder: u8 = -7 % 2 + 1;
     let remainder_below: u8 = -7 % 2; // error: -7 % 2 is -1
-    let rational: u8 = 7 / 2.0 * 2 - 7;
-    let fraction: u8 = 7 / 2.0; // error: 7 / 2.0 is 3.5
     let complement: u8 = ~0 + 1;
     let complement_below: u8 = ~0; // error: ~0 is -1
     let masked: u8 = -1 & 255;
@@ -2481,8 +2479,22 @@ const fold := fn() {
 const UNTYPED_FOLD_ERROR_SOURCE: &str = r#"scope main;
 
 const fold := fn() {
-    let remainder: f64 = 7.5 % 2; // error: % with a float operand
     let quotient: u8 = 1 / 0; // error: division by zero
+};
+"#;
+
+const UNTYPED_FLOAT_FOLD_SOURCE: &str = r#"scope main;
+
+const fold := fn() {
+    let rational: u8 = 7 / 2.0 * 2 - 7;
+    let fraction: u8 = 7 / 2.0; // error: 7 / 2.0 is 3.5
+};
+"#;
+
+const UNTYPED_FLOAT_FOLD_ERROR_SOURCE: &str = r#"scope main;
+
+const fold := fn() {
+    let remainder: f64 = 7.5 % 2; // error: % with a float operand
     let ratio: f64 = 1.0 / 0; // error: division by zero
 };
 "#;
@@ -2505,16 +2517,15 @@ fn operator_at(source: &str, expression: &str, operator: &str) -> (u64, u64, u64
     (widen(start), widen(start + expression.len()), widen(operator_offset))
 }
 
-#[test]
-fn r261_untyped_operators_fold_exactly_and_stay_untyped() {
-    let platform = platform_with_std(Seed(0));
-    assert_errors_at_marks(&platform, UNTYPED_FOLD_SOURCE);
-    assert_errors_at_marks(&platform, UNTYPED_FOLD_ERROR_SOURCE);
-    let (_, _, diagnostics) = check_run(&platform, UNTYPED_FOLD_ERROR_SOURCE.as_bytes());
+/// Asserts `source` checks to the errors its marks state, each over the operator of its `(expression, operator)` in
+/// `refused`, in source order, and inside that expression.
+fn assert_errors_at_operators(platform: &Platform, source: &str, refused: &[(&str, &str)]) {
+    assert_errors_at_marks(platform, source);
+    let (_, _, diagnostics) = check_run(platform, source.as_bytes());
     let mut spans: Vec<(u64, u64)> = diagnostics.iter().map(primary_byte_range).collect();
     spans.sort_unstable();
-    let operators = [("7.5 % 2", "%"), ("1 / 0", "/"), ("1.0 / 0", "/")]
-        .map(|(expression, operator)| operator_at(UNTYPED_FOLD_ERROR_SOURCE, expression, operator));
+    let operators: Vec<(u64, u64, u64)> =
+        refused.iter().map(|(expression, operator)| operator_at(source, expression, operator)).collect();
     assert_eq!(spans.len(), operators.len(), "{diagnostics:?}");
     for ((start, end), (expression_start, expression_end, operator)) in spans.into_iter().zip(operators) {
         assert!(
@@ -2525,16 +2536,26 @@ fn r261_untyped_operators_fold_exactly_and_stay_untyped() {
     }
 }
 
+#[test]
+fn r261_untyped_operators_fold_exactly_and_stay_untyped() {
+    let platform = platform_with_std(Seed(0));
+    assert_errors_at_marks(&platform, UNTYPED_FOLD_SOURCE);
+    assert_errors_at_operators(&platform, UNTYPED_FOLD_ERROR_SOURCE, &[("1 / 0", "/")]);
+}
+
+#[test]
+fn r261_untyped_float_operators_fold_exactly_and_take_no_remainder() {
+    let platform = platform_with_std(Seed(0));
+    assert_errors_at_marks(&platform, UNTYPED_FLOAT_FOLD_SOURCE);
+    assert_errors_at_operators(&platform, UNTYPED_FLOAT_FOLD_ERROR_SOURCE, &[("7.5 % 2", "%"), ("1.0 / 0", "/")]);
+}
+
 const UNTYPED_PLACE_SOURCE: &str = r#"scope main;
 
 const NS: u64 = 1e9;
 
 const scale := fn(value: u16) -> u16 {
     return value;
-};
-
-const f32.(_ & _) := fn(left: f32, right: f32) -> f32 {
-    return left;
 };
 
 const place := fn(count: u8) {
@@ -2544,15 +2565,25 @@ const place := fn(count: u8) {
     let fits := scale(60000);
     let narrow: u16 = fits;
     let past := scale(70000); // error: 70000 takes u16 from the parameter
-    let masked := 0.5 & 0.25;
-    let single: f32 = masked;
     let big: u8 = 256; // error: u8 cannot hold 256
     let negative: u32 = -1; // error: u32 cannot hold -1
     let half: u32 = 0.5; // error: u32 cannot hold 0.5
-    let tenth: f32 = 0.1;
     let billion: u64 = 1e9;
-    let negative_zero: u8 = -0.0;
     let integer_zero: u8 = -0;
+};
+"#;
+
+const UNTYPED_FLOAT_PLACE_SOURCE: &str = r#"scope main;
+
+const f32.(_ & _) := fn(left: f32, right: f32) -> f32 {
+    return left;
+};
+
+const place := fn() {
+    let masked := 0.5 & 0.25;
+    let single: f32 = masked;
+    let tenth: f32 = 0.1;
+    let negative_zero: u8 = -0.0;
 };
 "#;
 
@@ -2567,6 +2598,12 @@ const place := fn() {
 fn r261_untyped_literal_takes_the_type_its_place_operand_or_parameter_gives() {
     let platform = platform_with_std(Seed(0));
     assert_errors_at_marks(&platform, UNTYPED_PLACE_SOURCE);
+}
+
+#[test]
+fn r261_untyped_float_takes_the_type_its_place_or_only_overload_gives() {
+    let platform = platform_with_std(Seed(0));
+    assert_errors_at_marks(&platform, UNTYPED_FLOAT_PLACE_SOURCE);
     assert_errors_at_marks(&platform, UNTYPED_NO_OVERLOAD_SOURCE);
 }
 
@@ -2827,6 +2864,101 @@ fn r033_distinct_type_inherits_attachments_with_itself_substituted() {
     assert_errors_at_marks(&platform, DISTINCT_PHANTOM_SOURCE);
 }
 
+const BESTIARY: &str = r"scope bestiary;
+
+pub const Player := struct {
+    health: u32;
+    armor: u32;
+};
+
+pub const Enemy := distinct Player;
+
+pub const enemy_from := fn(player: Player) -> Enemy {
+    return Enemy.(player);
+};
+";
+
+const DISTINCT_STRUCT_SOURCE: &str = r#"scope main;
+
+const .{ Player, Enemy, enemy_from } := scope "bestiary";
+
+const Boss := distinct Player;
+
+const Duel := struct {
+    first: *Player;
+};
+
+const Feud := distinct Duel;
+
+const fight := fn(player: Player, pointer: *mut Enemy, base: *Player) {
+    let mut enemy: Enemy = .{ health = 3, armor = 1 };
+    let built := Enemy.{ health = 3, armor = 1 };
+    let same: Enemy = built;
+    let left: u32 = built.health - built.armor;
+    enemy.health = 7;
+    pointer.armor += 1;
+    let from_base: Enemy = enemy_from(player);
+    let back: Player = Player.(enemy);
+    let boss: Boss = .{ health = left, armor = left };
+    let mut feud: Feud = .{ first = base };
+    feud.first = base;
+    let health_wrong: b8 = built.health; // error: the field keeps the base's type, u32
+    let missing := built.mana; // error: the base has no such field
+    let player_wrong: Player = enemy; // error: an Enemy is no Player
+    let enemy_wrong: Enemy = player; // error: a Player is no Enemy
+    feud.first = pointer; // error: the field stays a *Player, and an *mut Enemy is none
+};
+"#;
+
+const DISTINCT_FIELD_CLASH_SOURCE: &str = r#"scope main;
+
+const Player := struct {
+    health: u32;
+};
+
+const Enemy := distinct Player;
+
+const Enemy.health := fn(enemy: *Enemy) -> u32 { // error: Enemy has the base's field health
+    return 0;
+};
+"#;
+
+#[test]
+fn r033_distinct_of_a_struct_keeps_every_field() {
+    let platform = platform_with_std(Seed(0));
+    let bestiary = Path::new(PROJECT_DIRECTORY).join("bestiary.nl");
+    platform.files.write(&bestiary, BESTIARY.as_bytes()).expect("the simulated file system writes");
+    assert_errors_at_marks(&platform, DISTINCT_STRUCT_SOURCE);
+    assert_errors_at_marks(&platform, DISTINCT_FIELD_CLASH_SOURCE);
+}
+
+const DISTINCT_DEFAULT_SOURCE: &str = r#"scope main;
+
+const Player := struct {
+    health: u32;
+    armor: u32 = 5;
+};
+
+const Enemy := distinct Player;
+
+const Crate := distinct struct {
+    count: u32 = 1;
+};
+
+const spawn := fn() {
+    let enemy := Enemy.{ health = 3 };
+    let armor: u32 = enemy.armor;
+    let crate: Crate = .{};
+    let missing: Enemy = .{ armor = 1 }; // error: health has no default, as in Player
+};
+"#;
+
+#[test]
+fn r033_distinct_of_a_struct_keeps_every_default() {
+    let platform = platform_with_std(Seed(0));
+    assert_errors_at_marks(&platform, DISTINCT_DEFAULT_SOURCE);
+}
+
 const UNITS_PATH: &str = "/project/units.nl";
 
 const UNITS_SOURCE: &str = r#"scope units;
@@ -2917,20 +3049,14 @@ const Tally := struct {
 
 const Meters := distinct u32;
 
-const convert := fn(length: Meters, count: u32, ratio: f64, single: f32, small: u8) {
+const convert := fn(length: Meters, count: u32) {
     let inside: Meters = Meters.(count);
     let base: u32 = u32.(length);
-    let precise: f64 = f64.(single);
-    let counted: f64 = f64.(count);
-    let small_single: f32 = f32.(small);
     let signed_wide: s64 = s64.(count);
-    let literal: f32 = f32.(1.5);
     let typed := u8.(200);
     let typed_back: u8 = typed;
     let wide: u64 = length; // error: a distinct type stays out of widening
     let built := Tally.(.{ count = 1 }); // error: a .{ ... } is never converted
-    let narrow := f32.(ratio); // error: f64 to f32 is a std/convert call
-    let rounded := f32.(count); // error: u32 to f32 may round, a std/convert call
     let signed := s32.(count); // error: u32 to s32 is a std/convert call
     let overflow := u8.(300); // error: u8 cannot hold 300
     let shaped := Tally.(5); // error: a Tally takes no integer literal
@@ -2941,6 +3067,24 @@ const convert := fn(length: Meters, count: u32, ratio: f64, single: f32, small: 
 fn r044_conversions_are_explicit_and_only_widening_or_declared() {
     let platform = platform_with_std(Seed(0));
     assert_errors_at_marks(&platform, CONVERSION_SOURCE);
+}
+
+const FLOAT_CONVERSION_SOURCE: &str = r#"scope main;
+
+const convert := fn(count: u32, ratio: f64, single: f32, small: u8) {
+    let precise: f64 = f64.(single);
+    let counted: f64 = f64.(count);
+    let small_single: f32 = f32.(small);
+    let literal: f32 = f32.(1.5);
+    let narrow := f32.(ratio); // error: f64 to f32 is a std/convert call
+    let rounded := f32.(count); // error: u32 to f32 may round, a std/convert call
+};
+"#;
+
+#[test]
+fn r044_float_conversions_are_only_those_that_keep_every_value() {
+    let platform = platform_with_std(Seed(0));
+    assert_errors_at_marks(&platform, FLOAT_CONVERSION_SOURCE);
 }
 
 /// `nya <words> -format json` on a fresh simulated platform holding `std` and every `(file name, source)` of `files`

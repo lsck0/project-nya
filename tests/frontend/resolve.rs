@@ -2066,13 +2066,6 @@ const main := fn() {
     let width := u64.bits;
     let lowest := s8.minimum;
     let highest := s16.maximum;
-    let empty := f64.zero;
-    let whole := f32.one;
-    let step := f64.epsilon;
-    let invalid := f32.nan;
-    let floor := f64.minimum;
-    let ceiling := f32.maximum;
-    let endless := f64.infinity;
 };
 ";
 
@@ -2114,6 +2107,30 @@ fn r185_attached_function_is_called_through_its_receiver() {
         let source = format!("{ENTITY}\n{declaration}\n");
         assert_project_one_error(&[(MAIN, source.as_str())], MAIN, needle, why);
     }
+}
+
+const FLOAT_CONSTANTS: &str = r"scope main;
+
+const main := fn() {
+    let empty: f64 = f64.zero;
+    let whole: f32 = f32.one;
+    let step: f64 = f64.epsilon;
+    let invalid: f32 = f32.nan;
+    let floor: f64 = f64.minimum;
+    let ceiling: f32 = f32.maximum;
+    let endless: f64 = f64.infinity;
+};
+";
+
+#[test]
+fn r185_float_types_attach_their_constants() {
+    assert_project_clean(
+        &[(MAIN, FLOAT_CONSTANTS)],
+        "every constant `std/core` attaches to a float type has that type",
+    );
+    let crossed = FLOAT_CONSTANTS.replace("let step: f64", "let step: f32");
+    let files = [(MAIN, crossed.as_str())];
+    assert_project_one_error(&files, MAIN, "f64.epsilon", "`f64.epsilon` is an `f64`, which no `f32` holds");
 }
 
 const PAIR: &str = r"scope main;
@@ -2325,6 +2342,47 @@ const main := fn() {
     let foreign = ("physics.nl".to_owned(), line_in(&files, "physics.nl", "pub const Point.speed"));
     assert_eq!(definition_places(&files, "speed()"), BTreeSet::from([foreign]), "a foreign attachment");
 }
+
+#[test]
+fn r222_query_symbols_lists_every_attachment_of_a_type() {
+    let physics = speed_attachment("physics");
+    let importing = r#"scope main;
+
+const geometry := scope "geometry";
+const physics := scope "physics";
+
+const Line := struct {
+    count: u32;
+};
+
+const Line.doubled := fn(line: *Line) -> u32 {
+    return line.count + line.count;
+};
+
+const main := fn() {
+    let vector := geometry.origin();
+    let speed := vector.speed();
+};
+"#;
+    let files = [(MAIN, importing), ("geometry.nl", GEOMETRY), ("physics.nl", physics.as_str())];
+    let (code, events) = project_events(&files, &["query", "symbols", "Point.*"]);
+    assert_eq!(code, 0, "nya query symbols 'Point.*' answers: {events:?}");
+    let expected = [
+        ("geometry.nl", "pub const Point.length_squared"),
+        ("geometry.nl", "pub const Point.(_ + _)"),
+        ("geometry.nl", "const Point.doubled_x"),
+        ("physics.nl", "pub const Point.speed"),
+    ]
+    .map(|(file, needle)| (file.to_owned(), line_in(&files, file, needle)));
+    let listed: BTreeSet<(String, u64)> = event_places(&events).into_iter().collect();
+    assert_eq!(
+        listed,
+        BTreeSet::from(expected),
+        "the type's own attachments, private and operator ones included, and a foreign one, never the type itself, a \
+         free function taking it or another type's attachment"
+    );
+}
+
 const SHUFFLE_SEEDS: u64 = 10_000;
 
 /// The declarations of the shuffled program, each complete. Two uses are errors whatever the order: `either(tiny)`
@@ -2531,10 +2589,10 @@ const caller := fn(flag: b8) -> Wide {\n    let chosen := pick(flag);\n    retur
         },
     ),
     (
-        "an operand whose set holds several types fits only exactly, so the `f32` overload of `sqrt` is taken",
-        "const sqrt := fn(value: f32) -> f32 {\n    return value;\n};\n\n\
-const sqrt := fn(value: f64) -> f64 {\n    return value;\n};\n\n\
-const caller := fn(x: f32) -> f32 {\n    let product := sqrt(2.0) * x;\n    return product;\n};\n",
+        "an operand whose set holds several types fits only exactly, so the `u16` overload of `half` is taken",
+        "const half := fn(value: u16) -> u16 {\n    return value;\n};\n\n\
+const half := fn(value: u64) -> u64 {\n    return value;\n};\n\n\
+const caller := fn(x: u16) -> u16 {\n    let product := half(2) * x;\n    return product;\n};\n",
         Golden::Checks,
     ),
     (

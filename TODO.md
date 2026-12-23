@@ -726,25 +726,13 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   `compile_body::check`; (b) `compile_body` stays the name of the measurement and the row keeps
   `compile_frontend::check`; (c) a second, non-stage budget section for `compile_body` beside `[stage]`.
   Recommendation: (a), the layout's own rule.
-- 2026-12-23, float lines in six P2 gate tests that are not about floats. Floats are P3's by the designer's decision of
-  2026-12-23, but `r044_conversions_are_explicit_and_only_widening_or_declared` converts into `f64` and `f32`,
-  `r185_attached_function_is_called_through_its_receiver` reads `f64.zero` and its like,
-  `r282_parameter_resolution_niches_match_their_goldens` holds a niche over two `sqrt` overloads and `f32`'s `*`,
-  `r261_untyped_literal_takes_the_type_its_place_operand_or_parameter_gives` attaches an operator to `f32`,
-  `r261_untyped_operators_fold_exactly_and_stay_untyped` refuses `7.5 % 2` and `1.0 / 0` beside its integer folds, and
-  `r141_unimported_implicit_gets_its_import` has `f64` fields and parameters. Options: (a) their float lines move into
-  P3 tests of their own, and the six are rehashed by a dated decision; (b) the six move to P3 whole, their integer
-  clauses untested at P2; (c) P2's checker knows as much of `f32` and `f64` as they read. Recommendation: (a), P2
-  keeping its integer clauses.
-- R-222's "`nya check` lists every attachment of a type" names no flag or output. Options: (a) `nya check -attachments
-  <type>` printing one `attachment` event per attachment, R-336, with its stable symbol, declaring scope, visibility
-  and span; (b) the clause reads as `nya query symbols '<Type>.*'`, R-340, at P2, and R-222 is reworded to say so.
-  Recommendation: (b), no new public flag. P2's gate has no test of the clause until then.
-- Completion on a `distinct` of a struct, R-033, R-146: R-033 gives the distinct the base's layout and inherits its
-  attached functions and operators, but says nothing of field access. Options: (a) the base's fields are the
-  distinct's, read and completed as on the base; (b) a distinct has no fields of its own, reaching them only through a
-  conversion to the base. Recommendation: (a), the layout being the base's. P2's gate asserts only the inherited and
-  own attachments meanwhile.
+- 2026-12-23, a `.{ ... }` of a distinct struct holding a run time value, R-102, R-044. A `distinct` of a struct is the
+  same struct under a new name with every field writable, by the designer's decision of 2026-12-23, but R-102 lets
+  `Enemy.{ health = amount }` stand only in the scope that declares `Enemy`, while any scope may write
+  `Enemy.{ health = 3 }` and then `enemy.health = amount`. Options: (a) the rule stays, and only the declaring scope
+  builds one from run time values in one literal; (b) a `.{ ... }` of a distinct struct builds as the base's does in
+  every scope, `Enemy.(player)` keeping R-044's rule. Recommendation: (b), since writable fields already let any scope
+  build such a value, so the rule guards nothing.
 - R-336 names no summary field for `nya query`'s `attached` or `cold` database, R-351, nor for a `stale` answer,
   R-340. Options: (a) the summary's `database` is `"attached"` or `"cold"`, and an answer from a last good tree carries
   `stale: true`; (b) both said in the summary's message text only. Recommendation: (a), machine-readable. P2's gate

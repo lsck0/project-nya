@@ -438,13 +438,11 @@ fn r146_completion_offers_batch_and_inherited_attachments() {
     for absent in ["damage", "is_alive", "spawn"] {
         assert!(!labels.iter().any(|label| label == absent), "a `Slice` finds only `Slice`'s `{absent}`: {labels:?}");
     }
-    // R-033 gives a distinct type its base's attached functions; whether it also offers the base's fields is not
-    // decided, so only the attachments are asserted.
     let labels = completion_labels(transcript.result(guard));
-    for inherited in ["damage", "is_alive"] {
-        index_of(&labels, inherited);
+    let last_field = index_of(&labels, "health").max(index_of(&labels, "armor"));
+    for function in ["damage", "is_alive", "patrol"] {
+        assert!(last_field < index_of(&labels, function), "the base's fields come before `{function}`: {labels:?}");
     }
-    index_of(&labels, "patrol");
     for absent in ["spawn", "heal"] {
         assert!(!labels.iter().any(|label| label == absent), "`{absent}` takes no `Guard` receiver: {labels:?}");
     }

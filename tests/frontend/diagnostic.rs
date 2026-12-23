@@ -801,20 +801,40 @@ fn r141_untyped_literal_gets_its_type_written() {
     edits_restore_assert(&platform, source, &edits_holding(&diagnostics, "Point"));
 }
 
-#[test]
-fn r141_unimported_implicit_gets_its_import() {
+/// Asserts a `number` given for a `Meters` over it, whose unimported scope declares the conversion, is one error at the
+/// argument with an edit that imports that scope, R-279.
+fn assert_unimported_implicit_imported(number: &str) {
     let platform = platform_with_std(Seed(0));
-    let units = b"scope units;\n\npub const Meters := struct {\n    value: f64;\n};\n\npub const span := fn(length: Meters) -> f64 {\n    return length.value;\n};\n";
-    let convert = b"scope convert;\n\nconst units := scope \"units\";\n\n@implicit\npub const meters := fn(value: f64) -> units.Meters {\n    return .{ value = value };\n};\n";
-    platform.files.write(Path::new("/project/units.nl"), units).expect("the simulated file system writes");
-    platform.files.write(Path::new("/project/convert.nl"), convert).expect("the simulated file system writes");
-    let source = b"scope main;\n\nconst units := scope \"units\";\n\nconst measured := fn(length: f64) -> f64 {\n    return units.span(length);\n};\n";
-    let (_, code, diagnostics) = check_run(&platform, source);
-    assert_eq!((code, diagnostics.len()), (1, 1), "an `f64` for a `Meters`: {diagnostics:?}");
+    let units = format!(
+        "scope units;\n\npub const Meters := struct {{\n    value: {number};\n}};\n\npub const span := fn(length: Meters) -> {number} {{\n    return length.value;\n}};\n"
+    );
+    let convert = format!(
+        "scope convert;\n\nconst units := scope \"units\";\n\n@implicit\npub const meters := fn(value: {number}) -> units.Meters {{\n    return .{{ value = value }};\n}};\n"
+    );
+    platform.files.write(Path::new("/project/units.nl"), units.as_bytes()).expect("the simulated file system writes");
+    platform
+        .files
+        .write(Path::new("/project/convert.nl"), convert.as_bytes())
+        .expect("the simulated file system writes");
+    let source = format!(
+        "scope main;\n\nconst units := scope \"units\";\n\nconst measured := fn(length: {number}) -> {number} {{\n    return units.span(length);\n}};\n"
+    );
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `{number}` for a `Meters`: {diagnostics:?}");
     assert_eq!(primary_of(&diagnostics[0])["text"], "length", "the error is at the argument");
     let edits = edits_holding(&diagnostics, "const convert := scope \"convert\";");
     assert_eq!(edits.len(), 1, "the edit writes the import of the conversion's scope: {diagnostics:?}");
-    edits_restore_assert(&platform, source, &edits);
+    edits_restore_assert(&platform, source.as_bytes(), &edits);
+}
+
+#[test]
+fn r141_unimported_implicit_gets_its_import() {
+    assert_unimported_implicit_imported("u32");
+}
+
+#[test]
+fn r141_unimported_implicit_from_a_float_gets_its_import() {
+    assert_unimported_implicit_imported("f64");
 }
 
 /// A deleted token's empty range overlaps a span that touches it; any other range overlaps by sharing a byte.

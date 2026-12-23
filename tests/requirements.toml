@@ -240,6 +240,8 @@ tests = [
 [R-033]
 tests = [
     { test = "tests/frontend/check.rs::r033_distinct_type_inherits_attachments_with_itself_substituted", phase = "P2" },
+    { test = "tests/frontend/check.rs::r033_distinct_of_a_struct_keeps_every_field", phase = "P2" },
+    { test = "tests/frontend/check.rs::r033_distinct_of_a_struct_keeps_every_default", phase = "P3" },
 ]
 
 [R-034]
@@ -312,6 +314,7 @@ tests = [
     { test = "tests/frontend/check.rs::r044_distinct_converts_from_run_time_values_only_in_its_module_unless_pub", phase = "P2" },
     { test = "tests/frontend/check.rs::r044_conversion_operator_only_from_the_target_or_source_scope", phase = "P2" },
     { test = "tests/frontend/check.rs::r044_conversions_are_explicit_and_only_widening_or_declared", phase = "P2" },
+    { test = "tests/frontend/check.rs::r044_float_conversions_are_only_those_that_keep_every_value", phase = "P3" },
 ]
 
 [R-045]
@@ -809,6 +812,7 @@ tests = [
     { test = "tests/frontend/diagnostic.rs::r141_missing_field_gets_a_certain_insert", phase = "P2" },
     { test = "tests/frontend/diagnostic.rs::r141_untyped_literal_gets_its_type_written", phase = "P2" },
     { test = "tests/frontend/diagnostic.rs::r141_unimported_implicit_gets_its_import", phase = "P2" },
+    { test = "tests/frontend/diagnostic.rs::r141_unimported_implicit_from_a_float_gets_its_import", phase = "P3" },
     { test = "tests/diagnostics.rs::r141_golden_diagnostics_carry_spans_edits_and_source", phase = "P2" },
 ]
 
@@ -872,6 +876,7 @@ tests = [
 [R-185]
 tests = [
     { test = "tests/frontend/resolve.rs::r185_attached_function_is_called_through_its_receiver", phase = "P2" },
+    { test = "tests/frontend/resolve.rs::r185_float_types_attach_their_constants", phase = "P3" },
     { test = "tests/frontend/resolve.rs::r185_type_built_by_a_constructor_takes_its_attachments", phase = "P2" },
     { test = "tests/frontend/check.rs::r185_attached_function_is_called_through_its_receiver", phase = "P1b" },
     { test = "tests/frontend/check.rs::r185_batch_attaches_to_slice_and_a_slice_call_finds_only_slice", phase = "P1b" },
@@ -1082,6 +1087,7 @@ tests = [
 tests = [
     { test = "tests/frontend/resolve.rs::r222_attachment_is_seen_by_its_visibility_and_the_declaring_scope_wins", phase = "P2" },
     { test = "tests/frontend/resolve.rs::r222_go_to_definition_lands_on_the_attachment", phase = "P2" },
+    { test = "tests/frontend/resolve.rs::r222_query_symbols_lists_every_attachment_of_a_type", phase = "P2" },
 ]
 
 [R-223]
@@ -1360,7 +1366,9 @@ tests = [
 [R-261]
 tests = [
     { test = "tests/frontend/check.rs::r261_untyped_operators_fold_exactly_and_stay_untyped", phase = "P2" },
+    { test = "tests/frontend/check.rs::r261_untyped_float_operators_fold_exactly_and_take_no_remainder", phase = "P3" },
     { test = "tests/frontend/check.rs::r261_untyped_literal_takes_the_type_its_place_operand_or_parameter_gives", phase = "P2" },
+    { test = "tests/frontend/check.rs::r261_untyped_float_takes_the_type_its_place_or_only_overload_gives", phase = "P3" },
     { test = "tests/frontend/check.rs::r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides", phase = "P3" },
     { test = "tests/frontend/check.rs::r261_range_of_untyped_literals_walks_s32_and_the_help_types_it", phase = "P2" },
     { test = "tests/determinism.rs::r261_untyped_float_fold_keeps_the_sign_of_zero", phase = "P3" },

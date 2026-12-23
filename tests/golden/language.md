@@ -23971,6 +23971,111 @@ stderr:
 diagnostics:
 ```
 
+### A distinct of a struct keeps its fields
+
+`Enemy` is `Player` under a new name, built, read and written by its fields, and no `Player` without a conversion.
+
+<!-- case: s06_distinct_struct_keeps_fields | requires: R-033, R-044, R-102 | phase: P2 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Player := struct {
+    health: u32;
+    armor: u32;
+};
+
+const Enemy := distinct Player;
+
+const main := fn() {
+    let mut enemy := Enemy.{ health = 3, armor = 5 };
+    if enemy.health == 3 and enemy.armor == 5 {
+        io.print_line("3 5");
+    }
+    enemy.health = 7;
+    let player: Player = Player.(enemy);
+    if player.health == 7 and player.armor == 5 {
+        io.print_line("7 5");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 3 5
+| 7 5
+stderr:
+diagnostics:
+```
+
+### A distinct of a struct keeps its field defaults
+
+A field left out of the literal takes the default the base declares.
+
+<!-- case: s06_distinct_struct_keeps_defaults | requires: R-033, R-049, R-102, R-117 | phase: P3 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Player := struct {
+    health: u32 = 100;
+    armor: u32 = 5;
+};
+
+const Enemy := distinct Player;
+
+const main := fn() {
+    let enemy := Enemy.{ health = 3 };
+    let full: Enemy = .{};
+    if enemy.health == 3 and enemy.armor == 5 and full.health == 100 {
+        io.print_line("3 5 100");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 3 5 100
+stderr:
+diagnostics:
+```
+
+### A distinct of a struct matches and prints as a struct
+
+A pattern names the base's fields, and `{x:?}` writes the literal that builds the value, under the new name.
+
+<!-- case: s06_distinct_struct_matches_and_prints | requires: R-033, R-209, R-212, R-281 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Player := struct {
+    health: u32;
+    armor: u32;
+};
+
+const Enemy := distinct Player;
+
+const main := fn() {
+    let enemy := Enemy.{ health = 3, armor = 5 };
+    let left := switch enemy {
+        case .{ health, armor = 0 } { health }
+        case .{ health, armor } { health + armor }
+    };
+    io.print_line(f"{left} {enemy:?}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 8 Enemy.{ health = 3, armor = 5 }
+stderr:
+diagnostics:
+```
+
 ### A free operator over the base is not inherited
 
 `Sale` inherits `Price`'s attached operators, never a free `(_ * _)` over `s64` and `Price`.
@@ -51872,9 +51977,9 @@ exit: 0
 
 ### nya query symbols lists every attachment of a type
 
-Every attachment is a symbol, so `symbols <Type>.` lists them.
+Every attachment is a symbol, so `symbols '<Type>.*'` lists them.
 
-<!-- case: s14_query_symbols_lists_attachments | requires: R-222, R-340 | phase: P5 | kind: command -->
+<!-- case: s14_query_symbols_lists_attachments | requires: R-222, R-340 | phase: P2 | kind: command -->
 ```nya path=main.nl
 scope main;
 
@@ -51894,7 +51999,7 @@ const Point.flipped := fn(point: *Point) -> Point {
 const main := fn() {};
 ```
 ```expected
-command: nya query symbols Point.
+command: nya query symbols 'Point.*'
 exit: 0
 ```
 
@@ -89058,6 +89163,45 @@ stderr:
 diagnostics:
 ```
 
+### A field write that breaks a distinct struct's clause traps
+
+A distinct struct's fields can be written, so its clause is checked after the writing statement as a struct's own is.
+
+<!-- case: s29_predicate_over_struct_field_write_traps | requires: R-154, R-240, R-033, R-121 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Bounds := struct {
+    low: u8;
+    high: u8;
+};
+
+const Span := distinct Bounds requires value.low <= value.high;
+
+const span_make := fn(low: u8, high: u8) -> Span {
+    return Span.(Bounds.{ low, high });
+};
+
+const main := fn() {
+    let mut span := span_make(3, 9);
+    span.low = 9;
+    io.print_line(f"{span.low}");
+    span.low += 1;
+    io.print_line(f"{span.low}");
+};
+```
+```expected
+exit: 101
+stdout:
+| 9
+stderr:
+| trap: predicate at main.nl:20:5
+| ...
+diagnostics:
+```
+
 ### value inside the clause shadows a declaration
 
 Inside the clause `value` names the converted value, never the file's constant of that name.
@@ -89800,6 +89944,43 @@ stdout:
 stderr:
 diagnostics:
 - error main.nl:8:21
+```
+
+### A distinct of an opaque struct hides the same fields
+
+A `distinct` of an imported `@opaque` struct has no reachable fields, as its base has none there.
+
+<!-- case: s30_opaque_field_of_a_distinct_rejected | requires: R-133, R-033 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const inventory := scope "lib/inventory";
+
+const Chest := distinct inventory.Bag;
+
+const main := fn() {
+    let chest := Chest.(inventory.Bag.create());
+    let size := chest.count;
+};
+```
+```nya path=lib/inventory.nl
+scope inventory;
+
+@opaque
+pub const Bag := struct {
+    count: u32;
+};
+
+pub const Bag.create := fn() -> Bag {
+    return .{ count = 0 };
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:9:23
 ```
 
 ### An opaque struct's fields stay readable inside its own scope

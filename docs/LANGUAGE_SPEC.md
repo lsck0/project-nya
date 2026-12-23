@@ -1346,10 +1346,10 @@ A body generic over `Integer` divides through `math.div_truncate` and its siblin
 
 ### Distinct types
 
-A distinct type has its base's layout and attachments and never mixes with the base or a sibling. Only its declaring
-scope converts a run time value into it, unless its `requires` clause checks the value, so an exported parse function
-can be the one way in. An untyped literal converts anywhere, its clause checked while compiling. It is also how a scope
-gives a foreign type a shape. A `type` parameter that nothing uses tells instances apart at no run time cost.
+A distinct type has its base's layout, fields and attachments and never mixes with the base or a sibling. Only its
+declaring scope converts a run time value into it, unless its `requires` clause checks the value, so an exported parse
+function can be the one way in. An untyped literal converts anywhere, its clause checked while compiling. It is also how
+a scope gives a foreign type a shape. A `type` parameter that nothing uses tells instances apart at no run time cost.
 
 ```nya
 const Meters := distinct f32;
@@ -1377,6 +1377,19 @@ let total := Money(Euro).(250) + Money(Euro).(100);
 ```
 
 ```nya
+// An `Enemy` is a `Player` under a new name: every field and default kept, and a type of its own.
+const Player := struct {
+    health: u32 = 100;
+    armor: u32 = 0;
+};
+const Enemy := distinct Player;
+
+let enemy := Enemy.{ health = 3 };
+let left := enemy.health - enemy.armor;
+// `let player: Player = enemy;` does not compile, `Player.(enemy)` does.
+```
+
+```nya
 // `f32x3.length` is attached by this scope, so the distinct inherits it, and its scope attaches the shape's function.
 const Velocity := distinct f32x3;
 
@@ -1385,21 +1398,26 @@ const Velocity.weight := fn(velocity: *Velocity) -> u32 {
 };
 ```
 
-- [ ] **R-033** `distinct T` declares a type with the layout of `T`, assignable to neither `T` nor its siblings. It
-      inherits the functions and operators attached to `T`, R-185, R-192, with the distinct type standing where a whole
-      parameter or result type was `T`, `*T` or `*mut T`, or the payload `T` of a returned `?T` or `Result(T, E)`, and
-      never inside any other type constructor, so two `Meters` add to `Meters`, a `Meters` never adds to a `Seconds`,
-      and `String.bytes` on a `distinct String` still returns `Slice(*u8)`. A distinct made to carry a new order
-      attaches its own `(_ == _)` consistent with it, as `Ordered.total(f32)` does, R-223. Every operator attached to
-      the base is inherited, `Money * Money` included, and never a free one over the base, R-192: whether a product of
-      units means anything is the programmer's choice, not a compile error. A constant attached to the base becomes one
-      of the distinct type by the same substitution, so `Meters.maximum` is a `Meters`. Its own scope attaches more, and
-      a function attached under an inherited name replaces the inherited one. A `distinct` is how a scope gives a type
-      it did not declare a shape membership, R-222. `distinct(...)` takes parameters as `struct(...)` does, R-051, and a
-      `type` parameter nothing uses is a phantom, R-048: `const Money := distinct(Currency: type) s64;` makes
-      `Money(Euro)` and `Money(Dollar)` two types, so adding one to the other is a type error. An untyped literal takes
-      a distinct type wherever its base would take it, in any module, R-261, so `total * 2` over a `Money(Euro)` is a
-      `Money(Euro)`, and the type's `requires` clause is checked on the literal while compiling, R-154.
+- [ ] **R-033** `distinct T` declares a type with the layout of `T`, assignable to neither `T` nor its siblings. A
+      `distinct` of a struct is the same struct under a new name: every field, default, `requires` clause and layout
+      kept, each field of the type the base gives it, read, written, matched and completed as on the base, R-028, R-146,
+      and built by name, `const Enemy := distinct Player;` and `Enemy.{ health = 3 }`, R-102. It is a type of its own,
+      so an `Enemy` is no `Player` without the conversion of R-044. What the base hides stays hidden: a `distinct` of an
+      `@opaque` struct has no reachable fields where the base has none, R-133. A distinct type inherits the functions
+      and operators attached to `T`, R-185, R-192, with the distinct type standing where a whole parameter or result
+      type was `T`, `*T` or `*mut T`, or the payload `T` of a returned `?T` or `Result(T, E)`, and never inside any
+      other type constructor, so two `Meters` add to `Meters`, a `Meters` never adds to a `Seconds`, and `String.bytes`
+      on a `distinct String` still returns `Slice(*u8)`. A distinct made to carry a new order attaches its own `(_ ==
+      _)` consistent with it, as `Ordered.total(f32)` does, R-223. Every operator attached to the base is inherited,
+      `Money * Money` included, and never a free one over the base, R-192: whether a product of units means anything is
+      the programmer's choice, not a compile error. A constant attached to the base becomes one of the distinct type by
+      the same substitution, so `Meters.maximum` is a `Meters`. Its own scope attaches more, and a function attached
+      under an inherited name replaces the inherited one. A `distinct` is how a scope gives a type it did not declare a
+      shape membership, R-222. `distinct(...)` takes parameters as `struct(...)` does, R-051, and a `type` parameter
+      nothing uses is a phantom, R-048: `const Money := distinct(Currency: type) s64;` makes `Money(Euro)` and
+      `Money(Dollar)` two types, so adding one to the other is a type error. An untyped literal takes a distinct type
+      wherever its base would take it, in any module, R-261, so `total * 2` over a `Money(Euro)` is a `Money(Euro)`, and
+      the type's `requires` clause is checked on the literal while compiling, R-154.
 - [ ] **R-044** `T.(x)` calls the operator `T.(_)`, R-192, the explicit conversion written with a type. A distinct type
       has one to and from its base: a run time value converts into it only in the module that declares the type, or that
       declares the type constructor that made it, unless the type has a `requires` clause, R-154, which then checks it,
@@ -1473,44 +1491,44 @@ requires divisor > 0 and quotient * divisor + remainder == dividend and remainde
       checked when the type is instantiated and its field entries when the struct is built, at the end of the outermost
       statement or bare block that writes into it, in any frame, so a callee writing through a `*mut` into it is checked
       at the end of its own writing statement, the bare block staying the one way to defer a check, when a call that
-      took a `*mut` into it returns, and when a `*mut` to
-      it, or a pointer derived from one, is stored into memory; a scope's parameters,
-      `scope job(workers_max: u64 = 8) requires workers_max > 0;`, checked at each import that sets them; a function's
-      inputs, `requires stack.count < capacity` on the line after `fn(stack: *mut Stack($T, $capacity), item: T)`,
-      checked at entry after the defaults, in written order, R-326, and its named return, R-319; a distinct type's
-      values, `distinct u8 requires value <= 10`, R-154, checked on conversion; and a variable,
-      `let mut health: u32 = 100 requires health <= HEALTH_MAX;`, checked on its initializer and after every assignment,
-      and `&mut` of it stands only directly as a call argument, the clause checked when that call returns. A field has
-      no clause of its own: the struct's one clause, after its body, says what the struct keeps true. `&mut` of a field
-      the clause reads stands only directly as a call argument, which the checker enforces once it knows the field's
-      struct, so the check when that call returns follows every such write. A clause is checked at run time, not proved.
-      The checker decides an entry only when it reads nothing but constants and compile time parameters. An entry it
-      decides false is a compile error whose primary span starts at the construct where this requirement checks it,
-      R-143: the type instantiation for a type's parameter entry, the struct literal, its `.{`, for a field entry of a
-      constant, the `scope` import expression for a scope's parameters, and the call for a function's input entry. A
-      clause syntax error spans what the reader wrote wrong: the unparenthesised `or`, the `requires` of a field, the
-      `&mut` that does not stand directly as a call argument, the impure call inside an entry, and a named return's name
-      that is a parameter's or is `result`. Every other entry is input to the two main tests. Under deterministic
-      simulation, R-224, `sim.run` checks at every step every struct and variable clause of every value reachable from
-      the model state and `context.state`, walked by reflection as the digest walks it, each pointer followed once;
-      other values are checked by the write schedule alone. Under property tests and fuzzing, R-166, only the clauses
-      the generated values meet directly reject a draw, within a budget: the test function's parameter types, their
-      distinct predicates and their struct clauses. Any clause failing deeper is a finding, reported with its seed and
-      shrunk. So a rare failure is found by a seed, and a program with a known one still builds and runs while its
-      author works on something else: correctness comes from the tests, the compiler stays fast. A failed entry traps
-      with kind `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the
-      seed that reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the
-      entry as the trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a
-      + b < bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;`
-      is the same check at one point in a body, and its condition is pure by the same rule, so removing it removes
-      nothing else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build
-      by default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`,
-      or per module, `checks_off = .{ "src/hot" }`, and then they are neither compiled nor run, except in `debug`,
-      `test` and `fuzz` builds, which ignore `checks = .off`, R-121. A distinct type's clause is its checked constructor
-      and stays on, R-154. Bounds, overflow and tag checks, R-121, are not clauses and stay, and a removed clause is
-      never an assumption, R-121. Clauses over type and scope parameters are part of the build and always hold. Input
-      crosses into a clause through `convert.checked`, a checked `math` call, R-032, or a `parse` returning a `Result`,
-      R-234, never by trapping on what a user typed. A bare `or` in a clause is an error at the `or`.
+      took a `*mut` into it returns, and when a `*mut` to it, or a pointer derived from one, is stored into memory; a
+      scope's parameters, `scope job(workers_max: u64 = 8) requires workers_max > 0;`, checked at each import that sets
+      them; a function's inputs, `requires stack.count < capacity` on the line after `fn(stack: *mut Stack($T,
+      $capacity), item: T)`, checked at entry after the defaults, in written order, R-326, and its named return, R-319;
+      a distinct type's values, `distinct u8 requires value <= 10`, R-154, checked on conversion and, over a struct,
+      wherever a struct's own clause is, since its fields can be written, R-033; and a variable, `let mut health: u32 =
+      100 requires health <= HEALTH_MAX;`, checked on its initializer and after every assignment, and `&mut` of it
+      stands only directly as a call argument, the clause checked when that call returns. A field has no clause of its
+      own: the struct's one clause, after its body, says what the struct keeps true. `&mut` of a field the clause reads
+      stands only directly as a call argument, which the checker enforces once it knows the field's struct, so the check
+      when that call returns follows every such write. A clause is checked at run time, not proved. The checker decides
+      an entry only when it reads nothing but constants and compile time parameters. An entry it decides false is a
+      compile error whose primary span starts at the construct where this requirement checks it, R-143: the type
+      instantiation for a type's parameter entry, the struct literal, its `.{`, for a field entry of a constant, the
+      `scope` import expression for a scope's parameters, and the call for a function's input entry. A clause syntax
+      error spans what the reader wrote wrong: the unparenthesised `or`, the `requires` of a field, the `&mut` that does
+      not stand directly as a call argument, the impure call inside an entry, and a named return's name that is a
+      parameter's or is `result`. Every other entry is input to the two main tests. Under deterministic simulation,
+      R-224, `sim.run` checks at every step every struct and variable clause of every value reachable from the model
+      state and `context.state`, walked by reflection as the digest walks it, each pointer followed once; other values
+      are checked by the write schedule alone. Under property tests and fuzzing, R-166, only the clauses the generated
+      values meet directly reject a draw, within a budget: the test function's parameter types, their distinct
+      predicates and their struct clauses. Any clause failing deeper is a finding, reported with its seed and shrunk. So
+      a rare failure is found by a seed, and a program with a known one still builds and runs while its author works on
+      something else: correctness comes from the tests, the compiler stays fast. A failed entry traps with kind
+      `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the seed that
+      reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the entry as the
+      trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a + b <
+      bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;` is the
+      same check at one point in a body, and its condition is pure by the same rule, so removing it removes nothing
+      else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build by
+      default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`, or
+      per module, `checks_off = .{ "src/hot" }`, and then they are neither compiled nor run, except in `debug`, `test`
+      and `fuzz` builds, which ignore `checks = .off`, R-121. A distinct type's clause is its checked constructor and
+      stays on, R-154. Bounds, overflow and tag checks, R-121, are not clauses and stay, and a removed clause is never
+      an assumption, R-121. Clauses over type and scope parameters are part of the build and always hold. Input crosses
+      into a clause through `convert.checked`, a checked `math` call, R-032, or a `parse` returning a `Result`, R-234,
+      never by trapping on what a user typed. A bare `or` in a clause is an error at the `or`.
 - [ ] **R-319** A function may name its return, `-> root: u64`, or the fields of a returned tuple,
       `-> (quotient: u64, remainder: u64)`, whose type stays the tuple `(u64, u64)`, R-213. The name is a label for the
       function's clause only, never a variable: the body cannot read or assign it, there is no bare `return`, and
@@ -2591,29 +2609,29 @@ let line := text.join(memory, parts);
       any other `String` they print it; only a `String` wanted elsewhere lands in `context.temporary`, R-281, so a
       string kept past the frame or request is copied, `log.push(f"...".copy(allocator)!)`, and `arena.print` is the one
       call that formats into memory the caller names. `io.print_fields(label, .{ ... })` prints one logfmt line, R-102:
-      the label, then ` key=value` per field in written order, each value in its form with no options, a `String`
-      quoted with R-106's escapes only when it holds a space, `=` or `"`, so `io.print_fields("label", .{ small,
-      rounded })` prints `label small=1 rounded=true`.
-      Any value prints through reflection: `{x}` uses the attached `format` where there is one, `{x:?}` always
-      reflection; a type changes how it prints with one attached function, the shape `Formattable`'s `format: fn(value:
-      *Self, out: *mut io.Writer, options: text.Options) -> Result(void, error.Error)`, R-237, whose failure is the
-      writer's. A `format` writes its parts with `io.Writer.write(writer: *mut Self, part: String) -> Result(void,
-      error.Error)`, overloaded for a `char` and a `Slice(*u8)` as `text.Buffer.write` takes a `String` or a `char`, so
-      it calls `out.write(...)!` for each part. A variadic parameter, `..$Values`, keeps its values' own types as a
-      compile time tuple that `unroll for` walks, R-275, and passes on whole as `..values`. That the library needs
-      nothing more is the acceptance test of R-072 and R-245. With no options a hole prints an integer in decimal, a
-      float as the shortest decimal that reads back to the same bits, always positional and never with an exponent, with
-      `.0` when integral, so `1e300` prints its 301 digits and `.0` and `1e-300` its leading zeros, `-0.0` with its
-      sign, and `inf`, `-inf` and `nan`, a `b8` or `b1` as `true` or `false`, a `char` as itself and a `String` as its
-      bytes. Type `x` writes an integer in hexadecimal with no prefix and lowercase digits, as Rust's `std::fmt`, whose
-      option grammar this is, writes them, so `{x:0>8x}` pads the digits alone and `f"{m:x}"` with `m = 255` prints
-      `ff`. The fill is a space unless given; a number with no align is right-aligned and every other value
-      left-aligned; `^` puts the smaller half of the padding on the left, so `f"[{n:>4}]"` with `n = 7` prints `[   7]`
-      and `f"[{s:^6}]"` with `s = "rat"` prints `[ rat  ]`. `.precision` rounds the value's exact binary value to that
-      many digits after the point, a tie to even, as a decimal float rounds into a binary type, R-262, and
-      `convert.round_nearest` rounds, R-031. `{x:?}` quotes a `String` and a `char` with R-106's escapes, writes an enum
-      value as `.name` and a struct as `Type.{ field = value, ... }`, `Type` the declared name with its arguments in
-      source syntax and no scope, `Box.{ side = 3 }` and `Bag(u32).{ only = 5 }`, and a distinct value as its
+      the label, then ` key=value` per field in written order, each value in its form with no options, a `String` quoted
+      with R-106's escapes only when it holds a space, `=` or `"`, so `io.print_fields("label", .{ small, rounded })`
+      prints `label small=1 rounded=true`. Any value prints through reflection: `{x}` uses the attached `format` where
+      there is one, `{x:?}` always reflection; a type changes how it prints with one attached function, the shape
+      `Formattable`'s `format: fn(value: *Self, out: *mut io.Writer, options: text.Options) -> Result(void,
+      error.Error)`, R-237, whose failure is the writer's. A `format` writes its parts with `io.Writer.write(writer:
+      *mut Self, part: String) -> Result(void, error.Error)`, overloaded for a `char` and a `Slice(*u8)` as
+      `text.Buffer.write` takes a `String` or a `char`, so it calls `out.write(...)!` for each part. A variadic
+      parameter, `..$Values`, keeps its values' own types as a compile time tuple that `unroll for` walks, R-275, and
+      passes on whole as `..values`. That the library needs nothing more is the acceptance test of R-072 and R-245. With
+      no options a hole prints an integer in decimal, a float as the shortest decimal that reads back to the same bits,
+      always positional and never with an exponent, with `.0` when integral, so `1e300` prints its 301 digits and `.0`
+      and `1e-300` its leading zeros, `-0.0` with its sign, and `inf`, `-inf` and `nan`, a `b8` or `b1` as `true` or
+      `false`, a `char` as itself and a `String` as its bytes. Type `x` writes an integer in hexadecimal with no prefix
+      and lowercase digits, as Rust's `std::fmt`, whose option grammar this is, writes them, so `{x:0>8x}` pads the
+      digits alone and `f"{m:x}"` with `m = 255` prints `ff`. The fill is a space unless given; a number with no align
+      is right-aligned and every other value left-aligned; `^` puts the smaller half of the padding on the left, so
+      `f"[{n:>4}]"` with `n = 7` prints `[   7]` and `f"[{s:^6}]"` with `s = "rat"` prints `[ rat  ]`. `.precision`
+      rounds the value's exact binary value to that many digits after the point, a tie to even, as a decimal float
+      rounds into a binary type, R-262, and `convert.round_nearest` rounds, R-031. `{x:?}` quotes a `String` and a
+      `char` with R-106's escapes, writes an enum value as `.name` and a struct as `Type.{ field = value, ... }`, `Type`
+      the declared name with its arguments in source syntax and no scope, `Box.{ side = 3 }` and `Bag(u32).{ only = 5
+      }`, a distinct struct as a struct under its own name, `Enemy.{ health = 3 }`, and any other distinct value as its
       conversion, `Money.(7)`, R-033, where `{x}` prints a distinct value as its base does; `{x}` of an enum value with
       no attached `format` writes `.name` too, so it reads back as the literal; every other value, a part of a struct
       included, prints in the debug form as a hole with no options prints it, so a `b8` field reads `true`. `std/text`'s
@@ -2804,12 +2822,12 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       `limit` trap's site is the operation that passed the bound, R-067: the recursive call for `depth`, the call for
       `calls`, and the `while` or `loop` word for `iterations`, the line naming the entry's kind. A failed `requires`
       entry's site is where the check runs and the fault lies, R-240, R-319: the call for an input entry, the `return`
-      statement for an entry naming the return, the writing statement or the outermost bare block for a struct or
-      variable clause, the literal for a build, the conversion for a distinct type and the store for a `*mut` store.
-      `meta.Trap.site` holds that site, and R-242's stack still shows the `std` frames, each marked inlined where it
-      was. A trap inside the handler prints the report and exits with status 70, without running it again. A trap never
-      unwinds, through nya or C frames: a trap inside a C callback symbolizes the C frames in its stack and ends the
-      process, and the one place a sound trap does not end the process is a `testing.boundary` in a `test` or `fuzz`
+      statement for an entry naming the return, the writing statement or the outermost bare block for a struct, distinct
+      struct or variable clause, the literal for a build, the conversion into a distinct type and the store for a `*mut`
+      store. `meta.Trap.site` holds that site, and R-242's stack still shows the `std` frames, each marked inlined where
+      it was. A trap inside the handler prints the report and exits with status 70, without running it again. A trap
+      never unwinds, through nya or C frames: a trap inside a C callback symbolizes the C frames in its stack and ends
+      the process, and the one place a sound trap does not end the process is a `testing.boundary` in a `test` or `fuzz`
       build, R-334.
 - [ ] **R-325** A program's illegal behaviour is this closed list, each with what detects it: an access through a
       pointer whose target's lifetime ended, or outside the provenance it was derived from, R-327, found by
@@ -2920,9 +2938,8 @@ let port := u16.parse(text)!;
       built-in types. To give a foreign type a membership, a scope wraps it in a `distinct`, which inherits the base's
       attachments, R-033, and attaches there. So membership is the same in every scope outside the declaring one,
       coherence is local, and `Map(Point, u32)` hashes one way in the whole program with no program-wide check. Go to
-      definition lands on the attachment, and `nya query symbols <Type>.` lists every attachment of a type, each one a
-      symbol, R-340. Replaces the `@extension`
-      mark: attaching is the one form.
+      definition lands on the attachment, and `nya query symbols '<Type>.*'` lists every attachment of a type, each one
+      a symbol, R-340. Replaces the `@extension` mark: attaching is the one form.
 
 ### Overloading
 
@@ -4987,19 +5004,19 @@ const main := fn() {
       run` and `nya watch` exit with the program's own code, which for a `std/cli` program is one of R-242's, so a usage
       error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
-      runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025:
-      `type -at <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`,
-      through expansions, R-273; `references <symbol>`; `callers <symbol>` and `callees <symbol>`, the exact call graph
-      of R-053 with registry and `$` edges marked; `tests <symbol>`, the tests whose call graph reaches it, R-009;
-      `symbols <pattern>`; `layout <type>`, size, alignment, each field's offset, the niches, R-330, and each type
-      parameter's variance, R-279;
-      `effects <symbol or module>`, the effect tables and platform modules it reaches and its grant, R-130;
-      `tagged <Tag>`, R-175; `expand -at <location>`, R-272; `instances [symbol]`, R-085; and `holes [path]`, R-216.
-      `symbols <Type>.` lists every attachment of a type, each attachment being a symbol, R-222. A query on a file that
-      does not parse answers from its last tree that did, flagged `stale`. `nya eval '<expression>' -in <file>`
-      evaluates one compile time expression in that file's scope and prints the value through reflection, under the
-      build's budgets and carrying out no request, R-081; an expression that cannot run at compile time gives R-077's
-      error. `nya mcp` serves the same table, with check, test and fix, over MCP on stdio only.
+      runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
+      <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through
+      expansions, R-273; `references <symbol>`; `callers <symbol>` and `callees <symbol>`, the exact call graph of R-053
+      with registry and `$` edges marked; `tests <symbol>`, the tests whose call graph reaches it, R-009; `symbols
+      <pattern>`, the symbols whose name without its signature, its scope written or left out, is the pattern, `*` in it
+      standing for any run of characters; `layout <type>`, size, alignment, each field's offset, the niches, R-330, and
+      each type parameter's variance, R-279; `effects <symbol or module>`, the effect tables and platform modules it
+      reaches and its grant, R-130; `tagged <Tag>`, R-175; `expand -at <location>`, R-272; `instances [symbol]`, R-085;
+      and `holes [path]`, R-216. `symbols '<Type>.*'` lists every attachment of a type, each attachment being a symbol,
+      R-222. A query on a file that does not parse answers from its last tree that did, flagged `stale`. `nya eval
+      '<expression>' -in <file>` evaluates one compile time expression in that file's scope and prints the value through
+      reflection, under the build's budgets and carrying out no request, R-081; an expression that cannot run at compile
+      time gives R-077's error. `nya mcp` serves the same table, with check, test and fix, over MCP on stdio only.
 
 ### Programs and build.nl
 
@@ -5487,9 +5504,9 @@ help: a function with a similar name exists
       `benches/budgets.toml`, 90% at first and raised by dated decisions; beside it the suite tracks, per rename
       mutation, the rate at which the diagnostic's candidates of R-140 hold the original name. Golden tests, R-145, stay
       for rendering.
-- [ ] **R-146** After `value.` the language server completes the fields of the value's type, then every function
-      attached to it, R-185, whose receiver takes that value, one value or a batch, R-186, inherited ones included,
-      R-033.
+- [ ] **R-146** After `value.` the language server completes the fields of the value's type, a distinct type's being its
+      base's, R-033, then every function attached to it, R-185, whose receiver takes that value, one value or a batch,
+      R-186, inherited ones included, R-033.
 - [ ] **R-272** An expansion keeps the identity of the form it came from. An error inside one names the form as written,
       `if let`, `for` or the user's operator, at the use, with a note showing the expansion for a user operator or macro
       and none for the prelude's. An arm, a binding or a temporary a template generates never warns, and a `std/check`
@@ -6303,25 +6320,26 @@ const score_read := fn(raw: u8) -> ?Score {
       checked as part of that conversion. An untyped constant, R-261, converts where it is used, so its clause fails
       there: `const BOILING := 100;` then `let t: Celsius = BOILING;` is an error at `BOILING` in the `let`, with the
       constant's declaration as a secondary span. A predicate stands only on a value type or a read-only view, never
-      over a `*mut`, so nothing writes the value past its check: `Sorted(T)` wraps a `Slice(*T)`. An inherited function,
-      R-033, that returns the bare predicated type checks the predicate on return and traps, so `Celsius + Celsius` is
-      checked; one returning a `Result` or `?` of it checks and returns the error `.predicate`, its error union widened
-      by that variant, or `.none`, so `Score.parse("11")` is `.error(.predicate)` and input never traps, R-240.
-      `meta.default` and `meta.zero` of a predicated type, or of a type holding one, check the clause while compiling,
-      and a default the clause rejects is a compile error at the use, its primary span the `meta.zero(...)` or
-      `meta.default(...)` call that asks for it. A field default written as an untyped literal converts where it is
-      written, R-261, so `level: Level = 0;` is a compile error at the `0`, whether or not anything asks for the
-      default, and a `meta.default` of the struct adds no second diagnostic, R-142; the error at the use is for a
-      default the type does not write, such as the zero `meta.zero` and an undeclared `meta.default` fall back to. A
-      constant the type inherits from its base, R-033, is checked the same way while compiling: `Score.maximum`, 255
-      from `u8.maximum`, is a compile error at its use, and a type whose inherited constants the clause rejects still
-      declares cleanly. A predicated type meets neither `Integer` nor `Addable`, which `(_ .. _)` requires, R-236, so it
-      has no range, `for s in Score.(0)..Score.(10)` being an error, and a loop walks the base and converts; it keeps
-      `IntegerLiteral` and `FloatLiteral`, R-310. `convert.checked(T, x)` returns `?T`, the way in for input. A distinct
-      type without a predicate keeps R-044. Inside the clause, `value` names the value and shadows any declaration of
-      that name. An operator a predicated type refuses, `..` over it, stands at the operator token; a predicate over a
-      base holding a `*mut` view stands at that `*mut` view, the `requires` a secondary span; a conversion into a plain
-      distinct type from another module stands at the byte its trap site would name, R-121.
+      over a `*mut`, so nothing writes the value past its check: `Sorted(T)` wraps a `Slice(*T)`, and a write into a
+      field of a distinct struct checks the clause as a struct's own, R-240. An inherited function, R-033, that returns
+      the bare predicated type checks the predicate on return and traps, so `Celsius + Celsius` is checked; one
+      returning a `Result` or `?` of it checks and returns the error `.predicate`, its error union widened by that
+      variant, or `.none`, so `Score.parse("11")` is `.error(.predicate)` and input never traps, R-240. `meta.default`
+      and `meta.zero` of a predicated type, or of a type holding one, check the clause while compiling, and a default
+      the clause rejects is a compile error at the use, its primary span the `meta.zero(...)` or `meta.default(...)`
+      call that asks for it. A field default written as an untyped literal converts where it is written, R-261, so
+      `level: Level = 0;` is a compile error at the `0`, whether or not anything asks for the default, and a
+      `meta.default` of the struct adds no second diagnostic, R-142; the error at the use is for a default the type does
+      not write, such as the zero `meta.zero` and an undeclared `meta.default` fall back to. A constant the type
+      inherits from its base, R-033, is checked the same way while compiling: `Score.maximum`, 255 from `u8.maximum`, is
+      a compile error at its use, and a type whose inherited constants the clause rejects still declares cleanly. A
+      predicated type meets neither `Integer` nor `Addable`, which `(_ .. _)` requires, R-236, so it has no range, `for
+      s in Score.(0)..Score.(10)` being an error, and a loop walks the base and converts; it keeps `IntegerLiteral` and
+      `FloatLiteral`, R-310. `convert.checked(T, x)` returns `?T`, the way in for input. A distinct type without a
+      predicate keeps R-044. Inside the clause, `value` names the value and shadows any declaration of that name. An
+      operator a predicated type refuses, `..` over it, stands at the operator token; a predicate over a base holding a
+      `*mut` view stands at that `*mut` view, the `requires` a secondary span; a conversion into a plain distinct type
+      from another module stands at the byte its trap site would name, R-121.
 - [ ] ~~**R-155** Facts surviving a call, from what its `*mut` parameters reach.~~ Dropped 2026-12-18 with R-150.
 - [ ] ~~**R-156** Loop invariants and induction over `limit N`.~~ Dropped 2026-12-18 with R-150.
 - [ ] ~~**R-157** An interval checker and vendored Z3 with a fixed resource limit, cached per obligation.~~ Dropped
