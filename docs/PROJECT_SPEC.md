@@ -6812,3 +6812,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   so they never differ. Rejected: a list per module, each with its own printing (a crash report would have to know them
   all), a list only in measuring builds (a shipped program that misbehaves is the one to look into), and a number shown
   as 0 where a build does not measure it (a wrong answer). No golden case and no frozen hash changes.
+- 2026-12-23, `-timeout` and `-jobs` of `nya test`, and the word on a test that still runs, asked for by the
+  coordinator, decided by the agent, under the principles of R-337 (a wrong flag is a usage error) and R-336 (stdout
+  holds results alone). R-009, R-336, the command table; P7 as before. A test that never ends otherwise holds up the
+  whole run, and a machine under load needs fewer processes. 60 s is a bound for a hung test, no budget for a slow one.
+  Rejected: a timeout for the whole run (it names no test), and the line as a `json` event (it reports a moment of real
+  time, so two runs would differ). No golden case changes.

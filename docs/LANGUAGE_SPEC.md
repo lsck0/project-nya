@@ -4938,7 +4938,7 @@ the editor computes what the build computes.
 | `nya run [path] [-mode m] [-target t] [-record file] [-- args]` | build and run, recording every effect with `-record`, R-165      |
 | `nya watch [path] [-mode m] [-target t] [+test] [-- args]`  | build, run and patch every saved change in `debug` and `dev`; `+test` reruns the affected tests after each patch |
 | `nya check [path] [+strict] [+all_targets] [+context]`      | parse, check, run the `@check` functions and the message loop; `+strict` fails on warnings, `+all_targets` checks every target pair, R-081 |
-| `nya test [path] [-mode m] [-target t] [-only s \| -match x] [-seed s] [-seeds n] [+affected] [-replay file] [-input file] [+reference] [+mutants]` | run every `#test` and doc example, or the one symbol `-only` names, or those `-match` finds, R-009 |
+| `nya test [path] [-mode m] [-target t] [-only s \| -match x] [-seed s] [-seeds n] [-timeout d] [-jobs n] [+affected] [-replay file] [-input file] [+reference] [+mutants]` | run every `#test` and doc example, or the one symbol `-only` names, or those `-match` finds, R-009 |
 | `nya fuzz [path] [-only s] [-duration d \| -runs n]`        | run property tests coverage guided until a finding or the limit, R-166 |
 | `nya bench [path] [-only s \| -match x]`                    | run `#bench` functions against the last run, R-167                   |
 | `nya format [paths] [+check]`                               | format in place, or fail on a difference; `-` formats stdin to stdout |
@@ -5101,9 +5101,12 @@ const main := fn() {
       wrote them to, under `short` and `human`, where nya's next line on a stream the program left inside a line starts
       a new one, and under `json` its text, a byte that is not UTF-8 as U+FFFD. The bytes come as the program writes
       them, not at its end, under `run` the program reads `nya`'s own standard input, and a stream whose reader is gone,
-      or that takes no more, is closed to the program too, so a prompt and a pipe work as they do without `nya`. Events
-      from parallel tests are written as each finishes, and the summary lists failures sorted by symbol, so two runs
-      compare. One module renders the three forms from one schema, and a CLI test checks every event kind against it.
+      or that takes no more, is closed to the program too, so a prompt and a pipe work as they do without `nya`. Under
+      `short` and `human` `nya test` says of a test that has run for 10 s, and again each time that time has doubled,
+      `<test symbol>: still running after <time>`, on standard error and never on stdout, since it is no event and no
+      result; `json` has no such line. Events from parallel tests are written as each finishes, and the summary lists
+      failures sorted by symbol, so two runs compare. One module renders the three forms from one schema, and a CLI test
+      checks every event kind against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
       diagnostic, a warning under `nya check +strict`, R-144, a failed test, a surviving mutant, R-323, a bench
       regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a target pair
@@ -6226,13 +6229,17 @@ const indexing_past_the_end_traps := fn() {
       it, and coverage counts them. Tests are checked in every build and reached only from the test root, R-248, so
       other builds drop them. `nya test -only <symbol>` runs one test and `-match <text>` those whose symbol contains
       the text, R-001, and a `-only` naming no test is a usage error, exit 2, R-337, listing the closest test symbols as
-      R-140's candidates do, so a stale `repro` never passes silently; `-seed <s>` fixes the base seed and `-seeds <n>`
-      overrides every `sim.seeds(n)` and property `cases`. `nya test +affected` runs the tests whose call graph reaches
-      a function or constant changed since the last run in this `out/`, compared by the hashes of R-017, and names the
-      changed symbols in its summary, R-351; `nya watch +test` reruns them after each patch. `nya test +reference` runs
-      the suite under the interpreter's reference mode, R-335. `nya fuzz` and `nya bench` follow R-166 and R-167.
-      `testing.main(main, .{ arguments, files, input })` runs a program's `main` with its own command line, an in-memory
-      disk and standard input, and returns `.{ exit_code: u8, output: String, error_output: String }`, so a test asserts
+      R-140's candidates do, so a stale `repro` never passes silently; `-timeout <duration>`, as `90s`, is how long each
+      test may take, all its cases and shrinking together, in place of the `timeout` of its `#test` tag and of the 60 s
+      a test has without one; a test past it fails with a finding that says so, and its process is ended. `-jobs <n>` is
+      how many processes run tests at once, one for each processor without it, and a 0 for either is a usage error, exit
+      2. Neither changes what a seed gives. `-seed <s>` fixes the base seed and `-seeds <n>` overrides every
+      `sim.seeds(n)` and property `cases`. `nya test +affected` runs the tests whose call graph reaches a function or
+      constant changed since the last run in this `out/`, compared by the hashes of R-017, and names the changed symbols
+      in its summary, R-351; `nya watch +test` reruns them after each patch. `nya test +reference` runs the suite under
+      the interpreter's reference mode, R-335. `nya fuzz` and `nya bench` follow R-166 and R-167. `testing.main(main, .{
+      arguments, files, input })` runs a program's `main` with its own command line, an in-memory disk and standard
+      input, and returns `.{ exit_code: u8, output: String, error_output: String }`, so a test asserts
       `testing.main(main, .{ arguments = .{ "-sed", "7" } }).exit_code == 64`. `arguments` is a `Slice(*String)` and
       `files` the in-memory disk `sim.platform`'s `options.files` takes, R-264, each empty by default, so
       `testing.main(main, .{})` runs with neither, and `variables` sets the environment variables, as
