@@ -372,6 +372,22 @@ fn fix_undoes_a_rename_that_took_effect_and_reported_an_error() {
     assert_eq!(text_of(&plain, "helper.nl"), HELPER_BROKEN);
 }
 
+/// A form of a later phase, here `==` over two `String`s, P3's, beside an error of its file: both commands report the
+/// error and exit 1, R-142, and refuse the form once it stands alone.
+#[test]
+fn fix_exits_as_check_does_over_an_error_beside_a_form_of_a_later_phase() {
+    let form = "scope main;\n\nconst same := fn(a: String, b: String) -> b8 {\n    return a == b;\n};\n\nconst main := fn() {};\n";
+    let both = format!("{form}\nconst wrong := fn() -> u32 {{\n    return true;\n}};\n");
+    for (source, code) in [(form, 2), (&both, 1)] {
+        let platform = project(&[("main.nl", source)]);
+        for command in ["check", "fix"] {
+            let run = nya(&platform, &[command, "/project/main.nl"]);
+            assert_eq!(run.code, code, "nya {command}: {}{}", run.stdout, run.stderr);
+        }
+        assert_eq!(text_of(&platform, "main.nl"), source);
+    }
+}
+
 /// What the file's text alone decides is fixed though its program does not check yet, here for a pattern of a `let`,
 /// P6's, and a phase that stops the run stays reported.
 #[test]

@@ -199,10 +199,14 @@ impl<'checker> BodyChecker<'checker> {
         if value_node.is_some() {
             nodes.pop();
         }
+        // A call says itself whether it may have been of a function that never returns, by `path_ended`.
+        let last = nodes.last().and_then(|&last| self.view.slot(last, 0));
+        let ends_in_call = last.is_some_and(|last| self.view.kind(last) == NodeKind::Call);
         let statements: Vec<Statement> =
             nodes.into_iter().filter_map(|statement| self.statement_check(statement)).collect();
         let reported = matches!(statements.last(),
-            Some(&Statement::Expression(last)) if value_node.is_none() && self.type_of(last).is_error());
+            Some(&Statement::Expression(last))
+                if value_node.is_none() && !ends_in_call && self.type_of(last).is_error());
         let value = value_node.map(|value| self.join_value(join, value));
         if let Wanted::Value(expected) = wanted
             && value.is_none()

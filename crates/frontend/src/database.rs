@@ -2002,10 +2002,10 @@ fn constant_paths(tree: &SyntaxTree, constant: NodeIndex) -> Vec<(NodeIndex, boo
 }
 
 /// The tokens where a tree's syntax errors stand, in source order, none when nothing was lost: each `Error` node, each
-/// token the lexer refused, and for a token that was not the expected one the token before it, since the statement
-/// that ends too early holds the mistake, unless an `Error` node starts there after a statement that ended whole. A
-/// scope line's error and a missing `;`, whose fix inserts it, leave every declaration whole, unless its statement went
-/// on: the skipped rest is an `Error` node, and the statement before it is in doubt too.
+/// token the lexer refused, the `let` a scope holds none of, R-210, and for a token that was not the expected one the
+/// token before it, since the statement that ends too early holds the mistake, or the token itself where the statement
+/// before it ended whole. A scope line's error and a missing `;`, whose fix inserts it, leave every declaration whole,
+/// unless its statement went on: the skipped rest is an `Error` node, and the statement before it is in doubt too.
 fn fault_tokens(tree: &SyntaxTree) -> Vec<u32> {
     let mut faults: Vec<u32> = Vec::new();
     if tree.diagnostics.is_empty() {
@@ -2013,6 +2013,9 @@ fn fault_tokens(tree: &SyntaxTree) -> Vec<u32> {
     }
     let errors = tree.kinds.iter().zip(&tree.main_token).filter(|&(&kind, _)| kind == NodeKind::Error);
     faults.extend(errors.map(|(_, &token)| token));
+    let declarations = tree.children(SyntaxTree::ROOT).filter_map(|statement| declaration_node(tree, statement));
+    let words = declarations.map(|declaration| tree.main_token(declaration));
+    faults.extend(words.filter(|&word| tree.tokens.kind(word) == TokenKind::Let).map(|word| word.0));
     faults.sort_unstable();
     // The last tokens of the top level statements that ended whole, a declaration at its `;` alone, a scope
     // line at its marks too.
@@ -2038,12 +2041,13 @@ fn fault_tokens(tree: &SyntaxTree) -> Vec<u32> {
                 let token = tree.tokens.significant(TokenIndex(token)).0;
                 let before = (0..token).rev().find(|&index| !tree.tokens.kind(TokenIndex(index)).is_trivia());
                 let before = before.unwrap_or(token);
-                let skipped = faults.binary_search(&token).is_ok();
-                // Nothing before the token is in doubt after a missing `;` with nothing skipped, nor where the skipped
-                // tokens follow a whole statement.
-                let doubted = if semicolon { skipped } else { !skipped || whole.binary_search(&before).is_err() };
-                if doubted {
-                    reported.push(before);
+                if semicolon {
+                    // Nothing before the token is in doubt after a missing `;` with nothing skipped.
+                    let skipped = faults.binary_search(&token).is_ok();
+                    reported.extend(skipped.then_some(before));
+                } else {
+                    let follows_whole = whole.binary_search(&before).is_ok();
+                    reported.push(if follows_whole { token } else { before });
                 }
             }
         }

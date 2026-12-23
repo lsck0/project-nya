@@ -1691,7 +1691,7 @@ fn pattern_name_diagnostics(source: &str) -> Vec<Diagnostic> {
     pattern_names_check(&tree, source.as_bytes(), FileId(0))
 }
 
-/// Every place a pattern stands in, R-212, as a function's statement around `{}`.
+/// Every place a pattern stands in, R-212, as a statement around `{}` of a function that is given `shape`.
 const PATTERN_PLACES: &[&str] = &[
     "let {} := size;",
     "let mut {} := size;",
@@ -1716,7 +1716,12 @@ const PATTERN_PLACES: &[&str] = &[
 fn a_new_name_in_a_pattern_is_written_with_as() {
     for place in PATTERN_PLACES {
         let program = |pattern: &str| {
-            format!("scope main;\n\nconst main := fn() {{\n    {}\n}};\n", place.replace("{}", pattern))
+            format!(
+                "scope main;\n\nconst Circle := struct {{ width: u32; }};\n\n\
+                 const Shape := union {{ circle: Circle; disc: Circle; some: Circle; point; }};\n\n\
+                 const draw := fn(shape: Shape) {{\n    {}\n}};\n",
+                place.replace("{}", pattern)
+            )
         };
         let renamed = program(".{ width as w, height, inner = .{ depth as d, .. } }");
         assert_eq!(pattern_name_errors(&renamed), [], "{renamed}");
@@ -1751,11 +1756,12 @@ const main := fn() {
 
 #[test]
 fn a_constant_matches_after_the_equal_sign_only_where_it_is_seen() {
-    let source = "scope main;\n\nconst first := fn() {\n    const near: u32 = 1;\n};\n\nconst second := fn() {\n    \
-                  switch point { case .{ x = near } { } }\n    const .{ area = near } := geometry;\n};\n";
+    let source = "scope main;\n\nconst io := scope \"std/io\";\n\nconst Point := struct { x: u32; };\n\n\
+                  const first := fn() {\n    const near: u32 = 1;\n};\n\nconst second := fn(point: Point) {\n    \
+                  switch point { case .{ x = near } { } }\n    const .{ println = near } := io;\n};\n";
     // `near` is `first`'s constant, and `second`'s only once its own pattern binds it, which no `=` does.
     let fixed = pattern_names_fixed(source);
-    assert!(fixed.contains("const .{ area as near } := geometry;"), "{fixed}");
+    assert!(fixed.contains("const .{ println as near } := io;"), "{fixed}");
 }
 
 #[test]

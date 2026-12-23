@@ -144,7 +144,7 @@ fn rounds_settle(platform: &Platform, executor: &dyn Executor, layout: &Layout, 
     // As `nya check` refuses it: once nothing else is wrong, and here before anything is written.
     if depth == Depth::Program
         && !round.has_errors()
-        && let Some(phase) = round.loaded.database.phase_awaited()
+        && let Some(phase) = round.awaited.or_else(|| round.loaded.database.phase_awaited())
     {
         harness::not_supported(phase);
     }
@@ -192,10 +192,12 @@ fn write_failure_report(failed: &ReplaceError, replacements: &[Replacement], out
     output.diagnostic(&diagnostic, &[SourceView { path: &path, source, lines: &lines }]);
 }
 
-/// The program as one round checked it: each file's diagnostics, in the database's file order.
+/// The program as one round checked it: each file's diagnostics, in the database's file order, and the phase of the
+/// first form the checker met that a later one brings.
 struct Round {
     loaded: Loaded,
     diagnostics: Vec<Vec<Diagnostic>>,
+    awaited: Option<&'static str>,
 }
 
 /// One file's edits in a round.
@@ -221,20 +223,19 @@ impl Round {
             }
             Depth::Program => loader::load(platform, executor, layout.clone(), root),
         };
-        let file_check = |file| {
-            let (diagnostics, form) = loaded.file_check(file);
-            // A form of a later phase in a file that did not parse waits for the fix of its syntax.
-            match form.filter(|_| loaded.database.file_diagnostics(file).is_empty()) {
-                Some(NotSupported(phase)) => harness::not_supported(phase),
-                None => diagnostics,
-            }
-        };
-        let diagnostics = |&file| match depth {
-            Depth::File => loaded.database.file_diagnostics(file).to_vec(),
-            Depth::Program => file_check(file),
-        };
-        let diagnostics = loaded.database.files().iter().map(diagnostics).collect();
-        Self { loaded, diagnostics }
+        let mut awaited = None;
+        let mut diagnostics = Vec::new();
+        for &file in loaded.database.files() {
+            diagnostics.push(match depth {
+                Depth::File => loaded.database.file_diagnostics(file).to_vec(),
+                Depth::Program => {
+                    let (diagnostics, form) = loaded.file_check(file);
+                    awaited = awaited.or(form.map(|NotSupported(phase)| phase));
+                    diagnostics
+                }
+            });
+        }
+        Self { loaded, diagnostics, awaited }
     }
 
     /// The round's edits by file, each real file once, however many paths name it, and none of a `kept` one. A file is

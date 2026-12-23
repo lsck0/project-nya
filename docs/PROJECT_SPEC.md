@@ -7699,12 +7699,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-142, R-380, R-143, R-106 and COMPILER_SPEC, Incremental model and queries: the checker skips what a syntax error
   stands in, not its file. An error in a function's body skips the body, the constants it declares with it, its
   signature read; one outside the body gives the declaration the error signature; every other declaration of the file is
-  checked. An unexpected token belongs to the statement before it, which ended too early, unless an `Error` node starts
-  there after a statement that ended whole, a declaration at its `;`. A missing or misplaced scope line, a `///` above
+  checked. An unexpected token belongs to the statement before it, which ended too early, unless that one ended whole, a
+  declaration at its `;`; a `let` of a file's scope, R-210, is in error itself, so the parser's one error is all that
+  is said of it. A missing or misplaced scope line, a `///` above
   it and a missing `;` at a line's end, whose fix inserts it, lose nothing, so they skip nothing. A form of a later
   phase, in a signature or a body, is refused only once no file has an error, yet before the missing entry, `N0021`, and
   a frame too large, `N0026`, which are asked of a program that checked whole; the part that holds the form gives no
-  error, its declaration is missing from a `check` or `names` dump, and in a file that parsed it still stops `nya fix`.
+  error, its declaration is missing from a `check` or `names` dump, and `nya fix` refuses it where `nya check` does. A
+  comparison of two `String`s is such a form, R-110's, no unknown operator. A failed call of a function that returns
+  leaves the path open, so a missing `return` after it is an error of its own.
   A lookup that finds nothing is silent only for a name a pattern over a value binds, until P6 binds it, or a statement
   in error could have declared, `_` for an operator, for any name of a file that did not read or holds a declaration
   whose own name is missing: each name spelled by a statement whose error stands outside a body, and by one whose error

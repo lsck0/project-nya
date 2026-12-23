@@ -518,6 +518,7 @@ impl BodyChecker<'_> {
             (found, _) = self.operators_find(symbol, left_type, right_type);
         }
         let span = self.view.token_span(operator);
+        let string = queries::language_items(self.db).string.map(|string| Type::named(self.db, string));
         match (found.first, found.count) {
             (Some(entry), 1) => {
                 self.seen.uses(span, Target::Declaration(entry.declaration));
@@ -530,6 +531,15 @@ impl BodyChecker<'_> {
                 if [left_type, right_type]
                     .into_iter()
                     .any(|written| written.is_float() || self.operand_reads(written).any(Type::is_float)) =>
+            {
+                harness::not_supported("P3")
+            }
+            // `String` attaches its comparisons with R-110, P3's.
+            (None, _)
+                if matches!(symbol, "==" | "!=" | "<" | "<=" | ">" | ">=")
+                    && string.is_some_and(|string| {
+                        self.operand_pairs(left_type, right_type).contains(&(string, string))
+                    }) =>
             {
                 harness::not_supported("P3")
             }

@@ -853,11 +853,6 @@ pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, see
     }
     let scope = Scope::of(db, declaration);
     let mut reader = SignatureReader { db, scope, view, locals: &[], diagnostics: Vec::new(), seen };
-    if reader.view.token_text(node) == "let" {
-        let message = "a file scope holds only `const`: there is no `let` outside a body".to_owned();
-        reader.error(Code::UnexpectedToken, message, reader.view.token_span(node), "a `let` in a file scope");
-        return Signature { diagnostics: reader.diagnostics, ..Signature::error() };
-    }
     for slot in [3, 4] {
         if reader.view.slot(node, slot).is_some() {
             harness::not_supported("P1a");

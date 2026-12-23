@@ -1206,6 +1206,37 @@ fn r210_file_scope_holds_only_const() {
     assert_eq!(primary_line(&diagnostics[0]), Some(3), "the error is at the let");
 }
 
+/// The `let` alone is in doubt: what stands before and after it is checked, and a use of its name is not missed too.
+#[test]
+fn a_file_level_let_hides_no_other_mistake() {
+    let wrong = "return true;";
+    let source = format!(
+        "scope main;\n\nconst before := fn() -> u32 {{\n    {wrong}\n}};\nlet count: u32 = 0;\n\n\
+         const after := fn() -> u32 {{\n    {wrong}\n}};\n\nconst uses := fn() -> u32 {{\n    return count;\n}};\n"
+    );
+    let mut found = check_alone(&source);
+    found.sort_by_key(|(_, line)| *line);
+    assert_eq!(found, expected(&[("N0009", 4), ("N0003", 6), ("N0009", 9)]));
+    let kept = check_alone("scope main;\n\nconst LIMIT: u32 = true;\nlet count: u32 = LIMIT;\n");
+    assert_eq!(kept.len(), 2, "`LIMIT` is whole, so its own mistake is reported: {kept:?}");
+}
+
+/// `String` attaches its comparisons with R-110, a later phase's, so none is a mistake meanwhile.
+#[test]
+fn a_comparison_of_strings_waits_for_its_phase() {
+    for operator in ["==", "!=", "<", "<=", ">", ">="] {
+        for (left, right) in [("String", "String"), ("*String", "String"), ("*mut String", "*String")] {
+            let source = format!(
+                "scope main;\n\nconst f := fn(a: {left}, b: {right}) -> b8 {{\n    return a {operator} b;\n}};\n"
+            );
+            let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+            assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{left} {operator} {right}");
+        }
+    }
+    let sum = "scope main;\n\nconst f := fn(a: String, b: String) -> String {\n    return a + b;\n};\n";
+    assert_eq!(check_alone(sum), expected(&[("N0015", 4)]), "no operator joins two strings, R-112");
+}
+
 const NESTED_SCOPE: &str = "scope main;
 
 const outer := fn(count: u32) -> u32 {
