@@ -1,4 +1,4 @@
-//! The crash funnel, COMPILER_SPEC, The crash funnel: every panic of the compiler becomes one report in
+//! The crash funnel, COMPILER_SPEC, The crash funnel: a panic that ends a command becomes one report in
 //! `out/crash/compiler/<hash>.json`.
 //!
 //! A panic goes through these steps:
@@ -261,7 +261,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn payload_message_reads_strings_and_phases() {
+    fn panic_message_or_phase_reads_strings_and_phases() {
         assert_eq!(panic_message_or_phase(&NotSupported("P3")), "not supported yet: P3");
         assert_eq!(panic_message_or_phase(&"static text"), "static text");
         assert_eq!(panic_message_or_phase(&String::from("owned text")), "owned text");
