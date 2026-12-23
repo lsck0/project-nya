@@ -889,20 +889,20 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
     }
 
-    /// Copies an aggregate of `layout`, on `wasm64` at `-O0` by its words, since FastISel selects no `llvm.memcpy` there,
-    /// R-294.
-    fn layout_copy(&mut self, to: ValueId, from: ValueId, layout: &Layout) -> Result<(), NativeError> {
+    /// Copies `size` bytes at `align`, on `wasm64` at `-O0` by words, since FastISel selects no `llvm.memcpy` there,
+    /// R-294: every copy of the backend goes through here, never through the facade's `memory_copy`.
+    fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
         if self.architecture == Architecture::Wasm64 && self.optimization == Optimization::None {
-            return wasm::memory_copy_words(self.writer, to, from, layout.size, layout.align);
+            return wasm::memory_copy_words(self.writer, to, from, size, align);
         }
-        self.writer.memory_copy(to, from, layout.size, layout.align)
+        self.writer.memory_copy(to, from, size, align)
     }
 
     /// The address of a copy of the aggregate at `from` in a stack slot of its own. A callee owns the bytes of its
     /// aggregate parameters, R-390, so a call passes a copy, but where `Body::gives` it the value itself.
     fn aggregate_copy(&mut self, from: ValueId, layout: &Layout) -> Result<ValueId, NativeError> {
         let slot = self.writer.stack_slot(layout.size, layout.align)?;
-        self.layout_copy(slot, from, layout)?;
+        self.memory_copy(slot, from, layout.size, layout.align)?;
         Ok(slot)
     }
 
@@ -931,7 +931,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
         }
         for (to, from, layout) in writes {
-            self.layout_copy(to, from, layout)?;
+            self.memory_copy(to, from, layout.size, layout.align)?;
         }
         let signature = Self::call_signature(body, instruction.type_word, list)?;
         let function = self.nya_function_declare(SymbolIndex(callee), &signature)?;
@@ -1579,7 +1579,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
             Opcode::Copy => {
                 let layout = function.layout(instruction.type_word).ok_or_else(|| invalid("a copy of no layout"))?;
-                self.layout_copy(operand(first)?.0, operand(second)?.0, layout)?;
+                self.memory_copy(operand(first)?.0, operand(second)?.0, layout.size, layout.align)?;
                 return Ok(None);
             }
             Opcode::Check => {
@@ -1603,7 +1603,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let place = operand(first)?.0;
                 if let Some(layout) = function.layout(instruction.type_word) {
                     let slot = self.writer.stack_slot(layout.size, layout.align)?;
-                    self.layout_copy(slot, place, layout)?;
+                    self.memory_copy(slot, place, layout.size, layout.align)?;
                     return Ok(Some(slot));
                 }
                 let loaded = self.place_load(instruction.type_word, place)?;
@@ -1645,7 +1645,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                         // Whole, not by field, since a union's variants overlap.
                         match function.layout(returned_type) {
                             Some(layout) => {
-                                self.layout_copy(result_address, returned, layout)?;
+                                self.memory_copy(result_address, returned, layout.size, layout.align)?;
                             }
                             None => self.place_store(returned_type, returned, result_address, false)?,
                         }

@@ -754,8 +754,8 @@ mod llvm {
             .collect()
     }
 
-    /// `$body` over two operands, both scalars, `IntValue` or `FloatValue`, or both vectors, which `inkwell` builds alike
-    /// but types apart.
+    /// `$body` over two operands, both scalars, `IntValue` or `FloatValue`, or both vectors, which `inkwell` builds
+    /// alike but types apart.
     macro_rules! operand_values {
         ($scalar:ident, $left:expr, $right:expr, |$l:ident, $r:ident| $body:expr) => {
             match ($left, $right) {
