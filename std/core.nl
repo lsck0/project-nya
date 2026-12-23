@@ -340,11 +340,7 @@ pub const (while _ {_}) := fn($condition: meta.Code, $body: meta.LoopBody) -> me
     };
 };
 
-pub const (while _ limit _ {_}) := fn(
-    $condition: meta.Code,
-    $bound: meta.Limit,
-    $body: meta.LoopBody,
-) -> meta.Code {
+pub const (while _ limit _ {_}) := fn($condition: meta.Code, $bound: meta.Limit, $body: meta.LoopBody) -> meta.Code {
     return quote {
         loop limit $bound {
             switch $condition {
@@ -382,11 +378,7 @@ pub const (while:_ _ limit _ {_}) := fn(
     };
 };
 
-pub const (while let _ := _ {_}) := fn(
-    $binding: meta.Pattern,
-    $value: meta.Code,
-    $body: meta.LoopBody,
-) -> meta.Code {
+pub const (while let _ := _ {_}) := fn($binding: meta.Pattern, $value: meta.Code, $body: meta.LoopBody) -> meta.Code {
     return quote {
         loop limit none {
             switch $value {
@@ -446,11 +438,7 @@ pub const (while let _ := _ and _ limit _ {_}) := fn(
     };
 };
 
-pub const (while _ and _ {_}) := fn(
-    $condition: meta.Code,
-    $guard: meta.Code,
-    $body: meta.LoopBody,
-) -> meta.Code {
+pub const (while _ and _ {_}) := fn($condition: meta.Code, $guard: meta.Code, $body: meta.LoopBody) -> meta.Code {
     return quote {
         loop limit none {
             switch $condition {
