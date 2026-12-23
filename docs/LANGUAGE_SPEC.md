@@ -5364,22 +5364,23 @@ const cycles_read := fn() -> u64 {
 - [ ] **R-403** `nya` ships C libraries ready to use, each as a binding, a scope under its own name, and as a prebuilt
       static archive per target: Box2D, Box3D, curl, SDL3 with SDL_image, SDL_mixer and SDL_ttf, SQLite with sqlean,
       sqlite-vec and SQLCipher, ufbx, Lua and raylib; with them, where one of these or `std/crypto` needs them,
-      Monocypher, LibTomCrypt and lz4. Nothing of Steam's ships, R-405. A binding is raw: the library's own functions,
-      types and constants as `nya bind` writes them, R-227, R-304, checked in, and never a wrapper. Which library exists
-      on which target is the table below, and a call that reaches one where it does not, R-053, is a compile error at
-      the call naming the targets it has, so a program for several targets keeps one import and calls it behind
-      `build.target`, R-197. The import reads `scope "sdl"`, one binding per library in the toolchain's `bindings/`, its
-      files per target, R-304, being one scope: `box2d`, `box3d`, `curl`, `lua`, `luajit`, `lz4`, `monocypher`,
-      `raylib`, `sdl`, `sdl_image`, `sdl_mixer`, `sdl_ttf`, `sqlite`, which holds the entry points of sqlean and
-      sqlite-vec too, `tomcrypt` and `ufbx`, each upstream's own name in the form of R-306. The compiler holds no list
-      of them: what lies in `bindings/` is a scope, and a project's own scope of that name is a second one, R-021's
-      error. So a library added in a later release stops a project whose root holds that name until the project renames
-      its own, which is a breaking change as R-293 means it from v1 on. The link takes a library's archive, and those it
-      depends on, only when the exact call graph, R-053, reaches one of its functions, so an unused import costs
-      nothing, and `--gc-sections` drops what no call reaches, each archive built with a section per function and per
-      object. Two shipped libraries that define one symbol cannot stand in one program, an error naming both libraries
-      and the symbol, never the linker's. Known pairs: raylib with SDL_image, `qoi_decode`, and with SDL_mixer,
-      `drmp3_*`; `lua` with `luajit`, 115 names.
+      Monocypher, LibTomCrypt, LibTomMath and lz4. LibTomMath holds the big numbers LibTomCrypt computes RSA and
+      elliptic curves with, and has no binding of its own. Nothing of Steam's ships, R-405. A binding is raw: the
+      library's own functions, types and constants as `nya bind` writes them, R-227, R-304, checked in, and never a
+      wrapper. Which library exists on which target is the table below, and a call that reaches one where it does not,
+      R-053, is a compile error at the call naming the targets it has, so a program for several targets keeps one import
+      and calls it behind `build.target`, R-197. The import reads `scope "sdl"`, one binding per library in the
+      toolchain's `bindings/`, its files per target, R-304, being one scope: `box2d`, `box3d`, `curl`, `lua`, `luajit`,
+      `lz4`, `monocypher`, `raylib`, `sdl`, `sdl_image`, `sdl_mixer`, `sdl_ttf`, `sqlite`, which holds the entry points
+      of sqlean and sqlite-vec too, `tomcrypt` and `ufbx`, each upstream's own name in the form of R-306. The compiler
+      holds no list of them: what lies in `bindings/` is a scope, and a project's own scope of that name is a second
+      one, R-021's error. So a library added in a later release stops a project whose root holds that name until the
+      project renames its own, which is a breaking change as R-293 means it from v1 on. The link takes a library's
+      archive, and those it depends on, only when the exact call graph, R-053, reaches one of its functions, so an
+      unused import costs nothing, and `--gc-sections` drops what no call reaches, each archive built with a section per
+      function and per object. Two shipped libraries that define one symbol cannot stand in one program, an error naming
+      both libraries and the symbol, never the linker's. Known pairs: raylib with SDL_image, `qoi_decode`, and with
+      SDL_mixer, `drmp3_*`; `lua` with `luajit`, 115 names.
 - [ ] **R-404** A shipped library's truth is its source, pinned under the toolchain repository's `vendor/<name>/`. Its
       `SOURCE` holds the upstream address, the exact commit, the licence as an SPDX expression with the side taken of an
       `OR`, the licence of every bundled part that is compiled in, the source files and defines per target, every patch
@@ -5447,7 +5448,7 @@ Android backend registers its native functions on `org.libsdl.app.SDLActivity` a
 program has no Java. raylib's stands on `native_app_glue`, which R-300's form carries. SDL and raylib reach the browser
 only through Emscripten, which `wasm64-web` is not, R-285. No library but the three of the third row builds without a C
 library, and `tomcrypt` calls `malloc` and `clock`, so on `none` and web only `monocypher` and `lz4`'s block functions
-exist.
+exist. LibTomMath's archive exists where `tomcrypt`'s does and links after it.
 
 What each library is built as, the decision's measurements in PROJECT_SPEC, Decisions, 2026-12-23, the shipped C
 libraries:

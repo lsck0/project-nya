@@ -244,8 +244,8 @@ vendor/                     the headers, stubs and libraries nya ships to every 
   compiler-rt/              the builtins' source, compiled per target by the embedded clang, R-305
   SDL_shadercross/          SPIR-V to HLSL and DXIL for windows, statically linked into nya; DXC is not shipped, R-094
   box2d/ box3d/ curl/ mbedtls/ sdl/ sdl_image/ sdl_mixer/ sdl_ttf/ sqlcipher/ sqlean/ sqlite_vec/ ufbx/ lua/ luajit/
-  raylib/ monocypher/ libtomcrypt/ lz4/   the shipped C libraries' pinned sources, with what their own build would
-                            generate, R-403, R-404
+  raylib/ monocypher/ libtomcrypt/ libtommath/ lz4/   the shipped C libraries' pinned sources, with what their own
+                            build would generate, R-403, R-404
   archives.toml             the hash of every prebuilt archive per target, R-404; the archives are built, not checked in
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
@@ -803,7 +803,7 @@ that order. `base` is split, since parts of it become language features and are 
 | 13 | `std/platform`                            | `platform`                                                 | 6 156  | P8          | terminal 2729, ipc 1811, host 801, keyring 459, signals 322 |
 | 14 | `std/serde`                               | `serde`                                                    | 6 832  | P8          | derived from `meta`, R-177; requires `math` and `platform`; nyangine's `.nya` files a person edits are converted to `.nc`, those a program writes to `.ns`; the text writer comes forward to P5, R-408; nyangine's dynamic value tree and its obfuscation flag are not ported |
 | 15 | `std/trace`                               | `trace`                                                    | 1 190  | P8          | the same 32-byte events as the compiler's, Perfetto output; requires `platform` |
-| 16 | `std/crypto`                              | `crypto`                                                   | 4 268  | P8          | monocypher and LibTomCrypt stay C, the shipped archives, R-403 |
+| 16 | `std/crypto`                              | `crypto`                                                   | 4 268  | P8          | monocypher and LibTomCrypt, with LibTomMath, stay C, the shipped archives, R-403 |
 | 17 | `std/console`, `std/permission`, the engine's `synth` | `console`, `permission`, `synth`                       | 3 875  | P6          | console commands, permission grants, sound synthesis |
 | 18 | `std/nn`, `std/template`, the engine's `savediff`, `std/mcp`, `std/control` | `nn`, `template`, `savediff`, `mcp`, `control_client` | 7 224 | P7, `nn` P8 | rank 4; `nn` requires `serde`; the template library itself is R-173's `std/template` |
 
@@ -6610,3 +6610,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   and an address, and a warning; and `hash.of` stays as it is, the hash that may be stored. No golden case and no frozen
   hash changes. Rejected: wyhash with secret constants (the same models still collide), and by the agent a key drawn for
   each map (each creation would draw entropy).
+- 2026-12-23, LibTomMath ships beside LibTomCrypt, decided by the designer. R-403, R-404, the layout's
+  `vendor/libtommath/`; P8 as before. Reverses the shipped libraries' list without it, under which LibTomCrypt, which
+  has no big numbers of its own, could verify no RSA and no ECDSA signature. The pin: LibTomMath v1.3.0 of 2024-03-27,
+  commit 95d80fd8229d, Unlicense, from https://github.com/libtom/libtommath, checked on 2026-12-23 to be the newest
+  release, a prerelease of 1.3.1 aside. Its `SOURCE` lists every C file of its root, no define and no patch;
+  LibTomCrypt's gains the define `LTM_DESC`, the include path to `tommath.h` and LibTomMath as the archive after it.
+  Built with clang 23.1.7 at `-O2` for `x86_64` Linux the archive is 307,084 bytes, 66,920 of them code; with it the
+  ES256 example of RFC 7515, A.3, verifies, a changed one is refused, and an RS256 signature made by OpenSSL is
+  accepted. Taken with it by the agent, under R-403, which ships such a library where another needs it: no binding. No
+  golden case and no frozen hash changes; `vendor/archives.toml` gains its hashes. Rejected: TomsFastMath (its largest
+  number is fixed when it is built), GMP (LGPL, copyleft), and no big numbers (no RSA or ECDSA signature could be
+  checked).
