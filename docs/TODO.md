@@ -103,8 +103,7 @@ Beyond hello it checks and lowers `let mut` with a type or a typed value, nested
 passed as `*T`, and an aggregate read from a local or a field, bound, passed and returned. What an item brings reports
 `not supported yet: P1a` in its own file, each node and row a method there: functions and calls in `calls.rs` and
 `signatures.rs`; control flow in `control.rs`; integers, conversions and traps in `integers.rs` and `scalars.rs`;
-constants, scopes and names in `names.rs`. Function values report P3, where R-263 lives. The default handler, R-121,
-removes the temporary `trap_without_report`, a P1a row, with the traps item.
+constants, scopes and names in `names.rs`. Function values report P3, where R-263 lives.
 
 P1a's structs and places landed on 2026-12-23: literals of structs and unions with a type of their own or their place's,
 R-102, R-118; fields read and written through any place, R-028, R-113; `&`, `&mut`, `*pointer`, `**T` and the pointer
@@ -130,6 +129,10 @@ reserved words refused as names, R-122. It passes `r262_malformed_number_is_an_e
 which `r122_limit_is_no_name_anywhere` needs. The parser differential reads a file whose only diagnostics are `N0010` on
 a number token as accepted by both, except at a `.` that misses its digit, `5.`, `.5` or `5. and y`, whose nodes are
 error nodes and where the grammar still reads `5. and` as a member.
+
+The integers item: a trap prints `trap: <kind> at path:line:column` and exits 101 through the one handler of its
+output, the temporary `emitted_trap_handler` until P7, and number literals of every form are exact through `exact.rs`,
+into the integers and, checked alone until P3 lowers them, into `f32` and `f64`.
 
 The first `nya lsp`, P2's item begun early, landed on 2026-12-23 from `wip/p2-lsp`: `crates/lsp` with documents as
 overlay files, diagnostics of open files and what they import, cancelled by the next edit, formatting, document symbols
@@ -167,13 +170,21 @@ operator whose declaration has a body, and for nothing the grammar already colou
   fold changed. A test beside `an_operator_of_a_file_a_body_does_not_reach_executes_no_body_check` in
   `tests/incremental.rs` adds a free operator with a group to a file no body reaches and expects no `body_check`. The
   query must not expand a body twice, so the `check` and `expand` counts are measured with it.
-- The trap report, R-121, P1a: until it lands a trap ends the program by a signal, without `trap: <kind> at
-  path:line:column` and without status 101, which is no end state, and `trap_without_report` stays. `wip/trap-report`
-  holds it, whole but for one thing: each module names its trap sites by the addresses of their blocks, and LLVM inlines
-  no function whose block's address is taken, so a checked function stays a call at `-O2`, against R-069 and P3's exit
-  criterion for `Range.next` and `Option._?`. It lands once sites are recorded another way. It also has to give
-  `-compiler_dump llvm` an answer for the handler's object, which lowers no file. The gate tests that read a trap's
-  line, those of R-067, R-121 and R-268 among them, are open until then.
+- The trap report, R-121, on the targets this machine does not run: `aarch64` and `riscv64` Linux, Android and Windows.
+  Not run: no program of theirs has trapped. A test reads the records in the objects of `aarch64` Linux and of both
+  Windows rows; `ld.lld` put Windows' `.nyatr$a`, `.nyatr$m` and `.nyatr$z` in order in a link made by hand, with a stub
+  in the handler's place, and no handler of an exception and no thread that keeps a time limit has run there. Each is
+  run with the phase that brings its runner. What the handler leaves open until P7 and R-316: a thread has no alternate
+  stack, so a trap met with the stack spent ends the process by a signal without its line; and a library that is
+  unloaded leaves its handler installed, as nothing takes it back. Records name the section `.text`,
+  `RecordSection::assembly_name`; once P3 emits a function in a section of its own, `linkonce_odr`, its records must
+  name that one, or the linker ties them to the wrong code. On glibc the handler calls `gettid`, there since 2.30, and
+  `timer_create` and `timer_settime`, in `libc` since 2.34 and in `librt` before, so R-011's stubs for an older floor
+  have to give it those names.
+- `Range.next` and `Option._?` inlined at `-O2` although they check, P3's exit criterion: a checked `add` is held by
+  `assembly_leaves_a_function_inlinable_and_the_address_of_its_block_does_not` in `crates/nya_native`, and
+  `trap_records_have_one_format_at_every_level` finds the copy of a trap. The same test for each of the two joins as
+  soon as `std` declares it.
 - The server does not call `Database::precedence_hold` yet, which COMPILER_SPEC, Incremental model and queries, asks of
   a program that stays open for edits: each body edit visits every file's `file_precedence`, right answers in time that
   grows with the program. The call alone would stop the server: `Database::program_set` takes files out of the program
@@ -570,10 +581,9 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   microsecond precision, `rebuild_ms` on `pending`, `caller`, and `threads` on `held` by index in start order, a held
   event written once the patch waited 1000 ms; R-336, COMPILER_SPEC, Hot reload (compiler side), PROJECT_SPEC,
   Decisions.
-  - ORC, at P4, and lld, at P8, bring their shims into `crates/nya_native`, whose budget of 3,700 lines has no
-    room for them, nor for the `SimpleRemoteEPC` session and the `MemoryAccess` calls: C values by value and what lands
-    with them take the crate to 3,651. Before either lands, and before the trap report does, the designer decides on its
-    measured number, 2026-12-23.
+  - ORC, at P4, and lld, at P8, bring their shims into `crates/nya_native`, whose budget of 3,720 lines has no room for
+    them, nor for the `SimpleRemoteEPC` session and the `MemoryAccess` calls: the crate measures 3,710 with the trap
+    report. Before either lands, the designer decides on its measured number, 2026-12-24.
 - 2026-12-22, the parser's edges (recovery to the line's end; a nesting level per operand that holds others and per
   suffix; `N0003` to `N0005`; touching form operands, empty list items and a `requires` after a `limit` as `N0003`;
   R-238's `///` rule as `N0006`, the stem rule left to `std/check` at P5; R-257's list as written with the file's ends

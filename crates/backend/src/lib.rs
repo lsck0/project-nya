@@ -7,3 +7,4 @@ pub mod codegen_spirv;
 pub mod ir;
 pub mod link;
 pub mod lower;
+mod trap_report;

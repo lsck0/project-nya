@@ -7,7 +7,7 @@ use backend::ir::opcode::Opcode;
 use backend::ir::{Class, Module, Symbols, Type, Value};
 use harness::sim::Platform;
 
-use super::{RowsModule, fastisel_fallbacks, generate_one, opcode_module};
+use super::{RowsModule, fastisel_fallbacks, generate_one, is_trap_report_atomic, opcode_module};
 use crate::ir::rows::{
     COMPARES, Row, compared, edges_few, float, float_bits, float_integer, integer, integer_bits, integer_float_bits,
     mask, pair_row, pairs, rows_run, typed, unary_row,
@@ -258,7 +258,7 @@ fn remark_instruction(remark: &str) -> String {
 /// Every scalar float and conversion row of classes of 64 bits or fewer but `f16` falls back on the instructions of
 /// `REFUSED` and no other, TODO.md's question on R-294, so an LLVM that selects one more is seen here. The module's own
 /// fused multiply-add, which a target without the instruction calls, computes on 128 bits, whose rows fall back, and is
-/// left out.
+/// left out, as the atomics of the trap report are.
 #[test]
 fn scalar_float_rows_fall_back_on_the_listed_instructions_alone() {
     let platform = Platform::real();
@@ -281,6 +281,7 @@ fn scalar_float_rows_fall_back_on_the_listed_instructions_alone() {
         let found: BTreeSet<String> = fastisel_fallbacks(&platform, triple, module)
             .iter()
             .filter(|(remark, _)| !remark.contains("(in function: __nya_float_multiply_add_"))
+            .filter(|(remark, _)| !is_trap_report_atomic(remark))
             .map(|(remark, _)| remark_instruction(remark))
             .collect();
         let mut listed = BTreeSet::new();

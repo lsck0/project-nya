@@ -3,8 +3,8 @@
 //! infinities and subnormals. A row over lanes runs as a scalar, as three lanes and as the most lanes its classes have.
 //!
 //! The rows are the functions of one module, `fn(operands: ptr, result: ptr)`, and a second module calls each over its
-//! table of cases through its address, so no optimizer sees an operand. A case that traps runs in a forked child whose
-//! handler of the trap's signal is C's `_exit`, which ends it with the signal's number and no core dump.
+//! table of cases through its address, so no optimizer sees an operand. A case that traps runs in a forked child, which
+//! the trap ends with its status.
 
 use std::sync::Arc;
 
@@ -24,8 +24,8 @@ const PLACE_BYTES: usize = VECTOR_BYTES_MAX as usize;
 const RECORD_PLACES: usize = 4;
 const PLACE: Type = Type::vector(Class::U8, PLACE_BYTES as u32);
 const POINTER: Type = Type::class(Class::Pointer);
-/// The signals `llvm.trap` raises: SIGILL on x86_64 and riscv64, SIGTRAP on aarch64.
-const TRAP_SIGNALS: [u32; 2] = [4, 5];
+/// The status every trap ends the process with, R-121.
+const TRAP_STATUS: u32 = 101;
 
 type Build = Box<dyn Fn(&mut FunctionBuilder, &[Value], u32) -> Value>;
 type Evaluate = Box<dyn Fn(&[u128]) -> Option<u128>>;
@@ -654,7 +654,7 @@ fn row_function(function: &RowFunction, builder: &mut FunctionBuilder) {
 fn cases_function(symbols: &mut Symbols) -> IrFunction {
     let symbol = symbols.add(SymbolKind::Function, b"cases.run");
     let mut c_symbol = |name: &str| symbols.add(SymbolKind::CFunction, name.as_bytes());
-    let [fork, waitpid, signal, leave, write] = ["fork", "waitpid", "signal", "_exit", "write"].map(&mut c_symbol);
+    let [fork, waitpid, leave, write] = ["fork", "waitpid", "_exit", "write"].map(&mut c_symbol);
     let (word, signed) = (Type::class(Class::U64), Type::class(Class::S32));
     let mut builder = FunctionBuilder::new(symbol, &[POINTER, word, POINTER], Type::VOID);
     let (records, count, row) = (builder.parameter(0), builder.parameter(1), builder.parameter(2));
@@ -692,11 +692,6 @@ fn cases_function(symbols: &mut Symbols) -> IrFunction {
 
     builder.label_begin(child, &[]);
     let leave = builder.address(leave);
-    for number in TRAP_SIGNALS {
-        let callee = builder.address(signal);
-        let number = builder.integer(Class::S32, u128::from(number));
-        builder.call_c(callee, POINTER, &[number, leave]);
-    }
     builder.call_value(row, Type::VOID, &[operands, result]);
     builder.call_c(leave, Type::VOID, &[none]);
     builder.jump(print.block(), &[]);
@@ -783,8 +778,7 @@ fn modules(name: &str, functions: &[RowFunction]) -> [Module; 2] {
 fn mismatch(function: &RowFunction, case: &[Vec<u128>], place: &[u8]) -> Option<String> {
     let Some(expected) = function.expected(case) else {
         let status = u32::from_le_bytes([place[0], place[1], place[2], place[3]]);
-        let trapped = TRAP_SIGNALS.iter().any(|signal| status == signal << 8);
-        return (!trapped).then(|| format!("traps, not status {status:#x}"));
+        return (status != TRAP_STATUS << 8).then(|| format!("traps, not status {status:#x}"));
     };
     let class = function.row.result;
     let width = class.bytes() as usize;

@@ -1,8 +1,8 @@
 //! `crates/backend/src/link.rs` on the real platform: IR generated, linked by the system `cc` and run through
-//! `Processes`, its output and exit code checked; a trap ends the run by a signal; a failing link names `cc`, leaves no
-//! executable and tells objects the linker refuses from an `ld` that cannot write. On the simulated platform: objects
-//! of one name and a path that is not UTF-8 are refused, and an error before the linker runs removes the last build's
-//! executable too.
+//! `Processes`, its output and exit code checked; a trap ends the run with status 101; a failing link names `cc`,
+//! leaves no executable and tells objects the linker refuses from an `ld` that cannot write. On the simulated platform:
+//! objects of one name and a path that is not UTF-8 are refused, and an error before the linker runs removes the last
+//! build's executable too.
 
 use std::io;
 use std::path::Path;
@@ -186,7 +186,7 @@ fn blocks_slots_and_switches_run_as_their_rows_say() {
 /// A `check` passes while its condition holds and ends the run when it does not.
 #[test]
 fn a_check_traps_only_when_false() {
-    for (bound, code) in [(4, Some(3)), (3, None)] {
+    for (bound, code) in [(4, Some(3)), (3, TRAP_STATUS)] {
         let output = module_run(exit_module(&format!("check{bound}"), |builder, _| {
             let value = builder.integer(Class::S32, 3);
             let bound = builder.integer(Class::S32, bound);
@@ -199,7 +199,8 @@ fn a_check_traps_only_when_false() {
 }
 
 /// Runs on this machine the IR `module` lowers to for `aarch64`, its two target lines removed and `llc` compiling it,
-/// so the rows that architecture computes at `i32` are checked by their results wherever the tests run.
+/// so the rows that architecture computes at `i32` are checked by their results wherever the tests run. Its trap
+/// is an instruction of that architecture in assembly, which this machine's own replaces.
 fn aarch64_ir_run(module: Module) -> ProcessOutput {
     let platform = Platform::real();
     let name = format!("aarch64_{}", module.name);
@@ -208,7 +209,9 @@ fn aarch64_ir_run(module: Module) -> ProcessOutput {
     let object = module_generate(&Arc::new(module), &options).expect("the module generates");
     let text = object.text.as_deref().expect("text was asked");
     assert!(!text.contains(".with.overflow.i8") && !text.contains(".with.overflow.i16"), "{text}");
-    let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with("target ")).collect();
+    // The illegal instruction a trap is there, written for this machine.
+    let lines: Vec<String> =
+        text.lines().filter(|line| !line.starts_with("target ")).map(|line| line.replace("udf #0", "ud2")).collect();
     let directory = Path::new(BUILD_DIRECTORY).join(&name);
     let (ir_path, object_path) = (directory.join("module.ll"), directory.join("module.o"));
     platform.files.write(&ir_path, lines.join("\n").as_bytes()).expect("the IR writes");
@@ -250,8 +253,8 @@ fn rows_aarch64_widens_compute_the_same_and_trap_the_same() {
     ];
     for (index, case) in TRAPPING.iter().enumerate() {
         let what = format!("{} {} {} {}", case.opcode, case.class.name(), case.left, case.right);
-        assert_eq!(aarch64_ir_run(case_module(2000 + index, case)).code, None, "{what} traps");
-        assert_eq!(module_run(case_module(3000 + index, case)).code, None, "{what} traps on the host");
+        assert_eq!(aarch64_ir_run(case_module(2000 + index, case)).code, TRAP_STATUS, "{what} traps");
+        assert_eq!(module_run(case_module(3000 + index, case)).code, TRAP_STATUS, "{what} traps on the host");
     }
 }
 
@@ -399,11 +402,14 @@ fn a_b1_loaded_from_a_byte_c_wrote_is_its_low_bit() {
     }
 }
 
-/// A program whose one computation traps: its run ends by a signal, never with a wrong value.
+/// The status every trap ends the process with, R-121.
+const TRAP_STATUS: Option<i32> = Some(101);
+
+/// A program whose one computation traps: its run ends with status 101, never with a wrong value.
 fn trapping(name: &str, body: impl FnOnce(&mut FunctionBuilder) -> Value) {
     let module = exit_module(name, |builder, _| body(builder));
     let output = module_run(module);
-    assert_eq!(output.code, None, "`{name}` ends by a signal, not with status {:?}", output.code);
+    assert_eq!(output.code, TRAP_STATUS, "`{name}` traps");
 }
 
 #[test]

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, modules_generate};
+use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_OBJECT, modules_generate};
 use backend::ir::Module;
 use backend::link::{LinkError, executable_link, objects_write};
 use backend::lower;
@@ -968,7 +968,8 @@ fn llvm_dump(
     let level = options.optimization.number();
     let selection =
         options.target.instruction_selection(options.optimization).expect("each row's architecture is one of R-012's");
-    for object in objects {
+    // The trap handler's module lowers no file and is the same for every program of a target.
+    for object in objects.iter().filter(|object| object.name != REPORT_OBJECT) {
         // A split module's parts are `<module>.<part>`, and no module's name holds a `.`.
         let module = object.name.split_once('.').map_or(object.name.as_str(), |(module, _part)| module);
         let path = paths.get(module).expect("each module is named after the loaded file it lowers").as_str();

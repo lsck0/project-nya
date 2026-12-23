@@ -84,7 +84,7 @@ mod llvm {
     //! module alone. Every call goes through `inkwell`; what it lacks calls `llvm_sys` directly: the two TargetMachine
     //! switches FastISel and GlobalISel and FastISel's fallback diagnostics through the context's handler, R-294, an
     //! atomic exchange of a pointer, a compare exchange that is weak or whose failure ordering is stronger than its
-    //! success's, and an array type of more than 2^32 elements.
+    //! success's, an array type of more than 2^32 elements, and a global's metadata node of one operand.
     //!
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
@@ -113,10 +113,11 @@ mod llvm {
         AnyValue, AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
         GlobalValue, IntValue, LLVMTailCallKind, PhiValue, PointerValue, UnnamedAddress,
     };
-    use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, IntPredicate, OptimizationLevel};
+    use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, GlobalVisibility, IntPredicate, OptimizationLevel};
     use llvm_sys::core::{
         LLVMContextSetDiagnosticHandler, LLVMContextSetDiscardValueNames, LLVMDisposeMessage,
-        LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity,
+        LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity, LLVMGlobalSetMetadata, LLVMMDNodeInContext2,
+        LLVMValueAsMetadata,
     };
     use llvm_sys::prelude::LLVMDiagnosticInfoRef;
     use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity};
@@ -405,11 +406,16 @@ mod llvm {
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct ArgumentId(pub u32);
 
-    /// Something with an address: a function or a global.
+    /// A block whose address `block_address` took, of any body of the module.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct BlockAddressId(pub u32);
+
+    /// Something with an address: a function, a global or a block `block_address` named.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Address {
         Function(FunctionId),
         Global(GlobalId),
+        Block(BlockAddressId),
     }
 
     /// The machine an object is generated for: an LLVM target triple, `x86_64-pc-linux-gnu`, its CPU, features and ABI
@@ -781,6 +787,7 @@ mod llvm {
             values: Vec::new(),
             blocks: Vec::new(),
             arguments: Vec::new(),
+            block_addresses: Vec::new(),
             current: None,
         };
         write(&mut writer)?;
@@ -883,6 +890,7 @@ mod llvm {
         values: Vec<BasicValueEnum<'context>>,
         blocks: Vec<BasicBlock<'context>>,
         arguments: Vec<PhiValue<'context>>,
+        block_addresses: Vec<PointerValue<'context>>,
         current: Option<Current<'context>>,
     }
 
@@ -941,6 +949,10 @@ mod llvm {
             self.functions.get(function.0 as usize).copied().ok_or_else(|| NativeError::new("an unknown function"))
         }
 
+        fn global(&self, global: GlobalId) -> Result<GlobalValue<'context>, NativeError> {
+            self.globals.get(global.0 as usize).copied().ok_or_else(|| NativeError::new("an unknown global"))
+        }
+
         fn value(&self, value: ValueId) -> Result<BasicValueEnum<'context>, NativeError> {
             self.values.get(value.0 as usize).copied().ok_or_else(|| NativeError::new("an unknown value"))
         }
@@ -987,18 +999,19 @@ mod llvm {
         fn address_pointer(&self, address: Address) -> Result<PointerValue<'context>, NativeError> {
             match address {
                 Address::Function(function) => Ok(self.function(function)?.as_global_value().as_pointer_value()),
-                Address::Global(global) => self
-                    .globals
-                    .get(global.0 as usize)
-                    .map(|global| global.as_pointer_value())
-                    .ok_or_else(|| NativeError::new("an unknown global")),
+                Address::Global(global) => Ok(self.global(global)?.as_pointer_value()),
+                Address::Block(address) => self
+                    .block_addresses
+                    .get(address.0 as usize)
+                    .copied()
+                    .ok_or_else(|| NativeError::new("an unknown block address")),
             }
         }
 
-        /// Declares a function, defined later by `body_begin` or imported from another object. It carries
-        /// `no-builtins`, so LLVM recognizes no library function in a definition and infers no attribute for a C
-        /// declaration of `write`'s name and type, R-294. A definition carries `disable-tail-calls` too, which turns
-        /// off `tailcallelim` and reaches no `musttail`, R-390.
+        /// Declares a function, defined later by `body_begin` or imported from another object; a name declared before
+        /// is the same function. It carries `no-builtins`, so LLVM recognizes no library function in a definition and
+        /// infers no attribute for a C declaration of `write`'s name and type, R-294. A definition carries
+        /// `disable-tail-calls` too, which turns off `tailcallelim` and reaches no `musttail`, R-390.
         pub fn function_declare(
             &mut self,
             name: &str,
@@ -1079,9 +1092,12 @@ mod llvm {
         }
 
         fn function_push(&mut self, name: &str, function_type: FunctionType<'context>) -> FunctionId {
-            let function = self.module.add_function(name, function_type, Some(Linkage::External));
-            let no_builtins = self.context.create_string_attribute("no-builtins", "");
-            function.add_attribute(AttributeLoc::Function, no_builtins);
+            let function = self.module.get_function(name).unwrap_or_else(|| {
+                let function = self.module.add_function(name, function_type, Some(Linkage::External));
+                let no_builtins = self.context.create_string_attribute("no-builtins", "");
+                function.add_attribute(AttributeLoc::Function, no_builtins);
+                function
+            });
             self.functions.push(function);
             FunctionId((self.functions.len() - 1) as u32)
         }
@@ -1097,8 +1113,7 @@ mod llvm {
         pub fn function_opaque(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
             for name in ["noduplicate", "nomerge", "noinline", "optnone"] {
-                let attribute = self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0);
-                function.add_attribute(AttributeLoc::Function, attribute);
+                function.add_attribute(AttributeLoc::Function, self.flag_attribute(name));
             }
             Ok(())
         }
@@ -1142,6 +1157,61 @@ mod llvm {
             Ok(GlobalId((self.globals.len() - 1) as u32))
         }
 
+        /// Puts a global into `section`, which the linker keeps only with the section of `kept_with`, where that is
+        /// given and the object is an ELF one.
+        pub fn global_section(
+            &mut self,
+            global: GlobalId,
+            section: &str,
+            kept_with: Option<FunctionId>,
+        ) -> Result<(), NativeError> {
+            let global = self.global(global)?;
+            global.set_section(Some(section));
+            if let Some(function) = kept_with {
+                let function = self.function(function)?.as_value_ref();
+                // SAFETY: the global and the function are the live module's and the node the live context's, whose one
+                // operand is read before the call returns.
+                unsafe {
+                    let mut kept_with = LLVMValueAsMetadata(function);
+                    let node = LLVMMDNodeInContext2(self.context.raw(), &raw mut kept_with, 1);
+                    LLVMGlobalSetMetadata(global.as_value_ref(), self.context.get_kind_id("associated"), node);
+                }
+            }
+            Ok(())
+        }
+
+        /// Declares data another object or library may define, `name`; its address is null where nothing does. Where it
+        /// `is_hidden`, only the output itself may, as the linker does a section's bounds.
+        pub fn global_declare_weak(&mut self, name: &str, is_hidden: bool) -> GlobalId {
+            let global = self.module.add_global(self.context.i8_type(), None, name);
+            global.set_linkage(Linkage::ExternalWeak);
+            global.set_visibility(if is_hidden { GlobalVisibility::Hidden } else { GlobalVisibility::Default });
+            self.globals.push(global);
+            GlobalId((self.globals.len() - 1) as u32)
+        }
+
+        /// A global of `size` bytes, zero when the program starts, that the module's code alone reads and writes.
+        pub fn variable_global(&mut self, size: u64, align: u32) -> GlobalId {
+            let bytes = self.bytes_type(size);
+            let global = self.module.add_global(bytes, None, "");
+            global.set_initializer(&bytes.const_zero());
+            global.set_linkage(Linkage::Private);
+            global.set_alignment(align);
+            self.globals.push(global);
+            GlobalId((self.globals.len() - 1) as u32)
+        }
+
+        /// Makes a function the module defines one that other objects of the output call and may define too, each
+        /// definition the same: the linker keeps one, and nothing outside the output sees it.
+        pub fn function_shared(&mut self, function: FunctionId) -> Result<(), NativeError> {
+            let function = self.function(function)?;
+            let global = function.as_global_value();
+            global.set_linkage(Linkage::WeakODR);
+            global.set_visibility(GlobalVisibility::Hidden);
+            global.set_comdat(self.module.get_or_insert_comdat(&function.get_name().to_string_lossy()));
+            Ok(())
+        }
+
         /// Starts the body of a declared function; its values restart from zero.
         pub fn body_begin(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
@@ -1166,6 +1236,20 @@ mod llvm {
             let block = self.context.append_basic_block(self.current()?.function, "block");
             self.blocks.push(block);
             Ok(BlockId((self.blocks.len() - 1) as u32))
+        }
+
+        /// The address of a block of the body being written, for data of the module to name. LLVM inlines no function a
+        /// block of which has its address taken, whether anything names it or not.
+        pub fn block_address(&mut self, block: BlockId) -> Result<BlockAddressId, NativeError> {
+            let block = self.block(block)?;
+            // SAFETY: the block is in a function of the module, which owns the address and outlives every use of it
+            // here. LangRef defines a block's address only for `indirectbr`, `callbr` and a compare with null, and
+            // leaves reading its bits undefined, as a trap's handler does at run time. That relies on the pinned LLVM,
+            // which at `-O0` writes the address of the block's label; `trap_records_have_one_format_at_every_level` and
+            // each test that runs a trap hold it to that.
+            let address = unsafe { block.get_address() };
+            self.block_addresses.push(address.ok_or_else(|| NativeError::new("the address of an entry block"))?);
+            Ok(BlockAddressId((self.block_addresses.len() - 1) as u32))
         }
 
         /// Puts the instructions written next at the end of `block`.
@@ -1771,34 +1855,32 @@ mod llvm {
             self.builder.build_fence(ordering.llvm(), false, "").map_err(builder_error).map(|_| ())
         }
 
-        /// Ends the run of the thread at `llvm.trap` when `condition`, an `i1`, is true; code after it runs when false.
-        pub fn trap_when(&mut self, condition: ValueId) -> Result<(), NativeError> {
-            let condition = self.integer(condition)?;
-            let function = self.current()?.function;
-            let trap = self.context.append_basic_block(function, "trap");
-            let proceed = self.context.append_basic_block(function, "proceed");
-            self.builder.build_conditional_branch(condition, trap, proceed).map_err(builder_error)?;
-            self.builder.position_at_end(trap);
-            self.trap()?;
-            self.builder.position_at_end(proceed);
+        /// Ends the block and the run of the thread at `llvm.trap`, marked `nomerge`, R-121, so no two traps share one.
+        pub fn trap(&mut self) -> Result<(), NativeError> {
+            let declaration = self.intrinsic_declare("llvm.trap", None)?;
+            let call = self.builder.build_call(declaration, &[], "").map_err(builder_error)?;
+            call.add_attribute(AttributeLoc::Function, self.flag_attribute("nomerge"));
+            self.unreachable()
+        }
+
+        /// Ends the block where what stands last never returns.
+        pub fn unreachable(&mut self) -> Result<(), NativeError> {
+            self.builder.build_unreachable().map_err(builder_error).map(|_| ())
+        }
+
+        /// Writes assembly without operands that has an effect, so no pass removes it or merges it with another's; it is
+        /// all FastISel selects of assembly.
+        pub fn assembly(&mut self, text: &str) -> Result<(), NativeError> {
+            let call_type = self.context.void_type().fn_type(&[], false);
+            let assembly =
+                self.context.create_inline_asm(call_type, text.to_owned(), String::new(), true, false, None, false);
+            let call = self.builder.build_indirect_call(call_type, assembly, &[], "").map_err(builder_error)?;
+            call.add_attribute(AttributeLoc::Function, self.flag_attribute("nomerge"));
             Ok(())
         }
 
-        /// Ends the block and the run of the thread at `llvm.trap`. On `wasm64`, whose FastISel selects no intrinsic,
-        /// R-294, the trap is the instruction `llvm.trap` lowers to there, `unreachable`, as inline assembly, which no
-        /// pass may remove as it may LLVM's own `unreachable`.
-        pub fn trap(&mut self) -> Result<(), NativeError> {
-            if self.architecture == Architecture::Wasm64 {
-                let trap_type = self.context.void_type().fn_type(&[], false);
-                let instruction = "unreachable".to_owned();
-                let assembly =
-                    self.context.create_inline_asm(trap_type, instruction, String::new(), true, false, None, false);
-                self.builder.build_indirect_call(trap_type, assembly, &[], "").map_err(builder_error)?;
-                return self.builder.build_unreachable().map_err(builder_error).map(|_| ());
-            }
-            let declaration = self.intrinsic_declare("llvm.trap", None)?;
-            self.builder.build_call(declaration, &[], "").map_err(builder_error)?;
-            self.builder.build_unreachable().map_err(builder_error).map(|_| ())
+        fn flag_attribute(&self, name: &str) -> Attribute {
+            self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0)
         }
 
         fn arguments(&self, arguments: &[ValueId]) -> Result<Vec<BasicMetadataValueEnum<'context>>, NativeError> {
@@ -1891,7 +1973,7 @@ mod llvm {
                 Extension::Zero => "zeroext",
                 Extension::Sign => "signext",
             };
-            Some(self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0))
+            Some(self.flag_attribute(name))
         }
 
         /// Ends the block with a return of `value`, or of nothing.
@@ -2019,6 +2101,52 @@ mod llvm {
             }
         }
 
+        /// The `-O2` LLVM IR of `add`, whose overflow trap `trap_write` writes, and of `total`, which calls it in a loop.
+        fn checked_loop(trap_write: impl Fn(&mut ModuleWriter<'_>, BlockId) -> Result<(), NativeError>) -> String {
+            let options = EmitOptions { text: true, optimization: Optimization::Default, ..EmitOptions::default() };
+            let word = ValueType::Integer(32);
+            let emitted = object_emit("facade_test", &TargetOptions::host(), options, |writer| {
+                let add = writer.function_declare("add", &[word, word], Some(word))?;
+                writer.body_begin(add)?;
+                let (left, right) = (writer.parameter(0)?, writer.parameter(1)?);
+                let (sum, overflowed) = writer.integer_overflow(OverflowOperation::AddSigned, left, right)?;
+                let (trap, proceed) = (writer.block_create()?, writer.block_create()?);
+                writer.branch(overflowed, trap, proceed)?;
+                writer.block_begin(trap)?;
+                trap_write(writer, trap)?;
+                writer.trap()?;
+                writer.block_begin(proceed)?;
+                writer.return_value(Some(sum))?;
+
+                let total = writer.function_declare("total", &[word], Some(word))?;
+                writer.body_begin(total)?;
+                let bound = writer.parameter(0)?;
+                let (again, done) = (writer.block_create()?, writer.block_create()?);
+                let (sum_pass, sum) = writer.block_argument(again, word)?;
+                let zero = writer.integer_constant(32, 0)?;
+                writer.argument_pass(sum_pass, zero)?;
+                writer.jump(again)?;
+                writer.block_begin(again)?;
+                let next = writer.call(add, &[sum, bound])?.expect("`add` returns a sum");
+                writer.argument_pass(sum_pass, next)?;
+                let is_below = writer.compare(Predicate::LessSigned, next, bound)?;
+                writer.branch(is_below, again, done)?;
+                writer.block_begin(done)?;
+                writer.return_value(Some(next))
+            });
+            emitted.expect("the module emits").text.expect("text was asked")
+        }
+
+        #[test]
+        fn assembly_leaves_a_function_inlinable_and_the_address_of_its_block_does_not() {
+            const CALL: &str = "call i32 @add(";
+            let recorded = checked_loop(|writer, _| writer.assembly("# trap"));
+            assert!(!recorded.contains(CALL), "{recorded}");
+            assert_eq!(recorded.matches("asm sideeffect \"# trap\"").count(), 2, "each copy has its own: {recorded}");
+            let addressed = checked_loop(|writer, trap| writer.block_address(trap).map(|_| ()));
+            assert!(addressed.contains(CALL), "LLVM inlines it now, so `-O2` may name blocks too: {addressed}");
+        }
+
         #[test]
         fn blocks_carry_their_arguments_on_each_edge() {
             let emitted = host_emit(|writer| {
@@ -2057,7 +2185,11 @@ mod llvm {
                         let (dividend, divisor) = (writer.parameter(0)?, writer.parameter(1)?);
                         let zero = writer.integer_constant(64, 0)?;
                         let is_zero = writer.compare(Predicate::Equal, divisor, zero)?;
-                        writer.trap_when(is_zero)?;
+                        let (trap, proceed) = (writer.block_create()?, writer.block_create()?);
+                        writer.branch(is_zero, trap, proceed)?;
+                        writer.block_begin(trap)?;
+                        writer.trap()?;
+                        writer.block_begin(proceed)?;
                         let quotient = writer.integer_binary(IntegerOperation::DivideUnsigned, dividend, divisor)?;
                         writer.return_value(Some(quotient))
                     });
@@ -2114,7 +2246,11 @@ mod llvm {
                 let (context, value) = (writer.parameter(0)?, writer.parameter(1)?);
                 let (product, overflowed) =
                     writer.integer_overflow(OverflowOperation::MultiplyUnsigned, value, value)?;
-                writer.trap_when(overflowed)?;
+                let (trap, proceed) = (writer.block_create()?, writer.block_create()?);
+                writer.branch(overflowed, trap, proceed)?;
+                writer.block_begin(trap)?;
+                writer.trap()?;
+                writer.block_begin(proceed)?;
                 writer.call(callee, &[context, product])?;
                 writer.return_value(None)
             })

@@ -4,19 +4,23 @@
 //! one job of `jobs::map`, so the objects come back in item order and are byte-identical at any thread count.
 //!
 //! Every nya function takes the context pointer first, R-315, and a `call` passes its caller's on; a `call_c` passes
-//! none. A string literal's bytes are read-only data with a zero byte after them, outside its count, R-106. A trap
-//! ends the thread's run at `llvm.trap`, and `trap_write` writes every one, with its kind and site. A block argument is
-//! a phi of its LLVM block, and an edge that would give one block two values for it goes through a block of its own.
-//! The IR is shaped for FastISel, R-294: a `switch`, which it selects none of, is a search over its sorted values in
-//! compares and branches, a `b1` is a byte holding 0 or 1, an `i1` lives only between a compare and its branch or its
-//! byte, combined with others by `and`, `or`, `xor` and `select` on the way, a nya prototype takes and returns an 8- or
-//! 16-bit class as `i32`, and narrow checked arithmetic and division run at `i32` on `aarch64` and `wasm64`. No `nsw`,
-//! `nuw`, `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail` but a `tail_call`,
-//! R-390.
+//! none. A string literal's bytes are read-only data with a zero byte after them, outside its count, R-106. A block
+//! argument is a phi of its LLVM block, and an edge that would give one block two values for it goes through a block of
+//! its own. The IR is shaped for FastISel, R-294: a `switch`, which it selects none of, is a search over its sorted
+//! values in compares and branches, a `b1` is a byte holding 0 or 1, an `i1` lives only between a compare and its branch
+//! or its byte, combined with others by `and`, `or`, `xor` and `select` on the way, a nya prototype takes and returns an
+//! 8- or 16-bit class as `i32`, and narrow checked arithmetic and division run at `i32` on `aarch64` and `wasm64`. No
+//! `nsw`, `nuw`, `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail` but a
+//! `tail_call`, R-390.
 //!
 //! A vector is one LLVM vector, an argument too, and its row traps when any lane does. In memory its lanes lie in
 //! order, a `b1` as a byte and a third lane followed by a zero one, R-045, unless another field stands there, R-092; as
 //! a value a vector of `b1` is one of `i1`.
+//!
+//! A trap, R-121, is a block of its own that is one illegal instruction, beside a record of its address and of the line
+//! that names its kind and site. The default handler, which an output holds once and the system calls, finds the record
+//! by that address, `trap_report.rs`. A target without code addresses, wasm64, or without an operating system traps at
+//! `llvm.trap` and has no record.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -39,9 +43,11 @@ use nya_native::{
 use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
-    Class, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, TrapSite, Type, Value, VerifyError,
+    Class, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, Type, Value, VerifyError,
     YIELD_SYMBOL, module_verify,
 };
+pub use crate::trap_report::REPORT_OBJECT;
+use crate::trap_report::{HANDLER_FUNCTIONS, TrapPlace, TrapReport, Traps};
 
 /// The most functions one LLVM module holds, COMPILER_SPEC, Backends, linking and targets.
 pub const MODULE_FUNCTIONS_MAX: usize = 100;
@@ -390,6 +396,8 @@ struct OrderedModule {
     /// Likewise of each C function, one that C calls by its definition's.
     c_prototypes: ImportSignatures<CPrototype>,
     c_signatures: CSignatureTable,
+    /// Whether an instruction of the module can trap, so its output needs the default handler.
+    traps: bool,
 }
 
 /// A verified module with what one job reads out of it alone, before clang classifies the build's C signatures.
@@ -445,7 +453,9 @@ impl OrderedModule {
         let ClassifiedModule { verified, c_signatures } = classified;
         let VerifiedModule { module, order, import_signatures, .. } = verified;
         let c_prototypes = c_import_prototypes(&module, &order, &c_signatures);
-        Self { module, order, import_signatures, c_prototypes, c_signatures }
+        let mut functions = module.functions.iter();
+        let traps = functions.any(|function| function.instructions.iter().any(|item| can_trap(function, item)));
+        Self { module, order, import_signatures, c_prototypes, c_signatures, traps }
     }
 
     /// One module that is a build of its own.
@@ -462,6 +472,16 @@ impl OrderedModule {
         let position = self.order.binary_search_by(|index| self.module.function_name(*index).cmp(name)).ok()?;
         self.module.functions.get(self.order[position] as usize)
     }
+}
+
+/// Whether code generation writes a trap for `instruction`.
+fn can_trap(function: &IrFunction, instruction: &Instruction) -> bool {
+    if !matches!(instruction.opcode, Opcode::Convert | Opcode::ConvertRound | Opcode::ConvertTruncate) {
+        return instruction.has_site();
+    }
+    let source = function.value_type(Value(instruction.operands[0])).and_then(Type::lane);
+    let classes = source.zip(instruction.type_word.lane());
+    classes.is_none_or(|(source, target)| number::conversion_traps(instruction.opcode, source, target))
 }
 
 /// One job: the functions of one file module that one LLVM module holds.
@@ -490,6 +510,21 @@ impl ModulePart {
     fn wrapper_count(&self) -> u32 {
         let functions = self.functions().iter().filter_map(|index| self.module.module.functions.get(*index as usize));
         functions.filter(|function| function.c_symbol.is_some()).count() as u32
+    }
+}
+
+/// What one job of `modules_generate` writes an object of.
+enum Job {
+    Part(ModulePart),
+    TrapReport,
+}
+
+impl Job {
+    fn name(&self) -> &str {
+        match self {
+            Self::Part(part) => &part.name,
+            Self::TrapReport => REPORT_OBJECT,
+        }
     }
 }
 
@@ -533,7 +568,8 @@ fn module_outcomes<T>(
 /// 1. Each module is verified and ordered and its C signatures are described, one job per module.
 /// 2. Clang classifies the C signatures of all modules, once, R-303.
 /// 3. Each module's C prototypes are gathered, one job per module.
-/// 4. Each part is generated, one job per LLVM module.
+/// 4. Each part is generated, one job per LLVM module. Where one of them can trap, the default handler's object is one
+///    more, the last, the same whatever the modules are, so an edit of one generates no other again.
 ///
 /// A module the verifier or clang rejects is one error in place of its parts. The stage's counters are recorded once,
 /// over every part that generated, zero included.
@@ -550,21 +586,32 @@ pub fn modules_generate(
     let mut results: Vec<Option<Result<Object, CodegenError>>> = Vec::new();
     let mut parts = Vec::new();
     let mut part_slots = Vec::new();
+    let mut traps = false;
     for module in ordered {
         match module {
             Ok(module) => {
+                traps |= module.traps;
                 for part in module_parts(Arc::new(module)) {
                     part_slots.push(results.len());
                     results.push(None);
-                    parts.push(part);
+                    parts.push(Job::Part(part));
                 }
             }
             Err(error) => results.push(Some(Err(error))),
         }
     }
-    let part_names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
+    let report = trap_report(options);
+    if traps && report.is_some() {
+        part_slots.push(results.len());
+        results.push(None);
+        parts.push(Job::TrapReport);
+    }
+    let part_names: Vec<String> = parts.iter().map(|job| job.name().to_owned()).collect();
     let options = options.clone();
-    let work = Arc::new(move |part: ModulePart| part_generate(&part, &options));
+    let work = Arc::new(move |job: Job| match job {
+        Job::Part(part) => part_generate(&part, &options, report.as_ref(), false),
+        Job::TrapReport => trap_report_generate(&options, report.as_ref()),
+    });
     let mut counts = Counts::default();
     for ((result, module), slot) in map(executor, parts, work).into_iter().zip(part_names).zip(part_slots) {
         results[slot] = Some(match result {
@@ -576,11 +623,13 @@ pub fn modules_generate(
     results.into_iter().flatten().collect()
 }
 
-/// Generates one module whole, on the calling thread, as one part.
+/// Generates one module whole, on the calling thread, as one part, which holds the default handler if it can trap: its
+/// object links alone.
 pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result<Object, CodegenError> {
     let ordered = Arc::new(OrderedModule::of_module(module.clone(), &options.target.triple)?);
     let end = ordered.order.len() as u32;
-    let generated = part_generate(&ModulePart { module: ordered, name: module.name.clone(), start: 0, end }, options)?;
+    let part = ModulePart { module: ordered, name: module.name.clone(), start: 0, end };
+    let generated = part_generate(&part, options, trap_report(options).as_ref(), true)?;
     let mut counts = Counts::default();
     let object = counts.add(generated);
     counts.record();
@@ -595,8 +644,8 @@ struct Generated {
 }
 
 /// What one call of the stage generated, its counters' totals, COMPILER_SPEC, Backends, linking and targets: every
-/// function emitted, C's `main` and the wrappers C calls nya through included, since their argument lowering falls back
-/// as any other's does.
+/// function emitted, C's `main`, the wrappers C calls nya through and the trap handler included, since their argument
+/// lowering falls back as any other's does.
 #[derive(Default)]
 struct Counts {
     functions: u64,
@@ -665,29 +714,65 @@ impl Jit {
     }
 }
 
-fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Generated, CodegenError> {
-    let function_count = part.functions().len() as u64;
-    let _span = harness::probe!("codegen", function_count);
+/// How the output's modules report a trap; `None` too for a target the facade refuses, which is each part's own error.
+fn trap_report(options: &CodegenOptions) -> Option<TrapReport> {
+    TrapReport::for_target(&options.target, options.optimization).ok().flatten()
+}
+
+/// The part's object, with the default handler inside where the part is the whole output, `is_output`.
+fn part_generate(
+    part: &ModulePart,
+    options: &CodegenOptions,
+    report: Option<&TrapReport>,
+    is_output: bool,
+) -> Result<Generated, CodegenError> {
+    let handler = report.filter(|_| is_output && part.module.traps);
+    let c_functions =
+        u32::from(part.entry().is_some()) + part.wrapper_count() + handler.map_or(0, |_| HANDLER_FUNCTIONS);
+    object_generate(&part.name, part.functions().len() as u32, c_functions, options, |writer| {
+        PartWriter::new(part, report, writer, options)?.write()?;
+        match handler {
+            Some(handler) => handler.write(writer),
+            None => Ok(()),
+        }
+    })
+}
+
+/// The object that holds the default handler alone.
+fn trap_report_generate(options: &CodegenOptions, report: Option<&TrapReport>) -> Result<Generated, CodegenError> {
+    object_generate(REPORT_OBJECT, 0, HANDLER_FUNCTIONS, options, |writer| match report {
+        Some(report) => report.write(writer),
+        None => Ok(()),
+    })
+}
+
+/// The object of the LLVM module `name` that `write` fills with `function_count` nya functions
+/// and `c_functions` of C's calling convention.
+fn object_generate(
+    name: &str,
+    function_count: u32,
+    c_functions: u32,
+    options: &CodegenOptions,
+    write: impl FnOnce(&mut ModuleWriter<'_>) -> Result<(), NativeError>,
+) -> Result<Generated, CodegenError> {
+    let _span = harness::probe!("codegen", u64::from(function_count));
     let emit_options = EmitOptions {
         verify: options.verify,
         text: options.text,
         passes: options.passes,
         optimization: options.optimization,
     };
-    let emitted = nya_native::object_emit(&part.name, &options.target, emit_options, |writer| {
-        PartWriter::new(part, writer, options)?.write()
-    })
-    .map_err(|error| CodegenError::Native { module: part.name.clone(), error })?;
+    let emitted = nya_native::object_emit(name, &options.target, emit_options, write)
+        .map_err(|error| CodegenError::Native { module: name.to_owned(), error })?;
     let bytes = emitted.object.len() as u64;
-    harness::log!(Level::Debug, "codegen.module", function_count, bytes);
+    harness::log!(Level::Debug, "codegen.module", u64::from(function_count), bytes);
     harness::counter!("codegen.target_machines", u64::from(!emitted.machine_reused));
     harness::counter!("codegen.target_machines_reused", u64::from(emitted.machine_reused));
-    let c_functions = u32::from(part.entry().is_some()) + part.wrapper_count();
-    let functions = function_count as u32 + c_functions;
+    let functions = function_count + c_functions;
     let object = Object {
-        name: part.name.clone(),
+        name: name.to_owned(),
         bytes: emitted.object,
-        function_count: function_count as u32,
+        function_count,
         text: emitted.text,
         passes: emitted.passes.map(|module| Passes {
             before: module.text_before,
@@ -800,7 +885,7 @@ fn nya_signature(result: Type, parameters: impl Iterator<Item = Type>) -> Signat
     (types, call_result(result, prototype_type))
 }
 
-fn invalid(message: &str) -> NativeError {
+pub(crate) fn invalid(message: &str) -> NativeError {
     NativeError { message: format!("verified IR broke a rule codegen relies on: {message}") }
 }
 
@@ -871,11 +956,13 @@ struct PartWriter<'part, 'writer, 'context> {
     texts: BTreeMap<&'part [u8], GlobalId>,
     /// The module's own fused multiply-add of `f32` and of `f64`, where the target has none.
     multiply_adds: BTreeMap<Class, FunctionId>,
+    traps: Traps<'part>,
 }
 
 impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn new(
         part: &'part ModulePart,
+        report: Option<&'part TrapReport>,
         writer: &'writer mut ModuleWriter<'context>,
         options: &'part CodegenOptions,
     ) -> Result<Self, NativeError> {
@@ -889,6 +976,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             functions: BTreeMap::new(),
             texts: BTreeMap::new(),
             multiply_adds: BTreeMap::new(),
+            traps: Traps::new(options.target.architecture()?, report),
         })
     }
 
@@ -900,7 +988,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let part = self.part;
         for index in part.functions() {
             let function = self.function_at(*index)?;
-            self.nya_function_declare(function.symbol, &Self::signature(function))?;
+            let declared = self.nya_function_declare(function.symbol, &Self::signature(function))?;
+            self.traps.records_keep_with(declared);
         }
         for index in part.functions() {
             let function = self.function_at(*index)?;
@@ -913,7 +1002,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         if let Some(entry) = part.entry() {
             self.c_main_write(self.function_at(entry)?)?;
         }
-        Ok(())
+        if self.traps.are_reported() && !self.ordered.traps {
+            return Err(invalid("a trap in a module of which `can_trap` says none"));
+        }
+        self.traps.records_write(self.writer)
     }
 
     /// A nya function's LLVM parameters, the context pointer first, R-315, and the result address of an aggregate
@@ -1264,22 +1356,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok((wrapped, writer.compare(Predicate::NotEqual, back, exact)?))
     }
 
-    /// Ends the thread's run for `kind` at the instruction's `site`, R-121, when `condition`, one per lane, is true in
-    /// any, or always without one, which ends the block.
+    /// Traps for `kind` at `place`, R-121, when `condition`, one per lane, is true in any, or always without one, which
+    /// ends the block.
     fn trap_write(
-        writer: &mut ModuleWriter<'_>,
+        &mut self,
         condition: Option<ValueId>,
-        _kind: TrapKind,
-        _site: Option<&TrapSite>,
+        kind: TrapKind,
+        place: &TrapPlace<'_>,
     ) -> Result<(), NativeError> {
-        // temporary(trap_without_report): until P1a
-        match condition {
-            Some(condition) => {
-                let condition = number::any_lane(writer, condition)?;
-                writer.trap_when(condition)
-            }
-            None => writer.trap(),
-        }
+        let is_failed = condition.map(|condition| number::any_lane(self.writer, condition)).transpose()?;
+        self.traps.trap_write(self.writer, is_failed, kind, place)
     }
 
     /// Passes the arguments of an edge from the LLVM block being written to its block.
@@ -1426,7 +1512,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         loaded_type: Type,
         value: ValueId,
         ranges: &[(u128, u128)],
-        site: Option<&TrapSite>,
+        place: &TrapPlace<'_>,
     ) -> Result<(), NativeError> {
         let writer = &mut *self.writer;
         let mut bits_type = value_type(loaded_type);
@@ -1444,7 +1530,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             let outside = writer.integer_binary(IntegerOperation::Or, below, above)?;
             invalid = writer.integer_binary(IntegerOperation::And, invalid, outside)?;
         }
-        Self::trap_write(writer, Some(invalid), TrapKind::Tag, site)
+        self.trap_write(Some(invalid), TrapKind::Tag, place)
     }
 
     /// A slot holding the tuple (T, b1) an `_overflow` or `compare_exchange` row gives, whose address is its value;
@@ -1511,7 +1597,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let function = body.function;
         let [first, second] = instruction.operands;
         let operand = |operand: u32| body.operand(operand);
-        let site = if instruction.has_site() { function.site(index) } else { None };
+        let place = TrapPlace {
+            path: function
+                .path
+                .and_then(|path| self.module.symbols.get(path))
+                .map_or(&[], |entry| self.module.symbols.symbol_bytes(entry)),
+            site: if instruction.has_site() { function.site(index) } else { None },
+        };
         let binary = |writer: &mut ModuleWriter<'_>, operation: IntegerOperation| {
             writer.integer_binary(operation, operand(first)?.0, operand(second)?.0)
         };
@@ -1525,7 +1617,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     operand(first)?.0,
                     operand(second)?.0,
                 )?;
-                Self::trap_write(self.writer, Some(overflowed), TrapKind::Overflow, site)?;
+                self.trap_write(Some(overflowed), TrapKind::Overflow, &place)?;
                 wrapped
             }
             Opcode::AddWrap => binary(self.writer, IntegerOperation::Add)?,
@@ -1552,34 +1644,34 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let lanes_type = value_type(instruction.type_word);
                 let (left, mut right) = (operand(first)?.0, operand(second)?.0);
                 let widened = self.computes_widened(instruction.type_word);
-                let writer = &mut *self.writer;
-                let zero = writer.splat_constant(lanes_type, 0)?;
-                let divisor_zero = writer.compare(Predicate::Equal, right, zero)?;
+                let zero = self.writer.splat_constant(lanes_type, 0)?;
+                let divisor_zero = self.writer.compare(Predicate::Equal, right, zero)?;
                 let mut faults = divisor_zero;
                 if lane.is_signed() {
                     // The minimum by minus one: both differences are zero, so one compare asks for both.
-                    let minimum = writer.splat_constant(lanes_type, 1u128 << (lane.bits() - 1))?;
-                    let minus_one = writer.splat_constant(lanes_type, u128::MAX)?;
-                    let left_difference = writer.integer_binary(IntegerOperation::Xor, left, minimum)?;
-                    let right_difference = writer.integer_binary(IntegerOperation::Xor, right, minus_one)?;
-                    let difference = writer.integer_binary(IntegerOperation::Or, left_difference, right_difference)?;
-                    let overflows = writer.compare(Predicate::Equal, difference, zero)?;
+                    let minimum = self.writer.splat_constant(lanes_type, 1u128 << (lane.bits() - 1))?;
+                    let minus_one = self.writer.splat_constant(lanes_type, u128::MAX)?;
+                    let left_difference = self.writer.integer_binary(IntegerOperation::Xor, left, minimum)?;
+                    let right_difference = self.writer.integer_binary(IntegerOperation::Xor, right, minus_one)?;
+                    let difference =
+                        self.writer.integer_binary(IntegerOperation::Or, left_difference, right_difference)?;
+                    let overflows = self.writer.compare(Predicate::Equal, difference, zero)?;
                     if traps {
                         // The first failing lane names the kind, R-045: a zero divisor traps here only below every lane
                         // that overflows, and past this trap a lane that overflows is the first.
-                        let zero_first = lanes_before(writer, divisor_zero, overflows, lanes)?;
-                        Self::trap_write(writer, Some(zero_first), TrapKind::Division, site)?;
-                        Self::trap_write(writer, Some(overflows), TrapKind::Overflow, site)?;
+                        let zero_first = lanes_before(self.writer, divisor_zero, overflows, lanes)?;
+                        self.trap_write(Some(zero_first), TrapKind::Division, &place)?;
+                        self.trap_write(Some(overflows), TrapKind::Overflow, &place)?;
                     } else {
-                        faults = writer.integer_binary(IntegerOperation::Or, divisor_zero, overflows)?;
+                        faults = self.writer.integer_binary(IntegerOperation::Or, divisor_zero, overflows)?;
                     }
                 } else if traps {
-                    Self::trap_write(writer, Some(divisor_zero), TrapKind::Division, site)?;
+                    self.trap_write(Some(divisor_zero), TrapKind::Division, &place)?;
                 }
                 if !traps {
                     // By 1 the quotient is the first value and the remainder 0.
-                    let one = writer.splat_constant(lanes_type, 1)?;
-                    right = writer.select(faults, one, right)?;
+                    let one = self.writer.splat_constant(lanes_type, 1)?;
+                    right = self.writer.select(faults, one, right)?;
                 }
                 let operation = match (matches!(opcode, Opcode::Divide | Opcode::DivideWrap), lane.is_signed()) {
                     (true, true) => IntegerOperation::DivideSigned,
@@ -1588,36 +1680,35 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     (false, false) => IntegerOperation::RemainderUnsigned,
                 };
                 if widened {
-                    let left = writer.integer_resize(left, PROTOTYPE_BITS_MIN, lane.is_signed())?;
-                    let right = writer.integer_resize(right, PROTOTYPE_BITS_MIN, lane.is_signed())?;
-                    let exact = writer.integer_binary(operation, left, right)?;
-                    writer.integer_resize(exact, value_bits(lane), false)?
+                    let left = self.writer.integer_resize(left, PROTOTYPE_BITS_MIN, lane.is_signed())?;
+                    let right = self.writer.integer_resize(right, PROTOTYPE_BITS_MIN, lane.is_signed())?;
+                    let exact = self.writer.integer_binary(operation, left, right)?;
+                    self.writer.integer_resize(exact, value_bits(lane), false)?
                 } else {
-                    writer.integer_binary(operation, left, right)?
+                    self.writer.integer_binary(operation, left, right)?
                 }
             }
             Opcode::ShiftLeft | Opcode::ShiftRight => {
                 let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
                 let (count, count_type) = operand(second)?;
-                let writer = &mut *self.writer;
-                let width = writer.splat_constant(value_type(count_type), u128::from(lane.bits()))?;
-                let past_width = writer.compare(Predicate::GreaterOrEqualUnsigned, count, width)?;
-                Self::trap_write(writer, Some(past_width), TrapKind::Shift, site)?;
-                let mut count = writer.integer_resize(count, lane.bits(), false)?;
+                let width = self.writer.splat_constant(value_type(count_type), u128::from(lane.bits()))?;
+                let past_width = self.writer.compare(Predicate::GreaterOrEqualUnsigned, count, width)?;
+                self.trap_write(Some(past_width), TrapKind::Shift, &place)?;
+                let mut count = self.writer.integer_resize(count, lane.bits(), false)?;
                 if lanes > 1 && count_type.as_class().is_some() {
-                    count = number::splat(writer, count, lanes)?;
+                    count = number::splat(self.writer, count, lanes)?;
                 }
                 // The trap leaves no count past the width, but a constant one still stands in the block after it, and
                 // `aarch64`'s FastISel takes a constant count only below the width.
                 let count_mask =
-                    writer.splat_constant(value_type(instruction.type_word), u128::from(lane.bits() - 1))?;
-                let count = writer.integer_binary(IntegerOperation::And, count, count_mask)?;
+                    self.writer.splat_constant(value_type(instruction.type_word), u128::from(lane.bits() - 1))?;
+                let count = self.writer.integer_binary(IntegerOperation::And, count, count_mask)?;
                 let operation = match (instruction.opcode == Opcode::ShiftLeft, lane.is_signed()) {
                     (true, _) => IntegerOperation::ShiftLeft,
                     (false, true) => IntegerOperation::ShiftRightArithmetic,
                     (false, false) => IntegerOperation::ShiftRightLogical,
                 };
-                writer.integer_binary(operation, operand(first)?.0, count)?
+                self.writer.integer_binary(operation, operand(first)?.0, count)?
             }
             opcode @ (Opcode::Equal
             | Opcode::NotEqual
@@ -1671,8 +1762,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             | Opcode::ConvertSaturate) => {
                 let (source, source_type) = operand(first)?;
                 let types = [source_type, instruction.type_word];
+                let traps = &mut self.traps;
                 number::conversion_write(self.writer, opcode, source, types, &mut |writer, inexact| {
-                    Self::trap_write(writer, Some(inexact), TrapKind::Overflow, site)
+                    let is_inexact = number::any_lane(writer, inexact)?;
+                    traps.trap_write(writer, Some(is_inexact), TrapKind::Overflow, &place)
                 })?
             }
             Opcode::Bitcast => {
@@ -1729,12 +1822,12 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let holds = operand(first)?.0;
                 let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
                 let failed = self.writer.compare(Predicate::Equal, holds, zero)?;
-                Self::trap_write(self.writer, Some(failed), kind, site)?;
+                self.trap_write(Some(failed), kind, &place)?;
                 return Ok(None);
             }
             Opcode::Trap => {
                 let (kind, _) = function.trap(instruction).ok_or_else(|| invalid("a trap without its kind"))?;
-                Self::trap_write(self.writer, None, kind, site)?;
+                self.trap_write(None, kind, &place)?;
                 return Ok(None);
             }
             Opcode::Jump | Opcode::Branch | Opcode::Switch => {
@@ -1742,16 +1835,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 return Ok(None);
             }
             Opcode::Load => {
-                let place = operand(first)?.0;
+                let address = operand(first)?.0;
                 if let Some(layout) = function.layout(instruction.type_word) {
                     let slot = self.writer.stack_slot(layout.size, layout.align)?;
-                    self.memory_copy(slot, place, layout.size, layout.align)?;
+                    self.memory_copy(slot, address, layout.size, layout.align)?;
                     return Ok(Some(slot));
                 }
-                let loaded = self.place_load(instruction.type_word, place)?;
+                let loaded = self.place_load(instruction.type_word, address)?;
                 let ranges = function.valid_ranges(instruction).ok_or_else(|| invalid("a load without its ranges"))?;
                 if !ranges.is_empty() {
-                    self.valid_check(instruction.type_word, loaded, &ranges, site)?;
+                    self.valid_check(instruction.type_word, loaded, &ranges, &place)?;
                 }
                 loaded
             }
@@ -1912,7 +2005,7 @@ mod tests {
         let module = Arc::new(Module { name: "unit".to_owned(), symbols, functions, entry: Some(1) });
         let module = OrderedModule::of_module(module, &options.target.triple).expect("the module verifies");
         let parts = module_parts(Arc::new(module));
-        let generated = part_generate(&parts[0], &options).expect("the part generates");
+        let generated = part_generate(&parts[0], &options, None, false).expect("the part generates");
         assert_eq!(generated.object.function_count, 3);
         assert_eq!(generated.functions, 5);
     }

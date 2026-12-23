@@ -197,7 +197,7 @@ fn a_loop_past_its_limit_traps_at_its_word() {
         assert_eq!(answer_run(&program(bound, 4), &format!("{name}_kept")), Some(4), "{bound}");
         assert_eq!(
             answer_run(&program(bound, 5), &format!("{name}_passed")),
-            None,
+            Some(101),
             "{bound}: the trap ends the process"
         );
     }

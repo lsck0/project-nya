@@ -38,6 +38,19 @@ fn magnitude_bits(class: Class) -> u32 {
     class.bits() - u32::from(class.is_signed())
 }
 
+/// Whether `conversion_write` writes a check for a conversion between lanes of these classes: none where `target` holds
+/// every value of `source`, a boolean holding 0 and 1 alone, R-329.
+pub(super) fn conversion_traps(opcode: Opcode, source: Class, target: Class) -> bool {
+    let exact = opcode == Opcode::Convert;
+    match (source.is_float(), target.is_float()) {
+        (false, false) if target.is_boolean() => source != Class::B1,
+        (false, false) => source.is_signed() && !target.is_signed() || magnitude_bits(source) > magnitude_bits(target),
+        (false, true) => exact && magnitude_bits(source) > precision(target),
+        (true, true) => exact && target.bits() < source.bits(),
+        (true, false) => true,
+    }
+}
+
 /// A conversion row between numbers of as many lanes, R-042; an LLVM type on the way may have wider lanes than any
 /// nya vector of as many.
 pub(super) fn conversion_write(

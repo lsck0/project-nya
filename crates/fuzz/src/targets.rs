@@ -9,7 +9,9 @@ use std::sync::{Arc, Once};
 #[cfg(feature = "backend")]
 use backend::bind::{INTERFACE_EXTENSION, header_bind};
 #[cfg(feature = "backend")]
-use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, TARGETS, Target, modules_generate};
+use backend::codegen_llvm::{
+    CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, REPORT_OBJECT, TARGETS, Target, modules_generate,
+};
 #[cfg(feature = "backend")]
 use backend::codegen_spirv::{Form, shader_generate};
 #[cfg(feature = "backend")]
@@ -873,17 +875,19 @@ pub fn codegen(bytes: &[u8]) {
 }
 
 /// Generates the objects of every module with nya's IR verifier and LLVM's on, panicking on the first module either
-/// refuses and on any count but one object per module, or per part of a module past `MODULE_FUNCTIONS_MAX` functions.
+/// refuses and on any count but one object per module, or per part of a module past `MODULE_FUNCTIONS_MAX` functions,
+/// beside the one that holds the trap report.
 #[cfg(feature = "backend")]
 fn modules_verify(modules: Vec<Arc<Module>>, target: &Target, source: &str) {
     let parts = |module: &Arc<Module>| module.functions.len().div_ceil(MODULE_FUNCTIONS_MAX).max(1);
     let count: usize = modules.iter().map(parts).sum();
     let options = CodegenOptions { target: target.options(), verify: true, ..CodegenOptions::host() };
     let results = modules_generate(&ThreadExecutor::new(1), modules, &options);
-    let generated = results.len();
+    let mut generated = 0;
     for result in results {
-        if let Err(error) = result {
-            panic!("code generation for {} failed on {source}: {error}", target.name);
+        match result {
+            Ok(object) => generated += usize::from(object.name != REPORT_OBJECT),
+            Err(error) => panic!("code generation for {} failed on {source}: {error}", target.name),
         }
     }
     assert_eq!(generated, count, "one object for every module or part of a split one of {source}");

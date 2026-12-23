@@ -183,6 +183,7 @@ crates/
     codegen_llvm/c_call.rs  values crossing to and from C, and the function C calls around an exported one, R-058
     codegen_llvm/number.rs  the conversions of R-042 and the fused multiply-add of a target without one
     codegen_llvm/wasm.rs    copies and checked arithmetic without the intrinsics `wasm64`'s FastISel lacks, R-294
+    trap_report.rs          the trap report until P7: each trap's record, the default handler's own object, R-121
     debug_info.rs           DWARF and CodeView through DIBuilder, R-162
     codegen_spirv.rs        @shader entries to SPIR-V through rspirv, their bindings and pipelines, R-090 to R-096
     codegen_spirv/regions.rs  the tree of a function's regions and what each branch leaves
@@ -1540,7 +1541,7 @@ xtask ci` fails an `#[ignore]` test.
 | `type_substitution`       | P3         | the interpreter                                                            |
 | `println_function`        | P5         | R-209's `io.println` and `io.print` macros                                 |
 | `println_write_results`   | P7         | the own exits of `println` and `print` through `context.processes`, R-224, 141 on a broken pipe and 74 on another write failure, and the short-write loop |
-| `trap_without_report`     | P1a        | the default handler's trap line, `nya.trap_sites` and status 101, R-121    |
+| `emitted_trap_handler`    | P7         | the handler's API: `@crash_handler` and its default in `std`, R-121 |
 | `devenv_c_headers`        | P8         | the C headers `nya` ships per target, R-011, R-013; until then `nya bind` reads the devenv's glibc's, for `x86_64-linux` alone |
 
 The golden document, `tests/golden/language.md`, holds every feature and use case of the language as cases, each
@@ -6292,14 +6293,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   between blocks: its address is a slot the same instruction writes again in a loop. A typed integer constant is a
   place, its bytes a read-only global, for `&CONSTANT`. nya IR's trap kinds carry `bounds`, as the designer's entry
   keeps the check in R-121, before the item that raises it. Codegen writes every trap through one function that has its
-  kind and site and, until R-121's handler lands in this phase, drops them, the temporary `trap_without_report`. A
-  function type takes no body, so one written on it is `N0003` at the body, a result's being the outer function's by the
-  entry above. In a function type a parameter may be its type alone, `fn(u32) -> u32`, a name being no part of the type.
-  What an item of the phase still brings is refused as not supported and never as an error of the program or a pass: a
-  pointer operand whose read finds an operator, R-283, a `let mut` of an untyped literal and the names R-210 refuses,
-  and a declared type holding itself by value, R-198, asked for every declared type whether used or not. Rejected: a
-  second copy opcode for aggregate values (`load` already means the bytes read), and aggregates as `ptr` everywhere (a
-  call could not tell a pointer argument from an aggregate one).
+  kind and site. A function type takes no body, so one written on it is `N0003` at the body, a result's being the outer
+  function's by the entry above. In a function type a parameter may be its type alone, `fn(u32) -> u32`, a name being no
+  part of the type. What an item of the phase still brings is refused as not supported and never as an error of the
+  program or a pass: a pointer operand whose read finds an operator, R-283, a `let mut` of an untyped literal and the
+  names R-210 refuses, and a declared type holding itself by value, R-198, asked for every declared type whether used or
+  not. Rejected: a second copy opcode for aggregate values (`load` already means the bytes read), and aggregates as
+  `ptr` everywhere (a call could not tell a pointer argument from an aggregate one).
 
 - 2026-12-23, a type's largest size, `noreturn` in P1a's shared ground and the floats, decided by the agent under the
   principles of R-330, R-337 (no crash on a program), R-060 and R-380 (one diagnostic for one mistake): a type is at
@@ -8326,6 +8326,76 @@ confirmed it. Requirement ids point to where the rule lives now.
   zero, 69,900 beside the bounds of 2 to plus or minus 100,000, which decides every conversion as the exact value does
   and keeps reading linear; P2's folding, which needs the exact value, reads it from the literal. `true` and `false` are
   `b8` until P1a's places have a `b1`, R-115.
+- 2026-12-23, how a trap reports itself before `std` holds a handler. The designer's: a failed check is the processor's
+  illegal instruction, and nya handles `SIGILL`, reacting only to its own checks and passing every other `SIGILL` on; a
+  program that installs a handler of its own for that signal replaces nya's and loses the line, whose text stays as
+  R-121 has it. The rest is decided by the agent under the principles of R-121 (the site comes from the trap's address,
+  never from arguments), R-069, R-294, R-315, R-316 and R-348:
+  - The trap. Each check branches to a block of its own that is one instruction, `ud2` on `x86_64` and `unimp` on
+    `riscv64`, which `llvm.trap` is there, and `udf #0` on `aarch64`, where `llvm.trap` is `brk` and raises `SIGTRAP`.
+    No call and no argument stands in it, so a check costs its function one branch and no register.
+    On the codegen corpus of 476 traps this costs 11.5 million instructions: 178,673,621 without it and 190,198,338 with
+    it, under a gate of 202,316,950. Of those the handler's object is 3.1 million, once an output, and the rest about 18
+    thousand a trap; a module without a check gets neither record nor handler.
+  - The record. Beside the trap stand the address of its instruction, the length of the line `trap: <kind> at
+    path:line:column` and the line, already written out, padded to eight bytes. The linker gathers the records of every
+    module in one section, `nya_traps`, whose start and end it names, and on Windows `.nyatr$m` between `.nyatr$a` and
+    `.nyatr$z`; on ELF each part goes with the code of its object, so `--gc-sections` drops both. At `-O2` one piece of
+    inline assembly is the instruction and its record, so a copy LLVM makes of the trap brings its own; naming the
+    block's address there kept LLVM from inlining any function with a check, used or not, against R-069 and P3's exit
+    criterion. At `-O0`, which inlines nothing, the records are data that names the blocks' addresses, 32 to a global,
+    since LLVM replaces a global's value whole for each block it drops as unreachable: on `x86_64` `llc` spends 19
+    thousand instructions a trap on such data and 170 thousand on the assembly. LangRef defines a block's address for
+    `indirectbr`, `callbr` and a compare with null alone and leaves reading its bits undefined, so `-O0` relies there on
+    the pinned LLVM, which writes the address of the block's label, its one instruction; the test of the record's format
+    at each level and every test that runs a trap hold it to that when the pin moves.
+  - The handler. A function among those the C library calls before `main`, `.init_array` or `.CRT$XCU`, installs it. It
+    reads the instruction's address from the signal's `siginfo_t`, `si_addr`, whose place is one on every Linux
+    architecture, so it needs no register layout, and compares it with each record for equality. For its own it ignores
+    `SIGPIPE`, since an output without a reader would else end the process by that signal, not with 101, flushes C's
+    standard output, writes the line to descriptor 2 and calls `_exit` with 101, so nothing registered for a normal exit
+    runs. No other stream is flushed: `fflush(NULL)` waits for the lock of each, and a thread in `getchar()` holds one
+    for as long as nothing is typed. A trap on a second thread meanwhile waits for that end, so one line is written. It
+    makes an interrupted write again.
+  - The limits. No thread and no reader holds the process. Another thread may hold `stdout`'s lock, and a full pipe
+    holds a write that blocks, of the buffer or of the line. So a timer calls the function that ends the process one
+    second after the flush starts, and again three seconds after the line does; the two lengths are the agent's choice.
+    Past the first limit it writes the line, and what `stdout` holds is lost; past the second it ends with 101 alone.
+    The limit of the line lies over the second that the handler waits, a write after each hundredth, for a standard
+    error that is full and does not block. The timer is `timer_create`'s and gives `SIGALRM` to the trapping thread
+    alone. Before it starts, the handler stops the program's `alarm` or `setitimer`, drops a `SIGALRM` that waits,
+    installs its own action and unblocks the signal in its thread, so the limit holds where the program blocks, ignores,
+    handles or waits for that signal. No limit holds where a thread changes the signal's action after that, or where the
+    system has no timer left to give. A timer that the program made with `timer_create` itself is not stopped: its
+    `SIGALRM` can end the flush early, so buffered output may be missing, never the status. On Windows a thread that
+    slept as long calls the function. Rejected: `alarm`, whose signal goes to the process, where a thread in `sigwait`
+    takes it, and `ftrylockfile` in a loop, which bounds the lock and not the write.
+  - What is not nya's. An illegal instruction without a record, and a `SIGILL` a process sent, goes to the handler that
+    stood there before, as the system would have called it: with the same three arguments, with the signals of its mask
+    blocked, `SIGILL` too unless `SA_NODEFER` stands in its flags, and once where `SA_RESETHAND` does. Without one the
+    default action follows, by which the process ends at that instruction. nya's handler stays installed for nya's own
+    checks, which putting the old action back would end: a handler that steps over the instruction returns to a program
+    without nya's. Two of its flags are nya's for all: a sent `SIGILL` runs on the alternate stack and lets an
+    interrupted system call go on, whether `SA_ONSTACK` and `SA_RESTART` stand there or not. A trap where `SIGILL` is
+    blocked, in the program's mask or in a handler of it, ends the process by that signal without its line, as the
+    system does for any such fault. The handler asks for the alternate stack, which a thread has from P7 on, R-316. On
+    Windows it is a vectored exception handler, R-316, which passes any other exception on.
+  - Its object. An output holds the handler once, in an object of its own, `nya.trap_report`, written where one of its
+    modules can trap, with an entry or without: the object depends on the target and the level alone, so an edit of a
+    file generates no other file's object again, and `-compiler_dump llvm` leaves it out. Its symbols are hidden, weak
+    and in a COMDAT, and their names end in a hash of the source they are written from, so of two nya libraries in one
+    program those with one handler's source share it and those whose sources differ pass each other's traps on. The
+    handler is the temporary `emitted_trap_handler`, which `@crash_handler` and `std`'s default replace at P7. On
+    `wasm64-web`, whose code has no addresses, and on `none`, which has no C library, a trap is `llvm.trap` and prints
+    nothing until the phase that brings each target's runner.
+  - Rejected: a call of the handler at each trap, beside its record (5 million instructions more over the codegen corpus
+    of 476 traps, 4.7 of them again where it passes the context), a handler in each module (1.5 million instructions of
+    code generation for each), one in the module with the entry (a library has none, and the first trap of another file
+    would generate that module again), the instruction's address from the handler's context (its layout differs per
+    system), records of two 32-bit distances, to the trap and to a line of its own (at `-O0` two globals and two
+    constant expressions a trap, 28 million instructions more over that corpus), LLVM's `!pcsections` (ELF only, and
+    `llc` warned that it lost them), LLVM's stack maps (48 bytes a trap, and on `aarch64` 332 thousand instructions each
+    at `-O0`) and the site as call arguments, R-121.
 - 2026-12-23, control flow's sites and a template's arms, the coordinator's decisions on three contradictions between
   requirements and gate tests, and one decided by the agent under the principles of R-272. A passed `limit iterations`
   traps at the `while` or `loop` word, as R-121 says of the operation that passed the bound; the gate tests
@@ -8451,3 +8521,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   `std/build.nl` becomes `std/build/index.nl` when the file lands, with `builder.project`, `build.grant_all` and
   `build.nl` itself; R-440's gate tests come with P5's gate commit. Rejected: running it for a single file too (each
   `nya run hello.nl` would run a second program first).
+- 2026-12-24, the line budget of the LLVM facade for the trap report, decided by the designer: `component.nya_native`
+  rises from 3,700 to 3,720 lines, COMPILER_SPEC, Line budgets, and with it the total from 147.7k to 147.72k; no other
+  row rises. The crate measures 3,710 lines with the report, which names the address of a block, assembly, a section and
+  linkage, all LLVM's types. ORC and lld each still come back to the designer with a measured number; the row reserves
+  no room for them.

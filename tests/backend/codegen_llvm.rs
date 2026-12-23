@@ -23,19 +23,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use backend::codegen_llvm::{
-    CallSlots, CodegenError, CodegenOptions, Jit, MODULE_FUNCTIONS_MAX, Object, Optimization, module_generate,
-    modules_generate,
+    CallSlots, CodegenError, CodegenOptions, Jit, MODULE_FUNCTIONS_MAX, Object, Optimization, PassedFunction,
+    module_generate, modules_generate,
 };
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
     Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
 };
 use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
+use harness::log::Level;
 use harness::sim::{
-    FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole, files_remove,
-    seeded_run,
+    FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedClock, SimulatedConsole,
+    files_remove, seeded_run,
 };
-use harness::trace::chrome_counter_total;
+use harness::trace::{SessionOptions, chrome_counter_total, session_begin};
 
 use fuzz::generate_ir::{hello_module, module_random, module_random_blocks, string_constant, string_layout};
 
@@ -829,9 +830,15 @@ fn scalar_rows_module() -> Module {
 fn values_name(text: &str) -> String {
     let mut named = String::with_capacity(text.len() * 2);
     for line in text.lines() {
+        // A block's label stands without its `%`.
+        if line.starts_with(|first: char| first.is_ascii_digit()) {
+            named.push('v');
+        }
+        // A global names no value but the blocks whose addresses it holds; a `%` elsewhere in one is text.
+        let names_values = !line.starts_with('@') || line.contains("blockaddress(");
         let mut previous = ' ';
         for character in line.chars() {
-            if previous == '%' && character.is_ascii_digit() && !line.starts_with('@') {
+            if previous == '%' && character.is_ascii_digit() && names_values {
                 named.push('v');
             }
             named.push(character);
@@ -908,26 +915,60 @@ fn float_conversions_module() -> (Module, Vec<(String, Class, Class)>) {
     (module, conversions)
 }
 
-/// `Convert` from an integer to a float writes a check exactly where the float does not hold every value of the integer,
-/// each conversion alone in a module, so that no other row's trap stands in for a missing one.
+/// A module holds a trap, and as the whole output the handler, exactly where one of its conversions writes a check, each
+/// alone in a module, so that no other row's trap stands in for a missing one. `Convert` from an integer to a
+/// float writes one exactly where the float does not hold every value of the integer.
 #[test]
-fn a_conversion_checks_exactly_the_integers_its_float_does_not_hold() {
-    let floats = [(Class::F16, 11), (Class::F32, 24), (Class::F64, 53)];
-    for &source in Class::INTEGERS {
-        for (target, exact_bits) in floats {
+fn a_module_knows_of_the_trap_of_its_one_conversion() {
+    let opcodes =
+        [Opcode::Convert, Opcode::ConvertRound, Opcode::ConvertTruncate, Opcode::ConvertWrap, Opcode::ConvertSaturate];
+    let classes: Vec<Class> = Class::ALL.iter().copied().filter(|class| *class != Class::Pointer).collect();
+    let mut trapping = 0;
+    let mut silent = 0;
+    for opcode in opcodes {
+        for (&source, &target) in classes.iter().flat_map(|source| classes.iter().map(move |target| (source, target))) {
             let mut rows = RowsModule { symbols: Symbols::default(), functions: Vec::new() };
             rows.function("convert", &[Type::class(source)], Type::class(target), |builder, _| {
-                builder.unary(Opcode::Convert, Type::class(target), builder.parameter(0))
+                builder.unary(opcode, Type::class(target), builder.parameter(0))
             });
             let module =
                 Module { name: "one".to_owned(), symbols: rows.symbols, functions: rows.functions, entry: None };
-            let row = format!("{} to {}", source.name(), target.name());
+            if module_verify(&module).is_err() {
+                continue;
+            }
+            let row = format!("{} {} {}", opcode.name(), source.name(), target.name());
+            let clock = Arc::new(SimulatedClock::new());
+            let session = session_begin(SessionOptions { clock, fault_probe: None, log_level: Level::Error });
             let object = module_generate(&Arc::new(module), &options_with_text());
+            let trace: serde_json::Value = serde_json::from_str(&session.end().chrome_json()).expect("JSON");
             let text = object.unwrap_or_else(|error| panic!("{row}: {error}")).text.expect("text was asked");
-            let magnitude_bits = source.bits() - u32::from(source.is_signed());
-            assert_eq!(text.contains("call void @llvm.trap()"), magnitude_bits > exact_bits, "{row}\n{text}");
+            let traps = text.contains("call void @llvm.trap()");
+            // How many bits the magnitude of an integer may have for the float to hold its every value.
+            let exact_bits = match target {
+                Class::F16 => Some(11),
+                Class::F32 => Some(24),
+                Class::F64 => Some(53),
+                _ => None,
+            };
+            if opcode == Opcode::Convert
+                && source.is_integer()
+                && let Some(exact_bits) = exact_bits
+            {
+                let magnitude_bits = source.bits() - u32::from(source.is_signed());
+                assert_eq!(traps, magnitude_bits > exact_bits, "{row}: it checks what the float cannot hold\n{text}");
+            }
+            let functions = chrome_counter_total(&trace, FUNCTIONS_COUNTER);
+            assert_eq!(
+                functions,
+                Some(1 + 3 * u64::from(traps)),
+                "{row}: the handler, its end and what installs it are counted where they are written"
+            );
+            assert_eq!(text.contains("@__nya_trap_report"), traps, "{row}: the handler stands beside a trap\n{text}");
+            trapping += u32::from(traps);
+            silent += u32::from(!traps);
         }
     }
+    assert!(trapping > 100 && silent > 100, "{trapping} conversions trap and {silent} do not");
 }
 
 /// What of one LLVM instruction FastISel does not select on every target: a 128-bit intrinsic, an `f16`, an atomic, the
@@ -1043,6 +1084,13 @@ fn calls_folded_address(remark: &str, triple: &str) -> bool {
 const FASTISEL_TRIPLES: [(&str, usize); 3] =
     [("x86_64-unknown-linux-gnu", 6), ("aarch64-unknown-linux-gnu", 8), ("wasm64-unknown-unknown", usize::MAX)];
 
+/// Whether `remark` names an atomic of the trap report, which no FastISel selects. The report is no row, and an output
+/// holds it once.
+fn is_trap_report_atomic(remark: &str) -> bool {
+    let is_atomic = remark.contains(" atomic ") || remark.contains("atomicrmw ");
+    is_atomic && remark.contains("(in function: __nya_trap_")
+}
+
 /// No scalar row falls back from FastISel to SelectionDAG on any architecture that has it, over every module of the
 /// rows as codegen writes it, a prototype's narrow integers included; `llc` reports each fallback as a remark. What
 /// still falls back, every row over a 128-bit class and parameters past the registers, is TODO.md's question on R-294.
@@ -1050,8 +1098,8 @@ const FASTISEL_TRIPLES: [(&str, usize); 3] =
 fn every_scalar_row_selects_through_fastisel_without_a_fallback() {
     let platform = Platform::real();
     for (triple, _) in FASTISEL_TRIPLES {
-        let fallbacks: Vec<String> =
-            fastisel_fallbacks(&platform, triple, scalar_rows_module()).into_iter().map(|(remark, _)| remark).collect();
+        let remarks = fastisel_fallbacks(&platform, triple, scalar_rows_module()).into_iter().map(|(remark, _)| remark);
+        let fallbacks: Vec<String> = remarks.filter(|remark| !is_trap_report_atomic(remark)).collect();
         assert!(fallbacks.is_empty(), "{} fallbacks on {triple}: {fallbacks:#?}", fallbacks.len());
     }
 }
@@ -1156,7 +1204,7 @@ fn a_signed_vector_division_asks_which_lane_fails_first() {
         let below = value(&format!("and i4 {lower}, {unset}"));
         let zeros_first = value(&format!("and i4 {zeros}, {below}"));
         let is_zero_first = value(&format!("icmp ne i4 {zeros_first}, 0"));
-        let zero_trap = text.find(&format!("br i1 {is_zero_first}, label %trap")).expect("the division trap");
+        let zero_trap = text.find(&format!("br i1 {is_zero_first}, ")).expect("the division trap");
         let overflow_trap = text.rfind("br i1 ").expect("the overflow trap");
         let divided = text.find(division).expect("the division");
         assert!(zero_trap < overflow_trap && overflow_trap < divided, "{text}");
@@ -2673,7 +2721,9 @@ fn keeping_both_sides_of_the_passes_leaves_the_object_alone() {
         assert!(plain.bytes == kept.bytes, "{optimization:?}: one object");
         assert_eq!(plain.passes, None);
         let functions = kept.passes.expect("both sides were asked").functions;
-        assert_eq!(functions.len(), module.functions.len());
+        let is_trap_report = |function: &&PassedFunction| function.symbol.starts_with("__nya_trap");
+        assert_eq!(functions.iter().filter(is_trap_report).count(), 3, "the handler, its end and what installs it");
+        assert_eq!(functions.len(), module.functions.len() + 3);
         let changed = functions.iter().any(|function| function.before != function.after);
         assert_eq!(changed, optimization == Optimization::Default, "{functions:?}");
     }
@@ -4764,6 +4814,16 @@ fn undefinedness_found(module: &DumpedModule) -> Option<String> {
         }
     }
     None
+}
+
+/// Every place the debug IR of `module` breaks R-294's shape, R-315's context rule or R-348's undefinedness rule.
+pub fn debug_rules_broken(module: Module) -> Vec<String> {
+    let object = generate_one(module).expect("the module generates");
+    let text = object.text.expect("the text was asked for");
+    let mut broken = shape_violations(&text);
+    broken.extend(context_violations(&text, &[]));
+    broken.extend(undefinedness_found(&DumpedModule { file: object.name, level: None, text }));
+    broken
 }
 
 /// The first token of `forbidden` that `module` carries, with its line.
