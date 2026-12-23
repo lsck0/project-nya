@@ -1,22 +1,19 @@
-//! The sharded name interner and the type pool of COMPILER_SPEC, Interned ids and arenas: `NameId(u32)` and
-//! `TypeId(u32)` handed out first come, first served, and a name or key read back from its id in two acquire loads,
-//! taking no lock.
+//! The name interner and the type pool of COMPILER_SPEC, Interned ids and arenas: equal names get one `NameId(u32)`
+//! and equal type keys one `TypeId(u32)`, in the order they first come.
 //!
-//! An id indexes append-only chunks of doubling size, each allocated once and never moved, so a reader never waits on
-//! a writer. Interning looks in the calling thread's cache first, kept across files and jobs; only a miss locks the one
-//! shard the name's hash picks, whose table keeps every name's hash beside its id. A name's bytes are copied once, on
-//! the shard miss that inserts it, into a slot the interner owns: a name lives as long as its interner, which is its
-//! session, R-003, and is freed with it.
+//! A name goes through these steps:
 //!
-//! A thread batches its counts, `intern.cache_hits`, `intern.cache_misses`, `intern.names` and `intern.bytes`, the
-//! names' bytes, which never shrink while the interner lives, so their sum is its peak; the trace records them into the
-//! thread's session just before the thread leaves it, as a session or a job on another thread ends, and drops those
-//! made outside every session. The memory the thread caches hold for an interner is in its `statistics` as well, R-003.
+//! 1. `NameInterner::intern` hashes the name and looks in the calling thread's cache, `ThreadCache::find`.
+//! 2. On a miss `shard_find_or_insert` locks the one shard the hash picks and looks in its table.
+//! 3. A new name takes the next id, `id_allocate`, and `name_store` copies its bytes into the id's slot.
+//! 4. `ThreadCache::insert` keeps the entry for the thread's next lookup.
+//! 5. `NameInterner::name` reads the name back from its id without a lock.
 //!
-//! The type pool takes no lock to intern either, since every checking thread interns. Its keys lie in the same chunks,
-//! each in a node of a hash trie: a key's hash picks a root, then a child per level, two bits each, and an empty link
-//! is claimed by compare-and-swap once the node's key is set. A thread losing the race compares its key with the
-//! winner's and takes its id or goes on below it, its own node left unlinked, its id never returned.
+//! `TypePool::intern` follows links from node to node until it finds the key's node or links one of its own, and
+//! `TypePool::key` reads a key back. `thread_counts_record` hands the thread's counts to its trace session.
+//!
+//! Names and type nodes lie in append-only chunks of doubling size, each allocated once and never moved, so a reader
+//! never waits on a writer.
 
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
@@ -129,7 +126,8 @@ pub struct InternStatistics {
     pub cache_bytes: u64,
 }
 
-/// Names to `NameId`s and back, shared by every thread of a session; dropping it frees every name it holds.
+/// Names to `NameId`s and back, shared by every thread of a session. A name's bytes are copied once and live as long as
+/// the interner, which is its session's, R-003; dropping it frees them.
 pub struct NameInterner {
     /// The bytes of the thread caches serving this interner; its address also tells this interner's caches from
     /// another's.
@@ -166,11 +164,11 @@ impl NameInterner {
     /// took every id.
     pub fn intern(&self, name: &str) -> NameId {
         let hash = xxh3_64(name.as_bytes());
-        if let Some(id) = cache_with(|cache| cache.find(self, hash, name)).flatten() {
+        if let Some(id) = thread_cache_with(|cache| cache.find(self, hash, name)).flatten() {
             return id;
         }
-        let interned = self.shard_intern(hash, name);
-        cache_with(|cache| cache.insert(&self.cache_bytes, &interned));
+        let interned = self.shard_find_or_insert(hash, name);
+        thread_cache_with(|cache| cache.insert(&self.cache_bytes, &interned));
         interned.entry.id
     }
 
@@ -229,25 +227,29 @@ impl NameInterner {
     }
 
     /// Whether `entry` is the one of `name`, whose hash is `hash`; its slot is set before any table holds it.
-    fn entry_is(&self, entry: &Entry, hash: u64, name: &str) -> bool {
+    fn entry_holds_name(&self, entry: &Entry, hash: u64, name: &str) -> bool {
         entry.hash == hash && self.name_get(entry.id) == Some(name)
     }
 
     /// The shard's entry for `name`, inserting it with the next id when the shard has none.
-    fn shard_intern(&self, hash: u64, name: &str) -> ShardEntry {
+    fn shard_find_or_insert(&self, hash: u64, name: &str) -> ShardEntry {
         let mut shard = lock(&self.shards[shard_index(hash)].0);
-        if let Some(entry) = shard.table.find(hash, |entry| self.entry_is(entry, hash, name)) {
+        if let Some(entry) = shard.table.find(hash, |entry| self.entry_holds_name(entry, hash, name)) {
             return ShardEntry { entry: *entry, inserted_bytes: None };
         }
         let id = self.id_allocate();
-        let (chunk, slot) = chunk_locate(id.0);
-        let written = self.chunks[chunk].get_or_init(|| chunk_allocate(chunk))[slot].set(Box::from(name));
-        assert!(written.is_ok(), "NameId {} was handed out twice", id.0);
+        self.name_store(id, name);
         let entry = Entry { hash, id };
         shard.table.insert_unique(hash, entry, |entry| entry.hash);
         let name_bytes = name.len() as u64;
         shard.name_bytes += name_bytes;
         ShardEntry { entry, inserted_bytes: Some(name_bytes) }
+    }
+
+    fn name_store(&self, id: NameId, name: &str) {
+        let (chunk, slot) = chunk_locate(id.0);
+        let slots = self.chunks[chunk].get_or_init(|| chunk_allocate(chunk));
+        assert!(slots[slot].set(Box::from(name)).is_ok(), "NameId {} was handed out twice", id.0);
     }
 
     fn id_allocate(&self) -> NameId {
@@ -273,20 +275,22 @@ struct HashedKey<Key> {
 
 /// A key with its hash, set once by the thread that took the node's id, and the links below it: an id plus one, 0 for
 /// none.
-struct Node<Key> {
+struct KeyNode<Key> {
     key: OnceLock<HashedKey<Key>>,
     children: [AtomicU32; CHILD_COUNT],
 }
 
-const _: () = assert!(size_of::<Node<()>>() == 32);
+const _: () = assert!(size_of::<KeyNode<()>>() == 32);
 
-/// Canonical type keys to `TypeId`s and back, shared by every thread of a session, no operation taking a lock.
+/// Canonical type keys to `TypeId`s and back, shared by every thread of a session, no operation taking a lock, since
+/// every checking thread interns. The keys lie in a hash trie: a key's hash picks a root, then a child per level, two
+/// bits each.
 pub struct TypePool<Key> {
     /// The ids taken, those of nodes that lost their race among them.
     taken: AtomicU64,
     /// The keys linked, each once.
     linked: AtomicU64,
-    chunks: [OnceLock<Box<[Node<Key>]>>; CHUNK_COUNT],
+    chunks: [OnceLock<Box<[KeyNode<Key>]>>; CHUNK_COUNT],
     roots: Box<[AtomicU32]>,
 }
 
@@ -312,12 +316,10 @@ impl<Key: Hash + Eq> TypePool<Key> {
         pool
     }
 
-    fn node(&self, id: TypeId) -> Option<&Node<Key>> {
-        let (chunk, slot) = chunk_locate(id.0);
-        self.chunks[chunk].get()?.get(slot)
-    }
-
-    /// The id of `key`, the same for every call with an equal key on any thread. Panics once every id is taken.
+    /// The id of `key`, the same for every call with an equal key on any thread. An empty link is claimed by
+    /// compare-and-swap once the node's key is set; a thread losing the race compares its key with the winner's and
+    /// takes its id or goes on below it, its own node left unlinked, its id never returned. Panics once every id is
+    /// taken.
     pub fn intern(&self, key: Key) -> TypeId {
         let mut hasher = FxHasher::default();
         key.hash(&mut hasher);
@@ -330,18 +332,18 @@ impl<Key: Hash + Eq> TypePool<Key> {
         loop {
             let mut linked = link.load(Ordering::Acquire);
             if linked == 0 {
-                let id = match own_id.or_else(|| key.take().map(|key| self.node_write(hash, key))) {
+                let id = match own_id.or_else(|| key.take().map(|key| self.key_node_create(hash, key))) {
                     Some(id) => id,
                     None => panic!("a key is written to one node"),
                 };
                 own_id = Some(id);
-                match self.link_claim(link, id) {
+                match self.key_node_link(link, id) {
                     Ok(()) => return id,
                     Err(winner) => linked = winner,
                 }
             }
             let linked_id = TypeId(linked - 1);
-            let node = self.linked_node(linked_id);
+            let node = self.key_node(linked_id);
             let sought = key.as_ref().or_else(|| own_id.map(|id| self.key(id)));
             if node.key.get().is_some_and(|held| held.hash == hash && Some(&held.key) == sought) {
                 return linked_id;
@@ -353,22 +355,23 @@ impl<Key: Hash + Eq> TypePool<Key> {
     }
 
     /// Links the node of `id` into the empty `link`; the error is the link of the thread that was faster.
-    fn link_claim(&self, link: &AtomicU32, id: TypeId) -> Result<(), u32> {
+    fn key_node_link(&self, link: &AtomicU32, id: TypeId) -> Result<(), u32> {
         link.compare_exchange(0, id.0 + 1, Ordering::AcqRel, Ordering::Acquire)?;
         self.linked.fetch_add(1, Ordering::Relaxed);
         crate::counter!("intern.types", 1u64);
         Ok(())
     }
 
-    fn linked_node(&self, id: TypeId) -> &Node<Key> {
-        match self.node(id) {
+    fn key_node(&self, id: TypeId) -> &KeyNode<Key> {
+        let (chunk, slot) = chunk_locate(id.0);
+        match self.chunks[chunk].get().and_then(|nodes| nodes.get(slot)) {
             Some(node) => node,
             None => panic!("TypeId {} was never returned by this pool", id.0),
         }
     }
 
     /// Takes the next id and sets its node's key, linked nowhere yet.
-    fn node_write(&self, hash: u64, key: Key) -> TypeId {
+    fn key_node_create(&self, hash: u64, key: Key) -> TypeId {
         let index = self.taken.fetch_add(1, Ordering::Relaxed);
         let Some(id) = u32::try_from(index).ok().filter(|index| *index != u32::MAX) else {
             panic!("the type pool is full: every TypeId is taken")
@@ -377,10 +380,10 @@ impl<Key: Hash + Eq> TypePool<Key> {
         let nodes = self.chunks[chunk].get_or_init(|| {
             let slots = chunk_slots(chunk);
             crate::log!(Level::Debug, "intern.type_chunk", chunk as u64, slots as u64);
-            let bytes = (slots * size_of::<Node<Key>>()) as u64;
+            let bytes = (slots * size_of::<KeyNode<Key>>()) as u64;
             crate::counter!("intern.type_bytes", bytes);
             (0..slots)
-                .map(|_| Node { key: OnceLock::new(), children: [const { AtomicU32::new(0) }; CHILD_COUNT] })
+                .map(|_| KeyNode { key: OnceLock::new(), children: [const { AtomicU32::new(0) }; CHILD_COUNT] })
                 .collect()
         });
         assert!(nodes[slot].key.set(HashedKey { hash, key }).is_ok(), "TypeId {id} was handed out twice");
@@ -389,7 +392,7 @@ impl<Key: Hash + Eq> TypePool<Key> {
 
     /// The key of an id this pool returned, without a lock. Panics on an id it never returned.
     pub fn key(&self, id: TypeId) -> &Key {
-        match self.linked_node(id).key.get() {
+        match self.key_node(id).key.get() {
             Some(held) => &held.key,
             None => panic!("TypeId {} was never returned by this pool", id.0),
         }
@@ -405,13 +408,15 @@ impl<Key: Hash + Eq> TypePool<Key> {
     pub fn bytes(&self) -> u64 {
         let chunks = self.chunks.iter().enumerate().filter(|(_, nodes)| nodes.get().is_some());
         let nodes: usize = chunks.map(|(chunk, _)| chunk_slots(chunk)).sum();
-        (nodes * size_of::<Node<Key>>() + ROOT_COUNT * size_of::<AtomicU32>()) as u64
+        (nodes * size_of::<KeyNode<Key>>() + ROOT_COUNT * size_of::<AtomicU32>()) as u64
     }
 }
 
 // ------------------------------------------------------------------------------------------------------ per thread
 
-/// The counts a thread made in its current trace session, or outside every session, and has not yet recorded.
+/// The counts a thread made in its current trace session, or outside every session, and has not yet recorded:
+/// `intern.cache_hits`, `intern.cache_misses`, `intern.names` and `intern.bytes`, the names' bytes, which never shrink
+/// while the interner lives, so their sum is its peak.
 #[derive(Clone, Copy, Default)]
 struct ThreadCounts {
     cache_hits: u64,
@@ -420,9 +425,9 @@ struct ThreadCounts {
     bytes: u64,
 }
 
-/// A thread's names of one interner, so a name it has seen takes no lock; it is emptied when the thread interns into
-/// another interner, which keeps its capacity for that one. Its table's bytes are counted in the memory of the
-/// interner it serves.
+/// A thread's names of one interner, kept across files and jobs, so a name it has seen takes no lock; it is emptied
+/// when the thread interns into another interner, which keeps its capacity for that one. Its table's bytes are counted
+/// in the memory of the interner it serves.
 struct ThreadCache {
     /// The cache bytes of the interner served, `None` before the thread first interns.
     serving: Option<Arc<AtomicU64>>,
@@ -447,7 +452,7 @@ impl ThreadCache {
         if !self.serves(&interner.cache_bytes) {
             return None;
         }
-        let id = self.table.find(hash, |entry| interner.entry_is(entry, hash, name))?.id;
+        let id = self.table.find(hash, |entry| interner.entry_holds_name(entry, hash, name))?.id;
         self.counts.cache_hits += 1;
         Some(id)
     }
@@ -489,14 +494,14 @@ thread_local! {
 }
 
 /// Runs `work` on the calling thread's cache; `None` while the thread is being torn down and its cache is gone.
-fn cache_with<Output>(work: impl FnOnce(&mut ThreadCache) -> Output) -> Option<Output> {
+fn thread_cache_with<Output>(work: impl FnOnce(&mut ThreadCache) -> Output) -> Option<Output> {
     CACHE.try_with(|cache| work(&mut cache.borrow_mut())).ok()
 }
 
 /// Records the calling thread's interning counts since its last record into its trace session, each counter only when
 /// it moved, and drops them outside a session; the trace calls it before the thread's session changes.
 pub(crate) fn thread_counts_record() {
-    let Some(counts) = cache_with(|cache| std::mem::take(&mut cache.counts)) else {
+    let Some(counts) = thread_cache_with(|cache| std::mem::take(&mut cache.counts)) else {
         return;
     };
     if counts.cache_hits > 0 {
@@ -554,7 +559,7 @@ mod tests {
         assert_eq!(first.intern("b"), NameId(1));
         assert_eq!(first.intern("a"), a);
         assert_eq!(second.intern("b"), b);
-        assert_eq!(cache_with(|cache| cache.serves(&second.cache_bytes)), Some(true));
+        assert_eq!(thread_cache_with(|cache| cache.serves(&second.cache_bytes)), Some(true));
     }
 
     #[test]
@@ -576,12 +581,15 @@ mod tests {
         for index in 0..100 {
             first.intern(&format!("name_{index}"));
         }
-        let cache_bytes = cache_with(|cache| cache.table.allocation_size() as u64);
+        let cache_bytes = thread_cache_with(|cache| cache.table.allocation_size() as u64);
         assert!(cache_bytes.is_some_and(|bytes| bytes > 0));
         assert_eq!(Some(first.statistics().cache_bytes), cache_bytes);
         second.intern("other");
         assert_eq!(first.statistics().cache_bytes, 0);
-        assert_eq!(Some(second.statistics().cache_bytes), cache_with(|cache| cache.table.allocation_size() as u64));
+        assert_eq!(
+            Some(second.statistics().cache_bytes),
+            thread_cache_with(|cache| cache.table.allocation_size() as u64)
+        );
     }
 
     #[test]
@@ -595,7 +603,10 @@ mod tests {
         assert_eq!(statistics.name_bytes, 9);
         assert!(statistics.table_bytes > 0);
         assert_eq!(statistics.chunk_bytes, (FIRST_CHUNK_SLOTS * size_of::<Slot>()) as u64);
-        assert_eq!(statistics.cache_bytes, cache_with(|cache| cache.table.allocation_size() as u64).unwrap_or(0));
+        assert_eq!(
+            statistics.cache_bytes,
+            thread_cache_with(|cache| cache.table.allocation_size() as u64).unwrap_or(0)
+        );
     }
 
     /// A key whose hash is one value for every key, so all of them share each level's link.
@@ -625,9 +636,9 @@ mod tests {
         thread_counts_record();
         interner.intern("counted");
         interner.intern("counted");
-        let counts = cache_with(|cache| cache.counts).map(|counts| (counts.cache_hits, counts.cache_misses));
+        let counts = thread_cache_with(|cache| cache.counts).map(|counts| (counts.cache_hits, counts.cache_misses));
         assert_eq!(counts, Some((1, 1)));
         thread_counts_record();
-        assert_eq!(cache_with(|cache| cache.counts.cache_hits + cache.counts.cache_misses), Some(0));
+        assert_eq!(thread_cache_with(|cache| cache.counts.cache_hits + cache.counts.cache_misses), Some(0));
     }
 }
