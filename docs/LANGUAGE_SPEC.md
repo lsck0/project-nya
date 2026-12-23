@@ -7115,18 +7115,22 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       the CPU run of an entry among them. It is private to `std`, and a call elsewhere is an error at the name: a shader
       that asked would differ from the run that tests it. Shader code is outside R-042, since GPUs may flush denormals
       and round transcendental functions loosely: its GPU run is compared with its CPU run as R-090 states, integers
-      exactly and each float operation within its bound. `std/math`'s functions over `f32` compute through `f64` on the
-      CPU, so their results repeat on every machine, and are the GPU's own instruction in a shader, within its bound, or
-      an `f32` body where it has none; each function's source chooses, by an `if` over `meta.in_shader()`, and the
-      branch not taken is dropped before R-091 is checked. There the GPU run differs from the CPU run by that bound,
-      R-090. Shader code is outside R-032 too, since a GPU has no trap: its integer arithmetic wraps, and its division
-      follows WGSL, a signed division by zero or of the minimum by `-1` giving the left operand and the remainder there
-      `0`, so `a + b` on two `s32` in a shader wraps. Its CPU and compile time runs compile the code the entry reaches
-      under these rules, so they equal the GPU run; a function an entry reaches that host code also calls compiles
-      twice, under these rules inside the entry's runs and under R-032 and R-042 at the host calls, where `a + b` traps,
-      and a `std/check` check, R-246, flags overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at
-      each `+`, `-` or `*` on signed integers in code an entry reaches whose operands are not compile time constants, at
-      the operator, with a `suggested` help writing `+%`, `-%` or `*%`, the explicit form that silences it.
+      exactly and each float operation within its bound. A GPU may fuse and rearrange float operations as exact
+      arithmetic would allow, `a + b - a` being `b`, so a sum that makes up for its own rounding errors, as Kahan's
+      does, does not work in a shader. The position a vertex entry returns is always invariant, SPIR-V's `Invariant` and
+      WGSL's `@invariant`, so two pipelines that compute it by the same expressions, a depth pass and a colour pass, get
+      the same bits on one device. `std/math`'s functions over `f32` compute through `f64` on the CPU, so their results
+      repeat on every machine, and are the GPU's own instruction in a shader, within its bound, or an `f32` body where
+      it has none; each function's source chooses, by an `if` over `meta.in_shader()`, and the branch not taken is
+      dropped before R-091 is checked. There the GPU run differs from the CPU run by that bound, R-090. Shader code is
+      outside R-032 too, since a GPU has no trap: its integer arithmetic wraps, and its division follows WGSL, a signed
+      division by zero or of the minimum by `-1` giving the left operand and the remainder there `0`, so `a + b` on two
+      `s32` in a shader wraps. Its CPU and compile time runs compile the code the entry reaches under these rules, so
+      they equal the GPU run; a function an entry reaches that host code also calls compiles twice, under these rules
+      inside the entry's runs and under R-032 and R-042 at the host calls, where `a + b` traps, and a `std/check` check,
+      R-246, flags overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at each `+`, `-` or `*` on
+      signed integers in code an entry reaches whose operands are not compile time constants, at the operator, with a
+      `suggested` help writing `+%`, `-%` or `*%`, the explicit form that silences it.
 - [ ] **R-096** `gpu.shader_info(entry)` returns the entry's resource counts and bindings at compile time, the values
       SDL_GPU's shader create info needs, from nya's own typed program. Its result holds `stage`, `entry_name`,
       `sampler_count`, `storage_texture_count`, `storage_buffer_count` and `uniform_buffer_count`, each count a `u32`,

@@ -1462,9 +1462,12 @@ SPIR-V Instructions" gives a conforming device, R-090, copied here per operation
 An operation `std/math` writes in nya over these instructions takes the bound they give. Every row is held to its bound,
 `+`, `-` and `*` too, R-090, and none to the CPU's bits. Vulkan does not say which neighbour of the exact result a
 correctly rounded one is where a shader requests no rounding mode, so either passes. It lets a device flush, so a
-subnormal operand or result of any row may count as zero. It also lets a device compute a product and the sum it goes
-into as one, rounding once, since no operation is `NoContraction`; the comparisons take each operation alone. The golden
-document has no device, so `tests/shaders.rs` holds them.
+subnormal operand or result of any row may count as zero. No operation is `NoContraction`, so Vulkan also lets a device
+fuse a product with the sum it goes into and rearrange float operations by the laws of exact arithmetic, `a + b - a`
+giving `b`. The table therefore bounds an operation and no expression of several: the comparisons take each operation
+alone, its operands read from a buffer and its result stored to one, and `std/math`'s bodies for a shader measure no
+rounding error, which such a device computes as zero. The golden document has no device, so `tests/shaders.rs` holds
+them.
 
 `sample` and `sample_level` are compared under a linear sampler clamped to the edge, the reads the CPU run makes, R-095.
 A device snaps the place between two texels to a step of 2^-`subTexelPrecisionBits` of the way from one to the next, a
@@ -1496,7 +1499,8 @@ may be left, whose merge block tests it.
   bound to. An index the IR widens to `u64` stays the `u32` it was. A layout a buffer holds states at least its first
   field, one repeated by its size being an array. An integer of 8 or 16 bits is computed in 32 and brought back after
   each row that may leave its range; a buffer holds none, SDL enabling no feature for it.
-- Arithmetic. No float operation is `NoContraction`, so a device may fuse a product with its sum, R-090. `divide_wrap`
+- Arithmetic. No float operation is `NoContraction`, so a device may fuse a product with its sum and rearrange sums,
+  R-090; the position a vertex entry returns is `Invariant`, R-095, on its output variable alone. `divide_wrap`
   and `remainder_wrap` are what `/`, `%`, `math.div_truncate` and its siblings lower to in the copy of a function an
   entry reaches, R-095, as `+` lowers to `add_wrap`. A checked row is written as the test the CPU makes, without the
   test where the operands' types or constants show it holds, so a remainder by a constant is no construct.

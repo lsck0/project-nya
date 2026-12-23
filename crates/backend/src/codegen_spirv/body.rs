@@ -633,7 +633,10 @@ impl<'shader> Emitter<'shader> {
             }
             let variable = match (mark, stage, is_output) {
                 (Mark::Position, Stage::Vertex, true) => {
-                    self.builtin_variable(storage, BuiltIn::Position, type_id, &name)
+                    let variable = self.builtin_variable(storage, BuiltIn::Position, type_id, &name);
+                    // Two pipelines that compute it alike give the same bits, however a device fuses and rearranges.
+                    self.words.decorate(variable, Decoration::Invariant, &[]);
+                    variable
                 }
                 (Mark::Position, Stage::Fragment, false) => {
                     self.builtin_variable(storage, BuiltIn::FragCoord, type_id, &name)

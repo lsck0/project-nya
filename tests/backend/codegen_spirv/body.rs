@@ -64,6 +64,23 @@ fn the_image_shaders_pass_every_reader() {
     }
 }
 
+/// A device may fuse and rearrange float operations, so a depth pass and a colour pass that compute one position by the
+/// same expressions agree in its bits only where it is invariant.
+#[test]
+fn a_vertex_entrys_position_is_invariant() {
+    let code = shader_generate(&image_vertex(), Form::Combined).expect("the image's vertex entry is a shader");
+    let decorated = |decoration: &str| -> Vec<&str> {
+        let rows = code.text.lines().map(str::trim).filter(|line| line.starts_with("OpDecorate"));
+        rows.filter(|line| line.ends_with(decoration)).filter_map(|line| line.split_whitespace().nth(1)).collect()
+    };
+    let positions = decorated(" BuiltIn Position");
+    assert_eq!(positions.len(), 1, "a vertex entry returns one position:\n{}", code.text);
+    assert_eq!(decorated(" Invariant"), positions, "the position alone is invariant");
+
+    let wgsl = readers_take("image_vertex_invariant", &image_vertex()).unwrap_or_else(|error| panic!("{error}"));
+    assert!(wgsl.contains("@builtin(position) @invariant"), "{wgsl}");
+}
+
 const LIBRARY_RUNS: SeededTest = SeededTest {
     target: "backend",
     name: "codegen_spirv::body::the_librarys_functions_give_the_cpus_results_on_a_device",

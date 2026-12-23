@@ -3,7 +3,7 @@
 //! traps here too, R-091; one whose operands' types or constants show it cannot is written without the check, and so
 //! without a construct of its own.
 
-use rspirv::spirv::{Decoration, GlslStd450Op, Op};
+use rspirv::spirv::{GlslStd450Op, Op};
 
 use super::body::{Emitter, Rule};
 use super::words::Words;
@@ -100,12 +100,7 @@ impl Emitter<'_> {
 
     fn binary_op(&mut self, opcode: Op, class: Class, lanes: u32, left: u32, right: u32) -> Rule<u32> {
         let type_id = self.words.lanes_type(class, lanes)?;
-        let result = self.op_ids(opcode, type_id, &[left, right]);
-        if class.is_float() {
-            // Kept apart from its neighbours, so a device rounds each operation as the CPU does, R-090.
-            self.words.decorate(result, Decoration::NoContraction, &[]);
-        }
-        Ok(result)
+        Ok(self.op_ids(opcode, type_id, &[left, right]))
     }
 
     fn test(&mut self, opcode: Op, lanes: u32, left: u32, right: u32) -> Rule<u32> {

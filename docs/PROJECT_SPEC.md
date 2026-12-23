@@ -7830,9 +7830,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   fails): each float operation is held to what Vulkan allows for it, either neighbour of the exact result for a
   correctly rounded one, and zero for a subnormal operand or result; no device needs a rounding mode or a float control
   for it, and the gate asks the device for neither; `NoContraction` goes, which was there so that a device rounds each
-  operation as the CPU does and which WGSL has no word for, so a device may fuse a product with its sum, as it does for
-  GLSL and HLSL. Rejected: bit equality wherever the device rounds to even (it binds the gate to the CPU's rounding,
-  which nothing asks for now), and keeping `NoContraction` (it costs speed for a comparison no longer made).
+  operation as the CPU does and which WGSL has no word for, so a device may fuse a product with its sum and rearrange
+  sums, as it does for GLSL and HLSL. A bound therefore holds for an operation and for no expression of several, and
+  `math.log1p` in a shader no longer makes up for a rounding error it measured, which such a device computes as zero.
+  `NoContraction` had also kept one position for two pipelines that compute it alike, so the position a vertex entry
+  returns is always `Invariant`, WGSL's `@invariant`, which both specifications define as exactly that: without it a
+  depth pass and a colour pass may differ in the last bit and surfaces flicker. Rejected: a mark for it (a program that
+  forgot it flickers on some devices alone), bit equality wherever the device rounds to even (it binds the gate to the
+  CPU's rounding, which nothing asks for now), and keeping `NoContraction` (it costs speed for a comparison no longer
+  made).
 - 2026-12-23, how a texture's reads are compared, decided by the agent, under the principles of R-090 (each operation
   has a stated bound, which no conforming device fails) and R-095 (a shader is tested against its CPU run): `sample` and
   `sample_level` are compared under the sampler whose reads the CPU run makes, linear and clamped to the edge, within

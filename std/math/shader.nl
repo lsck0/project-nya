@@ -76,11 +76,16 @@ pub const exponential_minus_1 := fn(x: f32) -> f32 {
     return x * (1.0 + x / 2.0 * (1.0 + x / 3.0 * (1.0 + x / 4.0 * inner)));
 };
 
-/// What `1 + x` rounds away is made up for by the ratio of `x` to what was left of it.
+/// Near zero twice the inverse hyperbolic tangent of `x / (2 + x)`, whose series cancels nothing: a GPU may rearrange a
+/// sum, so what `1 + x` rounds away cannot be measured and made up for.
 pub const logarithm_plus_1 := fn(x: f32) -> f32 {
-    let sum := 1.0 + x;
-    let kept := sum - 1.0;
-    return if kept == 0.0 { x } else { logarithm(sum) * (x / kept) };
+    if absolute(x) >= 0.25 {
+        return logarithm(1.0 + x);
+    }
+    // The series up to the seventh power; what is left out is below the last bit here.
+    let ratio := x / (2.0 + x);
+    let square := ratio * ratio;
+    return 2.0 * ratio * (1.0 + square * (1.0 / 3.0 + square * (1.0 / 5.0 + square * (1.0 / 7.0))));
 };
 
 /// Off by about the angle's own last bit for each turn in it.
