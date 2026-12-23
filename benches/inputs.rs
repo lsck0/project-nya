@@ -80,6 +80,12 @@ pub const INPUTS: &[Input] = &[
         prepare: None,
         items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
     },
+    Input {
+        name: "query",
+        run: query,
+        prepare: None,
+        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
+    },
 ];
 
 /// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
@@ -768,10 +774,8 @@ const STD_CORE: &[u8] = include_bytes!("../std/core.nl");
 const STD_IO: &[u8] = include_bytes!("../std/io.nl");
 const STD_META: &[u8] = include_bytes!("../std/meta.nl");
 
-/// Checks hello over the checkout's `std/` on the simulated file system: every declaration's signature and body, the
-/// prelude's hundreds of operators among them, then lowers each of hello's functions to nya IR as `nya check` does,
-/// through `function_code`, and once more into one module per file as `nya build` does.
-pub fn check() {
+/// Hello over the checkout's `std/` on the simulated file system, loaded on one thread.
+fn hello_load() -> frontend::loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let files = [
         (LOAD_ROOT, HELLO),
@@ -786,7 +790,40 @@ pub fn check() {
     }
     let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
     let executor = ThreadExecutor::new(1);
-    let mut loaded = frontend::loader::load(&platform, &executor, layout, black_box(Path::new(LOAD_ROOT)));
+    frontend::loader::load(&platform, &executor, layout, black_box(Path::new(LOAD_ROOT)))
+}
+
+/// Every query of R-340 the program answers today, cold, over hello and `std/`: the names and types of each
+/// declaration, what `print_line` is where hello calls it, its definition and its uses, and a pattern's symbols.
+pub fn query() {
+    use frontend::query;
+
+    let loaded = hello_load();
+    let database = &loaded.database;
+    let names: usize = database
+        .files()
+        .iter()
+        .flat_map(|&file| database.file_summary(file).declarations.clone())
+        .map(|declaration| database.declaration_names(declaration).names.len())
+        .sum();
+    assert!(names > 0, "hello and std/ write names");
+    let Some(main) = database.file(Path::new(LOAD_ROOT)) else { panic!("hello is loaded") };
+    let Some(call) = HELLO.windows(10).position(|window| window == b"print_line") else { panic!("hello prints") };
+    let call = call as u32;
+    assert!(query::type_at(database, main, call).is_some_and(|found| found.overload.is_some()));
+    let Some((target, place)) = query::target_at(database, main, call) else { panic!("the call names a function") };
+    assert!(query::definition(database, target).is_some());
+    let symbol = query::target_symbol(database, target).unwrap_or_default();
+    assert_eq!(query::symbol_find(database, &symbol), [target]);
+    assert!(query::references(database, target).contains(&place), "the call is a use");
+    assert!(!black_box(query::symbols(database, "print")).is_empty());
+}
+
+/// Checks hello over the checkout's `std/` on the simulated file system: every declaration's signature and body, the
+/// prelude's hundreds of operators among them, then lowers each of hello's functions to nya IR as `nya check` does,
+/// through `function_code`, and once more into one module per file as `nya build` does.
+pub fn check() {
+    let mut loaded = hello_load();
     loaded.database.code_hasher_install(lower::function_hash);
     let database = &loaded.database;
     for &file in database.files() {

@@ -5,6 +5,7 @@ use super::names::member_find;
 use super::{BodyChecker, Expression, Place, SignatureKind, Statement, Type};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::Code;
+use crate::query::Target;
 use crate::syntax::NodeIndex;
 
 impl BodyChecker<'_> {
@@ -31,16 +32,15 @@ impl BodyChecker<'_> {
         if object_type.is_pointer(self.db) {
             harness::not_supported("P1a");
         }
-        let fields =
-            match object_type.as_named(self.db).map(|declaration| queries::declaration_signature(self.db, declaration))
-            {
-                Some(signature) => match &signature.kind {
-                    SignatureKind::Struct(fields) => Some(fields.clone()),
-                    SignatureKind::Error => return self.error_expression(),
-                    _ => None,
-                },
-                None => None,
-            };
+        let owner = object_type.as_named(self.db);
+        let fields = match owner.map(|declaration| queries::declaration_signature(self.db, declaration)) {
+            Some(signature) => match &signature.kind {
+                SignatureKind::Struct(fields) => Some(fields.clone()),
+                SignatureKind::Error => return self.error_expression(),
+                _ => None,
+            },
+            None => None,
+        };
         let Some(fields) = fields else {
             let message = format!("`{}` has no fields", self.name(object_type));
             self.error(Code::FieldUnknown, message, span, "no field");
@@ -49,6 +49,9 @@ impl BodyChecker<'_> {
         match fields.iter().position(|field| name_text(self.db, field.name) == name) {
             Some(index) => {
                 let field_type = fields[index].field_type;
+                if let Some(owner) = owner {
+                    self.seen.uses(span, Target::Field { owner, index: index as u32 });
+                }
                 let object = self.place_of(checked);
                 let place = self.place_push(Place::Field { place: object, index: index as u32 }, field_type);
                 self.push(Expression::Read(place), field_type)

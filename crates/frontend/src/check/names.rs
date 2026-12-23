@@ -10,6 +10,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::Scalar;
+use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// The declarations a name found in one file, in source order: a run of its declaration table, its public ones alone
@@ -151,6 +152,7 @@ impl<'checker> BodyChecker<'checker> {
         let local_type = declared.unwrap_or(self.type_of(checked));
         self.body.locals.push(Local { local_type, mutable, addressed: false });
         let local = (self.body.locals.len() - 1) as u32;
+        self.seen.local(self.view.token_span(name), local, local_type, true);
         self.name_bind(text, local);
         Statement::Let { local, value: checked }
     }
@@ -163,6 +165,7 @@ impl<'checker> BodyChecker<'checker> {
         let name = self.view.token_text(node);
         if let Some(local) = self.local_find(name) {
             let local_type = self.body.locals[local as usize].local_type;
+            self.seen.local(self.view.token_span(node), local, local_type, false);
             let place = self.place_push(Place::Local(local), local_type);
             return self.push(Expression::Read(place), local_type);
         }
@@ -186,6 +189,7 @@ impl<'checker> BodyChecker<'checker> {
                 return self.error_expression();
             }
         };
+        self.seen.uses(self.view.last_token_span(node), Target::Declaration(named.first()));
         let signature = queries::declaration_signature(self.db, named.first());
         match &signature.kind {
             SignatureKind::Error => self.error_expression(),
@@ -216,7 +220,10 @@ impl<'checker> BodyChecker<'checker> {
         }
         let Found::Declarations(named) = name_find(self.db, self.file, name) else { return None };
         match queries::declaration_signature(self.db, named.first()).kind {
-            SignatureKind::Import(target) => Some(target),
+            SignatureKind::Import(target) => {
+                self.seen.uses(self.view.token_span(object), Target::Declaration(named.first()));
+                Some(target)
+            }
             _ => None,
         }
     }

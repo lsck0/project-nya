@@ -3,7 +3,9 @@
 //! funnel and a trace session; its output is one schema of events rendered in the three forms of R-336.
 
 pub mod commands;
+mod fix_command;
 mod format_command;
+pub mod queries;
 
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -15,11 +17,12 @@ use backend::ir::Module;
 use backend::link::executable_link;
 use backend::lower;
 
-use frontend::database::{SourceFile, SourceText};
+use frontend::database::{Database, SourceFile, SourceText};
 use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_event, span_json};
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
 use frontend::loader::{self, Layout, Loaded};
+use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use harness::crash::{self, Crash, CrashContext};
 use harness::jobs::{Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor};
@@ -143,16 +146,18 @@ pub struct OptimizedModule {
     pub text: String,
 }
 
-/// What a command ended with: its exit code and the counts its summary names.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// What a command ended with: its exit code, the counts its summary names and, for a command that answers from a
+/// database, whether that was a server's, `attached`, or its own, `cold`, R-351.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Outcome {
     pub exit_code: u8,
     pub counts: Vec<(&'static str, u64)>,
+    pub database: Option<&'static str>,
 }
 
 impl Outcome {
     pub fn exit(exit_code: u8) -> Self {
-        Self { exit_code, counts: Vec::new() }
+        Self { exit_code, ..Self::default() }
     }
 }
 
@@ -257,13 +262,14 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" | "build" | "run" => &["tokens", "syntax", "format", "load", "fold", "check", "codegen"],
+        "check" | "build" | "run" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen"],
         "format" => &["tokens", "syntax", "format"],
         _ => &[],
     }
 }
 
-/// What a run's first positional names, found once for both the crash context's root and the command.
+/// What a run's first positional, or `nya query`'s `-at`, names, found once for both the crash context's
+/// root and the command.
 enum Target {
     Nothing,
     Missing,
@@ -276,7 +282,11 @@ enum Target {
 }
 
 fn target_find(invocation: &Invocation, platform: &Platform, current: &Path) -> Target {
-    match invocation.positionals.first().map(Path::new) {
+    let path = match invocation.command.name {
+        "query" => queries::file_asked(invocation),
+        _ => invocation.positionals.first().map(Path::new),
+    };
+    match path {
         None => Target::Nothing,
         Some(path) if !platform.files.exists(path) => Target::Missing,
         Some(path) if platform.files.read_dir(path).is_ok() => Target::Directory,
@@ -310,6 +320,8 @@ fn command_run(
         "build" => build(invocation, target, platform, executor, output, false),
         "run" => build(invocation, target, platform, executor, output, true),
         "format" => format_command::format(invocation, platform, executor, output),
+        "fix" => fix_command::fix(invocation, target, platform, executor, output),
+        "query" => queries::query(invocation, target, platform, executor, output),
         "version" => {
             let _span = harness::probe!("version");
             output.event(&version_event());
@@ -351,23 +363,31 @@ fn check(
         Some("fold") => fold_dump(&loaded, output),
         _ => {}
     }
-    let mut outcome = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 0), ("warnings", 0)] };
+    let mut outcome = Outcome { counts: vec![("errors", 0), ("warnings", 0)], ..Outcome::exit(EXIT_SUCCESS) };
     for &file in loaded.database.files() {
-        let mut diagnostics = loaded.diagnostics(file);
-        diagnostics.extend(loaded.database.file_check_diagnostics(file));
-        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        outcome = file_report(&loaded, file, &diagnostics, outcome, output);
+        let diagnostics = program_diagnostics(&loaded, file);
+        if !diagnostics.is_empty() {
+            outcome = outcomes_join(outcome, file_report(&loaded.database, file, &diagnostics, output));
+        }
     }
     let declarations = loaded.database.check_count();
     harness::log!(Level::Debug, "check.program", declarations, outcome.counts[0].1);
     if outcome.exit_code == EXIT_SUCCESS {
         loaded.database.functions_lower();
         for &file in loaded.database.files() {
-            outcome = file_report(&loaded, file, &loaded.database.file_code_diagnostics(file), outcome, output);
+            let diagnostics = loaded.database.file_code_diagnostics(file);
+            if !diagnostics.is_empty() {
+                outcome = outcomes_join(outcome, file_report(&loaded.database, file, &diagnostics, output));
+            }
         }
     }
     match invocation.text("compiler_dump") {
         Some("check") => check_dump(&loaded, output),
+        Some(stage @ "names") => {
+            for (fields, line) in names_dump(&loaded) {
+                output.event(&dump_event(stage, fields, &line));
+            }
+        }
         Some("codegen") if outcome.exit_code == EXIT_SUCCESS => {
             for module in modules_lower(&loaded, root) {
                 for item in module.items() {
@@ -381,22 +401,20 @@ fn check(
     (outcome, Some((loaded, root)))
 }
 
-/// Writes a file's diagnostics and joins what they give into `outcome`.
-fn file_report(
-    loaded: &Loaded,
-    file: SourceFile,
-    diagnostics: &[Diagnostic],
-    outcome: Outcome,
-    output: &Output<'_>,
-) -> Outcome {
-    if diagnostics.is_empty() {
-        return outcome;
-    }
-    let path = loaded.database.path(file).to_string_lossy();
-    let source = loaded.database.text(file).bytes();
+/// Every diagnostic of a loaded file, its own, its imports' and the checker's, in position order.
+fn program_diagnostics(loaded: &Loaded, file: SourceFile) -> Vec<Diagnostic> {
+    let mut diagnostics = loaded.diagnostics(file);
+    diagnostics.extend(loaded.database.file_check_diagnostics(file));
+    diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+    diagnostics
+}
+
+/// Reports diagnostics of one file of the program.
+fn file_report(database: &Database, file: SourceFile, diagnostics: &[Diagnostic], output: &Output<'_>) -> Outcome {
+    let path = database.path(file).to_string_lossy();
+    let source = database.text(file).bytes();
     let lines = LineIndex::new(source);
-    let views = [SourceView { path: &path, source, lines: &lines }];
-    outcomes_join(outcome, diagnostics_report(diagnostics, &views, output))
+    diagnostics_report(diagnostics, &[SourceView { path: &path, source, lines: &lines }], output)
 }
 
 /// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature, a
@@ -497,7 +515,7 @@ fn build(
             // own fault, exit 4, R-337.
             Err(error) => {
                 output.error(&format!("nya {name}: {error}"));
-                let failed = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 1), ("warnings", 0)] };
+                let failed = Outcome { counts: vec![("errors", 1), ("warnings", 0)], ..Outcome::default() };
                 let exit_code = match error {
                     CodegenError::Native { .. } => EXIT_ENVIRONMENT,
                     CodegenError::Invalid(_) | CodegenError::Crashed(_) => EXIT_INTERNAL,
@@ -515,7 +533,7 @@ fn build(
     };
     if let Err(error) = linked {
         output.error(&format!("nya {name}: {error}"));
-        let failed = Outcome { exit_code: EXIT_ENVIRONMENT, counts: vec![("errors", 1), ("warnings", 0)] };
+        let failed = Outcome { counts: vec![("errors", 1), ("warnings", 0)], ..Outcome::exit(EXIT_ENVIRONMENT) };
         return outcomes_join(outcome, failed);
     }
     if run { program_run(invocation, &executable, platform, output) } else { outcome }
@@ -712,7 +730,7 @@ fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], outp
     let errors = count(Severity::Error) as u64;
     let warnings = count(Severity::Warning) as u64;
     let exit_code = if errors > 0 { EXIT_PROGRAM } else { EXIT_SUCCESS };
-    Outcome { exit_code, counts: vec![("errors", errors), ("warnings", warnings)] }
+    Outcome { counts: vec![("errors", errors), ("warnings", warnings)], ..Outcome::exit(exit_code) }
 }
 
 // ----------------------------------------------------------------------------------------------------------- output
@@ -745,7 +763,8 @@ pub fn version_event() -> Event {
 }
 
 /// The last event of every run: its command, `null` for a line naming none, exit code, counts, time and the trust
-/// section of R-341, empty until P5 brings the kinds it counts. Its line lists the counts that are not zero.
+/// section of R-341, empty until P5 brings the kinds it counts, and `database` where the outcome has one. Its line lists
+/// the counts that are not zero.
 pub fn summary_event(command: Option<&str>, outcome: &Outcome, time_ms: u64) -> Event {
     let counts: Map<String, Value> =
         outcome.counts.iter().map(|(name, count)| ((*name).to_owned(), (*count).into())).collect();
@@ -755,8 +774,12 @@ pub fn summary_event(command: Option<&str>, outcome: &Outcome, time_ms: u64) -> 
     fields.insert("counts".to_owned(), Value::Object(counts));
     fields.insert("time_ms".to_owned(), time_ms.into());
     fields.insert("trust".to_owned(), json!({}));
-    let shown: Vec<String> =
+    let mut shown: Vec<String> =
         outcome.counts.iter().filter(|(_, count)| *count > 0).map(|(name, count)| format!("{name} {count}")).collect();
+    if let Some(database) = outcome.database {
+        fields.insert("database".to_owned(), database.into());
+        shown.push(database.to_owned());
+    }
     let line =
         if shown.is_empty() { String::new() } else { format!("{}: {}", command.unwrap_or("nya"), shown.join(", ")) };
     Event::new("summary", fields, &line)
@@ -940,7 +963,7 @@ mod tests {
     use super::*;
 
     fn outcome() -> Outcome {
-        Outcome { exit_code: EXIT_PROGRAM, counts: vec![("errors", 1), ("warnings", 0)] }
+        Outcome { counts: vec![("errors", 1), ("warnings", 0)], ..Outcome::exit(EXIT_PROGRAM) }
     }
 
     #[test]

@@ -110,6 +110,9 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Next
 
+- P5's MCP gate test in `tests/cli/queries.rs` leaves `fix` out of `MCP_WORDS`, since its phase was open when the test
+  was written. It is settled, `nya fix` at P2, and R-340 has `nya mcp` serve fix: at P5 `"fix"` joins the list, with the
+  comment above it and the test's hash.
 - P1a's exit, clauses of its row no gate test holds yet, their tests to be written after its features: `first_light`'s
   output equal to its C twin's `main.c`; `hello` to an object for every target row; the CI check finding `inkwell` and
   `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
@@ -287,6 +290,10 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   structures.
 - 2026-12-23, the `[stage.codegen]` row names only the counters its bench input emits; the FastISel fallback counters
   join it at P1a and the two ORC counters at P4, each in the change that emits it; PROJECT_SPEC, Decisions.
+- 2026-12-23, `nya fix`: which edits wait for the next round, the file an edit made worse, which files are the
+  program's to edit, all files or none; PROJECT_SPEC, Decisions.
+- 2026-12-23, `nya query`'s first four kinds: their answers' shapes, the program of a query that names no file, what a
+  symbol and a pattern match, exit codes; PROJECT_SPEC, Decisions.
 
 ## Questions
 
@@ -325,6 +332,21 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   Valve's in the toolchain, with the packing as a rule of its own and the missing functions declared by hand, R-057.
   Recommended: (a), since the clang `nya` links gives the packing and the missing functions, and it serves any C++
   header with a C surface.
+- 2026-12-23, the project root of `nya query`. A single file's project root is its directory already, PROJECT_SPEC, Week
+  4 and the loader's Decisions entry, so `nya check <file>` and `-at <file>` take the file's own directory, while
+  `references` and `symbols` name no file and take the current directory. For a file in a subdirectory the two give one
+  function two symbols, `helper.one()` and `src.helper.one()`, so the symbol `definition` answers is not one
+  `references` finds, against R-025, and an import written from the file's directory names no file from the current one,
+  or another file. Until this is decided the program-wide queries report such an import and exit 1, without an answer
+  where it names another file, but for the files that imports reach from a source file directly in the current
+  directory; the two symbols stay. Options: (a) every command that names a file takes the nearest directory at or above
+  it that holds a `build.nl`, else the file's own directory, as now; `references` and `symbols` take the nearest such
+  directory at or above the current one, else the current one, and gain an optional root file, whose root they then
+  take, so that a single-file program in a subdirectory is asked about under the root `definition` uses; the root file
+  is new public syntax, so its form is the designer's; (b) (a) without the root file, such a program then being asked
+  about from its own directory; (c) the current directory for every command when the file lies under it, which reverses
+  the single file's root and makes a program's symbols and `out/` depend on where the command runs, against R-025.
+  Recommended: (a), its `build.nl` half with P5's project commands.
 - 2026-12-23, `nya format` of a file with syntax errors. COMPILER_SPEC, Failure modes 4, leaves the file unchanged and
   names it, exit 1; PROJECT_SPEC's P1a text and the formatter's Decisions entry of 2026-12-22 say `nya format` never
   refuses a file, a statement with an error kept as written and the rest formatted. Options: (a) the command leaves the
@@ -735,7 +757,7 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 - R-336 names no summary field for `nya query`'s `attached` or `cold` database, R-351, nor for a `stale` answer,
   R-340. Options: (a) the summary's `database` is `"attached"` or `"cold"`, and an answer from a last good tree carries
   `stale: true`; (b) both said in the summary's message text only. Recommendation: (a), machine-readable. P2's gate
-  accepts either meanwhile.
+  accepts either meanwhile, and `nya query`, cold until the sockets land, writes (a)'s `database`.
 - The renderer's bench row. `benches/inputs.rs` gains the `render` input and `benches/compile_frontend_ir.rs` its
   `#[bench::render]`, but `crates/frontend/src/diagnostic.rs` sits in `[stage.lex]` and no row measures it, AGENTS.md
   reserving `infrastructure = true` for the harness, the driver and the generator. Options: (a) a `[stage.render]`
@@ -1092,12 +1114,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   ending at the end of its input; (b) let a skill line give its input, `nya lsp < examples/lsp/session.frames`, a
   shell form the gate then reads; (c) leave the serving commands out of the run. Recommended: (b), so a serving
   command's line still runs against an example.
-- `nya fix`'s phase: PROJECT_SPEC, Plan, has `nya fix` come in P7 with the rest of R-001's commands, while the
-  Decisions entry of 2026-12-22 on the week-1 CLI has `fix` exit 2 naming P2, and R-340 has `nya mcp` serve fix beside
-  the query table that P5 closes. P5's gate leaves `fix` out of the MCP tools it requires until this is decided.
-  Options: (a) P7, the Plan's, the Decisions entry corrected and P5's MCP gate adding no fix tool; (b) P2, the entry's,
-  the Plan corrected and P5's MCP gate requiring a fix tool; (c) P5, beside `nya mcp`. Recommended: (a), R-141's edits
-  being applied first by the editor's code actions.
 - `SeededTest::seeds_nightly`: the designer removed nightly mode with "Remove, rehash", but the field still exists, so
   P5's two seeded gate tests set it equal to `seeds_full`. Options: (a) the rehash that removes the field drops it from
   P5's gate tests too, their hashes rewritten with P1a's; (b) keep the field. Recommended: (a).
@@ -1223,6 +1239,12 @@ any operand, the clauses and the block after a returned function type, a `;` aft
 before a comment, a member's digits after trivia, `with` inside a form, invalid UTF-8 before an underline and deleted
 lines in the human form; the tree-sitter grammar reads `with`, a returned `?fn(...)` and a member's digits
 alike; PROJECT_SPEC, Decisions.
+
+2026-12-23: on `wip/p2-fix-query`, `nya fix`, `crates/cli/src/fix_command.rs`, and `nya query` `type`, `definition`,
+`references` and `symbols`, `crates/cli/src/queries.rs` over `crates/frontend/src/query.rs`, stage `query`, dump `names`.
+R-340, R-351 and R-141 stay unticked: the gate tests of the first three kinds and of R-351 need the checker's P1b and P2
+forms (`mut`, `if`, `.{}`), R-141's a certain edit for a missing `;` and a misspelt name, and `nya query compiler-stats`
+the per-query counters.
 
 2026-12-23: landed `nya format` from `wip/p1a-format-command`: `crates/cli/src/format_command.rs`, in place, `+check`,
 directories and `-`; `FileSystem::replace` and standard input in `sim.rs`; the golden runner feeding `stdin:`;

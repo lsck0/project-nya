@@ -286,6 +286,26 @@ fn file_systems_replace_a_file_and_leave_nothing_beside_it() {
     }
 }
 
+/// A kept old text may stand under any name beside its file, another process's with this one's id among them, so the
+/// staged file takes a name that is free.
+#[test]
+fn real_file_system_stages_over_no_file_beside() {
+    let files = RealFileSystem::new();
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stage_beside");
+    let path = directory.join("a.nl");
+    files.write(&path, b"old").expect("the file writes");
+    let beside: Vec<PathBuf> =
+        (0..64).map(|count| directory.join(format!(".a.nl.{}.{count}.replace", std::process::id()))).collect();
+    for beside in &beside {
+        files.write(beside, b"kept").expect("the file writes");
+    }
+    let replaced = files.replace(&path, b"new");
+    let kept = beside.iter().filter(|beside| files.read(beside).is_ok_and(|bytes| bytes == b"kept")).count();
+    files_remove(&files, &directory).expect("the files are removed");
+    replaced.expect("the file is replaced");
+    assert_eq!(kept, beside.len());
+}
+
 /// Every path of one file has one canonical path, on the simulated and the real file system alike, and a path that
 /// reaches nothing has none.
 #[test]

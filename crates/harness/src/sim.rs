@@ -122,6 +122,16 @@ fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
 
 // ----------------------------------------------------------------------------------------------------------- traits
 
+/// A file's next contents, written whole to the hidden file `beside` it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Staged {
+    /// The file the contents are for, symbolic links followed.
+    pub path: PathBuf,
+    pub beside: PathBuf,
+}
+
+const _: () = assert!(size_of::<Staged>() == 48);
+
 pub trait FileSystem: Send + Sync {
     /// The file's bytes; the real and the simulated file system hash them into the reader's trace session, the crash
     /// report's inputs.
@@ -144,15 +154,30 @@ pub trait FileSystem: Send + Sync {
     /// it was and a reader meets the old contents or the new ones whole: a hidden file beside it, renamed onto it. A
     /// missing file is a `NotFound` error and is not created.
     fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let beside = path_beside(path, "")?;
+        let staged = self.replace_stage(path, bytes)?;
+        let replaced = self.rename(&staged.beside, &staged.path);
+        if replaced.is_err() {
+            let _absent = self.remove_file(&staged.beside);
+        }
+        replaced
+    }
+    /// `replace`'s first half: writes the hidden file, which a rename onto the staged path then puts in place, and
+    /// leaves none behind when it fails.
+    fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
+        let mut beside = path_beside(path, "")?;
+        let mut count = 0;
+        while self.exists(&beside) {
+            count += 1;
+            beside = path_beside(path, &format!("{count}."))?;
+        }
         if !self.exists(path) {
             return Err(error_not_found(path));
         }
-        let replaced = self.write(&beside, bytes).and_then(|()| self.rename(&beside, path));
-        if replaced.is_err() {
+        if let Err(error) = self.write(&beside, bytes) {
             let _absent = self.remove_file(&beside);
+            return Err(error);
         }
-        replaced
+        Ok(Staged { path: path.to_path_buf(), beside })
     }
     /// The one absolute path of the existing entry that the absolute `path` reaches, without `.`, `..` and symbolic
     /// links, so two paths of one file compare equal; a file system without links resolves the `..` alone, each after a
@@ -211,6 +236,96 @@ fn path_beside(path: &Path, unique: &str) -> io::Result<PathBuf> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: names no file", path.display())));
     };
     Ok(path.with_file_name(format!(".{}.{unique}replace", name.to_string_lossy())))
+}
+
+/// One file of `files_replace`: its path, the contents it has and the contents it gets.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Replacement {
+    pub path: PathBuf,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+const _: () = assert!(size_of::<Replacement>() == 72);
+
+/// Why `files_replace` replaced nothing: the file that failed and its error, and each file replaced that could not be
+/// given its old contents back, with the file beside it that holds them.
+#[derive(Debug)]
+pub struct ReplaceError {
+    pub path: PathBuf,
+    pub error: io::Error,
+    pub unrestored: Vec<Staged>,
+}
+
+/// Replaces every file or none: all new contents and all old ones stand beside their files before the first rename, and
+/// a file whose rename fails is undone, with those before it, by renames alone. A file that no longer holds its old
+/// contents right before its rename was saved by someone else, which fails the run and leaves the save. No failed read,
+/// write or rename loses contents: old ones that are not seen back in place, their rename failing, the file saved since
+/// or not reading, stay beside it. A process that ends between two of the renames leaves the files before it replaced,
+/// each whole, and all old contents beside them. Nothing is synced to the disk, so a power loss may lose what the
+/// system had not written yet, old and new contents alike.
+pub fn files_replace(files: &dyn FileSystem, replacements: &[Replacement]) -> Result<(), ReplaceError> {
+    let failed = |index: usize, error: io::Error, unrestored: Vec<Staged>| ReplaceError {
+        path: replacements[index].path.clone(),
+        error,
+        unrestored,
+    };
+    let discard = |staged: &[Staged]| {
+        for staged in staged {
+            let _absent = files.remove_file(&staged.beside);
+        }
+    };
+    let count = replacements.len();
+    let old = replacements.iter().map(|replacement| (&replacement.path, &replacement.before));
+    let new = replacements.iter().map(|replacement| (&replacement.path, &replacement.after));
+    let mut staged: Vec<Staged> = Vec::with_capacity(2 * count);
+    for (index, (path, bytes)) in old.chain(new).enumerate() {
+        match files.replace_stage(path, bytes) {
+            Ok(next) => staged.push(next),
+            Err(error) => {
+                discard(&staged);
+                return Err(failed(index % count, error, Vec::new()));
+            }
+        }
+    }
+    let new = staged.split_off(count);
+    let old = staged;
+    let unchanged = |index: usize| {
+        let Replacement { path, before, .. } = &replacements[index];
+        if files.read(path)? == *before { Ok(()) } else { Err(io::Error::other("it changed during the run")) }
+    };
+    // Every file is compared before the first rename, so an early save needs no undo, and again before its own.
+    // A failure is the renames tried before it, its file and its error.
+    let compared = (0..count).try_for_each(|index| unchanged(index).map_err(|error| (0, index, error)));
+    let replaced = compared.and_then(|()| {
+        new.iter().enumerate().try_for_each(|(index, next)| {
+            unchanged(index).map_err(|error| (index, index, error))?;
+            files.rename(&next.beside, &next.path).map_err(|error| (index + 1, index, error))
+        })
+    });
+    let Err((tried, index, error)) = replaced else {
+        discard(&old);
+        return Ok(());
+    };
+    // One that was renamed is not beside its file any more.
+    discard(&new);
+    discard(&old[tried..]);
+    // A rename that reported an error may have taken effect, so what a file holds decides, and one that does not read
+    // may hold a save: only contents seen to be this run's are written over, only old ones seen in place are discarded.
+    let holds = |path: &Path, bytes: &[u8]| files.read(path).is_ok_and(|read| read == bytes);
+    let restored = |old: &Staged, replacement: &Replacement| {
+        if holds(&old.path, &replacement.after) && files.rename(&old.beside, &old.path).is_ok() {
+            return true;
+        }
+        let stands = holds(&old.path, &replacement.before);
+        if stands {
+            discard(std::slice::from_ref(old));
+        }
+        stands
+    };
+    let tried = old.into_iter().take(tried).zip(replacements);
+    let unrestored = tried.filter(|(old, replacement)| !restored(old, replacement));
+    Err(failed(index, error, unrestored.map(|(old, _)| old).collect()))
 }
 
 /// Copies every file under `from_directory` of `from` to the same relative path under `to_directory` of `to`, an
@@ -444,23 +559,29 @@ impl FileSystem for RealFileSystem {
     }
 
     /// Follows a symbolic link to the file it names, keeps the file's permissions and refuses a read-only one; the
-    /// file beside it is this call's alone.
-    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    /// file beside it is this call's alone, created under a name that no file has.
+    fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
         static REPLACE_COUNT: AtomicU64 = AtomicU64::new(0);
         let path = std::fs::canonicalize(path)?;
         let permissions = std::fs::metadata(&path)?.permissions();
         if permissions.readonly() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: read-only", path.display())));
         }
-        let count = REPLACE_COUNT.fetch_add(1, Ordering::Relaxed);
-        let beside = path_beside(&path, &format!("{}.{count}.", std::process::id()))?;
-        let replaced = std::fs::write(&beside, bytes)
-            .and_then(|()| std::fs::set_permissions(&beside, permissions))
-            .and_then(|()| std::fs::rename(&beside, &path));
-        if replaced.is_err() {
+        let (beside, mut file) = loop {
+            let count = REPLACE_COUNT.fetch_add(1, Ordering::Relaxed);
+            let beside = path_beside(&path, &format!("{}.{count}.", std::process::id()))?;
+            match std::fs::File::create_new(&beside) {
+                Ok(file) => break (beside, file),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        };
+        let written = file.write_all(bytes).and_then(|()| file.set_permissions(permissions));
+        if let Err(error) = written {
             let _absent = std::fs::remove_file(&beside);
+            return Err(error);
         }
-        replaced
+        Ok(Staged { path, beside })
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
@@ -938,6 +1059,10 @@ impl FileSystem for FailingReads {
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.inner.replace(path, bytes)
+    }
+
+    fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
+        self.inner.replace_stage(path, bytes)
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {

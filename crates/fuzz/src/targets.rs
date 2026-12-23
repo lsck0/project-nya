@@ -14,6 +14,7 @@ use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, S
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout};
+use frontend::query;
 use harness::crash::{NotSupported, not_supported};
 use harness::jobs::SimulatedExecutor;
 #[cfg(feature = "backend")]
@@ -393,14 +394,19 @@ fn supported_run(body: impl FnOnce() + UnwindSafe) {
     }
 }
 
-fn check_run(bytes: &[u8]) {
+/// The input as `CHECK_PATH` beside the checkout's `std/`, loaded.
+fn input_load(bytes: &[u8]) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     for (path, text) in std_files() {
         platform.files.write(path, text).expect("the simulated file system writes");
     }
     platform.files.write(Path::new(CHECK_PATH), bytes).expect("the simulated file system writes");
     let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
-    let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH));
+    loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH))
+}
+
+fn check_run(bytes: &[u8]) {
+    let loaded = input_load(bytes);
     let database = &loaded.database;
     for &file in database.files() {
         let length = database.text(file).bytes().len() as u32;
@@ -424,6 +430,48 @@ fn check_run(bytes: &[u8]) {
     }
     #[cfg(feature = "backend")]
     modules_verify(modules, "a function that checked");
+}
+
+/// The names an input's queries ask about, spread over the file: each use's references walk the whole program.
+const QUERY_NAMES_MAX: usize = 8;
+
+/// The queries of R-340 over the input as a file beside the checkout's `std/`: no panic but a later phase's not
+/// supported yet; every span lies in its file; a type or a name found at a place holds that place; and a name's use is
+/// among its declaration's references.
+pub fn query(bytes: &[u8]) {
+    supported_run(|| query_run(bytes));
+}
+
+fn query_run(bytes: &[u8]) {
+    let loaded = input_load(bytes);
+    let database = &loaded.database;
+    let Some(file) = database.file(Path::new(CHECK_PATH)) else { return };
+    let within = |location: query::Location| {
+        let length = database.text(location.file).bytes().len() as u32;
+        assert!(location.start <= location.end && location.end <= length, "{location:?} leaves its file");
+    };
+    let mut places = Vec::new();
+    for offset in 0..=bytes.len() as u32 {
+        if let Some(found) = query::type_at(database, file, offset) {
+            within(found.location);
+            let held = found.location.file == file && (found.location.start..found.location.end).contains(&offset);
+            assert!(held, "{found:?} does not hold {offset}");
+        }
+        if let Some((target, location)) = query::target_at(database, file, offset) {
+            within(location);
+            assert!((location.start..location.end).contains(&offset), "{location:?} does not hold {offset}");
+            if places.last() != Some(&(target, location)) {
+                places.push((target, location));
+            }
+        }
+    }
+    for &(target, location) in places.iter().step_by(places.len().div_ceil(QUERY_NAMES_MAX).max(1)) {
+        let Some(declared) = query::definition(database, target) else { panic!("{target:?} is declared nowhere") };
+        within(declared);
+        let uses = query::references(database, target);
+        uses.iter().copied().for_each(within);
+        assert!(declared == location || uses.contains(&location), "{location:?} is no use of {target:?}");
+    }
 }
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving

@@ -6,6 +6,7 @@ use super::{Associativity, BodyChecker, Expression, SignatureKind, SymbolGroup, 
 use crate::database as queries;
 use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::{self, Integer, NumberProblem, Scalar, StringProblem};
+use crate::query::Target;
 use crate::syntax::{Fixity, NodeIndex, NodeKind};
 
 /// A number's problem as its diagnostic writes it: the message, where it stands and its label. A malformed one stands at
@@ -126,13 +127,16 @@ impl BodyChecker<'_> {
         };
         let Found::Declarations(named) = found else { return None };
         match queries::declaration_signature(self.db, named.first()).kind {
-            SignatureKind::Integer { value, declared: None } => Some(value),
+            SignatureKind::Integer { value, declared: None } => {
+                self.seen.uses(self.view.last_token_span(node), Target::Declaration(named.first()));
+                Some(value)
+            }
             _ => None,
         }
     }
 
     pub(super) fn literal_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
-        match self.view.kind(node) {
+        let checked = match self.view.kind(node) {
             NodeKind::Paren => match self.view.slot(node, 0) {
                 Some(inner) => self.literal_check(inner, expected),
                 None => self.error_expression(),
@@ -147,7 +151,9 @@ impl BodyChecker<'_> {
                 Some(&number) => self.integer_check(number, true, expected),
                 None => self.error_expression(),
             },
-        }
+        };
+        self.seen.typed(|| self.view.span(node), self.type_of(checked));
+        checked
     }
 
     /// A string literal, R-106: valid UTF-8 after its escapes, a `String` of the `string` item, or `*u8` where one is
@@ -308,7 +314,11 @@ impl BodyChecker<'_> {
         let found = operators.find("", target, source);
         let span = self.view.token_span(node);
         match (found.first, found.count) {
-            (Some(entry), 1) => self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node)),
+            (Some(entry), 1) => {
+                let form = Span::new(FileId(0), self.view.span(type_node).end, self.view.span(value).start);
+                self.seen.uses(form, Target::Declaration(entry.declaration));
+                self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node))
+            }
             (None, _) if prelude_broken(self.db) => self.error_expression(),
             (None, _) if self.operand_reads(source).any(|read| operators.find("", target, read).count > 0) => {
                 harness::not_supported("P1a")
@@ -471,7 +481,10 @@ impl BodyChecker<'_> {
         let found = operators.find(symbol, left_type, right_type);
         let span = self.view.token_span(operator);
         match (found.first, found.count) {
-            (Some(entry), 1) => self.operator_call(entry.declaration, vec![left, right], self.view.start(operator)),
+            (Some(entry), 1) => {
+                self.seen.uses(span, Target::Declaration(entry.declaration));
+                self.operator_call(entry.declaration, vec![left, right], self.view.start(operator))
+            }
             (None, _) if prelude_broken(self.db) => self.error_expression(),
             // An operand of `noreturn` leaves the choice to the other, R-282's, and the floats' operators are P3's.
             (None, _) if left_type.is_never(self.db) || right_type.is_never(self.db) => harness::not_supported("P2"),

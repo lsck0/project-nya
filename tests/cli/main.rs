@@ -3,5 +3,6 @@
 
 mod commands;
 mod executable;
+mod fix_command;
 mod format_command;
 mod queries;

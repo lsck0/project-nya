@@ -885,3 +885,152 @@ fn r340_mcp_serves_the_query_table_with_check() {
     assert_eq!(expected, BTreeSet::from([DOUBLE]), "nya query symbols finds double: {queried:?}");
     assert!(served.contains(DOUBLE), "the MCP tool answers what nya query does, R-351: {result}");
 }
+
+/// `nya query <words>` over one checked file: its exit code, its output and its error text.
+fn query_short(words: &[&str]) -> (u8, String, String) {
+    let source = "scope main;\n\nconst one := fn() -> u32 {\n    return 1;\n};\n\nconst two := fn() -> u32 {\n    let first := one();\n    return first + one();\n};\n";
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform_with(&[(SOURCE_PATH, source)]) };
+    let line: Vec<String> = ["query"].iter().chain(words).map(|word| (*word).to_owned()).collect();
+    let code = cli::run(&line, &platform);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the output is UTF-8");
+    (code, text(console.output()), text(console.error()))
+}
+
+#[test]
+fn query_writes_one_located_line_for_each_place() {
+    for (words, lines) in [
+        (&["type", "-at", "/project/main.nl:8:18"][..], &["/project/main.nl:8:18: u32, main.one() -> u32"][..]),
+        (&["type", "-at", "/project/main.nl:8:9"], &["/project/main.nl:8:9: u32"]),
+        (&["definition", "-at", "/project/main.nl:9:20"], &["/project/main.nl:3:7: main.one() -> u32"]),
+        (&["definition", "-at", "/project/main.nl:9:12"], &["/project/main.nl:8:9: first"]),
+        (
+            &["references", "main.one() -> u32"],
+            &[
+                "/project/main.nl:3:7: declares main.one() -> u32",
+                "/project/main.nl:8:18: uses main.one() -> u32",
+                "/project/main.nl:9:20: uses main.one() -> u32",
+            ],
+        ),
+        (&["symbols", "main.t"], &["/project/main.nl:7:7: main.two() -> u32"]),
+    ] {
+        let (code, output, error) = query_short(words);
+        assert_eq!((code, error.as_str()), (0, ""), "{words:?}: {output}");
+        let found: Vec<&str> = output.lines().filter(|line| !line.starts_with("query:")).collect();
+        assert_eq!(found, lines, "{words:?}");
+        assert!(output.ends_with(", cold\n"), "the summary says the database was its own, R-351: {output}");
+    }
+}
+
+#[test]
+fn query_without_a_question_is_a_usage_error() {
+    for (words, message) in [
+        (&["kinds"][..], "is no query"),
+        (&["type"], "usage: nya query type -at <file:line:column>"),
+        (&["type", "main.one"], "usage: nya query type"),
+        (&["type", "-at", "/project/main.nl"], "is no `file.nl:line:column`"),
+        (&["type", "-at", "/project/main.nl:99:1"], "has no line 99"),
+        (&["type", "-at", "/project/main.nl:1:99"], "has no line 1 with a column 99"),
+        (&["type", "-at", "/project/absent.nl:1:1"], "is no file"),
+        (&["symbols"], "usage: nya query symbols <pattern>"),
+        (&["symbols", "a", "b"], "usage: nya query symbols"),
+        (&["symbols", "a", "-at", "/project/main.nl:1:1"], "usage: nya query symbols"),
+        (&["references", "main.three"], "has the symbol `main.three`"),
+        (&["callers", "main.one() -> u32"], "P5"),
+    ] {
+        let (code, output, error) = query_short(words);
+        assert_eq!(code, 2, "{words:?}: {output}{error}");
+        assert!(error.contains(message), "{words:?}: {error}");
+    }
+}
+
+/// A file that does not parse fails the run and keeps no other file's answer back.
+#[test]
+fn query_reports_a_broken_file_and_answers_from_the_others() {
+    let broken = ("/project/broken.nl", "scope broken;\nconst a := (;\n");
+    let platform = platform_with(&[broken, (SOURCE_PATH, "scope main;\nconst b := 1;\n")]);
+    let (code, events) = run_json(&platform, &["query", "symbols", "b"]);
+    assert_eq!(code, EXIT_PROGRAM);
+    assert!(events.iter().any(|event| event["event"] == "diagnostic"), "{events:?}");
+    let answered = events.iter().find(|event| event["event"] == "query").expect("the query answers");
+    assert_eq!(answered["answer"]["symbols"][0]["symbol"], "main.b", "{answered}");
+    let (code, events) = run_json(&platform, &["query", "type", "-at", "/project/broken.nl:2:7"]);
+    assert_eq!(code, EXIT_PROGRAM);
+    assert!(events.iter().all(|event| event["event"] != "query"), "no answer is made up: {events:?}");
+    let (code, events) = run_json(&platform, &["query", "type", "-at", "/project/main.nl:1:6"]);
+    assert_eq!(code, EXIT_SUCCESS, "nothing at a place is an answer");
+    let answered = events.iter().find(|event| event["event"] == "query").expect("the query answers");
+    assert!(answered["answer"].is_null(), "{answered}");
+}
+
+/// An import that names no file from the current directory, the root of a query of the whole program, hides the uses
+/// behind it, so the run says so and fails.
+#[test]
+fn query_of_the_program_reports_an_import_that_names_no_file() {
+    let helper = ("/project/src/helper.nl", "scope helper;\n\npub const one := fn() -> u32 {\n    return 1;\n};\n");
+    let main = "scope main;\n\nconst helper := scope \"helper\";\n\n\
+        const main := fn() {\n    let count := helper.one();\n};\n";
+    let platform = platform_with(&[helper, ("/project/src/main.nl", main)]);
+    for words in [&["references", "src.helper.one() -> u32"][..], &["symbols", "helper.one"]] {
+        let (code, events) = run_json(&platform, &[&["query"], words].concat());
+        assert_eq!(code, EXIT_PROGRAM, "{words:?}: {events:?}");
+        let diagnostic = events.iter().find(|event| event["event"] == "diagnostic").expect("the import is reported");
+        assert_eq!(diagnostic["code"], "N0007", "{diagnostic}");
+        assert!(events.iter().any(|event| event["event"] == "query"), "what is known is answered: {events:?}");
+    }
+    let (code, events) = run_json(&platform, &["query", "definition", "-at", "/project/src/main.nl:6:25"]);
+    assert_eq!(code, EXIT_SUCCESS, "a file's own directory resolves its imports: {events:?}");
+}
+
+/// An import that names one file from its importer's directory, where `nya check` of that file looks, and another from
+/// the current one means two things, so an answer that took the second is no clean one.
+#[test]
+fn query_of_the_program_reports_an_import_that_names_two_files() {
+    let helper = "scope helper;\n\npub const one := fn() -> u32 {\n    return 1;\n};\n";
+    let main = "scope main;\n\nconst helper := scope \"helper\";\n\n\
+        const main := fn() {\n    let count := helper.one();\n};\n";
+    let near = ("/project/src/helper.nl", helper);
+    let far = ("/project/helper.nl", helper);
+    let platform = platform_with(&[near, far, ("/project/src/main.nl", main)]);
+    for words in [
+        &["references", "helper.one() -> u32"][..],
+        &["references", "src.helper.one() -> u32"],
+        &["symbols", "helper.one"],
+    ] {
+        let (code, events) = run_json(&platform, &[&["query"], words].concat());
+        assert_eq!(code, EXIT_PROGRAM, "{words:?}: {events:?}");
+        let diagnostic = events.iter().find(|event| event["event"] == "diagnostic").expect("the import is reported");
+        assert_eq!((&diagnostic["code"], &diagnostic["spans"][0]["line"]), (&"N0007".into(), &3.into()));
+        let message = diagnostic["message"].as_str().expect("a message");
+        assert!(events.iter().all(|event| event["event"] != "query"), "no answer mixes the two: {events:?}");
+        assert!(message.contains("`/project/helper.nl`") && message.contains("`/project/src/helper.nl`"), "{message}");
+    }
+    let (code, _) = run_json(&platform, &["query", "definition", "-at", "/project/src/main.nl:6:25"]);
+    assert_eq!(code, EXIT_SUCCESS, "from a file's own directory the import names one file");
+    let platform = platform_with(&[far, ("/project/src/main.nl", main), (SOURCE_PATH, main)]);
+    let (code, events) = run_json(&platform, &["query", "references", "helper.one() -> u32"]);
+    assert_eq!(code, EXIT_SUCCESS, "one file has the name: {events:?}");
+}
+
+/// A program whose root file stands in the current directory resolves every import from there, as `nya check` of that
+/// file does, so a file of the same name beside an importer deeper in it is no second meaning.
+#[test]
+fn query_of_a_program_rooted_in_the_current_directory_answers_beside_like_named_files() {
+    let util = "scope util;\n\npub const one := fn() -> u32 {\n    return 1;\n};\n";
+    let world = "scope world;\n\nconst util := scope \"util\";\n\n\
+        pub const two := fn() -> u32 {\n    return util.one() + util.one();\n};\n";
+    let main = "scope main;\n\nconst world := scope \"game/world\";\n\n\
+        const main := fn() {\n    let count := world.two();\n};\n";
+    let platform = platform_with(&[
+        (SOURCE_PATH, main),
+        ("/project/util.nl", util),
+        ("/project/game/util.nl", util),
+        ("/project/game/world.nl", world),
+    ]);
+    assert_eq!(run_json(&platform, &["check", SOURCE_PATH]).0, EXIT_SUCCESS);
+    let (code, events) = run_json(&platform, &["query", "references", "util.one() -> u32"]);
+    assert_eq!(code, EXIT_SUCCESS, "{events:?}");
+    let answered = events.iter().find(|event| event["event"] == "query").expect("the query answers");
+    assert_eq!(answered["answer"]["uses"].as_array().map(Vec::len), Some(2), "{answered}");
+    assert_eq!(run_json(&platform, &["query", "symbols", "one"]).0, EXIT_SUCCESS);
+}

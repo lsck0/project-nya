@@ -26,6 +26,7 @@ use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
+use crate::query::{self, DeclarationNames};
 use crate::syntax::{NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, parse};
 
 // ----------------------------------------------------------------------------------------------------------- inputs
@@ -322,6 +323,14 @@ pub(crate) fn body_check(db: &dyn salsa::Database, declaration: Declaration) -> 
     Arc::new(body)
 }
 
+/// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a query
+/// or the language server alone, never by a check.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn declaration_names(db: &dyn salsa::Database, declaration: Declaration) -> Arc<DeclarationNames> {
+    let _span = harness::probe!("declaration_names");
+    Arc::new(query::names_build(db, declaration))
+}
+
 /// The hash and the stack of the function's lowered code, `None` for a declaration that lowers to no function or when
 /// no lowering is installed, as on the check-only path.
 #[salsa::tracked(returns(copy))]
@@ -562,6 +571,10 @@ impl Database {
 
     pub fn body_check(&self, declaration: Declaration) -> Arc<CheckedBody> {
         self.asked(|database| body_check(database, declaration))
+    }
+
+    pub fn declaration_names(&self, declaration: Declaration) -> Arc<DeclarationNames> {
+        self.asked(|database| declaration_names(database, declaration))
     }
 
     /// The fields and the line of the declaration's `-compiler_dump check` event, R-378, without its file.

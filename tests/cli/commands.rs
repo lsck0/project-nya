@@ -20,7 +20,8 @@ const CRASH_DIRECTORY: &str = "/project/out/crash/compiler";
 const EXIT_USAGE: u8 = 2;
 const EXIT_INTERNAL: u8 = 4;
 const COMMIT_HEX_LENGTH: usize = 40;
-/// The declared commands that land after P1a, each with a line that parses; each exits 2 naming its phase, R-337.
+/// The declared commands that land after P1a, each with a line that parses and a phase still ahead, `fix` without a
+/// path and a query of P5 among them; each exits 2 naming its phase, R-337.
 const COMMANDS_LATER: &[&[&str]] = &[
     &["watch", SOURCE_PATH],
     &["doc"],
@@ -29,8 +30,8 @@ const COMMANDS_LATER: &[&[&str]] = &[
     &["fuzz", SOURCE_PATH, "-runs", "1"],
     &["bench", SOURCE_PATH],
     &["explain", "N0001"],
-    &["fix", SOURCE_PATH],
-    &["query", "symbols", "main"],
+    &["fix"],
+    &["query", "callers", "main"],
     &["eval", "1", "-in", SOURCE_PATH],
     &["mcp"],
     &["update", "github.com/lsck0/sdl"],
@@ -194,6 +195,7 @@ fn every_event_kind_matches_the_schema() {
         &["check", SOURCE_PATH, "-compiler_dump", "tokens", "-format", "json"],
         &["check", "/project/other.nl", "-format", "json"],
         &["format", "+check", "/project/unformatted.nl", "-format", "json"],
+        &["query", "symbols", "main", "-format", "json"],
         &["frobnicate", "-format", "json"],
         &["run", HELLO_PATH, "-format", "json"],
     ];

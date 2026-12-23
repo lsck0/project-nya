@@ -8,4 +8,5 @@ pub mod lang;
 pub mod layout;
 pub mod loader;
 pub mod precedence;
+pub mod query;
 pub mod syntax;

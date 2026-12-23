@@ -2,7 +2,8 @@
 //! formatting reaches a fixed point that keeps the tree, on generated programs, mutated ones and any bytes; every
 //! generated program formats idempotently, R-004, and the tree-sitter grammar of R-007 knows no operator and no form
 //! of `std` and passes its own corpus and highlight assertions; compile time values have one canonical encoding,
-//! R-289; declaration copies are position-free.
+//! R-289; declaration copies are position-free; a query's references are the calls a program was written with, R-340,
+//! and `nya fix` breaks no program, R-141.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -15,6 +16,7 @@ use frontend::diagnostic::FileId;
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
+use frontend::query::{definition, references, symbol_find};
 use frontend::syntax::{SyntaxTree, TokenKind, lex, parse};
 use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::grammar::{Agreement, parse_compare};
@@ -981,4 +983,156 @@ fn fold_keeps_operands_in_order_and_refolds_to_itself() {
     if ran.get() >= test.seeds_full {
         assert!(trees.get() >= CHAINS_FOLDED_MIN, "{} of {} chains fold to a tree", trees.get(), ran.get());
     }
+}
+
+/// A database over the checkout's `std/` and `source` as `SOURCE_PATH`.
+fn database_with(source: &str) -> Database {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    let (mut paths, mut texts) = std_texts();
+    paths.push(PathBuf::from(SOURCE_PATH));
+    texts.push(SourceText::read(source.as_bytes().to_vec()));
+    database.apply_edit(&paths, texts);
+    database
+}
+
+/// The most functions, and calls in one body, of a program `calls_generate` writes.
+const CALLED_FUNCTIONS_MAX: u64 = 5;
+const CALLS_MAX: u64 = 4;
+
+/// A program that checks, whose functions share few names and call each other by argument type: its source, and each
+/// function's symbol with where its name stands and where each call of it does.
+fn calls_generate(random: &mut Random) -> (String, Vec<(String, u32, Vec<u32>)>) {
+    let mut signatures: Vec<(String, &str)> = Vec::new();
+    for _ in 0..=random.below(CALLED_FUNCTIONS_MAX) {
+        let signature = (format!("f{}", random.below(3)), ["u32", "u64"][random.below(2) as usize]);
+        if !signatures.contains(&signature) {
+            signatures.push(signature);
+        }
+    }
+    let symbol = |(name, written): &(String, &str)| (format!("main.{name}({written}) -> {written}"), 0, Vec::new());
+    let mut functions: Vec<(String, u32, Vec<u32>)> = signatures.iter().map(symbol).collect();
+    let mut source = "scope main;\n".to_owned();
+    for (index, (name, written)) in signatures.iter().enumerate() {
+        source.push_str("\nconst ");
+        functions[index].1 = source.len() as u32;
+        source.push_str(&format!("{name} := fn(value: {written}) -> {written} {{\n    return value"));
+        let callees: Vec<usize> = (0..signatures.len()).filter(|&callee| signatures[callee].1 == *written).collect();
+        for _ in 0..random.below(CALLS_MAX) {
+            let callee = callees[random.below(callees.len() as u64) as usize];
+            source.push_str(" + ");
+            functions[callee].2.push(source.len() as u32);
+            source.push_str(&format!("{}(value)", signatures[callee].0));
+        }
+        source.push_str(";\n};\n");
+    }
+    (source, functions)
+}
+
+/// Each function's definition is its name and its references are exactly the calls the program was written with, the
+/// overloads of one name kept apart, R-340.
+#[test]
+fn query_references_are_the_calls_a_program_was_written_with() {
+    let test = SeededTest::new("properties", "query_references_are_the_calls_a_program_was_written_with", 500);
+    seeded_run(&test, |seed: Seed| {
+        let (source, functions) = calls_generate(&mut Random::from_seed(seed));
+        let database = database_with(&source);
+        for (symbol, name, calls) in functions {
+            let [target] = symbol_find(&database, &symbol)[..] else {
+                return Err(format!("`{symbol}` is not one declaration of {source:?}"));
+            };
+            let defined = definition(&database, target).map(|location| location.start);
+            if defined != Some(name) {
+                return Err(format!("`{symbol}` is declared at {defined:?}, not {name}, in {source:?}"));
+            }
+            let found: Vec<u32> = references(&database, target).iter().map(|location| location.start).collect();
+            if found != calls {
+                return Err(format!("`{symbol}` is used at {found:?}, not {calls:?}, in {source:?}"));
+            }
+        }
+        Ok(())
+    });
+}
+
+/// A program that checks today, or a generated one of the P1a core, with up to three seeded mutations and at times
+/// without its `scope` line or with an outer file comment.
+fn fixable_draw(random: &mut Random) -> Vec<u8> {
+    let mut source = match random.below(4) {
+        0 => program_generate(Seed(random.next_u64()), &GenerateOptions::STANDARD).source,
+        _ => calls_generate(random).0.into_bytes(),
+    };
+    match random.below(4) {
+        0 => source = source.splitn(2, |byte| *byte == b'\n').nth(1).unwrap_or_default().to_vec(),
+        1 => drop(source.splice(0..0, *b"/// about the file\n")),
+        2 => source = String::from_utf8_lossy(&source).replacen("scope main;", "scope other;", 1).into_bytes(),
+        _ => {}
+    }
+    for _ in 0..random.below(4) {
+        let at = random.below(source.len() as u64 + 1) as usize;
+        if random.below(3) == 0 {
+            source.drain(at..(at + random.below(8) as usize + 1).min(source.len()));
+        } else {
+            let piece = PIECES[random.below(PIECES.len() as u64) as usize];
+            source.splice(at..at, piece.iter().copied());
+        }
+    }
+    source
+}
+
+/// `nya <command>` over `source`: its exit code and the file afterwards.
+fn command_over(platform: &Platform, command: &str, source: &[u8]) -> (u8, Vec<u8>) {
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    let platform = Platform { console: Arc::new(SimulatedConsole::new()), ..platform.clone() };
+    let code = cli::run(&[command, SOURCE_PATH].map(str::to_owned), &platform);
+    (code, platform.files.read(Path::new(SOURCE_PATH)).expect("the source reads"))
+}
+
+/// One drawn program in this many at least must be one `nya fix` changes, or the property holds of nothing; one in
+/// two measured, 508 of 1 000.
+const FIX_CHANGED_SHARE: u64 = 10;
+/// Below this many programs, a replayed seed, the share says nothing.
+const FIX_SHARED_INPUTS_MIN: u64 = 100;
+
+/// `nya fix` never turns a program that checks into one that does not, its output parses at least as well as its
+/// input, a second run changes nothing, and a run a later phase's form ends writes nothing, R-141.
+#[test]
+fn fix_breaks_no_program_and_is_idempotent() {
+    let test = SeededTest::new("properties", "fix_breaks_no_program_and_is_idempotent", 1_000);
+    let errors = |source: &[u8]| parse(source, FileId(0), "main").diagnostics.len();
+    let (mut drawn, mut changed) = (0, 0);
+    seeded_run(&test, |seed: Seed| {
+        let source = fixable_draw(&mut Random::from_seed(seed));
+        let platform = platform_with_std(seed);
+        let shown = String::from_utf8_lossy(&source).into_owned();
+        let (checked, _) = command_over(&platform, "check", &source);
+        let (code, fixed) = command_over(&platform, "fix", &source);
+        drawn += 1;
+        changed += u64::from(fixed != source);
+        if !matches!(code, 0..=2) {
+            return Err(format!("nya fix exits {code} over {shown:?}"));
+        }
+        if code == 2 {
+            return if fixed == source { Ok(()) } else { Err(format!("a run that ended early wrote over {shown:?}")) };
+        }
+        let after = String::from_utf8_lossy(&fixed).into_owned();
+        if checked == 0 && code != 0 {
+            return Err(format!("{shown:?} checks and {after:?} does not"));
+        }
+        if errors(&fixed) > errors(&source) {
+            return Err(format!("{after:?} parses worse than {shown:?}"));
+        }
+        let (rechecked, _) = command_over(&platform, "check", &fixed);
+        if rechecked != code {
+            return Err(format!("nya fix exits {code} and nya check {rechecked} over {after:?}"));
+        }
+        let (again, twice) = command_over(&platform, "fix", &fixed);
+        if (again, &twice) != (code, &fixed) {
+            return Err(format!("a second run turns {after:?} into {:?}", String::from_utf8_lossy(&twice)));
+        }
+        Ok(())
+    });
+    assert!(
+        drawn < FIX_SHARED_INPUTS_MIN || changed * FIX_CHANGED_SHARE >= drawn,
+        "nya fix changes {changed} of {drawn} programs"
+    );
 }

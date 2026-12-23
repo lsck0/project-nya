@@ -11,6 +11,7 @@ use crate::database::{self as queries, Declaration, DeclarationKind, SourceFile,
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, NumberProblem, Operation, Scalar};
 use crate::loader;
+use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 use harness::intern::NameId;
 
@@ -185,6 +186,7 @@ struct SignatureReader<'reader> {
     file: SourceFile,
     view: View<'reader>,
     diagnostics: Vec<Diagnostic>,
+    seen: Seen<'reader>,
 }
 
 impl SignatureReader<'_> {
@@ -276,7 +278,10 @@ impl SignatureReader<'_> {
     fn type_of_found(&mut self, found: Found, name: &str, node: NodeIndex) -> Type {
         let span = self.view.token_span(node);
         match found {
-            Found::Scalar(scalar) => Type::scalar(scalar),
+            Found::Scalar(scalar) => {
+                self.seen.typed(|| self.view.span(node), Type::scalar(scalar));
+                Type::scalar(scalar)
+            }
             Found::Nothing { silent: true } => Type::ERROR,
             Found::Nothing { silent: false } => {
                 if let Some(phase) = lang::later_type_phase(name) {
@@ -287,8 +292,11 @@ impl SignatureReader<'_> {
             }
             Found::Declarations(named) => {
                 let declaration = named.first();
+                self.seen.uses(self.view.last_token_span(node), Target::Declaration(declaration));
                 if declaration_kind(self.db, declaration) == Some(DeclarationKind::Type) {
-                    Type::named(self.db, declaration)
+                    let written = Type::named(self.db, declaration);
+                    self.seen.typed(|| self.view.span(node), written);
+                    written
                 } else {
                     self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
                     Type::ERROR
@@ -306,6 +314,7 @@ impl SignatureReader<'_> {
         let span = self.view.token_span(object);
         match name_find(self.db, self.file, name) {
             Found::Declarations(named) => {
+                self.seen.uses(span, Target::Declaration(named.first()));
                 let signature = queries::declaration_signature(self.db, named.first());
                 match signature.kind {
                     SignatureKind::Import(target) => Ok(target),
@@ -354,6 +363,15 @@ impl SignatureReader<'_> {
                     (Some(node), None) if is_type => (None, self.type_read(node)),
                     _ => harness::not_supported("P5"),
                 };
+                if let Some(name) = name {
+                    let span = self.view.token_span(name);
+                    // A parameter's name in a function type is no local of the declaration.
+                    if implementation == Implementation::Missing {
+                        self.seen.typed(|| span, parameter_type);
+                    } else {
+                        self.seen.local(span, names.len() as u32, parameter_type, true);
+                    }
+                }
                 names.push(name_intern(self.db, name.map_or("", |name| self.view.token_text(name))));
                 parameters.push(parameter_type);
             }
@@ -550,14 +568,24 @@ impl SignatureReader<'_> {
 }
 
 /// The type a type expression of `view` names, with the diagnostics of reading it: for a type written in a body.
-pub(super) fn type_read(db: Db<'_>, file: SourceFile, view: View<'_>, node: NodeIndex) -> (Type, Vec<Diagnostic>) {
-    let mut reader = SignatureReader { db, file, view, diagnostics: Vec::new() };
+pub(super) fn type_read<'read>(
+    db: Db<'read>,
+    file: SourceFile,
+    view: View<'read>,
+    node: NodeIndex,
+    seen: Seen<'read>,
+) -> (Type, Vec<Diagnostic>) {
+    let mut reader = SignatureReader { db, file, view, diagnostics: Vec::new(), seen };
     let written = reader.type_read(node);
     (written, reader.diagnostics)
 }
 
 /// `declaration_signature`'s body.
 pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature {
+    signature_read(db, declaration, Seen::NOTHING)
+}
+
+pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) -> Signature {
     let Some(syntax) = queries::signature_syntax(db, declaration) else { return Signature::error() };
     let file = declaration.file(db);
     let view = View::new(&syntax);
@@ -565,7 +593,7 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     if view.has_error_node(SyntaxTree::ROOT) {
         return Signature::error();
     }
-    let mut reader = SignatureReader { db, file, view, diagnostics: Vec::new() };
+    let mut reader = SignatureReader { db, file, view, diagnostics: Vec::new(), seen };
     if reader.view.token_text(node) == "let" {
         harness::not_supported("P1a");
     }
@@ -579,6 +607,9 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     let name_node = reader.view.slot(node, 0);
     let declared_type = reader.view.slot(node, 1);
     let value = reader.view.slot(node, 2);
+    if let Some(name) = name_node {
+        seen.declares(reader.view.span(name));
+    }
     let implementation = match (&marks.c_import, &marks.intrinsic) {
         (Some((symbol, library)), _) => {
             Implementation::CImport { symbol: name_intern(db, symbol), library: name_intern(db, library) }
@@ -621,8 +652,8 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
                     if reader.view.kind(field) != NodeKind::Field || reader.view.slot(field, 2).is_some() {
                         harness::not_supported("P1a");
                     }
-                    let name =
-                        name_intern(db, reader.view.slot(field, 0).map_or("", |name| reader.view.token_text(name)));
+                    let field_name = reader.view.slot(field, 0);
+                    let name = name_intern(db, field_name.map_or("", |name| reader.view.token_text(name)));
                     if fields.iter().any(|field: &FieldSignature| field.name == name) {
                         harness::not_supported("P1a");
                     }
@@ -630,6 +661,9 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
                         Some(node) => reader.type_read(node),
                         None => harness::not_supported("P1a"),
                     };
+                    if let Some(name) = field_name {
+                        seen.field(reader.view.token_span(name), fields.len() as u32, field_type);
+                    }
                     fields.push(FieldSignature { name, field_type });
                 }
             }
@@ -646,9 +680,14 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
             if reader.view.slot(import, 1).is_some() {
                 harness::not_supported("P5");
             }
-            let path = reader.view.slot(import, 0).and_then(|path| string_value(&reader.view, path));
-            let target = path.and_then(|path| loader::import_resolve(layout(db), &path).ok());
-            SignatureKind::Import(target.and_then(|target| file_at(db, &target)))
+            let path = reader.view.slot(import, 0);
+            let text = path.and_then(|path| string_value(&reader.view, path));
+            let target = text.and_then(|text| loader::import_resolve(layout(db), &text).ok());
+            let target = target.and_then(|target| file_at(db, &target));
+            if let (Some(path), Some(file)) = (path, target) {
+                seen.uses(reader.view.span(path), Target::Scope(file));
+            }
+            SignatureKind::Import(target)
         }
         (_, Some((number, NodeKind::Number))) => {
             let declared = declared_type.map(|node| reader.type_read(node));

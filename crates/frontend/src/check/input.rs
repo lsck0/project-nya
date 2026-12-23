@@ -97,22 +97,44 @@ impl FunctionInput {
 /// its C symbol, R-057.
 pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
     let signature = queries::declaration_signature(db, declaration);
-    let scope = scope_path(db, declaration.file(db));
-    let name = match &signature.kind {
-        SignatureKind::Operator(operator) if name_text(db, operator.operator).is_empty() => {
-            format!("{}.(_)", type_symbol(db, operator.owner))
-        }
-        SignatureKind::Operator(operator) => {
-            format!("{}.(_ {} _)", type_symbol(db, operator.owner), name_text(db, operator.operator))
-        }
-        _ => declaration_name(db, declaration).to_owned(),
-    };
-    let Some(function) = signature.function() else { return format!("{scope}.{name}") };
+    let path = declaration_path(db, declaration);
+    let Some(function) = signature.function() else { return path };
     if let Implementation::CImport { symbol, .. } = &function.implementation {
         return name_text(db, *symbol).to_owned();
     }
     let parameters: Vec<String> = function.parameters.iter().map(|parameter| type_symbol(db, *parameter)).collect();
-    format!("{scope}.{name}({}) -> {}", parameters.join(", "), type_symbol(db, function.result))
+    format!("{path}({}) -> {}", parameters.join(", "), type_symbol(db, function.result))
+}
+
+/// A declaration's symbol up to its parameter types, `<scope path>.<name>`, an operator's signature alone read for the
+/// type its name holds.
+pub fn declaration_path(db: Db<'_>, declaration: Declaration) -> String {
+    let scope = scope_path(db, declaration.file(db));
+    let name = declaration_name(db, declaration);
+    if !name.is_empty() {
+        return format!("{scope}.{name}");
+    }
+    match &queries::declaration_signature(db, declaration).kind {
+        SignatureKind::Operator(operator) => {
+            let owner = type_symbol(db, operator.owner);
+            match name_text(db, operator.operator) {
+                "" => format!("{scope}.{owner}.(_)"),
+                symbol => format!("{scope}.{owner}.(_ {symbol} _)"),
+            }
+        }
+        _ => format!("{scope}."),
+    }
+}
+
+/// The text every use of a declaration holds: its name, an operator's symbol, or the `(` of a conversion.
+pub(crate) fn written_as(db: Db<'_>, declaration: Declaration) -> String {
+    match &queries::declaration_signature(db, declaration).kind {
+        SignatureKind::Operator(operator) => match name_text(db, operator.operator) {
+            "" => "(".to_owned(),
+            symbol => symbol.to_owned(),
+        },
+        _ => declaration_name(db, declaration).to_owned(),
+    }
 }
 
 /// The input of a function whose body checked clean and whose types have a size, `None` for any other declaration, one

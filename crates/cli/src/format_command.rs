@@ -38,7 +38,24 @@ const EXTENSIONS_LATER: &[(&str, &str)] = &[("ni", "P5"), ("nc", "P8"), ("ns", "
 
 /// The files to format, in path order, each once, by its canonical path, with the path that reached it first, which
 /// messages show and whose stem and extension count.
-type Sources = BTreeMap<PathBuf, PathBuf>;
+pub(crate) type Sources = BTreeMap<PathBuf, PathBuf>;
+
+/// What a file is by its path's extension.
+pub(crate) enum FileKind {
+    Source,
+    /// Of nya's, but not before its phase.
+    Later(&'static str),
+    Other,
+}
+
+pub(crate) fn file_kind(path: &Path) -> FileKind {
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+    match EXTENSIONS_LATER.iter().find(|(known, _)| *known == extension) {
+        Some((_, phase)) => FileKind::Later(phase),
+        None if extension == SOURCE_EXTENSION => FileKind::Source,
+        None => FileKind::Other,
+    }
+}
 
 /// What one file's job did.
 enum Formatted {
@@ -150,7 +167,7 @@ fn sources_find(platform: &Platform, paths: &[String], output: &Output<'_>) -> R
 /// Adds the source file at the canonical `path`, or each one under it in path order, and to `later` each file of a kind
 /// a later phase brings; `false` for a file of no kind of nya's. A walk enters no `out/`, no `vendor/`, no hidden entry
 /// and no symbolic link, though a path given names any of them.
-fn sources_walk(
+pub(crate) fn sources_walk(
     files: &dyn FileSystem,
     path: &Path,
     shown: &Path,
@@ -160,15 +177,14 @@ fn sources_walk(
     let entries = match files.read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
-            let extension = shown.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-            if let Some((_, phase)) = EXTENSIONS_LATER.iter().find(|(known, _)| *known == extension) {
-                later.push((shown.to_path_buf(), phase));
-                return Ok(true);
+            match file_kind(shown) {
+                FileKind::Source => {
+                    sources.entry(path.to_path_buf()).or_insert_with(|| shown.to_path_buf());
+                }
+                FileKind::Later(phase) => later.push((shown.to_path_buf(), phase)),
+                FileKind::Other => return Ok(false),
             }
-            if extension == SOURCE_EXTENSION {
-                sources.entry(path.to_path_buf()).or_insert_with(|| shown.to_path_buf());
-            }
-            return Ok(extension == SOURCE_EXTENSION);
+            return Ok(true);
         }
         Err(error) => return Err((shown.to_path_buf(), error)),
     };
@@ -344,6 +360,7 @@ impl Totals {
         Outcome {
             exit_code: self.exit_code,
             counts: vec![("errors", self.errors), ("warnings", self.warnings), ("changed", self.changed)],
+            database: None,
         }
     }
 }

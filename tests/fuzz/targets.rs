@@ -276,6 +276,22 @@ fn check_target_holds_over_every_prefix_of_hello() {
     }
 }
 
+#[test]
+fn query_target_holds_on_edge_inputs() {
+    for input in CHECK_INPUTS {
+        fuzz::targets::query(input);
+    }
+}
+
+#[test]
+fn query_target_holds_over_line_prefixes_of_hello() {
+    let hello = RealFileSystem::new().read(Path::new(HELLO_PATH)).expect("hello reads");
+    fuzz::targets::query(&hello);
+    for (end, _) in hello.iter().enumerate().filter(|(_, byte)| **byte == b'\n') {
+        fuzz::targets::query(&hello[..end]);
+    }
+}
+
 /// The `.nl` files under `directory`, sorted, leaving out a project's generated `out/`.
 fn nl_sources(files: &RealFileSystem, directory: &Path, found: &mut Vec<Vec<u8>>) {
     for path in files.read_dir(directory).unwrap_or_else(|error| panic!("{} lists: {error}", directory.display())) {

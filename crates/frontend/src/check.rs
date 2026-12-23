@@ -25,6 +25,7 @@ use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::{self, Intrinsic, Scalar};
 use crate::layout::{self, LayoutKind};
 use crate::loader::{self, Layout};
+use crate::query::Seen;
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 mod calls;
@@ -40,7 +41,8 @@ mod types;
 
 pub(crate) use dump::declaration_item;
 pub(crate) use input::function_input_build;
-pub use input::{AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, function_symbol};
+pub(crate) use input::written_as;
+pub use input::{AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, function_symbol};
 pub(crate) use names::names_unique_check;
 pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
@@ -117,6 +119,13 @@ pub fn declaration_kind(db: Db<'_>, declaration: Declaration) -> Option<Declarat
     let names = queries::scope_declarations(db, declaration.file(db));
     let found = names.named(declaration_name(db, declaration));
     found.map(|position| names.ordered(position)).find(|entry| entry.declaration == declaration).map(|entry| entry.kind)
+}
+
+/// The span of a declaration's name in its copy: an operator's or a conversion's is its whole name, `u8.(_ + _)`.
+pub(crate) fn declaration_name_span(db: Db<'_>, declaration: Declaration) -> Option<Span> {
+    let syntax = queries::signature_syntax(db, declaration)?;
+    let view = View::new(&syntax);
+    view.declaration().and_then(|node| view.slot(node, 0)).map(|name| view.span(name))
 }
 
 // ------------------------------------------------------------------------------------------------- language items
@@ -545,6 +554,7 @@ struct BodyChecker<'checker> {
     result: Type,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     path_ended: bool,
+    seen: Seen<'checker>,
     /// Each callee's index in `CheckedBody::callees`, by its declaration's index.
     callee_indices: BTreeMap<u32, u32>,
 }
@@ -585,6 +595,17 @@ pub(crate) fn frame_diagnostic(db: Db<'_>, declaration: Declaration, frame_bytes
 
 /// `body_check`'s body: the declaration's function body, when it has one, or a declared type's layout.
 pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
+    body_read(db, declaration, Seen::NOTHING)
+}
+
+/// The checker over a declaration for what `seen` records of it, its results dropped: the signature's spans are the
+/// body's too, since a signature copy lacks only the body at its end.
+pub(crate) fn declaration_read(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) {
+    signatures::signature_read(db, declaration, seen);
+    body_read(db, declaration, seen);
+}
+
+fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) -> CheckedBody {
     let signature = queries::declaration_signature(db, declaration);
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return type_body_build(db, declaration);
@@ -619,6 +640,7 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
         block_names: 0,
         result: function.result,
         path_ended: false,
+        seen,
         callee_indices: BTreeMap::new(),
     };
     let parameter_nodes = checker.view.slot(literal, 1).map(|list| checker.view.children(list)).unwrap_or_default();
@@ -684,7 +706,7 @@ impl BodyChecker<'_> {
     /// A type written in the body, its diagnostics the body's.
     fn type_read(&mut self, node: NodeIndex) -> Type {
         let view = View { tree: self.view.tree, source: self.view.source };
-        let (written, mut diagnostics) = signatures::type_read(self.db, self.file, view, node);
+        let (written, mut diagnostics) = signatures::type_read(self.db, self.file, view, node, self.seen);
         self.body.diagnostics.append(&mut diagnostics);
         written
     }
@@ -696,6 +718,7 @@ impl BodyChecker<'_> {
             return self.literal_check(node, expected);
         }
         let checked = self.value_check(node);
+        self.seen.typed(|| self.view.span(node), self.type_of(checked));
         self.path_ended |= self.type_of(checked).is_never(self.db);
         if let Some(expected) = expected {
             self.coerce(checked, node, expected);

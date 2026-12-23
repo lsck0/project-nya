@@ -1,0 +1,423 @@
+//! `nya fix [path]`, R-141: applies every certain edit of a program's diagnostics, never a suggested one, to all of
+//! its files or to none.
+//!
+//! The program is checked in rounds over the files held in memory. A round applies the edits of as many diagnostics
+//! as stand clear of each other, all of one diagnostic's or none, and the next round checks the result, until no
+//! certain edit is left; only then is anything written. A file whose syntax a round's edits break further goes back
+//! to its text before them and is edited no more, and so do all files of a round that breaks a program without errors,
+//! while the others go on. The toolchain's `std/` and the vendored packages are not the program's to edit, by whatever
+//! link they are reached, so their diagnostics are reported alone.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use frontend::diagnostic::{Applicability, Diagnostic, Edit, Severity};
+use frontend::loader::{self, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY};
+use harness::jobs::Executor;
+use harness::log::Level;
+use harness::sim::{FileSystem, Platform, Replacement, files_replace};
+
+use crate::commands::Invocation;
+use crate::format_command::{FileKind, file_kind};
+use crate::{
+    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Outcome, Output, STD_CHECKOUT, Target, file_report, outcomes_join,
+    program_diagnostics,
+};
+
+/// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
+/// edits halve each round, and one fix reveals the next a few times, not without end.
+const ROUNDS_MAX: usize = 64;
+
+pub(crate) fn fix(
+    invocation: &Invocation,
+    target: &Target,
+    platform: &Platform,
+    executor: &dyn Executor,
+    output: &Output<'_>,
+) -> Outcome {
+    let _span = harness::probe!("fix");
+    let (project, root) = match target {
+        Target::Nothing | Target::Directory => harness::not_supported("P5"),
+        Target::Missing => {
+            let path = invocation.positionals.first().map_or("", String::as_str);
+            output.error(&format!("nya fix: `{path}` does not exist"));
+            return Outcome::exit(EXIT_USAGE);
+        }
+        Target::File { project, root } => (project, root),
+    };
+    match file_kind(root) {
+        FileKind::Source => {}
+        FileKind::Later(phase) => {
+            output.error(&format!("nya fix: `{}`: not supported yet: {phase}", root.display()));
+            return Outcome::exit(EXIT_USAGE);
+        }
+        FileKind::Other => {
+            output.error(&format!("nya fix: `{}` is no `.{SOURCE_EXTENSION}` file", root.display()));
+            return Outcome::exit(EXIT_USAGE);
+        }
+    }
+    let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project: project.clone() };
+    let held = Arc::new(HeldFiles { files: platform.files.clone(), texts: Mutex::default() });
+    let checked = Platform { files: held.clone(), ..platform.clone() };
+    let check = || Round::check(&checked, executor, &layout, root);
+    let mut originals: BTreeMap<PathBuf, Original> = BTreeMap::new();
+    let mut round = check();
+    // The files whose edits made them worse.
+    let mut kept: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut rounds = 0;
+    loop {
+        let fixes = round.fixes(&layout, root, &held, &kept);
+        if fixes.is_empty() {
+            break;
+        }
+        assert!(rounds < ROUNDS_MAX, "the certain edits of `{}` never settle", root.display());
+        for fix in &fixes {
+            held.hold(&fix.path, fix.after.clone());
+        }
+        rounds += 1;
+        let next = check();
+        // Of the edited files alone, each dropped round keeps one more file from the next.
+        let mut worse: BTreeSet<PathBuf> = next.worse(&round).iter().map(|path| held.key(path)).collect();
+        worse.retain(|path| fixes.iter().any(|fix| fix.path == *path));
+        if !worse.is_empty() || (next.has_errors() && !round.has_errors()) {
+            harness::log!(Level::Error, "fix.round_dropped", rounds as u64, worse.len() as u64);
+            for fix in fixes {
+                held.hold(&fix.path, fix.before);
+                if worse.is_empty() || worse.contains(&fix.path) {
+                    kept.insert(fix.path);
+                }
+            }
+            continue;
+        }
+        for fix in fixes {
+            originals.entry(fix.path).or_insert(Original { text: fix.before, edits: 0 }).edits += fix.edits;
+        }
+        round = next;
+    }
+    harness::counter!("fix.rounds", rounds as u64);
+    let (replacements, edits) = replacements_find(originals, &held);
+    harness::counter!("fix.edits", edits);
+    if let Err(message) = replacements_write(platform.files.as_ref(), &replacements) {
+        output.error(&format!("nya fix: {message}"));
+        return Outcome {
+            counts: vec![("errors", 1), ("warnings", 0), ("changed", 0), ("edits", 0)],
+            ..Outcome::exit(EXIT_ENVIRONMENT)
+        };
+    }
+    let mut outcome = Outcome { counts: vec![("errors", 0), ("warnings", 0)], ..Outcome::exit(EXIT_SUCCESS) };
+    for (index, diagnostics) in round.diagnostics.iter().enumerate().filter(|(_, diagnostics)| !diagnostics.is_empty())
+    {
+        let database = &round.loaded.database;
+        outcome = outcomes_join(outcome, file_report(database, database.files()[index], diagnostics, output));
+    }
+    outcome.counts.extend([("changed", replacements.len() as u64), ("edits", edits)]);
+    outcome
+}
+
+/// An edited file's text before the run and the edits applied to it.
+struct Original {
+    text: Vec<u8>,
+    edits: u64,
+}
+
+/// The files to write, those whose text the run changed, and the edits that changed them.
+fn replacements_find(originals: BTreeMap<PathBuf, Original>, held: &HeldFiles) -> (Vec<Replacement>, u64) {
+    let mut edits = 0;
+    let mut replacements = Vec::new();
+    for (path, original) in originals {
+        let after = held.text(&path);
+        if after != original.text {
+            edits += original.edits;
+            replacements.push(Replacement { path, before: original.text, after });
+        }
+    }
+    (replacements, edits)
+}
+
+/// Writes every file or none, or says what failed and where the old text of a file stands that could not get it back.
+fn replacements_write(files: &dyn FileSystem, replacements: &[Replacement]) -> Result<(), String> {
+    files_replace(files, replacements).map_err(|failed| {
+        let mut message = format!("`{}` was not written: {}", failed.path.display(), failed.error);
+        if failed.unrestored.is_empty() {
+            message.push_str("; no file was written");
+        }
+        for old in &failed.unrestored {
+            let (path, beside) = (old.path.display(), old.beside.display());
+            message.push_str(&format!("; `{path}` could not be put back, and its old text is in `{beside}`"));
+        }
+        message
+    })
+}
+
+/// The program as one round checked it: each file's diagnostics, in the database's file order.
+struct Round {
+    loaded: Loaded,
+    diagnostics: Vec<Vec<Diagnostic>>,
+}
+
+/// One file's edits in a round.
+struct Fix {
+    path: PathBuf,
+    before: Vec<u8>,
+    after: Vec<u8>,
+    edits: u64,
+}
+
+impl Round {
+    fn check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Self {
+        let _span = harness::probe!("fix.round");
+        let loaded = loader::load(platform, executor, layout.clone(), root);
+        let diagnostics = loaded.database.files().iter().map(|&file| program_diagnostics(&loaded, file)).collect();
+        Self { loaded, diagnostics }
+    }
+
+    /// The round's edits by file, each real file once, however many paths name it, and none of a `kept` one. A file is
+    /// foreign by the path shown or by the one its links end at. Any `vendor/` counts, since a file named inside one
+    /// makes its own directory the project root.
+    fn fixes(&self, layout: &Layout, root: &Path, held: &HeldFiles, kept: &BTreeSet<PathBuf>) -> Vec<Fix> {
+        let database = &self.loaded.database;
+        let (std, named) = (held.key(&layout.std), held.key(root));
+        let foreign = |path: &Path| {
+            [&layout.std, &std].iter().any(|std| path.starts_with(std))
+                || path.iter().any(|part| part == VENDOR_DIRECTORY)
+        };
+        let mut seen = BTreeSet::new();
+        let mut fixes = Vec::new();
+        for (&file, diagnostics) in database.files().iter().zip(&self.diagnostics) {
+            let shown = database.path(file);
+            let edits = edits_select(diagnostics);
+            if edits.is_empty() {
+                continue;
+            }
+            let path = held.key(shown);
+            if path != named && (foreign(shown) || foreign(&path)) {
+                continue;
+            }
+            if kept.contains(&path) || !seen.insert(path.clone()) {
+                continue;
+            }
+            let before = database.text(file).bytes().to_vec();
+            let after = edits_apply(&before, &edits);
+            fixes.push(Fix { path, before, after, edits: edits.len() as u64 });
+        }
+        fixes
+    }
+
+    fn has_errors(&self) -> bool {
+        self.diagnostics.iter().flatten().any(is_error)
+    }
+
+    /// The files with more syntax errors than in `before`.
+    fn worse(&self, before: &Round) -> Vec<PathBuf> {
+        let faults = |round: &Round, path: &Path| {
+            let database = &round.loaded.database;
+            let file = database.file(path);
+            file.map_or(0, |file| database.file_diagnostics(file).iter().filter(|fault| is_error(fault)).count())
+        };
+        let database = &before.loaded.database;
+        let paths = database.files().iter().map(|&file| database.path(file));
+        paths.filter(|path| faults(self, path) > faults(before, path)).map(Path::to_path_buf).collect()
+    }
+}
+
+fn is_error(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Error
+}
+
+/// The certain edits of one round over a file's diagnostics, in position order. A diagnostic's certain edits are one
+/// fix, taken whole or not at all; one that touches a fix taken before it, by the position of its first edit, waits
+/// for the next round, since the text it was written for changes under it. Two edits touch when they share a byte or
+/// an end, so two insertions never meet at one place in an order nobody chose.
+fn edits_select(diagnostics: &[Diagnostic]) -> Vec<&Edit> {
+    let touch = |left: &Edit, right: &Edit| left.span.start <= right.span.end && right.span.start <= left.span.end;
+    let mut fixes: Vec<Vec<&Edit>> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let certain = diagnostic.edits.iter().filter(|edit| edit.applicability == Applicability::Certain);
+            let mut edits: Vec<&Edit> = certain.collect();
+            edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
+            edits
+        })
+        .filter(|edits| !edits.is_empty() && !edits.windows(2).any(|pair| pair[0].span.end > pair[1].span.start))
+        .collect();
+    fixes.sort_by_key(|edits| edits[0].span.start);
+    let mut taken: Vec<&Edit> = Vec::new();
+    for edits in fixes {
+        if !edits.iter().any(|edit| taken.iter().any(|earlier| touch(earlier, edit))) {
+            taken.extend(edits);
+        }
+    }
+    taken.sort_by_key(|edit| (edit.span.start, edit.span.end));
+    taken
+}
+
+/// The source with edits applied that lie in position order and apart.
+fn edits_apply(source: &[u8], edits: &[&Edit]) -> Vec<u8> {
+    let mut text = Vec::with_capacity(source.len());
+    let mut copied = 0;
+    for edit in edits {
+        text.extend_from_slice(&source[copied..edit.span.start as usize]);
+        text.extend_from_slice(edit.text.as_bytes());
+        copied = edit.span.end as usize;
+    }
+    text.extend_from_slice(&source[copied..]);
+    text
+}
+
+/// The files with every read kept, a failed one too, so all rounds check one state of the disk, and the edited ones
+/// held in memory. A load only reads, so nothing passes a write on.
+struct HeldFiles {
+    files: Arc<dyn FileSystem>,
+    texts: Mutex<BTreeMap<PathBuf, Result<Vec<u8>, ReadFault>>>,
+}
+
+/// A failed read's error, which `io::Error` does not copy.
+#[derive(Clone)]
+struct ReadFault {
+    kind: io::ErrorKind,
+    code: Option<i32>,
+    message: String,
+}
+
+impl From<io::Error> for ReadFault {
+    fn from(error: io::Error) -> Self {
+        Self { kind: error.kind(), code: error.raw_os_error(), message: error.to_string() }
+    }
+}
+
+impl From<ReadFault> for io::Error {
+    fn from(fault: ReadFault) -> Self {
+        fault.code.map_or_else(|| Self::new(fault.kind, fault.message), Self::from_raw_os_error)
+    }
+}
+
+impl HeldFiles {
+    /// The one path of a file that several may name through symbolic links.
+    fn key(&self, path: &Path) -> PathBuf {
+        self.files.canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    fn hold(&self, path: &Path, text: Vec<u8>) {
+        self.texts.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), Ok(text));
+    }
+
+    /// The text of an edited file, which is held.
+    fn text(&self, path: &Path) -> Vec<u8> {
+        let texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(Ok(text)) = texts.get(path) else { panic!("`{}` was edited and is not held", path.display()) };
+        text.clone()
+    }
+
+    fn refused(path: &Path) -> io::Error {
+        io::Error::new(io::ErrorKind::ReadOnlyFilesystem, format!("{}: a check writes no file", path.display()))
+    }
+}
+
+impl FileSystem for HeldFiles {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let key = self.key(path);
+        if let Some(held) = self.texts.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+            return held.clone().map_err(io::Error::from);
+        }
+        let read = self.files.read(path).map_err(ReadFault::from);
+        // Two paths of one file may be read at once, and the first to finish is the one all rounds see.
+        let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
+        texts.entry(key).or_insert(read).clone().map_err(io::Error::from)
+    }
+
+    fn write(&self, path: &Path, _bytes: &[u8]) -> io::Result<()> {
+        Err(Self::refused(path))
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.files.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.files.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        Err(Self::refused(path))
+    }
+
+    fn rename(&self, from: &Path, _to: &Path) -> io::Result<()> {
+        Err(Self::refused(from))
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.files.canonicalize(path)
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.files.is_symlink(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use frontend::diagnostic::{Code, FileId, Span};
+
+    use super::*;
+
+    fn diagnostic(edits: &[(Applicability, u32, u32, &str)]) -> Diagnostic {
+        let mut diagnostic = Diagnostic::error(Code::ImportUnresolved, "an error");
+        diagnostic.edits = edits
+            .iter()
+            .map(|&(applicability, start, end, text)| Edit {
+                applicability,
+                span: Span::new(FileId(0), start, end),
+                text: text.to_owned(),
+            })
+            .collect();
+        diagnostic
+    }
+
+    fn fixed(source: &str, diagnostics: &[Diagnostic]) -> String {
+        String::from_utf8(edits_apply(source.as_bytes(), &edits_select(diagnostics))).expect("the edits are text")
+    }
+
+    use Applicability::{Certain, Suggested};
+
+    #[test]
+    fn certain_edits_apply_in_position_order_and_suggested_ones_never() {
+        let diagnostics = [
+            diagnostic(&[(Certain, 6, 7, "G"), (Suggested, 3, 4, "D")]),
+            diagnostic(&[(Suggested, 0, 1, "A")]),
+            diagnostic(&[(Certain, 1, 2, "")]),
+        ];
+        assert_eq!(fixed("abcdefgh", &diagnostics), "acdefGh");
+    }
+
+    #[test]
+    fn a_fix_that_touches_an_earlier_one_waits_whole() {
+        let moved = diagnostic(&[(Certain, 0, 2, ""), (Certain, 6, 6, "ab")]);
+        let inside = diagnostic(&[(Certain, 1, 3, "x"), (Certain, 4, 5, "y")]);
+        let same_place = diagnostic(&[(Certain, 6, 6, "z")]);
+        let beside = diagnostic(&[(Certain, 2, 3, "c")]);
+        let clear = diagnostic(&[(Certain, 7, 8, "H")]);
+        let diagnostics = [same_place, inside, beside, clear, moved];
+        assert_eq!(fixed("abcdefgh", &diagnostics), "cdefabgH", "only the fix clear of the first is taken with it");
+    }
+
+    #[test]
+    fn edits_that_cancel_out_count_for_nothing() {
+        let files = harness::sim::SimulatedFileSystem::new(harness::sim::Seed(0), harness::sim::Faults::NONE);
+        let held = HeldFiles { files: Arc::new(files), texts: Mutex::default() };
+        let mut originals = BTreeMap::new();
+        for (path, text, edits) in [("/a.nl", "same", 2), ("/b.nl", "old", 3)] {
+            held.hold(Path::new(path), if path == "/a.nl" { b"same".to_vec() } else { b"new".to_vec() });
+            originals.insert(PathBuf::from(path), Original { text: text.as_bytes().to_vec(), edits });
+        }
+        let (replacements, edits) = replacements_find(originals, &held);
+        let paths: Vec<&Path> = replacements.iter().map(|replacement| replacement.path.as_path()).collect();
+        assert_eq!((paths, edits), (vec![Path::new("/b.nl")], 3));
+    }
+
+    #[test]
+    fn a_fix_that_overlaps_itself_is_not_applied() {
+        assert_eq!(fixed("abcd", &[diagnostic(&[(Certain, 0, 3, "x"), (Certain, 2, 4, "y")])]), "abcd");
+    }
+}

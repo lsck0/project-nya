@@ -24,6 +24,7 @@ use frontend::database::SourceText;
 use frontend::diagnostic::{Code, FileId};
 use frontend::format::{Refusal, format};
 use frontend::loader::{self, Layout};
+use frontend::query::names_dump;
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
@@ -830,6 +831,159 @@ fn fold_schedules() {
             }
         }
         Ok(())
+    });
+}
+
+/// Each name and type of every declaration under a schedule, one line each, or the crash.
+fn names_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let executor = SimulatedExecutor::new(schedule);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+        // Every declaration asked from the executor's jobs first, in the schedule's order, over one shared database.
+        let jobs: Vec<_> = loaded
+            .database
+            .files()
+            .iter()
+            .flat_map(|&file| loaded.database.file_summary(file).declarations.clone())
+            .map(|declaration| (loaded.database.clone(), declaration))
+            .collect();
+        let asked = map(
+            &executor,
+            jobs,
+            Arc::new(|(database, declaration): (frontend::database::Database, _)| {
+                database.declaration_names(declaration).names.len()
+            }),
+        );
+        assert!(asked.iter().all(Result::is_ok), "no job crashes");
+        names_dump(&loaded).into_iter().map(|(_, line)| line).collect()
+    }));
+    session.end();
+    outcome.map_err(|_| format!("the queries crashed under schedule {schedule:?}"))
+}
+
+/// What the checker resolved every name to is one answer under every schedule; under the standard faults the queries
+/// never crash, and a file that failed to read answers nothing.
+#[test]
+fn query_schedules() {
+    let reference_platform = std_write(Platform::simulated(Seed(0), Faults::NONE));
+    reference_platform.files.write(Path::new(ROOT_PATH), CHECK_SOURCE.as_bytes()).expect("the file system writes");
+    let reference = names_outcome(&reference_platform, Seed(0)).expect("the fault-free queries run");
+    assert!(reference.iter().any(|line| line.ends_with(" uses main.LIMIT")), "the constant's use: {reference:?}");
+    let test = SeededTest::new("simulation", "query_schedules", 100);
+    seeded_run(&test, |seed| {
+        if names_outcome(&reference_platform, seed)? != reference {
+            return Err(format!("the names differ under schedule {seed:?}"));
+        }
+        let faulted = std_write(Platform::simulated(seed, Faults::STANDARD));
+        faulted.files.write(Path::new(ROOT_PATH), CHECK_SOURCE.as_bytes()).expect("the file system writes");
+        names_outcome(&faulted, seed).map(drop)
+    });
+}
+
+/// The rate of the write faults `nya fix` meets, in writes and renames per thousand: a run over three files makes
+/// nine, so most runs meet one and some fail again while they undo.
+const FIX_WRITE_ERROR_PER_MILLE: u16 = 150;
+const FIX_FAULT_STREAM: u64 = 0x6669_7863;
+const FIX_FILES: [(&str, &str, &str); 3] = [
+    (
+        ROOT_PATH,
+        "const left := scope \"left\";\nconst right := scope \"right\";\n",
+        "scope main;\n\nconst left := scope \"left\";\nconst right := scope \"right\";\n",
+    ),
+    ("/project/left.nl", "const one := 1;\n", "scope left;\n\nconst one := 1;\n"),
+    ("/project/right.nl", "scope right;\n;\n;\n;\nconst two := 2;\n", "scope right;\n\n\n\nconst two := 2;\n"),
+];
+
+fn fix_command_run(platform: &Platform, seed: Seed) -> (u8, Vec<u8>, String) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    let arguments = ["fix", ROOT_PATH, "-compiler_seed", &seed.0.to_string()].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    (code, console.output(), String::from_utf8_lossy(&console.error()).into_owned())
+}
+
+/// `nya fix` over three files writes one result under every schedule; under failing writes and renames it writes all
+/// of them or none, and at a failed end each file's old text stands in place or under the name the message gives, with
+/// nothing else beside the files; under failing reads each file is whole, old or fixed.
+#[test]
+fn fix_command_schedules() {
+    let project = |platform: Platform| {
+        let platform = std_write(platform);
+        for (path, before, _) in FIX_FILES {
+            platform.files.write(Path::new(path), before.as_bytes()).expect("the simulated file system writes");
+        }
+        platform
+    };
+    let reference = fix_command_run(&project(Platform::simulated(Seed(0), Faults::NONE)), Seed(0));
+    assert_eq!((reference.0, reference.2.as_str()), (0, ""), "{}", String::from_utf8_lossy(&reference.1));
+    // Which files hold their fixed text; an error for one that holds neither text or for a file beside them other than
+    // the `kept` number.
+    let fixed = |platform: &Platform, kept: usize, seed: Seed| -> Result<Vec<bool>, String> {
+        let count = platform.files.read_dir(Path::new("/project")).map_err(|error| error.to_string())?.len();
+        if count != FIX_FILES.len() + kept {
+            return Err(format!("{count} files stand in /project, {kept} of them named, under {seed:?}"));
+        }
+        let mut fixed = Vec::new();
+        for (path, before, after) in FIX_FILES {
+            // A read that a fault fails is asked again.
+            let text = (0..64).find_map(|_| platform.files.read(Path::new(path)).ok()).unwrap_or_default();
+            if text != before.as_bytes() && text != after.as_bytes() {
+                return Err(format!("{path} holds neither its old text nor its fixed one under {seed:?}"));
+            }
+            fixed.push(text == after.as_bytes());
+        }
+        Ok(fixed)
+    };
+    // Every file is fixed after exit 0; after a failure each has its old text in place or in the file the message
+    // names.
+    let all_or_named = |platform: &Platform, code: u8, error: &str, seed: Seed| -> Result<(), String> {
+        let old = FIX_FILES.map(|(path, _, _)| {
+            let (_, rest) = error.split_once(&format!("`{path}` could not be put back, and its old text is in `"))?;
+            rest.split_once('`').map(|(old, _)| PathBuf::from(old))
+        });
+        let fixed = fixed(platform, old.iter().flatten().count(), seed)?;
+        for (((path, before, _), old), fixed) in FIX_FILES.iter().zip(&old).zip(fixed) {
+            if fixed != (code == 0 || old.is_some()) {
+                return Err(format!("{path} is fixed {fixed} after exit {code} under {seed:?}: {error}"));
+            }
+            if let Some(old) = old
+                && platform.files.read(old).ok().as_deref() != Some(before.as_bytes())
+            {
+                return Err(format!("the old text of {path} is not in {} under {seed:?}", old.display()));
+            }
+        }
+        Ok(())
+    };
+    let test = SeededTest::new("simulation", "fix_command_schedules", 100);
+    seeded_run(&test, |seed| {
+        let platform = project(Platform::simulated(seed, Faults::NONE));
+        if fix_command_run(&platform, seed) != reference || fixed(&platform, 0, seed)? != [true; 3] {
+            return Err(format!("the command's result differs under schedule {seed:?}"));
+        }
+        let healthy = project(Platform::simulated(seed, Faults::NONE));
+        let faulted_files = Arc::new(WriteFaultedFiles {
+            files: healthy.files.clone(),
+            random: Mutex::new(Random::from_seed(seed.stream(FIX_FAULT_STREAM))),
+            per_mille: FIX_WRITE_ERROR_PER_MILLE,
+            failed: Mutex::new(None),
+        });
+        let faulted = Platform { files: faulted_files.clone(), ..healthy.clone() };
+        let (code, _, error) = fix_command_run(&faulted, seed);
+        let write_failed = faulted_files.failed.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        if code != if write_failed { 3 } else { 0 } {
+            return Err(format!("exit {code} with a failed write {write_failed} under {seed:?}: {error}"));
+        }
+        all_or_named(&healthy, code, &error, seed)?;
+        let unread = project(Platform::simulated(seed, Faults::STANDARD));
+        let (code, _, error) = fix_command_run(&unread, seed);
+        match code {
+            0 | 3 => all_or_named(&unread, code, &error, seed),
+            1 => fixed(&unread, 0, seed).map(drop),
+            _ => Err(format!("exit {code} under failing reads of {seed:?}: {error}")),
+        }
     });
 }
 

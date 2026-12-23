@@ -108,7 +108,7 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Di
     }
 }
 
-/// A file of the load and the round that added it, 0 for the root.
+/// A file of the load and the round that added it, 0 for a root.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct LoadedFile {
     pub file: SourceFile,
@@ -138,26 +138,88 @@ impl Loaded {
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         diagnostics
     }
+
+    /// The files that imports reach from a file directly in the project root, that file among them: a program whose
+    /// imports all resolve from there.
+    fn files_rooted(&self) -> BTreeSet<&Path> {
+        let database = &self.database;
+        let layout = database.layout();
+        let mut pending: Vec<SourceFile> = database.files().to_vec();
+        pending.retain(|&file| database.path(file).parent() == Some(layout.project.as_path()));
+        let mut rooted: BTreeSet<&Path> = pending.iter().map(|&file| database.path(file)).collect();
+        while let Some(file) = pending.pop() {
+            let summary = database.file_summary(file);
+            for import in &summary.imports {
+                let resolved = import_resolve(layout, summary.import_path(import)).ok();
+                if let Some(imported) = resolved.and_then(|path| database.file(&path))
+                    && rooted.insert(database.path(imported))
+                {
+                    pending.push(imported);
+                }
+            }
+        }
+        rooted
+    }
+
+    /// Each import that names one file from the project root and another from its importer's directory, the root of
+    /// that file alone, as a diagnostic in its importing file. One of `files_rooted` means the first.
+    pub fn imports_ambiguous(&self, files: &dyn FileSystem) -> Vec<(SourceFile, Diagnostic)> {
+        let database = &self.database;
+        let layout = database.layout();
+        let rooted = self.files_rooted();
+        let mut found = Vec::new();
+        for &file in database.files().iter().filter(|&&file| !rooted.contains(database.path(file))) {
+            let Some(directory) = database.path(file).parent() else { continue };
+            let beside = Layout { project: directory.to_path_buf(), ..layout.clone() };
+            let summary = database.file_summary(file);
+            for import in &summary.imports {
+                let text = summary.import_path(import);
+                let (Ok(taken), Ok(other)) = (import_resolve(layout, text), import_resolve(&beside, text)) else {
+                    continue;
+                };
+                let differ = match (files.canonicalize(&taken), files.canonicalize(&other)) {
+                    (Ok(taken), Ok(other)) => taken != other,
+                    _ => false,
+                };
+                if differ {
+                    let (taken, other) = (taken.display(), other.display());
+                    let diagnostic = Diagnostic::error(
+                        Code::ImportUnresolved,
+                        format!("`{text}` names two files: `{taken}` and `{other}`"),
+                    )
+                    .with_primary(Span::new(FileId(0), import.span[0], import.span[1]), "imported here")
+                    .with_note("the first is from the project root, the second from this file's directory");
+                    found.push((file, diagnostic));
+                }
+            }
+        }
+        found
+    }
 }
 
 /// The first import that named a pending file: its importing file, the import and its text.
 type Importer = (SourceFile, Import, String);
 
-/// Loads the program of `root` and the prelude, `std/core.nl`, R-258: the fixpoint of COMPILER_SPEC, Packages and the
-/// loader. A prelude that does not exist loads nothing, nor one that vanishes before its read, and a name it would
-/// declare is the checker's to miss. An imported file whose read finds nothing is the import's diagnostic, `N0007`,
-/// unless a directory stands there, P5's; any other failed read is the file's own diagnostic, carrying its OS error,
-/// R-380. A job that crashed ends the load once its round's other jobs finished, through the crash funnel, which keeps
-/// the job's own panic.
+/// Loads the program of one root file, `load_roots` with that file alone.
 pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: &Path) -> Loaded {
+    load_roots(platform, executor, layout, &[root.to_path_buf()])
+}
+
+/// Loads the program of `roots`, which no import names, and the prelude, `std/core.nl`, R-258: the fixpoint of
+/// COMPILER_SPEC, Packages and the loader. A prelude that does not exist loads nothing, nor one that vanishes before
+/// its read, and a name it would declare is the checker's to miss. An imported file whose read finds nothing is the
+/// import's diagnostic, `N0007`, unless a directory stands there, P5's; any other failed read is the file's own
+/// diagnostic, carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished,
+/// through the crash funnel, which keeps the job's own panic.
+pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, roots: &[PathBuf]) -> Loaded {
     let _span = harness::probe!("load");
     let prelude = layout.std.join(crate::check::PRELUDE_FILE);
     let mut database = Database::new(layout, executor.thread_count());
     let mut files = Vec::new();
     let mut import_diagnostics = Vec::new();
-    let mut known: BTreeSet<PathBuf> = BTreeSet::from([root.to_path_buf()]);
+    let mut known: BTreeSet<PathBuf> = roots.iter().cloned().collect();
     let mut refused: BTreeSet<String> = BTreeSet::new();
-    let mut pending: BTreeMap<PathBuf, Option<Importer>> = BTreeMap::from([(root.to_path_buf(), None)]);
+    let mut pending: BTreeMap<PathBuf, Option<Importer>> = roots.iter().map(|root| (root.clone(), None)).collect();
     if platform.files.exists(&prelude) && known.insert(prelude.clone()) {
         pending.insert(prelude.clone(), None);
     }

@@ -67,6 +67,18 @@ log = ["check.input", "lower.function"]
 counters = ["check.expressions", "check.layouts", "check.inputs", "check.declarations", "check.cache_hits", "check.functions_lowered", "lower.expressions"]
 dump = "check"
 
+[stage.query]
+sources = ["crates/frontend/src/query.rs"]
+bench = "compile_frontend::query"
+gate = "compile_frontend::query"
+instructions = 18822185
+fuzz = "query"
+tests = { unit = "crates/frontend/src/query.rs", property = "tests/properties.rs::query_references_are_the_calls_a_program_was_written_with", simulation = "tests/simulation/main.rs::query_schedules" }
+probes = ["declaration_names", "query.target", "query.type", "query.definition", "query.references", "query.symbols", "query.symbol_find"]
+log = ["query.references", "query.symbols"]
+counters = ["query.names", "query.types", "query.searched"]
+dump = "names"
+
 [stage.harness]
 infrastructure = true
 sources = ["crates/harness/src/**"]
@@ -105,7 +117,7 @@ tests = ["tests/fuzz/main.rs"]
 [component.cli]                 # Line budgets: CLI and driver
 lines = 4500
 paths = ["crates/cli/src/lib.rs", "crates/cli/src/main.rs", "crates/cli/src/commands.rs", "crates/cli/src/queries.rs",
-         "crates/cli/src/format_command.rs", "crates/cli/src/bin/**"]
+         "crates/cli/src/format_command.rs", "crates/cli/src/fix_command.rs", "crates/cli/src/bin/**"]
 [component.harness]             # Line budgets: harness
 lines = 4000
 paths = ["crates/harness/src/**"]
@@ -135,7 +147,8 @@ paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/constant.rs", 
          "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
 lines = 3500
-paths = ["crates/frontend/src/database.rs", "crates/frontend/src/schedule.rs", "crates/frontend/src/cache.rs"]
+paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",
+         "crates/frontend/src/cache.rs"]
 [component.diagnostics]         # Line budgets: diagnostics
 lines = 3000
 paths = ["crates/frontend/src/diagnostic.rs"]

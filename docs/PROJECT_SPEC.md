@@ -160,6 +160,7 @@ crates/
     build_loop.rs           build.nl and its message loop, R-260
     diagnostic.rs           diagnostics and the own renderer over a per-file line index, R-140
     database.rs             salsa inputs and queries
+    query.rs                the answers of nya query and the server alike: what a name means, its type, uses, R-340
     schedule.rs             the project-owned scheduler: the edited files' queries, a changed summary's dependants
     cache.rs                out/cache/: raw-array files, mapped, xxh3-checked, written by rename, R-017
     format.rs               nya format, R-004
@@ -190,6 +191,7 @@ crates/
                             `cli::language_server`, `nya lsp`'s entry over an `lsp_server::Connection`, R-005
     main.rs                 the nya CLI, R-001
     commands.rs             every command and Jai-style flag once: parsing, help and completions, R-001, R-178
+    fix_command.rs          nya fix: rounds of certain edits over files held in memory, all written or none, R-141
     format_command.rs       nya format's files: the walk, in place, +check and standard input, R-004
     queries.rs              the query table behind nya query, nya eval, nya doc and nya mcp, R-340, R-351
     runner.rs               the runner per target: qemu-user, qemu-system, Wine, adb, a headless browser, R-287
@@ -6378,3 +6380,58 @@ confirmed it. Requirement ids point to where the rule lives now.
   type would have to carry where its value came from). Still to change on their branches from `@secret`, each gate test
   rehashed there: `tests/backend/debug_adapter.rs` and `tests/frontend/meta.rs` of `wip/p10-gate-assembly`, and
   `std/environment.nl`, `std/cli.nl` and `std/crypto/` of `wip/std-file`, `wip/std-lexer-cli` and `wip/std-test-crypto`.
+- 2026-12-23, `nya fix`, decided by the agent, under the principles of R-141 (an edit is `certain` where the fix is
+  certain), R-380 and Failure modes (a run that fails leaves the files as they were):
+  - The program is checked in rounds over the files held in memory, each read once, a read that failed kept as its
+    error. A diagnostic's certain edits are one fix, taken whole or not at all. In position order, a fix that touches
+    one taken before it, sharing a byte or an end, waits for the next round, which checks the text the round made. The
+    run ends when no certain edit is left; 64 rounds without an end, the dropped ones counted, are a fault of the
+    compiler's, exit 4.
+  - An edited file with more syntax errors after a round than before goes back to its text before the round and is
+    edited no more, the other files going on; so do all files of a round that gives a program without errors one. So
+    no edit breaks a program that checks, and no file's edit costs another file its own.
+  - The files are those the program reaches, but for the toolchain's `std/` and any under a `vendor/`, which are not
+    the project's to edit, unless the command names such a file itself; a file counts by the path that reaches it and
+    by the one its symbolic links end at. `nya fix` without a path and over a directory is P5's, as `nya check`'s is.
+    A named file that is no `.nl` is exit 2 and left alone, a `.ni` or `.nc` naming its phase, as `nya format`'s is.
+  - Everything is written or nothing: each new text and each old one stands beside its file before the first rename, and
+    a failed rename is undone by renames. Each file is compared with the text the run read right before its rename, and
+    one that changed on disk since stops the write and stays. Each is exit 3, naming the file. A file is given its old
+    text back only when it reads and holds what the run wrote. One that does not read then, that someone saved after its
+    rename or whose rename back fails is named with the path of its old text, which stays beside it, so no failed read,
+    write or rename loses a text. A rename that reports an error may have taken effect, so what stands at its path
+    decides whether it is undone. Nothing is synced to the disk, so a power loss may lose what the system had not
+    written yet.
+  - The diagnostics left are reported over the fixed text, exit 1 with an error among them, else 0, the summary
+    counting `changed` files and the `edits` that changed them.
+  Rejected: applying the first of two overlapping edits and dropping the other (the second may still be needed),
+  applying both in a stated order (each was written for a text the other changes), and writing file by file (a full disk
+  leaves a rename done in half its files).
+- 2026-12-23, `nya query`'s `type`, `definition`, `references` and `symbols`, decided by the agent, under the principles
+  of R-340, R-336, R-351 and COMPILER_SPEC, LSP and the tool surface (one table, one set of queries behind every
+  surface):
+  - `crates/frontend/src/query.rs` holds the answers and their JSON, since `nya query` and `crates/lsp` both reach it;
+    `crates/cli/src/queries.rs` holds the table. `declaration_names` is the one new database query: the checker run over
+    a declaration while it records what each name means and each expression's type, so `nya check` keeps none of it.
+  - An answer is one `query` event, `kind` and `answer`: `type` gives `{type, span, overload}`, the function that a
+    call, an operator or a conversion chose or `null`, a function's own name giving the function and its result;
+    a parameter's name inside a function type has its type alone, since nothing can use it;
+    `definition` `{symbol, name, span}`, `symbol` `null` for a local;
+    `references` `{symbol, declarations, uses}`; `symbols` `{pattern, symbols}`, each `{symbol, kind, span}`. Nothing at
+    a place is `null`, exit 0, with a line on standard error. `short` and `human` write one `file:line:column: ...` line
+    for each place.
+  - `-at` takes R-336's 1-based line and byte column. Its program is what `nya check` loads for its file. `references`
+    and `symbols` name no file: their program is every source file under the current directory, found as `nya format`
+    finds them, the directory being the project root; one with a `build.nl` is P5's.
+  - `references` takes a stable symbol, R-025, whole; a struct's field is `<type>.<field>` and a file's scope its path. A
+    symbol nothing has is exit 2. `symbols` finds the declarations whose scope path and name hold the pattern as it is
+    written, a function's parameter types being no part of it, so a type's name finds the type.
+  - A file that did not read or parse is reported and makes the run exit 1; the other files answer still. So does, in
+    `references` and `symbols`, an import that names no file from the current directory, since the uses behind it are
+    missing from the answer, and one that names another existing file from its importer's directory, `N0007` too and
+    with no answer, which could take one for the other; a file reached by imports from a source file directly in the
+    current directory is that program's, which `nya check` resolves from there alone, and is not asked. A checker's
+    error is `nya check`'s to report and changes no answer's exit.
+  Rejected: a pattern language in `symbols` (R-340 names none), matching whole symbols (every function over a type would
+  match the type's name), and answers from a tree with syntax errors (a cold run has no last good tree, R-340's
+  `stale`).

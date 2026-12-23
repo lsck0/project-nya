@@ -5,6 +5,7 @@ use super::names::{Found, member_find, name_find};
 use super::{BodyChecker, Expression, FunctionSignature, Implementation};
 use crate::database::{self as queries, Declaration, DeclarationKind};
 use crate::diagnostic::{Code, Span};
+use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// What a callee names: functions to choose among, or nothing to say.
@@ -81,6 +82,7 @@ impl BodyChecker<'_> {
         }
         let span = self.callee_span(callee);
         if let [(declaration, function)] = signatures.as_slice() {
+            self.seen.uses(span, Target::Declaration(*declaration));
             if function.parameters.len() != arguments.len() {
                 let message =
                     format!("this function takes {} arguments, given {}", function.parameters.len(), arguments.len());
@@ -147,6 +149,7 @@ impl BodyChecker<'_> {
         let (chosen, more) = (fitting.next(), fitting.count());
         match (chosen, more) {
             (Some((declaration, function)), 0) => {
+                self.seen.uses(span, Target::Declaration(*declaration));
                 let checked: Vec<u32> = arguments
                     .iter()
                     .zip(&values)

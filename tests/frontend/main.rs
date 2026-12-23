@@ -16,6 +16,7 @@ mod lines;
 mod loader;
 mod meta;
 mod precedence;
+mod query;
 mod resolve;
 mod schedule;
 #[path = "../session.rs"]
