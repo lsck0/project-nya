@@ -204,7 +204,7 @@ const job := scope "std/job"(.{ workers_max = 32 });
 scope physics;
 
 @c_layout
-pub const Body := struct { position: f32[3]; velocity: f32[3]; };
+pub const Body := struct { position: f32[3] = .{ 0.0, 0.0, 0.0 }; velocity: f32[3] = .{ 0.0, 0.0, 0.0 }; };
 @c_import(.{ library = "physics", symbol = "physics_step" })
 pub const step: fn(body: *mut Body, seconds: f32);
 ```
@@ -253,13 +253,14 @@ pub const step: fn(body: *mut Body, seconds: f32);
       an error naming it, whether or not an import reaches it, R-024, and `nya check` reports the same.
 - [ ] ~~**R-020** A module is a directory.~~ Replaced 2026-12-18 by R-026: a module is a file.
 - [ ] **R-086** A `.ni` file, a nya interface, holds declarations with a type and no value, the declaration form of
-      R-210 and R-256, `const name: Type;`, and opens with its scope line, R-238. A `.ni` exists only where no `.nl`
-      stands beside it: an interface to foreign code, as `nya bind` writes it, R-227, functions with `@c_import`,
-      structs with `@c_layout`, constants and enums; and the interface of a library shipped as a binary and of the SDK,
-      which `nya` generates. A hand-written `.ni` beside an `.nl` is a compile error: what a file provides is read from
-      the file, R-256. Hand written imports need no `.ni`: they stand in any file, R-057. A `.ni` holds no code, so
-      nothing in it runs at compile time, R-077. An import's path names the stem, R-026, so `scope "vendor/c/physics"`
-      reads the one file of `physics.nl` or `physics.ni` there, unique since a `.ni` never stands beside its `.nl`.
+      R-210 and R-256, `const name: Type;`, but for the default of a struct's field, a literal, R-304, and opens with
+      its scope line, R-238. A `.ni` exists only where no `.nl` stands beside it: an interface to foreign code, as `nya
+      bind` writes it, R-227, functions with `@c_import`, structs with `@c_layout`, constants and enums; and the
+      interface of a library shipped as a binary and of the SDK, which `nya` generates. A hand-written `.ni` beside an
+      `.nl` is a compile error: what a file provides is read from the file, R-256. Hand written imports need no `.ni`:
+      they stand in any file, R-057. A `.ni` holds no code, so nothing in it runs at compile time, R-077. An import's
+      path names the stem, R-026, so `scope "vendor/c/physics"` reads the one file of `physics.nl` or `physics.ni`
+      there, unique since a `.ni` never stands beside its `.nl`.
 
 ### Imports and the prelude
 
@@ -2526,7 +2527,7 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       `iter.map(Shape.circle)` need no wrapper; a variant without payload stays a constant. An attachment named like a
       variant is an error, as one named like a field is, R-185.
 - [ ] **R-049** A struct literal names every field that has no default. Adding a field without a default breaks every
-      literal that builds the struct.
+      literal that builds the struct. The fields of a bound C struct have zeros as defaults, R-304.
 - [ ] **R-105** `file.embed(path)` returns a file's bytes as a compile time `Slice(*u8)`, the path relative to the
       calling file, and the file becomes an input of that constant. It is `std/file`'s, a bodiless intrinsic, reached
       through `const file := scope "std/file";`, and the one `std/file` function compile time code may reach, R-077. The
@@ -3766,7 +3767,13 @@ pub const version_get := fn() -> Version {
       `std/core`, beside `c_fn`, R-201, whose width and signedness are the target's: `c_long` is 32-bit on Windows,
       `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a fixed `s64` or `u8`. An object-like
       macro binds as a constant when clang evaluates it; a function-like macro is not bound, and the binder reports each
-      one it skipped as a `warning` diagnostic on standard error, R-336.
+      one it skipped as a `warning` diagnostic on standard error, R-336. Each field of a struct it writes has its zero
+      as its default, so `.{ target_unit_meters = 1.0 }` builds a struct of sixty fields as C's designated initializers
+      do, and `.{}` is C's `= {0}`, R-117. The default is a literal: `0` for an integer or a bit-field, `0.0`, `false`,
+      `.none` for an optional pointer, the name an enum gives zero, and `.{}` for a struct and for an array of any
+      length, R-280. A field whose zero has no such literal has no default, so a literal names it, R-049: a `@c_union`,
+      an enum that names no zero, and a struct or an array that holds one of these; `meta.zero(T)` gives such a struct
+      whole, R-117. The fields of a `@c_union` have no defaults.
 
 ### Library configuration and privacy
 

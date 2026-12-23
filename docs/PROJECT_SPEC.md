@@ -6532,3 +6532,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   overflow alone, not an index or a division), a clause that reaches C let through (nobody can say that it does not
   fault), and a mask of written bytes kept in `release` for this alone (a reader that forgets a field is a bug its tests
   find).
+- 2026-12-23, zero defaults in bound C structs, decided by the designer: each field of a struct `nya bind` writes has
+  its zero as its default. R-304, R-049, R-086, P8. Reverses the binding without defaults, under which R-049 made every
+  literal name every field of a C struct, SDL's padding fields among them, and R-086's rule that a `.ni` states no
+  value, for a field's default alone. The price: a forgotten field of a C struct is no error, as in C. Taken with it by
+  the agent, under R-086's "holds no code": the default is a literal, so a union and an enum that names no zero have
+  none and `meta.zero(T)` stays the way for the structs that hold them. No golden case changes, since those of `nya
+  bind` compare the files' names, and no frozen hash; new, for the change that lands the binder:
+  `s22_r304_bound_struct_fields_default_to_zero` and `s22_r304_bound_union_field_has_no_default_error`. Rejected: no
+  defaults, `meta.zero(T)` and one assignment per field being the way (most of the length of a program that calls SDL's
+  GPU API).
