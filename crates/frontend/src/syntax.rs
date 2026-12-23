@@ -2837,14 +2837,13 @@ impl Parser<'_> {
     }
 
     /// The items of a `.{ }`. A `..base` beside a named field is no item: a struct names its fields, R-118, and takes
-    /// none from another value.
+    /// none from another value. A `..` alone is a pattern's rest, R-212.
     fn literal_items(&mut self) -> u32 {
         let list = self.list(NodeKind::ItemList, TokenKind::BraceClose, Item::Initializer).0;
-        let spread = self
-            .tree
-            .children(NodeIndex(list))
-            .map(|item| self.tree.byte_range(item))
-            .find(|range| self.source.get(range.start as usize..).is_some_and(|text| text.starts_with(b"..")));
+        let spread = self.tree.children(NodeIndex(list)).map(|item| self.tree.byte_range(item)).find(|range| {
+            let text = self.source.get(range.start as usize..range.end as usize).unwrap_or_default();
+            text.starts_with(b"..") && text != b".."
+        });
         if let Some(range) = spread
             && self.tree.children(NodeIndex(list)).any(|item| self.tree.is_assignment(item, self.source))
         {

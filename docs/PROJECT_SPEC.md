@@ -6362,7 +6362,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   with `N0003`, whose help names a copy into a `let mut`. Without a named field `..3` stays an ordinary item, the ranges
   of `.{ ..3, ..count }`, and the checker judges it by the literal's type: `.{ health, ..base }`, whose bare name the
   parser cannot tell from a list's item, R-102, is the checker's to refuse where a struct is expected, with the same
-  help.
+  help. A `..` alone is a pattern's rest, R-212, `case .{ x = 3, .. }`, so the parser takes it, and one in a literal that
+  is no pattern, `.{ health = 3, .. }`, is the checker's to refuse too.
 - 2026-12-23, four file kinds, decided by the designer: `.nl` for the nya language, `.ni` for nya interface, `.nc` for
   nya configuration and `.ns` for nya serialization. `.nc` is expressive and hot reloadable, with fields that refer to
   other fields, a small Lua without Lua, and may load slower; `.ns` is the fast format, nyangine's `.nya` under a new

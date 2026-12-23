@@ -736,7 +736,10 @@ impl GrammarTree {
                     Some(format!("the `:` before {at} is part of the operator, R-257"))
                 }
                 "struct_literal" | "typed_literal" => {
-                    let is_spread = |child: usize| self.text(child, source).starts_with(b"..");
+                    let is_spread = |child: usize| {
+                        let text = self.text(child, source);
+                        text.starts_with(b"..") && text != b".."
+                    };
                     let names_field = self.children(index).any(|child| self.name(child) == "field_initializer");
                     (names_field && self.children(index).any(is_spread))
                         .then(|| format!("the struct literal at {at} takes another value's fields, R-118"))

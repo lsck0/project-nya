@@ -1288,6 +1288,17 @@ fn parse_refuses_another_value_s_fields_in_a_struct_literal() {
     }
     let ranges = b"scope main;\nconst f := fn() { let ends: RangeTo(u64)[2] = .{ ..3, ..count }; };\n";
     assert!(parse(ranges, FileId(0), "main").diagnostics.is_empty(), "positional items are ranges, R-278");
+    for pattern in [".{ x = 3, .. }", ".{ x = 3, .., }", ".{ .., x = 3 }", ".{ .. }", ".some(.{ x = 3, .. })"] {
+        for statement in [format!("switch p {{ case {pattern} {{ }} }}"), format!("if let {pattern} := p {{ }}")] {
+            let source = format!("scope main;\nconst f := fn(p: Point) {{ {statement} }};\n");
+            let tree = parse(source.as_bytes(), FileId(0), "main");
+            assert!(
+                tree.diagnostics.is_empty(),
+                "`..` alone is a pattern's rest, R-212: {source}: {:?}",
+                tree.diagnostics
+            );
+        }
+    }
 }
 
 #[test]
