@@ -5,5 +5,5 @@ const Point := struct {
 };
 
 const sum := fn(left: Point, right: Point) -> Point {
-    return left + right;
+    return left <+> right;
 };

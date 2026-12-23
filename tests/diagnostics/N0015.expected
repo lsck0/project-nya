@@ -1,7 +1,7 @@
-error[N0015]: no operator `+` takes `Point` and `Point`
+error[N0015]: no scope declares an infix operator `<+>`
  --> /project/tests/diagnostics/N0015.nl:8:17
   |
-8 |     return left + right;
-  |                 ^ this operator
+8 |     return left <+> right;
+  |                 ^^^ this operator
 
 check: errors 1
