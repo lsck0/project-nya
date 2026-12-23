@@ -8093,3 +8093,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   `jobs::map`. Both compare the files in the same order as before. Only the schedule of the frozen test changed: every
   file and comparison stays, so it is rehashed. At most 16 checks run at once, and no more than the process has cores,
   since one holds up to some 350 MB and the gate's `fence` 16 GB. Rejected: a sample of the files.
+- 2026-12-23, what the gate reads of the shaders' tools and of third-party headers, decided by the agent under the
+  principle that a gate checks what it runs with: the steps keep the devenv's `NYA_C_LIBRARY_HEADERS`, `NYA_SDL3` and
+  `NYA_VULKAN_*`, which the build and the device tests read. SPIRV-Tools, SPIRV-Cross, SDL, the Vulkan loader, Mesa and
+  the validation layers print no version, or not their release's, so `[tools]` is held against the version in the nix
+  store path of the file the tests use. The markers search leaves out `tests/bind/<library>/`, the headers `nya bind`
+  is tested on, which stay as their authors wrote them. Rejected: editing the headers (they would no longer be what
+  their `SOURCE` names), and leaving the six out of `[tools]` (a changed driver would change what the tests compare).

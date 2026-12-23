@@ -62,6 +62,12 @@ const SANITIZER_OPTIONS_SUFFIX: &str = "SAN_OPTIONS";
 /// reads.
 const VARIABLES_KEPT: &[&str] = &[
     "NYA_FUZZ_TOOLCHAIN",
+    "NYA_C_LIBRARY_HEADERS",
+    "NYA_SDL3",
+    "NYA_VULKAN_DRIVER",
+    "NYA_VULKAN_HEADERS",
+    "NYA_VULKAN_LAYERS",
+    "NYA_VULKAN_LOADER",
     FENCED_VARIABLE,
     DEVENV_ENTERED_VARIABLE,
     "CARGO_HOME",
@@ -78,6 +84,9 @@ pub const SHUTTLE_FLAGS: &str = "--cfg shuttle";
 pub const TOGETHER_LIMIT: &str = "20m";
 pub const ALONE_LIMIT: &str = "2h";
 const MARKER_ROOTS: &[&str] = &["crates", "tests", "xtask", "std"];
+/// The headers of the libraries `nya bind` is tested on, each beside its `SOURCE`: kept as their authors wrote them, so
+/// the markers in them are not the project's.
+const THIRD_PARTY_GLOB: &str = "!tests/bind/*/**";
 /// The markers no source may hold, spelled here so that the search does not find its own words.
 const MARKERS: [&str; 4] = [concat!("TO", "DO"), concat!("FIX", "ME"), concat!("XX", "X"), concat!("HA", "CK")];
 const TEMPORARY: &str = concat!("temporary", "(");
@@ -85,7 +94,8 @@ const IGNORED: &str = concat!("#[", "ignore");
 const MARKER_PATTERN: &str = r"\b(TO[D]O|FIX[M]E|XX[X]|HA[C]K)\b|\btemporary\([^)]*\)|#\[[i]gnore";
 const NOT_SUPPORTED_PATTERN: &str = r#"not_supported\("(P\d+[ab]?)"\)"#;
 
-/// How the version `[tools]` pins is read: the first word after `before` in what the command prints.
+/// How the version `[tools]` pins is read: what stands after `before` in what the command prints, up to a space or a `/`,
+/// so that a path of the nix store, whose directory holds its package's version, is read like a printed one.
 struct ToolProbe {
     name: &'static str,
     /// The variable whose directory holds the program, for a tool the build never takes from `PATH`.
@@ -112,6 +122,39 @@ const TOOL_PROBES: &[ToolProbe] = &[
         before: "",
     },
     ToolProbe { name: "neovim", prefix: None, command: &["nvim", "--version"], before: "NVIM v" },
+    // These print no version, or not their release's, so it is read from the path of the file the tests use.
+    ToolProbe {
+        name: "spirv_tools",
+        prefix: None,
+        command: &["sh", "-c", "readlink -f \"$(command -v spirv-val)\""],
+        before: "-spirv-tools-",
+    },
+    ToolProbe {
+        name: "spirv_cross",
+        prefix: None,
+        command: &["sh", "-c", "readlink -f \"$(command -v spirv-cross)\""],
+        before: "-spirv-cross-",
+    },
+    // `NYA_SDL3` is `<headers>:<library>`, the library's package ending in `-lib`.
+    ToolProbe {
+        name: "sdl3",
+        prefix: None,
+        command: &["sh", "-c", "library=${NYA_SDL3##*:}; echo \"${library%-lib/lib}\""],
+        before: "-sdl3-",
+    },
+    ToolProbe {
+        name: "vulkan_loader",
+        prefix: None,
+        command: &["sh", "-c", "echo \"$NYA_VULKAN_LOADER\""],
+        before: "-vulkan-loader-",
+    },
+    ToolProbe { name: "mesa", prefix: None, command: &["sh", "-c", "echo \"$NYA_VULKAN_DRIVER\""], before: "-mesa-" },
+    ToolProbe {
+        name: "vulkan_validation_layers",
+        prefix: None,
+        command: &["sh", "-c", "echo \"$NYA_VULKAN_LAYERS\""],
+        before: "-vulkan-validation-layers-",
+    },
 ];
 
 // ------------------------------------------------------------------------------------------------------------- entry
@@ -865,7 +908,8 @@ impl Ci {
 
     /// The lines under `paths` matching `rg`'s `pattern`, as `(<path>:<line>, <text>)`.
     fn search(&mut self, step: &str, pattern: &str, paths: &[&str]) -> Vec<(String, String)> {
-        let options = ["--line-number", "--no-heading", "--with-filename", "--sort", "path", pattern];
+        let shown = ["--line-number", "--no-heading", "--with-filename", "--sort", "path"];
+        let options = [shown.as_slice(), &["--glob", THIRD_PARTY_GLOB, pattern]].concat();
         let outcome = self.output("rg", &[options.as_slice(), paths].concat());
         // `rg` exits with 1 when nothing matches.
         if !matches!(outcome.code, Some(0 | 1)) {
@@ -928,7 +972,7 @@ impl Ci {
             }
             let outcome = self.output(program, &probe.command[1..]);
             let mut printed = outcome.stdout.lines().chain(outcome.stderr.lines());
-            let found = printed.find_map(|line| line.split_once(probe.before)?.1.split_whitespace().next());
+            let found = printed.find_map(|line| version_after(line, probe.before));
             let found = if outcome.started { found.unwrap_or("none") } else { "none" };
             let required = required.as_str().unwrap_or_default();
             if found != required {
@@ -1096,6 +1140,12 @@ fn temporaries_allowed(specification: &str, current: usize) -> BTreeMap<String, 
     specification.lines().filter(|line| line.starts_with("| `")).filter_map(row).collect()
 }
 
+/// The version that stands after `before` in a line, up to a space or a `/`.
+fn version_after<'line>(line: &'line str, before: &str) -> Option<&'line str> {
+    let (_, version) = line.split_once(before)?;
+    version.trim_start().split(|character: char| character.is_whitespace() || character == '/').next()
+}
+
 /// Why a line `MARKER_PATTERN` matched fails; `None` for a temporary its open row allows and for a line whose only
 /// marker is the name of `TODO.md`, the file that holds where work stands.
 fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<String> {
@@ -1201,8 +1251,14 @@ mod tests {
             "CARGO_TARGET_DIR",
             "GIT_AUTHOR_NAME",
             "NYA_CI_DEVENV",
+            "NYA_C_LIBRARY_HEADERS",
             "NYA_FENCED",
             "NYA_FUZZ_TOOLCHAIN",
+            "NYA_SDL3",
+            "NYA_VULKAN_DRIVER",
+            "NYA_VULKAN_HEADERS",
+            "NYA_VULKAN_LAYERS",
+            "NYA_VULKAN_LOADER",
             "PATH",
             "RUST_BACKTRACE",
         ];
@@ -1358,7 +1414,7 @@ mod tests {
         ci.step_tools(&toml::Table::new());
         assert_eq!(ci.printed, ["ci: FAIL tools benches/budgets.toml has no [tools] table"]);
         ci.step_tools(&"[tools]\nneovim = \"0\"\n".parse().expect("parses"));
-        for tool in ["tree_sitter", "cargo_fuzz", "cargo_mutants", "valgrind", "llvm"] {
+        for tool in ["tree_sitter", "cargo_fuzz", "cargo_mutants", "valgrind", "llvm", "sdl3", "mesa"] {
             let failure = format!("ci: FAIL tools {tool} is not in [tools] of benches/budgets.toml");
             assert!(ci.printed.contains(&failure), "{:?}", ci.printed);
         }
@@ -1655,6 +1711,31 @@ mod tests {
             assert_eq!(result_line_parse(line), None, "{line}");
         }
         assert!(nvim_total_is("3 checks, 1 failed") && !nvim_total_is("opens 3 checks, late"));
+    }
+
+    #[test]
+    fn version_after_reads_a_printed_version_and_a_store_path() {
+        assert_eq!(version_after("NVIM v0.13.0", "NVIM v"), Some("0.13.0"));
+        assert_eq!(version_after("23.1.7", ""), Some("23.1.7"));
+        assert_eq!(version_after("/nix/store/k2-mesa-26.3.2/share/vulkan/icd.d/lvp.json", "-mesa-"), Some("26.3.2"));
+        assert_eq!(version_after("/nix/store/8z-sdl3-3.4.21", "-sdl3-"), Some("3.4.21"));
+        assert_eq!(version_after("/usr/bin/spirv-val", "-spirv-tools-"), None);
+    }
+
+    /// The markers of a third party's header stay, one beside it is found.
+    #[test]
+    fn step_markers_leaves_the_headers_of_a_third_party() {
+        let (_scratch, mut ci) = stand_in("ci-third-party", Mode::Fast, "", "");
+        for root in MARKER_ROOTS {
+            write(&ci.root, &format!("{root}/a.rs"), "");
+        }
+        let marked = format!("// {}: x\n", MARKERS[0]);
+        write(&ci.root, "tests/bind/library/include/a.h", &marked);
+        ci.step_markers(&BTreeMap::new());
+        assert_eq!(ci.failures, 0, "{:?}", ci.printed);
+        write(&ci.root, "tests/bind/own.rs", &marked);
+        ci.step_markers(&BTreeMap::new());
+        assert_eq!(ci.failures, 1, "{:?}", ci.printed);
     }
 
     #[test]
