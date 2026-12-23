@@ -46,10 +46,13 @@ mod types;
 pub(crate) use dump::declaration_item;
 pub(crate) use input::function_input_build;
 pub use input::{AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, function_symbol};
-pub(crate) use names::{Found, alias_target_build, overloads_unique_check};
+pub(crate) use names::{Found, alias_target_build};
 pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
-pub(crate) use scopes::{directory_diagnostics, directory_scopes_build, import_scope, scope_diagnostics_build};
+pub(crate) use scopes::{
+    Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
+    import_scope, needs_ahead_build, needs_too_long, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
+};
 pub(crate) use signatures::signature_build;
 pub use signatures::{
     FieldSignature, FunctionSignature, Implementation, OperatorSignature, Signature, SignatureKind, VariantSignature,
@@ -64,6 +67,11 @@ pub const PRELUDE_FILE: &str = "core.nl";
 
 /// The library a `@c_import` of a single file names, the platform's C library, R-057.
 const C_LIBRARY: &str = "c";
+
+/// How many constants, aliases and types may need each other in a row, R-198, the parser's `NESTING_MAX`: a query asks
+/// the next one's on the same stack, first when it runs and again when a later revision verifies it, so the depth has a
+/// bound that no program passes by its size.
+pub const NEEDS_MAX: usize = 256;
 
 // ----------------------------------------------------------------------------------------------------- the program
 
@@ -134,6 +142,8 @@ fn scope_name(db: Db<'_>, file: SourceFile) -> String {
 /// A declaration's own path, R-025: its scope path and name or, for a constant of a body, the symbol of the function
 /// that holds it and its name, with its place among the body's of that name when it is not the first, R-065.
 fn declaration_path(db: Db<'_>, declaration: Declaration, name: &str) -> String {
+    let member = names::member_name(db, declaration).filter(|_| name == declaration_name(db, declaration));
+    let name = member.as_deref().unwrap_or(name);
     let Some(owner) = declaration.owner(db) else {
         return format!("{}.{name}", scope_path(db, declaration.file(db)));
     };
@@ -674,7 +684,7 @@ struct BodyChecker<'checker> {
 /// The body of a declared type: no rows, and the errors of its layout, a cycle's, R-198, or its size's, R-330.
 fn type_body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     if queries::declaration_layout(db, declaration).kind == LayoutKind::Cyclic {
-        return CheckedBody::refused(scopes::cycle_diagnostics(db, declaration));
+        return CheckedBody::refused(scopes::needs_diagnostics(db, declaration));
     }
     if !layout::declaration_passes_size_max(db, declaration) {
         return CheckedBody::default();
@@ -706,27 +716,16 @@ pub(crate) fn frame_diagnostic(db: Db<'_>, declaration: Declaration, frame_bytes
 }
 
 /// `body_check`'s body: the declaration's function body, when it has one, a declared type's layout, or the cycle a
-/// constant is on, R-198.
+/// constant or an alias is on, R-198.
 pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     let signature = queries::declaration_signature(db, declaration);
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return type_body_build(db, declaration);
     }
-    // A constant in error is on a cycle, names one that is, or has said what is wrong with it; so does an alias of one,
-    // which finds the constant or the type though it stands on its cycle.
-    let is_in_error = match signature.kind {
-        SignatureKind::Alias(_) => queries::alias_target(db, declaration).declaration().is_some_and(|target| {
-            match queries::declaration_signature(db, target).kind {
-                SignatureKind::Struct(_) | SignatureKind::Union(_) => {
-                    queries::declaration_layout(db, target).kind == LayoutKind::Cyclic
-                }
-                ref kind => *kind == SignatureKind::Error,
-            }
-        }),
-        _ => signature.kind == SignatureKind::Error,
-    };
-    if is_in_error {
-        let diagnostics = scopes::cycle_diagnostics(db, declaration);
+    let is_computed =
+        matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
+    if is_computed && needs_too_long(db, declaration) {
+        let diagnostics = scopes::needs_diagnostics(db, declaration);
         return if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) };
     }
     let Some(function) = signature.function() else { return CheckedBody::default() };

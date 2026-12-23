@@ -23,7 +23,9 @@ use harness::intern::{NameId, NameInterner, TypePool};
 use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
-use crate::check::{self, CheckedBody, Found, FunctionInput, LanguageItems, Operators, Signature, Type, TypeKey};
+use crate::check::{
+    self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, Needs, Operators, Signature, Type, TypeKey,
+};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
@@ -70,6 +72,10 @@ pub struct SourceFile {
 pub struct SourceDirectory {
     #[returns(ref)]
     pub path: PathBuf,
+    /// The files and directories its scope is made of, sorted, as its listing gave them: what else of it the program
+    /// loads, by a path of its own, is no part of its scope.
+    #[returns(ref)]
+    pub held: Vec<PathBuf>,
 }
 
 /// What an import names, R-021: a file's scope, or a directory's, which holds its files' and directories' scopes.
@@ -299,16 +305,47 @@ pub(crate) fn scope_declarations(db: &dyn salsa::Database, file: SourceFile) -> 
     Arc::new(DeclarationTable::new(&summary, broken))
 }
 
-/// What an alias names once every alias on the way is followed, R-198; the error's silent nothing for one on a cycle,
-/// wherever the cycle was entered.
-#[salsa::tracked(returns(clone), cycle_result = alias_target_cyclic)]
+/// What an alias names once every alias on the way is followed, R-198; the error's silent nothing for one on a cycle or
+/// past `check::NEEDS_MAX`. It follows them itself, asking no other alias's.
+#[salsa::tracked(returns(clone))]
 pub(crate) fn alias_target(db: &dyn salsa::Database, declaration: Declaration) -> Found {
     let _span = harness::probe!("alias_target");
     check::alias_target_build(db, declaration)
 }
 
-fn alias_target_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _declaration: Declaration) -> Found {
-    Found::Nothing { silent: true }
+/// The declarations a constant's value or a type's layout needs, in source order, each once, R-198.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Vec<Declaration>> {
+    let _span = harness::probe!("declaration_needs");
+    Arc::new(check::declaration_needs_build(db, declaration))
+}
+
+/// The declarations a run of `check::NEEDS_NEAR << doublings` needs leads to, each once. It asks only for runs half as
+/// long, so however long the needs run, the queries nest no deeper than `doublings`.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn needs_ahead(
+    db: &dyn salsa::Database,
+    declaration: Declaration,
+    needs: Needs,
+    doublings: u32,
+) -> Arc<Vec<Declaration>> {
+    let _span = harness::probe!("needs_ahead");
+    Arc::new(check::needs_ahead_build(db, declaration, needs, doublings))
+}
+
+/// The cycles of the program's constants, aliases and types, R-198, found by one search over all of them; asked only
+/// once a declaration cannot be computed.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn cycles(db: &dyn salsa::Database) -> Arc<Cycles> {
+    let _span = harness::probe!("cycles");
+    Arc::new(check::cycles_build(db))
+}
+
+/// The program's files by scope path, R-025, the first by path of several with one.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn scope_paths(db: &dyn salsa::Database) -> Arc<BTreeMap<String, SourceFile>> {
+    let _span = harness::probe!("scope_paths");
+    Arc::new(check::scope_paths_build(db))
 }
 
 /// The scopes a directory's scope holds, R-021, from the stated names of its files and its directories' own names.
@@ -726,7 +763,6 @@ impl Database {
         if check::file_broken(self, file) {
             return Vec::new();
         }
-        self.asked(|database| check::overloads_unique_check(database, file));
         let mut diagnostics: Vec<Diagnostic> = self
             .declarations(file)
             .into_iter()
@@ -735,6 +771,7 @@ impl Database {
         let named_twice = self.asked(|database| scope_diagnostics(database, file));
         diagnostics.extend(named_twice.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
         diagnostics.extend(check::directory_diagnostics(self, file));
+        diagnostics.extend(check::scope_path_diagnostics(self, file));
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         // Each name a scope pattern binds reads the statement's own parts, whose one mistake is one error, R-142.
         let mut distinct: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
@@ -813,12 +850,21 @@ impl Database {
         Program::get(self).directories(self)
     }
 
+    /// Each directory whose scope the program names, in path order, with the names that scope holds, R-021.
+    pub fn directory_names(&self) -> Vec<(PathBuf, Vec<String>)> {
+        let names = |directory: &SourceDirectory| {
+            let table = self.asked(|database| directory_scopes(database, *directory));
+            table.entries.iter().map(|entry| table.name_of(entry).to_owned()).collect()
+        };
+        self.directories().iter().map(|directory| (directory.path(self).clone(), names(directory))).collect()
+    }
+
     /// Adds the directories the loader read for an import, those the program does not hold.
-    pub fn directories_add(&mut self, paths: &[PathBuf]) {
+    pub fn directories_add(&mut self, listed: Vec<(PathBuf, Vec<PathBuf>)>) {
         let mut directories = self.directories().to_vec();
-        for path in paths {
-            if let Err(at) = directories.binary_search_by(|directory| directory.path(self).as_path().cmp(path)) {
-                directories.insert(at, SourceDirectory::new(self, path.clone()));
+        for (path, held) in listed {
+            if let Err(at) = directories.binary_search_by(|directory| directory.path(self).cmp(&path)) {
+                directories.insert(at, SourceDirectory::new(self, path, held));
             }
         }
         if directories.len() > self.directories().len() {
@@ -1072,6 +1118,9 @@ pub struct DeclarationTable {
     pub entries: Vec<NameEntry>,
     /// The entries' indices sorted by name, then source order, for `named`.
     pub order: Vec<u32>,
+    /// The positions in `order` of the types' members, `Counter.doubled`, sorted by the name after the last `.`, then
+    /// source order, for `members_named`.
+    pub members: Vec<u32>,
     pub text: String,
     pub broken: bool,
 }
@@ -1093,8 +1142,30 @@ impl DeclarationTable {
         }
         let mut order: Vec<u32> = (0..names.entries.len() as u32).collect();
         order.sort_by(|&left, &right| names.name_of(left).cmp(names.name_of(right)).then(left.cmp(&right)));
-        names.order = order;
+        names.order_set(order);
         names
+    }
+
+    fn order_set(&mut self, order: Vec<u32>) {
+        self.order = order;
+        let is_member = |position: &u32| self.name_of(self.order[*position as usize]).contains('.');
+        let mut members: Vec<u32> = (0..self.order.len() as u32).filter(is_member).collect();
+        let key = |position: u32| (self.member_of(position), self.order[position as usize]);
+        members.sort_by(|&left, &right| key(left).cmp(&key(right)));
+        self.members = members;
+    }
+
+    /// The name after the last `.` of the member at a position of `order`.
+    fn member_of(&self, position: u32) -> &str {
+        let name = self.name_of(self.order[position as usize]);
+        name.rsplit_once('.').map_or(name, |(_, member)| member)
+    }
+
+    /// The positions in `order` of the members named `name`, whatever type each is of, in source order.
+    pub fn members_named(&self, name: &str) -> &[u32] {
+        let start = self.members.partition_point(|&position| self.member_of(position) < name);
+        let count = self.members[start..].partition_point(|&position| self.member_of(position) == name);
+        &self.members[start..start + count]
     }
 
     fn name_of(&self, index: u32) -> &str {
@@ -1163,7 +1234,7 @@ impl BodyTable {
             let key = |index: u32| (names.name_of(index), summary.entry_blocks[index as usize], index);
             key(left).cmp(&key(right))
         });
-        names.order = order;
+        names.order_set(order);
         Self {
             names: Arc::new(names),
             entry_blocks: summary.entry_blocks.clone(),
@@ -1262,6 +1333,11 @@ pub struct FileSummary {
 }
 
 impl FileSummary {
+    /// Each declaration and whether its body declares constants.
+    pub fn declared_constants(&self) -> impl Iterator<Item = (Declaration, bool)> {
+        self.declarations.iter().zip(&self.entries).map(|(&declaration, entry)| (declaration, entry.has_constants))
+    }
+
     pub fn text_of(&self, range: [u32; 2]) -> &str {
         self.text.get(range[0] as usize..range[1] as usize).unwrap_or_default()
     }

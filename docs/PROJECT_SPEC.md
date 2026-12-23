@@ -6430,7 +6430,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   (order says nothing) and R-380: directory scopes and the scope pattern `.{ area, volume = size }` are
   part of P1a's R-021, since names, imports and cycles are resolved in one place and both only name a scope's
   declarations; dotted paths, scope parameters and `std`'s own directory modules stay P5's. `N0027` is a name bound
-  twice or shadowing, `N0036` a cycle and `N0037` a `let mut` that states no type.
+  twice or shadowing, `N0036` a cycle, `N0037` a `let mut` that states no type, `N0038` a declaration that needs more
+  than 256 others in a row and `N0039` two declarations of one symbol.
   A constant without a type whose value is a name or a path of names, and each name a scope pattern binds, is an alias:
   it names what its path names, a whole overload set, a type, a scope or an untyped constant included, and the path's
   own error is reported once, at the alias. A directory's entries whose names start with a dot and its symbolic links are
@@ -6446,3 +6447,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   `a/b.nl` have an object each, and a stable symbol writes `void` and `noreturn` bare, as R-210 names them. Rejected: a pattern copied into one constant per name with
   a value of its own (an overload set has none), and reporting a cycle where the query that met it stood (it depends on
   the schedule).
+  The limit of 256, `check::NEEDS_MAX`, is the parser's nesting limit: a row of constants, aliases or types is computed
+  by nested queries, and salsa walks the recorded row again after an edit, so computing it in another order first would
+  still overflow a thread's stack. The one error stands at the first declaration too far. Two files of one scope path,
+  `a/b.c.nl` and `a/b/c.nl`, are an error naming both, and so are a type's member and a file's declaration of one symbol,
+  since R-025 fixes the `/` of a path as the `.` of its symbols. A member declared through an alias of a type is the
+  type's: found by either name, bound twice when both declare it, its symbol under the type's own name. A private
+  overload reached through a public alias of its set stays callable: the alias names the set, and a set is one
+  declaration to its users. `_` binds nothing anywhere, and its use as a value is an error. What a directory's scope
+  holds is what its listing gave, never what else an import loads, and no link, a linked `index.nl` included. A name
+  another follows on a path needs the type it names, not that type's layout. All cycles are found by one search over the
+  program, run only when some declaration cannot be computed.

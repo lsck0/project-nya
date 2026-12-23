@@ -155,6 +155,12 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 - `crates/fuzz/src/generate.rs` drawing `not` before `(`, `.name` and prefix symbols, once `std/core` declares
   `(not _)` at P1a: until then a program holding one would not check.
+- A private declaration added to a file checks every body that names one of its public ones again: what a name finds
+  holds the file's whole `DeclarationTable`, compared by value. Measured 2026-12-23, debug build: one private constant
+  added to a file whose one function 1000 functions of another file call executes 1002 `body_check`s and 2
+  `declaration_signature`s, 6.6 ms, with 10 callers 12 and 2; a line moved in it none, a private constant's value
+  changed 1 and 1. To land: a public table of its own that other files read.
+- P6, with R-064: a `const _` without a tag is an error; until then it is accepted and binds nothing.
 
 ## Spec gaps decided by the agent
 

@@ -381,6 +381,33 @@ fn check_dumps(source: &[u8], stage: &str) -> (u8, Vec<serde_json::Value>) {
     (code, json_events(&console).into_iter().filter(|event| event["event"] == "dump").collect())
 }
 
+/// A directory that stands as a scope has a row beside the files', with the scopes it holds, R-021.
+#[test]
+fn load_dump_names_each_directory_s_scopes() {
+    let (platform, console) = platform_simulated();
+    let files = [
+        (SOURCE_PATH, "scope main;\nconst parts := scope \"parts\";\n"),
+        ("/project/parts/wheel.nl", "scope wheel;\n"),
+        ("/project/parts/axle.nl", "scope axle;\n"),
+        ("/project/parts/small/bolt.nl", "scope bolt;\n"),
+    ];
+    for (path, text) in files {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    let line = ["check", SOURCE_PATH, "-compiler_dump", "load", "-format", "json"];
+    assert_eq!(cli::run(&arguments(&line), &platform), 0);
+    let directories: Vec<(String, serde_json::Value)> = json_events(&console)
+        .into_iter()
+        .filter(|event| event["event"] == "dump" && event["status"] == "directory")
+        .map(|event| (event["path"].as_str().unwrap_or_default().to_owned(), event["scopes"].clone()))
+        .collect();
+    let wanted = [
+        ("/project/parts".to_owned(), serde_json::json!(["axle", "small", "wheel"])),
+        ("/project/parts/small".to_owned(), serde_json::json!(["bolt"])),
+    ];
+    assert_eq!(directories, wanted);
+}
+
 #[test]
 fn check_lowers_a_program_that_checks_and_dumps_its_ir() {
     let source = b"scope main;\nconst twice := fn(value: u32) -> u32 {\n    return twice(value);\n};\n";

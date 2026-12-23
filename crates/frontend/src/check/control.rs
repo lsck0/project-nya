@@ -290,12 +290,18 @@ impl<'checker> BodyChecker<'checker> {
             NodeKind::Declaration if self.view.token_text(statement) == "let" => Some(self.let_check(statement)),
             NodeKind::Defer => harness::not_supported("P3"),
             // A constant is a declaration of its own, which its queries check, and runs nothing where it stands.
-            NodeKind::Declaration => None,
+            NodeKind::Declaration => {
+                self.constant_locals_check(statement);
+                None
+            }
             NodeKind::Annotated
                 if self.view.slot(statement, 1).is_some_and(|item| {
                     self.view.kind(item) == NodeKind::Declaration && self.view.token_text(item) != "let"
                 }) =>
             {
+                if let Some(item) = self.view.slot(statement, 1) {
+                    self.constant_locals_check(item);
+                }
                 None
             }
             _ => harness::not_supported("P1a"),

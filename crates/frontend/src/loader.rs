@@ -108,20 +108,22 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportP
     Ok(ImportPath { file, directory })
 }
 
-/// What a directory's scope is made of, R-021: the directory and those in it, and their files to load.
+/// What a directory's scope is made of, R-021: the directory and those in it, each with the files and directories its
+/// scope holds, and their files to load.
 #[derive(Default)]
 struct DirectoryFiles {
-    directories: Vec<PathBuf>,
+    directories: Vec<(PathBuf, Vec<PathBuf>)>,
     files: Vec<PathBuf>,
 }
 
 /// Whether a path's last name starts with a dot, so no directory's scope holds it.
-pub fn is_hidden(path: &Path) -> bool {
+fn is_hidden(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
-/// Whether a directory's listing found no directory there, rather than one it could not read.
-fn is_no_directory(error: &io::Error) -> bool {
+/// Whether a read or a listing found nothing at its path, a path through a file among them, rather than what it could
+/// not read.
+fn is_absent(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
@@ -133,25 +135,32 @@ fn directory_list(files: &dyn FileSystem, directory: &Path) -> Result<DirectoryF
     let mut found = DirectoryFiles::default();
     let mut open = vec![(directory.to_path_buf(), entries)];
     while let Some((path, entries)) = open.pop() {
-        found.directories.push(path.clone());
         let index = path.join(INDEX_FILE);
-        if entries.contains(&index) {
+        if entries.contains(&index) && !files.is_symlink(&index) {
+            found.directories.push((path, vec![index.clone()]));
             found.files.push(index);
             continue;
         }
+        let mut held_here = Vec::new();
         for entry in entries {
             if is_hidden(&entry) || files.is_symlink(&entry) {
                 continue;
             }
             match files.read_dir(&entry) {
-                Ok(held) => open.push((entry, held)),
-                Err(error) if !is_no_directory(&error) => return Err((entry, error)),
+                Ok(held) => {
+                    held_here.push(entry.clone());
+                    open.push((entry, held));
+                }
+                Err(error) if !is_absent(&error) => return Err((entry, error)),
                 Err(_) if entry.extension().is_some_and(|extension| extension == SOURCE_EXTENSION) => {
+                    held_here.push(entry.clone());
                     found.files.push(entry);
                 }
                 Err(_) => {}
             }
         }
+        held_here.sort();
+        found.directories.push((path, held_here));
     }
     Ok(found)
 }
@@ -253,14 +262,14 @@ pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: 
                 (Err(error), None) if path == prelude && error.kind() == io::ErrorKind::NotFound => {
                     harness::log!(Level::Debug, "load.prelude_missing", text = &path.to_string_lossy());
                 }
-                (Err(error), Some((file, import, text, directory))) if error.kind() == io::ErrorKind::NotFound => {
+                (Err(error), Some((file, import, text, directory))) if is_absent(&error) => {
                     let problem = match directory_list(platform.files.as_ref(), &directory) {
                         Ok(mut held) => {
                             listed.directories.append(&mut held.directories);
                             listed.files.append(&mut held.files);
                             continue;
                         }
-                        Err((_, error)) if is_no_directory(&error) => ImportProblem::Missing(path),
+                        Err((_, error)) if is_absent(&error) => ImportProblem::Missing(path),
                         Err((unread, error)) => ImportProblem::Unreadable(unread, error.to_string()),
                     };
                     import_diagnostics.push((file, import_diagnostic(&problem, &text, &import)));
@@ -276,7 +285,7 @@ pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: 
         }
         let edit = database.apply_edit(&paths, texts);
         let summaries = files_summarize(&mut database, executor, &edit.added);
-        database.directories_add(&listed.directories);
+        database.directories_add(listed.directories);
         let mut next: BTreeMap<PathBuf, Option<Importer>> = BTreeMap::new();
         next.extend(listed.files.into_iter().filter(|path| known.insert(path.clone())).map(|path| (path, None)));
         for (&file, summary) in edit.added.iter().zip(summaries) {

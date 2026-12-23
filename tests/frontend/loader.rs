@@ -2238,6 +2238,91 @@ fn a_directory_s_scope_loads_its_index_or_its_files() {
     assert_eq!(paths, wanted);
 }
 
+/// A file system on which the named paths are symbolic links, what they lead to written at both places, and which, as a
+/// real one does, reads a path through a file as `NotADirectory`.
+struct LinkedFiles {
+    inner: Arc<dyn FileSystem>,
+    links: Vec<PathBuf>,
+}
+
+impl FileSystem for LinkedFiles {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        match path.ancestors().skip(1).any(|parent| self.inner.read(parent).is_ok()) {
+            true => Err(io::Error::from(io::ErrorKind::NotADirectory)),
+            false => self.inner.read(path),
+        }
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.inner.write(path, bytes)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.inner.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.inner.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.links.iter().any(|link| link == path)
+    }
+}
+
+/// What a directory's scope holds is the directory's alone: a link in it is no part of it, whether or not an import
+/// names the link by its own path, a linked `index.nl` among them.
+#[test]
+fn a_link_in_a_directory_is_no_part_of_its_scope_whatever_else_is_imported() {
+    let real = "scope real;\npub const K: u32 = 1;\n";
+    let index = "scope index;\npub const REAL: u32 = 2;\n";
+    let files = [
+        ("/project/d/real.nl", real),
+        ("/project/d/link.nl", real),
+        ("/project/d/linked/other.nl", "scope other;\npub const K: u32 = 1;\n"),
+        ("/project/d/index.nl", index),
+    ];
+    let links = ["/project/d/link.nl", "/project/d/linked", "/project/d/index.nl"].map(PathBuf::from).to_vec();
+    let run = |source: &str| {
+        let platform = platform_with_std(Seed(0));
+        for (path, text) in files.iter().copied().chain([("/project/main.nl", source)]) {
+            platform.files.write(Path::new(path), text.as_bytes()).expect("a write");
+        }
+        let linked = Arc::new(LinkedFiles { inner: platform.files.clone(), links: links.clone() });
+        nya_json(&Platform { files: linked, ..platform }, &["check", "/project/main.nl"])
+    };
+    let used = "const d := scope \"d\";\nconst f := fn() -> u32 { return d.real.K; };\n";
+    let hidden = "const d := scope \"d\";\nconst f := fn() -> u32 { return d.linked.other.K; };\n";
+    let imports = "const l := scope \"d/link\";\nconst e := scope \"d/linked\";\nconst i := scope \"d/index\";\n";
+    for before in ["", imports] {
+        let (code, diagnostics) = run(&format!("scope main;\n{before}{used}"));
+        assert_eq!((code, diagnostics.len()), (0, 0), "{before}: {diagnostics:?}");
+        let (code, diagnostics) = run(&format!("scope main;\n{before}{hidden}"));
+        assert_eq!((code, diagnostics.len()), (1, 1), "{before}: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["code"], "N0008");
+    }
+}
+
+#[test]
+fn a_path_through_a_file_is_an_error_at_its_import() {
+    let platform =
+        platform(&[("/project/main.nl", "scope main;\nconst g := scope \"a/b\";\n"), ("/project/a", "text")]);
+    let files = Arc::new(LinkedFiles { inner: platform.files.clone(), links: Vec::new() });
+    let platform = Platform { files, ..platform };
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
+    let [(_, diagnostic)] = loaded.import_diagnostics.as_slice() else { panic!("{:?}", loaded.import_diagnostics) };
+    assert_eq!(diagnostic.code, Code::ImportUnresolved);
+    assert_eq!(loaded.files.len(), 1, "no file of the path is loaded");
+}
+
 #[test]
 fn a_directory_that_does_not_list_is_one_error_with_its_cause() {
     let sources = [

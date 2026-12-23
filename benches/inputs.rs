@@ -816,4 +816,24 @@ pub fn check() {
         }
     }
     black_box(loaded);
+    check_ring(&platform, &executor);
+}
+
+/// The constants of the check's cycle, more than `frontend::check::NEEDS_MAX`, so the search for it is measured.
+const CHECK_RING: usize = 1000;
+
+/// Checks a program whose constants form one cycle, R-198: one search finds it, however long it is.
+fn check_ring(platform: &Platform, executor: &ThreadExecutor) {
+    let mut source = String::from("scope ring;\n\n");
+    for index in 0..CHECK_RING {
+        source.push_str(&format!("const c{index}: u32 = c{};\n", (index + 1) % CHECK_RING));
+    }
+    let root = Path::new("/project/ring.nl");
+    assert!(platform.files.write(root, source.as_bytes()).is_ok(), "the simulated file system takes the cycle");
+    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let loaded = frontend::loader::load(platform, executor, layout, black_box(root));
+    let database = &loaded.database;
+    let errors: usize = database.files().iter().map(|&file| database.file_check_diagnostics(file).len()).sum();
+    assert_eq!(errors, 1, "a cycle is one error");
+    black_box(loaded);
 }

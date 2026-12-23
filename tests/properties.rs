@@ -972,6 +972,83 @@ fn check_reports_each_cycle_of_constants_once() {
     });
 }
 
+/// Structs that hold up to three others each: each error is a real cycle that starts at its smallest member, without the
+/// members errors start at no cycle is left, and an edit leaves the database as a fresh one of the same text, R-198.
+#[test]
+fn check_reports_the_cycles_that_share_types() {
+    let test =
+        SeededTest { target: "properties", name: "check_reports_the_cycles_that_share_types", seeds_full: 1_000 };
+    let path = [PathBuf::from("/project/main.nl")];
+    let text_write = |held: &[Vec<usize>]| {
+        let mut text = "scope main;\n".to_owned();
+        for (index, others) in held.iter().enumerate() {
+            let fields = others.iter().enumerate().map(|(field, other)| format!(" f{field}: T{other};"));
+            text.push_str(&format!("const T{index} := struct {{{} }};\n", fields.collect::<String>()));
+        }
+        text
+    };
+    let database_of = |text: &str| {
+        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let mut database = Database::new(layout, 1);
+        database.apply_edit(&path, vec![SourceText::read(text.as_bytes().to_vec())]);
+        database
+    };
+    let reports = |database: &Database| -> Vec<Diagnostic> {
+        database.files().iter().flat_map(|&file| database.file_check_diagnostics(file)).collect()
+    };
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        // One digit names each, so the names sort as the indices do.
+        let count = 1 + random.below(8) as usize;
+        let mut others = || -> Vec<usize> {
+            let fields = random.below(4);
+            (0..fields).map(|_| random.below(count as u64) as usize).collect()
+        };
+        let mut held: Vec<Vec<usize>> = (0..count).map(|_| others()).collect();
+        let mut database = database_of(&text_write(&held));
+        for _ in 0..2 {
+            let text = text_write(&held);
+            database.apply_edit(&path, vec![SourceText::read(text.clone().into_bytes())]);
+            let reported = reports(&database);
+            let mut starts = vec![false; count];
+            for diagnostic in &reported {
+                let steps: Vec<(usize, usize)> = (0..count)
+                    .flat_map(|from| (0..count).map(move |to| (from, to)))
+                    .filter(|(from, to)| diagnostic.message.contains(&format!("`T{from}` needs `T{to}`")))
+                    .collect();
+                let start = steps.iter().map(|&(from, _)| from).min();
+                let is_real =
+                    steps.len() == diagnostic.labels.len() && steps.iter().all(|(from, to)| held[*from].contains(to));
+                let starts_smallest =
+                    start.is_some_and(|start| diagnostic.message.starts_with(&format!("`T{start}` ")));
+                if !is_real || !starts_smallest {
+                    return Err(format!("{:?} is no cycle of {text}", diagnostic.message));
+                }
+                starts
+                    .iter_mut()
+                    .zip(0..)
+                    .filter(|(_, index)| Some(*index) == start)
+                    .for_each(|(is_start, _)| *is_start = true);
+            }
+            // A type is laid out once all it holds is; what never is lies on or before a cycle without a start.
+            let mut laid_out = starts;
+            for _ in 0..count {
+                for index in 0..count {
+                    laid_out[index] = laid_out[index] || held[index].iter().all(|&other| laid_out[other]);
+                }
+            }
+            if laid_out.contains(&false) {
+                return Err(format!("a cycle has no error: {reported:?} for {text}"));
+            }
+            if reports(&database_of(&text)) != reported {
+                return Err(format!("the edited database differs from a fresh one of {text}"));
+            }
+            held[0] = others();
+        }
+        Ok(())
+    });
+}
+
 /// The checkout's `std/` files as `/toolchain/std` holds them, and their texts.
 fn std_texts() -> (Vec<PathBuf>, Vec<SourceText>) {
     let files = RealFileSystem::new();

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use frontend::check::NEEDS_MAX;
 use harness::sim::Seed;
 
 use super::super::check::{check_run, codes_and_lines, platform_with_std};
@@ -213,6 +214,225 @@ fn a_member_stands_in_its_type_s_own_block_and_a_discard_binds_nothing() {
     let hidden =
         "scope main;\n\nconst f := fn(_: u8, _: u8) {\n    { const T := struct { }; }\n    const T.x := 1;\n};\n";
     assert_eq!(one_error(hidden), ("N0008".to_owned(), vec![(5, "T".to_owned())]));
+}
+
+/// The codes and lines of a source's errors.
+fn errors(source: &str) -> Vec<(String, u64)> {
+    let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    codes_and_lines(&diagnostics)
+}
+
+#[test]
+fn a_member_declared_through_an_alias_is_the_type_s() {
+    let head = "scope main;\nconst T := struct { a: u32; };\nconst A := T;\nconst B := A;\n";
+    for holder in ["T", "A", "B"] {
+        for used in ["T", "A", "B"] {
+            let source = format!(
+                "{head}const {holder}.y := 7;\nconst {holder}.f := fn() -> u32 {{ return {used}.y; }};\n\
+                 const g := fn() -> u32 {{ return {used}.f(); }};\nconst c: u8 = {used}.y;\nconst d := {used}.y;\n"
+            );
+            assert_eq!(errors(&source), [], "{source}");
+        }
+    }
+    let twice = format!("{head}const T.y := 7;\nconst A.y := 8;\n");
+    assert_eq!(one_error(&twice), ("N0027".to_owned(), vec![(6, "A.y".to_owned()), (5, "T.y".to_owned())]));
+    let overloads = format!(
+        "{head}const T.f := fn() -> u8 {{ return 1; }};\nconst A.f := fn(x: u8) -> u8 {{ return x; }};\n\
+         const g := fn() -> u8 {{ return B.f(A.f()); }};\n"
+    );
+    assert_eq!(errors(&overloads), []);
+    let own = "scope main;\nconst T := struct { };\nconst A := T.y;\nconst A.y := 1;\n";
+    assert_eq!(errors(own).first(), Some(&("N0008".to_owned(), 3)));
+    let in_a_body = "scope main;\nconst f := fn() -> u32 {\n    const T := struct { };\n    const A := T;\n    \
+         const A.y := 7;\n    return T.y;\n};\n";
+    assert_eq!(errors(in_a_body), []);
+}
+
+#[test]
+fn an_underscore_names_nothing() {
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new("/project/g.nl"), b"scope g;\npub const _ := 5;\n").expect("a write");
+    let sources = [
+        "scope main;\nconst _ := 5;\nconst _ := 6;\nconst f := fn() -> u32 { return _; };\n",
+        "scope main;\nconst g := scope \"g\";\n\nconst f := fn() -> u32 { return g._; };\n",
+        "scope main;\nconst _ := scope \"g\";\n\nconst f := fn() -> u32 { return _.x; };\n",
+        "scope main;\nconst f := fn() -> u32 {\n    const _ := 5;\n    return _;\n};\n",
+        "scope main;\n\n\nconst f := fn(_: u32) -> u32 { return _; };\n",
+    ];
+    for source in sources {
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0008".to_owned(), 4)]), "{source}");
+    }
+}
+
+#[test]
+fn a_name_on_a_path_needs_no_layout() {
+    let missing = "scope main;\n\nconst T := struct { x: A; };\nconst A := T.missing;\n";
+    assert_eq!(errors(missing), [("N0008".to_owned(), 4)]);
+    let through_alias = "scope main;\n\nconst T := struct { x: A; };\nconst B := T;\nconst A := B.missing;\n";
+    assert_eq!(errors(through_alias), [("N0008".to_owned(), 5)]);
+    let member = "scope main;\n\nconst T := struct { x: inner; y: U; };\nconst T.Member := struct { a: u32; };\n\
+        const inner := T.Member;\nconst U := struct { t: T; };\n";
+    let (code, places) = one_error(member);
+    assert_eq!((code.as_str(), places.len()), ("N0036", 2), "{places:?}");
+}
+
+#[test]
+fn a_mutable_local_s_help_names_a_type_its_value_fits() {
+    let text = "scope main;\nconst S := \"x\";\nconst f := fn() { let mut b := \"x\"; let mut c := S; };\n";
+    assert_eq!(errors(text), []);
+    let platform = platform_with_std(Seed(0));
+    let values = [
+        ("5", "s32"),
+        ("5000000000", "s64"),
+        ("-5000000000", "s64"),
+        ("9223372036854775808", "u64"),
+        ("-9223372036854775809", "s128"),
+        ("170141183460469231731687303715884105728", "u128"),
+    ];
+    for (value, wanted) in values {
+        let source = format!("scope main;\nconst f := fn() {{ let mut c := {value}; }};\n");
+        let (_, _, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!(codes_and_lines(&diagnostics), [("N0037".to_owned(), 2)], "{value}: {diagnostics:?}");
+        let help = diagnostics[0]["notes"].to_string();
+        assert!(help.contains(&format!("`let mut c: {wanted} = ...`")), "{value}: {help}");
+    }
+    let too_wide = "scope main;\nconst f := fn() { let mut c := 999999999999999999999999999999999999999999; };\n";
+    assert_eq!(errors(too_wide), [("N0010".to_owned(), 2)]);
+}
+
+#[test]
+fn a_cycle_hides_no_other_error_of_its_steps() {
+    let source = "scope main;\nconst A: Missing = A;\n";
+    let mut codes: Vec<String> = errors(source).into_iter().map(|(code, _)| code).collect();
+    codes.sort();
+    assert_eq!(codes, ["N0008", "N0036"]);
+}
+
+#[test]
+fn a_constant_of_a_local_says_that_it_is_one() {
+    let cases =
+        [("    let x: u32 = 1;\n    const c := x;\n", 4, 3), ("    let x: u32 = 1;\n    const c: u32 = x;\n", 4, 3)];
+    for (body, line, bound) in cases {
+        let source = format!("scope main;\nconst f := fn(p: u32) {{\n{body}}};\n");
+        assert_eq!(one_error(&source), ("N0017".to_owned(), vec![(line, "x".to_owned()), (bound, "x".to_owned())]));
+    }
+    let parameter = "scope main;\nconst f := fn(p: u32) {\n    const d: u32 = p;\n};\n";
+    assert_eq!(one_error(parameter), ("N0017".to_owned(), vec![(3, "p".to_owned()), (2, "p".to_owned())]));
+    let gone = "scope main;\nconst f := fn() {\n    const d: u32 = gone;\n    const e := gone;\n};\n";
+    assert_eq!(errors(gone), [("N0008".to_owned(), 3), ("N0008".to_owned(), 4)]);
+}
+
+#[test]
+fn a_name_taken_from_the_language_is_one_error_however_often_it_is_used() {
+    for name in ["u32", "String"] {
+        let source = format!(
+            "scope main;\nconst {name} := 4;\nconst f := fn(a: {name}) -> {name} {{ let b: {name} = a; return b; }};\n"
+        );
+        assert_eq!(errors(&source), [("N0027".to_owned(), 2)], "{name}");
+    }
+}
+
+/// Declarations in a row, the first `first` and each after it naming the one before by `next`.
+fn chain(links: usize, first: &str, next: impl Fn(String) -> String) -> String {
+    let mut source = format!("scope main;\n\nconst c000000{first};\n");
+    for link in 1..=links {
+        source.push_str(&format!("const c{link:06}{};\n", next(format!("c{:06}", link - 1))));
+    }
+    source
+}
+
+type LinkForm = (&'static str, &'static str, fn(String) -> String);
+
+/// An alias, a typed constant, and a struct holding the one before by value.
+const LINK_FORMS: &[LinkForm] = &[
+    ("alias", " := 7", |before| format!(" := {before}")),
+    ("typed constant", ": u8 = 7", |before| format!(": u8 = {before}")),
+    ("struct", " := struct { value: u8; }", |before| format!(" := struct {{ held: {before}; }}")),
+];
+
+#[test]
+fn a_chain_of_declarations_past_the_limit_is_one_error_at_its_first_link_too_far() {
+    for (form, first, next) in LINK_FORMS {
+        let platform = platform_with_std(Seed(0));
+        let (_, code, diagnostics) = check_run(&platform, chain(NEEDS_MAX, first, next).as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "{form}: {diagnostics:?}");
+        // The line of link `n` is `n + 3`.
+        let name = format!("c{:06}", NEEDS_MAX + 1);
+        let wanted = ("N0038".to_owned(), vec![(NEEDS_MAX as u64 + 4, name)]);
+        assert_eq!(one_error(&chain(NEEDS_MAX + 1, first, next)), wanted, "{form}");
+        assert_eq!(one_error(&chain(100_000, first, next)), wanted, "{form}");
+    }
+}
+
+#[test]
+fn a_chain_through_the_scopes_its_paths_name_is_one_error() {
+    let links = 2_000;
+    let through_member = chain(links, " := 7", |before| format!(" := again.{before}"))
+        .replace("scope main;\n\n", "scope main;\nconst own := scope \"main\"; const again := own;\n");
+    let through_scope = chain(links, " := scope \"main\"", |before| format!(" := {before}.c000000"));
+    for source in [through_member, through_scope] {
+        let (code, places) = one_error(&source.replace("\nconst c", "\npub const c"));
+        assert_eq!((code.as_str(), places.len()), ("N0038", 1), "{places:?}");
+    }
+}
+
+#[test]
+fn a_cycle_longer_than_the_limit_is_one_error_naming_every_step_from_its_smallest_key() {
+    for (form, first, next) in LINK_FORMS {
+        let last = "c001000".to_owned();
+        let source =
+            chain(1_000, first, next).replacen(&format!("c000000{first}"), &format!("c000000{}", next(last)), 1);
+        let (code, places) = one_error(&source);
+        assert_eq!((code.as_str(), places.len()), ("N0036", 1_001), "{form}");
+        assert_eq!(places[0], (3, "c001000".to_owned()), "{form}");
+    }
+}
+
+/// Cycles that share steps: every use through which the smallest step needs itself, then what is left without it.
+#[test]
+fn cycles_that_share_steps_are_each_reported_once() {
+    let source = "scope main;\nconst A := struct { b: B; c: C; };\nconst B := struct { a: A; c: C; };\n\
+        const C := struct { a: A; b: B; };\n";
+    let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    let messages: Vec<&str> =
+        diagnostics.iter().map(|diagnostic| diagnostic["message"].as_str().unwrap_or("")).collect();
+    let wanted = ["`A` needs `B`, `B` needs `A`", "`A` needs `C`, `C` needs `A`", "`B` needs `C`, `C` needs `B`"];
+    assert_eq!(messages.len(), wanted.len(), "{messages:?}");
+    for (message, steps) in messages.iter().zip(wanted) {
+        assert!(message.contains(steps), "{message}");
+    }
+}
+
+#[test]
+fn two_files_of_one_scope_path_are_one_error_naming_both() {
+    let platform = platform_with_std(Seed(0));
+    for (path, text) in
+        [("a/b.c.nl", "scope one;\npub const f := fn() { };\n"), ("a/b/c.nl", "scope c;\npub const f := fn() { };\n")]
+    {
+        platform.files.write(&Path::new("/project").join(path), text.as_bytes()).expect("a write");
+    }
+    let source = "scope main;\n\nconst x := scope \"a/b.c\";\nconst y := scope \"a/b/c\";\n";
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "N0039");
+    let mut files: Vec<_> =
+        diagnostics[0]["spans"].as_array().expect("spans").iter().map(|span| span["file"].clone()).collect();
+    files.sort_by_key(|file| file.to_string());
+    assert_eq!(files, ["/project/a/b.c.nl", "/project/a/b/c.nl"]);
+}
+
+#[test]
+fn a_type_s_member_and_a_file_s_declaration_of_one_symbol_are_one_error_naming_both() {
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new("/project/main/b.nl"), b"scope b;\npub const f := fn() { };\n").expect("a write");
+    let source = "scope main;\n\nconst other := scope \"main/b\";\nconst b := struct { };\nconst b.f := fn() { };\n";
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "N0039");
+    let files: Vec<_> =
+        diagnostics[0]["spans"].as_array().expect("spans").iter().map(|span| span["file"].clone()).collect();
+    assert_eq!(files, ["/project/main.nl", "/project/main/b.nl"]);
 }
 
 #[test]

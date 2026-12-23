@@ -212,6 +212,10 @@ pub enum Code {
     NeedsItself = 36,
     /// A `let mut` from an untyped value that states no type, R-210.
     TypeUnstated = 37,
+    /// A constant, type or alias that needs more than `check::NEEDS_MAX` others in a row, R-198.
+    NeedsTooLong = 38,
+    /// Two scopes or declarations of one stable symbol, R-025.
+    SymbolTaken = 39,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -258,6 +262,8 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::BlockValueInvalid, summary: "invalid block value" },
     CodeEntry { code: Code::NeedsItself, summary: "a value or type that needs itself" },
     CodeEntry { code: Code::TypeUnstated, summary: "type not stated" },
+    CodeEntry { code: Code::NeedsTooLong, summary: "too many values or types needed in a row" },
+    CodeEntry { code: Code::SymbolTaken, summary: "two declarations of one symbol" },
 ];
 
 impl Code {

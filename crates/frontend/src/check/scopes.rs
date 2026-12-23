@@ -1,19 +1,22 @@
 //! Scopes and what is wrong between their declarations: the scope an import names and the scopes a directory holds,
-//! R-021, a name a scope binds twice or takes from the prelude, R-210, and the constants and types that need themselves,
-//! R-198. Each problem is one diagnostic naming every declaration it is about.
+//! R-021, a name a scope binds twice or takes from the prelude, R-210, the constants and types that need themselves or
+//! too many others in a row, R-198, and two declarations of one symbol, R-025. Each problem is one diagnostic naming every declaration it is about.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
-use super::names::{Named, Scope, path_names, path_walk, target_walk};
+use super::names::{
+    Named, Scope, first_names, member_name, member_owner, path_names, path_walk, target_walk, type_members,
+};
 use super::{
-    Db, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, file_broken, layout,
-    prelude, program_files,
+    Db, NEEDS_MAX, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at,
+    file_broken, layout, prelude, program_files, scope_path,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, Program,
-    ScopeTarget, SourceDirectory, SourceFile, declaration_file_id, declaration_index, declaration_name,
+    self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, NameEntry,
+    Program, ScopeTarget, SourceDirectory, SourceFile, declaration_file_id, declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::Scalar;
@@ -35,35 +38,34 @@ fn program_directories(db: Db<'_>) -> &[SourceDirectory] {
     Program::get(db).directories(db)
 }
 
-/// A directory's scope, R-021: its `index.nl` where it has one, else the scopes of its files and directories.
-fn directory_scope(db: Db<'_>, path: &Path) -> Option<ScopeTarget> {
+/// The directory at a path, when the program holds it.
+fn directory_at(db: Db<'_>, path: &Path) -> Option<SourceDirectory> {
     let directories = program_directories(db);
     let index = directories.binary_search_by(|directory| directory.path(db).as_path().cmp(path)).ok()?;
-    let file = file_at(db, &path.join(INDEX_FILE)).map(ScopeTarget::File);
-    Some(file.unwrap_or(ScopeTarget::Directory(directories[index])))
+    Some(directories[index])
 }
 
-/// `directory_scopes`'s body: each file under its stated name, each directory under its own.
+/// A directory's scope, R-021: its `index.nl` where it holds one, else the scopes of its files and directories.
+fn directory_scope(db: Db<'_>, path: &Path) -> Option<ScopeTarget> {
+    let directory = directory_at(db, path)?;
+    let index = path.join(INDEX_FILE);
+    let file = directory.held(db).contains(&index).then(|| file_at(db, &index)).flatten().map(ScopeTarget::File);
+    Some(file.unwrap_or(ScopeTarget::Directory(directory)))
+}
+
+/// `directory_scopes`'s body: each file under its stated name, then each directory under its own.
 pub(crate) fn directory_scopes_build(db: Db<'_>, directory: SourceDirectory) -> DirectoryTable {
-    let path = directory.path(db).as_path();
     let mut table = DirectoryTable::default();
-    for &file in program_files(db)
-        .iter()
-        .filter(|file| file.path(db).parent() == Some(path) && !loader::is_hidden(file.path(db)))
-    {
+    for file in directory.held(db).iter().filter_map(|path| file_at(db, path)) {
         table.broken |= file_broken(db, file);
         let summary = queries::file_summary(db, file);
         if !summary.scope_name().is_empty() {
             table.push(summary.scope_name(), ScopeTarget::File(file));
         }
     }
-    for held in program_directories(db)
-        .iter()
-        .filter(|held| held.path(db).parent() == Some(path) && !loader::is_hidden(held.path(db)))
-    {
-        let name = held.path(db).file_name().unwrap_or_default().to_string_lossy();
-        if let Some(target) = directory_scope(db, held.path(db)) {
-            table.push(&name, target);
+    for path in directory.held(db) {
+        if let Some(target) = directory_scope(db, path) {
+            table.push(&path.file_name().unwrap_or_default().to_string_lossy(), target);
         }
     }
     table.sort();
@@ -75,7 +77,7 @@ pub(crate) fn directory_scopes_build(db: Db<'_>, directory: SourceDirectory) -> 
 pub(crate) fn directory_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<Diagnostic> {
     let path = file.path(db);
     let Some(directory) = path.parent().and_then(|parent| match directory_scope(db, parent) {
-        Some(ScopeTarget::Directory(directory)) => Some(directory),
+        Some(ScopeTarget::Directory(directory)) if directory.held(db).contains(path) => Some(directory),
         _ => None,
     }) else {
         return Vec::new();
@@ -180,27 +182,46 @@ pub(super) fn names_diagnostics(
         let name = names.text_of(names.ordered(position).name);
         position = names.named(name).end;
         let run = named(name);
-        // An operator's or a member's declaration has no name of the scope's, and `const _`, R-064, binds none.
-        if matches!(name, "" | "_") || run.is_empty() {
+        // An operator's declaration has no name of the scope's, a member's its type's, and `const _`, R-064, binds none.
+        if matches!(name, "" | "_") || name.contains('.') || run.is_empty() {
             continue;
         }
         let first = names.ordered(run.start);
         let Some(first_span) = declaration_name_span(db, first.declaration) else { continue };
-        for entry in run.skip(1).map(|position| names.ordered(position)) {
-            let overloads = entry.kind == DeclarationKind::Function && first.kind == DeclarationKind::Function;
-            let Some(span) = declaration_name_span(db, entry.declaration).filter(|_| !overloads) else { continue };
-            let message = format!("`{name}` is declared twice in one scope, R-210");
-            diagnostics.push(shadowing(db, message, span, first.declaration));
-        }
+        diagnostics.extend(run.skip(1).filter_map(|position| twice_error(db, first, names.ordered(position))));
         diagnostics.extend(shadowed(name, first_span));
     }
+    for &position in &names.members {
+        let entry = names.ordered(position as usize);
+        let name = names.text_of(entry.name);
+        let owner = member_owner(db, entry.declaration).filter(|_| named(name).contains(&(position as usize)));
+        let Some((owner, (_, name))) = owner.zip(name.rsplit_once('.')) else { continue };
+        let members =
+            type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias))).unwrap_or_default();
+        if members.contains(&position) && members[0] != position {
+            diagnostics.extend(twice_error(db, names.ordered(members[0] as usize), entry));
+        }
+    }
     diagnostics
+}
+
+/// The error of a declaration after the first of its name, `None` for an overload of a function.
+fn twice_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) -> Option<Diagnostic> {
+    if entry.kind == DeclarationKind::Function && first.kind == DeclarationKind::Function {
+        return None;
+    }
+    let span = declaration_name_span(db, entry.declaration)?;
+    let message = format!("`{}` is declared twice in one scope, R-210", declaration_name(db, entry.declaration));
+    Some(shadowing(db, message, span, first.declaration))
 }
 
 /// `scope_diagnostics`'s body.
 pub(crate) fn scope_diagnostics_build(db: Db<'_>, file: SourceFile) -> Vec<Diagnostic> {
     let names = queries::scope_declarations(db, file);
-    names_diagnostics(db, &names, |name| names.named(name), |name, span| outer_error(db, file, name, span))
+    let mut diagnostics =
+        names_diagnostics(db, &names, |name| names.named(name), |name, span| outer_error(db, file, name, span));
+    diagnostics.extend(member_diagnostics(db, file, &names));
+    diagnostics
 }
 
 // ------------------------------------------------------------------------------------------------------------- cycles
@@ -219,9 +240,18 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let entry = names.entry(declaration_name(db, declaration), declaration);
     let Some((entry, node)) = entry.zip(view.declaration()) else { return Vec::new() };
     let mut uses: Vec<Use> = Vec::new();
+    // A name another follows is needed for what it is alone, so a type's own needs are none of the path's.
+    let is_type = |step: Declaration| match declaration_kind(db, step) {
+        Some(DeclarationKind::Alias) => queries::alias_target(db, step)
+            .declaration()
+            .is_some_and(|target| declaration_kind(db, target) == Some(DeclarationKind::Type)),
+        kind => kind == Some(DeclarationKind::Type),
+    };
     let mut add = |steps: Vec<Option<Declaration>>, spans: Vec<Span>| {
-        for (step, span) in steps.into_iter().zip(spans) {
-            if let Some(step) = step.filter(|step| uses.iter().all(|(known, _)| known != step)) {
+        let last = spans.len().saturating_sub(1);
+        for (index, (step, span)) in steps.into_iter().zip(spans).enumerate() {
+            let step = step.filter(|step| uses.iter().all(|(known, _)| known != step));
+            if let Some(step) = step.filter(|&step| index == last || !is_type(step)) {
                 uses.push((step, Span { file: declaration_file_id(declaration), ..span }));
             }
         }
@@ -249,70 +279,332 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     uses
 }
 
-/// The cycles of which the declaration is the step with the smallest stable key, R-198, one error for each use through
-/// which it needs itself: the shortest way back, so what is reported never depends on which query met the cycle first.
-pub(super) fn cycle_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
-    let key = |declaration: Declaration| {
-        let name = declaration_name(db, declaration);
-        (declaration.file(db).path(db), name, declaration.signature(db), declaration.ordinal(db))
+/// `declaration_needs`' body.
+pub(crate) fn declaration_needs_build(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
+    declaration_uses(db, declaration).into_iter().map(|(step, _)| step).collect()
+}
+
+/// Which needs a run follows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub(crate) enum Needs {
+    /// `declaration_needs`'.
+    All,
+    /// An alias's `first_names`, which `alias_target` may read, since finding them follows no alias.
+    FirstNames,
+}
+const _: () = assert!(size_of::<Needs>() == 1);
+
+/// How many needs in a row are followed without a query of their own; nearly every declaration's stay within them.
+pub(super) const NEEDS_NEAR: usize = 16;
+const NEEDS_DOUBLINGS: u32 = 4;
+const _: () = assert!(NEEDS_NEAR << NEEDS_DOUBLINGS == NEEDS_MAX);
+
+fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Arc<Vec<Declaration>> {
+    match (declaration_kind(db, declaration), needs) {
+        (Some(DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Type), Needs::All) => {
+            queries::declaration_needs(db, declaration)
+        }
+        (Some(DeclarationKind::Alias), Needs::FirstNames) => Arc::new(first_names(db, declaration)),
+        _ => Arc::default(),
+    }
+}
+
+/// `needs_ahead`'s body.
+pub(crate) fn needs_ahead_build(
+    db: Db<'_>,
+    declaration: Declaration,
+    needs: Needs,
+    doublings: u32,
+) -> Vec<Declaration> {
+    let distinct = |lists: Vec<Arc<Vec<Declaration>>>| {
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let all = lists.iter().flat_map(|list| list.iter().copied());
+        all.filter(|&step| seen.insert(declaration_index(step))).collect::<Vec<Declaration>>()
     };
-    let start_key = key(declaration);
-    let mut known: BTreeMap<u32, Vec<Use>> = BTreeMap::new();
-    let mut diagnostics = Vec::new();
-    for first in declaration_uses(db, declaration) {
-        // Each step reached, with the use that reached it and the step that use stands in.
-        let mut reached: Vec<(Use, usize)> = vec![(first, 0)];
-        let mut open: VecDeque<usize> = VecDeque::from([0]);
-        let mut seen: BTreeMap<u32, ()> = BTreeMap::new();
-        let mut last = None;
-        while let Some(index) = open.pop_front() {
-            let step = reached[index].0.0;
-            if step == declaration {
-                last = Some(index);
-                break;
-            }
-            if key(step) < start_key || seen.insert(declaration_index(step), ()).is_some() {
-                continue;
-            }
-            for &next in known.entry(declaration_index(step)).or_insert_with(|| declaration_uses(db, step)).iter() {
-                open.push_back(reached.len());
-                reached.push((next, index));
-            }
+    if let Some(half) = doublings.checked_sub(1) {
+        let middle = queries::needs_ahead(db, declaration, needs, half);
+        return distinct(middle.iter().map(|&step| queries::needs_ahead(db, step, needs, half)).collect());
+    }
+    let mut level = vec![declaration];
+    for _ in 0..NEEDS_NEAR {
+        level = distinct(level.into_iter().map(|step| needs_of(db, step, needs)).collect());
+        if level.is_empty() {
+            break;
         }
-        let Some(last) = last else { continue };
-        let mut uses: Vec<Use> = Vec::new();
-        let mut at = last;
-        while at != 0 {
-            uses.push(reached[at].0);
-            at = reached[at].1;
-        }
-        uses.push(first);
-        uses.reverse();
-        diagnostics.push(cycle_diagnostic(db, declaration, &uses));
+    }
+    level
+}
+
+/// Whether more than `NEEDS_MAX` needs follow each other from the declaration on, as they do without end before a
+/// cycle. The answer depends on the declarations alone, never on the query that asks.
+pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
+    !needs_ahead_build(db, declaration, needs, 0).is_empty()
+        && queries::needs_ahead(db, declaration, needs, NEEDS_DOUBLINGS)
+            .iter()
+            .any(|&step| !needs_of(db, step, needs).is_empty())
+}
+
+/// Whether the declaration needs itself, needs one that does or needs more than `NEEDS_MAX` in a row, so that nothing
+/// may compute it. A query that asks another declaration's twin asks this first, and so never nests deeper.
+pub(crate) fn needs_too_long(db: Db<'_>, declaration: Declaration) -> bool {
+    needs_run_past(db, declaration, Needs::All)
+}
+
+/// The errors of a declaration `needs_too_long` holds for: the cycles that start at it and, where each of its own needs
+/// is still computed, that it is the first one too far. Any other says nothing: what it needs is the error.
+pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
+    let cycles = queries::cycles(db);
+    let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
+    let mut diagnostics: Vec<Diagnostic> = own.iter().map(|steps| cycle_diagnostic(db, steps)).collect();
+    let is_first = !queries::declaration_needs(db, declaration).iter().any(|&step| needs_too_long(db, step));
+    if is_first && let Some(span) = declaration_name_span(db, declaration) {
+        let name = declaration_name(db, declaration);
+        let message = format!("`{name}` needs more than {NEEDS_MAX} declarations in a row to be computed, R-198");
+        diagnostics.push(
+            Diagnostic::error(Code::NeedsTooLong, message)
+                .with_primary(Span { file: FileId(0), ..span }, "the first one too far")
+                .with_help("name one nearer the start of the row, or write its value or type here"),
+        );
     }
     diagnostics
 }
 
-/// A cycle's error from its first step on: the primary span is the use through which that one needs the next, each
-/// other step's use a secondary one.
-fn cycle_diagnostic(db: Db<'_>, declaration: Declaration, uses: &[Use]) -> Diagnostic {
-    let name = |declaration: Declaration| declaration_name(db, declaration);
-    let steps: Vec<Declaration> = [declaration].into_iter().chain(uses.iter().map(|(step, _)| *step)).collect();
+/// A step of a cycle and the place, among its needs, of the use through which it needs the next.
+type Step = (Declaration, u32);
+
+/// The cycles by the declaration each starts at, its index the key.
+pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
+
+/// Every constant, alias and type of the program, those of bodies among them, with its needs as indices into the list.
+struct NeedsGraph {
+    declarations: Vec<Declaration>,
+    /// The needs of declaration `i` are `needs[starts[i]..starts[i + 1]]`; `NONE` is one that needs nothing itself.
+    needs: Vec<u32>,
+    starts: Vec<u32>,
+}
+
+impl NeedsGraph {
+    const NONE: u32 = u32::MAX;
+
+    fn build(db: Db<'_>) -> Self {
+        let mut declarations = Vec::new();
+        let mut open: Vec<(Declaration, bool)> = Vec::new();
+        for &file in program_files(db) {
+            let summary = queries::file_summary(db, file);
+            open.extend(summary.declared_constants());
+            while let Some((declaration, has_constants)) = open.pop() {
+                if has_constants {
+                    open.extend(queries::body_summary(db, declaration).names.declared_constants());
+                }
+                let kind = declaration_kind(db, declaration);
+                if matches!(kind, Some(DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Type)) {
+                    declarations.push(declaration);
+                }
+            }
+        }
+        let indices: BTreeMap<u32, u32> =
+            declarations.iter().zip(0..).map(|(&declaration, index)| (declaration_index(declaration), index)).collect();
+        let (mut needs, mut starts) = (Vec::new(), vec![0]);
+        for &declaration in &declarations {
+            let steps = queries::declaration_needs(db, declaration);
+            needs.extend(steps.iter().map(|&s| indices.get(&declaration_index(s)).copied().unwrap_or(Self::NONE)));
+            starts.push(needs.len() as u32);
+        }
+        Self { declarations, needs, starts }
+    }
+
+    fn needs_of(&self, index: u32) -> &[u32] {
+        &self.needs[self.starts[index as usize] as usize..self.starts[index as usize + 1] as usize]
+    }
+
+    /// The sets of `members`, more than one or one that needs itself, whose every member needs every other through
+    /// members alone: Tarjan's search, each need looked at once, on a stack of its own.
+    fn knots(&self, members: &[u32]) -> Vec<Vec<u32>> {
+        #[derive(Clone, Copy)]
+        struct Visit {
+            /// The order it was met in, 0 before.
+            met: u32,
+            /// The earliest met it leads back to.
+            low: u32,
+            is_open: bool,
+        }
+        let mut visits: BTreeMap<u32, Visit> =
+            members.iter().map(|&member| (member, Visit { met: 0, low: 0, is_open: false })).collect();
+        let (mut knots, mut open, mut count) = (Vec::new(), Vec::new(), 0);
+        for &root in members {
+            if visits[&root].met != 0 {
+                continue;
+            }
+            // Each declaration on the way and how many of its needs were looked at.
+            let mut way: Vec<(u32, usize)> = vec![(root, 0)];
+            while let Some((at, looked)) = way.last_mut() {
+                let at = *at;
+                if *looked == 0 && visits[&at].met == 0 {
+                    count += 1;
+                    visits.insert(at, Visit { met: count, low: count, is_open: true });
+                    open.push(at);
+                }
+                if let Some(&next) = self.needs_of(at).get(*looked) {
+                    *looked += 1;
+                    match visits.get(&next).copied() {
+                        Some(Visit { met: 0, .. }) => way.push((next, 0)),
+                        Some(Visit { met, is_open: true, .. }) => lower(&mut visits, at, met),
+                        _ => {}
+                    }
+                    continue;
+                }
+                way.pop();
+                let Visit { met, low, .. } = visits[&at];
+                if let Some(&(before, _)) = way.last() {
+                    lower(&mut visits, before, low);
+                }
+                if met == low {
+                    let start = open.iter().rposition(|&member| member == at).unwrap_or(0);
+                    let knot = open.split_off(start);
+                    for member in &knot {
+                        visits.entry(*member).and_modify(|visit| visit.is_open = false);
+                    }
+                    if knot.len() > 1 || self.needs_of(at).contains(&at) {
+                        knots.push(knot);
+                    }
+                }
+            }
+        }
+        fn lower(visits: &mut BTreeMap<u32, Visit>, at: u32, low: u32) {
+            visits.entry(at).and_modify(|visit| visit.low = visit.low.min(low));
+        }
+        knots
+    }
+
+    /// The shortest way from `start` through each of its uses back to it, within `knot`: of two as short, the one
+    /// whose first use that differs stands earlier.
+    fn ways_back(&self, start: u32, knot: &[u32]) -> Vec<Vec<(u32, u32)>> {
+        let mut needed_by: BTreeMap<u32, Vec<u32>> = knot.iter().map(|&member| (member, Vec::new())).collect();
+        for &member in knot {
+            for need in self.needs_of(member) {
+                if let Some(users) = needed_by.get_mut(need) {
+                    users.push(member);
+                }
+            }
+        }
+        let mut distances: BTreeMap<u32, u32> = BTreeMap::from([(start, 0)]);
+        let mut reached = VecDeque::from([start]);
+        while let Some(at) = reached.pop_front() {
+            for &user in &needed_by[&at] {
+                if !distances.contains_key(&user) {
+                    distances.insert(user, distances[&at] + 1);
+                    reached.push_back(user);
+                }
+            }
+        }
+        let mut ways = Vec::new();
+        for (place, first) in (0..).zip(self.needs_of(start)) {
+            if !needed_by.contains_key(first) {
+                continue;
+            }
+            let (mut way, mut at) = (vec![(start, place)], *first);
+            while at != start {
+                let nearer = distances[&at] - 1;
+                let mut uses = (0..).zip(self.needs_of(at));
+                let Some((place, &next)) = uses.find(|(_, next)| distances.get(next) == Some(&nearer)) else { break };
+                way.push((at, place));
+                at = next;
+            }
+            ways.push(way);
+        }
+        ways
+    }
+}
+
+/// `cycles`' body: of each set of declarations that need each other, the one with the smallest stable key starts a
+/// cycle by each use through which it needs itself, the shortest way back, R-198; then what the others still are
+/// without it. So each cycle is found once, whatever query met it first.
+pub(crate) fn cycles_build(db: Db<'_>) -> Cycles {
+    let graph = NeedsGraph::build(db);
+    let key = |index: &u32| {
+        let declaration = graph.declarations[*index as usize];
+        let name = declaration_name(db, declaration);
+        (declaration.file(db).path(db), name, declaration.signature(db), declaration.ordinal(db))
+    };
+    let mut cycles = Cycles::new();
+    let mut knots = graph.knots(&(0..graph.declarations.len() as u32).collect::<Vec<u32>>());
+    while let Some(mut knot) = knots.pop() {
+        let Some(start) = knot.iter().copied().min_by_key(key) else { continue };
+        let step = |(index, place): (u32, u32)| (graph.declarations[index as usize], place);
+        let ways = graph.ways_back(start, &knot).into_iter().map(|way| way.into_iter().map(step).collect()).collect();
+        cycles.insert(declaration_index(graph.declarations[start as usize]), ways);
+        knot.retain(|&member| member != start);
+        knots.extend(graph.knots(&knot));
+    }
+    cycles
+}
+
+/// A cycle's error, reported for its first step: the primary span is the use through which that one needs the next,
+/// each other step's use a secondary one.
+fn cycle_diagnostic(db: Db<'_>, steps: &[Step]) -> Diagnostic {
+    let name = |step: usize| declaration_name(db, steps[step % steps.len()].0);
     let needs: Vec<String> =
-        steps.windows(2).map(|pair| format!("`{}` needs `{}`", name(pair[0]), name(pair[1]))).collect();
+        (0..steps.len()).map(|step| format!("`{}` needs `{}`", name(step), name(step + 1))).collect();
     let mut error = Diagnostic::error(
         Code::NeedsItself,
-        format!("`{}` needs itself to be computed: {}, R-198", name(declaration), needs.join(", ")),
+        format!("`{}` needs itself to be computed: {}, R-198", name(0), needs.join(", ")),
     );
-    for (index, ((_, span), need)) in uses.iter().zip(&needs).enumerate() {
+    for (index, (&(step, place), need)) in steps.iter().zip(&needs).enumerate() {
+        let Some(&(_, span)) = declaration_uses(db, step).get(place as usize) else { continue };
         // The first step's use stands in the copy the diagnostic is reported for.
         error = match index {
-            0 => error.with_primary(Span { file: FileId(0), ..*span }, format!("{need} here")),
-            _ => error.with_secondary(*span, format!("{need} here")),
+            0 => error.with_primary(Span { file: FileId(0), ..span }, format!("{need} here")),
+            _ => error.with_secondary(span, format!("{need} here")),
         };
     }
-    if declaration_kind(db, declaration) == Some(DeclarationKind::Type) {
+    if declaration_kind(db, steps[0].0) == Some(DeclarationKind::Type) {
         return error.with_note("a field holds its type's bytes; a pointer to the type, `*T`, needs none of them");
     }
     error
+}
+
+// ------------------------------------------------------------------------------------------------------------ symbols
+
+/// `scope_paths`' body.
+pub(crate) fn scope_paths_build(db: Db<'_>) -> BTreeMap<String, SourceFile> {
+    let mut paths = BTreeMap::new();
+    for &file in program_files(db) {
+        paths.entry(scope_path(db, file)).or_insert(file);
+    }
+    paths
+}
+
+/// The error of a file whose scope path, R-025, an earlier file by path has, `a/b.c.nl` beside `a/b/c.nl`: their
+/// functions would share symbols and their code an object. Positions are absolute.
+pub(crate) fn scope_path_diagnostics(db: Db<'_>, file: SourceFile) -> Option<Diagnostic> {
+    let path = scope_path(db, file);
+    let first = queries::scope_paths(db).get(&path).copied().filter(|&first| first != file)?;
+    let stated = |id: FileId, file: SourceFile| {
+        let [start, end] = queries::file_summary(db, file).scope_name_span;
+        Span::new(id, start, end)
+    };
+    let message = format!("the scope of `{}` is `{path}`, as another file's is, R-025", file.path(db).display());
+    let error = Diagnostic::error(Code::SymbolTaken, message)
+        .with_primary(stated(FileId(0), file), "stated here")
+        .with_secondary(stated(queries::file_id(first), first), "and here")
+        .with_note("a `/` of a path is a `.` of its symbols, so a file's name holds none before `.nl`, R-306");
+    Some(error)
+}
+
+/// The errors of a file's type members, `const shape.area := ...`, that have the symbol of a declaration of the file
+/// `shape.nl` in the directory of the file's own name, R-025, position-free.
+fn member_diagnostics(db: Db<'_>, file: SourceFile, names: &DeclarationTable) -> Vec<Diagnostic> {
+    let taken = |declaration: Declaration| {
+        let name = member_name(db, declaration)?;
+        let (owner, member) = name.rsplit_once('.')?;
+        let path = format!("{}.{owner}", scope_path(db, file));
+        let other = *queries::scope_paths(db).get(&path)?;
+        let first = Named::find(db, other, member, false)?.first();
+        let message = format!("`{name}` has the symbol of `{member}` in `{path}`, R-025");
+        let error = Diagnostic::error(Code::SymbolTaken, message)
+            .with_primary(declaration_name_span(db, declaration)?, "declared here");
+        Some(error.with_secondary(declaration_name_span(db, first)?, "and here"))
+    };
+    names.members.iter().filter_map(|&position| taken(names.ordered(position as usize).declaration)).collect()
 }

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use super::integers::{number_literal, number_problem_describe, string_problem_text};
-use super::names::{Found, Scope, path_names, path_walk, target_walk};
-use super::scopes::import_scope;
+use super::names::{Found, Scope, name_find, path_names, path_walk, target_walk};
+use super::scopes::{import_scope, needs_too_long};
 use super::{
     C_LIBRARY, Db, Type, TypeKey, View, binding_spans, declaration_kind, declaration_table, file_is_std, marks,
     path_scope, prelude, prelude_broken, scope_path, type_name,
@@ -368,8 +368,21 @@ impl SignatureReader<'_> {
         None
     }
 
+    /// Whether a constant of a body starts from a name nothing declares, which the check of that body reports, since it
+    /// knows whether the name is a local.
+    fn body_reports(&self, declaration: Declaration, path: &[(&str, Span)]) -> bool {
+        declaration.owner(self.db).is_some()
+            && path
+                .first()
+                .is_some_and(|(name, _)| name_find(self.db, self.scope, name) == Found::Nothing { silent: false })
+    }
+
     /// An alias, its path checked to its end, so its uses need not report what it names, R-380.
     fn alias_read(&mut self, declaration: Declaration, node: NodeIndex) -> SignatureKind {
+        let path = self.view.slot(node, 2).and_then(|value| path_names(&self.view, value));
+        if path.is_some_and(|path| self.body_reports(declaration, &path)) {
+            return SignatureKind::Error;
+        }
         let names = declaration_table(self.db, declaration);
         let entry = names.entry(declaration_name(self.db, declaration), declaration);
         let Some((entry, spans)) = entry.zip(binding_spans(self.db, &self.view, node, declaration)) else {
@@ -398,8 +411,16 @@ impl SignatureReader<'_> {
 
     /// A constant with a type whose value is another constant's, R-198: an untyped one takes the type as a literal
     /// does, R-261, and any other has it already.
-    fn constant_read(&mut self, names: &[(&str, Span)], declared: NodeIndex) -> SignatureKind {
+    fn constant_read(
+        &mut self,
+        declaration: Declaration,
+        names: &[(&str, Span)],
+        declared: NodeIndex,
+    ) -> SignatureKind {
         let declared = self.type_read(declared);
+        if self.body_reports(declaration, names) {
+            return SignatureKind::Error;
+        }
         let Some(found) = self.path_find(names, "constant") else { return SignatureKind::Error };
         let (name, span) = names[names.len() - 1];
         if let Some(error) = found.missing(self.db, "constant", name, span) {
@@ -412,6 +433,10 @@ impl SignatureReader<'_> {
             }
             return SignatureKind::Error;
         };
+        // `body_check` says which constant is too far, or that it needs itself.
+        if needs_too_long(self.db, declaration) {
+            return SignatureKind::Error;
+        }
         let kind = queries::declaration_signature(self.db, named.first()).kind.clone();
         let own = match &kind {
             SignatureKind::Integer { value, declared: None } => {
@@ -843,7 +868,7 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
         (None, Some(_)) if marks.item.is_some_and(|(row, _)| row.name == "precedence") => SignatureKind::Skipped,
         (Some(_), Some((_, NodeKind::Function))) => harness::not_supported("P1a"),
         (None, Some(_)) if let (Some(names), Some(declared)) = (&named_value, declared_type) => {
-            reader.constant_read(names, declared)
+            reader.constant_read(declaration, names, declared)
         }
         (_, Some((_, NodeKind::Enum | NodeKind::Tuple))) => harness::not_supported("P6"),
         (_, Some((_, NodeKind::Distinct))) => harness::not_supported("P2"),

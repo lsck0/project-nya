@@ -596,6 +596,15 @@ fn load_dump(loaded: &Loaded, output: &Output<'_>) {
         fields.insert("imports".to_owned(), Value::Array(imports));
         output.event(&dump_event("load", fields, &line));
     }
+    for (path, scopes) in database.directory_names() {
+        let path = path.to_string_lossy().into_owned();
+        let line = format!("{path} directory scopes {}", scopes.join(" "));
+        let mut fields = Map::new();
+        fields.insert("path".to_owned(), path.into());
+        fields.insert("status".to_owned(), "directory".into());
+        fields.insert("scopes".to_owned(), scopes.into());
+        output.event(&dump_event("load", fields, &line));
+    }
 }
 
 /// `-compiler_dump fold`: one event per operator chain of every file that parses, in load order, with its span and its

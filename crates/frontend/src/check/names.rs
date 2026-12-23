@@ -1,14 +1,17 @@
 //! Names, R-258, and what they give: the lookup in a file, the prelude and the scalars, a path through scopes, an alias
 //! followed to what it names, a local's scope, a declaration used as a value, and `let`.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{BodyChecker, Db, Expression, Local, Place, SignatureKind, Statement, Type, View, file_broken, prelude};
-use super::{declaration_name_span, declaration_table, scope_name, scopes};
+use super::{
+    BodyChecker, Db, Expression, Local, NEEDS_MAX, Place, SignatureKind, Statement, Type, View, file_broken, prelude,
+};
+use super::{declaration_kind, declaration_name_span, declaration_table, scope_name, scopes};
 use crate::database::{
     self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, NameEntry, ScopeTarget, SourceFile,
-    declaration_name,
+    declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::Scalar;
@@ -43,7 +46,11 @@ impl Scope {
             while block != BLOCK_NONE {
                 let positions = table.named(name, block);
                 if !positions.is_empty() {
-                    return Some(Named { names: table.names.clone(), positions, public_only: false });
+                    return Some(Named {
+                        names: table.names.clone(),
+                        positions: Positions::Run(positions),
+                        public_only: false,
+                    });
                 }
                 block = table.parents[block as usize];
             }
@@ -53,13 +60,33 @@ impl Scope {
     }
 }
 
-/// The declarations a name found in one file, in source order: a run of its declaration table, its public ones alone
-/// when `public_only`.
+/// The declarations a name found in one file, in source order, its public ones alone when `public_only`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Named {
     names: Arc<DeclarationTable>,
-    positions: Range<usize>,
+    positions: Positions,
     public_only: bool,
+}
+
+/// Where a table's order holds a name's declarations: side by side, or, for a type's member, whose declarations may
+/// name the type by any alias of it, one by one.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Positions {
+    Run(Range<usize>),
+    Listed(Vec<u32>),
+}
+
+impl Positions {
+    fn get(&self, index: usize) -> Option<usize> {
+        match self {
+            Self::Run(range) => range.clone().nth(index),
+            Self::Listed(positions) => positions.get(index).map(|&position| position as usize),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> {
+        (0..).map_while(|index| self.get(index))
+    }
 }
 
 impl Named {
@@ -68,24 +95,36 @@ impl Named {
         let names = queries::scope_declarations(db, file);
         let positions = names.named(name);
         let first = positions.clone().find(|&position| names.ordered(position).public || !public_only)?;
-        Some(Self { positions: first..positions.end, names, public_only })
+        Some(Self { positions: Positions::Run(first..positions.end), names, public_only })
+    }
+
+    /// The declarations at `positions`; `None` when there is none to see.
+    fn listed(names: Arc<DeclarationTable>, positions: &[u32], public_only: bool) -> Option<Self> {
+        let seen = |position: &u32| names.ordered(*position as usize).public || !public_only;
+        let positions: Vec<u32> = positions.iter().copied().filter(seen).collect();
+        (!positions.is_empty()).then_some(Self { names, positions: Positions::Listed(positions), public_only })
+    }
+
+    fn first_entry(&self) -> &NameEntry {
+        let first = self.positions.get(0).expect("a name found has a declaration");
+        self.names.ordered(first)
     }
 
     pub(super) fn entries(&self) -> impl Iterator<Item = &NameEntry> {
         let public_only = self.public_only;
         self.positions
-            .clone()
+            .iter()
             .map(|position| self.names.ordered(position))
             .filter(move |entry| entry.public || !public_only)
     }
 
     /// The first declaration in source order, which a type, a value or a scope name means.
     pub(super) fn first(&self) -> Declaration {
-        self.names.ordered(self.positions.start).declaration
+        self.first_entry().declaration
     }
 
     fn kind(&self) -> DeclarationKind {
-        self.names.ordered(self.positions.start).kind
+        self.first_entry().kind
     }
 }
 
@@ -158,52 +197,25 @@ pub(super) fn name_find(db: Db<'_>, scope: Scope, name: &str) -> Found {
     alias_follow(db, name_declared(db, scope, name))
 }
 
-/// `name_find` before an alias it finds is followed.
+/// `name_find` before an alias it finds is followed. `_` declares no name, R-064, and a name that shadows the prelude's
+/// or the language's own has its error where it is declared, R-210, and no other where it is used.
 fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
-    if let Some(constants) = scope.constants_find(db, name) {
-        return Found::Declarations(constants);
+    if name == "_" {
+        return Found::Nothing { silent: false };
     }
     let file = scope.file;
-    if let Some(own) = Named::find(db, file, name, false) {
-        return Found::Declarations(own);
-    }
     let core = prelude(db);
-    if let Some(public) = core.filter(|&core| core != file).and_then(|core| Named::find(db, core, name, true)) {
-        return Found::Declarations(public);
-    }
-    if let Some(scalar) = Scalar::from_name(name) {
-        return Found::Scalar(scalar);
-    }
-    Found::Nothing { silent: file_broken(db, file) || core.is_some_and(|core| file_broken(db, core)) }
-}
-
-/// Refuses a file that declares two functions of one name, parameters and result, R-186.
-pub(crate) fn overloads_unique_check(db: Db<'_>, file: SourceFile) {
-    let names = queries::scope_declarations(db, file);
-    let mut position = 0;
-    while position < names.order.len() {
-        let name = declaration_name(db, names.ordered(position).declaration);
-        let run = names.named(name);
-        position = run.end;
-        // An operator's or a member's declaration has no name of the scope's.
-        if run.len() < 2 || matches!(name, "" | "_") {
-            continue;
-        }
-        let mut overloads: Vec<(Vec<Type>, Type)> = Vec::new();
-        for entry in run.map(|position| names.ordered(position)) {
-            if entry.kind != DeclarationKind::Function {
-                continue;
-            }
-            let signature = queries::declaration_signature(db, entry.declaration);
-            let Some(function) = signature.function().filter(|_| signature.diagnostics.is_empty()) else { continue };
-            let overload = (function.parameters.clone(), function.result);
-            // A type of a file that did not parse is in error without a word here, R-380, and equals no other.
-            let is_error = overload.1.is_error() || overload.0.contains(&Type::ERROR);
-            if !is_error && overloads.contains(&overload) {
-                harness::not_supported("P2");
-            }
-            overloads.push(overload);
-        }
+    let outer = || {
+        let core = core.filter(|&core| core != file);
+        let public = core.and_then(|core| Named::find(db, core, name, true)).map(Found::Declarations);
+        public.or_else(|| Scalar::from_name(name).map(Found::Scalar))
+    };
+    match scope.constants_find(db, name).or_else(|| Named::find(db, file, name, false)) {
+        Some(_) if outer().is_some() => Found::Nothing { silent: true },
+        Some(own) => Found::Declarations(own),
+        None => outer().unwrap_or_else(|| Found::Nothing {
+            silent: file_broken(db, file) || core.is_some_and(|core| file_broken(db, core)),
+        }),
     }
 }
 
@@ -212,6 +224,7 @@ pub(crate) fn overloads_unique_check(db: Db<'_>, file: SourceFile) {
 fn member_declared(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found {
     match target {
         None => Found::Nothing { silent: true },
+        Some(_) if name == "_" => Found::Nothing { silent: false },
         Some(ScopeTarget::File(file)) => match Named::find(db, file, name, true) {
             Some(public) => Found::Declarations(public),
             None => match Named::find(db, file, name, false) {
@@ -233,11 +246,17 @@ fn member_declared(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found
 
 /// What an alias names, anything else unchanged.
 fn alias_follow(db: Db<'_>, found: Found) -> Found {
-    match &found {
-        Found::Declarations(named) if named.kind() == DeclarationKind::Alias => {
-            queries::alias_target(db, named.first())
-        }
-        _ => found,
+    match alias_of(&found) {
+        Some(alias) => queries::alias_target(db, alias),
+        None => found,
+    }
+}
+
+/// The alias a name found, before it is followed.
+fn alias_of(found: &Found) -> Option<Declaration> {
+    match found {
+        Found::Declarations(named) if named.kind() == DeclarationKind::Alias => Some(named.first()),
+        _ => None,
     }
 }
 
@@ -262,34 +281,100 @@ impl Walk {
         let mut steps = if whole { vec![found.declaration()] } else { Vec::new() };
         found = alias_follow(db, found);
         for name in names {
-            found = match (found.scope(db), &found) {
-                (Some(target), _) => member_declared(db, target, name),
-                (None, Found::Declarations(named)) if named.kind() == DeclarationKind::Type => {
-                    type_member(db, file, named.first(), name)
-                }
-                _ => break,
-            };
-            steps.push(found.declaration());
-            found = alias_follow(db, found);
+            let member = member_of(db, file, &found, name, &|alias| Some(queries::alias_target(db, alias)));
+            let Ok(Some(member)) = member else { break };
+            steps.push(member.declaration());
+            found = alias_follow(db, member);
         }
         Self { steps, found }
     }
 }
 
+/// What an alias names, `None` when it is still to be followed.
+type Followed<'follow> = &'follow dyn Fn(Declaration) -> Option<Found>;
+
+/// A name after `found.` as a file sees it, an alias itself; `None` when `found` is no scope and no type, and the
+/// error an alias to follow first.
+fn member_of(
+    db: Db<'_>,
+    file: SourceFile,
+    found: &Found,
+    name: &str,
+    followed: Followed<'_>,
+) -> Result<Option<Found>, Declaration> {
+    match (found.scope(db), found) {
+        (Some(target), _) => Ok(Some(member_declared(db, target, name))),
+        (None, Found::Declarations(named)) if named.kind() == DeclarationKind::Type => {
+            type_member(db, file, named.first(), name, followed).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// A member of a declared type, `const Counter.doubled := ...`, R-210, which stands in the type's own scope; seen from
 /// another file when it is `pub`, R-022.
-fn type_member(db: Db<'_>, file: SourceFile, owner: Declaration, name: &str) -> Found {
-    let member = format!("{}.{name}", declaration_name(db, owner));
-    let scope = Scope::of(db, owner);
-    let find = |public_only| match scope.block {
-        Some(_) => scope.constants_find(db, &member),
-        None => Named::find(db, scope.file, &member, public_only),
-    };
-    match (find(scope.file != file), find(false)) {
+fn type_member(
+    db: Db<'_>,
+    file: SourceFile,
+    owner: Declaration,
+    name: &str,
+    followed: Followed<'_>,
+) -> Result<Found, Declaration> {
+    let positions = type_members(db, owner, name, followed)?;
+    let table = declaration_table(db, owner);
+    let declared = owner.file(db);
+    let seen = Named::listed(table.clone(), &positions, declared != file);
+    Ok(match (seen, Named::listed(table, &positions, false)) {
         (Some(named), _) => Found::Declarations(named),
         (None, Some(private)) => Found::Private(private.first()),
-        (None, None) => Found::Nothing { silent: file_broken(db, scope.file) },
+        (None, None) => Found::Nothing { silent: file_broken(db, declared) },
+    })
+}
+
+/// The positions in the order of a type's scope of its members named `name`, in source order: those declared by the
+/// type's own name or by any alias of it.
+pub(super) fn type_members(
+    db: Db<'_>,
+    owner: Declaration,
+    name: &str,
+    followed: Followed<'_>,
+) -> Result<Vec<u32>, Declaration> {
+    let scope = Scope::of(db, owner);
+    let table = declaration_table(db, owner);
+    let blocks = scope.block.map(|(function, block)| (queries::body_declarations(db, function), block));
+    let mut members = Vec::new();
+    for &position in table.members_named(name) {
+        let is_here = blocks
+            .as_ref()
+            .is_none_or(|(body, block)| body.entry_blocks[table.order[position as usize] as usize] == *block);
+        let Some((holder, _)) = table.text_of(table.ordered(position as usize).name).rsplit_once('.') else { continue };
+        let is_own = is_here
+            && (holder == declaration_name(db, owner)
+                || match alias_of(&name_declared(db, scope, holder)) {
+                    Some(alias) => followed(alias).ok_or(alias)?.declaration() == Some(owner),
+                    None => false,
+                });
+        if is_own {
+            members.push(position);
+        }
     }
+    Ok(members)
+}
+
+/// The type a member's declaration names, `None` for no member and for one whose holder is no type.
+pub(super) fn member_owner(db: Db<'_>, member: Declaration) -> Option<Declaration> {
+    let (holder, _) = declaration_name(db, member).rsplit_once('.')?;
+    let holder: Vec<&str> = holder.split('.').collect();
+    let owner = path_walk(db, Scope::of(db, member), &holder).found.declaration()?;
+    (declaration_kind(db, owner) == Some(DeclarationKind::Type)).then_some(owner)
+}
+
+/// A member's name after its type's own, whichever alias of the type its declaration names, so its symbol is one,
+/// R-025.
+pub(super) fn member_name(db: Db<'_>, member: Declaration) -> Option<String> {
+    let owner = member_owner(db, member)?;
+    let (_, name) = declaration_name(db, member).rsplit_once('.')?;
+    Some(format!("{}.{name}", declaration_name(db, owner)))
 }
 
 /// The names of a path from a scope, its first found as `name_find` finds one.
@@ -298,40 +383,118 @@ pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
     Walk::over(db, scope.file, first, names.iter().copied().skip(1), true)
 }
 
-/// The path an alias states, `NameEntry::target`, from its scope: after an import's quoted path, the names in it.
+/// What an alias's path, `NameEntry::target`, starts from, the import it quotes or what its first name declares, and
+/// the names after it.
+fn target_open<'target>(db: Db<'_>, scope: Scope, target: &'target str) -> (Found, std::str::Split<'target, char>) {
+    if let Some((path, names)) = target.strip_prefix('"').and_then(|quoted| quoted.rsplit_once('"')) {
+        let import = scopes::import_scope(db, path).map_or(Found::Nothing { silent: true }, Found::Scope);
+        // The names after an import start with a `.`.
+        let mut names = names.split('.');
+        names.next();
+        return (import, names);
+    }
+    let mut names = target.split('.');
+    let first = names.next().map_or(Found::Nothing { silent: true }, |name| name_declared(db, scope, name));
+    (first, names)
+}
+
+/// The path an alias states from its scope: after an import's quoted path, the names in it.
 pub(super) fn target_walk(db: Db<'_>, scope: Scope, target: &str) -> Walk {
-    if !target.starts_with('"') {
-        return path_walk(db, scope, &target.split('.').collect::<Vec<&str>>());
-    }
-    let (path, names) = target[1..].rsplit_once('"').unwrap_or_default();
-    let import = scopes::import_scope(db, path).map_or(Found::Nothing { silent: true }, Found::Scope);
-    Walk::over(db, scope.file, import, names.split('.').skip(1), false)
+    let (first, names) = target_open(db, scope, target);
+    Walk::over(db, scope.file, first, names, !target.starts_with('"'))
 }
 
-/// `alias_target`'s body.
+/// An alias being followed: what its path has found so far, and its names, the ones from `next` on still to find.
+struct Following {
+    alias: Declaration,
+    found: Found,
+    names: Vec<String>,
+    next: usize,
+}
+const _: () = assert!(size_of::<Following>() == 80);
+
+/// `alias_target`'s body: follows the alias's path and every alias on the way on a stack of its own, so a chain of them
+/// takes none of the thread's. A path that stops early or finds nothing is its alias's own error, once, R-380.
 pub(crate) fn alias_target_build(db: Db<'_>, alias: Declaration) -> Found {
-    let names = declaration_table(db, alias);
-    let Some(entry) = names.entry(declaration_name(db, alias), alias) else {
-        return Found::Nothing { silent: true };
-    };
-    match target_walk(db, Scope::of(db, alias), names.text_of(entry.target)) {
-        // A path that stops early or finds nothing is the alias's own error, once, R-380.
-        Walk { steps, found }
-            if steps.len() == target_names(names.text_of(entry.target))
-                && !matches!(found, Found::Nothing { .. } | Found::Private(_)) =>
-        {
-            found
+    // Most aliases end within a few. A longer chain is measured before it is followed, since every alias of it would
+    // follow it again.
+    aliases_follow(db, alias, scopes::NEEDS_NEAR)
+        .or_else(|| {
+            let is_followed = !scopes::needs_run_past(db, alias, scopes::Needs::FirstNames);
+            is_followed.then(|| aliases_follow(db, alias, NEEDS_MAX + 1)).flatten()
+        })
+        .unwrap_or(Found::Nothing { silent: true })
+}
+
+/// What an alias names, `None` past `open_max` aliases that wait for each other.
+fn aliases_follow(db: Db<'_>, alias: Declaration, open_max: usize) -> Option<Found> {
+    let nothing = Found::Nothing { silent: true };
+    // What each alias met names, `None` while it is followed.
+    let mut known: BTreeMap<u32, Option<Found>> = BTreeMap::new();
+    let mut open: Vec<Following> = Vec::new();
+    let mut waiting = Some(alias);
+    loop {
+        if let Some(alias) = waiting.take() {
+            if open.len() == open_max {
+                return None;
+            }
+            let table = declaration_table(db, alias);
+            let target = table.entry(declaration_name(db, alias), alias).map(|entry| table.text_of(entry.target));
+            let (found, names) = target_open(db, Scope::of(db, alias), target.unwrap_or_default());
+            let names: Vec<String> = names.map(str::to_owned).collect();
+            open.push(Following { alias, found, names, next: 0 });
+            known.insert(declaration_index(alias), None);
         }
-        _ => Found::Nothing { silent: true },
+        let Some(path) = open.last_mut() else { return Some(nothing) };
+        if let Some(step) = alias_of(&path.found) {
+            match known.get(&declaration_index(step)) {
+                Some(Some(found)) => path.found = found.clone(),
+                // It needs itself.
+                Some(None) => return Some(nothing),
+                None => waiting = Some(step),
+            }
+            continue;
+        }
+        let is_missing = matches!(path.found, Found::Nothing { .. } | Found::Private(_));
+        if let Some(name) = path.names.get(path.next).filter(|_| !is_missing) {
+            // An alias still being followed is taken for none of the type's: it cannot name the type it needs.
+            let followed = |alias: Declaration| {
+                known.get(&declaration_index(alias)).map(|found| found.clone().unwrap_or_else(|| nothing.clone()))
+            };
+            match member_of(db, path.alias.file(db), &path.found, name, &followed) {
+                Ok(member) => {
+                    path.found = member.unwrap_or_else(|| nothing.clone());
+                    path.next += 1;
+                }
+                Err(alias) => waiting = Some(alias),
+            }
+            continue;
+        }
+        let found = if is_missing { nothing.clone() } else { path.found.clone() };
+        known.insert(declaration_index(path.alias), Some(found.clone()));
+        open.pop();
+        if open.is_empty() {
+            return Some(found);
+        }
     }
 }
 
-/// How many names an alias's path has, an import's not among them.
-pub(super) fn target_names(target: &str) -> usize {
-    match target.rsplit_once('"') {
-        Some((_, names)) => names.split('.').skip(1).count(),
-        None => target.split('.').count(),
+/// The declarations an alias's path names as far as no other alias has to be followed.
+pub(super) fn first_names(db: Db<'_>, alias: Declaration) -> Vec<Declaration> {
+    let table = declaration_table(db, alias);
+    let Some(entry) = table.entry(declaration_name(db, alias), alias) else { return Vec::new() };
+    let (mut found, names) = target_open(db, Scope::of(db, alias), table.text_of(entry.target));
+    let mut steps: Vec<Declaration> = found.declaration().into_iter().collect();
+    for name in names {
+        let member = match alias_of(&found) {
+            Some(_) => break,
+            None => member_of(db, alias.file(db), &found, name, &|_| None),
+        };
+        let Ok(Some(member)) = member else { break };
+        found = member;
+        steps.extend(found.declaration());
     }
+    steps
 }
 
 /// The names of `name` or `scope.name` with their spans, R-143; `None` for any other expression.
@@ -426,13 +589,10 @@ impl<'checker> BodyChecker<'checker> {
         let checked = match self.view.slot(statement, 2) {
             Some(value) => {
                 if mutable && declared.is_none() && self.is_untyped(value) {
-                    let message = format!("`let mut {text}` starts from an untyped value and states no type, R-210");
-                    let error = Diagnostic::error(Code::TypeUnstated, message)
-                        .with_primary(self.view.token_span(name), "of which type?")
-                        .with_help(format!("state it, `let mut {text}: s32 = ...`"));
-                    self.body.diagnostics.push(error);
+                    self.untyped_mut_check(name, value)
+                } else {
+                    self.expression_check(value, declared)
                 }
-                self.expression_check(value, declared)
             }
             None => {
                 let message = format!("`let {text}` takes a value, `let {text} := ...`");
@@ -445,6 +605,50 @@ impl<'checker> BodyChecker<'checker> {
         let local = (self.body.locals.len() - 1) as u32;
         self.name_bind(name, local);
         Statement::Let { local, value: checked }
+    }
+
+    /// The error of a `let mut` from an untyped value that states no type, R-210, its help naming the first type the
+    /// value fits. A value that fits none is its own error alone.
+    fn untyped_mut_check(&mut self, name: NodeIndex, value: NodeIndex) -> u32 {
+        let reported = self.body.diagnostics.len();
+        for scalar in [Scalar::S32, Scalar::S64, Scalar::U64, Scalar::S128, Scalar::U128] {
+            let checked = self.expression_check(value, Some(Type::scalar(scalar)));
+            if self.body.diagnostics.len() > reported {
+                self.body.diagnostics.truncate(reported);
+                continue;
+            }
+            let text = self.view.token_text(name);
+            let message = format!("`let mut {text}` starts from an untyped value and states no type, R-210");
+            let error = Diagnostic::error(Code::TypeUnstated, message)
+                .with_primary(self.view.token_span(name), "of which type?")
+                .with_help(format!("state it, `let mut {text}: {scalar} = ...`"));
+            self.body.diagnostics.push(error);
+            return checked;
+        }
+        self.expression_check(value, None)
+    }
+
+    /// The error of a constant whose value starts from a name nothing declares: a local, which is known only at run
+    /// time, R-210, or nothing at all.
+    pub(super) fn constant_locals_check(&mut self, constant: NodeIndex) {
+        let path = self.view.slot(constant, 2).and_then(|value| path_names(&self.view, value)).unwrap_or_default();
+        let Some(&(name, span)) = path.first() else { return };
+        let found = name_find(self.db, self.scope, name);
+        if found != (Found::Nothing { silent: false }) {
+            return;
+        }
+        let error = match self.names.iter().rfind(|bound| bound.text == name) {
+            Some(bound) => {
+                let message = format!("a constant is computed at compile time, and `{name}` is a local, R-210");
+                Some(
+                    Diagnostic::error(Code::KindWrong, message)
+                        .with_primary(span, "known only at run time")
+                        .with_secondary(bound.span, "bound here"),
+                )
+            }
+            None => found.missing(self.db, "declaration", name, span),
+        };
+        self.body.diagnostics.extend(error);
     }
 
     pub(super) fn local_find(&self, name: &str) -> Option<u32> {

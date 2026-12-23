@@ -107,6 +107,8 @@ impl BodyChecker<'_> {
                 let children = view.children(node);
                 children.iter().all(|&child| view.kind(child) == NodeKind::Operator || self.is_untyped(child))
             }
+            // A string literal has its type, R-106, though a place may ask it for a `*u8`.
+            NodeKind::String => false,
             _ => self.is_literal(node),
         }
     }
