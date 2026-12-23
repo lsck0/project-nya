@@ -15,6 +15,7 @@ use frontend::diagnostic::{Format, LineIndex, Severity, SourceView, diagnostic_r
 use frontend::loader::{self, Layout};
 #[cfg(feature = "backend")]
 use harness::NotSupported;
+#[cfg(feature = "backend")]
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, ProcessCommand};
 
