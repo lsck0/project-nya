@@ -163,6 +163,7 @@ dependencies = [
  "crossbeam-deque",
  "getrandom",
  "hashbrown",
+ "rustc-hash",
  "serde_json",
  "xxhash-rust",
 ]
