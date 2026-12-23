@@ -1959,10 +1959,12 @@ const Slice.wounded_health := fn(entities: Slice(*Entity), threshold: u32) -> u3
       only as a call argument, as the right side of `=` or `:=`, or after `return`, and anywhere else it is
       parenthesised or braced, `port >>- (fn(value) Option.pure(value + 1))`, R-375. The body then runs to the `,` or
       `)` that ends the argument, or the `;` that ends the statement, and the literal states no return type, so `->`
-      never meets a bare body. A longer body keeps its braces and ends in `return`, as any function's does. Its captures
-      stay explicit, R-053: `fn[threshold](entity) entity.health > threshold`. A literal whose types cannot be taken
-      from its place states them. At an overloaded callee such a literal is a postponed argument, R-313: the other
-      arguments choose the candidate, and its types come from that one.
+      never meets a bare body. A function type is the last operand of its chain, and in a form, R-270, it stands in
+      parentheses, `if T == (fn(a: u32) -> u32) { ... }`, since its `{` would read as a body. A longer body keeps its
+      braces and ends in `return`, as any function's does. Its captures stay explicit, R-053: `fn[threshold](entity)
+      entity.health > threshold`. A literal whose types cannot be taken from its place states them. At an overloaded
+      callee such a literal is a postponed argument, R-313: the other arguments choose the candidate, and its types come
+      from that one.
 
 ### Recursion and bounds
 

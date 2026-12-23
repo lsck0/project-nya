@@ -15,6 +15,32 @@ fn agreement(body: &str) -> Agreement {
 }
 
 const ACCEPTED: &[&str] = &[
+    "retry 3 = let v := x;",
+    "with 3 = let v := x and y { go(); }",
+    "f a 3 = let v := x;",
+    "if a + -> _ 1.5+;",
+    "if a + -> b 1.5 { go(); }",
+    "if a |> < b 3;",
+    r#"while w + + _ x!f"s";"#,
+    "while w + + _ x!;",
+    "while w + + _ 3 + 4 {}",
+    "if b w +!.1 else c;",
+    "if b w +!. x else c;",
+    "f a b!.c;",
+    "f a b!.c {}",
+    "f a b!.c d {}",
+    "for a b!.{ c = 1 } {}",
+    "f x! t y! u;",
+    "with x =.. {}",
+    "with x.y =.. { go(); }",
+    "with x =..;",
+    "f in..;",
+    "if let v := x or.. {}",
+    "x = bytes[from..];",
+    "x = bytes[..to].count;",
+    r#"x = f"{name(\"b\")}";"#,
+    "x = T == fn(a: u32) -> u32;",
+    "if T == (fn(a: u32) -> u32) { b(); }",
     "if a { b } c d = 1;",
     "const f := fn() -> struct { a: u32; } requires a > 0 { return x; };",
     "const f := fn() -> struct { a: u32; } requires a > 0 limit depth 3 { return x; };",
@@ -293,6 +319,10 @@ const REFUSED: &[&str] = &[
     "f x! times + 3;",
     "let x: *mut&mut y;",
     "switch if(1 & 2) ^ 3 { case _ {} }",
+    "x = bytes[from ..];",
+    "x = bytes[.. to];",
+    r#"x = f"{name("b")}";"#,
+    "if T == fn(a: u32) -> u32 { b(); }",
     "let x := distinct T + 3;",
     "f a b + 3 {};",
     "f a + b! t -c {};",
@@ -352,7 +382,7 @@ fn only_the_open_questions_inputs_are_skipped() {
     assert_eq!(agreement(&deep), Agreement::SkippedNesting);
     // An excused input beside another disagreement excuses nothing.
     for excused in ["x +/ y;", "if a { b } return 1;"] {
-        let body = format!("f x! t y! u;\n{excused}");
+        let body = format!("f *a in in;\n{excused}");
         assert!(parse_compare(body_source(&body).as_bytes()).is_err(), "{body:?}");
     }
     assert_eq!(agreement("x +// a comment\ny;"), Agreement::Accepted, "a run ends before a comment");

@@ -3406,8 +3406,8 @@ impl Parser<'_> {
         match previous {
             Element::Operand | Element::OperandFailed | Element::Block => true,
             Element::Word => {
-                let suffixed =
-                    matches!(self.kind_at(2), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)
+                let suffixed = self.postfix_at(2)
+                    || matches!(self.kind_at(2), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)
                         && self.adjacent(2);
                 let next = self.kind_at(1);
                 let next_is_word = next == TokenKind::Limit || (next == TokenKind::Identifier && !suffixed);

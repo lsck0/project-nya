@@ -91,6 +91,7 @@ module.exports = grammar({
     [$._let_chain_after_operand, $.postfix_expression],
     [$.limit_clause],
     [$._form_chain_after_operand],
+    [$._form_chain_after_operator],
     [$._operator_chain_after_operand, $._value_chain_after_operand, $._form_chain_after_operand],
     [$._form_chain],
     [$._operator_chain_after_operand, $._value_chain_after_operand, $._form_chain],
@@ -602,7 +603,7 @@ module.exports = grammar({
       seq(
         field("left", choice($._operand_unnamed, alias($._form_chain_unnamed, $.operator_chain))),
         field("operator", "="),
-        field("right", choice($._operand, alias($._form_chain, $.operator_chain))),
+        field("right", $._form_value),
       ),
 
     /** `=` inside a form operand, `with context.clock = &mut simulated {`, R-269. */
@@ -610,7 +611,7 @@ module.exports = grammar({
       seq(
         field("left", choice($._operand, alias($._form_chain, $.operator_chain))),
         field("operator", "="),
-        field("right", choice($._operand, alias($._form_chain, $.operator_chain))),
+        field("right", $._form_value),
       ),
 
     /** A form's word: a name, or `else`, `in` and `with`, the reserved words that open no nested form, R-270. */
@@ -686,6 +687,11 @@ module.exports = grammar({
     ...chainRules("_let_chain", ($) => $._operand, ["or", "is"]),
     ...chainRules("_requirement_chain", ($) => choice($._operand, $.type_requirement), ["and", "or", "is", "in"]),
 
+    /**
+     * An operator that touches what stands before it, R-257. A name an operator touches is no word, R-270: `x!f"s"` is
+     * one operand, never the word `x` and an operand `!f"s"`, which `chainStart` ranks below every other reading.
+     */
+    _touching_operator: (_) => token.immediate(OPERATOR),
     operator: (_) => OPERATOR,
 
     // ------------------------------------------------------------------------------------------------- operands
@@ -726,7 +732,7 @@ module.exports = grammar({
     /** What a suffix follows: an operand, or a postfix operator the suffix's `.` touches, `x!.bytes()`, R-257. */
     _suffixed: ($) => choice($._operand, $.postfix_expression),
 
-    postfix_expression: ($) => prec(0, seq(field("operand", $._operand), field("operator", $.operator))),
+    postfix_expression: ($) => prec(0, seq(field("operand", $._operand), field("operator", anyOperator($)))),
 
     call_expression: ($) =>
       prec(
@@ -891,12 +897,17 @@ function chainRules(name, operand, words, last) {
         ? choice(prec.dynamic(-3, chainOperator($, words)), seq(chainOperator($, words), $[afterOperator]))
         : prec.right(seq(chainOperator($, words), optional($[afterOperator]))),
     [afterOperator]: ($) => {
-      const operator = seq(chainOperator($, [...words, "not"]), optional($[afterOperator]));
+      const operator = chainOperator($, [...words, "not"]);
       const operands = seq(operand($), optional($[afterOperand]));
-      // A form's chain may end where another goes on, at an `in`, so both are read, `f *x in y { }`.
+      // A form's chain may end where another goes on, at an `in` or after an operator standing alone, before a name,
+      // so both are read, `f *x in y { }` and `f a |> < b 3 { }`.
       return name === "_form_chain"
-        ? choice(prec.right(operator), operands)
-        : prec.right(choice(operator, operands, ...(last ? [last($)] : [])));
+        ? choice(
+            prec.dynamic(-3, operator),
+            seq(operator, $[afterOperator]),
+            operands,
+          )
+        : prec.right(choice(seq(operator, optional($[afterOperator])), operands, ...(last ? [last($)] : [])));
     },
   };
 }
@@ -907,12 +918,13 @@ function chainStart($, name, operand) {
   if (name === "_form_chain") {
     return choice(
       seq(operand, $[afterOperand]),
-      seq(chainOperator($, ["not"]), $[afterOperator]),
-      prec.dynamic(-6, chainOperator($, ["not"])),
+      seq(spacedOperator($, ["not"]), $[afterOperator]),
+      prec.dynamic(-20, seq(alias($._touching_operator, $.operator), $[afterOperator])),
+      prec.dynamic(-7, chainOperator($, ["not"])),
     );
   }
   return prec.right(
-    choice(seq(operand, $[afterOperand]), seq(chainOperator($, ["not"]), optional($[afterOperator]))),
+    choice(seq(operand, $[afterOperand]), seq(spacedOperator($, ["not"]), optional($[afterOperator]))),
   );
 }
 
@@ -921,7 +933,20 @@ function chainTails(name) {
   return [`${hidden}_after_operand`, `${hidden}_after_operator`];
 }
 
+/** An operator of a chain, touching what stands before it or not. */
 function chainOperator($, words) {
+  return operatorOrWord($, words, anyOperator($));
+}
+
+function spacedOperator($, words) {
+  return operatorOrWord($, words, $.operator);
+}
+
+function operatorOrWord($, words, operator) {
   const word = words.length > 1 ? choice(...words) : words[0];
-  return choice($.operator, seq($.operator, "mut"), alias(word, $.word_operator));
+  return choice(operator, seq(operator, "mut"), alias(word, $.word_operator));
+}
+
+function anyOperator($) {
+  return choice($.operator, alias($._touching_operator, $.operator));
 }

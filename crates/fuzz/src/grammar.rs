@@ -1,8 +1,9 @@
 //! The tree-sitter grammar as the parser's differential oracle, R-007, COMPILER_SPEC, Fuzzing: its tree and the hand
 //! parser's each become a flat outline, the node classes both sides know with their byte ranges in source order, and
-//! the two must be equal. The grammar keeps chains flat and knows no spacing, so R-257's fixity and R-238's first line
-//! are read here from its tree and the source, by code that shares nothing with the parser. The hand parser's tree has
-//! no node for the `mut` of a `let`, a `pub` or an enum's `open`, nor has the grammar's, and none is compared.
+//! the two must be equal. The grammar keeps chains flat and knows of spacing only whether an operator touches what
+//! stands before it, so R-257's fixity and R-238's first line are read here from its tree and the source, by code that
+//! shares nothing with the parser. The hand parser's tree has no node for the `mut` of a `let`, a `pub` or an enum's
+//! `open`, nor has the grammar's, and none is compared.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -457,7 +458,8 @@ impl GrammarTree {
 
     /// Reads the operator chain at `index` by its spacing, R-257: why it is none, or its operators' fixities and its
     /// children that are words of the form it stands in. A name is one after a complete operand, `f x! times`, where
-    /// the grammar, reading no spacing, takes `!` for an infix operator and the name for its right operand.
+    /// the grammar, which gives no operator a fixity, takes `!` for an infix operator and the name for its right
+    /// operand.
     fn chain_read(&self, index: usize, parent: usize, source: &[u8]) -> Result<ChainRead, String> {
         let opens = self.chain_opens_form(index, parent, source);
         let left = self.children(parent).next().unwrap_or(index);

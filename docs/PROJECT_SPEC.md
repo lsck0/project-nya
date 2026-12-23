@@ -6255,3 +6255,18 @@ confirmed it. Requirement ids point to where the rule lives now.
     hash changing. New are `r033_distinct_of_a_struct_keeps_every_field` at P2 and
     `r033_distinct_of_a_struct_keeps_every_default` at P3, where field defaults land, R-049. Rejected: a distinct
     without fields of its own, reached only through a conversion to the base.
+- 2026-12-23, four forms the parser and the grammar read apart, and a signature's line break, decided by the agent under
+  the principles of R-007, R-257, R-270, R-276 and R-004. Corrects the differential's known differences of 2026-12-22
+  and 2026-12-23: the grammar has a token for an operator that touches what stands before it, so a name an operator
+  touches is never a form's word, `while w + + _ x!f"s";`, with no scanner; a form's chain may end in an operator
+  standing alone before a name, `if a + -> b 1.5 { }`; `=` inside a form takes a `let` as its value, `retry 3 = let v :=
+  x;`; and the hand parser reads an operator followed by `.` as postfix right after a word too, `f a b!.c { }`. `f x! t
+  y! u;` is read alike since. What still differs is malformed or unlikely, 1 accepted program in a thousand of random
+  forms: mostly a word after a prefix or nullary operator within a `let`'s value or before `in`, `f *a in in;`. `nya
+  format` breaks a signature that does not fit at its parameters before its result, so `-> f64[N]` stays whole, R-004.
+  Three spellings a port expected stay refused, each with its own: a spaced `bytes[from ..]` has an infix `..` without a
+  right operand, R-257, and is `bytes[from..]`; a `"` inside a hole ends the literal, whose text is raw with `\"` its
+  only escape, R-195, so a quoted text there is `f"{name(\"b\")}"`; and a function type, the last operand of its chain,
+  stands in parentheses in a form, `if T == (fn(a: u32) -> u32) { }`, which R-219 now says, its `{` reading as a body
+  otherwise. The scanner that `TODO.md`'s question on the grammar's tokens asks for is still open, for its two rules
+  alone.
