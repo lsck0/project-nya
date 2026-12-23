@@ -418,18 +418,15 @@ impl Type {
         self.as_scalar().is_some_and(Scalar::is_float)
     }
 
-    /// Whether the type is the `option` item over a pointer or a function value, whose `.none` is the null address,
-    /// R-254.
+    /// Whether the type is the `option` item over a pointer, whose `.none` is the null address, R-254. Over a
+    /// function value it carries a tag, as every other optional does.
     pub fn is_optional_pointer(self, db: Db<'_>) -> bool {
         match self.key(db) {
             TypeKey::Instance { declaration, arguments }
                 if queries::language_items(db).option == Some(*declaration) =>
             {
                 let payload = arguments.to_vec(db);
-                matches!(
-                    payload.as_slice(),
-                    [only] if matches!(only.key(db), TypeKey::Pointer { .. } | TypeKey::Function { .. })
-                )
+                matches!(payload.as_slice(), [only] if only.is_pointer(db))
             }
             _ => false,
         }

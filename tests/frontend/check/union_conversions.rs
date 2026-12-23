@@ -2,7 +2,7 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{SOURCE_PATH, check_error_text, check_events, check_run, codes_and_lines, platform_with_std};
 use super::places::structs_nested;
 
 const DECLARED: &str = "scope main;
@@ -320,4 +320,20 @@ fn a_union_in_place_over_too_many_nested_structs_is_the_one_error_of_the_structs
         let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!(diagnostics.len(), expected, "{count}: {diagnostics:?}");
     }
+}
+
+#[test]
+fn an_optional_pointer_is_one_pointer_and_every_other_optional_has_a_tag() {
+    let source = "scope main;\n\nconst Sizes := struct { value: u32; };\n\
+                  const A := struct { it: ?*u32; };\nconst B := struct { it: ?*mut ?*u32; };\n\
+                  const C := struct { it: ?fn() -> u32; };\nconst D := struct { it: ??*u32; };\n\
+                  const List := struct { value: u32; next: ?*List; };\n";
+    let platform = platform_with_std(Seed(0));
+    let (_, code, events) = check_events(&platform, source.as_bytes(), &["-compiler_dump", "check"]);
+    assert_eq!(code, 0, "{events:?}");
+    let size = |name: &str| {
+        let event = events.iter().find(|event| event["path"] == SOURCE_PATH && event["name"] == name);
+        event.unwrap_or_else(|| panic!("`{name}` has its event"))["layout"]["size"].clone()
+    };
+    assert_eq!([size("A"), size("B"), size("C"), size("D"), size("List")], [8, 8, 16, 16, 16]);
 }

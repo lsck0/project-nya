@@ -788,3 +788,96 @@ fn assert_later_phase(name: &str, phase: &str, added: &str, source: &str) {
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!((output.code, error), (Some(2), format!("nya check: not supported yet: {phase}\n")), "{name}");
 }
+
+/// Pointers that may be absent, `?*T`, in one program: to and from C, in fields and results, through pointers, and
+/// left early with `?`.
+const ABSENT_POINTERS: &str = "scope main;
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+@c_import const strchr: fn(text: *u8, character: s32) -> ?*u8;
+@c_import const calloc: fn(count: u64, size: u64) -> ?*mut u64;
+@c_import const free: fn(memory: ?*mut u64);
+
+const Node := struct {
+    value: u32;
+    next: ?*Node = .none;
+};
+
+const say := fn(good: b8) {
+    if good { write(1, \"yes\\n\", 4); } else { write(1, \"no\\n\", 3); }
+};
+
+const value_or_zero := fn(target: ?*u32) -> u32 {
+    return switch target {
+        case .some(pointer) { *pointer }
+        case .none { 0 }
+    };
+};
+
+const next_of := fn(node: *Node) -> ?*Node {
+    return node.next;
+};
+
+const second_value := fn(node: *Node) -> ?u32 {
+    let next := next_of(node)?;
+    return next.value;
+};
+
+const is_absent := fn(target: *?*Node) -> b8 {
+    return switch *target {
+        case .none { true }
+        case .some(_) { false }
+    };
+};
+
+const increment := fn(target: ?*mut u32) {
+    switch target {
+        case .some(pointer) { *pointer = *pointer + 1; }
+        case .none {}
+    }
+};
+
+const main := fn() {
+    switch strchr(\"abc\", 98) {
+        case .some(character) { say(*character == 98); }
+        case .none { say(false); }
+    }
+    switch strchr(\"abc\", 122) {
+        case .none { say(true); }
+        case .some(_) { say(false); }
+    }
+    let memory := calloc(1, 8);
+    switch memory {
+        case .some(number) { *number = 7; say(*number == 7); }
+        case .none { say(false); }
+    }
+    free(memory);
+    free(.none);
+
+    let last: Node = .{ value = 3 };
+    let first: Node = .{ value = 2, next = &last };
+    say(is_absent(&last.next));
+    say(not is_absent(&first.next));
+    switch second_value(&first) {
+        case .some(value) { say(value == 3); }
+        case .none { say(false); }
+    }
+    switch second_value(&last) {
+        case .some(_) { say(false); }
+        case .none { say(true); }
+    }
+
+    let mut count: u32 = 4;
+    increment(&mut count);
+    increment(.none);
+    say(value_or_zero(&count) == 5);
+    say(value_or_zero(.none) == 0);
+};
+";
+
+#[test]
+fn a_pointer_that_may_be_absent_is_null_in_c_and_none_here() {
+    let run = program_run("absent_pointers", ABSENT_POINTERS);
+    let expected = ProgramRun { code: Some(0), stdout: "yes\n".repeat(9), summary_exit_code: Some(0) };
+    assert_eq!(run, expected, "a null address is `.none` on both sides");
+}

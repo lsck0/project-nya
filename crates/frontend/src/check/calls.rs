@@ -947,9 +947,12 @@ impl BodyChecker<'_> {
             NodeKind::Call | NodeKind::Index => {
                 self.view.slot(node, 0).is_some_and(|constructor| self.names_type(constructor))
             }
+            NodeKind::Mut => self.view.slot(node, 0).is_some_and(|pointee| self.names_type(pointee)),
             NodeKind::Chain => {
                 let children = self.view.children(node);
-                let is_prefix = |&child: &NodeIndex| matches!(self.view.token_text(child), "*" | "?");
+                // Neighbouring operators are one token, `?*T`.
+                let is_prefix =
+                    |&child: &NodeIndex| self.view.token_text(child).bytes().all(|symbol| b"*?".contains(&symbol));
                 let written = children.split_last().filter(|(_, before)| before.iter().all(is_prefix));
                 written.is_some_and(|(last, _)| self.names_type(*last))
             }

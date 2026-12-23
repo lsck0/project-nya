@@ -231,6 +231,10 @@ impl Lowerer<'_, '_> {
             Some(payload) => Some(self.expression(payload)?),
             None => None,
         };
+        // A `?*T` is its payload, or the null address, R-254.
+        if shape == Shape::Pointer {
+            return Some(payload.unwrap_or_else(|| self.zero(shape)));
+        }
         // A union no variant of which can be built has no tag, and its payload ended the path, R-060.
         let Shape::Aggregate(aggregate) = shape else { return Some(Value::NONE) };
         let slot = self.builder.local(ir_type(shape));

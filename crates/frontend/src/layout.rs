@@ -151,9 +151,7 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
             let size = u64::from(lanes.bytes()) * u64::from(lanes.columns);
             Arc::new(TypeLayout::of(size, lanes.bytes(), LayoutKind::Lanes(*lanes)))
         }
-        TypeKey::Pointer { .. } | TypeKey::Function { .. } => {
-            Arc::new(TypeLayout::of(u64::from(POINTER_BYTES), POINTER_BYTES, LayoutKind::Pointer))
-        }
+        TypeKey::Pointer { .. } | TypeKey::Function { .. } => Arc::new(pointer_layout()),
         TypeKey::Union(_) => Arc::new(members_layout(db, &members_of(db, written))),
         TypeKey::ListEnd | TypeKey::List { .. } | TypeKey::Variant { .. } | TypeKey::VariantBare(_) => {
             panic!("a list's id is no type")
@@ -261,6 +259,9 @@ fn instance_members(db: Db<'_>, instance: Instance) -> Members {
 
 /// `declaration_layout`'s body.
 pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLayout {
+    if Type::declared(db, instance.declaration(db), instance.arguments(db)).is_optional_pointer(db) {
+        return pointer_layout();
+    }
     let (_nested, around) = NestedBuild::enter();
     if around == NESTED_BUILDS_MAX {
         layouts_held_build(db, instance);
@@ -270,6 +271,10 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
         return TypeLayout::cyclic();
     }
     members_layout(db, &members)
+}
+
+fn pointer_layout() -> TypeLayout {
+    TypeLayout::of(u64::from(POINTER_BYTES), POINTER_BYTES, LayoutKind::Pointer)
 }
 
 /// The layout of a struct, a union or a tuple, which lies as a struct does. A part without a size leaves the whole

@@ -1276,13 +1276,15 @@ impl SignatureReader<'_> {
         FunctionSignature { names, parameters, result, implementation }
     }
 
-    /// A `@c_import` crosses the C boundary with scalars and pointers alone at P0, R-057, and returns them, `void` or
-    /// `noreturn`; an aggregate argument or result needs R-303's classification, P3's.
+    /// A `@c_import` crosses the C boundary with scalars and pointers alone at P0, R-057, one that may be null as a
+    /// `?*T`, R-254, and returns them, `void` or `noreturn`; an aggregate argument or result needs R-303's
+    /// classification, P3's.
     fn c_import_types_check(&self, parameters: &[Type], result: Type) {
         let items = queries::language_items(self.db);
         let crosses = |written: Type| {
             written.is_error()
                 || written.is_pointer(self.db)
+                || written.is_optional_pointer(self.db)
                 || written.as_scalar().is_some_and(|scalar| scalar.bits() <= 64)
         };
         let returns = |written: Type| {
