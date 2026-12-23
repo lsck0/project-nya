@@ -1440,16 +1440,18 @@ const Velocity.weight := fn(velocity: *Velocity) -> u32 {
       declares the type constructor that made it, unless the type has a `requires` clause, R-154, which then checks it,
       or is declared `pub distinct`, which makes its conversions public: `pub const Sum := pub distinct(T: type) T;`
       lets any module write `types.Sum(u32).(score)`. So a module that exports the type and a parse function makes the
-      parse the only way in. An untyped literal converts in any module, `Meters.(100)` or `let d: Meters = 5;`, R-261,
-      and a predicated type's clause is checked on it while compiling, R-154. Any other explicit conversion is a `T.(_)`
-      declared like any operator, `const Meters.(_) := fn(length: Feet) -> Meters { ... };`, and only the scope
-      declaring `T` or the source type may declare one, so no third party adds a conversion between two types it owns
-      neither of. Distinct and predicated types stay out of the implicit relations of R-279: `T.(_)` is their one
-      conversion. A lossy numeric conversion stays a `std/convert` call that names its rounding, R-031. A `.{ ... }` is
-      never converted with `T.(.{ ... })`: it takes its type from its place or as `T.{ ... }`, R-102. `T.(x)` with an
-      untyped literal `x` is that literal typed as `T` for every `T` that takes it, R-261, R-310, with no operator
-      declared. `std/core` attaches to each scalar `T.(_)` over the types that widen into it, R-031, so `u64.(count)`
-      widens a `u32` where nothing expects a `u64`; every other scalar conversion is a `std/convert` call, R-031.
+      parse the only way in; a `distinct` struct needs `@opaque`, R-133, for that, since any scope may build one with
+      `T.{ ... }` from run time values, R-102. An untyped literal converts in any module, `Meters.(100)` or `let d:
+      Meters = 5;`, R-261, and a predicated type's clause is checked on it while compiling, R-154. Any other explicit
+      conversion is a `T.(_)` declared like any operator, `const Meters.(_) := fn(length: Feet) -> Meters { ... };`, and
+      only the scope declaring `T` or the source type may declare one, so no third party adds a conversion between two
+      types it owns neither of. Distinct and predicated types stay out of the implicit relations of R-279: `T.(_)` is
+      their one conversion. A lossy numeric conversion stays a `std/convert` call that names its rounding, R-031. A `.{
+      ... }` is never converted with `T.(.{ ... })`: it takes its type from its place or as `T.{ ... }`, R-102. `T.(x)`
+      with an untyped literal `x` is that literal typed as `T` for every `T` that takes it, R-261, R-310, with no
+      operator declared. `std/core` attaches to each scalar `T.(_)` over the types that widen into it, R-031, so
+      `u64.(count)` widens a `u32` where nothing expects a `u64`; every other scalar conversion is a `std/convert` call,
+      R-031.
 
 ## The requires clause
 
@@ -2563,8 +2565,10 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       its type, `let v: Velocity = .{ 3, 4, 0 };`, and `let v := Velocity.{ 3, 4, 0 };` and a redundant `T.{ ... }` are
       rewritten to that form; `T.(x)` is the conversion operator of R-044. A `.{ ... }` where a distinct type is
       expected builds through its base's hook and converts as an untyped literal does, R-033, R-044, its clause checked
-      while compiling, R-154, when its elements are untyped literals or constants; one holding a run time value converts
-      only where R-044 lets a run time value in.
+      while compiling, R-154, when its elements are untyped literals or constants. One that names the fields of a
+      `distinct` struct may hold run time values in any scope, since those fields can be written in any scope too, its
+      clause checked then as R-240 checks a struct's; one of an array, a slice, a vector or a tuple that holds a run
+      time value converts only where R-044 lets a run time value in.
 - [ ] **R-118** Positional `.{ a, b }` builds only arrays, slices, vectors and a type whose `(.{ _ })` hook takes a
       list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. A struct
       literal may take the fields it does not name from another value of its type, `.{ volume = 0.0, ..options }`:

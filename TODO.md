@@ -787,13 +787,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   `compile_body::check`; (b) `compile_body` stays the name of the measurement and the row keeps
   `compile_frontend::check`; (c) a second, non-stage budget section for `compile_body` beside `[stage]`.
   Recommendation: (a), the layout's own rule.
-- 2026-12-23, a `.{ ... }` of a distinct struct holding a run time value, R-102, R-044. A `distinct` of a struct is the
-  same struct under a new name with every field writable, by the designer's decision of 2026-12-23, but R-102 lets
-  `Enemy.{ health = amount }` stand only in the scope that declares `Enemy`, while any scope may write
-  `Enemy.{ health = 3 }` and then `enemy.health = amount`. Options: (a) the rule stays, and only the declaring scope
-  builds one from run time values in one literal; (b) a `.{ ... }` of a distinct struct builds as the base's does in
-  every scope, `Enemy.(player)` keeping R-044's rule. Recommendation: (b), since writable fields already let any scope
-  build such a value, so the rule guards nothing.
 - R-336 names no summary field for `nya query`'s `attached` or `cold` database, R-351, nor for a `stale` answer,
   R-340. Options: (a) the summary's `database` is `"attached"` or `"cold"`, and an answer from a last good tree carries
   `stale: true`; (b) both said in the summary's message text only. Recommendation: (a), machine-readable. P2's gate

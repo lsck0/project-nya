@@ -48172,6 +48172,39 @@ stderr:
 diagnostics:
 ```
 
+### A distinct struct built from run time values
+
+Another scope builds an `Enemy` from a value it was given.
+
+<!-- case: s13_distinct_struct_from_run_time_values | requires: R-102, R-044, R-209 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const game := scope "game";
+
+const enemy_make := fn(amount: u32) -> game.Enemy {
+    return .{ health = amount };
+};
+
+const main := fn() {
+    io.println(f"{enemy_make(7).health}");
+};
+```
+```nya path=game.nl
+scope game;
+
+pub const Player := struct { health: u32; };
+pub const Enemy := distinct Player;
+```
+```expected
+exit: 0
+stdout:
+| 7
+stderr:
+diagnostics:
+```
+
 ## Methods and overloading
 
 ### Method call on a writing receiver

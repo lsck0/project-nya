@@ -7323,3 +7323,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   the agent, under the principles of R-353 and R-130: the roles and effects, `effect` without a default, a peer that
   only reads unless told otherwise, and four parameters at most. Its test stands in the requirement; new golden case:
   `s32_command_without_an_effect_error`.
+- 2026-12-23, run time values in a literal of a distinct struct, decided by the designer: "`.{ ... }` of a `distinct`
+  struct may hold runtime values outside its scope." R-102, R-044, P3 with R-102's rest. Reverses R-102's rule that such
+  a literal converts only where R-044 lets a run time value in. Taken with it by the agent, under the principles of
+  R-044 and R-240: a distinct array, slice, vector or tuple keeps that rule, having no named fields; the clause is
+  checked as any struct's; and `@opaque` is what guards a struct. New golden case:
+  `s13_distinct_struct_from_run_time_values`. No golden case asserted the old rule for a struct.
