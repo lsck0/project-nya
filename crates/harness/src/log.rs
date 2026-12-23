@@ -1,5 +1,8 @@
-//! The one logger, COMPILER_SPEC, Tracing: leveled, structured events and counters in the trace's rings. A log event
-//! is a level, a static name and two `u64` arguments; text beyond that goes to the session's text ring.
+//! The one logger, COMPILER_SPEC, Tracing: leveled, structured events and counters.
+//!
+//! `log!` and `counter!` register their name once per call site and call `event_record`, `event_text_record` or
+//! `counter_add`, which hand the event to the calling thread's ring in `trace.rs`. A log event is a level, a static
+//! name and two `u64` arguments; text beyond that goes to the ring's text.
 
 use crate::trace::{self, TraceName};
 
@@ -38,12 +41,12 @@ impl Level {
 }
 
 /// Records a log event when the session's level takes `level`.
-pub fn event(level: Level, name: TraceName, arguments: [u64; 2]) {
+pub fn event_record(level: Level, name: TraceName, arguments: [u64; 2]) {
     trace::log_record(level, name, arguments, None);
 }
 
 /// Records a log event whose text goes to the thread's text ring, when the session's level takes `level`.
-pub fn event_text(level: Level, name: TraceName, text: &str) {
+pub fn event_text_record(level: Level, name: TraceName, text: &str) {
     trace::log_record(level, name, [0, 0], Some(text));
 }
 
@@ -57,11 +60,11 @@ pub fn counter_add(name: TraceName, value: u64) {
 macro_rules! log {
     ($level:expr, $name:literal, text = $text:expr) => {{
         static NAME: ::std::sync::OnceLock<$crate::trace::TraceName> = ::std::sync::OnceLock::new();
-        $crate::log::event_text($level, *NAME.get_or_init(|| $crate::trace::name_register($name)), $text)
+        $crate::log::event_text_record($level, *NAME.get_or_init(|| $crate::trace::name_register($name)), $text)
     }};
     ($level:expr, $name:literal, $first:expr, $second:expr) => {{
         static NAME: ::std::sync::OnceLock<$crate::trace::TraceName> = ::std::sync::OnceLock::new();
-        $crate::log::event($level, *NAME.get_or_init(|| $crate::trace::name_register($name)), [$first, $second])
+        $crate::log::event_record($level, *NAME.get_or_init(|| $crate::trace::name_register($name)), [$first, $second])
     }};
 }
 
