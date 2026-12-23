@@ -85,6 +85,7 @@ pub const INPUTS: &[Input] = &[
             + lines_count(STD_IO)
             + lines_count(STD_META),
     },
+    Input { name: "check_literal", run: check_literal, prepare: None, items: LITERAL_FIELD_COUNT },
 ];
 
 /// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
@@ -780,27 +781,30 @@ const CHECK_SCOPES: &[u8] =
     const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n";
 const CHECK_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
 
-/// Checks hello and a file naming it over the checkout's `std/` on the simulated file system: every declaration's
-/// signature and body, the prelude's hundreds of operators among them, then lowers each of the program's functions to nya IR as `nya check` does,
-/// through `function_code`, and once more into one module per file as `nya build` does.
-pub fn check() {
-    let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let files = [
-        (LOAD_ROOT, HELLO),
-        (CHECK_ROOT, CHECK_SCOPES),
-        ("/project/parts/shapes.nl", CHECK_SHAPES),
+/// `files`, the first the root, and the checkout's `std/` loaded on `platform`, the simulated file system.
+fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8])]) -> frontend::loader::Loaded {
+    let std = [
         ("/toolchain/std/core.nl", STD_CORE),
         ("/toolchain/std/io.nl", STD_IO),
         ("/toolchain/std/meta.nl", STD_META),
     ];
-    for (path, bytes) in files {
+    for &(path, bytes) in files.iter().chain(&std) {
         if platform.files.write(Path::new(path), bytes).is_err() {
             panic!("the simulated file system refused {path}");
         }
     }
     let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    frontend::loader::load(platform, executor, layout, black_box(Path::new(files[0].0)))
+}
+
+/// Checks hello and a file naming it over the checkout's `std/` on the simulated file system: every declaration's
+/// signature and body, the prelude's hundreds of operators among them, then lowers each of the program's functions to
+/// nya IR as `nya check` does, through `function_code`, and once more into one module per file as `nya build` does.
+pub fn check() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
     let executor = ThreadExecutor::new(1);
-    let mut loaded = frontend::loader::load(&platform, &executor, layout, black_box(Path::new(CHECK_ROOT)));
+    let files = [(CHECK_ROOT, CHECK_SCOPES), (LOAD_ROOT, HELLO), ("/project/parts/shapes.nl", CHECK_SHAPES)];
+    let mut loaded = std_load(&platform, &executor, &files);
     loaded.database.code_hasher_install(lower::function_hash);
     let database = &loaded.database;
     for &file in database.files() {
@@ -835,5 +839,27 @@ fn check_ring(platform: &Platform, executor: &ThreadExecutor) {
     let database = &loaded.database;
     let errors: usize = database.files().iter().map(|&file| database.file_check_diagnostics(file).len()).sum();
     assert_eq!(errors, 1, "a cycle is one error");
+    black_box(loaded);
+}
+
+/// The fields of `check_literal`'s struct, enough that a check growing with their square dwarfs one growing with them.
+const LITERAL_FIELD_COUNT: u64 = 4_000;
+
+/// Checks a struct of `LITERAL_FIELD_COUNT` fields and one literal naming each, the last first, over `std/`.
+pub fn check_literal() {
+    let mut source = String::from("scope main;\n\nconst Wide := struct {\n");
+    for index in 0..LITERAL_FIELD_COUNT {
+        source.push_str(&format!("    field{index}: u64;\n"));
+    }
+    source.push_str("};\n\nconst main := fn() {\n    let wide: Wide = .{\n");
+    for index in (0..LITERAL_FIELD_COUNT).rev() {
+        source.push_str(&format!("        field{index} = {index},\n"));
+    }
+    source.push_str("    };\n};\n");
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let loaded = std_load(&platform, &ThreadExecutor::new(1), &[(LOAD_ROOT, source.as_bytes())]);
+    for &file in loaded.database.files() {
+        assert!(loaded.database.file_check_diagnostics(file).is_empty(), "the literal and std/ check clean");
+    }
     black_box(loaded);
 }
