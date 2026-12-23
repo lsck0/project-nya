@@ -769,7 +769,22 @@ const CALL_SOURCES: &[&str] = &[
     "scope main;\n@c_import const exit: fn(status: s32) -> noreturn;\nconst f := fn() -> noreturn {\n    (exit)(1);\n};\n\
      const main := fn() { f(); };\n",
 ];
-const CALL_MUTATIONS: u64 = 2_000;
+
+/// Programs of `switch`, loops, labelled blocks and guards, as statements and as values.
+const CONTROL_SOURCES: &[&str] = &[
+    "scope main;\nconst P := struct { left: u32; right: u8; };\nconst U := union { one: u32; pair: P; none; };\n\
+     const f := fn(u: U, flag: b8) -> u32 {\n    return switch u {\n        \
+     case .one(n) if n > 3 and let .pair(p) := u and p.right == 2 { p.left }\n        case .one(n) { n }\n        \
+     case .pair(p) { block:b { switch flag { case true { break b p.left; } case false {} } 1 } }\n        \
+     case .none { return 0; }\n    };\n};\n",
+    "scope main;\nconst f := fn(count: u8) -> s32 {\n    let mut total: s32 = 0;\n    loop:rows limit iterations count {\n        \
+     total = total + 1;\n        loop {\n            switch total {\n                case 1, -2 { continue rows; }\n                \
+     case n if n > 9 { break rows; }\n                case _ { break; }\n            }\n        }\n    }\n    return total;\n};\n",
+    "scope main;\nconst P := struct { left: u32; right: u8; };\nconst f := fn(flag: b8) -> P {\n    \
+     let p: P = switch flag { case true { .{ left = 1, right = 2 } } case _ { return .{ left = 0, right = 0 }; } };\n    \
+     block:early { switch flag { case true { break early; } case false { loop limit none {} } } }\n    return p;\n};\n",
+];
+const CHECK_MUTATIONS: u64 = 2_000;
 
 /// Programs of names: imports, scope patterns, aliases, members of types, cycles through two files and shadowing.
 const NAME_SOURCES: &[&str] = &[
@@ -783,19 +798,14 @@ const NAME_SOURCES: &[&str] = &[
 
 #[test]
 fn check_target_holds_over_mutated_names_of_two_files() {
-    mutations_hold(Seed(0x6e61_6d65), NAME_SOURCES);
+    check_mutations(Seed(0x6e61_6d65), NAME_SOURCES);
 }
 
-#[test]
-fn check_target_holds_over_mutated_calls_and_body_functions() {
-    mutations_hold(Seed(0x6361_6c6c), CALL_SOURCES);
-}
-
-/// Checks each source and its mutations.
-fn mutations_hold(seed: Seed, sources: &[&str]) {
+/// The check target takes `sources` and seeded mutations of them without a panic.
+fn check_mutations(seed: Seed, sources: &[&str]) {
     let run = MutationRun {
         seed,
-        inputs: CALL_MUTATIONS,
+        inputs: CHECK_MUTATIONS,
         corpus: sources.iter().map(|source| source.as_bytes().to_vec()).collect(),
         input_ns_limit: INCREMENTAL_INPUT_NS_LIMIT,
     };
@@ -807,4 +817,14 @@ fn mutations_hold(seed: Seed, sources: &[&str]) {
         .map(|finding| (String::from_utf8_lossy(&finding.input).into_owned(), finding.message.as_str()))
         .collect();
     assert!(found.is_empty(), "the check target panicked: {found:?}");
+}
+
+#[test]
+fn check_target_holds_over_mutated_calls_and_body_functions() {
+    check_mutations(Seed(0x6361_6c6c), CALL_SOURCES);
+}
+
+#[test]
+fn check_target_holds_over_mutated_control_flow() {
+    check_mutations(Seed(0x666c_6f77), CONTROL_SOURCES);
 }
