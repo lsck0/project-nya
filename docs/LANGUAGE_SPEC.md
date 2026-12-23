@@ -3561,12 +3561,12 @@ const value_describe := fn(value: meta.Any) {
 - [ ] **R-225** `meta.type_info(T)` is a constant describing `T` at run time: name, size, alignment, fields with their
       offsets, marks and tags, its own marks and tags, variants, and element types. Its members are those words as full
       names: `name`, `size`, `alignment`, `marks`, `tags`, `fields`, each with `name`, `type_info`, `offset`, `marks`
-      and `tags`, `variants`, each with `name` and `type_info`, and `element`, a `?meta.TypeInfo`, the element type of
-      an array, slice, vector or pointer. Its `name` is the type's stable symbol, R-025: `main.Entity` for `Entity`
-      declared in `scope main`, `u64` for a scalar, and an instance with its arguments, `overview.Stack(u32, 8)`.
-      `meta.Any` is a pointer and its `type_info`, built only by `meta.any(&value)` and read only by `meta.cast(T, any)
-      -> ?*T` or by walking its `type_info`, so an inspector, a save file, an undo log or an edit by path works on
-      values whose type it learns at run time, and no value is reinterpreted without the check.
+      and `tags`, `variants`, each with `name`, `type_info`, `marks` and `tags`, and `element`, a `?meta.TypeInfo`, the
+      element type of an array, slice, vector or pointer. Its `name` is the type's stable symbol, R-025: `main.Entity`
+      for `Entity` declared in `scope main`, `u64` for a scalar, and an instance with its arguments,
+      `overview.Stack(u32, 8)`. `meta.Any` is a pointer and its `type_info`, built only by `meta.any(&value)` and read
+      only by `meta.cast(T, any) -> ?*T` or by walking its `type_info`, so an inspector, a save file, an undo log or an
+      edit by path works on values whose type it learns at run time, and no value is reinterpreted without the check.
 - [ ] **R-226** A library, `std/core`, not the language: `Hashable` is the shape of types with
       `const Hashable.hash: fn(value: *Self, hasher: *mut hash.Hasher);` attached, R-223, and `Equatable` of those with
       `(_ == _)` attached, R-110, except the float types, which keep `==` as an operator outside the shape, R-110.
@@ -4089,24 +4089,24 @@ const command_quit := fn() -> noreturn {
 const COMMANDS := meta.tagged(Command);
 ```
 
-- [ ] **R-073** Marks and tags stand before what they annotate, a declaration, a field, a parameter or a return type,
-      and `@trace` also before a block, `@trace("sum") { ... }`, R-134, and each has one job; the exceptions are
-      `@single` and `@override_syntax`, which follow the scope line they annotate, R-229, R-270. `@` speaks to the
-      compiler and comes from one fixed list, each mark with its argument type and the requirement that gives it
-      meaning: `@implicit` on a union variant or a conversion function, R-279, `@precedence`, R-269, `@override_syntax`,
-      R-270, `@debug_info`, R-273, `@must_use`, `@align`, `@synchronizes`, `@not`, `@c_import`, `@c_export`,
-      `@c_layout`, `@layout`, R-330, `@c_union`, `@intrinsic`, `@lang`, R-401, `@check`, `@link_sized`, `@opaque`,
-      `@serialized`, `@single`, `@deprecated`, `@allocates`, `@trace`, `@crash_handler`, `@shader`, the `@gpu` marks of
-      R-092, `@naked`, `@interrupt`, `@section` and `@inline`, R-016. The list holds only what the compiler acts on. `#`
-      tags a declaration with data: any struct value, `#Bounds.{ minimum = 0, maximum = 1 }`, a typed literal, R-102,
-      R-280, a constant, `#context.State`, or a compile time call returning one, `#test(.{ cases = 2000, seed = 7 })`, a
-      function whose parameters all have defaults standing bare, `#test`. The compiler keeps a tag with its target and
-      `meta.tagged` collects it, R-175; a tag changes nothing by itself, and a library reads it. Tests, benchmarks,
-      invariants and expected traps are such tags, `#test`, `#bench`, `#invariant` and `#traps(.bounds)`, of `std/test`
-      and `std/bench`, which `std/core` gives every file, R-258. A tag type marks the fields that identify a declaration
-      it tags with `#tag.Key`, R-064, `tag` being the prelude's scope of the tags a tag type itself takes, R-258. A mark
-      with arguments has one form, `@mark(arguments)`, `@deprecated("use window.create")`. A misspelt mark or tag is an
-      undefined name.
+- [ ] **R-073** Marks and tags stand before what they annotate, a declaration, a field, a union's variant, a parameter
+      or a return type, and `@trace` also before a block, `@trace("sum") { ... }`, R-134, and each has one job; the
+      exceptions are `@single` and `@override_syntax`, which follow the scope line they annotate, R-229, R-270. `@`
+      speaks to the compiler and comes from one fixed list, each mark with its argument type and the requirement that
+      gives it meaning: `@implicit` on a union variant or a conversion function, R-279, `@precedence`, R-269,
+      `@override_syntax`, R-270, `@debug_info`, R-273, `@must_use`, `@align`, `@synchronizes`, `@not`, `@c_import`,
+      `@c_export`, `@c_layout`, `@layout`, R-330, `@c_union`, `@intrinsic`, `@lang`, R-401, `@check`, `@link_sized`,
+      `@opaque`, `@serialized`, `@single`, `@deprecated`, `@allocates`, `@trace`, `@crash_handler`, `@shader`, the
+      `@gpu` marks of R-092, `@naked`, `@interrupt`, `@section` and `@inline`, R-016. The list holds only what the
+      compiler acts on. `#` tags a declaration with data: any struct value, `#Bounds.{ minimum = 0, maximum = 1 }`, a
+      typed literal, R-102, R-280, a constant, `#context.State`, or a compile time call returning one, `#test(.{ cases =
+      2000, seed = 7 })`, a function whose parameters all have defaults standing bare, `#test`. The compiler keeps a tag
+      with its target and `meta.tagged` collects it, R-175; a tag changes nothing by itself, and a library reads it.
+      Tests, benchmarks, invariants and expected traps are such tags, `#test`, `#bench`, `#invariant` and
+      `#traps(.bounds)`, of `std/test` and `std/bench`, which `std/core` gives every file, R-258. A tag type marks the
+      fields that identify a declaration it tags with `#tag.Key`, R-064, `tag` being the prelude's scope of the tags a
+      tag type itself takes, R-258. A mark with arguments has one form, `@mark(arguments)`, `@deprecated("use
+      window.create")`. A misspelt mark or tag is an undefined name.
 - [ ] **R-391** A library check, `std/check`, not the language: `#pure`, a `std/core` tag, says a function's result
       depends only on its arguments and it changes nothing the caller can see, by the rule a clause follows, R-240. A
       `#pure` function takes no `*mut` parameter or capture, writes no context field and reads none but its allocators,
@@ -4211,21 +4211,22 @@ the debug info locates from it. The debugger replays a recorded run, R-163, R-16
       `std/text`'s, bound by `const .{ secret } := scope "std/text";`, and wherever a value is shown it reads
       `<redacted>`: in a hole of any option, before any `format` its type attaches, R-209, in a log record, a trace,
       `debug.print`, R-161, a listing and a crash report, where it is captured but never rendered or sent. On a type the
-      tag follows the value everywhere, into every struct, list, union and local that holds one; on a field it hides the
-      field whenever its struct is shown. It follows no copy of another type: `key.bytes` taken out of a tagged `Key`,
-      or a tagged field's value taken out of its struct, is a plain value and shows as one, so what must stay hidden
-      after it leaves its struct gets a tagged type of its own. The code that shows values reads the tag as any other,
-      `meta.tag_find`; the compiler knows none and writes every tag of a type and of a field, its type's stable symbol
-      and its value, into the debug info, so `nya crash` and `nya debug`, R-163, hide a `#secret` value and can show the
-      other tags. Hiding is for showing alone: `serde` writes the value itself, R-177. On `wasm64-web`, where a program
-      cannot read its own stack, the report holds the trap record, the trace ring and the JavaScript stack string, and
-      locals only in `debug`, through a shadow record of each frame's locals that the compiler emits; this is the one
-      exception the capability table's `in-process locals` column states, R-308. The report goes to `out/crash/program/`
-      under `nya run`, to the platform's per-user data directory for an installed program, to the origin-private file
-      system on the web and to the serial console on `none`. Under `nya watch` a report and every trace frame carry the
-      patch revision, R-352, and `nya crash` reads that revision's debug info. `out_of_memory` is raised for an arena
-      budget or a refused reservation only: Linux overcommit ends a process with `SIGKILL`, which writes no report, and
-      nothing promises one.
+      tag follows the value everywhere, into every struct, list, union and local that holds one; on a field, or a
+      variant with a payload, it hides that part whenever its struct or union is shown. It follows no copy of another
+      type: `key.bytes` taken out of a tagged `Key`, or a tagged field's value taken out of its struct, is a plain value
+      and shows as one, so what must stay hidden after it leaves its struct gets a tagged type of its own. The code that
+      shows values reads the tag as any other, `meta.tag_find`; the compiler knows none and writes every tag of a type,
+      of a field and of a variant, its type's stable symbol and its value, into the debug info, so `nya crash` and `nya
+      debug`, R-163, hide a `#secret` value and can show the other tags. A document is both shown and read back, so
+      whoever writes a type that holds a secret through `serde` says which it is, R-177. On `wasm64-web`, where a
+      program cannot read its own stack, the report holds the trap record, the trace ring and the JavaScript stack
+      string, and locals only in `debug`, through a shadow record of each frame's locals that the compiler emits; this
+      is the one exception the capability table's `in-process locals` column states, R-308. The report goes to
+      `out/crash/program/` under `nya run`, to the platform's per-user data directory for an installed program, to the
+      origin-private file system on the web and to the serial console on `none`. Under `nya watch` a report and every
+      trace frame carry the patch revision, R-352, and `nya crash` reads that revision's debug info. `out_of_memory` is
+      raised for an arena budget or a refused reservation only: Linux overcommit ends a process with `SIGKILL`, which
+      writes no report, and nothing promises one.
 - [ ] **R-242** Errors and traps carry traces in every build, release included. The language gives the sites: where an
       `error.Error` was created, through `meta.caller()`, R-063, and every `!` it passes, through `Propagating`, R-036.
       The trace ring is a library, `std/error`, not the language: it records them in a per-thread ring of 4096 sites
@@ -4946,12 +4947,12 @@ const main := fn() {
       prototype: `src/documentation.rs`).
 - [ ] **R-007** A tree-sitter grammar, whose queries are R-402's, parses every file under `std/` and `examples/` without
       an error node. It knows no precedence groups: an operator chain stays one flat node, as the parser keeps it before
-      the fold, R-269, and a form with words and blocks parses by the leading-word rule of R-270 as a generic
-      `word {block}` sequence, so a new `std` operator or word pattern needs no grammar change. A prefixed literal
-      parses into text and hole nodes by R-195's `{expr}` and `{{` rule, so injections reach the holes. User operators
-      are highlighted by the language server's semantic tokens, never by the grammar. It also parses every `.nc` file,
-      whose top level takes a `let` beside `const`, R-410, and the text form of `.ns`, its first line one token and then
-      one literal, R-408 (glyphs prototype:
+      the fold, R-269, and a form with words and blocks parses by the leading-word rule of R-270 as a generic `word
+      {block}` sequence, so a new `std` operator or word pattern needs no grammar change. A prefixed literal parses into
+      text and hole nodes by R-195's `{expr}` and `{{` rule, so injections reach the holes. User operators are
+      highlighted by the language server's semantic tokens, never by the grammar. It also parses every `.nc` file, whose
+      top level takes a `let` beside `const`, R-410, and the text form of `.ns`, its first line one token and then one
+      literal, in which the bare word `<redacted>` may stand for a value, R-408 (glyphs prototype:
       `tree-sitter-nya/grammar.js`).
 - [ ] **R-402** Neovim gets all of nya's language support from one plugin kept in the toolchain repository,
       `editors/nvim/`, with no other plugin required, on Neovim 0.13, the version PROJECT_SPEC's `[tools]` pins: the
@@ -5045,7 +5046,8 @@ compile time code with the same entry name as every program. It states the execu
 and their options as data, and every file or process it wants is a request `nya build` carries out after it returns,
 R-078. A build reads `.nl` source, `.ni` interfaces and, through `file.embed`, `.nc` and `.ns` files, and writes
 executables, libraries with their `.ni`, and `.ns` data under `out/`. `build.write_data(builder, path, value)` writes
-any value `serde.ns_write` takes, in the text form, so generated data compares line by line.
+any value `serde.ns_write` takes with `secrets` left out, a type that holds a secret being a compile error, in the text
+form, so generated data compares line by line.
 
 ```nya
 //! build.nl
@@ -6915,16 +6917,18 @@ ns 1 2 096b6a9c12d76735
       in three formats: JSON on the web wire, `.ns`, R-408, for data programs write and read, and `.nc`, R-410, for
       configuration a person writes, which it only reads. `serde.json_parse(T, bytes, memory)`, `serde.ns_parse(T,
       bytes, memory)` and `serde.nc_parse(T, bytes, memory)` return `Result(T, serde.Error)`, and `serde.json_write(out:
-      *mut text.Buffer, value)` and `serde.ns_write`, R-408, return `Result(void, serde.Error)`, R-107, failing on a
-      value they cannot write. The reader and the writer of a type are derived from it at compile time through `meta`,
-      so no format builds a tree of dynamic values on the way. One set of field rules holds for all three: a struct is
-      filled by field name, in any order, and a missing field, an unknown one and one given twice are errors, a field's
-      default never standing in for a missing one, so a file always holds every value, as nyangine's configuration does;
-      only a file of an older version, R-408, and an `.nc` file read over another or over defaults, R-410, R-412, may
-      leave one out. An enum value and a union's variant are written by name, a set of `flags`, R-204, as its value
-      names, a `distinct` as its base, its predicate, R-154, checked on reading, and a field whose type attaches `parse`
-      and `format`, R-234, as a string. A tuple is written as nya writes it, `(1, "a")`, and in JSON as an array. A map
-      is an object in JSON, each key the text its value has there, a string's without its quotes, a key type that is no
+      *mut text.Buffer, value, options: serde.JsonOptions = .{}, $secrets: serde.Secrets = .refused)` and
+      `serde.ns_write`, R-408, return `Result(void, serde.Error)`, R-107, failing on a value they cannot write. The
+      reader and the writer of a type are derived from it at compile time through `meta`, so no format builds a tree of
+      dynamic values on the way. One set of field rules holds for all three: a struct is filled by field name, in any
+      order, and a missing field, an unknown one and one given twice are errors, a field's default never standing in for
+      a missing one unless `json_parse` is asked to, with `absent = .fill`, so a file always holds every value, as
+      nyangine's configuration does; beside it only a file of an older version, R-408, and an `.nc` file read over
+      another or over defaults, R-410, R-412, may leave one out, and `serde.mend`, below, puts a default there and says
+      so. An enum value and a union's variant are written by name, a set of `flags`, R-204, as its value names, a
+      `distinct` as its base, its predicate, R-154, checked on reading, and a field whose type attaches `parse` and
+      `format`, R-234, as a string. A tuple is written as nya writes it, `(1, "a")`, and in JSON as an array. A map is
+      an object in JSON, each key the text its value has there, a string's without its quotes, a key type that is no
       string, number, `char`, `b8`, enum or type with `parse` and `format` being a compile error, and in `.ns` and `.nc`
       a list of pairs, `.{ ("rope", 3) }`; it is written sorted by the text its key has in that format, in the binary
       form in `.ns` text, and a set by its element's, byte by byte and tags not looked at, so two writes of one value
@@ -6934,24 +6938,52 @@ ns 1 2 096b6a9c12d76735
       takes `.some(x)` everywhere. A JSON string holding half a surrogate pair is `syntax` at its escape; `.{ surrogates
       = .replace }`, `serde.JsonOptions`, reads it as U+FFFD, and nothing is replaced unasked. A type holding a raw
       writing pointer, a function value or a handle is a compile error at the call naming the field, unless it attaches
-      `Serializable` itself, R-237. `serde.Error` is a union of `missing_field`, `unknown_field`, `type_differs`,
-      `unknown_name`, a name an `.nc` expression uses that nothing declares, `syntax`, a name given twice among it,
-      `value_refused`, a value outside its type's range, one a predicate refuses or an expression that would trap, with
-      the `meta.TrapKind`, `cycle`, `version_differs`, `corrupt`, `limit_exceeded` and `out_of_memory`; each carries a
-      `serde.Failure`: `source`, the file's name, `offset`, `line` and `column`, the field's `name` and its `path` from
-      the root, `inventory[1].count`, and `expected` and `found` as text, so printing one reads `settings.nc:3:20:
-      window.width: expected u16, found 70000`. The bytes carry no name, so `ns_parse` takes a trailing `source: String
-      = ""`, and `json_parse` and `nc_parse` one in their options, `serde.JsonOptions` and `serde.NcOptions(T)`. The
-      place is the name for an unknown, repeated or undefined one, the stated type for a `type_differs`, or the value
-      where none is stated, the operator or literal for a `value_refused`, the name that closes the circle for a
-      `cycle`, the `}` that closes its struct, or the end of the file where none does, for a `missing_field`, and the
-      first byte that cannot stand for a `syntax`; in a binary file, whose line and column are 0, it is the value's
-      first byte. `found` shows a value tagged `#secret`, R-208, one inside it and one holding it as `<redacted>`; the
-      writers write it, a file that is read back needing it, and a program that must not store it leaves it out of the
-      type. Input never traps, whatever its bytes. A `!` on such a failure at compile time is an error at that offset of
-      the file whose embedded bytes were read, R-143, no `source` needed, and since the compiler reads such a file only
-      through `file.embed`, R-105, it has no reader of its own for one. That it needs nothing more is the acceptance
-      test of R-072, R-170 and R-225.
+      `Serializable` itself, R-237, by naming the type it is written as; so is an `@opaque` type that does not and
+      attaches no `parse` and `format`, since a document would forge what its module alone makes, R-133, and a struct
+      with a `b1` field that also has a `requires` clause or a `@niche`, whose clause nothing can ask before it stands.
+      `serde.Raw` is any one JSON value kept as its text, for what a program passes on without knowing its shape: JSON
+      holds it as it stands and `.ns` and `.nc` as a string, checked to be one value. Nesting past 128 levels is
+      `limit_exceeded` in every format, inside a `serde.Raw` and a value stepped over too. `serde.Error` is a union of
+      `missing_field`, `unknown_field`, `type_differs`, `unknown_name`, a name an `.nc` expression uses that nothing
+      declares, `syntax`, a name given twice among it, `value_refused`, a value outside its type's range, one a
+      predicate refuses or an expression that would trap, with the `meta.TrapKind`, `cycle`, `redacted`,
+      `version_differs`, `corrupt`, `limit_exceeded` and `out_of_memory`; each carries a `serde.Failure`: `source`, the
+      file's name, `offset`, `line` and `column`, the field's `name` and its `path` from the root, `inventory[1].count`,
+      and `expected` and `found` as text, so printing one reads `settings.nc:3:20: window.width: expected u16, found
+      70000`. The bytes carry no name, so `ns_parse` takes a trailing `source: String = ""`, and `json_parse` and
+      `nc_parse` one in their options, `serde.JsonOptions` and `serde.NcOptions(T)`. The place is the name for an
+      unknown, repeated or undefined one, the stated type for a `type_differs`, or the value where none is stated, the
+      operator or literal for a `value_refused`, the name that closes the circle for a `cycle`, the `}` that closes its
+      struct, or the end of the file where none does, for a `missing_field`, and the first byte that cannot stand for a
+      `syntax`; in a binary file, whose line and column are 0, it is the value's first byte. `found` shows a value
+      tagged `#secret`, R-208, one inside it and one holding it as `<redacted>`, and an error inside a secret has the
+      secret's own first byte, `name`, `path` and type, and beyond its variant of `serde.Error` tells nothing of what is
+      wrong in it. Writing a type that holds one, in JSON or either form of `.ns`, is a compile error at the call unless
+      it passes `.redact` for `secrets`, `serde.json_write(&mut out, value, .{}, .redact)`, for what is shown, or
+      `.write`, for what is read back: a save that silently lost a password would be as bad as a leak, so neither is the
+      default, and a type without a secret needs nothing. What prints, logs, dumps or lists a value, and `std/http`'s
+      responses, pass `.redact` themselves. A type holds a secret where one is reached through its fields, elements,
+      payloads, options, pointers, `distinct`s and what it is written as. A map whose key, or a set whose element, is or
+      holds a secret is one secret as a whole, since its order and its keys would tell of it, and so is a value that
+      holds one and is written as another type or through `format`, unless the type it is written as is or holds one
+      itself, which then decides and so has to tag every secret it carries. Of a secret's value nothing shows, no name,
+      key, count, variant or position inside it, though its declared type may. Redacted, it is the string `"<redacted>"`
+      in JSON and the bare word `<redacted>` in `.ns` text, and reading the string where a secret belongs, or the word
+      anywhere but in a value stepped over, is `redacted`, an error that says the file was written without its secrets;
+      `.write` of a secret whose own JSON is that very string is `value_refused`, so the two are never confused. Input
+      never traps, whatever its bytes. A `!` on such a failure at compile time is an error at that offset of the file
+      whose embedded bytes were read, R-143, no `source` needed, and since the compiler reads such a file only through
+      `file.embed`, R-105, it has no reader of its own for one. `serde.mend(T, bytes, memory, source, defaults: ?*T =
+      .none)` reads JSON and `.ns` text past what is wrong, for a file a person edits, where one bad line must not lose
+      the others: it returns `Result(serde.Mended(T), serde.Error)`, the value and its `faults`, a
+      `Slice(*serde.Fault)`, each a `serde.Error` and the text of the value used in its place, `<redacted>` for one that
+      is or holds a secret, a part that does not read taking its default, from `defaults` or its struct, and an element
+      that does not read being left out; what has no default breaks what it stands in, and a root that breaks, a newer
+      version, the binary form and `redacted` stay errors, the last since the next save would lose the secret for good.
+      Past 1000 faults it is `limit_exceeded`, and the value used is cut to 64 bytes, as `found` and each name in a path
+      are in every `serde.Failure`, so a report stays bounded. Where a document of a type that holds a secret is not
+      well formed, nobody can tell where the secret ends, so its faults show nothing of the document. No other reader
+      repairs anything. That it needs nothing more is the acceptance test of R-072, R-170 and R-225.
 - [ ] **R-408** A library, `std/serde`, not the language: an `.ns` file is nya serialization, one value of one type,
       written by a program and read back fast: a save, a level an editor writes, a cache, a recording, the build's
       output. It is read in one pass with no evaluation: no name refers to another, `400 * 2` is a `syntax` error, and
@@ -6959,38 +6991,43 @@ ns 1 2 096b6a9c12d76735
       merged or read by a person; the binary form, R-409, is for size and speed. Both have the extension `.ns`, and
       `serde.ns_parse` tells them by the first bytes, `ns ` for text and `0x89` for binary, which no UTF-8 text starts
       with; anything else is `syntax` at offset 0. `serde.ns_write(out: *mut text.Buffer, value, options:
-      serde.NsOptions = .{})` writes text and `serde.ns_write_binary(out: *mut list.DynamicArray(u8), value, options)`
-      binary, since a `text.Buffer` holds only text. The text form's first line is `ns <format> <version> <checksum>`:
-      the format's own version, 1; the version of the data; and the XXH3-64 with seed 0 of every byte after that line,
-      16 lowercase hexadecimal digits, or `0` for none, which `.{ checksum = false }` writes and a person sets who edits
-      the file by hand. The reader checks a checksum that is not `0` and fails with `corrupt`; where git turned the line
-      ends into CRLF it hashes them as LF. A checksum finds damage, never an attacker. After the line stands one nya
-      literal that `nya format`, R-004, leaves as it is, a struct's fields in declaration order: the root's fields or
-      elements and a list's structs stand one per line, and any other value on one line while it fits, so two writes of
-      one value are equal byte for byte; the reader tries the next declared field first and so rarely searches a name.
-      The text states no types: every value takes its field's, a number that does not fit it being `value_refused`. An
-      integer is written in decimal and a float as the shortest decimal that reads back to the same bits, positional
-      with at least one digit after the point while its magnitude is 0 or from 1e-5 up to but not 1e16, `10.0`, and
-      otherwise with one digit before the point, at least one after it and an exponent, `1.0e16`, `1.25e-7`; a NaN,
-      always the canonical one, R-042, and an infinity as the field's type spells them, `f32.nan`, `-f32.infinity`; a
-      string is written with R-106's escapes. `//` comments are read as in code and skipped, and no write keeps one, so
-      a file with comments worth keeping is an `.nc` file. The data's version comes from the type's tag,
-      `#serde.Document.{ version = 3, removed = .{ "mana" } }`, 0 without one. A field added in version 2 is tagged
-      `#serde.Since.{ version = 2 }` and needs a default, an error at the tag otherwise, R-175: missing from a file of a
-      lower version it takes that default, and from any other it is `missing_field`. A file has one version, its root
-      type's: `Since` in a struct below the root counts in it, `removed` is read from each struct's own tag, and the
-      `version` of a tag below the root is not used. A name in `removed` is skipped, and every other unknown name is
-      `unknown_field`. A file newer than its reader is `version_differs`. A change no such rule covers, a field renamed
-      or of another meaning, is code: `serde.ns_version(bytes)` returns `Result(u32, serde.Error)`, and the program
-      reads an old file as the old struct and converts it.
+      serde.NsOptions = .{}, $secrets: serde.Secrets = .refused)` writes text and `serde.ns_write_binary(out: *mut
+      list.DynamicArray(u8), value, options: serde.NsOptions = .{}, $secrets: serde.Secrets = .refused)` binary, since a
+      `text.Buffer` holds only text. The text form's first line is `ns <format> <version> <checksum>`: the format's own
+      version, 1; the version of the data; and the XXH3-64 with seed 0 of every byte after that line, 16 lowercase
+      hexadecimal digits, or `0` for none, which `.{ checksum = false }` writes and a person sets who edits the file by
+      hand. The reader checks a checksum that is not `0` and fails with `corrupt`; where git turned the line ends into
+      CRLF it hashes them as LF. A checksum finds damage, never an attacker. After the line stands one nya literal that
+      `nya format`, R-004, leaves as it is, the bare word `<redacted>`, which is no literal, standing in it where a
+      secret was left out, R-177, a struct's fields in declaration order: the root's fields or elements and a list's
+      structs stand one per line, and any other value on one line while it fits, so two writes of one value are equal
+      byte for byte; the reader tries the next declared field first and so rarely searches a name. The text states no
+      types: every value takes its field's, a number that does not fit it being `value_refused`. An integer is written
+      in decimal and a float as the shortest decimal that reads back to the same bits, positional with at least one
+      digit after the point while its magnitude is 0 or from 1e-5 up to but not 1e16, `10.0`, and otherwise with one
+      digit before the point, at least one after it and an exponent, `1.0e16`, `1.25e-7`; a NaN, always the canonical
+      one, R-042, and an infinity as the field's type spells them, `f32.nan`, `-f32.infinity`; a string is written with
+      R-106's escapes. `//` comments are read as in code and skipped, and no write keeps one, so a file with comments
+      worth keeping is an `.nc` file. The data's version comes from the type's tag, `#serde.Document.{ version = 3,
+      removed = .{ "mana" } }`, 0 without one. A field added in version 2 is tagged `#serde.Since.{ version = 2 }` and
+      needs a default, an error at the tag otherwise, R-175: missing from a file of a lower version it takes that
+      default, and from any other it is `missing_field`. A file has one version, its root type's: `Since` in a struct
+      below the root counts in it, `removed` is read from each struct's own tag, and the `version` of a tag below the
+      root is not used. A name in `removed` is skipped, and every other unknown name is `unknown_field`. A file newer
+      than its reader is `version_differs`. A change no such rule covers, a field renamed or of another meaning, is
+      code: `serde.ns_version(bytes)` returns `Result(u32, serde.Error)`, and the program reads an old file as the old
+      struct and converts it.
 - [ ] **R-409** A library, `std/serde`, not the language: the binary form of `.ns` is a header of 24 bytes, a schema and
       the value. Every integer is little-endian and of the width written here. The header is the magic `89 6E 79 73`,
-      `\x89nys`, a `u16` format version, 1, a `u16` of flags, all zero, a `u32` data version, the schema's byte count as
-      a `u32` and the XXH3-64 of everything after the header, 0 for none. The schema is a `u16` count of types and the
+      `\x89nys`, a `u16` format version, 1, a `u16` of flags, bit 0 set where the type holds a secret and the call
+      passed `.redact`, R-177, and any other bit `version_differs`, a `u32` data version, the schema's byte count as a
+      `u32` and the XXH3-64 of everything after the header, 0 for none. The schema is a `u16` count of types and the
       types, each numbered from 0 where a walk of the root type, depth first and fields in order, first reaches it, so
       the root is 0 and a type used twice or inside itself is listed once and named by its `u16` number. A name is a
-      `u16` byte count and its UTF-8. A type is one kind byte, its high bit set where the type is tagged `#secret`,
-      R-208, and then: 0, a scalar, its name, `f32`; 1, a `String` and a type written through `parse` and `format`,
+      `u16` byte count, at most 255, and its UTF-8, a longer name in the type being a compile error and in a file
+      `corrupt`. A type is one kind byte, its high bit set where a value of it is one secret as a whole, by its tag,
+      R-208, by that of the variant it is the payload of, or as R-177 says of a map, a set and a type written as
+      another, and then: 0, a scalar, its name, `f32`; 1, a `String` and a type written through `parse` and `format`,
       nothing; 2, a `Slice`, a list and a set, the element's number; 3, an array and a vector, a `u32` count and the
       element's number, a map being kind 2 over a kind 5 of the key and the value, named `0` and `1`; 4, a `?T`, the
       number of `T`; 5, a struct, a `u16` count and each field's name, number and one byte, 1 where the field is tagged
@@ -7000,36 +7037,41 @@ ns 1 2 096b6a9c12d76735
       `distinct` is its base, a pointer its target and a type with its own `Serializable` the type it writes, and a type
       of more than 65,534 types is a compile error. Types are told apart as nya types after those reductions, a type
       written through `parse` and `format` being a `String` and a list and a set the `Slice` of their element, a map the
-      `Slice` of its `(key, value)` tuple; the `#secret` tag keeps a type apart, and two structs, enums or unions are
-      always two entries. So a file explains itself and no name is repeated per value. The value is its fields in schema
-      order with no padding, no tags and no names: a scalar at its width, a `b8` and `b1` one byte of 0 or 1, a `char` a
+      `Slice` of its `(key, value)` tuple; the high bit keeps a type apart, and two structs, enums or unions are always
+      two entries. So a file explains itself and no name is repeated per value. The value is its fields in schema order
+      with no padding, no tags and no names: a scalar at its width, a `b8` and `b1` one byte of 0 or 1, a `char` a
       `u32`, an enum its value, a set of `flags` its bits, a union a `u16` variant index and the payload, a `?T` one
       byte and the payload, a `String`, a `Slice`, a list, a set and a map a `u32` count and the elements, the last two
-      sorted as the text form sorts them, an array its elements. The reader compares the schema with the one its own
-      type would write, a constant: where they are equal it reads by code derived from the type, a `Slice` of a `Plain`
-      type, R-331, that holds no `b1`, no `flags` and no predicated type, its memory then being its encoding, in one
-      copy, and where they differ it matches fields, enum values, variants and flags by name under R-408's version
-      rules, the `#secret` bit and byte no part of the match and no difference, a field of another type being
-      `type_differs`, since a file states its types here and a text one cannot. Hostile input costs no more than its
-      size: a count is checked against the bytes left before anything is allocated, a field, an element or a payload
-      whose type encodes to no bytes, an empty struct or a `u32[0]`, is a compile error, a variant without a payload
-      being none, and a file whose schema holds one is `corrupt` before its value is read, since it could ask for work
-      without bytes, a `b8` that is not 0 or 1, an unknown variant, enum value or flag, text that is not UTF-8 and bytes
-      after the end are errors, nesting past 128 levels is `limit_exceeded`, in the text form too, everything read is
-      copied into `memory`, whose budget, R-188, ends in `out_of_memory`, and no read recurses past that depth. A value
-      has one binary encoding, so reading a file with an equal schema and writing it again gives the same bytes but for
-      the bits of a NaN, a checksum left out and a map or a set another writer left unsorted. A pointer is written as
-      the value it points to, so shared data is written twice and cyclic data ends in `limit_exceeded`. A binary file is
+      sorted as the text form sorts them, an array its elements; in a file with bit 0 set each value the schema marks
+      secret, by its type's high bit or its field's byte, is the one byte 0, any other there being `corrupt`, its type
+      still in the schema. The reader compares the schema with the one its own type would write, a constant: where they
+      are equal it reads by code derived from the type, a `Slice` of a `Plain` type, R-331, that holds no `b1`, no
+      `flags` and no predicated type, its memory then being its encoding, in one copy, and where they differ it matches
+      fields, enum values, variants and flags by name under R-408's version rules, the `#secret` bit and byte no part of
+      the match and no difference, a field of another type being `type_differs`, since a file states its types here and
+      a text one cannot. What was left out is for the file's own schema to say: reading such a value into any field is
+      `redacted`, whether or not the reader's type has the tag, a skipped one is stepped over, and no type that holds a
+      secret is read in one copy. Hostile input costs no more than its size: a count is checked against the bytes left
+      before anything is allocated, a field, an element or a payload whose type encodes to no bytes, an empty struct or
+      a `u32[0]`, is a compile error, a variant without a payload being none, and a file whose schema holds one is
+      `corrupt` before its value is read, since it could ask for work without bytes, a `b8` that is not 0 or 1, an
+      unknown variant, enum value or flag, text that is not UTF-8 and bytes after the end are errors, nesting past 128
+      levels is `limit_exceeded`, R-177, everything read is copied into `memory`, whose budget, R-188, ends in
+      `out_of_memory`, and no read recurses past that depth. A value has one binary encoding, so reading a file with an
+      equal schema and writing it again gives the same bytes but for the bits of a NaN, a checksum left out, bit 0 of a
+      file that held no secret to leave out and a map or a set another writer left unsorted. A pointer is written as the
+      value it points to, so shared data is written twice and cyclic data ends in `limit_exceeded`. A binary file is
       never opaque. `serde.ns_dump(out: *mut text.Buffer, bytes)`, returning `Result(void, serde.Error)`, needs no type:
-      it writes the file as the text form, with the form, the versions, the sizes and the schema as `//` lines under the
-      first, and reads back as the same value. `serde.ns_difference(T, bytes, out)` compares the file's schema with
+      it writes the file as the text form, with the form, the versions, the sizes, the count of values and the schema as
+      `//` lines under the first, and reads back as the same value. The sizes and the count leave the secret values out,
+      since a size can tell a password's length. `serde.ns_difference(T, bytes, out)` compares the file's schema with
       `T`'s and returns `Result(u32, serde.Error)`, the number of differences, writing one line for each: the field's
       path, its type in the file and in `T`, and what a read does, `armor: absent in the file, u32 in the type, since 3:
       takes its default`, `mana: u32 in the file, removed: skipped`, `camera.zoom: f64 in the file, f32 in the type:
-      refused`. A `type_differs` from `ns_parse` names both types the same way. A value tagged `#secret` by its type or
-      its field, whatever it holds, is dumped as `<redacted>`, so a dump holding one does not read back. `nya query data
-      <file>`, R-340, prints the dump, and with `-type <symbol>` the differences. `benches/serde` measures, over a save
-      of mixed records and a mesh of one `Plain` slice, bytes per second for reading and writing each form, with an
+      refused`. A `type_differs` from `ns_parse` names both types the same way. A value the schema marks secret,
+      whatever it holds, is dumped as `<redacted>`, so reading a dump that holds one is `redacted`, R-177. `nya query
+      data <file>`, R-340, prints the dump, and with `-type <symbol>` the differences. `benches/serde` measures, over a
+      save of mixed records and a mesh of one `Plain` slice, bytes per second for reading and writing each form, with an
       equal and with a differing schema, `json_parse` and `json_write` over the same values, a plain copy of the bytes,
       and `nc_parse` over a theme of 200 fields. Its gates are orders, never figures nobody measured: binary reads
       faster than text and text faster than JSON; the absolute budgets are the first measurement's, at P8.
@@ -7048,21 +7090,21 @@ ns 1 2 096b6a9c12d76735
       comparisons, prefix `-`, `and`, `or` and `not`, with nya's precedence and parentheses; an `f"..."` string whose
       holes are such expressions without format options; `if a { x } else { y }` as a value, its `else` required; a
       conversion `f32.(count)`; and a scalar type's constants, `u32.maximum`. A `const` may name any other, above or
-      below, as in a scope, and one that reaches itself is `cycle`, naming the path. A field tagged `#secret`, R-208,
-      itself or by its type, takes only a literal or the whole value of another such field of its type, never a `let` or
-      an operator, and nothing so tagged or holding it stands in an operator, a comparison, a hole or a `let`, nor is it
-      the value of a field or an element that is not so tagged, a struct holding one being named whole only by a field
-      of its own type, nor does a path go through one, to its field, element or `count`, `type_differs` otherwise, so no
-      value built from a secret reaches a field that shows. There is no function, no call, no loop and no `switch`, so a
-      file always ends and reads top to bottom as data, and code that computes a table stays in `.nl`, where it is
-      checked, tested and debugged. An `.nc` file imports no other; a file laid over another, a user's theme over the
-      program's, is read with `.{ base = &lower }`, `serde.NcOptions(T)`: a field it leaves out keeps the lower file's
-      value, a name it does not declare reads that value, and a value the lower file computed is not computed again. It
-      reaches no file, environment variable, clock or randomness, as compile time code has no effects, R-078, so one
-      file and one type give one value everywhere; the environment and the command line are laid over the file by
-      `std/config` and `std/cli`, R-178. No library writes an `.nc` file, since a write would replace the expressions
-      and comments with their results: a program writes `.ns`, and a first configuration file is a copy of the shipped
-      one, `file.write(path, file.embed("settings.nc"))`.
+      below, as in a scope, and one that reaches itself is `cycle`, naming the path. A field or a payload tagged
+      `#secret`, R-208, itself, by its variant or by its type, takes only a literal or the whole value of another such
+      field of its type, never a `let` or an operator, and nothing so tagged or holding it stands in an operator, a
+      comparison, a hole or a `let`, nor is it the value of a field or an element that is not so tagged, a struct
+      holding one being named whole only by a field of its own type, nor does a path go through one, to its field,
+      element or `count`, `type_differs` otherwise, so no value built from a secret reaches a field that shows. There is
+      no function, no call, no loop and no `switch`, so a file always ends and reads top to bottom as data, and code
+      that computes a table stays in `.nl`, where it is checked, tested and debugged. An `.nc` file imports no other; a
+      file laid over another, a user's theme over the program's, is read with `.{ base = &lower }`,
+      `serde.NcOptions(T)`: a field it leaves out keeps the lower file's value, a name it does not declare reads that
+      value, and a value the lower file computed is not computed again. It reaches no file, environment variable, clock
+      or randomness, as compile time code has no effects, R-078, so one file and one type give one value everywhere; the
+      environment and the command line are laid over the file by `std/config` and `std/cli`, R-178. No library writes an
+      `.nc` file, since a write would replace the expressions and comments with their results: a program writes `.ns`,
+      and a first configuration file is a copy of the shipped one, `file.write(path, file.embed("settings.nc"))`.
 - [ ] **R-411** A library, `std/serde`, not the language: `serde.nc_parse` is the one evaluator of `.nc`, plain nya in
       `std`, so the program carries no compiler, and compile time code runs the same function over `file.embed`'s bytes
       in the interpreter; there is no second one in the compiler to drift from it. Its result is what the compiler gives
@@ -7119,12 +7161,12 @@ ns 1 2 096b6a9c12d76735
       its `#resource.Release`, R-318: it registers itself with `std/live`, the list of what a program holds open, as
       files and arenas do, under its path and the site of the `open` call, with its revision, its reloads, its refusals
       and when it was last read. The program walks that list, `std/log` serves it on the control socket beside its
-      records, R-265, R-353, and a crash report, R-208, prints it. A value tagged `#secret`, R-208, by its type or its
-      field, or inside one, reads `<redacted>` in all of these, a refused argument's or variable's text included, a
-      change of one says only that it changed, and its origin still shows. A half-written file fails, since every field
-      is required and every declaration ends in `;`, and the next poll reads it whole; a layer, or a file over
-      `defaults`, whose fields are optional, may show without its last ones for that one poll; a file whose stamp is
-      younger than the interval when read is read again at the next poll, whatever its stamp then, equal bytes being
+      records, R-265, R-353, and a crash report, R-208, prints it. A value tagged `#secret`, R-208, by its type, its
+      field or its variant, or inside one, reads `<redacted>` in all of these, a refused argument's or variable's text
+      included, a change of one says only that it changed, and its origin still shows. A half-written file fails, since
+      every field is required and every declaration ends in `;`, and the next poll reads it whole; a layer, or a file
+      over `defaults`, whose fields are optional, may show without its last ones for that one poll; a file whose stamp
+      is younger than the interval when read is read again at the next poll, whatever its stamp then, equal bytes being
       `.unchanged`, so a second write inside the clock's resolution is not missed. `file.stamp(path)` is the call behind
       it, `Result(file.Stamp, file.Error)`, the size, the modification time and the file's identity, `Equatable`,
       crossing `context.files` as every file call does, R-224. So the simulation covers all of it: `std/config` tests a

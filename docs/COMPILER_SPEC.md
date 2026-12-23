@@ -1456,9 +1456,9 @@ protocol instead, R-287.
 - Variable locations come from LLVM's `DIBuilder` in every mode, written as DWARF on Linux and Android, as DWARF
   in the ELF on `none`, as DWARF in custom sections on `wasm64-web`, and as CodeView in a PDB on Windows, through lld;
   `release` and `bench` write them to the separate debug file of R-208, R-162.
-- Every tag of a type and of a field, R-073, goes into the debug info beside its declaration, the tag type's stable
-  symbol and the value's constant bytes, with no tag known to the compiler; `nya crash` and `nya debug` read
-  `std/text`'s `#secret` there, R-208.
+- Every tag of a type, of a field and of a union's variant, R-073, goes into the debug info beside its declaration, the
+  tag type's stable symbol and the value's constant bytes, with no tag known to the compiler; `nya crash` and `nya
+  debug` read `std/text`'s `#secret` there, R-208.
 - `meta.locals()` at run time is built from the same location tables, without allocating, R-161.
 - Hot reloaded functions are announced through the GDB JIT interface, one object per patch revision, and a jitdump
   file, R-259, so `perf`, gdb and lldb name patched code; each patch emits its function's DWARF and registers it
