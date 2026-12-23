@@ -959,6 +959,10 @@ impl<'files> TableBuilder<'files> {
     fn groups_join(&mut self) {
         let files = self.files;
         for (file, read) in files.iter().enumerate() {
+            // Every body reads the table, so a file that declares no group adds no text to it.
+            if read.groups.is_empty() {
+                continue;
+            }
             let scope = text_push(&mut self.table.text, read.range_text(read.scope));
             for entry in &read.groups {
                 let name = read.range_text(entry.name);
