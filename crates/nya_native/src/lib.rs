@@ -89,7 +89,6 @@ mod llvm {
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
 
-    use std::collections::BTreeMap;
     use std::ffi::{CStr, c_char, c_void};
     use std::fmt;
     use std::num::NonZeroU32;
@@ -497,25 +496,24 @@ mod llvm {
         pub object: Vec<u8>,
         pub text: Option<String>,
         pub fallbacks: Fallbacks,
-        pub passes: Option<Passes>,
+        pub passes: Option<PassedModule>,
     }
 
     /// A module on both sides of the passes of its level, `-O0` running none; the code generator follows them.
     #[derive(Clone, PartialEq, Eq, Debug)]
-    pub struct Passes {
+    pub struct PassedModule {
         /// The module's LLVM IR as it is handed to LLVM.
-        pub before: String,
-        /// Each function defined on either side, in the module's order, those a pass made last.
-        pub functions: Vec<PassedFunction>,
+        pub text_before: String,
+        /// The functions the module defines on each side, in its order.
+        pub before: Vec<Definition>,
+        pub after: Vec<Definition>,
     }
 
-    /// One function's LLVM IR before and after the passes: `None` before for one a pass made, `None` after for one the
-    /// passes removed.
+    /// The LLVM IR of one function a module defines.
     #[derive(Clone, PartialEq, Eq, Debug)]
-    pub struct PassedFunction {
+    pub struct Definition {
         pub symbol: String,
-        pub before: Option<String>,
-        pub after: Option<String>,
+        pub text: String,
     }
 
     /// How often FastISel handed a module's code to SelectionDAG, R-294.
@@ -726,9 +724,10 @@ mod llvm {
                 .run_passes("default<O2>", &machine, PassBuilderOptions::create())
                 .map_err(|error| NativeError::new(format!("LLVM passes: {}", error.to_string_lossy())))?;
         }
-        let passes = before.map(|(before, functions)| Passes {
+        let passes = before.map(|(text_before, before)| PassedModule {
+            text_before,
             before,
-            functions: definitions_pair(functions, definitions(&writer.module)),
+            after: definitions(&writer.module),
         });
         let text = options.text.then(|| writer.module.print_to_string().to_string());
         let buffer = machine
@@ -743,30 +742,16 @@ mod llvm {
         }
     }
 
-    /// The symbol and the LLVM IR of each function the module defines, in its order.
-    fn definitions(module: &Module<'_>) -> Vec<(String, String)> {
+    /// Each function the module defines, in its order.
+    fn definitions(module: &Module<'_>) -> Vec<Definition> {
         module
             .get_functions()
             .filter(|function| function.count_basic_blocks() > 0)
-            .map(|function| {
-                (function.get_name().to_string_lossy().into_owned(), function.print_to_string().to_string())
+            .map(|function| Definition {
+                symbol: function.get_name().to_string_lossy().into_owned(),
+                text: function.print_to_string().to_string(),
             })
             .collect()
-    }
-
-    /// Joins the definitions of both sides by symbol, which a module holds once.
-    fn definitions_pair(before: Vec<(String, String)>, after: Vec<(String, String)>) -> Vec<PassedFunction> {
-        let order: Vec<String> = after.iter().map(|(symbol, _)| symbol.clone()).collect();
-        let mut after: BTreeMap<String, String> = after.into_iter().collect();
-        let mut functions: Vec<PassedFunction> = before
-            .into_iter()
-            .map(|(symbol, text)| PassedFunction { after: after.remove(&symbol), symbol, before: Some(text) })
-            .collect();
-        functions.extend(order.into_iter().filter_map(|symbol| {
-            let text = after.remove(&symbol)?;
-            Some(PassedFunction { symbol, before: None, after: Some(text) })
-        }));
-        functions
     }
 
     /// `$body` over two operands, both scalars, `IntValue` or `FloatValue`, or both vectors, which `inkwell` builds alike
@@ -1790,7 +1775,7 @@ mod llvm {
         }
 
         /// `callee` adds its argument to itself and `caller` calls it; the module's views at `optimization`.
-        fn passes_emit(optimization: Optimization) -> Passes {
+        fn passes_emit(optimization: Optimization) -> PassedModule {
             let options = EmitOptions { verify: true, passes: true, optimization, ..EmitOptions::default() };
             let integer = ValueType::Integer(32);
             let emitted = object_emit("facade_test", &TargetOptions::host(), options, |writer| {
@@ -1814,28 +1799,19 @@ mod llvm {
             for optimization in [Optimization::None, Optimization::Default] {
                 let passes = passes_emit(optimization);
                 assert_eq!(passes, passes_emit(optimization), "the views are the same on every run");
-                let symbols: Vec<&str> = passes.functions.iter().map(|function| function.symbol.as_str()).collect();
-                assert_eq!(symbols, ["callee", "caller"], "a declaration has no body to show");
-                for function in &passes.functions {
-                    let before = function.before.as_deref().expect("the module defines it");
-                    assert!(passes.before.contains(before.trim()), "{before} in {}", passes.before);
+                for side in [&passes.before, &passes.after] {
+                    let symbols: Vec<&str> = side.iter().map(|function| function.symbol.as_str()).collect();
+                    assert_eq!(symbols, ["callee", "caller"], "a declaration has no body to show");
                 }
-                let caller = &passes.functions[1];
-                assert!(caller.before.as_deref().is_some_and(|text| text.contains("call i32 @callee")), "{caller:?}");
-                let after = caller.after.as_deref().expect("a function other modules see stays");
+                for function in &passes.before {
+                    let before = &function.text;
+                    assert!(passes.text_before.contains(before.trim()), "{before} in {}", passes.text_before);
+                }
+                let before = &passes.before[1].text;
+                assert!(before.contains("call i32 @callee"), "{before}");
+                let after = &passes.after[1].text;
                 assert_eq!(after.contains("call i32 @callee"), optimization == Optimization::None, "{after}");
             }
-        }
-
-        #[test]
-        fn a_function_on_one_side_of_the_passes_alone_has_no_other() {
-            let text = |symbol: &str| (symbol.to_owned(), format!("{symbol} body"));
-            let paired = definitions_pair(vec![text("kept"), text("removed")], vec![text("made"), text("kept")]);
-            let sides: Vec<(&str, bool, bool)> = paired
-                .iter()
-                .map(|function| (function.symbol.as_str(), function.before.is_some(), function.after.is_some()))
-                .collect();
-            assert_eq!(sides, [("kept", true, true), ("removed", true, false), ("made", false, true)]);
         }
 
         #[test]

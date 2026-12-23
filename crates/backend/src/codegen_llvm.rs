@@ -28,12 +28,12 @@ mod wasm;
 use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
+pub use nya_native::Optimization;
 use nya_native::{
-    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, EmitOptions, Extension, Fallbacks, FloatCompare,
-    FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Ordering,
+    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, Definition, EmitOptions, Extension, Fallbacks,
+    FloatCompare, FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Ordering,
     OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
-pub use nya_native::{Optimization, PassedFunction, Passes};
 
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
@@ -207,6 +207,24 @@ pub struct Object {
     pub text: Option<String>,
     /// The module on both sides of LLVM's passes, when `CodegenOptions::passes` asked for it.
     pub passes: Option<Passes>,
+}
+
+/// A module on both sides of the passes of its level, `-O0` running none; the code generator follows them.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Passes {
+    /// The module's LLVM IR as it is handed to LLVM.
+    pub before: String,
+    /// Each function defined on either side, in the module's order, those a pass made last.
+    pub functions: Vec<PassedFunction>,
+}
+
+/// One function's LLVM IR before and after the passes: `None` before for one a pass made, `None` after for one the
+/// passes removed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PassedFunction {
+    pub symbol: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -526,9 +544,32 @@ fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Generate
         bytes: emitted.object,
         function_count: function_count as u32,
         text: emitted.text,
-        passes: emitted.passes,
+        passes: emitted.passes.map(|module| Passes {
+            before: module.text_before,
+            functions: definitions_pair(module.before, module.after),
+        }),
     };
     Ok(Generated { object, functions, fallbacks: emitted.fallbacks })
+}
+
+/// Joins the definitions of both sides of the passes by symbol, which a module holds once.
+fn definitions_pair(before: Vec<Definition>, after: Vec<Definition>) -> Vec<PassedFunction> {
+    let order: Vec<String> = after.iter().map(|definition| definition.symbol.clone()).collect();
+    let mut after: BTreeMap<String, String> =
+        after.into_iter().map(|definition| (definition.symbol, definition.text)).collect();
+    let mut functions: Vec<PassedFunction> = before
+        .into_iter()
+        .map(|definition| PassedFunction {
+            after: after.remove(&definition.symbol),
+            symbol: definition.symbol,
+            before: Some(definition.text),
+        })
+        .collect();
+    functions.extend(order.into_iter().filter_map(|symbol| {
+        let text = after.remove(&symbol)?;
+        Some(PassedFunction { symbol, before: None, after: Some(text) })
+    }));
+    functions
 }
 
 /// The width of the integer LLVM holds a value of `class` in: its bytes', so a `b1` is an `i8` of 0 or 1, R-294.
@@ -1775,5 +1816,16 @@ mod tests {
         assert_eq!(of(Class::U32, "riscv64-unknown-linux-gnu"), Extension::Sign);
         assert_eq!(of(Class::S16, "x86_64-pc-windows-gnu"), Extension::None);
         assert_eq!(of(Class::B8, "aarch64-unknown-linux-gnu"), Extension::None);
+    }
+
+    #[test]
+    fn a_function_on_one_side_of_the_passes_alone_has_no_other() {
+        let text = |symbol: &str| Definition { symbol: symbol.to_owned(), text: format!("{symbol} body") };
+        let paired = definitions_pair(vec![text("kept"), text("removed")], vec![text("made"), text("kept")]);
+        let sides: Vec<(&str, bool, bool)> = paired
+            .iter()
+            .map(|function| (function.symbol.as_str(), function.before.is_some(), function.after.is_some()))
+            .collect();
+        assert_eq!(sides, [("kept", true, true), ("removed", true, false), ("made", false, true)]);
     }
 }
