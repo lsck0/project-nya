@@ -4411,6 +4411,26 @@ fn hello_lowers_verifies_and_prints_hello() {
     assert_eq!(output.stdout, HELLO_OUTPUT);
 }
 
+/// A name of an import that does not parse is the error type without a diagnostic, so each function here checks clean.
+#[test]
+fn a_function_over_the_silent_error_type_does_not_lower() {
+    let source = b"scope main;\n\nconst other := scope \"other\";\n\n\
+        const Holder := struct { value: other.Missing; };\n\n\
+        const takes := fn(value: other.Missing) {};\n\nconst gives := fn() -> other.Missing {\n    return 1;\n};\n\n\
+        const holds := fn(holder: Holder) {};\n\nconst calls := fn() {\n    takes(1);\n};\n\n\
+        const sound := fn() {};\n";
+    let mut database = database_with(source);
+    let broken = SourceText::read(b"scope other;\n\nconst broken := ;\n".to_vec());
+    database.apply_edit(&[PathBuf::from("/project/other.nl")], vec![broken]);
+    let root = database.file(Path::new(ROOT_PATH)).expect("the root is loaded");
+    assert_eq!(database.file_diagnostics(root).as_ref(), &Vec::new());
+    assert_eq!(database.file_check_diagnostics(root), Vec::new());
+    for name in ["takes", "gives", "holds", "calls"] {
+        assert_eq!(root_hash(&database, name), None, "{name} touches the error type");
+    }
+    assert!(root_hash(&database, "sound").is_some(), "sound touches no error type");
+}
+
 #[test]
 fn function_hash_holds_across_moved_lines_and_changes_with_the_body() {
     let source = "scope main;\n\nconst f := fn(value: u32) -> u32 {\n    return value + 1;\n};\n";

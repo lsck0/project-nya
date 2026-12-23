@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, scope_path, type_symbol};
+use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, file_broken, scope_path, type_symbol};
 use crate::database::{self as queries, Declaration, declaration_index, declaration_name, name_text};
 use crate::lang::Scalar;
 use crate::layout::{LayoutKind, type_layout};
@@ -115,8 +115,13 @@ pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
     format!("{scope}.{name}({}) -> {}", parameters.join(", "), type_symbol(db, function.result))
 }
 
-/// The input of a function whose body checked clean and whose types have a size, `None` for any other declaration.
+/// The input of a function whose body checked clean and whose types have a size, `None` for any other declaration, one
+/// of a file that did not parse, whose text a recovery may have guessed, and one that touches the error type among them:
+/// a name an imported file that did not parse may have declared is an error without a diagnostic.
 pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Option<FunctionInput> {
+    if file_broken(db, declaration.file(db)) {
+        return None;
+    }
     let signature = queries::declaration_signature(db, declaration);
     let function = signature.function()?;
     if function.implementation != Implementation::Body || !signature.diagnostics.is_empty() {
@@ -132,6 +137,9 @@ pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Opti
     for &callee in &body.callees {
         let callee_signature = queries::declaration_signature(db, callee);
         let callee_function = callee_signature.function()?;
+        if callee_function.parameters.iter().any(|parameter| parameter.is_error()) {
+            return None;
+        }
         let start = text.len() as u32;
         text.push_str(&function_symbol(db, callee));
         callees.push(CalleeInput {
@@ -178,7 +186,8 @@ struct Shapes<'shapes> {
     parts: Vec<(u64, Shape)>,
     /// Each aggregate's index, by its declaration's index.
     known: BTreeMap<u32, u32>,
-    /// Whether every type met has a size; the declaration of one without reports it, R-198, R-330.
+    /// Whether every type met has a size: the declaration of one without reports it, R-198, R-330, and the error type
+    /// has none.
     sized: bool,
 }
 
@@ -189,7 +198,11 @@ impl Shapes<'_> {
             return Shape::Scalar(scalar);
         }
         let TypeKey::Named(declaration) = *written.key(self.db) else {
-            return if written.is_error() { Shape::Void } else { Shape::Pointer };
+            if written.is_error() {
+                self.sized = false;
+                return Shape::Void;
+            }
+            return Shape::Pointer;
         };
         if let Some(&index) = self.known.get(&declaration_index(declaration)) {
             return Shape::Aggregate(index);
