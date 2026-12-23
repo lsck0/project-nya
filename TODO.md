@@ -273,6 +273,21 @@ examples/hello/main.nl`, prints `hello, world`.
 
 ## Questions
 
+- 2026-12-23, a compute shader's trap in a program that drives SDL itself, R-091. The error buffer holds the kind, site
+  and lane in a form only the compiler knows, and what raises it, the engine's GPU device, comes at P12. Options:
+  (a) `gpu.trap_read(entry, bytes: Slice(*u8)) -> ?gpu.Trap`, a pure function of `std/gpu` that decodes the bytes;
+  (b) the buffer's layout stated as public, each program decoding it; (c) nothing until P12. Recommended: (a), marked
+  `Proposed:` under R-091.
+- 2026-12-23, the texel format of a read-write storage texture, R-092. SPIR-V must declare it, since SDL enables no
+  access without one, and `gpu.Texture2D(f32x4)` cannot tell `rgba8` from `rgba32f`. Options: (a) in the mark,
+  `@gpu.texture(0, .rgba16_float)`; (b) in the type, `gpu.StorageTexture2D(.rgba16_float)`. Recommended: (a), the type
+  staying what the shader computes with; marked `Proposed:` under R-092.
+- 2026-12-23, where the engine's modules lie and how a program imports them. They ship with `nya` beside `std` and are
+  not in it. Options: (a) `engine/<module>` in this repository and `scope "engine/window"`, `engine` a scope of the
+  toolchain's beside `std` in R-021, so a project's own `engine/` does not compile; (b) a package of R-286 shipped with
+  `nya` under a dotted path, no new rule and no reserved name, but it reads as somebody's repository; (c) `scope
+  "std/engine/window"`, which puts it back into `std`. Recommended: (a), `engine/oracle/` moving to `tests/oracle/`.
+  Nothing needs it before P12.
 - 2026-12-23, `nya format` of a file with syntax errors. COMPILER_SPEC, Failure modes 4, leaves the file unchanged and
   names it, exit 1; PROJECT_SPEC's P1a text and the formatter's Decisions entry of 2026-12-22 say `nya format` never
   refuses a file, a statement with an error kept as written and the rest formatted. Options: (a) the command leaves the

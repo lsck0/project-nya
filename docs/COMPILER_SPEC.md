@@ -1226,7 +1226,9 @@ The architectures are `x86_64`, `aarch64` and `riscv64`, all 64-bit, R-012, and 
 chosen at compile time by the target constant, so cross compiling needs no sysroot. The shipped headers and stubs,
 musl, glibc's headers and symbol database, mingw-w64, bionic's headers, the NDK's library stubs
 and compiler-rt's source, R-305, each with its `SOURCE`, R-302, sit under the toolchain
-repository's `vendor/`, beside SDL_shadercross, R-011, R-013.
+repository's `vendor/`, beside SDL_shadercross, R-011, R-013, and the sources of the shipped C libraries, R-403, whose
+archives `cargo xtask archives` builds, R-404. `link.rs` resolves an `@c_import`'s library to `build.nl`'s own archives
+first and a shipped one second, and hands lld the shipped archives in the order their `SOURCE`s state.
 
 ### The SPIR-V backend
 
@@ -1238,6 +1240,26 @@ counts in `u32`, R-091, and the SPIR-V it emits is the fixed subset of R-094. Sh
 recursion, registry callbacks, `@c_import`, pointers except to bound resources, and allocation. Bound resources are
 parameters with `@gpu` marks. The backend emits `OpName` and `OpMemberName` for every type, field and variable it
 knows, so naga's WGSL keeps nya's names instead of `type_3` and `global_1`.
+
+Sets, bindings and registers are SDL's, R-406, as `SDL_gpu.h` states them at `SDL_CreateGPUShader` and
+`SDL_CreateGPUComputePipeline`; in one set the kinds follow each other in the order listed, their bindings consecutive:
+
+| stage    | SPIR-V set | holds, in order                                                       | HLSL registers, SDL_shadercross's |
+|----------|------------|-----------------------------------------------------------------------|-----------------------------------|
+| vertex   | 0          | sampled textures, storage textures, storage buffers                   | `t`, `s` in `space0`              |
+| vertex   | 1          | uniform buffers                                                       | `b` in `space1`                   |
+| fragment | 2          | sampled textures, storage textures, storage buffers                   | `t`, `s` in `space2`              |
+| fragment | 3          | uniform buffers                                                       | `b` in `space3`                   |
+| compute  | 0          | sampled textures, read-only storage textures, read-only storage buffers | `t`, `s` in `space0`            |
+| compute  | 1          | read-write storage textures, read-write storage buffers               | `u` in `space1`                   |
+| compute  | 2          | uniform buffers                                                       | `b` in `space2`                   |
+
+A sampled texture is one combined image sampler. A read-only storage texture is declared as a sampled image and read by
+`OpImageFetch`, since SDL binds it as one. A storage buffer is a `BufferBlock` struct in the `Uniform` storage class,
+SPIR-V 1.0's form, since the `StorageBuffer` class needs an extension SDL does not enable, and it is `NonWritable`
+wherever the entry only reads it. The error buffer of R-091 is the last binding of compute's set 1. WGSL has no combined
+image sampler, so the module handed to naga holds each pair as a texture and a sampler; SDL has no WebGPU backend, so
+that module's bindings are bound by no SDL.
 
 A shader's GPU run is compared with its CPU run within the bounds the Vulkan specification's "Precision and Operation
 of SPIR-V Instructions" gives a conforming device, R-090, copied here per operation, for 32-bit floats:
@@ -1273,8 +1295,8 @@ every emitted module beside `spirv-val`.
 ```
 
 DXIL needs DXC, which SDL_shadercross loads at run time and `nya` does not ship. `gpu.dxil` works only where DXC is
-installed and fails with an error naming it elsewhere, so `std/gpu` on Windows defaults to Vulkan, R-094. The resource
-counts SDL_GPU wants come from the typed program, R-096.
+installed and fails with an error naming it elsewhere, so a shader reaches Windows through Vulkan unless the program
+chooses Direct3D 12, R-094. The resource counts SDL_GPU wants come from the typed program, R-096.
 
 ## Hot reload (compiler side)
 
@@ -1327,7 +1349,8 @@ parameters is the context, R-200, so what survives a reload is exactly what the 
    constants are patched through the data table; an old revision's constant data stays mapped for the session, since a
    `String` or `Slice` in `context.state` may still point into it.
 8. A changed `@shader` entry changes the constant its `gpu.spirv` call made, with its translations. The constant is
-   patched as any other, and `std/gpu` hands the new SPIR-V to the program, which recreates the pipeline, R-097.
+   patched as any other, and the program, which reads the new SPIR-V at its next safe point, recreates the pipeline,
+   R-097.
 
 The executable on disk is rewritten afterwards, off the path to the running program, R-016. The budget is R-016's:
 rebuilt in under 8 ms, ending when the changed function's object, compiled alone as its revision's ORC module, is handed
@@ -1415,9 +1438,9 @@ protocol instead, R-287.
   trace of R-242 walks through patched frames. On Windows `nya debug`, R-163, is the debugger for patched code; the RAD
   Debugger and Visual Studio, which
   do not read the GDB JIT interface, see the executable on disk only.
-- A trap of any `meta.TrapKind` reaches the crash handler with the stack trace of R-242, R-121; a debug or dev build
-  prints each frame's locals by reading the capture of R-208 against the location tables, R-164, and every build
-  renders them out of process in the viewer and `nya crash`.
+- A trap of any `meta.TrapKind` reaches the crash handler with the stack trace of R-242, R-121; after a sound one
+  `std`'s handler in a debug or dev build prints each frame's locals by reading the capture of R-208 against the
+  location tables, R-164, and `nya crash` renders every build's from the report.
 - Expanded code maps back through the span origin table, R-273: prelude glue collapses to the line of its use, so a
   step never enters `std/core`, operand code keeps the user's lines, and a user macro is an inlined frame through
   `DILocation.inlinedAt`. `@debug_info(.collapse)` or `@debug_info(.inline)` on a declaration picks.
@@ -1683,7 +1706,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `expansion`                  | generated program written with the templates | runs as its core `switch` and `loop` expansion does: one exit code, output and trap, R-268, R-271, R-275 |
 | `macro_native`               | generated macros, compile time functions, inputs, helper edits | native result equals the interpreter's |
 | `cross_target`               | generated terminating program | equal output on every target that runs it    |
-| `shader`                     | generated `@shader` entries   | `spirv-val` passes; GPU run equals CPU run as R-090 states |
+| `shader`                     | generated `@shader` entries   | `spirv-val` passes for Vulkan 1.0; SDL's GPU API takes it, R-406; GPU run equals CPU run as R-090 states |
 | `cache_load`                 | mutated `out/cache/` files    | rejected or loaded, never a panic or an out-of-bounds read |
 | `command_line`               | argument vectors              | a parse or a usage error with exit 2, never a panic, R-178, R-337 |
 

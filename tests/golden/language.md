@@ -47393,9 +47393,9 @@ stdout:
 | handler
 ```
 
-### A checked trap is sound and cannot draw without a window
+### A checked trap is sound
 
-<!-- case: s13_crash_is_sound_without_window | requires: R-121, R-209 | phase: P7 | kind: run -->
+<!-- case: s13_crash_checked_trap_is_sound | requires: R-121, R-209 | phase: P7 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -47406,7 +47406,7 @@ const process := scope "std/process";
 
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(f"{crash.is_sound(trap)} {crash.can_draw(trap)}");
+    io.print_line(f"{crash.is_sound(trap)}");
     process.exit(3);
 };
 
@@ -47421,7 +47421,7 @@ const main := fn() {
 ```expected
 exit: 3
 stdout:
-| true false
+| true
 stderr:
 ```
 
@@ -94331,7 +94331,7 @@ const FragmentOut := struct {
 };
 
 @shader(.fragment)
-const palette_fragment := fn(input: FragmentIn, @gpu.uniform(0) tint: *Tint, @gpu.storage(1) palette: Slice(*f32x4)) -> FragmentOut {
+const palette_fragment := fn(input: FragmentIn, @gpu.uniform(0) tint: *Tint, @gpu.storage(0) palette: Slice(*f32x4)) -> FragmentOut {
     let count: u32 = palette.count;
     let mut sum: f32x4 = .{ 0, 0, 0, 0 };
     for index in 0..count {
@@ -94876,7 +94876,7 @@ const FragmentOut := struct {
 };
 
 @shader(.fragment)
-const palette_fragment := fn(input: FragmentIn, @gpu.uniform(0) tint: *Tint, @gpu.storage(1) palette: Slice(*f32x4)) -> FragmentOut {
+const palette_fragment := fn(input: FragmentIn, @gpu.uniform(0) tint: *Tint, @gpu.storage(0) palette: Slice(*f32x4)) -> FragmentOut {
     return .{ color = palette[0] * tint.scale };
 };
 

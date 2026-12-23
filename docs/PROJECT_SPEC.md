@@ -105,8 +105,9 @@ devenv.lock                 the locked inputs of devenv.yaml
 ci                          the gate: `./ci fast` before every commit, `./ci full` at a finished feature and each
                             gate, Development
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
-xtask/                      cargo xtask bench, fuzz-smoke, lines, hash, trace, parent, structure and coverage, the
-                            tooling ./ci calls, outside the line budget; bench builds gungraun-runner into target/
+xtask/                      cargo xtask bench, fuzz-smoke, lines, hash, trace, parent, structure, coverage and, from
+                            P8, archives, the tooling ./ci calls, outside the line budget; bench builds
+                            gungraun-runner into target/
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side, kept under target/ by hash
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
@@ -196,8 +197,11 @@ crates/
   nya_native/               the one crate allowing unsafe code: the safe LLVM facade, C++ shims, clang, signal handler,
                             the tree-sitter grammar's loader behind `tree_sitter`, R-007, OrcTargetProcess mapping and
                             relocating for std/hot until P10, marked temporary
-std/                        the standard library, in nya (see below)
-engine/                     what of the port is not a std module
+std/                        the standard library, in nya (see below); no engine module is in it
+bindings/                   raw bindings of the shipped C libraries, one .ni each, sdl.ni, written by nya bind and
+                            imported by name alone, `scope "sdl"`, R-403
+engine/                     the engine's side of the port, shipped along with the language; where its modules lie and how
+                            a program imports them is open, TODO.md, Questions
   oracle/build.nl           runs the C nyangine's tests and headless gnyame in their own repository, compares seeds
   oracle/pins.nc            the C nyangine commit each ported file was ported from, built in a worktree, R-191
   seeds.nc                  gnyame's simulation seeds plus the generated ones the oracle compares
@@ -221,6 +225,10 @@ vendor/                     the headers, stubs and libraries nya ships to every 
   bionic/                   bionic's headers and the NDK's library stubs of the pinned API level, for android, R-300
   compiler-rt/              the builtins' source, compiled per target by the embedded clang, R-305
   SDL_shadercross/          SPIR-V to HLSL and DXIL for windows, statically linked into nya; DXC is not shipped, R-094
+  box2d/ box3d/ curl/ mbedtls/ sdl/ sdl_image/ sdl_mixer/ sdl_ttf/ sqlcipher/ sqlean/ sqlite_vec/ ufbx/ lua/ luajit/
+  raylib/ monocypher/ libtomcrypt/ lz4/   the shipped C libraries' pinned sources, with what their own build would
+                            generate, R-403, R-404
+  archives.toml             the hash of every prebuilt archive per target, R-404; the archives are built, not checked in
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
@@ -248,12 +256,14 @@ tests/
     session.rs              simulated editor sessions against a fresh database and `nya check`, R-081, R-381
     hot.rs                  the simulated `nya watch` session suite, a fixture per rule of R-018 and R-352
   targets.rs                every example per target through its runner, the cross-target differential, R-012, R-287
-  shaders.rs every example shader through spirv-val, naga and SPIRV-Cross, CPU against GPU, and a trapping shader whose
-  error buffer `std/gpu` re-raises on the CPU with the shader's site, R-091, R-121, R-094, R-095 c_abi/ seeded
-  signatures called from nya into clang-built C and back, per target, R-057, R-303 bind/ nya bind over SDL3, Box2D,
-  SQLite and LuaJIT, every offset checked by clang, R-304 benches/ harness = false benchmarks, one per pipeline stage
-  and per budget row of R-014 budgets.toml the budgets per stage and component, the path map, the baseline, the
-  reference machine, each gate's CPU hours, the frozen gate tests' hashes, the mutation survivor budgets and
+  shaders.rs every example shader through spirv-val, naga, SPIRV-Cross and SDL's GPU API, R-406, CPU against GPU, and a
+  trapping compute shader whose error buffer, read back through SDL, holds the kind, site and lane, R-091, R-121, R-094,
+  R-095 c_abi/ seeded signatures called from nya into clang-built C and back, per target, R-057, R-303 bind/ nya bind
+  over the headers of every shipped library, every offset checked by clang and the output equal to bindings/, R-304,
+  R-403 shipped/ one program per shipped library and target, linked and run, two builds of each archive compared, R-403,
+  R-404 benches/ harness = false benchmarks, one per pipeline stage and per budget row of R-014 budgets.toml the budgets
+  per stage and component, the path map, the baseline, the reference machine, each gate's CPU hours, the frozen gate
+  tests' hashes, the mutation survivor budgets and
                             the tool versions, schema in Development; a regression fails ./ci
   compile_frontend.rs       every stage row's bench until the stage gets its own file, and the harness, driver and
                             generator rows' benches, with divan, from week 1
@@ -287,7 +297,8 @@ assets/
   square.nc                 data files, embedded or loaded, R-105
 .gitmodules                 one submodule per package under vendor/ inside a git repository, written by nya, R-286
 vendor/
-  github.com/lsck0/sdl/     a package: a git repository, vendor/<host>/<path>, R-021, R-286
+  github.com/lsck0/noise/   a package: a git repository, vendor/<host>/<path>, R-021, R-286
+  steam_api_flat.ni         a binding `nya bind` wrote from the developer's own C headers, R-227, R-405
 out/                        generated; never committed
 ```
 
@@ -311,7 +322,7 @@ std/
   file/ net/ clock/ entropy/ thread/ process/      the platform modules, R-130
   web/                                             the DOM and page storage on wasm64-web, R-130, R-285
   jit/ mmio/                                       platform modules for JIT code and device memory, R-181, R-182
-  window/ audio/ terminal/ cpu/ input/             cpu holds the target's features and cache line, R-232
+  terminal/ cpu/                                   cpu holds the target's features and cache line, R-232
   gpu/                                             shader builtins; the one library whose marks the compiler owns, R-092
   context/ atomic/ error/ convert/ io/ hot/        the language's own modules; hot is the program's reload agent
   resource/                                        the `#resource.Release` tag the leak checker keys on, R-318
@@ -320,18 +331,14 @@ std/
                                                    hashing, generators, BitSlice
   persistent/                                      structure-sharing List, Vector, Map and Set, R-392
   arena/ memory/ text/ time/ container/ math/      nyangine's std components, ported
-  color/ rect/ dice/ xml/                          colours, rectangles, dice from literals, `xml"..."`, R-195
-  serde/ platform/ crypto/ console/ permission/ synth/ trace/ crash/
-  nn/ template/ savediff/ mcp/ control/
+  color/ rect/ xml/                                colours, rectangles, `xml"..."`, R-195
+  serde/ platform/ crypto/ console/ permission/ trace/ crash/
+  nn/ template/ mcp/ control/
   html/ sql/ shell/ url/                           injection-safe text, R-172
   cli/ flags/ config/                              command lines, R-178; feature flags, R-204; predicated config
   workflow/                                        durable workflows over db, retried by attempts, R-224
-  world/ physics/ http/ db/ asset/                 nyangine's core, ported, P11
-  render2d/ render3d/ ui/                          nyangine's renderer and ui, ported, P12, R-176
-  rules/ gameplay/ dialogue/ story/ behaviour/ nav/ nyangine's lib, ported, P12
-  app/                                             nyangine's app, ported, P12, R-206
-  plugin/<name>/ editor/                           nyangine's plugins and editor, ported, P13
-  debug/                    `debug.print`, R-161, from P10; nyangine's debug parts join it, ported, P13
+  http/ db/                                        of nyangine's core, ported, P11
+  debug/                    `debug.print`, R-161, from P10
   check/                    library checks, R-246
   sim/                      `sim.platform`, its faults `sim.Fault`, `sim.record`, `sim.replay_crossings` and
                             `sim.replay`, R-224, R-264, R-339
@@ -355,7 +362,8 @@ out/
     macros/                 macro native code by code key: the IR hash of everything the macro reaches, host,
                             target and compiler version; an expansion by that code key plus its input hash, R-274
     symbols.index           the append-only map from stable symbol to call table slot, R-019, R-025
-  bin/                      executables and libraries; an .apk on android, index.html, .js and .wasm on web, R-288
+  bin/                      executables and libraries; an .apk on android, index.html, .js and .wasm on web, R-288; the
+                            licences of what each links, R-404
   keys/                     the generated android debug key, R-288
   gen/                      data a build's message loop writes, never an input, R-260
   doc/                      nya doc's HTML, R-006
@@ -369,9 +377,10 @@ out/
   sim/                      seeds and replays of failed simulations
 ```
 
-`project-nya` is the one repository of the language, `std` and the engine. The port lands in it, each engine module
-written anew in nya under `std/`, gnyame under `games/`, while the C nyangine keeps shipping from its own repository
-and build, which `engine/oracle/` runs as the oracle, until its last module is ported.
+`project-nya` is the one repository of the language, `std` and the engine. The engine ships along with the language,
+beside `std` and not in it. The port lands here, each module written anew in nya, those of the std side under `std/`,
+The standard library, gnyame under `games/`, while the C nyangine keeps shipping from its own repository and build,
+which `engine/oracle/` runs as the oracle, until its last module is ported.
 
 # Plan
 
@@ -472,11 +481,11 @@ C++ shims, the signal handlers and the tree-sitter grammar's loader, the only cr
 | P5 | compile time, generics, reflection, `build.nl` and its message loop | R-001 (`query expand`, `update`), R-102 (`$T` arguments), R-117 (generic fills), R-232 (rest), R-263 (`$` arguments), R-290 (`type` handles), R-018 (`file.embed` and compile time data, `context.state` across a patch), R-016 (`@inline` edits), R-017 (embedded files), R-025 (vendor paths), R-008, R-048, R-051 (rest), R-052, R-053, R-065, R-066, R-067 (rest but per-process counters), R-071 to R-075, R-078, R-079, R-080 (the budget error in `nya lsp`), R-081 to R-085, R-086 (but enums and `@c_layout` structs), R-374, R-105, R-154 (but its fuzz gate), R-175, R-195, R-197, R-200 (but the per-thread split), R-209, R-116 (the shifts), R-121 (the run time `shift` check), R-045 (vector shifts), R-221 (rest but `asm`), R-225, R-229, R-238 (rest), R-240 (but stores through `*mut`), R-243 to R-246, R-248, R-251, R-255, R-198 (the header block, expansions), R-210 (the ahead form), R-256 (but shape requirements), R-260, R-267 (`quote`, macros), R-272 (`nya query expand`, hover), R-274, R-345, R-275 (`unroll for`), R-277 (`T[]`, `T[_]`, `std/list`), R-280 (the hooks), R-281, R-021 (rest), R-286, R-291, R-292, R-306, R-307, R-310, R-311, R-312, R-324, R-336 (the trust section), R-340 (rest but `holes` and `tests`), R-341, R-351 (attached `nya check`), R-391, R-247 (the `meta` primitives declared in `std/meta` but `meta.same` and `meta.address_order`), R-370, R-268 (rest but `?` and `!` in a block operand), R-271 (rest), R-401 (the `integer_literal` and `float_literal` items, and the interpreted differential of every mirror), R-279 (`requires`), R-033 (shape membership), R-019 (registered callbacks), R-353 (`nya mcp` stdio only) | the shifts joining P3's edge-value corpus of the interpreter versus LLVM `-O0` differential, every shift over each left edge value and every count below and at the width, `<<` with set high bits among them, R-042, R-116; message sequence test, compile time fuzzing, which also generates type constructor calls over float, string and slice arguments and checks their identity after the metamorphic declaration shuffle and after an incremental edit elsewhere, constant serializer fuzz, a simulated git remote serving tags, commits and failures by seed, and repositories breaking each file name rule of R-306, moving tags, diamonds and each clone-time code execution shape of R-292; the macro host process of R-081; language server latency in the simulated session suite, R-312; the `memo_identity` fuzz target, R-071; fixtures for each interning error of R-290; a budget fixture failing at the same constant cold, warm and in `nya lsp`, R-080; dead-branch fixtures with a Windows-only `requires`, R-197; `nya check +all_targets` over `examples/`, R-081; fixtures for a cycle through a constructed tagged scope, the stale tagged-set error and a frame size check alike in the server and the build, R-160, R-175, R-260; the simulated build adding a generated import from a late file; `benches/language_server_edit` with a `build.nl` subscribed to every declaration; `macro_native` with random helper edits and over hot ordinary compile time functions, R-274; a native macro that traps and one that loops; completion inside a macro operand in the LSP session simulation, R-255; `skills/nya/SKILL.md` with its command table generated from the CLI's command table and checked in CI, printed by `nya version +skill` | the message sequence is identical across 100 schedule seeds; type identity is unchanged by the shuffle and the edit on 10k seeds, and polymorphic recursion gives the golden depth error, R-311; two distinct types of one layout attaching different `hash` functions give different map layouts per seed, and the interpreter and LLVM agree over generated generic code, R-085; `build.nl` fixtures give the same results in `nya build` and `nya lsp`; every R-306 violation a seeded remote serves is refused with an error naming the file; fixtures pass for a diamond agreed, one the root overrides, one in error and a package import without `@`, R-291; a remote moving a tag between two builds makes the second fail, never change; each CVE shape is refused with a diagnostic and runs nothing; an embed escape through `..` and through a symlink fails, an ungranted vendored native macro runs interpreted and gives the same tree, and an ungranted `Builder` run request from a package fails, R-105, R-274, R-307; a crashing native macro in `nya lsp` gives a diagnostic and the server answers on; completion and hover p99 under 50 ms and open-file diagnostics p99 under 50 ms after a body edit and 200 ms after a summary change on the 1M corpus, R-312; memo on, off and randomly evicted give equal identities, constants and diagnostics on 10k seeds; the late generated import leaves its file pending, never hung, under 100 schedule seeds; a body edit in the subscribed `benches/language_server_edit` stays under 50 ms; a trapping and a looping native macro each give a diagnostic and the server stays up; every `examples/` target pair passes `nya check +all_targets`; a warm `nya check` after a body edit finishes under 200 ms on the reference machine, R-351; query counters show that adding a tagged function reruns no signature query, R-175; every command in the skill runs in CI against an example, R-324; the summary's trust section counts holes, `limit none`, clauses off, allowlists, grants and C imports, and flags a rise, R-341; a `#pure` function two calls from a context write fails naming the path, and one filling a local `DynamicArray` passes, R-391 | the loop breaks "the editor computes what the build computes", R-081 |
 | P6 | unions, patterns, absence, return-type overloads | R-034 (rest), R-032 (checked math), R-330 (tuples), R-186 (return types), R-258 (rest), R-268 (`?` and `!` in a block operand), R-282 (return types), R-035 to R-037, R-046, R-230 (the tuple binding), R-276 (the coverage check), R-060, R-061, R-064, R-210 (`const _`), R-087, R-120, R-143, R-193, R-194, R-211 (rest), R-212 to R-215, R-217 to R-219, R-223, R-256 (shape requirements), R-086 (enums), R-373, R-226 (`Hashable`, `Equatable`, `hash.of`), R-231, R-236, R-237 (but `Sendable`, `Parseable`, `Serializable`, `Semigroup`, `Monoid` and the coinductive clause), R-030 (`Equatable`, `Hashable`), R-239, R-253, R-121 (the `checks = .off` table), R-277 (the uninitialized trap, the index check under `checks = .off`), R-348, R-279 (tuples and anonymous structs), R-313 (untyped literals) | exhaustiveness differential against a brute-force enumerator, generated generic switches included, return-type overload fuzzer, a property test over `std` that `a == b` implies equal hashes for every induced and attached pair | `examples/algebraic/`, overview's part through P6, type checks with 0 diagnostics; Lippert's 3-SAT program in nya is the postponed-argument error and a generated nest of 30 literals checks in linear time by the query counters, R-313; a member writing through `*mut` fails to meet a reading requirement, and operator resolution on concrete types never iterates every shape by the counters, R-223; a switch over 30 boolean columns finishes inside the coverage budget, R-046; the hash property holds; a test of the backend finds no `noalias` or `nocapture` attribute on a nya function in any emitted module, R-087; `let start: Transform = origin();` resolves and `let start := origin();` errors; the port probe of a nyangine file with tagged unions matches its C twin for 100 seeds; a program built with checks on and off gives equal output on inputs that pass every check, and no emitted module holds an `llvm.assume` from a clause, R-121; the backend attribute test of R-348 passes on every module the examples hand to LLVM, at every level, before any pass | inferred error unions over recursion need fixed points |
 | P7 | the language's own test, simulation and check libraries, and the basic-CLI `std` | R-001 (rest, `test +affected`, `watch +test`), R-032 and R-045 (the run time lane a vector trap names), R-018 (`nya test +affected`'s mark, `#program.Startup`, invariant and check failures naming their revision), R-017 (the instrumentation in the cache key), R-009, R-130, R-132 to R-135, R-140 (`nya explain`'s texts), R-138, R-154 (its fuzz gate), R-166 to R-168, R-178 (part), R-317 (part: `io.print_line`'s short-write loop and its own exits 141 and 74), R-204, R-206, R-207, R-216, R-277 (`_` as an index), R-224, R-228, R-233, R-234, R-259, R-264, R-265, R-319 to R-322, R-334, R-338, R-340 (`holes`, `tests`), R-351 (`+affected`), R-240 (clauses on stores through `*mut`, rejection only on clauses a draw meets directly), R-121 (`assert`, `meta.check`, the trap kinds the earlier rows leave and the handler's API), R-188 (trap kind `memory` from AddressSanitizer), R-375 to R-377, R-226 (rest), R-237 (`Parseable`, `Semigroup`, `Monoid`), R-392, R-400, R-371, R-372, R-019 (comparators) | `nya test` and `nya fuzz` on `std` itself; `std/fuzz` over SanitizerCoverage, with `testing.Source` behind every generator; one conformance suite per effect table, run against the real and the simulated table; `std/cli`, `std/error`, `std/io`, `std/file`, `std/process`, `std/text`, `std/list`, `std/map`, `std/set`, `std/slice`, `std/math`, `std/random`, `std/time` and `std/persistent`, single-threaded, tested through `testing.main` | every `std` module tests itself under `nya test`; a simulated-platform program replays a seed byte for byte; a planted bug behind a 32-bit magic comparison is found by `nya fuzz` within 10⁷ executions on one core; a failing property shrinks to its known minimum; the mailbox model runs coverage guided under `nya fuzz`; a function breaking its result entry on one return path of five traps on that path, the function named, R-319; `testing.contract` finds a planted off-by-one in a `std` function with a result entry within the CI seed budget and shrinks it to a case meeting every entry clause, R-320; R-321 names, for each trusted part, the test or oracle that watches it or none; the conformance suites of `context.files`, `context.clock` and `context.threads` pass on `linux`, real and simulated, each divergence fixed or listed as a model limit, R-322; a write through a stored `*mut` breaking a clause is reported by `sim.run` at the next step, and a property test pushing past capacity reports a finding, not a rejection, R-240; a test file with one failing `assert` among ten reports one failure and nine passes, a trapping property shrinks in one process, and a `fault` restarts the child and the run goes on, R-334; a property or fuzz failure and a failing test's event each carry a `repro` command and an `artifact` path, R-338; `nya test +affected` runs only the tests the edit reaches, and `nya watch +test` reruns them on save, R-351; `nya fuzz` over a struct of predicated fields filled by `std/config` never traps, R-154; a CLI tool over `std/cli`, `std/file` and `std/io` run through `testing.main` exits 0 and 64 on a usage error with the closest flag from inside `cli.parse`, R-178 (part); `io.print_line` over the simulated file system finishes a short write and exits 141 on a broken pipe and 74 on another failed write, R-317; `io.print_line` over the simulated file system finishes a short write and exits 141 on a broken pipe and 74 on another failed write, R-317; `std/persistent`'s containers pass their model properties with every older version unchanged, and `benches/persistent` reports each against its model, R-392 | the hooks of R-259 leak compiler knowledge into `std` |
-| P8 | linking, C libraries, every target, bare metal, JIT, runners | R-011 to R-013, R-042 (`wasm64-web`), R-080 (other targets' sizes), R-018 (the restart on `none` and `wasm64-web`, `.nc` clauses), R-017 (the target in the cache key), R-058, R-086 (`@c_layout` structs), R-177, R-237 (`Serializable`), R-180 to R-182, R-201, R-227, R-241, R-221 (rest), R-285, R-287, R-288, R-300 to R-302, R-304, R-057 (rest), R-305, R-308, R-317 (rest: the signal disposition among it), R-178 (part: the quiet exit 141 on a closed output pipe, over R-317), R-019 (the `c_fn` trampoline), R-353 (the named pipe and the Android port, on their runners) | the capability table generated from `std/platform`, R-308, every example through each runner, R-287, cross-target differential with a float corpus of NaN-producing and denormal inputs under `qemu-user` on all three architectures, R-042, `tests/c_abi/` under every runner, `tests/bind/` checking each `.ni` against `clang -fsyntax-only` with a `_Static_assert` of every `offsetof`, `apksigner verify` from pinned build-tools as a CI-only oracle, containers of the oldest and newest supported distribution, the effect tables' conformance suites under each runner | examples build for every target and run through each runner available, `qemu-user`, `qemu-system`, Wine, `adb` and a headless browser, with `nya watch` restarting on `none` and web and patching elsewhere, and on `wasm64-web` in both Chromium and Firefox; a `none` kernel, built in `debug` and `release` for all three architectures, boots under `qemu-system`; a link of every example lists no undefined builtin; a program calls SDL3 through `@c_import` with SDL3 compiled from source, R-013; `nya` runs with no system `cc` on the machine; a windowed program linked against the glibc stubs runs on both distribution containers; an `.apk` built on a Linux host with no Android SDK installs and starts on an emulator and passes `apksigner verify`; a Windows build in a 300-character directory succeeds; the same seed gives the same state hash on `x86_64`, `aarch64` and `riscv64` under `qemu-user` and on `wasm64-web`; a linked executable is byte-identical across 1 and 8 threads; a Linux program becomes a dynamic ELF exactly when it first reaches `std/window`; `wasm64-web`'s speed against the native build on `benches/runtime_release` and the browsers that load it are recorded as a dated measurement; an SDL audio callback registered inside a simulated block reads the simulated clock; a thread C created exits 10k times without growing memory; `#traps(.stack)` and `#traps(.fault)` tests pass on Linux, Windows and Android; a trap on a worker thread under `std/window` shows the viewer; capability-dependent tests are skipped only where the table says so, the skip printed; the conformance suites of R-322 pass on `windows` and `android` under their runners; R-390's tail cycle runs on every target, `wasm64-web` in both browsers; P7's CLI tool over `std/cli`, `std/file` and `std/io` exits 141 quietly on a closed output pipe, R-178, R-317 | lld and clang make `nya` slower to build and audit |
+| P8 | linking, C libraries, every target, bare metal, JIT, runners | R-021 (the scopes of `bindings/` beside the project's root), R-011 to R-013, R-042 (`wasm64-web`), R-080 (other targets' sizes), R-018 (the restart on `none` and `wasm64-web`, `.nc` clauses), R-017 (the target in the cache key), R-058, R-086 (`@c_layout` structs), R-177, R-237 (`Serializable`), R-180 to R-182, R-201, R-227, R-241, R-221 (rest), R-285, R-287, R-288, R-300 to R-302, R-304, R-403 to R-405, R-407, R-057 (rest), R-305, R-308, R-317 (rest: the signal disposition among it), R-178 (part: the quiet exit 141 on a closed output pipe, over R-317), R-019 (the `c_fn` trampoline), R-353 (the named pipe and the Android port, on their runners) | the capability table generated from `std/platform`, R-308, every example through each runner, R-287, cross-target differential with a float corpus of NaN-producing and denormal inputs under `qemu-user` on all three architectures, R-042, `tests/c_abi/` under every runner, `tests/bind/` checking each `.ni` against `clang -fsyntax-only` with a `_Static_assert` of every `offsetof`, `apksigner verify` from pinned build-tools as a CI-only oracle, containers of the oldest and newest supported distribution, the effect tables' conformance suites under each runner | examples build for every target and run through each runner available, `qemu-user`, `qemu-system`, Wine, `adb` and a headless browser, with `nya watch` restarting on `none` and web and patching elsewhere, and on `wasm64-web` in both Chromium and Firefox; a `none` kernel, built in `debug` and `release` for all three architectures, boots under `qemu-system`; a link of every example lists no undefined builtin; a program calls SDL3 through `scope "sdl"` with nothing but its grant in `build.nl`, R-130, a project holding its own `sdl.nl` at its root fails with the error naming both places, imported or not, R-021, and one compiles a C library of its own from source, R-013; every shipped library's test program links and runs on each target its row names, and every archive rebuilds to the recorded hash, R-403, R-404; `nya` runs with no system `cc` on the machine; a windowed program linked against the glibc stubs runs on both distribution containers; an `.apk` built on a Linux host with no Android SDK installs and starts on an emulator and passes `apksigner verify`; a Windows build in a 300-character directory succeeds; the same seed gives the same state hash on `x86_64`, `aarch64` and `riscv64` under `qemu-user` and on `wasm64-web`; a linked executable is byte-identical across 1 and 8 threads; a Linux program becomes a dynamic ELF exactly when it first reaches a function of a shipped library without a musl archive, R-011; `wasm64-web`'s speed against the native build on `benches/runtime_release` and the browsers that load it are recorded as a dated measurement; an SDL audio callback registered inside a simulated block reads the simulated clock; a thread C created exits 10k times without growing memory; `#traps(.stack)` and `#traps(.fault)` tests pass on Linux, Windows and Android; a trap on a worker thread prints its report on the terminal, writes its file and exits 101, and a program's own `@crash_handler` runs in the default's place with the file already written, R-121, R-208; `curl` finds the system's certificates and refuses without them, R-407; capability-dependent tests are skipped only where the table says so, the skip printed; the conformance suites of R-322 pass on `windows` and `android` under their runners; R-390's tail cycle runs on every target, `wasm64-web` in both browsers; P7's CLI tool over `std/cli`, `std/file` and `std/io` exits 141 quietly on a closed output pipe, R-178, R-317 | lld and clang make `nya` slower to build and audit |
 | P9 | threads, context, allocators | R-010 (rest), R-041, R-054, R-139, R-187, R-188 (rest), R-189, R-202, R-235, R-250, R-237 (`Sendable`, the coinductive clause), R-297, R-314, R-318 (`#resource.Release`), R-323, R-332, R-333, R-339, R-316, R-200 (the per-thread split), R-067 (per-process counters), R-350 (rest), R-390 (the stack report), R-019 (workers of `thread.scope` and pools) | simulated thread schedule of one baton under PCT with virtual time, the happens-before race detector, per-location atomic store histories and the litmus suite, AddressSanitizer driven by `std/arena`, native `aarch64` CI for threaded tests, a racy-program corpus and a corpus of the five stale-pointer classes, `sim.run` drawing every choice from `testing.Source`, mutation testing over `meta.body` | threaded `std` tests replay exactly from a seed in `test` builds; the port probe of nyangine's job system matches its C twin for 100 seeds; the racy corpus, an escaped mutex pointer, an unsynchronized flag, a publish without release, a double-checked init and a misused `split_at_mut`, is found on every program within 16 seeds and no race-free `std` test reports; the instrumented `test` build stays within 10x of the uninstrumented one on `benches/runtime_release`; the litmus suite and the `aarch64` run pass before `std/thread`'s job system is written; the stale-pointer corpus traps under `nya test` on Linux, Windows and wasm64 in a host engine, each with its allocating and freeing stack; a 24-hour soak of a `debug` frame loop stays inside its address space budget; each leak kind has a failing fixture, a `File` never closed, its `close` tagged `#resource.Release`, among them, and a simulated server growing one arena per request is reported; a spin-wait on a plain flag is reported, not hung; a timeout fires in virtual time; a loop of `context.random` draws and arena pushes stays within 1.1x of the same loop calling the functions directly on `benches/runtime_release`, R-224; the mailbox model with a planted reordering bug shrinks to at most 10 named steps on 100 seeds, written out as a `sim.replay` test, R-339; one seed gives one digest in `debug`, `test` and `fuzz`, and a regression seed re-derives after a compiler change that moves instrumentation, R-332, R-350; the litmus suite's fence variants of message passing and store buffering pass, a weak CAS loop passes with spurious failures injected, and a lock-order inversion reports a deadlock within 16 seeds, R-333; shutdown reports a thread never joined, R-316; two workers' first draws differ and are equal across runs of one seed in any start order, and `limit calls 1` traps on the second worker's call, R-067, R-200; under `nya test +mutants` every mutant of a seeded set of 200 over `std/slice`'s sort and `std/hash` is killed or listed, R-323 | the race detector's instrumentation passes its 10x budget, or the weak memory model misses an outcome real `aarch64` shows |
-| P10 | debugging, the debugger and replay, traces, type construction, shaders, ThinLTO release | R-018 (the rerun), R-029, R-330 (anonymous unions), R-090 to R-097, R-163, R-165, R-069 (ThinLTO units through fat LTO objects on ELF and COFF, `wasm64` without), R-160 to R-162, R-164, R-170, R-185 (the struct-of-arrays receiver), R-198 (types constructed at compile time), R-171, R-208, R-242, R-178 (rest: exits by an error's `exit_code`, over R-242), R-252, R-352 (crash reports, trace frames and `nya crash`), R-273 (DWARF policy), R-335 (`nya test +reference` in CI), R-349 (judge) | interpreter, LLVM `-O0` and `-O2` differential judged by the interpreter's reference mode, which discards a program hitting illegal behaviour, with a generator mode that aliases through stored pointers and the context and one emitting argument expressions with effects and traps; DAP session simulation; a fault-injection harness that kills the process at every step of the crash capture; an LLVM upgrade rehearsal, the next major built in a branch, R-069; `std/hot`'s executor replacing `OrcTargetProcess`, gated by one patch sequence giving one memory image through both | the 3-way differential holds on 10k seeds and on P3's edge-value corpus at `-O2`; on 10k aliasing seeds `-O2` with R-087's scoped alias metadata equals `-O2` without it; the share of locals located at `-O2` over the generated corpus, per frame depth, is recorded in `benches/budgets.toml` and may not regress, R-208; the viewer opens whatever a capture killed at any step wrote; a run with a deliberate address-dependent sort reports divergence at the right crossing, R-165; a shader fixture whose CPU run equals its GPU run only under the wrap rule passes, R-095; every shim compiles against the rehearsal's LLVM and its 3-way differential holds; every shader of `overview.nl` and the renderer passes `spirv-val`, naga and SPIRV-Cross, R-094; a crash in a patched function prints the right frames on Linux and Windows; `perf` names hot reloaded functions; a scripted `nya debug` session sets a breakpoint and a probe without a restart; a recorded run replays byte for byte under `nya debug -replay`; `nya test +reference` runs `std`'s suite in CI within 100x of `test` speed, R-335, R-349; a layout change under `nya watch` reruns `main` with `context.state` kept; `examples/overview.nl` type checks with 0 diagnostics, shaders included; a shader's SPIR-V passes `spirv-val` and its GPU run equals its CPU run bitwise for basic operations and `std/math` on denormal-preserving devices and within R-090's ULP bounds elsewhere, reported per device; gdb names 20 000 JIT functions registered one object per revision; `OrcTargetProcess` is gone from `crates/nya_native`; P7's CLI tool run through `testing.main` exits 65 on bad data, 66 on a missing file and 64 on the `cli.Usage` that `cli.parse_from` returns from `main`, each by its error's `exit_code`, R-178, R-242 | LLVM's pin and build cost |
-| P11 | nyangine `std` and `core` written anew in nya, the v1 gate | R-190, R-191 (std, core), R-196 (their passes), R-205, R-293 | P3's oracle of `engine/oracle/` extended to every `std` and `core` file, running the C nyangine's tests from its own repository at each file's pinned commit; per-seed comparison of typed values; a check refusing a C build without `-ffp-contract=off`, R-191 | every `std` and `core` module passes its tests, ported with it, under `nya test`, and their outputs per seed equal the C nyangine's for 100 seeds, drawn from `random.Nyangine` with maps compared as entry sets, floats fixed as R-042, with `nya build` of the ported `std` and `core` under the cold and warm gates scaled by line count, with equal digests on Linux and Windows hosts; a dated decision fixes the form of the language edition, R-293 | the port finds forms the spec lacks, fewer of them after the probes of P1b to P9 |
-| P12 | renderer, ui, lib, app and gnyame in nya | R-191 (rest) | frame hashes from the headless backend, `screen_walk` transcripts, gnyame's state hash per seed | gnyame, written anew in nya, runs a scripted 10-minute input recording with no trap and its state hash equal to C's; its headless simulation, drawing from `random.Nyangine`, gives the C build's state hash per seed over `simulation_seeds.txt` and 100 generated seeds, and its frame hashes equal C's | SDL3 GPU and shader files at the C boundary |
+| P10 | debugging, the debugger and replay, traces, type construction, shaders, ThinLTO release | R-018 (the rerun), R-029, R-330 (anonymous unions), R-090 to R-097, R-163, R-165, R-069 (ThinLTO units through fat LTO objects on ELF and COFF, `wasm64` without), R-160 to R-162, R-164, R-170, R-185 (the struct-of-arrays receiver), R-198 (types constructed at compile time), R-171, R-208, R-242, R-178 (rest: exits by an error's `exit_code`, over R-242), R-252, R-352 (crash reports, trace frames and `nya crash`), R-273 (DWARF policy), R-335 (`nya test +reference` in CI), R-349 (judge), R-406 | interpreter, LLVM `-O0` and `-O2` differential judged by the interpreter's reference mode, which discards a program hitting illegal behaviour, with a generator mode that aliases through stored pointers and the context and one emitting argument expressions with effects and traps; DAP session simulation; a fault-injection harness that kills the process at every step of the crash capture; an LLVM upgrade rehearsal, the next major built in a branch, R-069; `std/hot`'s executor replacing `OrcTargetProcess`, gated by one patch sequence giving one memory image through both | the 3-way differential holds on 10k seeds and on P3's edge-value corpus at `-O2`; on 10k aliasing seeds `-O2` with R-087's scoped alias metadata equals `-O2` without it; the share of locals located at `-O2` over the generated corpus, per frame depth, is recorded in `benches/budgets.toml` and may not regress, R-208; `nya crash` opens whatever a capture killed at any step wrote; a run with a deliberate address-dependent sort reports divergence at the right crossing, R-165; a shader fixture whose CPU run equals its GPU run only under the wrap rule passes, R-095; every shim compiles against the rehearsal's LLVM and its 3-way differential holds; every shader of `overview.nl` passes `spirv-val`, naga and SPIRV-Cross, R-094; a crash in a patched function prints the right frames on Linux and Windows; `perf` names hot reloaded functions; a scripted `nya debug` session sets a breakpoint and a probe without a restart; a recorded run replays byte for byte under `nya debug -replay`; `nya test +reference` runs `std`'s suite in CI within 100x of `test` speed, R-335, R-349; a layout change under `nya watch` reruns `main` with `context.state` kept; `examples/overview.nl` type checks with 0 diagnostics, shaders included; a shader's SPIR-V passes `spirv-val` and its GPU run equals its CPU run bitwise for basic operations and `std/math` on denormal-preserving devices and within R-090's ULP bounds elsewhere, reported per device; gdb names 20 000 JIT functions registered one object per revision; `OrcTargetProcess` is gone from `crates/nya_native`; P7's CLI tool run through `testing.main` exits 65 on bad data, 66 on a missing file and 64 on the `cli.Usage` that `cli.parse_from` returns from `main`, each by its error's `exit_code`, R-178, R-242; SDL's GPU API creates and runs every example shader and pipeline on a software Vulkan device, R-406 | LLVM's pin and build cost |
+| P11 | nyangine `std`, and `net`, `http`, `db` and `workflow` of its `core`, written anew in nya, the v1 gate | R-190, R-191 (std, those of core), R-196 (their passes), R-205, R-293 | P3's oracle of `engine/oracle/` extended to every file of theirs, running the C nyangine's tests from its own repository at each file's pinned commit; per-seed comparison of typed values; a check refusing a C build without `-ffp-contract=off`, R-191 | every module of the std side, The standard library, passes its tests, ported with it, under `nya test`, and their outputs per seed equal the C nyangine's for 100 seeds, drawn from `random.Nyangine` with maps compared as entry sets, floats fixed as R-042, with `nya build` of the ported modules under the cold and warm gates scaled by line count, with equal digests on Linux and Windows hosts; a dated decision fixes the form of the language edition, R-293 | the port finds forms the spec lacks, fewer of them after the probes of P1b to P9 |
+| P12 | the engine: `window`, the GPU device, `audio`, `input`, the rest of `core`, renderer, ui, lib, app and gnyame in nya | R-191 (rest) | frame hashes from the headless backend, `screen_walk` transcripts, gnyame's state hash per seed | gnyame, written anew in nya, runs a scripted 10-minute input recording with no trap and its state hash equal to C's; its headless simulation, drawing from `random.Nyangine`, gives the C build's state hash per seed over `simulation_seeds.txt` and 100 generated seeds, and its frame hashes equal C's | SDL3 GPU and shader files at the C boundary |
 | P13 | plugins, debug, editor, packaging | R-179, R-196 (rest) | the whole engine corpus | `nya build` builds and runs gnyame from a clean clone of the new repository with all its ported tests passing and no `./build`, `bootstrap` or system clang; an Android test kills the process during a frame and finds the save its lifecycle handler already wrote, R-206 | AUR, Flatpak, SteamPipe and Android packaging rewritten as `std/build` functions |
 
 Every exit gate also requires each component the phase touched to stay inside its line budget, Line budgets, and
@@ -669,15 +678,16 @@ The standard library stands but its later parts. `std/file` and `std/process` un
 call going through `context.files`, so P7's `context.files` conformance suite runs over `std/file` itself; their
 threaded parts wait for P9. The gate runs one such tool through `testing.main`, R-178.
 
-**P8, linking and targets.** lld and clang move into `nya`, C libraries such as SDL3 compile from source against shipped
-headers and are called through `@c_import`, R-057, R-013, and the system `cc` call is deleted. This links the static
-LLVM, clang and lld archives of the devenv, Dependencies, which every `nya` built for someone else also needs; until
-here development links the devenv's shared LLVM under the version rule. Cross builds start
-with the Linux pairs under `qemu-user`, then each other runner of R-287 joins, and `out/bin/` takes each target's form,
-R-288: the `NativeActivity` `.apk`, R-300, the manifested Windows executable, R-301, and the `none` image with its
-builtins, R-305. `nya bind` writes its `.ni` per target, R-304, and every `vendor/` set gains its `SOURCE`, R-302. P8's
-work may run beside P5 to P7 once P3 is done, on a separate worker, but its gate waits for P5: C sources, a `none`
-executable's memory layout and the grant of `std/jit` are stated in `build.nl`, R-013, R-181, R-182.
+**P8, linking and targets.** lld and clang move into `nya`, a project's C compiles from source against shipped headers
+and is called through `@c_import`, R-057, R-013, the C libraries `nya` ships are built, bound and linked, R-403 to R-405
+and R-407, and the system `cc` call is deleted. This links the static LLVM, clang and lld archives of the devenv,
+Dependencies, which every `nya` built for someone else also needs; until here development links the devenv's shared LLVM
+under the version rule. Cross builds start with the Linux pairs under `qemu-user`, then each other runner of R-287
+joins, and `out/bin/` takes each target's form, R-288: the `NativeActivity` `.apk`, R-300, the manifested Windows
+executable, R-301, and the `none` image with its builtins, R-305. `nya bind` writes its `.ni` per target, R-304, and
+every `vendor/` set gains its `SOURCE`, R-302. P8's work may run beside P5 to P7 once P3 is done, on a separate worker,
+but its gate waits for P5: C sources, a `none` executable's memory layout and the grant of `std/jit` are stated in
+`build.nl`, R-013, R-181, R-182.
 
 **P9, threads.** Threads carry their own `context`, handles and arenas. In `test` builds, atomics and locks lower to
 `context.threads`, so a seeded schedule replays, and the race detector, the weak memory model and AddressSanitizer land
@@ -690,16 +700,18 @@ scopes, error traces, and the debug policy for expansions: prelude glue collapse
 frames, R-273. The ThinLTO `-O2` build joins the differential test, judged by the interpreter's reference mode, and
 `nya test +reference` runs `std`'s suite under that mode in CI.
 
-**P11, the v1 gate.** The rest of nyangine `std` and all of `core` are written anew in nya, each with its tests ported,
-and the oracle, running since P3, compares their outputs per seed with the C nyangine run from its own repository at
-each file's pinned commit; the probes of P1b to P9 have already met the forms they needed. The C nyangine's `./build`
-compiles with `-ffp-contract=off` since before P3's first float-bearing probe, R-191, as clang's default contraction
-would make every float differ in the last bit. The pieces of `std` that the language phases needed are already in place;
-see The standard library.
+**P11, the v1 gate.** The rest of nyangine `std`, and `net`, `http`, `db` and `workflow` of its `core`, are written anew
+in nya, each with its tests ported, and the oracle, running since P3, compares their outputs per seed with the C
+nyangine run from its own repository at each file's pinned commit; the probes of P1b to P9 have already met the forms
+they needed. The C nyangine's `./build` compiles with `-ffp-contract=off` since before P3's first float-bearing probe,
+R-191, as clang's default contraction would make every float differ in the last bit. The pieces of `std` that the
+language phases needed are already in place; see The standard library.
 
-**P12 and P13, past v1.** The remaining modules and gnyame port in the engine's order, and gnyame's headless simulation
-joins the oracle at P12. Compile time code and `build.nl` take every job of `nyangine-pp` as the module it serves
-moves, R-196; `./build`, `nyangine-pp` and `bootstrap` stay with the C nyangine and are never brought here.
+**P12 and P13, past v1.** The engine, everything that wraps SDL or is made for games, starts here: its `window`, GPU
+device, `audio` and `input`, the rest of `core`, then the remaining modules and gnyame in the engine's order, and
+gnyame's headless simulation joins the oracle at P12. Compile time code and `build.nl` take every job of `nyangine-pp`
+as the module it serves moves, R-196; `./build`, `nyangine-pp` and `bootstrap` stay with the C nyangine and are never
+brought here.
 
 ### Dependencies between phases
 
@@ -715,7 +727,8 @@ moves, R-196; `./build`, `nyangine-pp` and `bootstrap` stay with the C nyangine 
   `Result(T, E)` are generic unions.
 - P5 and P6 to P7: `#test` is collected by `meta.tagged`, and `std/test` returns `Result`.
 - P3 to P8: C interop needs the data layouts. P5 to P8: C sources, sections and grants are stated in `build.nl`.
-  P10 does not wait for P8: DWARF links through the system `cc` as well as through lld.
+  P8 to P10: R-406's test runs over the shipped `sdl`. The rest of P10 does not wait for P8: DWARF links through the
+  system `cc` as well as through lld.
 - P7 to P9: threads replay only under `std/sim`. P9 to P10: the whole `overview.nl` needs threads and the context.
 - P3 to P4, P9 and P10: `release` exists as `-O2` per file from P3, so P3's and P9's speed gates measure it; ThinLTO
   release units extend that per-file code generation at P10, R-069.
@@ -761,9 +774,39 @@ that order. `base` is split, since parts of it become language features and are 
 | 13 | `std/platform`                            | `platform`                                                 | 6 156  | P8          | terminal 2729, ipc 1811, host 801, keyring 459, signals 322 |
 | 14 | `std/serde`                               | `serde`                                                    | 6 832  | P8          | derived from `meta`, R-177; requires `math` and `platform`; nyangine's `.nya` files are converted to `.nc` |
 | 15 | `std/trace`                               | `trace`                                                    | 1 190  | P8          | the same 32-byte events as the compiler's, Perfetto output; requires `platform` |
-| 16 | `std/crypto`                              | `crypto`                                                   | 4 268  | P8          | monocypher and LibTomCrypt stay C, compiled from source, R-013 |
-| 17 | `std/console`, `std/permission`, `std/synth` | `console`, `permission`, `synth`                       | 3 875  | P6          | console commands, permission grants, sound synthesis |
-| 18 | `std/nn`, `std/template`, `std/savediff`, `std/mcp`, `std/control` | `nn`, `template`, `savediff`, `mcp`, `control_client` | 7 224 | P7, `nn` P8 | rank 4; `nn` requires `serde`; the template library itself is R-173's `std/template` |
+| 16 | `std/crypto`                              | `crypto`                                                   | 4 268  | P8          | monocypher and LibTomCrypt stay C, the shipped archives, R-403 |
+| 17 | `std/console`, `std/permission`, the engine's `synth` | `console`, `permission`, `synth`                       | 3 875  | P6          | console commands, permission grants, sound synthesis |
+| 18 | `std/nn`, `std/template`, the engine's `savediff`, `std/mcp`, `std/control` | `nn`, `template`, `savediff`, `mcp`, `control_client` | 7 224 | P7, `nn` P8 | rank 4; `nn` requires `serde`; the template library itself is R-173's `std/template` |
+
+Beside `std` stands `bindings/`, new, unlocked by P8: the raw bindings of the shipped C libraries, one binding per
+library, imported by name alone, `scope "sdl"`, R-403. Nothing in it is written by hand or wraps anything.
+
+Std and bindings now, the engine later, decided by the designer 2026-12-23. What belongs in `std` follows one sentence
+of the designer's: "we keep it similar to Odin, where we just have the language with all of the batteries, and you
+choose what to do with it." So `std` holds what any program may need, and `bindings/` beside it binds the C libraries
+raw; whatever wraps SDL or is made for games is the engine's, P12 and P13, and nothing in `std` presumes it: a crash
+prints to the terminal, R-121. The engine is a part of its own in this repository and ships along with the language.
+nyangine's `std` is ported but for what the language itself now does, the rows above marked "none, language" among it.
+
+| module | side | why |
+| :----- | :--- | :-- |
+| `std/core`, `meta`, `types`, `build`, `context`, `iter`, `resource`, `atomic`, `error`, `convert`, `io`, `cpu`, `jit`, `mmio`, `hot` | std now | the language's own modules |
+| `std/os`, `file`, `net`, `clock`, `entropy`, `thread`, `process`, `terminal`, `platform` | std now | the platform layer and the base std |
+| `std/list`, `map`, `set`, `slice`, `hash`, `random`, `bits`, `container`, `persistent`, `arena`, `memory`, `handle`, `text`, `time`, `math` | std now | data structures, strings and math |
+| `std/test`, `sim`, `fuzz`, `check`, `bench`, `log`, `crash`, `trace`, `profile`, `registry`, `debug.print` | std now | testing and observing a program |
+| `std/job`, `schedule`, `serde`, `crypto`, `cli`, `flags`, `config`, `xml`, `html`, `sql`, `shell`, `url`, `template` | std now | what every service and tool needs |
+| `sdl`, `curl`, `sqlite` and the other shipped bindings, no `std` modules | bindings now | R-403, P8 |
+| `std/gpu`'s compile time side: the marks, `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.shader_info`, `gpu.pipeline` | std now | the shader compiler, P10; a program hands its results to SDL itself |
+| `std/web` | std now | the DOM is a platform, not a wrapper of SDL |
+| `window`, `audio`, `input`, `synth` | engine, P12 | a window, sound and input wrap SDL; a program uses `sdl` until then |
+| the GPU device, all of it that is not `std/gpu`'s shader compiler | engine, P12 | it wraps SDL's GPU API; a program drives that itself until then, R-406 |
+| `std/http`, `std/db`, `std/workflow` | std now, P11 | nyangine keeps them in `core`, but they serve services |
+| `std/color`, `std/rect` | std now | small, pure and of general use |
+| `std/console`, `std/permission`, `std/mcp`, `std/control`, `std/nn` | std now, last | nyangine's std, without SDL, after everything above |
+| `asset`, `world`, `physics`, `render2d`, `render3d`, `ui`, `app`, `rules`, `gameplay`, `dialogue`, `story`, `behaviour`, `nav`, `dice`, `savediff`, `plugin`, `editor`, the rest of `debug` | engine, P12 and P13 | wraps SDL or is made for games |
+
+P11, the v1 gate, so holds the std side alone; `synth` and `savediff` are ported with the engine, P12, whatever phase
+unlocks their row above.
 
 Ported code is written in the language's own form, never C spelled in nya, R-190. A C form with no row in the table
 under Porting nyangine is a missing language feature, added to the spec before the port moves on. Nothing of the
@@ -798,11 +841,12 @@ milestone, is the base std's; what lands after P7 is its signal, socket, thread 
 
 ### How a module moves
 
-The port writes each module anew in nya, from the bottom of the engine's order, in the new repository's tree: an engine
-module becomes `std` packages, R-191, and gnyame a program under `games/gnyame/`. Nothing of the C engine is imported,
-linked or built here: no mixed C and nya build, no hook in `./build`, no archive of nya linked into C, no layout
-`static_assert`s against C modules. A module's tests are ported with it and run under `nya test`. C libraries the engine
-uses, SDL3 among them, are called through `@c_import` and compiled from source, R-013, R-057.
+The port writes each module anew in nya, from the bottom of the engine's order, in the new repository's tree: a module
+of the std side becomes a `std` module, every other one a module of the engine, which ships along with the language
+beside `std`, R-191, and gnyame a program under `games/gnyame/`. Nothing of the C engine is imported, linked or built
+here: no mixed C and nya build, no hook in `./build`, no archive of nya linked into C, no layout `static_assert`s
+against C modules. A module's tests are ported with it and run under `nya test`. C libraries the engine uses, SDL3 among
+them, are called through the shipped bindings and linked from the shipped archives, R-403, R-057.
 
 The C nyangine is a reference to read and an oracle to run. It stays in its own repository, built by its own `./build`.
 `engine/oracle/build.nl` runs its tests and gnyame's headless simulation there, from `simulation_seeds.txt` and
@@ -832,15 +876,15 @@ until the port retires it, File system structure.
 
 | module | lines | tests | needs first | becomes | exit gate |
 | :----- | ----: | ----: | :---------- | :------ | :-------- |
-| `nyangine-std` | 86 926 | 58 266 | P3 to P9, component by component | `std`, see The standard library | P11: every `std` component passes its ported tests and the oracle's seeds |
-| `nyangine-core` | 112 176 | 78 435 | threads, R-187 to R-189; `?*T` at C boundaries; SDL3 through `@c_import` for window, input and events; `@c_import` of sqlcipher, Box2D, box3d; compile time literals, R-195 | `std/world`, `std/physics`, `std/net`, `std/http`, `std/db`, `std/asset` and the rest | P11: core's ported tests pass and give the C build's outputs for 100 seeds |
-| `nyangine-renderer` | 46 953 | 21 129 | vectors and matrices, R-045; `f16`, R-199; SDL3 GPU through `@c_import`; shaders written anew as `@shader` functions, R-090 | `std/render2d`, `std/render3d`, `std/audio` | P12: the headless backend's frame hashes equal C's over gnyame's scenes |
-| `nyangine-ui` | 35 708 | 28 585 | function literals as `$` arguments, R-053; compile time themes from `.nc` files converted from nyangine's `.nya` | `std/ui` with its presenters | P12: `screen_walk` transcripts and the HTML presenter's golden pages equal C's |
-| `nyangine-lib` | 25 605 | 13 284 | unions and patterns, P6; dice and loot tables as compile time literals | `std/rules`, `std/gameplay`, `std/dialogue`, `std/story`, `std/behaviour`, `std/nav` | P12: gnyame's gameplay replays equal C's |
-| `nyangine-app` | 15 840 | 6 516 | hot reload, R-018, replacing `src/main.c`'s reload host; `@c_export` with `build.c_header` replacing the C ABI; `std/sim` replacing `testing` | `std/app` | P12: gnyame's entry point is nya and reloads under `nya run` |
-| `nyangine-plugins` | 18 734 | 11 645 | optional linking for Steam and Discord; curl, Lua and SMTP through `@c_import` | one `std/plugin/<name>` per wrapper | P13: each wrapper's examples run; Steam loads when present |
-| `nyangine-debug` | 13 074 | 4 231 | DWARF, error traces and perf maps, P10 | `std/debug`: overlay, console, flame graphs, inspector, beside P10's `debug.print`, R-161 | P13: the debug window's `screen_walk` transcript equals C's |
-| `nyangine-editor` | 6 684 | 10 711 | everything above | `std/editor` | P13: the editor opens, edits and saves a gnyame level identical to C's file |
+| `nyangine-std` | 86 926 | 58 266 | P3 to P9, component by component | `std`, see The standard library, but `synth` and `savediff`, the engine's | P11: every `std` component passes its ported tests and the oracle's seeds |
+| `nyangine-core` | 112 176 | 78 435 | threads, R-187 to R-189; `?*T` at C boundaries; SDL3 through `@c_import` for window, input and events; `@c_import` of sqlcipher, Box2D, box3d; compile time literals, R-195 | `std/net`, `std/http`, `std/db` and `std/workflow`, P11; the engine's `world`, `physics`, `asset` and the rest, P12 | P11 for its std side and P12 for the rest: the ported tests pass and give the C build's outputs for 100 seeds |
+| `nyangine-renderer` | 46 953 | 21 129 | vectors and matrices, R-045; `f16`, R-199; SDL3 GPU through `@c_import`; shaders written anew as `@shader` functions, R-090 | the engine's `render2d`, `render3d`, `audio` | P12: the headless backend's frame hashes equal C's over gnyame's scenes |
+| `nyangine-ui` | 35 708 | 28 585 | function literals as `$` arguments, R-053; compile time themes from `.nc` files converted from nyangine's `.nya` | the engine's `ui` with its presenters | P12: `screen_walk` transcripts and the HTML presenter's golden pages equal C's |
+| `nyangine-lib` | 25 605 | 13 284 | unions and patterns, P6; dice and loot tables as compile time literals | the engine's `rules`, `gameplay`, `dialogue`, `story`, `behaviour`, `nav` | P12: gnyame's gameplay replays equal C's |
+| `nyangine-app` | 15 840 | 6 516 | hot reload, R-018, replacing `src/main.c`'s reload host; `@c_export` with `build.c_header` replacing the C ABI; `std/sim` replacing `testing` | the engine's `app` | P12: gnyame's entry point is nya and reloads under `nya run` |
+| `nyangine-plugins` | 18 734 | 11 645 | optional linking for Steam and Discord; curl, Lua and SMTP through `@c_import` | one `plugin/<name>` of the engine per wrapper | P13: each wrapper's examples run; Steam loads when present |
+| `nyangine-debug` | 13 074 | 4 231 | DWARF, error traces and perf maps, P10 | the engine's `debug`: overlay, console, flame graphs, inspector; `debug.print`, R-161, stays in `std/debug` | P13: the debug window's `screen_walk` transcript equals C's |
+| `nyangine-editor` | 6 684 | 10 711 | everything above | the engine's `editor` | P13: the editor opens, edits and saves a gnyame level identical to C's file |
 | `nyangine-build`, `nyangine-pp`, `src/genyarated/` | 84 609 | in their modules | P5's `build.nl`, P8's linker and C, compile time code | `build.nl` functions in `std/build`; reflection, ABI, language bindings, cheatsheet and i18n passes as compile time code | P13: `nya build` builds gnyame from a clean clone of the new repository; `./build`, `nyangine-build`, `nyangine-pp` and `bootstrap` stay with the C nyangine |
 | gnyame | 54 177 | 9 091, in `examples/gnyame/tests/` | renderer, ui, lib and app ported | `games/gnyame/`, a nya program | P12: its headless simulation gives the C build's state hash per seed over `simulation_seeds.txt` and 100 generated seeds |
 
@@ -1078,7 +1122,8 @@ The items land in dependency order, each adding the queries it serves; the hello
 
 ## What v1 holds
 
-v1 is the P11 gate: the language through P10, and nyangine's `std` and `core` in nya. P12 and P13 come after v1.
+v1 is the P11 gate: the language through P10, the bindings of the shipped C libraries, and the std side of The standard
+library's cut in nya. The engine, P12 and P13, comes after v1.
 
 The compiler cuts nothing: every target, `none` and `wasm64-web` included, run, watched, tested and debugged through
 its runner, shaders with WGSL for the web, bare metal, the JIT, the debugger and record and replay are in v1, decided
@@ -1150,12 +1195,13 @@ hold and printing `ci: skip reference` otherwise, since the wall-time clauses ho
 `cargo test --release` over the full tier's targets, then their listed tests the same way in release; `nya-sim` built in
 release with the `simulation` feature, which runs through the simulation tier's tests that spawn it, each a replayable
 seed, with no flag of its own; `cargo xtask fuzz-smoke`, every wrapper at once, one core each, 30 s of wall in all, an
-hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against `benches/budgets.toml`; and `cargo-mutants`
-from P2, so traceability and red on the parent see every tier's results. Off the reference machine the same steps run
-and the wall-time clauses skip, so `./ci full` passes on any host. A step whose files do not exist yet prints `ci: skip
-<step>`. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, and the last lines print the timebox's
-days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on `PASS`. A hosted runner
-may later run the same script; it adds no step of its own.
+hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against `benches/budgets.toml`; `cargo xtask archives
+--check` from P8, the shipped C archives built twice and compared with `vendor/archives.toml`, R-404; and
+`cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off the reference machine the
+same steps run and the wall-time clauses skip, so `./ci full` passes on any host. A step whose files do not exist yet
+prints `ci: skip <step>`. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, and the last lines
+print the timebox's days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on
+`PASS`. A hosted runner may later run the same script; it adds no step of its own.
 
 A gate's run is the `./ci full` run made while `TODO.md`'s header holds `gate: <phase>` naming its current phase,
 which the agent writes when it runs the phase's exit gate and which a new phase leaves stale, so no mode or argument is
@@ -1373,9 +1419,9 @@ The language has no users, so the compiler rolls out to nobody. The glyphs repos
 kept as reference; nothing in it is maintained. At the freeze, `rg -l 'R-[0-9]{3}'` finds requirement ids only under
 `docs/`, `handoff/` and `notes/`.
 
-The engine rolls out module by module. A ported module joins `std` only once its ported tests pass and the oracle's
-seeds agree. The C nyangine keeps building and shipping from its own repository through `./build`, untouched by the
-port, so it never waits on the port.
+The engine rolls out module by module. A ported module joins `std` or the engine only once its ported tests pass and the
+oracle's seeds agree. The C nyangine keeps building and shipping from its own repository through `./build`, untouched by
+the port, so it never waits on the port.
 
 ### Rollback
 
@@ -5792,3 +5838,101 @@ confirmed it. Requirement ids point to where the rule lives now.
   `s15_operand_join_fails`, stays, P1a's checker already knowing both types for literals. The frozen P2 tests that hold
   float lines among others are a question of `TODO.md`. Reverses P2's Plan row for both requirements. Rejected: `f32`
   and `f64` with their operators at P2, R-043 keeping the conversions, which splits floats over two phases.
+
+- 2026-12-23, the shipped C libraries, decided by the designer: `nya` provides, both precompiled and with bindings,
+  Box2D, Box3D, curl, SDL with its image, mixer and ttf libraries, SQLite with sqlean, sqlite-vec and SQLCipher, ufbx,
+  Lua, raylib and Steam, and if needed Monocypher, LibTomCrypt and lz4, with nyangine read for its build options; and
+  std and bindings come now, whatever wraps SDL or is made for games later. R-403 to R-405, R-407, R-011, R-013, R-057,
+  R-130, R-227, R-233, R-285, R-302, P8, P11, P12. Reverses R-013's claim that nyangine's C vendors build from source
+  for every target: on `none` and `wasm64-web` C compiles without a C library, and SDL, LuaJIT, SQLite, curl and Box2D
+  each need one. Reverses SDL as a git package in the project layout. The designer took the agent's draft whole but for
+  curl's certificates and the import's name.
+  - Pins, nyangine's at its 3c3418d86, and licences: Box2D 956ce4e1e8ac, MIT; Box3D 8fda30e5a2c1, MIT, before its 1.0;
+    curl 1845ae1b8c0e, the curl licence; SDL fef0d2440f52, on the way to 3.6, Zlib; SDL_image 1502162cf5f1, SDL_mixer
+    df66ae893c91 and SDL_ttf e7cf7ceeb41f, Zlib, with Opus, Ogg and opusfile BSD-3-Clause, FreeType under the FTL and
+    HarfBuzz under the Old MIT licence; SQLCipher 355d4db92d34, 4.20.0 over SQLite 3.54.1, BSD-3-Clause; sqlean
+    71e76250c7c5, MIT; sqlite-vec 04d28bd21773, an alpha, Apache-2.0 or MIT; ufbx fcc5d6ba444c, MIT or public domain;
+    LuaJIT c6ffc141a876, MIT; Monocypher 1830c06d5910, BSD-2-Clause or CC0-1.0; LibTomCrypt 6c6d5104de66, Unlicense;
+    lz4 0774d05537f9, BSD-2-Clause for `lib/`. Not in nyangine, from their own pages: raylib 6.2, Zlib; Mbed TLS 4.1
+    LTS, Apache-2.0 or GPL-2.0-or-later, supported to March 2029 at least where 3.6 ends in March 2027; Lua 5.5.1, MIT.
+    The first pin of each is a release where one holds what the pin needs.
+  - Size, nyangine's archives at `-O2` without symbols of their own: 24.3 MB for `linux` on `x86_64` against glibc 2.31
+    and 23.9 MB for `windows`, 6.2 MB of the first after `zstd -10`. With raylib, 2.8 and 2.2 MB measured from its
+    release, and Mbed TLS, 1.7 MB as Debian builds it, about 29 and 26 MB. nyangine's options are cut down, so the
+    shipped ones are larger, and no other target was measured: over the eleven full sets of archives R-403's table asks
+    for, the small ones of `none` and web left out, 230 to 300 MB, 60 to 80 MB compressed, is an estimate from these
+    two.
+  - Options nyangine cuts that a general user wants, so they are on: curl's WebSocket, MIME, netrc, HSTS,
+    alt-svc and DoH code and every protocol its shipped libraries carry; SDL's camera, haptic, OpenGL and software
+    blitters; SDL_image's saving and its small formats; SQLite's FTS5, R-Tree and sessions; ufbx's subdivision,
+    tessellation and scene evaluation; Box2D's and Box3D's 128 worlds, where nyangine sets 8 to save 0.3 and 0.6 MB of
+    zeroed memory. nyangine's AVX2 for Box2D and sqlite-vec is off, since the baseline is plain `x86_64`. Kept from it:
+    `-O2`, `-O3` having added 0.85 MB on Linux for no gain, sections per function, and the mapped build path. raylib's
+    clipboard images are off on Linux, since that code alone calls `libX11` directly.
+  - Left out for now, each needing a library more: WebP, TIFF, AVIF and JPEG XL in SDL_image, HTTP/2 in curl, sqlean's
+    regular expressions, which bring PCRE2, and colour SVG glyphs in SDL_ttf.
+  - The import is the library's name alone, `scope "sdl"`, the designer's words: "bindings should live in scope "NAME"
+    instead of scope "std/c/NAME"", and "not just reserved names, but like that name is used, so another usage will just
+    not compile". So R-021's error for two scopes of one name in a directory now covers what an import's first segment
+    can name, for any two, `std` included, for which no text said what happens. Rejected by the designer: `scope
+    "std/c/<name>"`, the draft's, and a list of reserved names. Rejected with them: an error only where something
+    imports the name (adding an import would change what the name means), and one of the two winning silently.
+  - Taken: archives prebuilt per target and a check that they rebuild to the same bytes; nothing of Steam's shipped,
+    `nya bind` running over the developer's own SDK; one SQLite archive from SQLCipher's tree, sqlean and sqlite-vec
+    inside; LGPL parts refused; SDL not on `android` yet, since R-300's program has no Java; SDL and raylib in dynamic
+    Linux programs alone; two libraries sharing a symbol a named error, which costs nobody much, a program using either
+    raylib or SDL.
+  - curl's certificates, R-407: the designer refused a program having to name them. The list is Go's `crypto/x509`'s,
+    with Android 14's directory before the older one and without the user's own authorities, which Android gives no app
+    by default. The search sits in the archive, one file and one patch where curl's Mbed TLS backend loads certificates,
+    since a binding holds no code and curl's own build takes a single path. Rejected: a wrapper in `std` that sets the
+    option (a raw call would fail without it), `CURL_CA_BUNDLE` fixed at the archive's build (one distribution's path),
+    Mozilla's list shipped (it ages with the executable), and adding the system's certificates to the program's own (a
+    pinned authority would no longer be the only one).
+  - The cut: `std` and bindings now, the engine later, one table in The standard library. `window`, the GPU device,
+    `audio`, `input`, `synth`, `dice` and `savediff` are the engine's, P12, with `world`, `physics` and `asset`, which
+    shrinks P11; `net`, `http`, `db` and `workflow` stay at P11. The guiding principle, the designer's words: "for now
+    we keep it similar to Odin, where we just have the language with all of the batteries, and you choose what to do
+    with it." Reverses `std/window`, `std/audio` and `std/gpu` as platform modules, R-130, R-285, whose refusal of a
+    buffer over 2 GB goes to the engine's GPU device with it.
+  - The engine beside `std`, the designer's words: "This repository here will host both the compiler as well as the
+    standard library as well as the engine, by the way, because the engine will be shipped along the language." So an
+    engine module is no `std` module, R-176, R-191, R-206, Porting the engine. Keeps the one repository; reverses the
+    engine becoming `std`, 2026-12-18 and 2026-12-19. Where its modules lie and how a program imports them is open,
+    `TODO.md`, Questions. `std` itself is "the standard library of Nyangine, except that many things are just not needed
+    anymore because of the new language".
+  - Lua: nyangine uses LuaJIT, which has no `riscv64` or WebAssembly backend, so a program for every target needs PUC
+    Lua, and both ship.
+  - Rejected: building each library from source in the user's build (minutes on the first build, and SDL, LuaJIT and
+    SQLCipher generate sources with tools a user would install), checking the archives in (hundreds of megabytes per
+    pin change), calling each upstream's `cmake` (a host tool per library, and archives that differ per host), OpenSSL
+    for curl (its Perl build and its size), and shipping Steam's library or headers (the SDK agreement, R-405).
+- 2026-12-23, shaders and SDL's GPU API, decided by the designer: "our shader system should work with SDL GPU API". Held
+  against `SDL_gpu.h` and `src/gpu` of SDL fef0d2440f52. R-406, R-090 to R-094, R-096, COMPILER_SPEC, The SPIR-V
+  backend. Added: SDL's sets, bindings, registers and slot limits, which no text stated, and compute's half of
+  `gpu.shader_info`. Reverses three things that cannot work there:
+  - the Vulkan 1.1 memory model: SDL creates a Vulkan 1.0 instance and device unless a program passes its own options;
+  - `DenormPreserve`, for the same reason: the float controls are an extension SDL does not enable, so bitwise equality
+    holds only on a device that keeps denormals unasked;
+  - the GPU error buffer in vertex and fragment shaders: SDL has buffer usages for graphics reads, compute reads and
+    compute writes and none for graphics writes.
+  Taken with them: a trap in those two stages ends the invocation unreported, R-091; `n` is SDL's slot, R-092; the marks
+  `@gpu.sampler(n)` and `@gpu.texture(n)`; and the added fields of `gpu.pipeline` and `gpu.shader_info`, R-093, R-096.
+  The golden cases `s31_shader_info_compile_time` and `s31_shader_info_counts_by_name` read `@gpu.storage(0)` where they
+  read `(1)`; no assertion of theirs changes. `gpu.trap_read` and the texel format of `@gpu.texture` stay `Proposed:`,
+  `TODO.md`, Questions. SDL has no WebGPU backend, only Vulkan, Direct3D 12 and Metal, so on `wasm64-web` something else
+  drives WebGPU; that belongs to the engine's GPU device, which is later, and is not designed here. Rejected: raising
+  SDL's device to Vulkan 1.1 or more through its options (every program would have to pass them, and older devices drop
+  out), a mark that states set and binding by hand (two places for one fact), and an extra colour target carrying a
+  fragment's trap (it takes one of the program's eight and changes its pipeline).
+- 2026-12-23, crashes on the terminal, decided by the designer: "crashes are terminal only. The engine will later
+  override the crash handler". R-121, R-164, R-208, P8, P10. The report on the terminal and in its file stays; the crash
+  viewer window, `crash.viewer_spawn` and `crash.can_draw` leave the language for good, and `nya crash` renders a report
+  whole. The one point where a program or an engine puts in its own handler is the mark the language already has,
+  `@crash_handler`, R-121: it replaces the default, never the capture before it, which keeps its preallocated memory and
+  raw system calls, so no new form is needed. The golden case `s13_crash_is_sound_without_window` becomes
+  `s13_crash_checked_trap_is_sound` and prints `true` alone. No frozen hash changes, since the golden document's cases
+  stand outside every frozen function's tokens. Reverses the crash handler that draws, `crash.viewer_spawn` and
+  `crash.can_draw`, 2026-12-20 to 2026-12-22, and the viewer in the gates of P8 and P10. Rejected: a run time hook in
+  the context (dropped before, R-200, since a trap may come from a broken context), and a viewer kept for the engine
+  alone (the engine writes its own).

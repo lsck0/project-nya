@@ -35,9 +35,9 @@ R-180 to R-182, R-285, but none is a goal yet. Targets are 64-bit only.
 
 The end state is one project. First the compiler is written, then nyangine is ported to it. The engine already holds the
 knowledge, the patterns and the code, so the port translates it canonically, one C form to one nya form, and runs its
-tests until they pass, R-190, R-191. The ported engine is the standard library, shipped with the compiler as Jai ships
-its modules, and engine and compiler are one project. The port writes each engine module anew in nya; the C nyangine,
-built in its own repository, is the oracle whose outputs per seed the ported modules must equal, R-191.
+tests until they pass, R-190, R-191. nyangine's general modules become the standard library, and the engine ships with
+the compiler beside it, as Jai ships its modules, all one project. The port writes each engine module anew in nya; the C
+nyangine, built in its own repository, is the oracle whose outputs per seed the ported modules must equal, R-191.
 
 ### Principles
 
@@ -144,7 +144,7 @@ The language moves bug classes up the layer table of the nyangine language page.
 - A single file builds and runs from one command with no configuration.
 - Every v1 target, `linux`, `windows`, `android`, `none` and `wasm64-web`, builds from every host with nothing
   installed but `nya`, and the result is one executable that needs
-  nothing the operating system does not ship, R-011.
+  nothing the operating system does not ship, R-011, a program that uses Steam excepted, R-405.
 - Every feature is implemented with no textual macro, and with no allocation, call or deferred evaluation that the
   language server does not mark.
 - The frontend reads over a million lines per second per core, R-014.
@@ -243,16 +243,15 @@ pub const step: fn(body: *mut Body, seconds: f32);
       A module is a scope that is a file; the word means nothing else in the language. A package is a directory of
       files, a git repository under `vendor/`, R-286.
 - [ ] **R-306** The name of every `.nl`, `.ni` and `.nc` file and of every directory holding one, in a project, its
-      `vendor/` and the toolchain's `std/`, is lowercase ASCII of `a-z`, `0-9`, `_`, `.` and `-`, the name of an `.nl`
-      or `.ni` file before its extension and of a directory holding one being identifier-shaped, `[a-z_][a-z0-9_]*`,
-      since it is the scope's stated name, R-238, while `.` and `-` stay for `.nc` files and C sources, which have no
-      scope line, and its path from
-      the project root is at most 200 bytes. No file of the project or of a cloned dependency, R-286, C sources
-      included, is one of Windows' reserved names, `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9`,
-      with or without an extension (the part before a name's first `.` is compared, so `con.backup.nl` is refused), a
-      directory included, or differs from another file's name only in case. So a repository that builds on Linux builds
-      from a Windows clone. The loader refuses a file breaking a rule with an error naming it, whether or not an import
-      reaches it, R-024, and `nya check` reports the same.
+      `vendor/` and the toolchain's `std/` and `bindings/`, is lowercase ASCII of `a-z`, `0-9`, `_`, `.` and `-`, the
+      name of an `.nl` or `.ni` file before its extension and of a directory holding one being identifier-shaped,
+      `[a-z_][a-z0-9_]*`, since it is the scope's stated name, R-238, while `.` and `-` stay for `.nc` files and C
+      sources, which have no scope line, and its path from the project root is at most 200 bytes. No file of the project
+      or of a cloned dependency, R-286, C sources included, is one of Windows' reserved names, `con`, `prn`, `aux`,
+      `nul`, `com1` to `com9` and `lpt1` to `lpt9`, with or without an extension (the part before a name's first `.` is
+      compared, so `con.backup.nl` is refused), a directory included, or differs from another file's name only in case.
+      So a repository that builds on Linux builds from a Windows clone. The loader refuses a file breaking a rule with
+      an error naming it, whether or not an import reaches it, R-024, and `nya check` reports the same.
 - [ ] ~~**R-020** A module is a directory.~~ Replaced 2026-12-18 by R-026: a module is a file.
 - [ ] **R-086** A `.ni` file, a nya interface, holds declarations with a type and no value, the declaration form of
       R-210 and R-256, `const name: Type;`, and opens with its scope line, R-238. A `.ni` exists only where no `.nl`
@@ -293,22 +292,27 @@ const main := fn() {
 };
 ```
 
-- [ ] **R-021** `scope "std/io"` names a file's scope: a path under the toolchain's `std/`, a path whose first segment
-      holds a dot under the project's `vendor/`, or outside a git repository in the per-user cache of R-286, any
-      other path from the project root (in the glyphs prototype,
-      `src/database.rs#import_resolve`). A path may name a directory, `scope "std"`: its scope is its `index.nl` where
-      it has one, and otherwise a scope holding the scope of each of its files under the name its first line states,
-      R-238, two files stating one name being a compile error spanned at both stated names; where one of the two states
-      a name other than its file's name, the duplicate and `std/check`'s mismatch error of R-238 are one cause, R-142,
-      reported once, at that file's stated name. A subdirectory stands in its directory's scope under its directory's
-      name, and a file and a subdirectory under one name are the same error as two files. The path in `scope "..."` is a
-      string literal, so the import graph is read from syntax alone, R-024, except the edges into a generated scope,
-      R-260, which resolve after the handler that adds it runs. A constant binds it, `const io := scope "std/io";`, so
-      the name in the importing file is that file's choice like any other constant's, R-238.
-      `const .{ io, math, meta } := scope "std";` binds several of a scope's declarations at once, a directory's modules
-      or a file's symbols, each under its own name or renamed, `const .{ print_line = say } := scope "std/io";`, and
-      nested, `const .{ io = .{ print_line } } := scope "std";`, with the scope pattern of R-212, so a file's imports
-      are one line.
+- [ ] **R-021** `scope "std/io"` names a file's scope: a path under the toolchain's `std/`, a binding of the toolchain's
+      `bindings/` by its name alone, `scope "sdl"`, R-403, a path whose first segment holds a dot under the project's
+      `vendor/`, or outside a git repository in the per-user cache of R-286, any other path from the project root (in
+      the glyphs prototype, `src/database.rs#import_resolve`). A path may name a directory, `scope "std"`: its scope is
+      its `index.nl` where it has one, and otherwise a scope holding the scope of each of its files under the name its
+      first line states, R-238, two files stating one name being a compile error spanned at both stated names; where one
+      of the two states a name other than its file's name, the duplicate and `std/check`'s mismatch error of R-238 are
+      one cause, R-142, reported once, at that file's stated name. A subdirectory stands in its directory's scope under
+      its directory's name, and a file and a subdirectory under one name are the same error as two files. So are two
+      scopes a path's first segment could name: the toolchain's `std` and each binding of its `bindings/` stand beside
+      the files and directories of the project's root as in one directory, so a project with its own `sdl.nl`, or an
+      `sdl/` holding nya files, at its root does not compile, the error naming both places, whether or not anything
+      imports either; one directory seen as both, as in the toolchain's own repository, is one scope. An import added
+      later so never changes what a name means. A file further down, `src/sdl.nl`, has another path, and a git package's
+      first segment holds a dot, R-286. The path in `scope "..."` is a string literal, so the import graph is read from
+      syntax alone, R-024, except the edges into a generated scope, R-260, which resolve after the handler that adds it
+      runs. A constant binds it, `const io := scope "std/io";`, so the name in the importing file is that file's choice
+      like any other constant's, R-238. `const .{ io, math, meta } := scope "std";` binds several of a scope's
+      declarations at once, a directory's modules or a file's symbols, each under its own name or renamed, `const .{
+      print_line = say } := scope "std/io";`, and nested, `const .{ io = .{ print_line } } := scope "std";`, with the
+      scope pattern of R-212, so a file's imports are one line.
 - [ ] **R-286** A path whose first segment holds a dot names a git repository on any host git clones from over HTTPS:
       GitHub, GitLab with its subgroups, Codeberg, a self-hosted forge. The repository is everything before an `@` that
       names a tag or commit, `scope "gitlab.com/group/sub/engine@v2.1.0"`, and without one the shortest prefix of the
@@ -2734,18 +2738,16 @@ One statement checks a condition at run time and at compile time alike. Every tr
 assert visits == 3;
 assert FRAME_BUDGET_MS > 0;
 
-// Every crash ends in the one `@crash_handler`, plain nya that may draw. Before it runs, the report, every thread's
-// registers and stack, is captured in every build. A trap a check caught on the window's thread leaves memory sound, so
-// the handler may show the report in the program's own window. After a stack overflow, a fault, `out_of_memory`, a
-// trap in window code or one on a worker, `crash.viewer_spawn` shows it from a separate process instead. A trap inside
-// the handler prints and exits.
+// Every crash ends in the one `@crash_handler`, plain nya. `std`'s prints the report on the terminal; a program, or an
+// engine it imports, puts its own in its place by marking one, as here. Before it runs, the report, every thread's
+// registers and stack, is captured to a file in every build. A trap a check caught leaves memory sound, so the handler
+// may allocate and format; after a stack overflow, a fault or `out_of_memory` it may not. A trap inside the handler
+// prints and exits.
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
-    io.print_line(f"trap {trap.kind} at {trap.site.file}:{trap.site.line}");
-    if crash.can_draw(trap) {
-        window.message(.{ title = "crashed", text = f"{trap.message}\n{trap.report_path}" });
-    } else {
-        crash.viewer_spawn(trap.report_path);
+    if crash.is_sound(trap) {
+        io.error_line(f"{trap.kind} at {trap.site.file}:{trap.site.line}: {trap.message}");
+        io.error_line(f"please send {trap.report_path}");
     }
     process.exit(101);
 };
@@ -2777,34 +2779,35 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       from a side table keyed by the trap's address, never from call arguments, so the hot path pays one branch. The
       handler's type is `fn(trap: *meta.Trap) -> noreturn`, `meta.Trap` holding `kind`, `site`, the message, the stack
       of R-242 and `report_path`, where the report of R-208 was written before the handler ran. A second handler, or one
-      of another type, is a compile error. The handler is plain nya and may draw: `crash.is_sound(trap)` is true for a
-      trap a check caught, `memory` included, which leaves memory sound, and false for `stack`, `fault` and
-      `out_of_memory`; `crash.can_draw(trap)` is true only for a sound trap on the thread that owns the window, since
-      the platform's UI accepts calls on that thread alone, and then the handler may show the report in the program's
-      own window; otherwise, a trap inside `std/window` or `std/gpu` included, `crash.viewer_spawn(path)` shows it from
-      a separate process. `std`'s default handler does exactly that. On a sound trap it first flushes standard output,
-      so what the program printed before the trap stands ahead of it, in order; on an unsound one, `stack`, `fault` or
-      `out_of_memory`, it drops the buffer and touches no heap. Then it writes standard error's first line, `trap:
-      <kind> at path:line:column`, the path as the file's diagnostics name it and the column the byte column, R-140, of
-      the trap's site, and ends the process with status 101, which no `exit_code` of R-242 uses, so a test and a
-      differential tell a trap from an error return; the lines after the first, R-164's and R-242's, are not fixed, and
-      the stack and locals render whole in the viewer, `nya crash` and the report. A trap's site is the operation as
-      written in the innermost frame outside `std`, as `meta.caller()` gives it, R-063, R-143: an operator's first byte,
-      a compound assignment's `+=` and an index's `[` included; a call's first byte, its callee path's, for the call's
-      own checks, `alias` among them, R-087, R-192, and for a check inside a `std` function it reached, so
-      `math.div_truncate(a, b)` names its `math`; a template's form as written, the `assert` or `while`, for a check the
-      template makes, R-272, R-273, so a failed `assert` names its `assert` keyword and a walk's check its `for`. A
-      conversion `T.(x)` is the operator `T.(_)`, R-044, its site the `.` that opens its `.(`, so the two checks of
-      `u8.(Score.(raw))` stand apart; a `limit` trap's site is the operation that passed the bound, R-067: the recursive
-      call for `depth`, the call for `calls`, and the `while` or `loop` word for `iterations`, the line naming the
-      entry's kind. A failed `requires` entry's site is where the check runs and the fault lies, R-240, R-319: the call
-      for an input entry, the `return` statement for an entry naming the return, the writing statement or the outermost
-      bare block for a struct or variable clause, the literal for a build, the conversion for a distinct type and the
-      store for a `*mut` store. `meta.Trap.site` holds that site, and R-242's stack still shows the `std` frames, each
-      marked inlined where it was. A trap inside the handler prints the report and exits with status 70, without running
-      it again. A trap never unwinds, through nya or C frames: a trap inside a C callback symbolizes the C frames in its
-      stack and ends the process, and the one place a sound trap does not end the process is a `testing.boundary` in a
-      `test` or `fuzz` build, R-334.
+      of another type, is a compile error. This mark is the one point where a program puts in its own handler, in any of
+      its files, an engine it imports included, and it replaces `std`'s default whole. It never replaces the capture,
+      which has written the report by then on preallocated memory and raw system calls, R-208, so no handler can cost a
+      report. `crash.is_sound(trap)` is true for a trap a check caught, `memory` included, which leaves memory sound,
+      and false for `stack`, `fault` and `out_of_memory`, after which a handler keeps to raw system calls and touches no
+      heap, as the default does. `std`'s default handler writes to the terminal alone: `std` opens no window and starts
+      no process for a crash. On a sound trap it first flushes standard output, so what the program printed before the
+      trap stands ahead of it, in order; on an unsound one, `stack`, `fault` or `out_of_memory`, it drops the buffer and
+      touches no heap. Then it writes standard error's first line, `trap: <kind> at path:line:column`, the path as the
+      file's diagnostics name it and the column the byte column, R-140, of the trap's site, and ends the process with
+      status 101, which no `exit_code` of R-242 uses, so a test and a differential tell a trap from an error return; the
+      lines after the first, R-164's and R-242's, are not fixed: the stack, the locals where R-164 prints them, and the
+      report's path. `nya crash` renders the report whole. A trap's site is the operation as written in the innermost
+      frame outside `std`, as `meta.caller()` gives it, R-063, R-143: an operator's first byte, a compound assignment's
+      `+=` and an index's `[` included; a call's first byte, its callee path's, for the call's own checks, `alias` among
+      them, R-087, R-192, and for a check inside a `std` function it reached, so `math.div_truncate(a, b)` names its
+      `math`; a template's form as written, the `assert` or `while`, for a check the template makes, R-272, R-273, so a
+      failed `assert` names its `assert` keyword and a walk's check its `for`. A conversion `T.(x)` is the operator
+      `T.(_)`, R-044, its site the `.` that opens its `.(`, so the two checks of `u8.(Score.(raw))` stand apart; a
+      `limit` trap's site is the operation that passed the bound, R-067: the recursive call for `depth`, the call for
+      `calls`, and the `while` or `loop` word for `iterations`, the line naming the entry's kind. A failed `requires`
+      entry's site is where the check runs and the fault lies, R-240, R-319: the call for an input entry, the `return`
+      statement for an entry naming the return, the writing statement or the outermost bare block for a struct or
+      variable clause, the literal for a build, the conversion for a distinct type and the store for a `*mut` store.
+      `meta.Trap.site` holds that site, and R-242's stack still shows the `std` frames, each marked inlined where it
+      was. A trap inside the handler prints the report and exits with status 70, without running it again. A trap never
+      unwinds, through nya or C frames: a trap inside a C callback symbolizes the C frames in its stack and ends the
+      process, and the one place a sound trap does not end the process is a `testing.boundary` in a `test` or `fuzz`
+      build, R-334.
 - [ ] **R-325** A program's illegal behaviour is this closed list, each with what detects it: an access through a
       pointer whose target's lifetime ended, or outside the provenance it was derived from, R-327, found by
       AddressSanitizer modes, R-188, and the interpreter's reference mode, R-335; a data race on a non-atomic location,
@@ -3496,8 +3499,8 @@ const Permissions := flags(Permission);
       R-144. `build.add_library(builder, .{ name = "tour", root = "src/lib.nl", kind = .shared })` takes the options
       `build.add_executable` takes and writes a shared library whose exports are the `@c_export` functions,
       `out/bin/libtour.so` on `linux` and `tour.dll` on `windows`, beside its `.ni` and the header of R-227, R-288, and
-      `build.link_optional(builder, .{ name })`, in the same form, loads a library at run time when present, for Steam
-      and the Android activity.
+      `build.link_optional(builder, .{ name })`, in the same form, loads a library at run time when present, for Steam,
+      whose library comes from the developer's own SDK and lies beside the executable, R-405, and the Android activity.
 - [ ] **R-204** A library, `std/flags`, not the language: `flags(E)` is the set over any enum `E` of at most 64 values,
       one bit per value in declaration order, held in the smallest unsigned integer that fits, or in a stated one,
       `flags(Permission, u32)`, where the layout is an ABI or a file format, a type built with `meta.struct_make`,
@@ -3662,8 +3665,9 @@ pub const version_get := fn() -> Version {
 
 - [ ] **R-057** A C function is declared where it is used, as Jai's `#foreign` does: a typed constant with no value,
       marked `@c_import`, `@c_import(.{ library = "c" }) const getenv: fn(name: *u8) -> ?*u8;`. The symbol is the
-      constant's name unless `symbol` names another, and the library is one `build.nl` links, R-013, or the platform's C
-      library in a single file. A call uses the C calling convention (glyphs prototype: `src/codegen.rs#program_emit`).
+      constant's name unless `symbol` names another, and the library is one `build.nl` links, R-013, one `nya` ships,
+      R-403, or the platform's C library in a single file. A call uses the C calling convention (glyphs prototype:
+      `src/codegen.rs#program_emit`).
       A C pointer that may be null is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. Every
       `@c_import` is an effect a grant names, R-130: a module that reaches one is granted its library as
       `"c/<library>"`, so a simulation lists every C call and swaps or fixes it.
@@ -3677,18 +3681,18 @@ pub const version_get := fn() -> Version {
       so C may store it across patches; a changed signature reruns `main`, R-029. In a constant it is stored by stable
       symbol, R-290.
 - [ ] **R-227** `nya bind header.h` writes the `.ni` interface of a C header to `vendor/<header stem>.ni`, `nya bind
-      physics.h` writing `vendor/physics.ni`, checked in and reviewed like code, and
-      `build.c_header(executable, path)` writes the C header of every `@c_export` function and its types. A `.ni` may
-      declare `@c_union` untagged unions and `bits(n)` bit fields, and only there: a program reads them through
-      `meta.c_union_read(T, value)` and through accessors the binder generates, so `SDL_Event` binds without a cast. A
-      C callback binds its context where it is registered: `c.callback(function, context)` makes a `c_fn` trampoline
-      that installs that context, from a slot the trampoline owns or C's user data pointer, before the nya body runs,
-      so an audio callback registered inside a simulated block stays simulated. A `@c_export` function called on a
-      thread that has a context, R-315, runs with it. On a thread with none, one C started, it gets the program's
-      foreign-thread template, which `main` or a `#program.Startup` function sets and a simulation replaces, carrying
-      the effect tables of the context that set it and no other `with` replacement, R-200; the context is built once
-      per thread, with the guard page and signal stack of R-316, and destroyed by a thread-exit destructor. C's calls
-      are roots of the call graph, R-201.
+      physics.h` writing `vendor/physics.ni`, checked in and reviewed like code, those of the shipped libraries standing
+      under the toolchain's `bindings/`, R-403, and `build.c_header(executable, path)` writes the C header of every
+      `@c_export` function and its types. A `.ni` may declare `@c_union` untagged unions and `bits(n)` bit fields, and
+      only there: a program reads them through `meta.c_union_read(T, value)` and through accessors the binder generates,
+      so `SDL_Event` binds without a cast. A C callback binds its context where it is registered: `c.callback(function,
+      context)` makes a `c_fn` trampoline that installs that context, from a slot the trampoline owns or C's user data
+      pointer, before the nya body runs, so an audio callback registered inside a simulated block stays simulated. A
+      `@c_export` function called on a thread that has a context, R-315, runs with it. On a thread with none, one C
+      started, it gets the program's foreign-thread template, which `main` or a `#program.Startup` function sets and a
+      simulation replaces, carrying the effect tables of the context that set it and no other `with` replacement, R-200;
+      the context is built once per thread, with the guard page and signal stack of R-316, and destroyed by a
+      thread-exit destructor. C's calls are roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the binder builds clang's function info for the C type it knows, R-227, through
       `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend,
@@ -4149,8 +4153,8 @@ const debugging_tour := fn() {
 ### Debug information, traces and crash reports
 
 Every build carries traces: where an error was made, each `!` it passed, and the stack of every trap. Every crash
-report captures each thread's registers and stack in every build, release included, and a viewer outside the crashed
-process renders every local the debug info locates. The debugger replays a recorded run, R-163, R-165.
+report captures each thread's registers and stack in every build, release included, and `nya crash` renders every local
+the debug info locates from it. The debugger replays a recorded run, R-163, R-165.
 
 - [ ] **R-162** Every build records where every local lives at every instruction, from the variable locations LLVM's
       `DIBuilder` records, R-069, and writes it as DWARF on Linux and Android, as DWARF in the ELF file on
@@ -4160,31 +4164,32 @@ process renders every local the debug info locates. The debugger replays a recor
       targets, linked by `.gnu_debuglink`, and `out/bin/<name>.pdb` on Windows, the files gdb, lldb and Visual Studio
       find without flags. Code from an expansion carries
       the lines R-273 gives it.
-- [ ] **R-164** Every trap in every build but `release` and `bench`, of any `meta.TrapKind`, R-121, prints the locals of
-      the failing frame and the frames above it with their values, and a failed `assert a == b` prints both sides,
-      which the crash handler reads from the condition's typed tree, R-251. The locals are rendered from the capture
-      of R-208, never by walking the live stack. A `release` or `bench` build prints the same through the viewer.
+- [ ] **R-164** Every sound trap, R-121, that reaches `std`'s crash handler in a build other than `release` and `bench`
+      prints the locals of the failing frame and the frames above it with their values, and a failed `assert a == b`
+      prints both sides, which the crash handler reads from the condition's typed tree, R-251. The locals are rendered
+      from the capture of R-208, never by walking the live stack. After an unsound trap, and in a `release` or `bench`
+      build, the handler prints the stack, and `nya crash` renders the same locals from the report and the debug info.
 - [ ] **R-208** Every trap writes a crash report before the crash handler runs, R-121, in every build, release included,
       in two halves. Capture runs in the crashed process on preallocated memory and raw system calls only, taking no
       lock: it stops the other threads, by signal or `SuspendThread`, then writes the registers, each thread's stack up
       to a cap, 1 MiB by default, the module list with build ids, the trace ring of R-242, the log ring of R-265 and the
       trap record. That file is the report. The rings are written lock-free per thread, so a trap while holding a mutex
       leaves the lock held and the capture still completes, and a `thread.scope`'s sibling workers are stopped by the
-      capture, never joined. Rendering, every parameter and local by name and value included, runs outside the crashed
-      process from the debug file: in the viewer that `crash.viewer_spawn` starts, R-121, in `nya crash <report>`, or on
-      the handler's sound path, which reads the capture back. A report shows every local the debug info locates and says
-      how many it could not, and a value the optimizer removed prints as optimized out. A `release` or `bench` build
-      records where each local lives as it does for R-162 but writes it to a separate debug file beside the executable,
-      never into it, so the executable stays lean. A value of a type marked `@secret`, R-073, a key, a password or a
-      token, is captured but never rendered or sent with a report; the compiler writes the mark into the debug info so
-      the viewer knows it. On `wasm64-web`, where a program cannot read its own stack, the report holds the trap record,
-      the trace ring and the JavaScript stack string, and locals only in `debug`, through a shadow record of each
-      frame's locals that the compiler emits; this is the one exception the capability table's `in-process locals`
-      column states, R-308. The report goes to `out/crash/program/` under `nya run`, to the platform's per-user data
-      directory for an installed program, to the origin-private file system on the web and to the serial console on
-      `none`. Under `nya watch` a report and every trace frame carry the patch revision, R-352, and `nya crash` reads
-      that revision's debug info. `out_of_memory` is raised for an arena budget or a refused reservation only: Linux
-      overcommit ends a process with `SIGKILL`, which writes no report, and nothing promises one.
+      capture, never joined. Rendering, every parameter and local by name and value included, reads the capture back
+      with the debug info, never the live stack: in `nya crash <report>`, or on the default handler's sound path, which
+      prints it to the terminal, R-121, R-164. A report shows every local the debug info locates and says how many it
+      could not, and a value the optimizer removed prints as optimized out. A `release` or `bench` build records where
+      each local lives as it does for R-162 but writes it to a separate debug file beside the executable, never into it,
+      so the executable stays lean. A value of a type marked `@secret`, R-073, a key, a password or a token, is captured
+      but never rendered or sent with a report; the compiler writes the mark into the debug info so whatever renders it
+      knows. On `wasm64-web`, where a program cannot read its own stack, the report holds the trap record, the trace
+      ring and the JavaScript stack string, and locals only in `debug`, through a shadow record of each frame's locals
+      that the compiler emits; this is the one exception the capability table's `in-process locals` column states,
+      R-308. The report goes to `out/crash/program/` under `nya run`, to the platform's per-user data directory for an
+      installed program, to the origin-private file system on the web and to the serial console on `none`. Under `nya
+      watch` a report and every trace frame carry the patch revision, R-352, and `nya crash` reads that revision's debug
+      info. `out_of_memory` is raised for an arena budget or a refused reservation only: Linux overcommit ends a process
+      with `SIGKILL`, which writes no report, and nothing promises one.
 - [ ] **R-242** Errors and traps carry traces in every build, release included. The language gives the sites: where an
       `error.Error` was created, through `meta.caller()`, R-063, and every `!` it passes, through `Propagating`, R-036.
       The trace ring is a library, `std/error`, not the language: it records them in a per-thread ring of 4096 sites
@@ -5003,7 +5008,7 @@ const .{ build } := scope "std";
 
 const main := fn(builder: *mut build.Builder) {
     build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
-    build.grant(builder, "src/main.nl", .{ "std/file", "std/window" });
+    build.grant(builder, "src/main.nl", .{ "std/file", "c/sdl" });
     build.grant(builder, "src/simulation", .{});
 };
 ```
@@ -5125,14 +5130,16 @@ const distance_total := fn(positions: Slice(*f32x2)) -> f32 {
 ### Targets and linking
 
 Every v1 target builds from every host with `nya` alone. `nya` links through its own lld and compiles C through its own
-clang against headers it ships, as `zig cc` does. The result needs nothing the operating system does not ship.
+clang against headers it ships, as `zig cc` does. The result needs nothing the operating system does not ship, a
+program that uses Steam excepted, R-405. The C libraries most programs reach for come with `nya`, prebuilt and bound,
+R-403.
 
 | os      | container                         | imports                                       | C headers shipped        |
 | :------ | :-------------------------------- | :-------------------------------------------- | :----------------------- |
 | linux   | static ELF over raw system calls  | none, or static musl for C that needs it      | musl                     |
-| linux   | dynamic ELF, with a window or GPU | glibc, Vulkan loader, Wayland or X11          | glibc stubs, a floor     |
-| windows | PE                                | `kernel32.dll`; windowed `user32.dll`, Vulkan | mingw-w64                |
-| android | ELF, PIE or shared library        | `libc.so`, `libm.so`, `libdl.so`, `liblog.so` | bionic, NDK              |
+| linux   | dynamic ELF, with SDL or raylib   | glibc; loads Vulkan, OpenGL, Wayland or X11   | glibc stubs, a floor     |
+| windows | PE                                | `kernel32.dll`, and what a C library names    | mingw-w64                |
+| android | ELF, PIE or shared library        | `libc.so` and the NDK libraries of R-011      | bionic, NDK              |
 | none    | ELF, layout from `build.nl`       | nothing                                       | none, freestanding       |
 | web     | wasm64 module, lld's wasm linker  | JavaScript functions the page provides        | none, freestanding       |
 
@@ -5157,25 +5164,26 @@ const cycles_read := fn() -> u64 {
 
 - [ ] **R-011** `nya` links the executable itself through its built-in lld, with no system linker, and it depends on
       nothing the operating system does not ship. Linux gets a fully static ELF over raw system calls, unless the
-      program links C that needs a C library, which gets the shipped musl statically, R-013, or reaches a window or
-      the GPU: then it is a dynamic ELF that links glibc dynamically and loads the Vulkan loader and Wayland or X11
-      libraries at run time, since GPU drivers exist only as shared libraries. `nya` ships glibc's headers and, as
-      `zig cc` does, one symbol database listing every glibc version's symbols, from which the link writes a stub
-      `libc.so` for the floor version `build.nl` states, `build.glibc_floor`; its default is the oldest glibc of the
-      supported distributions, stated as a number when P8 starts. The executable runs on every distribution with that
-      version or newer, and C compiled for that build uses those headers. A tool in the toolchain repository
-      regenerates the database. Windows gets a PE importing only system DLLs, `kernel32.dll` and, with a window,
-      `user32.dll` and the Vulkan loader, `std/gpu`'s default there, or the Direct3D 12 and DXGI ones when the program
-      chooses Direct3D, R-094; every executable carries the manifest of R-301. Every ELF target but `android`, whose
-      pages are 16 KB, R-300, links for its architecture's largest page size, so an `aarch64` Linux executable runs on
-      a 64 KB-page kernel.
-      Android gets a position independent ELF linked dynamically against the NDK's system libraries, `libc.so`,
-      `libm.so`, `libdl.so` and `liblog.so`, whose stubs `nya` ships. A program with a window is a shared library the
-      platform's activity loads, R-300. `none` gets an ELF laid out by `build.nl`, R-181, importing nothing.
-      `wasm64-web` gets a wasm64 module, linked by lld's wasm linker, importing only the JavaScript functions its page
-      provides, R-285. Whether a Linux program needs the window and GPU libraries is read from the exact call graph,
-      R-053, reaching `std/window` or `std/gpu`, never from its grants, so a single-file program, granted every platform
-      module, R-132, stays a static ELF until it opens a window.
+      program links C that needs a C library, which gets the shipped musl statically, R-013, or reaches a window or the
+      GPU through a shipped library that has no musl archive, `sdl`, its companions and `raylib`, R-403: then it is a
+      dynamic ELF that links glibc dynamically and loads the Vulkan loader, OpenGL and Wayland or X11 libraries at run
+      time, since GPU drivers exist only as shared libraries. `nya` ships glibc's headers and, as `zig cc` does, one
+      symbol database listing every glibc version's symbols, from which the link writes a stub `libc.so` for the floor
+      version `build.nl` states, `build.glibc_floor`; its default is the oldest glibc of the supported distributions,
+      stated as a number when P8 starts. The executable runs on every distribution with that version or newer, and C
+      compiled for that build uses those headers. A tool in the toolchain repository regenerates the database. Windows
+      gets a PE importing only system DLLs, `kernel32.dll` and those the `SOURCE` of a linked C library names, R-404,
+      `user32.dll` for SDL among them, the Vulkan and Direct3D 12 loaders being opened at run time; every executable
+      carries the manifest of R-301. Every ELF target but `android`, whose pages are 16 KB, R-300, links for its
+      architecture's largest page size, so an `aarch64` Linux executable runs on a 64 KB-page kernel. Android gets a
+      position independent ELF linked dynamically against the NDK's system libraries, `libc.so`, `libm.so`, `libdl.so`
+      and `liblog.so`, and with raylib those its `SOURCE` names, `libandroid.so`, `libEGL.so`, `libGLESv2.so` and
+      `libOpenSLES.so`, whose stubs `nya` ships. A program with a window is a shared library the platform's activity
+      loads, R-300. `none` gets an ELF laid out by `build.nl`, R-181, importing nothing. `wasm64-web` gets a wasm64
+      module, linked by lld's wasm linker, importing only the JavaScript functions its page provides, R-285. Whether a
+      Linux program needs the window and GPU libraries is read from the exact call graph, R-053, reaching a function of
+      one of them, never from its grants, so a single-file program, granted every platform module, R-132, stays a static
+      ELF until it opens a window.
 - [ ] **R-012** `-target <arch>-<os>` builds, from any host with nothing installed beyond `nya`, for the pairs the
       platforms exist for: `linux` and `none`, R-180, on `x86_64`, `aarch64` and `riscv64`; `android` on `aarch64`,
       `x86_64` and `riscv64`; `windows` on `x86_64` and `aarch64`; and `wasm64-web`, R-285. Any other pair
@@ -5187,9 +5195,10 @@ const cycles_read := fn() -> u64 {
       .{ "c/sqlite3.c" }, c_archives = .{ "lib/libbox2d.a" } }`. `nya` compiles C through the clang it links beside
       LLVM, against the headers it ships: musl for a static Linux build, the glibc stubs of R-011 for a dynamic one,
       mingw-w64 for Windows and bionic for Android, as `zig cc` does, while C for `none` and `wasm64-web` compiles
-      freestanding, with no C library headers, so nyangine's C vendors, SDL, LuaJIT, SQLite, curl and Box2D among them,
-      build from source for every target on every host with nothing installed. A single-file program has no C sources,
-      so its `@c_import`s are limited to what the platform layer links. The embedded clang compiles every C source with
+      freestanding, with no C library headers, so a project's own C builds from source for every target on every host
+      with nothing installed, as far as it needs no C library on the last two. The C libraries of R-403 come prebuilt,
+      so no program names their sources. A single-file program has no C sources, so its `@c_import`s are limited to
+      what the platform layer links and to the shipped libraries, R-403. The embedded clang compiles every C source with
       `-ffp-contract=off` and never `-ffast-math`, so C floats follow R-042 as nya's do, and the C libraries,
       compiler-rt's builtins among them, R-305, record their upstream version and licence, R-302.
 - [ ] **R-285** `-target wasm64-web` builds a WebAssembly module with 64-bit memory, so a pointer, a `.count` and an
@@ -5198,22 +5207,21 @@ const cycles_read := fn() -> u64 {
       the module, R-288. Threads are web workers over one shared memory, so `std/thread` works as on every target; the
       page needs cross-origin isolation, the `Cross-Origin-Opener-Policy: same-origin` and
       `Cross-Origin-Embedder-Policy: require-corp` headers, which the runner's server sends, R-287, and which a site
-      serving the page must send too, or the page refuses to start with an error naming them. The GPU is WebGPU:
-      `std/gpu` drives it and `@shader` entries translate to WGSL, R-094. The platform modules on web are `std/window`,
-      a canvas, `std/gpu`, `std/audio`, `std/clock`, `std/entropy`, `std/thread`, `std/net`, fetch and WebSocket,
-      `std/file`, the origin-private file system, `std/terminal`, writing standard output and error to the browser
-      console, whose lines the headless runner relays as `output` events, R-287, and `std/web`, the DOM and page
-      storage, R-130. `std/process` and
-      `std/jit` do not exist on web, so granting either to a `wasm64-web` executable is a compile error. The target has
-      a stated price: it runs in Chromium and Firefox, and Safari is not a target until it ships memory64; memory64's
-      bounds checks cost 10% to over 100% in loads and stores against memory32, which `benches/runtime_web` measures
-      on the bench corpus against native and records without a gate. The executable's option `web = .{ threads = false
-      }`, `build.add_executable(builder, .{ name = "game", root = "src/main.nl", web = .{ threads = false } })`, links
-      without shared memory for a host that cannot send the two headers, and there `std/thread` reports one hardware
-      thread. Asynchronous browser calls, fetch, storage and `requestAdapter`, go through JSPI in `std/os/web`, never
-      through Asyncify. A trap is `unreachable` after the crash funnel's JavaScript import has recorded its report,
-      R-208, so no wasm exception handling is emitted. `std/gpu` refuses a buffer over 2 GB at creation unless the
-      adapter reports a larger `maxBufferSize`. `@naked`, R-180, and `asm(.wasm64)`, R-241, are errors on this target.
+      serving the page must send too, or the page refuses to start with an error naming them. The GPU is WebGPU, and
+      `@shader` entries translate to WGSL, R-094; what drives it, the canvas and sound are the engine's, P12, R-130. The
+      platform modules on web are `std/clock`, `std/entropy`, `std/thread`, `std/net`, fetch and WebSocket, `std/file`,
+      the origin-private file system, `std/terminal`, writing standard output and error to the browser console, whose
+      lines the headless runner relays as `output` events, R-287, and `std/web`, the DOM and page storage, R-130.
+      `std/process` and `std/jit` do not exist on web, so granting either to a `wasm64-web` executable is a compile
+      error. The target has a stated price: it runs in Chromium and Firefox, and Safari is not a target until it ships
+      memory64; memory64's bounds checks cost 10% to over 100% in loads and stores against memory32, which
+      `benches/runtime_web` measures on the bench corpus against native and records without a gate. The executable's
+      option `web = .{ threads = false }`, `build.add_executable(builder, .{ name = "game", root = "src/main.nl", web =
+      .{ threads = false } })`, links without shared memory for a host that cannot send the two headers, and there
+      `std/thread` reports one hardware thread. Asynchronous browser calls, fetch, storage and `requestAdapter`, go
+      through JSPI in `std/os/web`, never through Asyncify. A trap is `unreachable` after the crash funnel's JavaScript
+      import has recorded its report, R-208, so no wasm exception handling is emitted. `@naked`, R-180, and
+      `asm(.wasm64)`, R-241, are errors on this target.
 - [ ] **R-287** `nya run`, `nya watch`, `nya test` and `nya debug` start a target other than the host through a runner
       per target: `qemu-user` for Linux on another architecture, `qemu-system` for `none`, Wine for Windows on a Linux
       host, `adb` for an Android device or emulator, and a headless browser for `wasm64-web`, the page served by `nya`
@@ -5234,11 +5242,12 @@ const cycles_read := fn() -> u64 {
       library, signed with a debug key `nya` generates under `out/keys/`, or with the release key `build.nl` names; on
       `none` the ELF image, R-181; and on `wasm64-web` one directory per executable holding `index.html`, the `.js`
       loader and the `.wasm` module, `out/bin/game/index.html`, `out/bin/game/game.js` and `out/bin/game/game.wasm`, so
-      two web executables never share an `index.html`, R-285. The entry on `none` is the symbol `build.nl` names, R-181,
-      so a single-file program, having no `build.nl`, cannot target `none`, and trying is a usage error, exit 2, R-337,
-      decided from the command line and the path's kind before any source is read: its message, on standard error with
-      no `diagnostic` event, names the missing `build.nl`. On `wasm64-web` the root is the module's exported start
-      function, which the loader calls once the page has loaded.
+      two web executables never share an `index.html`, R-285. Beside it stand `<name>.licenses.txt`, R-404, and the
+      library of a developer's own SDK, R-405, which an `.apk` holds inside. The entry on `none` is the symbol
+      `build.nl` names, R-181, so a single-file program, having no `build.nl`, cannot target `none`, and trying is a
+      usage error, exit 2, R-337, decided from the command line and the path's kind before any source is read: its
+      message, on standard error with no `diagnostic` event, names the missing `build.nl`. On `wasm64-web` the root is
+      the module's exported start function, which the loader calls once the page has loaded.
 - [ ] **R-300** An Android program is one form, a `NativeActivity` with `android:hasCode="false"`, so no Java and no
       dex. `std/build` writes the binary XML manifest itself from a typed manifest struct with the platform's fixed
       public attribute ids, aligns every stored `.so` entry to 16 KB, then the toolchain signs the `.apk` with APK
@@ -5251,7 +5260,102 @@ const cycles_read := fn() -> u64 {
       registry's long path setting or the 260-character limit.
 - [ ] **R-302** Every header, stub and library set under the toolchain repository's `vendor/` records its upstream
       version and licence in `vendor/<name>/SOURCE`, and a check of the toolchain's own tests refuses a vendor
-      directory without one, R-011, R-013.
+      directory without one, R-011, R-013. The `SOURCE` of a C library `nya` ships holds more, R-404.
+- [ ] **R-403** `nya` ships C libraries ready to use, each as a binding, a scope under its own name, and as a prebuilt
+      static archive per target: Box2D, Box3D, curl, SDL3 with SDL_image, SDL_mixer and SDL_ttf, SQLite with sqlean,
+      sqlite-vec and SQLCipher, ufbx, Lua and raylib; with them, where one of these or `std/crypto` needs them,
+      Monocypher, LibTomCrypt and lz4. Nothing of Steam's ships, R-405. A binding is raw: the library's own functions,
+      types and constants as `nya bind` writes them, R-227, R-304, checked in, and never a wrapper. Which library exists
+      on which target is the table below, and a call that reaches one where it does not, R-053, is a compile error at
+      the call naming the targets it has, so a program for several targets keeps one import and calls it behind
+      `build.target`, R-197. The import reads `scope "sdl"`, one binding per library in the toolchain's `bindings/`, its
+      files per target, R-304, being one scope: `box2d`, `box3d`, `curl`, `lua`, `luajit`, `lz4`, `monocypher`,
+      `raylib`, `sdl`, `sdl_image`, `sdl_mixer`, `sdl_ttf`, `sqlite`, which holds the entry points of sqlean and
+      sqlite-vec too, `tomcrypt` and `ufbx`, each upstream's own name in the form of R-306. The compiler holds no list
+      of them: what lies in `bindings/` is a scope, and a project's own scope of that name is a second one, R-021's
+      error. So a library added in a later release stops a project whose root holds that name until the project renames
+      its own, which is a breaking change as R-293 means it from v1 on. The link takes a library's archive, and those it
+      depends on, only when the exact call graph, R-053, reaches one of its functions, so an unused import costs
+      nothing, and `--gc-sections` drops what no call reaches, each archive built with a section per function and per
+      object. Two shipped libraries that define one symbol cannot stand in one program, an error naming both libraries
+      and the symbol, never the linker's. Known pairs: raylib with SDL_image, `qoi_decode`, and with SDL_mixer,
+      `drmp3_*`; `lua` with `luajit`, 115 names.
+- [ ] **R-404** A shipped library's truth is its source, pinned under the toolchain repository's `vendor/<name>/`. Its
+      `SOURCE` holds the upstream address, the exact commit, the licence as an SPDX expression with the side taken of
+      an `OR`, the licence of every bundled part that is compiled in, the source files and defines per target, every
+      patch beside its reason, the archives and system libraries it links after it, in order, and each option that
+      differs from upstream's default with its reason. One build, `cargo xtask archives`, compiles every archive from
+      these lists with the clang `nya` links, on any host, with no `cmake`, `configure` or `make`: what those would
+      generate is generated once and checked in beside the lists. Options favour the general user: a feature is off only
+      where it needs a library that is not shipped, its licence is copyleft, or it would break the target's baseline CPU
+      or import what R-011 does not allow. `nya` writes the licence texts of what an executable links to
+      `out/bin/<name>.licenses.txt`, since most of these licences ask for their notice beside a binary. The archives are
+      built from `vendor/`, shipped as the headers of R-011 are, compressed and outside the `nya` binary, and not
+      checked in; `./ci full` builds them twice, in two directories, and compares the bytes with each other and with the
+      hashes recorded in `vendor/archives.toml`. The compile maps its directory away and no source reads the clock, so a
+      hash moves only with a pin, an option or the LLVM release. Linux has two archives per architecture, one against
+      glibc's headers at the default floor of R-011 and one against musl's, since a C file compiled against one libc
+      does not link against the other: glibc's headers turn `strtol` into `__isoc23_strtol`. SDL, its three companions
+      and raylib have only the first. Copyleft is refused, so SDL_mixer ships without mpg123, libgme and FluidSynth, all
+      LGPL-2.1, and without its MIDI, whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and stb_vorbis decode in their
+      place.
+- [ ] **R-405** Steam's library never comes with `nya`. The Steamworks SDK Access Agreement, section 1.1, lets a
+      licensee "use and locally reproduce the SDK in source code form, solely to develop the Licensee Software", and
+      distribute only `redistributable_bin`, "along with the Licensee Software". A program names its developer's own
+      SDK in `build.nl`, links it through `build.link_optional`, R-233, and `out/bin/` gets the SDK's library beside
+      the executable, the one file such a program needs that the operating system does not ship, R-011.
+      The binding is not shipped either. `nya bind` writes `vendor/steam_api_flat.ni` from the developer's SDK in one
+      command, since a binding generated from Valve's headers reproduces their declarations and the agreement grants
+      nobody the right to pass those on, section 1.3 reserving every right not granted.
+
+- [ ] **R-407** An HTTPS request through the shipped `curl` verifies the server on every target with no setting made. On
+      `linux` and `android`, where Mbed TLS knows no system store, the shipped archive looks for the system's
+      certificates as Go's `crypto/x509` does: the file `SSL_CERT_FILE` names, or, where that is unset, the first
+      readable one of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
+      `/etc/ssl/ca-bundle.pem`, `/etc/pki/tls/cacert.pem`, `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` and
+      `/etc/ssl/cert.pem`; and beside it every certificate in each directory of `SSL_CERT_DIR`, separated by `:`, or,
+      where that is unset, of `/etc/ssl/certs` and `/etc/pki/tls/certs`, on `android` of
+      `/apex/com.android.conscrypt/cacerts` and `/system/etc/security/cacerts`. A file or directory that cannot be read
+      is passed over. `CURLOPT_CAINFO`, `CURLOPT_CAINFO_BLOB` or `CURLOPT_CAPATH`, once set, is the whole answer: the
+      system's certificates are then not read, so a program that pins its own authority trusts no other. When all of it
+      together holds no certificate, the transfer fails with `CURLE_SSL_CACERT_BADFILE`, its message naming the two
+      variables and every path tried, and no request is sent: a connection goes unverified only where the program itself
+      sets `CURLOPT_SSL_VERIFYPEER` to 0. The search is a C file in the curl archive, `vendor/curl/nya_certificates.c`,
+      called by a patch to curl's Mbed TLS backend where it loads certificates and finds none set, so the binding stays
+      raw, R-403, and C code linked beside it gets the same. The proxy's connection takes the same path. The test, P8: a
+      server with a certificate of a test authority answers through `SSL_CERT_FILE` and through `SSL_CERT_DIR`, is
+      refused under another authority set by each of the three options, and a machine without certificates gives the
+      error naming the paths.
+
+| library                              | linux, glibc                   | linux, musl         | windows                 | android                | none | web |
+| :----------------------------------- | :----------------------------- | :------------------ | :---------------------- | :--------------------- | :--- | :-- |
+| `box2d`, `box3d`, `ufbx`, `lua`      | all                            | all                 | all                     | all                    | no   | no  |
+| `curl`, `sqlite` with its extensions | all                            | all                 | all                     | all                    | no   | no  |
+| `monocypher`, `tomcrypt`, `lz4`      | all                            | all                 | all                     | all                    | the first and `lz4`'s block functions | as `none` |
+| `luajit`                             | `x86_64`, `aarch64`            | `x86_64`, `aarch64` | all                     | `x86_64`, `aarch64`    | no   | no  |
+| `sdl` and its three companions       | all                            | no, R-011           | all                     | no, R-300              | no   | no  |
+| `raylib`                             | all                            | no, R-011           | all                     | all                    | no   | no  |
+| Steam, the developer's SDK           | `x86_64`, `aarch64`            | no                  | `x86_64`                | `aarch64`              | no   | no  |
+
+"All" is every architecture R-012 lists for that os. LuaJIT has no release for `riscv64` and none for WebAssembly. SDL's
+Android backend registers its native functions on `org.libsdl.app.SDLActivity` and four more Java classes, and R-300's
+program has no Java. raylib's stands on `native_app_glue`, which R-300's form carries. SDL and raylib reach the browser
+only through Emscripten, which `wasm64-web` is not, R-285. No library but the three of the third row builds without a C
+library, and `tomcrypt` calls `malloc` and `clock`, so on `none` and web only `monocypher` and `lz4`'s block functions
+exist.
+
+What each library is built as, the decision's measurements in PROJECT_SPEC, Decisions, 2026-12-23, the shipped C
+libraries:
+
+- `curl` uses Schannel on `windows` and a vendored Mbed TLS elsewhere. Neither gives HTTP/3, and HTTP/2 needs nghttp2.
+  Schannel verifies against Windows' store; off Windows the archive finds the system's certificates itself, R-407.
+- `sqlite` is one archive of SQLCipher's amalgamation, sqlean and sqlite-vec, over LibTomCrypt. A database opened
+  without a key is plain SQLite, and FTS5, R-Tree, sessions and the math functions are on. A program registers the
+  extensions it wants with `sqlite3_auto_extension`, and the link drops the rest.
+- `lua` is PUC Lua 5.5 and `luajit` LuaJIT 2.1, Lua 5.1's language with an `ffi`. They are two languages to a script,
+  so neither stands in for the other: a program picks one, and one for every target picks `lua`.
+- `sdl` is a static archive with every subsystem on. It loads Wayland, X11, PipeWire, PulseAudio, ALSA and Vulkan at run
+  time, so the executable names none of them.
 
 Not every target can run every mechanism of the run time. One table says which, and every requirement that depends on a
 mechanism names its column.
@@ -5498,14 +5602,14 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
 - [ ] **R-029** Under `nya watch`, a change no patch can carry, a changed layout of a type live data uses, a changed
       signature while a thread still runs a caller's old code, R-018, or a changed `main`, reruns `main` in the same
       process at the next safe point, R-019, with the context kept: its allocator, arenas, platform handles, window and
-      device, and `context.state`. `std/app` and `std/window` reuse the window and device the context already holds. A
-      type of `context.state` whose layout changed carries over field by field through reflection, R-160: a field of the
-      same name keeps its value only when the layout fingerprint of its type and of every type it reaches through a
-      pointer, a slice or a `std` container is unchanged, so no old-layout value is read with the new layout; otherwise
-      the type's attached `migrate` hook rebuilds it from the old value, and without one the rerun is refused, the old
-      program kept running and the field named. A new field takes its default, and a removed one is dropped, each
-      printed. Locals and threads start over. On `none` and `wasm64-web`, where nothing is patched, every save restarts
-      the program and carries `context.state` over by the same rule, R-287.
+      device, and `context.state`. The engine's `app` and `window` reuse the window and device the context already
+      holds. A type of `context.state` whose layout changed carries over field by field through reflection, R-160: a
+      field of the same name keeps its value only when the layout fingerprint of its type and of every type it reaches
+      through a pointer, a slice or a `std` container is unchanged, so no old-layout value is read with the new layout;
+      otherwise the type's attached `migrate` hook rebuilds it from the old value, and without one the rerun is refused,
+      the old program kept running and the field named. A new field takes its default, and a removed one is dropped,
+      each printed. Locals and threads start over. On `none` and `wasm64-web`, where nothing is patched, every save
+      restarts the program and carries `context.state` over by the same rule, R-287.
 
 ## One program for every build
 
@@ -5557,13 +5661,14 @@ const console_attach := fn() { ... };
 
 ### Porting nyangine
 
-nyangine, a C engine, is the language's proving ground and the source of its `std`. The port writes each engine module
-anew in nya in the new repository, by a table of one canonical form per C form, and a C form without a row is a missing
-language feature. The table grows as the port meets forms it does not hold yet, and a row added is a language decision.
-The C nyangine stays in its own repository, built by its own `./build`: a reference to read and an oracle to run, whose
-tests and headless gnyame give the per-seed outputs the port must equal. No C of the engine is imported, linked or
-built here. The port does not wait for the compiler to finish: from P1b on, each phase gate ports one real nyangine
-file by this table and matches its C twin, so a form the table lacks shows up in the phase that needs it, not at P11.
+nyangine, a C engine, is the language's proving ground and the source of its `std` and of the engine that ships beside
+it. The port writes each engine module anew in nya in the new repository, by a table of one canonical form per C form,
+and a C form without a row is a missing language feature. The table grows as the port meets forms it does not hold yet,
+and a row added is a language decision. The C nyangine stays in its own repository, built by its own `./build`: a
+reference to read and an oracle to run, whose tests and headless gnyame give the per-seed outputs the port must equal.
+No C of the engine is imported, linked or built here. The port does not wait for the compiler to finish: from P1b on,
+each phase gate ports one real nyangine file by this table and matches its C twin, so a form the table lacks shows up in
+the phase that needs it, not at P11.
 
 | nyangine C                                       | nya                                                             |
 | :----------------------------------------------- | :-------------------------------------------------------------- |
@@ -5622,16 +5727,17 @@ const effect_apply := fn(name: String, entity: *mut Entity) {
       outputs per seed, its tests' and gnyame's headless simulation's, equal the C nyangine's, run from its own
       repository. The C nyangine the oracle runs is built with `-ffp-contract=off`, as `nya` builds C, R-013, since
       clang contracts `a * b + c` into a fused multiply-add by default and every physics step would differ in the last
-      bit; the oracle refuses to compare against a build that lacks the flag. A ported module becomes part of `std`. The
-      oracle pins one C nyangine commit per module, the one it was ported from, recorded beside the module in
-      `engine/oracle/` and built in a worktree, so a later C change never turns a ported module red; a re-pin is a dated
-      change that re-runs the module. Outputs compare as typed values and state hashes over bit patterns, never as
-      formatted text: a test whose only output is text prints integers and the bits of floats on both sides. The oracle
-      compares per file, not per module, so ports run in parallel, each file against its C twin. `std`'s generator is
-      ChaCha8Rand and its maps iterate in insertion order, R-226, while the C nyangine has its own generator and map
-      order, so an oracle run draws from `random.Nyangine`, a nyangine-compatible generator `std/random` keeps for this
-      alone, set with `with context.random`, and compares maps as sets of entries. From P1b on, each phase gate ports
-      one real nyangine file as a probe and compares it with its C twin for 100 seeds, Plan.
+      bit; the oracle refuses to compare against a build that lacks the flag. A ported module becomes part of `std` or
+      of the engine, which ships with `nya` beside `std`, by the cut in PROJECT_SPEC, The standard library. The oracle
+      pins one C nyangine commit per module, the one it was ported from, recorded beside the module in `engine/oracle/`
+      and built in a worktree, so a later C change never turns a ported module red; a re-pin is a dated change that
+      re-runs the module. Outputs compare as typed values and state hashes over bit patterns, never as formatted text: a
+      test whose only output is text prints integers and the bits of floats on both sides. The oracle compares per file,
+      not per module, so ports run in parallel, each file against its C twin. `std`'s generator is ChaCha8Rand and its
+      maps iterate in insertion order, R-226, while the C nyangine has its own generator and map order, so an oracle run
+      draws from `random.Nyangine`, a nyangine-compatible generator `std/random` keeps for this alone, set with `with
+      context.random`, and compares maps as sets of entries. From P1b on, each phase gate ports one real nyangine file
+      as a probe and compares it with its C twin for 100 seeds, Plan.
 - [ ] **R-196** The port has no preprocessor and no build script beside `build.nl`. The ported engine builds through its
       metaprogram `build.nl`, run by `nya build`, R-008; nyangine's `./build` and `nyangine-build` stay with the C
       nyangine in its own repository. Every job of nyangine's `pp` and of its build's code generators becomes compile
@@ -5660,7 +5766,7 @@ simulated one with `with`, and the whole program runs from a seed.
 // The build grants effects per module; the simulation core is granted nothing, so it is pure.
 const main := fn(builder: *mut build.Builder) {
     build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
-    build.grant(builder, "src/main.nl", .{ "std/file", "std/window" });
+    build.grant(builder, "src/main.nl", .{ "std/file", "c/sdl" });
     build.grant(builder, "src/simulation", .{});
 };
 
@@ -5676,30 +5782,35 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
 
 - [ ] **R-130** A library check, `std/check`, not the language: effects reach the system only through the platform
       modules of `std`, a list the toolchain fixes: `std/file` (`context.files`), `std/net` (`context.network`),
-      `std/clock`, `std/entropy`, `std/thread` (`context.threads`), `std/process` (`context.processes`), `std/window`,
-      `std/audio` and `std/terminal` (`context.input` and `context.output`), `std/terminal` carrying standard input,
-      output and error whether or not they are a terminal, so a module that calls `io.print_line`, `io.error_line` or
-      `io.input()` reaches it through `std/io` and is granted it, `std/gpu`, `std/jit`, R-182, `std/mmio`, R-181, and
-      `std/web`, the DOM and page storage on `wasm64-web`, R-285. `std/os/*` is reachable only from them. A grant names
-      only these and C libraries, each as `"c/<library>"`, `build.grant(builder, "src/db", .{ "c/sqlcipher" })`, the
-      effect of a program's own `@c_import`s of that library, R-057. The platform modules are the only `std` modules
-      that reach `@c_import`, `asm` or an intrinsic with an effect, R-247. A grant covers the modules under its path,
-      the longest path winning. A pure module, one granted no platform module, that calls an effect table of the
-      context, R-224, or reaches a platform module through its imports, R-248, is a compile error. So is a module that
-      reaches an `@c_import` of a library its grant does not name as `"c/<library>"`, R-057, a pure module among them,
-      and a module that calls the effect table of a platform module its grant does not name, `context.clock.now()` in a
-      module granted only `std/file`: each table belongs to the platform module this list pairs it with, `context.files`
-      to `std/file`, `context.network` to `std/net`, `context.clock` to `std/clock`, `context.entropy` to `std/entropy`,
+      `std/clock`, `std/entropy`, `std/thread` (`context.threads`), `std/process` (`context.processes`), `std/terminal`
+      (`context.input` and `context.output`), carrying standard input, output and error whether or not they are a
+      terminal, so a module that calls `io.print_line`, `io.error_line` or `io.input()` reaches it through `std/io` and
+      is granted it, `std/jit`, R-182, `std/mmio`, R-181, and `std/web`, the DOM and page storage on `wasm64-web`,
+      R-285. The engine, which ships beside `std`, adds its window, sound and GPU device modules to the list in P12;
+      `std/gpu`, the shader compiler of R-090 to R-096, has no effect and needs no grant. `std/os/*` is reachable only
+      from them. A grant names only these and C libraries, each as `"c/<library>"`, `build.grant(builder, "src/db", .{
+      "c/sqlcipher" })`, the effect of a program's own `@c_import`s of that library, R-057, and of its calls into a
+      shipped one, R-403, `"c/sdl"` for `scope "sdl"`. The platform modules are the only `std` modules that reach
+      `@c_import`, `asm` or an intrinsic with an effect, R-247, but for a `std` module that only computes through a
+      shipped library, `std/crypto` over `monocypher` and `tomcrypt`, which needs no grant and asks none of its callers;
+      the shipped bindings are no `std` modules. A grant covers the modules under its path, the longest path winning. A
+      pure module, one granted no platform module, that calls an effect table of the context, R-224, or reaches a
+      platform module through its imports, R-248, is a compile error. So is a module that reaches an `@c_import` of a
+      library its grant does not name as `"c/<library>"`, R-057, a pure module among them, and a module that calls the
+      effect table of a platform module its grant does not name, `context.clock.now()` in a module granted only
+      `std/file`: each table belongs to the platform module this list pairs it with, `context.files` to `std/file`,
+      `context.network` to `std/net`, `context.clock` to `std/clock`, `context.entropy` to `std/entropy`,
       `context.threads` to `std/thread`, `context.processes` to `std/process`, and `context.input` and `context.output`
-      to any of `std/window`, `std/audio` and `std/terminal`. "The core never touches the disk" is an import rule. That
-      it needs nothing more is the acceptance test of R-246, R-247 and R-248. A module granted nothing,
-      `build.grant(builder, "src/simulation", .{})`, is pure, and so is a module no grant covers: least authority by
-      default, with a warning naming the closest grant. The earlier glyphs Design's `build.module_mark_pure` is dropped,
-      an empty grant being the one form. A grant error's primary span is the offending expression from its first byte:
-      an import a grant does not allow, `std/os/*` from a module that is not a platform module among them, at its
-      `scope` word; a call of an effect table, `context.clock.now()`, at the call; a grant naming what no grant may name
-      at its string literal; and a call of an `@c_import` function whose library the module's grant lacks at that call,
-      the `build.nl` grant a secondary span, with a certain fix adding the library to it, R-057, R-141.
+      to `std/terminal`, and to the engine's window and sound modules beside it. "The core never touches the disk" is an
+      import rule. That it needs nothing more is the acceptance test of R-246, R-247 and R-248. A module granted
+      nothing, `build.grant(builder, "src/simulation", .{})`, is pure, and so is a module no grant covers: least
+      authority by default, with a warning naming the closest grant. The earlier glyphs Design's
+      `build.module_mark_pure` is dropped, an empty grant being the one form. A grant error's primary span is the
+      offending expression from its first byte: an import a grant does not allow, `std/os/*` from a module that is not a
+      platform module among them, at its `scope` word; a call of an effect table, `context.clock.now()`, at the call; a
+      grant naming what no grant may name at its string literal; and a call of an `@c_import` function whose library the
+      module's grant lacks at that call, the `build.nl` grant a secondary span, with a certain fix adding the library to
+      it, R-057, R-141.
 
 - [ ] ~~**R-131** `build.nl` substitutes one module for another with the same exports.~~ Replaced by R-224: the real and
       the simulated platform are two effect tables in the context, swapped by `with`.
@@ -5711,13 +5822,13 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       names them.
 - [ ] **R-224** Libraries, `std/context` and `std/sim`, not the language: a program is a function from its inputs to its
       outputs, and every effect is a call through the effect tables in the context: `context.files`, `context.network`,
-      `context.clock`, `context.entropy`, `context.input`, `context.output` (window, audio, terminal),
-      `context.threads`, `context.processes` (child processes, signals, exit), and `context.environment`, read only.
-      Every `std/file` call, writes included, crosses `context.files`: `file.read_all(path, memory)` reads a file in one
-      call and returns `Result(Slice(*u8), file.Error)`, `file.write(path, bytes)`, `bytes` a `Slice(*u8)` or a `String`
-      as `File.write` takes, returns `Result(void, file.Error)` and is atomic by default, writing a temporary file in
-      the same directory and renaming it over `path`, the temporary's name unobservable, a path is a UTF-8 `String`
-      `file.Directory.open(path)` returns `Result(file.Directory, file.Error)` and its `entries()` yields one
+      `context.clock`, `context.entropy`, `context.input`, `context.output` (the terminal, and the engine's window and
+      audio), `context.threads`, `context.processes` (child processes, signals, exit), and `context.environment`, read
+      only. Every `std/file` call, writes included, crosses `context.files`: `file.read_all(path, memory)` reads a file
+      in one call and returns `Result(Slice(*u8), file.Error)`, `file.write(path, bytes)`, `bytes` a `Slice(*u8)` or a
+      `String` as `File.write` takes, returns `Result(void, file.Error)` and is atomic by default, writing a temporary
+      file in the same directory and renaming it over `path`, the temporary's name unobservable, a path is a UTF-8
+      `String` `file.Directory.open(path)` returns `Result(file.Directory, file.Error)` and its `entries()` yields one
       `Result(String, file.NotUtf8)` per entry, so a directory entry that is not UTF-8 is an error item, `file.NotUtf8`,
       holding its `bytes`, and every file error is a variant of `file.Error`, `union { not_found: file.NotFound; failed:
       file.Failure; }`, each payload a struct of the `path`, the `operation` and the system's code, `file.NotFound`
@@ -6376,17 +6487,17 @@ const counters_start := fn() {
       outside the crash handler, in the reverse order; `process.exit(code: u8) -> noreturn` runs no `defer` of any
       frame, R-056, and inside the `@crash_handler`, R-121, it ends the process at once, running no `#program.Shutdown`
       function. Shutdown is never the place for durability: Android kills a process without warning, a web page closes
-      without an exit and `none` may never exit, so `std/app` delivers the platform's lifecycle, pause, stop, low memory
-      and page hidden, as events the program handles. Shutdown starts by checking that every `thread.start` thread was
-      joined; a live one is reported as a leak, R-318, and shutdown continues. `std` registers no `atexit` handler, and
-      nya's shutdown runs before the C library's. A crash runs neither, and hot reload does not rerun a startup
-      function, which `nya watch` says, R-018. Each test run gets a fresh process state as the test harness defines it,
-      so a test that reaches a `c/<library>` grant runs in its own process unless the library is simulated, since C
-      globals survive between tests. That it needs nothing more is the acceptance test of R-175 and R-248. A leaked
-      thread is one standard error line, `leak: thread <name> not joined`, then its stack, the exit status unchanged; a
-      changed startup function under `nya watch` is one standard error line,
-      `watch: startup function <symbol> changed, not rerun; restart to apply`, the stable symbol of R-025, and a `watch`
-      event under `-format json`.
+      without an exit and `none` may never exit, so the engine's `app` delivers the platform's lifecycle, pause, stop,
+      low memory and page hidden, as events the program handles. Shutdown starts by checking that every `thread.start`
+      thread was joined; a live one is reported as a leak, R-318, and shutdown continues. `std` registers no `atexit`
+      handler, and nya's shutdown runs before the C library's. A crash runs neither, and hot reload does not rerun a
+      startup function, which `nya watch` says, R-018. Each test run gets a fresh process state as the test harness
+      defines it, so a test that reaches a `c/<library>` grant runs in its own process unless the library is simulated,
+      since C globals survive between tests. That it needs nothing more is the acceptance test of R-175 and R-248. A
+      leaked thread is one standard error line, `leak: thread <name> not joined`, then its stack, the exit status
+      unchanged; a changed startup function under `nya watch` is one standard error line, `watch: startup function
+      <symbol> changed, not rerun; restart to apply`, the stable symbol of R-025, and a `watch` event under `-format
+      json`.
 
 ## Shaders
 
@@ -6415,8 +6526,8 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
 
 - [ ] **R-090** A function marked `@shader(.vertex)`, `@shader(.fragment)` or `@shader(.compute)` is an
       entry point, and it and everything it calls compile to SPIR-V through a second backend over the same typed
-      program. A shader requests `DenormPreserve` and signed-zero and NaN preservation wherever the device's float
-      controls offer them. Its GPU run equals its CPU run bitwise for `+`, `-`, `*`, `/`, `sqrt` and `std/math`
+      program. A shader requests no float controls, `DenormPreserve` among them, since the device SDL's GPU API creates
+      enables none, R-406. Its GPU run equals its CPU run bitwise for `+`, `-`, `*`, `/`, `sqrt` and `std/math`
       compiled into the shader on a device that preserves denormals, and within a ULP bound stated per operation
       elsewhere, the bounds of the Vulkan specification's "Precision and Operation of SPIR-V Instructions", which
       COMPILER_SPEC, The SPIR-V backend, lists per operation, so a conforming device never fails it, the result reported
@@ -6438,38 +6549,62 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       path, unless the entry states `requires gpu.int64` on the line after its signature and the program builds no
       `wasm64-web` target, R-285. `defer`, `?` and labelled `break` are allowed and lower by region, R-090. A shader
       never sees `context`: a read or write of it in code an entry reaches is a violation, an error at the entry naming
-      the call path. A trap in a shader writes its kind, site and failing lane into a GPU error buffer, and `std/gpu`
-      reads it after the submission and raises the trap on the CPU with the shader's site, R-121. The error stands at
-      the entry's declared name, each step of the path to the refused construct a secondary span at its call, and a note
-      lists the path, `entry -> helper -> construct`.
+      the call path. A trap in a compute shader writes its kind, site and failing lane into a GPU error buffer, which
+      the program's device code binds and reads after the submission, and the engine's device module from P12 on,
+      raising the trap on the CPU with the shader's site, R-121. That buffer is the last read-write storage buffer of an
+      entry that can trap and counts in R-096's counts, its entry in `bindings` of kind `.trap`, so seven of SDL's eight
+      are left to the entry. A vertex or fragment shader has none, since SDL's GPU API lets only compute write a storage
+      buffer. A violation's error stands at the entry's declared name, each step of the path to the refused construct a
+      secondary span at its call, and a note lists the path, `entry -> helper -> construct`. A trap in a vertex or
+      fragment shader ends that invocation without a report: the vertex stands outside the clip volume, the fragment is
+      discarded, and the entry's CPU run, R-095, is where the trap is seen with its site. A missing triangle or pixel is
+      the only sign on the GPU.
+      Proposed: `gpu.trap_read(entry, bytes: Slice(*u8)) -> ?gpu.Trap` decodes the buffer's bytes on the CPU into the
+      trap's `kind`, `site` and `lane`, `.none` when no lane trapped, so a program that drives SDL itself reports it.
 - [ ] **R-092** `std/gpu` is the one library whose marks the compiler owns, since the SPIR-V backend reads them:
-      `@gpu.position`, `@gpu.uniform(n)`, `@gpu.storage(n)`, `@gpu.target(n)`, `@gpu.workgroup(n)`, `@gpu.invocation`
-      and `@gpu.layout`, listed with the compiler's marks of R-073. They resolve as names do, so they keep their meaning
-      through any import of `std/gpu`, `const graphics := scope "std/gpu";` and `@graphics.layout(.std140)`. Buffer
-      layout is the mark `@gpu.layout(.std140)` or `.std430`, one of the `@gpu` marks: a struct marked with it has that
-      layout on the CPU too, each field's offset and the size and alignment computed by the rules through
-      `meta.struct_make`, R-252, a scalar after an `f32x3` packed into its tail as the GPU packs it, unlike the CPU
-      layout of R-045, so host code and shader share one declaration. A field's offset reads as
+      `@gpu.position`, `@gpu.uniform(n)`, `@gpu.storage(n)`, `@gpu.sampler(n)`, `@gpu.texture(n)`, `@gpu.target(n)`,
+      `@gpu.workgroup(n)`, `@gpu.invocation` and `@gpu.layout`, listed with the compiler's marks of R-073. They resolve
+      as names do, so they keep their meaning through any import of `std/gpu`, `const graphics := scope "std/gpu";` and
+      `@graphics.layout(.std140)`. Buffer layout is the mark `@gpu.layout(.std140)` or `.std430`, one of the `@gpu`
+      marks: a struct marked with it has that layout on the CPU too, each field's offset and the size and alignment
+      computed by the rules through `meta.struct_make`, R-252, a scalar after an `f32x3` packed into its tail as the GPU
+      packs it, unlike the CPU layout of R-045, so host code and shader share one declaration. A field's offset reads as
       `meta.type_info(T).fields[i].offset`, a `u64` in bytes, beside its `name` and `type`, R-225. A struct-typed field
       of a struct marked `@gpu.layout(x)` must itself be marked `@gpu.layout(x)`, an error at the field otherwise, so no
-      type has two layouts.
+      type has two layouts. In a compute entry a `@gpu.storage(n)` of `Slice(*T)` is read-only and one of `Slice(*mut
+      T)` read-write; in a vertex or fragment entry the second is an error at the parameter, R-406.
+      The `n` of `@gpu.uniform`, `@gpu.storage`, `@gpu.sampler` and `@gpu.texture` is the slot SDL's bind calls take,
+      counted from 0 per stage and kind, read-only and read-write resources of compute counting apart, and a gap or a
+      repeat is an error at the parameter, so `@gpu.uniform(0)` and `@gpu.storage(0)` stand in one entry.
+      `@gpu.sampler(n) albedo: gpu.Texture2D(f32x4)` is a sampled texture with its sampler, as SDL binds the pair, and
+      `@gpu.texture(n)` a storage texture, read-only or, as `*mut gpu.Texture2D(f32x4)` in a compute entry, read-write.
+      Proposed: a read-write texture states its texel format in the mark, `@gpu.texture(0, .rgba16_float)`, named as
+      SDL's `SDL_GPUTextureFormat` names it, since SPIR-V must declare it and SDL enables no access without one; a
+      read-only one is bound as a sampled image and needs none.
 - [ ] **R-093** `gpu.spirv(entry)` is a compile time function returning the entry's SPIR-V as `Slice(*u8)`, its 32-bit
       words in little-endian byte order, the order of every v1 target, so the slice starts with the magic number's bytes
       `0x03 0x02 0x23 0x07`, so a program embeds its shaders as constants with no build step.
       `gpu.pipeline(.{ vertex, fragment })` checks at compile time that the vertex entry's output is the fragment
       entry's input, field by field, as `examples/overview.nl` uses it. A mismatch between the stages `gpu.pipeline`
       joins stands at the call's first byte, the vertex output field and the fragment input field secondary spans.
+      Its result holds what SDL's graphics pipeline needs and the types already say: `vertex_attributes`, each `.{
+      location, format, offset }` in field order, the format named as SDL's `SDL_GPUVertexElementFormat` names it and
+      the offset the CPU layout's; `vertex_pitch`, the struct's size; and `color_target_count`, from the fragment
+      output's `@gpu.target(n)`. A vertex field of a type SDL has no format for, an `f64` or a matrix, is an error at
+      the field. The program states the rest, which no type holds: the targets' texture formats, blending, depth,
+      rasterizer, primitive type, and a split into several buffers, an instance rate or a normalized integer.
 - [ ] **R-094** SPIR-V is the only shader format nya generates. `gpu.hlsl(entry)` and `gpu.dxil(entry)` translate it at
       compile time through SDL_shadercross, which is linked into `nya`, `gpu.hlsl` and `gpu.wgsl` returning the source
       as a `String`, R-107, and `gpu.dxil` the bytes as a `Slice(*u8)` as `gpu.spirv` does, and `gpu.wgsl(entry)`
       translates it to WGSL for WebGPU on `wasm64-web` through `naga`, a crate linked into `nya`, R-285. Each
       translation runs at compile time in every build, whatever its target, R-197. The SPIR-V `nya` writes is a fixed
-      subset chosen to pass naga and SPIRV-Cross: the Vulkan 1.1 memory model, the `Shader` capability, logical
-      addressing, no `PhysicalStorageBuffer64`, column-major matrices only; a capability enters it only with a test in
-      `spirv-val`, naga and SPIRV-Cross. `nya` does not ship DXC: `gpu.dxil(entry)` works only where DXC is installed
-      and fails elsewhere with an error at the call naming it, `nya` exiting 3 as for a missing runner, R-337; the
-      simulated platform has no DXC. On Windows `std/gpu` defaults to Vulkan, and Direct3D 12 is the
-      program's choice, which then needs DXC on the build host.
+      subset chosen to pass SDL's GPU API, naga and SPIRV-Cross: SPIR-V 1.0 as Vulkan 1.0 takes it, the version of the
+      device SDL creates, with no extension, the `GLSL450` memory model, the `Shader` capability, with `Int64` and
+      `Float64` only under `requires gpu.int64`, logical addressing, no `PhysicalStorageBuffer64`, column-major matrices
+      only; a capability enters it only with a test in `spirv-val`, naga and SPIRV-Cross. `nya` does not ship DXC:
+      `gpu.dxil(entry)` works only where DXC is installed and fails elsewhere with an error at the call naming it, `nya`
+      exiting 3 as for a missing runner, R-337; the simulated platform has no DXC. SDL takes the SPIR-V on Windows
+      through Vulkan, and Direct3D 12 is the program's choice, which then needs DXC on the build host.
 - [ ] **R-095** A shader function also runs on the CPU and at compile time, where GPU builtins come from arguments, so a
       shader is unit tested deterministically. Shader code is outside R-042, since GPUs may flush denormals and round
       transcendental functions loosely: its GPU run is compared with its CPU run as R-090 states, bit for bit only where
@@ -6485,10 +6620,27 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
 - [ ] **R-096** `gpu.shader_info(entry)` returns the entry's resource counts and bindings at compile
       time, the values SDL_GPU's shader create info needs, from nya's own typed program. Its result holds `stage`,
       `entry_name`, `sampler_count`, `storage_texture_count`, `storage_buffer_count` and `uniform_buffer_count`, each
-      count a `u32`, and `bindings`, a slice of `.{ kind, index }`, one to one with `SDL_GPUShaderCreateInfo`.
-- [ ] **R-097** A changed shader hot reloads too. `std/gpu` hands the program the new SPIR-V and
-      translations, and the program recreates the pipeline that uses it; a pipeline that fails validation keeps the old
-      one running and prints the diagnostic.
+      count a `u32`, and `bindings`, a slice of `.{ kind, index }`, one to one with `SDL_GPUShaderCreateInfo`, which
+      SDL has for vertex and fragment shaders alone. For a compute entry it holds what
+      `SDL_GPUComputePipelineCreateInfo` needs: the storage counts split into read-only and read-write ones, and the
+      three thread counts of `@gpu.workgroup`.
+      It is one result type for every stage, `storage_texture_count` and `storage_buffer_count` counting the read-only
+      ones, joined by `readwrite_storage_texture_count`, `readwrite_storage_buffer_count` and `workgroup: u32[3]`, which
+      are `0` outside compute.
+- [ ] **R-097** A changed shader hot reloads too. The constants `gpu.spirv(entry)`, its translations and
+      `gpu.shader_info(entry)` gave are patched as any constant is, R-018, so the program reads the new bytes at its
+      next safe point and recreates the pipeline that uses them, keeping the old one where SDL refuses the new. From P12
+      the engine does this for it and prints the diagnostic.
+- [ ] **R-406** Every shader `nya` emits, but one stating `requires gpu.int64`, R-091, which needs those features named
+      in SDL's Vulkan options, is one SDL's GPU API takes as it stands, so a program passes `gpu.spirv(entry)` and
+      `gpu.shader_info(entry)` to `SDL_CreateGPUShader` or `SDL_CreateGPUComputePipeline` of the shipped `sdl`, R-403,
+      and writes no descriptor set, binding or register. The backend gives each resource the set and binding SDL fixes
+      for its stage and kind, COMPILER_SPEC, The SPIR-V backend, a mark's `n` counting on from the kinds before it. More
+      resources of a kind than SDL has slots for, per stage 16 sampled textures, 8 storage textures, 8 storage buffers
+      and 4 uniform buffers, and in compute 8 read-write textures and 8 read-write buffers, 7 where the entry can trap,
+      R-091, is an error at the first parameter too many, and so is a uniform struct over the 4 096 bytes SDL binds. The
+      test, P10: over the shipped SDL on a software Vulkan device in debug mode, every example shader and pipeline is
+      created, then drawn or dispatched, and what it writes equals its CPU run as R-090 states.
 
 ## Every kind of program
 
@@ -6638,12 +6790,12 @@ const monsters: Slice(*MonsterKind) = .{
       R-172. A column read through an outer join is `?T`, and a relation readable only after a query loaded it is a type
       the library builds. `std/db` is that library; that it needs nothing more is the acceptance test of R-070,
       R-170 to R-172 and R-195.
-- [ ] **R-176** A library, `std/ui`, not the language: a user interface is written once as immediate
-      mode calls, and a presenter, a compile time table, R-083, puts it on a GPU window, a terminal, or server rendered
-      HTML. A program that picks a presenter per window at run time does so with a `switch` over the instantiations;
-      there is no presenter value. A widget's id is its label and its `meta.caller()` location, R-063, so ids stay
-      stable across frames and hot reloads without a hand written key. That it needs nothing more is the acceptance test
-      of R-063 and R-083.
+- [ ] **R-176** A library, the engine's `ui`, not the language: a user interface is written once as immediate mode
+      calls, and a presenter, a compile time table, R-083, puts it on a GPU window, a terminal, or server rendered HTML.
+      A program that picks a presenter per window at run time does so with a `switch` over the instantiations; there is
+      no presenter value. A widget's id is its label and its `meta.caller()` location, R-063, so ids stay stable across
+      frames and hot reloads without a hand written key. That it needs nothing more is the acceptance test of R-063 and
+      R-083.
 - [ ] **R-177** A library, `std/serde`, not the language: it reads and writes any type through reflection, R-072, R-225:
       JSON on the web wire, and `.nc` for configuration and data files. An `.nc` file is nya data: it holds only `const`
       declarations whose values are literals, each stating its type, `const window_width: u32 = 800;`, with `//`
@@ -6713,9 +6865,9 @@ Everything still undecided. Deciding one moves it into Decisions, in `PROJECT_SP
 - The shader builtins beyond the `@gpu` marks of R-092, R-095, and what `build.target` means inside a shader.
   Options: builtins fixed by SPIR-V's builtins, `build.target` the CPU target's; or a GPU target of its own inside a
   shader, naming the stage and the format.
-- The context tables of `std/gpu` and `std/jit`, R-224; `std/mmio` has none since 2026-12-20, R-181. Options: one
-  table each, `context.gpu` and `context.jit`, simulated like the others; or folding them into `context.output` and
-  `context.processes`.
+- The context tables of the engine's GPU device, P12, and `std/jit`, R-224; `std/mmio` has none since 2026-12-20, R-181.
+  Options: one table each, `context.gpu` and `context.jit`, simulated like the others; or folding them into
+  `context.output` and `context.processes`.
 - How `std`'s own non-platform modules such as `std/log` and `std/hot` reach effects, R-265; their control socket is
   settled, R-353. Options: they join R-130's platform modules; they write only through the tables of the platform
   modules they import; or each takes a grant of its own.
