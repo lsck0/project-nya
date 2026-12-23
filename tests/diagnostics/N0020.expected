@@ -1,0 +1,7 @@
+error[N0020]: `Point` has no field `y`
+ --> /project/tests/diagnostics/N0020.nl:8:18
+  |
+8 |     return point.y;
+  |                  ^ no such field
+
+check: errors 1

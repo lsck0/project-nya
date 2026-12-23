@@ -1,0 +1,7 @@
+error[N0016]: this function returns `u32` and its body ends without `return`
+ --> /project/tests/diagnostics/N0016.nl:5:1
+  |
+5 | };
+  | ^ ends without returning
+
+check: errors 1

@@ -216,6 +216,12 @@ impl<'syntax> View<'syntax> {
         Span::new(FileId(0), range.start, range.end)
     }
 
+    /// The span of the node's last token, a block's closing `}`.
+    fn last_token_span(&self, node: NodeIndex) -> Span {
+        let range = self.tree.tokens.range(self.tree.last_token(node));
+        Span::new(FileId(0), range.start, range.end)
+    }
+
     /// The byte where the node starts in the copy.
     fn start(&self, node: NodeIndex) -> u32 {
         self.tree.byte_range(node).start
@@ -624,7 +630,7 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
             checker.name_bind(text, index as u32);
         }
     }
-    checker.function_block_check(block, literal);
+    checker.function_block_check(block);
     checker.body
 }
 
@@ -724,7 +730,7 @@ impl BodyChecker<'_> {
             && string.is_some()
             && found.as_named(self.db) == string
         {
-            message.push_str("; only a string literal passes as `*u8`, R-106");
+            message.push_str("; only a string literal passes as `*u8`");
         }
         let span = self.view.span(node);
         self.error(Code::TypeMismatch, message, span, "of another type");

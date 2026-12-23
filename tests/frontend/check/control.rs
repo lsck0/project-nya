@@ -38,7 +38,8 @@ fn a_body_whose_end_is_reached_is_one_error() {
         let source = format!("scope main;\n\nconst f := fn(value: u8) -> u8 {{\n{body}}};\n");
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!(code, 1, "{diagnostics:?}");
-        assert_eq!(codes_and_lines(&diagnostics), [("N0016".to_owned(), 3)], "at the function: {body}");
+        let brace = 4 + body.lines().count() as u64;
+        assert_eq!(codes_and_lines(&diagnostics), [("N0016".to_owned(), brace)], "at the closing brace: {body}");
     }
 }
 

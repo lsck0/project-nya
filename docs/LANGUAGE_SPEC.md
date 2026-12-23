@@ -1727,9 +1727,11 @@ const main: fn() -> Result(void, error.Error);
       `block` and `enum`, and `std/core`'s `if`, `else`, `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`,
       `with`, `tail`, `true` and `false`, R-270; a word after `limit`, as `iterations` and `calls`, is a word of that
       form, never reserved. `limit` itself is reserved everywhere, so it names no declaration, parameter, field or
-      label, and stands elsewhere only after a `.`, R-257. No `struct`, `union` or `enum` in source writes a member
-      named by a reserved word, `std`'s included: a type that has one, `meta.TrapKind` with its `limit`, is supplied by
-      the compiler, R-401, unless it is an intrinsic whose declaration writes no member, R-247. Numbers lex by R-262.
+      label, and stands elsewhere only after a `.`, R-257; one that neither a word of a clause nor a bound follows,
+      `return count limit;`, or that a statement goes on with on its line, `const x := 1 limit;`, is an error at that
+      word, which offers no `;`. No `struct`, `union` or `enum` in source writes a member named by a reserved word,
+      `std`'s included: a type that has one, `meta.TrapKind` with its `limit`, is supplied by the compiler, R-401,
+      unless it is an intrinsic whose declaration writes no member, R-247. Numbers lex by R-262.
 
 ## Functions
 
@@ -2434,7 +2436,7 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       spellings, other bases among them, are prefixed literals, R-195, `base36"ZZ"`, and a complex number is written
       with `std/math`'s constant, `3 + 4 * math.i`. Its primary span starts at that first wrong byte, a decimal's
       leading `0` at that `0`; a hex float without its `p`, `0x1.8`, has no wrong byte and stands at the literal's first
-      byte, a certain fix inserting `p0` at its end.
+      byte, a certain fix inserting `p0` at its end, and a prefix without digits, `0x`, stands there too.
 - [ ] **R-100** `'c'` is a character constant of one Unicode scalar value or one escape, untyped like an integer
       literal. Its escapes are R-106's and `\x00` to `\x7F`, so `'\u{1F600}'` and `'\x7F'` are characters, and `'ab'` is
       a compile error, never C's `int`. A character literal is an integer literal of its scalar value for typing, R-310,
@@ -5415,22 +5417,25 @@ help: a function with a similar name exists
       `COMPILER_SPEC.md`, and as a `diagnostic` event under `-format json`, R-336. Every span there carries its byte
       range, its lines and columns with their ends, and the source text it covers. A name, field, variant, overload or
       import that does not resolve lists every candidate in scope of the right kind, closest first, capped at 32 with
-      the count beyond, its types printed in source syntax with their scope path, ready to paste. `source` says who
-      wrote the message: `compiler`, `std`, `project` or the package path of the compile time code that emitted it,
-      R-175, R-246; a diagnostic from a vendored package renders with that path in front,
-      `[github.com/someone/engine] ...`, and its message is capped at 1 KiB, so a reader, person or agent, sees whose
-      text it is. `nya explain N0142` prints the long explanation as Markdown with an example, and `nya explain +list`
-      every code with its one-line summary. Lines and columns count from 1, columns in bytes. An overload candidate is
-      listed as `<scope path>.<name>: fn(<parameter>: <type>, ...) -> <result>`, `main.origin: fn() -> main.Transform`,
-      a core scalar bare, in the message, a note or a label.
+      the count beyond, its types printed in source syntax with their scope path, ready to paste. No text of a
+      diagnostic names a requirement id. `source` says who wrote the message: `compiler`, `std`, `project` or the
+      package path of the compile time code that emitted it, R-175, R-246; a diagnostic from a vendored package renders
+      with that path in front, `[github.com/someone/engine] ...`, and its message is capped at 1 KiB, so a reader,
+      person or agent, sees whose text it is. `nya explain N0142` prints the long explanation as Markdown with an
+      example, and `nya explain +list` every code with its one-line summary. Lines and columns count from 1, columns in
+      bytes. An overload candidate is listed as `<scope path>.<name>: fn(<parameter>: <type>, ...) -> <result>`,
+      `main.origin: fn() -> main.Transform`, a core scalar bare, in the message, a note or a label.
 - [ ] **R-141** Help carries edits of two applicabilities: `certain`, which `nya fix` applies and the editor offers
       first, and `suggested`, shown and never applied by `nya fix`. Edits are `certain` where the fix is certain: a
       misspelt name gets the closest name in scope or the import that provides it, a missing `;`, `mut`, case or field
       gets the text to insert. The primary span of a missing `;` is the empty span at the byte after the last token of
-      its statement or declaration, where its certain fix inserts it, the scope line's `N0001` excepted, R-145. A type
-      mismatch offers its fix as code: a missing shape attachment as its signature, an unimported `@implicit` with its
-      import, R-279, the copying call for a container that does not convert, and `T.{ ... }` for an untyped literal,
-      R-102. The language server offers them as code actions and `nya fix` applies them.
+      its statement or declaration, where its fix inserts it, the scope line's `N0001` excepted, R-145. That fix is
+      certain where the next token is on a later line, is `}` or is the file's end, and suggested where the statement
+      goes on on the same line, `const x := 1 const y := 2;`, since an operator or a comma may be missing there instead;
+      a `limit` it goes on with is R-122's error. A type mismatch offers its fix as code: a missing shape attachment as
+      its signature, an unimported `@implicit` with its import, R-279, the copying call for a container that does not
+      convert, and `T.{ ... }` for an untyped literal, R-102. The language server offers them as code actions and `nya
+      fix` applies them.
 - [ ] **R-142** One cause gives one diagnostic. Parsing and checking recover and report every independent error in one
       run, and a value whose type failed is silent downstream instead of cascading.
 - [ ] **R-143** Errors point at the code the reader wrote. An error's primary span starts at the first byte of the token

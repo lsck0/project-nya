@@ -8,28 +8,49 @@ use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::{self, Integer, NumberProblem, Scalar, StringProblem};
 use crate::syntax::{Fixity, NodeIndex, NodeKind};
 
-/// A number's problem as its diagnostic writes it. A literal past 128 bits is out of the range of every integer type, so
-/// with its place's integer type, `target`, known it names that type's range, R-310.
-pub(super) fn number_problem_text(
-    problem: &NumberProblem,
-    literal: &str,
+/// A number's problem as its diagnostic writes it: the message, where it stands and its label. A malformed one stands at
+/// its first wrong byte and names it, R-262. A literal past 128 bits is out of the range of every integer type, so with
+/// its place's integer type, `target`, known it names that type's range, R-310.
+pub(super) fn number_problem_describe(
+    problem: NumberProblem,
+    view: &View<'_>,
+    number: NodeIndex,
+    negative: bool,
     target: Option<Type>,
-) -> (String, &'static str) {
-    let scalar = target.and_then(Type::as_scalar).filter(|scalar| scalar.is_integer());
-    let bounds = scalar.and_then(|scalar| {
-        lang::integer_literal(scalar, Integer::negative(u128::MAX)).err().map(|error| (scalar, error))
-    });
-    if let (NumberProblem::TooWide, Some((scalar, lang::LiteralError::OutOfRange { minimum, maximum }))) =
-        (problem, bounds)
-    {
-        return (format!("`{literal}` is out of the range of `{scalar}`, {minimum} to {maximum}"), "out of range");
-    }
+) -> (String, Span, &'static str) {
+    let span = view.token_span(number);
+    let literal = view.token_text(number);
     match problem {
         NumberProblem::Malformed(offset) => {
-            (format!("this number is no integer literal of R-262: byte {offset} is wrong"), "malformed")
+            let wrong = view.token_bytes(number)[offset as usize];
+            let base = match lang::integer_radix(view.token_bytes(number)) {
+                2 => "binary",
+                8 => "octal",
+                16 => "hexadecimal",
+                _ => "decimal",
+            };
+            let message = match wrong {
+                b'_' => "`_` stands only between two digits".to_owned(),
+                b'0' => "a decimal literal starts with no `0`; `0o` starts an octal one".to_owned(),
+                _ => format!("`{}` is no {base} digit", char::from(wrong)),
+            };
+            let start = span.start + offset;
+            (message, Span::new(span.file, start, start + 1), "the first wrong byte")
         }
-        NumberProblem::TooWide => ("this integer passes 128 bits, which no integer type holds".to_owned(), "too wide"),
-        NumberProblem::Float => ("this number is a float".to_owned(), "a float"),
+        NumberProblem::DigitsMissing => (format!("`{literal}` has no digits after its prefix"), span, "no digits"),
+        NumberProblem::TooWide => {
+            let scalar = target.and_then(Type::as_scalar).filter(|scalar| scalar.is_integer());
+            let bounds = scalar.and_then(|scalar| {
+                lang::integer_literal(scalar, Integer::negative(u128::MAX)).err().map(|error| (scalar, error))
+            });
+            if let Some((scalar, lang::LiteralError::OutOfRange { minimum, maximum })) = bounds {
+                let sign = if negative { "-" } else { "" };
+                let message = format!("`{sign}{literal}` is out of the range of `{scalar}`, {minimum} to {maximum}");
+                return (message, span, "out of range");
+            }
+            ("this integer passes 128 bits, which no integer type holds".to_owned(), span, "too wide")
+        }
+        NumberProblem::Float => ("this number is a float".to_owned(), span, "a float"),
     }
 }
 
@@ -140,12 +161,12 @@ impl BodyChecker<'_> {
                     StringProblem::UnknownEscape(offset, length) => (
                         offset,
                         length,
-                        "no escape of R-106: `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`",
+                        "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`",
                     ),
                     StringProblem::InvalidScalar(offset, length) => {
                         (offset, length, "`\\u{...}` takes a Unicode scalar value")
                     }
-                    StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8, R-106"),
+                    StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8"),
                 };
                 let at = Span::new(FileId(0), span.start + offset, span.start + offset + length);
                 self.error(Code::LiteralInvalid, message.to_owned(), at, "here");
@@ -177,16 +198,13 @@ impl BodyChecker<'_> {
     /// An integer literal into the type its place wants, `s32` where it wants none, R-261, through the scalar's
     /// literal hook, R-310.
     pub(super) fn integer_check(&mut self, number: NodeIndex, negative: bool, expected: Option<Type>) -> u32 {
-        let span = self.view.token_span(number);
         let magnitude = match lang::integer_parse(self.view.token_bytes(number)) {
             Ok(value) => value.magnitude,
             // A float literal without a place's type defaults to `f64`, R-261, with the floats' operators at P3.
             Err(NumberProblem::Float) => harness::not_supported(if expected.is_some() { "P1a" } else { "P3" }),
             Err(problem) => {
                 // Only a place's own type has a range to name; with none, no candidate or default decided one.
-                let target = expected;
-                let literal = format!("{}{}", if negative { "-" } else { "" }, self.view.token_text(number));
-                let (message, label) = number_problem_text(&problem, &literal, target);
+                let (message, span, label) = number_problem_describe(problem, &self.view, number, negative, expected);
                 self.error(Code::LiteralInvalid, message, span, label);
                 return self.error_expression();
             }
@@ -311,12 +329,12 @@ impl BodyChecker<'_> {
                 let message = match integers {
                     _ if source == target => format!(
                         "no conversion `{0}.(_)` takes `{0}`: the value is one already, and `T.(x)` calls a declared \
-                         `T.(_)`, R-044",
+                         `T.(_)`",
                         self.name(target)
                     ),
                     Some((from, to)) => format!(
                         "`{to}.(_)` takes the integer types that widen into `{to}`, and `{from}` does not; \
-                         a narrowing or sign-changing conversion is a `std/convert` call, R-031"
+                         a narrowing or sign-changing conversion is a `std/convert` call"
                     ),
                     None => format!("no conversion `{}.(_)` takes `{}`", self.name(target), self.name(source)),
                 };
@@ -388,7 +406,7 @@ impl BodyChecker<'_> {
             }
             Associativity::None => {
                 let message = format!(
-                    "`{symbol}` does not chain: its precedence group is `associativity = .none`, R-269; parenthesize \
+                    "`{symbol}` does not chain: its precedence group is `associativity = .none`; parenthesize \
                      one pair"
                 );
                 self.error(Code::ChainInvalid, message, self.view.token_span(operators[1]), "a second operator");

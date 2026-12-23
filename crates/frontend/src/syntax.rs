@@ -1601,21 +1601,39 @@ impl Parser<'_> {
         }
     }
 
-    /// A statement's `;`; when it is missing, the diagnostic's fix inserts it after the statement, and a statement
-    /// that goes on on the same line is skipped to its end.
+    /// A statement's `;`; when it is missing, the diagnostic stands at the empty span after the statement, where its fix
+    /// inserts it, R-141. The fix is certain where the line, the block or the file ends there; a statement that goes on
+    /// on the same line may lack an operator or a comma instead, so its fix is suggested and it is skipped to its end.
+    /// A `limit` it goes on with starts no statement, so no `;` before it helps: the error is the reserved word, R-122.
     fn semicolon_expect(&mut self) {
         if self.eat(TokenKind::Semicolon) {
             return;
         }
-        if self.expected("`;`") {
+        let goes_on = !self.newline_before(0) && !matches!(self.peek(), TokenKind::Eof | TokenKind::BraceClose);
+        if goes_on && self.peek() == TokenKind::Limit {
+            self.limit_misplaced();
+        } else if self.expected("`;`") {
+            let applicability = if goes_on { Applicability::Suggested } else { Applicability::Certain };
             let end = self.tree.tokens.range(TokenIndex(self.previous())).end;
-            if let Some(diagnostic) = self.tree.diagnostics.pop() {
-                let edit = diagnostic.with_edit(Applicability::Suggested, Span::new(self.file, end, end), ";");
-                self.tree.diagnostics.push(edit);
+            let after = Span::new(self.file, end, end);
+            if let Some(mut diagnostic) = self.tree.diagnostics.pop() {
+                diagnostic.labels.iter_mut().for_each(|label| label.span = after);
+                self.tree.diagnostics.push(diagnostic.with_edit(applicability, after, ";"));
             }
         }
-        if !self.newline_before(0) && !matches!(self.peek(), TokenKind::Eof | TokenKind::BraceClose) {
+        if goes_on {
             self.recovery_pending = true;
+        }
+    }
+
+    /// Reports the `limit` here, which stands as a name or opens no clause, as the reserved word it is, R-122.
+    fn limit_misplaced(&mut self) {
+        if self.report_begins() {
+            let range = self.tree.tokens.range(TokenIndex(self.token(0)));
+            let message = "`limit` is a reserved word, here neither a name nor the start of a clause";
+            let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
+                .with_primary(Span::new(self.file, range.start, range.end), "a reserved word");
+            self.tree.diagnostics.push(diagnostic);
         }
     }
 
@@ -2173,8 +2191,12 @@ impl Parser<'_> {
     }
 
     /// `limit depth N and calls N`, `limit iterations N` or `limit none`, R-067: entries joined by `and`, each a word
-    /// before its bound, or a name alone.
+    /// before its bound, or a name alone. A `limit` that neither an entry
+    /// nor a bound follows, `return count limit;`, is misplaced; `limit 8` is a clause that lacks its word.
     fn limit(&mut self) -> u32 {
+        if !self.operand_starts(1, BINDING) {
+            self.limit_misplaced();
+        }
         // `count < limit { }` is one error, reported at the `limit` that stands where an operand should.
         let misplaced = self.position == self.diagnosed_at;
         let first = self.advance();

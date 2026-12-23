@@ -117,6 +117,37 @@ fn r145_runner_reads_every_golden() {
     assert!(differences.is_empty(), "goldens differ:\n{}", differences.join("\n"));
 }
 
+/// The codes a rendering reports, in order, each from an `error[N0001]: ` or `warning[N0001]: ` line.
+fn codes_rendered(rendered: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(rendered)
+        .lines()
+        .filter_map(|line| line.strip_prefix("error[").or_else(|| line.strip_prefix("warning[")))
+        .filter_map(|rest| rest.split_once("]: "))
+        .map(|(code, _)| code.to_owned())
+        .collect()
+}
+
+/// A golden is one mistake and reports the code it is named after, once and alone, R-145, R-380, so a blessed
+/// `.expected` never holds a read error or a missing prelude in its place: held for every golden with the toolchain's
+/// `std/` and its `.read_fails`. The half without them is for goldens that reach no prelude item and have no
+/// `.read_fails`, which every golden so far is; the first other one waits for the question on `golden_render` in
+/// `TODO.md`. Rendered here rather than read, so a run that blesses fails too.
+#[test]
+fn goldens_report_their_own_code_alone_with_and_without_std() {
+    for source_path in golden_sources() {
+        let source = RealFileSystem::new().read(&source_path).expect("the golden source reads");
+        let code = source_path.file_stem().expect("a golden has a name").to_string_lossy().into_owned();
+        let bare = golden_render(&source_path, &source);
+        let (with_std, _) = golden_check(&source_path, &source, "human");
+        for rendered in [&bare, &with_std] {
+            let text = String::from_utf8_lossy(rendered);
+            assert_eq!(codes_rendered(rendered), [code.as_str()], "{}:\n{text}", source_path.display());
+            assert!(!text.contains("R-"), "{} names a requirement id, R-140:\n{text}", source_path.display());
+        }
+        assert_eq!(String::from_utf8_lossy(&bare), String::from_utf8_lossy(&with_std), "{}", source_path.display());
+    }
+}
+
 #[test]
 fn r145_every_code_has_golden() {
     let files = RealFileSystem::new();

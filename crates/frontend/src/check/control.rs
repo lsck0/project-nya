@@ -8,11 +8,11 @@ use crate::syntax::{NodeIndex, NodeKind};
 impl BodyChecker<'_> {
     /// The function's block, the last of the body's, which ends in `return` or an expression of `noreturn` unless the
     /// function returns `void`, R-050.
-    pub(super) fn function_block_check(&mut self, block: NodeIndex, literal: NodeIndex) {
+    pub(super) fn function_block_check(&mut self, block: NodeIndex) {
         // The parameters are names of the function's own block, R-210.
         let (_, ends) = self.block_statements(block, 0);
         if !ends && Some(self.result) != self.void() && !self.result.is_error() {
-            let span = self.view.token_span(literal);
+            let span = self.view.last_token_span(block);
             let message = format!(
                 "this function returns `{}` and its body ends without `return`",
                 type_name(self.db, self.result)

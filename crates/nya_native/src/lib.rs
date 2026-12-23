@@ -226,7 +226,7 @@ mod llvm {
                 "riscv64" => Ok(Self::Riscv64),
                 "wasm64" => Ok(Self::Wasm64),
                 _ => Err(NativeError::new(format!(
-                    "target {triple}: an architecture outside R-012's x86_64, aarch64, riscv64 and wasm64"
+                    "target {triple}: an architecture outside x86_64, aarch64, riscv64 and wasm64"
                 ))),
             }
         }
@@ -984,7 +984,7 @@ mod llvm {
             let target = TargetOptions { triple: "mips64-unknown-linux-gnu".to_owned() };
             let error = object_emit("facade_test", &target, EmitOptions::default(), |_| Ok(())).expect_err("refused");
             assert!(error.message.contains("mips64-unknown-linux-gnu"), "{error}");
-            assert!(error.message.contains("R-012"), "{error}");
+            assert!(error.message.contains("outside x86_64, aarch64, riscv64 and wasm64"), "{error}");
         }
 
         #[test]

@@ -1,7 +1,7 @@
 //! Signatures: the marks, types, fields and constants a declaration's signature copy states, R-401, R-247, R-057, and
 //! `declaration_signature`'s body.
 
-use super::integers::number_problem_text;
+use super::integers::number_problem_describe;
 use super::names::{Found, member_find, name_find};
 use super::{
     C_LIBRARY, Db, Type, TypeKey, View, declaration_kind, file_at, file_is_std, layout, marks, prelude, prelude_broken,
@@ -330,7 +330,7 @@ impl SignatureReader<'_> {
         let is_type = implementation != Implementation::Body;
         if let Some(body) = self.view.slot(function, 5).filter(|_| is_type) {
             let span = self.view.token_span(body);
-            let message = "a function type takes no body, R-050".to_owned();
+            let message = "a function type takes no body".to_owned();
             self.error(Code::UnexpectedToken, message, span, "a body");
         }
         for slot in [0, 3, 4] {
@@ -471,7 +471,7 @@ impl SignatureReader<'_> {
                 "intrinsic" => {
                     read.implementation_mark = Some(mark.node);
                     if !std {
-                        let message = "only `std` declares intrinsics, R-247".to_owned();
+                        let message = "only `std` declares intrinsics".to_owned();
                         self.error(Code::MarkInvalid, message, span, "outside `std/`");
                         continue;
                     }
@@ -526,7 +526,7 @@ impl SignatureReader<'_> {
                     if library != C_LIBRARY {
                         let message = format!(
                             "a single file links the platform's C library alone, `{C_LIBRARY}`; `{library}` is a \
-                             library a `build.nl` links, R-057"
+                             library a `build.nl` links"
                         );
                         self.error(Code::MarkInvalid, message, span, "another library");
                         continue;
@@ -603,7 +603,7 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
                 let mark = marks.implementation_mark.unwrap_or(node);
                 let span = reader.view.token_span(mark);
                 let message = "a function with a body is neither `@c_import` nor `@intrinsic`, which name what runs \
-                               in its place, R-057, R-247"
+                               in its place"
                     .to_owned();
                 reader.error(Code::MarkInvalid, message, span, "beside a body");
             }
@@ -656,9 +656,9 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
                 Ok(value) => reader.integer_constant_read(value, declared, number),
                 Err(NumberProblem::Float) => harness::not_supported("P1a"),
                 Err(problem) => {
-                    let literal = reader.view.token_text(number).to_owned();
-                    let (message, label) = number_problem_text(&problem, &literal, declared);
-                    reader.error(Code::LiteralInvalid, message, reader.view.token_span(number), label);
+                    let (message, span, label) =
+                        number_problem_describe(problem, &reader.view, number, false, declared);
+                    reader.error(Code::LiteralInvalid, message, span, label);
                     SignatureKind::Error
                 }
             }
@@ -714,7 +714,7 @@ impl SignatureReader<'_> {
                 let source = function.parameters[0];
                 if !self.owns(owner) && !self.owns(source) {
                     let message = format!(
-                        "only the scope declaring `{}` or `{}` declares a conversion between them, R-044",
+                        "only the scope declaring `{}` or `{}` declares a conversion between them",
                         type_name(self.db, owner),
                         type_name(self.db, source)
                     );
@@ -790,7 +790,7 @@ impl SignatureReader<'_> {
             matches!(&kind, SignatureKind::Operator(operator) if name_text(self.db, operator.operator).is_empty());
         if conversion && intrinsic.operation == Operation::Convert && !intrinsic.operand.widens_to(intrinsic.target) {
             let message = format!(
-                "`{}.(_)` takes the integer types that widen into it, R-031, and `{}` does not; a narrowing or \
+                "`{}.(_)` takes the integer types that widen into it, and `{}` does not; a narrowing or \
                  sign-changing `convert` is a `std/convert` function",
                 intrinsic.target, intrinsic.operand
             );

@@ -1,0 +1,7 @@
+error[N0019]: a function without a body is `@c_import` or `@intrinsic`
+ --> /project/tests/diagnostics/N0019.nl:3:7
+  |
+3 | const first: fn(count: u32) -> u32;
+  |       ^^^^^ no body
+
+check: errors 1

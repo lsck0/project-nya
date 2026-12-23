@@ -44,7 +44,7 @@ the `lex` wrapper and `cargo xtask fuzz-smoke` on the devenv's fuzzing nightly (
 `names_pick` dropped with the sample mode); the reducer, `crates/fuzz/src/reduce.rs`; week 4's `std/core.nl`,
 `std/io.nl` and `std/meta.nl`; week 4's backend, `crates/backend` and `crates/nya_native`, its `nya_native/build.rs`
 reading LLVM only from the devenv's prefix. `cargo xtask ci fast` and `cargo xtask ci full` print `ci: PASS`; 10 listed
-gate tests stay `ci: open`: `r044`, `r057`, `r106_string_literal_*` and both `r401_*` wait for `check.rs`, the three
+gate tests stayed `ci: open`: `r044`, `r057`, `r106_string_literal_*` and both `r401_*` waited for `check.rs`, the three
 `r106_hello_*` and `r106_literal_*` for `nya build` and `nya run`, `r145` for `N0001`'s golden, `r378_checklist_*` for
 the `parse`, `load` and `check` rows and `-compiler_dump codegen`.
 
@@ -130,9 +130,11 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
   `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
   change.
-- `tests/diagnostics/` goldens: `N0001` can land now, `r145_runner_reads_every_golden` is open only for want of it;
-  `N0003` to `N0007` with week 3's runner; `N0002`'s by P2, R-145, the runner rendering on a fault-free
-  platform, so it needs a way to fail a read.
+- `tests/diagnostics/` goldens still to write, by P2, R-145: `N0002`, `N0014`, `N0018`, `N0021` to `N0026`. `N0014` and
+  `N0022` need the prelude and wait for `golden_render`'s question below, as does `N0002`, whose `.read_fails` names the
+  absolute path the loader reads, `/project/tests/diagnostics/N0002.nl`. `N0018` waits for P2's overload choice, R-186:
+  today the checker gives it only at a use of two equal conversions or operators, which R-186 makes an error at the
+  second declaration instead. `N0021` waits for its own question below.
 - R-004 ticks once `fuzz::model::first_light_case` lands, the one thing its 10k-seed gate test waits for; R-262 once the
   checker's literal rules do.
 - `-completions` for bash, zsh and nushell from the command table, COMPILER_SPEC, Dependencies.
@@ -605,9 +607,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   check`. Options: (a) leave the clause to the unit tests until P2's diagnostics bring the first note; (b) name a P1a
   diagnostic with a note now, the cycle error of R-198 noting each step. Recommended: (b), the cycle's steps being
   what a reader needs and the first diagnostic able to carry them.
-- Where R-050's missing-return error points. P1a's gate asserts one diagnostic within the function's lines, since no
-  requirement fixes the span. Options: (a) the function's closing `}`; (b) the return type, the closing `}` a
-  secondary span; (c) unpinned. Recommended: (b), the type being the promise the body breaks.
 - Whether one C symbol may be imported twice under two nya types. P1a's gate programs import C's `write` once each,
   so no test depends on it. Options: (a) a compile error naming both imports unless their types are equal; (b) allowed,
   each import its own declaration. Recommended: (a), since C itself gives a symbol one type.
@@ -640,13 +639,25 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   R-246, so P2's gate cannot test that clause through `nya check`. Options: (a) R-140 (rest but `nya explain`'s texts
   and `source` other than `compiler`) at P2, the clause at P5; (b) keep it at P2 tested on the renderer alone, which
   passes today. Recommended: (a).
-- The frozen P0 gate `tests/diagnostics.rs::r145_runner_reads_every_golden` renders each golden through
-  `golden_render` on a bare simulated platform, no `std/` and no `NYA_STD`, so once a golden needs the prelude, every
-  code past N0002, it renders a missing-prelude error and fails. P2's gate leaves it as frozen and checks every golden
-  through its own runner, `r145_every_golden_renders_its_expected_with_std`, on a platform holding `std/` with the
-  `.read_fails` of N0002 honoured. Options: (a) the designer approves `golden_render` placing `std/` and honouring
-  `.read_fails`, the gate's body and hash unchanged; (b) retire the P0 runner by a dated decision once P2's passes; (c)
-  keep both, the P0 one failing from the first prelude code. Recommended: (a).
+- The frozen P0 gate `tests/diagnostics.rs::r145_runner_reads_every_golden` renders each golden through `golden_render`
+  on a bare simulated platform, no `std/` and no `NYA_STD`, so a golden that needs the prelude, `N0014` or `N0022`,
+  renders a missing-prelude error and fails; the 17 goldens that landed need none. P2's gate leaves it as frozen and
+  checks every golden through its own runner, `r145_every_golden_renders_its_expected_with_std`, on a platform holding
+  `std/` with the `.read_fails` of N0002 honoured. Options: (a) the designer approves `golden_render` placing `std/` and
+  honouring `.read_fails`, the gate's body and hash unchanged; (b) retire the P0 runner by a dated decision once P2's
+  passes; (c) keep both, the P0 one failing from the first prelude code. Recommended: (a).
+- R-309's mutation suite and a missing `;` before a statement on the same line. `tests/diagnostics.rs` counts a deleted
+  `;` as passing only with a certain fix, while R-141 has that fix suggested where the statement goes on on the same
+  line, so deleting the first `;` of `fn() { f(); g(); }` counts against the 90% budget. Not measured, how many of the
+  corpus's `;` stand so. Options: (a) the suite's `fix_certain` holds for a `;` alone whose next token is on a later
+  line, is `}` or is the file's end, rehashed; (b) the fix is certain everywhere, and `nya fix` may join `a b` into two
+  statements where an operator was missing. Recommended: (a).
+- `N0021`'s golden. The code, a root without `main`, is reported by `nya build` and `nya run` alone, while every runner
+  of `tests/diagnostics.rs` runs `nya check`, so the frozen P2 gate `r145_every_code_has_golden` can never see its
+  `.expected` rendered. Options: (a) a golden names its command beside it, `<code>.command` holding `build`, read by the
+  three runners as `.read_fails` is, `check` without one; (b) `N0021` leaves the table for an error line without a code,
+  as a failed link is one; (c) `nya check` reports a root without `main`, which would make a library's file an error.
+  Recommended: (a).
 - R-381 counts `function_code` where nothing lowers. R-381, its Live invariants line and P2's exit criterion ("10k
   LSP session seeds ... every body edit executes `body_check` and `function_code` once each") count a body edit's
   `function_code` in the language server's sessions, but COMPILER_SPEC, Pipeline and data structures, has the
@@ -1403,3 +1414,12 @@ lex, intern, parse, format, load, check and generate schedule tests assert that 
 outside a session draws no fault; a job spawned outside every session records into none; the virtual clock moves on 1 us
 a job; counter totals rise in time order; a stalled watchdog reports no hang, nor one past the last call;
 `-compiler_threads` takes at most 255; PROJECT_SPEC, Decisions.
+2026-12-23: `SimulatedFileSystem` resolves a relative path against `SIMULATED_CURRENT_DIRECTORY` in every call, `..`
+folded lexically, which `golden_document_cases_of_the_phase_pass` waited for, and `tests/diagnostics/` holds its first
+17 goldens, `N0001`, `N0003` to `N0013`, `N0015` to `N0017`, `N0019` and `N0020`, each rendering the same with and
+without `std/`, which `goldens_report_their_own_code_alone_with_and_without_std` holds. P0's
+`r145_runner_reads_every_golden` passes. Three spans moved to where the specs put them: a missing `;` to the empty span
+its fix fills, R-141, certain where the line, the block or the file ends there and suggested where the statement goes on
+on the same line, an import that does not load to its path literal and a missing return to the closing `}`, both R-143.
+A malformed integer stands at its first wrong byte and names it, R-262, a misplaced `limit` is an error at that word,
+R-122, and no message, help text among them, names a requirement id, R-140.

@@ -1,0 +1,7 @@
+error[N0009]: expected `u16`, found `u32`
+ --> /project/tests/diagnostics/N0009.nl:4:12
+  |
+4 |     return count;
+  |            ^^^^^ of another type
+
+check: errors 1

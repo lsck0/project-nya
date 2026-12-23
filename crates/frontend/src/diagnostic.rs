@@ -139,7 +139,7 @@ pub enum Code {
     MissingScopeLine = 1,
     /// A source file that exists and cannot be read, carrying the OS error, R-380.
     ReadFailed = 2,
-    /// A token the grammar does not take where it stands, a missing `;` with its suggested insert among them, R-027.
+    /// A token the grammar does not take where it stands, a missing `;` with its insert among them, R-027, R-141.
     UnexpectedToken = 3,
     /// Nesting past `syntax::NESTING_MAX`, once per file, COMPILER_SPEC, Pipeline and data structures.
     NestingTooDeep = 4,

@@ -50,7 +50,7 @@ impl BodyChecker<'_> {
                 Callees::Functions(functions)
             }
             Found::Scalar(_) => {
-                let message = format!("`{name}` is a type; a conversion is written `{name}.(value)`, R-044");
+                let message = format!("`{name}` is a type; a conversion is written `{name}.(value)`");
                 self.error(Code::KindWrong, message, span, "called here");
                 Callees::Silent
             }

@@ -3,6 +3,7 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Read, Write};
 use std::ops::Bound;
@@ -127,7 +128,7 @@ pub trait FileSystem: Send + Sync {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
     /// Writes the whole file, creating its parent directories.
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
-    /// The directory's entries, sorted by path.
+    /// The directory's entries, each joined onto `path` as given, sorted by path.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
     fn exists(&self, path: &Path) -> bool;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
@@ -710,7 +711,8 @@ struct SimulatedFiles {
 /// An in-memory `BTreeMap` of files; a read inside a trace session, the compiler's run, is a fault point and draws
 /// slow reads, `EIO`, short reads and missing files from the seed, while a read outside one, a test inspecting what
 /// the run wrote, draws nothing and so leaves every later fault as it was. Directories are implicit: a path is a
-/// directory while a file lies below it.
+/// directory while a file lies below it. Every file is held by its absolute path, a relative one resolved against
+/// `SIMULATED_CURRENT_DIRECTORY`.
 pub struct SimulatedFileSystem {
     state: Mutex<SimulatedFiles>,
     faults: Faults,
@@ -767,12 +769,39 @@ fn error_not_found(path: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("{}: no such file or directory", path.display()))
 }
 
+/// `path` as the simulated files hold it: a relative path below the simulated current directory, as the OS resolves
+/// one, each `..` folded with the segment before it, the root its own parent, and the empty path naming nothing. The
+/// fold is lexical, as the simulated files hold no symbolic link, so the folded segment need not exist and may be
+/// a file.
+fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
+    if path.as_os_str().is_empty() {
+        return Err(error_not_found(path));
+    }
+    let absolute = match path.is_absolute() {
+        true => Cow::Borrowed(path),
+        false => Cow::Owned(Path::new(SIMULATED_CURRENT_DIRECTORY).join(path)),
+    };
+    if !absolute.components().any(|component| component == Component::ParentDir) {
+        return Ok(absolute);
+    }
+    let mut folded = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                folded.pop();
+            }
+            _ => folded.push(component),
+        }
+    }
+    Ok(Cow::Owned(folded))
+}
+
 impl FileSystem for SimulatedFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
         if !crate::trace::session_is_active() {
-            return state.files.get(path).cloned().ok_or_else(|| error_not_found(path));
+            return state.files.get(path_resolve(path)?.as_ref()).cloned().ok_or_else(|| error_not_found(path));
         }
         // Each fault draws at every rate, 0 too, so the rates leave the sequence of draws as it is.
         let faults = self.faults;
@@ -786,7 +815,7 @@ impl FileSystem for SimulatedFileSystem {
             self.clock.advance(state.random.below(READ_SLOW_NS_MAX + 1));
         }
         let short = state.random.happens(faults.read_short_per_mille);
-        let Some(bytes) = state.files.get(path) else { return Err(error_not_found(path)) };
+        let Some(bytes) = state.files.get(path_resolve(path)?.as_ref()) else { return Err(error_not_found(path)) };
         if short && !bytes.is_empty() {
             return Err(error_short_read(path, state.random.below(bytes.len() as u64), bytes.len()));
         }
@@ -799,33 +828,36 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let resolved = path_resolve(path)?;
         let mut state = lock(&self.state);
-        file_place_check(&state.files, path)?;
-        state.files.insert(path.to_path_buf(), bytes.to_vec());
+        file_place_check(&state.files, &resolved)?;
+        state.files.insert(resolved.into_owned(), bytes.to_vec());
         Ok(())
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (from_resolved, to_resolved) = (path_resolve(from)?, path_resolve(to)?);
         let mut state = lock(&self.state);
-        if !state.files.contains_key(from) {
+        if !state.files.contains_key(from_resolved.as_ref()) {
             return Err(error_not_found(from));
         }
-        if from != to {
-            file_place_check(&state.files, to)?;
-            let bytes = state.files.remove(from).ok_or_else(|| error_not_found(from))?;
-            state.files.insert(to.to_path_buf(), bytes);
+        if from_resolved != to_resolved {
+            file_place_check(&state.files, &to_resolved)?;
+            let bytes = state.files.remove(from_resolved.as_ref()).ok_or_else(|| error_not_found(from))?;
+            state.files.insert(to_resolved.into_owned(), bytes);
         }
         Ok(())
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        let resolved = path_resolve(path)?;
         let state = lock(&self.state);
-        if state.files.contains_key(path) {
+        if state.files.contains_key(resolved.as_ref()) {
             return Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{}: not a directory", path.display())));
         }
         let mut entries: Vec<PathBuf> = Vec::new();
-        for file in files_after(&state.files, path) {
-            let Ok(relative) = file.strip_prefix(path) else { break };
+        for file in files_after(&state.files, &resolved) {
+            let Ok(relative) = file.strip_prefix(&resolved) else { break };
             if let Some(first) = relative.components().next() {
                 let entry = path.join(first);
                 if entries.last() != Some(&entry) {
@@ -840,12 +872,14 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn exists(&self, path: &Path) -> bool {
+        let Ok(resolved) = path_resolve(path) else { return false };
         let state = lock(&self.state);
-        state.files.contains_key(path) || directory_holds_files(&state.files, path)
+        state.files.contains_key(resolved.as_ref()) || directory_holds_files(&state.files, &resolved)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
-        lock(&self.state).files.remove(path).map(|_| ()).ok_or_else(|| error_not_found(path))
+        let resolved = path_resolve(path)?;
+        lock(&self.state).files.remove(resolved.as_ref()).map(|_| ()).ok_or_else(|| error_not_found(path))
     }
 }
 

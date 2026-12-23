@@ -1,0 +1,14 @@
+error[N0001]: missing scope line
+ --> /project/tests/diagnostics/N0001.nl:1:1
+  |
+1 | const x := 1;
+  | ^^^^^ `scope N0001;` comes before this
+  |
+  = note: every file's first line that is not a comment states its scope, named as the file
+help: insert the scope line
+  |
+1 + scope N0001;
+2 + 
+  |
+
+check: errors 1

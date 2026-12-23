@@ -1,0 +1,7 @@
+error[N0017]: `u32` is a type, used as a value
+ --> /project/tests/diagnostics/N0017.nl:4:12
+  |
+4 |     return u32;
+  |            ^^^ a value goes here
+
+check: errors 1

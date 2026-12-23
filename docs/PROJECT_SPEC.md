@@ -971,8 +971,9 @@ full`. The items of a week land in the order listed; no item needs anything of a
 - `crates/harness/src/sim.rs`: `Seed`, xoshiro256** seeded through splitmix64 and held to its reference vectors, the
   `FileSystem`, `Clock`, `Environment`, `Console` and `Entropy` traits with a real and a simulated implementation,
   `RealFileSystem` the one way any code touches files; the simulated file system, a `BTreeMap`, injects slow reads,
-  `EIO`, short reads and missing files by seed. `Processes`, `LocalSocket` and `GitRemote` join with their first
-  user. `Platform`, `Platform::real()` and `Platform::simulated(seed, faults)`, Source layout.
+  `EIO`, short reads and missing files by seed, and resolves a relative path against the simulated current directory,
+  `..` folded lexically since no simulated file is a symbolic link. `Processes`, `LocalSocket` and `GitRemote` join
+  with their first user. `Platform`, `Platform::real()` and `Platform::simulated(seed, faults)`, Source layout.
 - `crates/harness/src/jobs.rs`: the `Executor` trait, `ThreadExecutor` on the persistent pool over `crossbeam-deque`
   and the seeded `SimulatedExecutor`, Parallelism; the lexer's simulation test runs under it.
 - `crates/harness/src/trace.rs`: per-thread rings of 32-byte events, size held by a `const` assert, a probe macro that
@@ -6208,3 +6209,19 @@ confirmed it. Requirement ids point to where the rule lives now.
   `tests/frontend/syntax.rs`, stands outside every frozen function's tokens, and the golden cases that call it keep
   their outcomes. Rejected: a field name exempt from the reserved words at its declaration (one word would then be
   reserved in some places only).
+- 2026-12-23, simulated paths and the first goldens, decided by the agent under the principles of R-145, R-380 and
+  COMPILER_SPEC's simulated platform: `SimulatedFileSystem` holds every file by its absolute path and resolves a
+  relative one against the simulated current directory, folding `..` lexically: the OS resolves it the same way where no
+  symbolic link stands and the folded directory exists; `read_dir` joins its entries onto the path as given and the
+  empty path names nothing, both as `RealFileSystem`, one test holding the two alike. A golden of `tests/diagnostics/`
+  reports the code it is named after, once and alone, beside `std/` and with its `.read_fails` honoured, held at each
+  run, a blessing one too. One that reaches no prelude item and has no `.read_fails` renders the same without `std/`;
+  how P0's runner renders the others waits for the designer, `TODO.md`, Questions. A missing `;` has a certain fix only
+  where the next token is on a later line, is `}` or is the file's end: where the statement goes on on the same line an
+  operator or a comma may be missing instead, so the edit is suggested, R-141. A `limit` there starts no statement, so
+  no `;` repairs it: the error is the reserved word, at that word and without an edit, R-122, and so is a `limit` that
+  neither a word of a clause nor a bound follows, `return count limit;`. A malformed number stands at its first wrong
+  byte and names it, R-262, a prefix without digits, `0x`, at the literal's first byte as a hex float without its `p`
+  does. No diagnostic's text names a requirement id, R-140: the reader has the message, not the spec. Rejected:
+  `read_dir` returning absolute paths for a relative directory (the real one does not), and reading the blessed files
+  for the check (a wrong blessing passes until the next run).

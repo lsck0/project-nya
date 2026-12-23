@@ -7,9 +7,9 @@ use std::sync::Arc;
 use harness::log::Level;
 use harness::sim::{
     Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random,
-    RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full,
-    ci_gate, directory_copy, directory_files, files_remove, seeded_run, seeds_pick, splitmix64_next,
-    wall_time_clause_runs,
+    RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy, directory_files, files_remove, seeded_run,
+    seeds_pick, splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -200,6 +200,60 @@ fn file_systems_rename_onto_a_target_and_refuse_what_cannot_move() {
         assert!(files.rename(&from, &to.join("below")).is_err(), "a file is no directory");
         assert_eq!(files.read(&from).ok(), Some(b"a".to_vec()), "a refused rename keeps its source");
         files.remove_file(&from).expect("the source is removed");
+    }
+}
+
+/// A relative path names the file below the current directory in every call, on the simulated and the real file system
+/// alike: what one spelling writes, moves or removes the other sees, one through `..` too, `read_dir` joins its entries
+/// onto the path as given, and the empty path names nothing.
+#[test]
+fn file_systems_resolve_a_relative_path_against_the_current_directory() {
+    let directory = Path::new("target/harness_relative");
+    let real = RealFileSystem::new();
+    files_remove(&real, directory).expect("the last run's files are removed");
+    let checkout = Platform::real().environment.current_directory().expect("the current directory reads");
+    let simulated = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    let current = PathBuf::from(SIMULATED_CURRENT_DIRECTORY);
+    for (files, current) in [(&real as &dyn FileSystem, checkout), (&simulated, current)] {
+        let absolute_directory = current.join(directory);
+        let name = current.file_name().expect("the current directory has a name");
+        let through_parent = Path::new("..").join(name).join(directory);
+        let (absolute, parent) = (absolute_directory.as_path(), through_parent.as_path());
+        for (near, far) in [(directory, absolute), (absolute, directory), (parent, absolute), (directory, parent)] {
+            files.write(&near.join("a.nl"), b"a").expect("the file writes");
+            files.write(&near.join("sub/b.nl"), b"b").expect("the nested file writes");
+            assert_eq!(files.read(&far.join("a.nl")).ok(), Some(b"a".to_vec()), "{}", far.display());
+            assert!(files.exists(&far.join("a.nl")) && files.exists(&far.join("sub")), "{}", far.display());
+            assert_eq!(files.read_dir(far).ok(), Some(vec![far.join("a.nl"), far.join("sub")]));
+            assert!(files.write(&far.join("sub"), b"").is_err(), "a directory is no file");
+            assert!(files.write(&far.join("a.nl/below"), b"").is_err(), "a file is no directory");
+            files.rename(&near.join("a.nl"), &far.join("a.nl")).expect("a rename onto itself keeps the file");
+            files.rename(&near.join("a.nl"), &far.join("c.nl")).expect("the file moves");
+            assert_eq!(files.read(&near.join("c.nl")).ok(), Some(b"a".to_vec()));
+            assert!(!files.exists(&far.join("a.nl")), "the source is gone under both paths");
+            files.remove_file(&far.join("c.nl")).expect("the file is removed");
+            files.remove_file(&far.join("sub/b.nl")).expect("the nested file is removed");
+            assert!(!files.exists(&near.join("c.nl")) && !files.exists(&near.join("sub/b.nl")));
+        }
+        files.write(&directory.join("a.nl"), b"a").expect("the file writes");
+        let entries = files.read_dir(Path::new(".")).expect("the current directory lists");
+        assert!(entries.contains(&PathBuf::from("./target")), "{entries:?}");
+        let above_root = Path::new("/../..").join(absolute_directory.strip_prefix("/").expect("an absolute path"));
+        assert_eq!(files.read(&above_root.join("a.nl")).ok(), Some(b"a".to_vec()), "the root is its own parent");
+        let empty = Path::new("");
+        assert!(!files.exists(empty), "the empty path names nothing");
+        let refusals = [
+            files.read(empty).map(|_| ()),
+            files.write(empty, b""),
+            files.read_dir(empty).map(|_| ()),
+            files.rename(&directory.join("a.nl"), empty),
+            files.rename(empty, &directory.join("a.nl")),
+            files.remove_file(empty),
+        ];
+        for refusal in refusals {
+            assert_eq!(refusal.map_err(|error| error.kind()), Err(io::ErrorKind::NotFound));
+        }
+        files.remove_file(&directory.join("a.nl")).expect("a refused rename keeps its source");
     }
 }
 

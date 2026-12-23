@@ -91,7 +91,7 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<PathBuf, ImportProb
     Ok(base.with_file_name(format!("{last}.{SOURCE_EXTENSION}")))
 }
 
-/// The one diagnostic of an import that names no file, at the import.
+/// The one diagnostic of an import that names no file, at its path literal, R-143.
 fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Diagnostic {
     let span = Span::new(FileId(0), import.span[0], import.span[1]);
     match problem {

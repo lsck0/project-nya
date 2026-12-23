@@ -1,0 +1,12 @@
+error[N0003]: expected `;`, found `const`
+ --> /project/tests/diagnostics/N0003.nl:3:13
+  |
+3 | const x := 1
+  |             ^ expected `;`
+help: apply this edit
+  |
+3 | const x := 1;
+  |             ~
+  |
+
+check: errors 1

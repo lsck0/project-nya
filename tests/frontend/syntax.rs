@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use frontend::diagnostic::{Applicability, Code, FileId};
+use frontend::diagnostic::{Applicability, Code, FileId, Span};
 use frontend::format::print;
 use frontend::syntax::{NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, lex, parse, scope_line_missing};
 use harness::sim::Seed;
@@ -281,6 +281,37 @@ fn r262_malformed_number_is_an_error_at_its_first_wrong_byte() {
             message.contains(&format!("`{byte}`")),
             "the error on {literal} names its wrong byte `{byte}`: {message}"
         );
+    }
+}
+
+/// The integer literals of R-262 alone, in a constant and, one negated, in a body: each error starts at the first wrong
+/// byte, one byte long, and names it; a prefix without digits has none and stands at the whole literal.
+#[test]
+fn malformed_integer_stands_at_its_first_wrong_byte() {
+    let platform = platform_with_std(Seed(0));
+    let cases = [
+        ("0b12", 3, 1, "`2` is no binary digit"),
+        ("0o78", 3, 1, "`8` is no octal digit"),
+        ("0xFG", 3, 1, "`G` is no hexadecimal digit"),
+        ("12km", 2, 1, "`k` is no decimal digit"),
+        ("1__0", 1, 1, "`_` stands only between two digits"),
+        ("1_km", 1, 1, "`_` stands only between two digits"),
+        ("0km", 1, 1, "`k` is no decimal digit"),
+        ("0755", 0, 1, "a decimal literal starts with no `0`; `0o` starts an octal one"),
+        ("0x", 0, 2, "`0x` has no digits after its prefix"),
+    ];
+    for (literal, offset, length, message) in cases {
+        for declaration in ["const value: s32 = ", "const f := fn() { let value: s32 = -"] {
+            let end = if declaration.contains('{') { "; };" } else { ";" };
+            let source = format!("scope main;\n\n{declaration}{literal}{end}\n");
+            let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+            assert_eq!((code, diagnostics.len()), (1, 1), "{source}: {diagnostics:?}");
+            let span = primary_span(&diagnostics[0]);
+            let column = declaration.len() as u64 + 1 + offset;
+            let place = ["line", "column", "end_line", "end_column"].map(|field| span[field].as_u64());
+            assert_eq!(place, [Some(3), Some(column), Some(3), Some(column + length)], "{source}");
+            assert_eq!(diagnostics[0]["message"], message, "{source}");
+        }
     }
 }
 
@@ -1087,8 +1118,68 @@ fn parse_keeps_the_next_line_after_a_missing_semicolon() {
     let tree = parse(source, FileId(0), "main");
     let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
     assert_eq!(codes, [Code::UnexpectedToken]);
+    let after = Span::new(FileId(0), 22, 22);
+    let diagnostic = &tree.diagnostics[0];
+    assert_eq!(diagnostic.primary().map(|label| label.span), Some(after), "the error stands where the `;` goes");
     let kinds: Vec<NodeKind> = tree.children(SyntaxTree::ROOT).map(|node| tree.kind(node)).collect();
     assert_eq!(kinds, [NodeKind::ScopeLine, NodeKind::Declaration, NodeKind::Error, NodeKind::Declaration]);
+}
+
+/// R-141: a `;` is certainly what is missing where the line, the block or the file ends; where the statement goes on on
+/// the same line an operator or a comma may be, and `nya fix` would write another program.
+#[test]
+fn parse_offers_a_missing_semicolon_as_certain_only_where_the_statement_ends() {
+    let cases = [
+        ("let a := 1", "\nlet c := 2;\n", Applicability::Certain),
+        ("let a := 1", " // c\nlet c := 2;\n", Applicability::Certain),
+        ("let a := 1", "", Applicability::Certain),
+        ("const f := fn() { return 1", " };\n", Applicability::Certain),
+        ("const x := 1", " 2;\n", Applicability::Suggested),
+        ("const x := f(a)", " b;\n", Applicability::Suggested),
+        ("const f := fn() {\n    return count", ");\n};\n", Applicability::Suggested),
+    ];
+    for (before, rest, applicability) in cases {
+        let start = format!("scope main;\n{before}");
+        let source = format!("{start}{rest}");
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        let after = Span::new(FileId(0), start.len() as u32, start.len() as u32);
+        let edits: Vec<_> = tree
+            .diagnostics
+            .iter()
+            .flat_map(|diagnostic| &diagnostic.edits)
+            .map(|edit| (edit.applicability, edit.span, edit.text.as_str()))
+            .collect();
+        assert_eq!(edits, [(applicability, after, ";")], "{source:?}");
+    }
+}
+
+/// R-122: a `limit` that a statement goes on with, or that no word of a clause follows, is one error at that word, and
+/// no `;` is offered, R-141.
+#[test]
+fn parse_reports_a_limit_a_statement_goes_on_with_as_reserved() {
+    let cases = [
+        "const f := fn() {\n    return count limit;\n};\n",
+        "const f := fn() {\n    let a := count limit;\n    go();\n};\n",
+        "const x := 1 limit;\nconst y := 2;\n",
+        "const f := fn() {\n    loop limit { break; }\n};\n",
+    ];
+    for rest in cases {
+        let source = format!("scope main;\n{rest}");
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        let start = source.find("limit").expect("the case writes `limit`") as u32;
+        let reported: Vec<_> = tree
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code, diagnostic.primary().map(|label| label.span), diagnostic.edits.len()))
+            .collect();
+        let expected = (Code::UnexpectedToken, Some(Span::new(FileId(0), start, start + 5)), 0);
+        assert_eq!(reported, [expected], "{source:?}");
+        assert!(tree.diagnostics[0].message.starts_with("`limit` is a reserved word"), "{source:?}");
+    }
+    let source = b"scope main;\nconst f := fn() {\n    loop limit 8 { break; }\n};\n";
+    let tree = parse(source, FileId(0), "main");
+    let messages: Vec<&str> = tree.diagnostics.iter().map(|diagnostic| diagnostic.message.as_str()).collect();
+    assert_eq!(messages, ["expected `depth`, `calls`, `iterations` or `none`, found `8`"], "the clause lacks its word");
 }
 
 #[test]

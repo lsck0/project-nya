@@ -1080,7 +1080,7 @@ fn human_of(source: &[u8]) -> String {
 #[test]
 fn render_human_underlines_and_edits_after_invalid_bytes_where_they_are() {
     let human = human_of(b"scope main;\nconst a := \"\xff\xff\xff\" 1;\n");
-    let expected = " --> main.nl:2:18\n  |\n2 | const a := \"\u{FFFD}\u{FFFD}\u{FFFD}\" 1;\n  |                  ^ expected `;`\n\
+    let expected = " --> main.nl:2:17\n  |\n2 | const a := \"\u{FFFD}\u{FFFD}\u{FFFD}\" 1;\n  |                 ^ expected `;`\n\
                     help: apply this edit\n  |\n2 | const a := \"\u{FFFD}\u{FFFD}\u{FFFD}\"; 1;\n  |                 ~\n  |\n\n";
     assert!(human.ends_with(expected), "{human}");
 }

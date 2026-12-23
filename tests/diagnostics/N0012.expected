@@ -1,0 +1,7 @@
+error[N0012]: this function takes 2 arguments, given 1
+ --> /project/tests/diagnostics/N0012.nl:8:12
+  |
+8 |     return first(count);
+  |            ^^^^^ called here
+
+check: errors 1

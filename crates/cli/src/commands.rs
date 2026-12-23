@@ -85,7 +85,7 @@ pub const LOG_VARIABLE: &str = "NYA_COMPILER_LOG";
 
 /// The flags every command takes, R-001 and Deterministic simulation in COMPILER_SPEC.
 pub const COMMON_FLAGS: &[Flag] = &[
-    flag("format", FlagValue::Choice(FORMATS), "the output form, R-336: human on a terminal, short otherwise"),
+    flag("format", FlagValue::Choice(FORMATS), "the output form: human on a terminal, short otherwise"),
     flag("compiler_trace", FlagValue::Text("file"), "write the compiler's own trace in Chrome's format"),
     Flag {
         environment: Some(LOG_VARIABLE),
@@ -107,7 +107,7 @@ pub const COMMON_FLAGS: &[Flag] = &[
 const MODE: Flag = Flag { phase: Some("P3"), ..flag("mode", FlagValue::Choice(MODES), "the build mode") };
 const TARGET: Flag =
     Flag { phase: Some("P8"), ..flag("target", FlagValue::Text("target"), "the target pair, the host's by default") };
-const ONLY: Flag = flag("only", FlagValue::Text("symbol"), "the one stable symbol to run, R-025");
+const ONLY: Flag = flag("only", FlagValue::Text("symbol"), "the one stable symbol to run");
 const MATCH: Flag = flag("match", FlagValue::Text("text"), "run those whose symbol contains the text");
 const PATH: Positional = positional("path", false, false);
 const ONLY_OR_MATCH: &[Choice] = &[Choice { names: &["only", "match"], required: false }];
@@ -126,15 +126,12 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "run",
-        summary: "build and run, recording every effect with -record, R-165",
+        summary: "build and run, recording every effect with -record",
         positionals: &[PATH],
         flags: &[
             MODE,
             TARGET,
-            Flag {
-                phase: Some("P10"),
-                ..flag("record", FlagValue::Text("file"), "record every effect to the file, R-165")
-            },
+            Flag { phase: Some("P10"), ..flag("record", FlagValue::Text("file"), "record every effect to the file") },
         ],
         choices: &[],
         program_arguments: true,
@@ -156,9 +153,9 @@ pub const COMMANDS: &[Command] = &[
         summary: "parse, check, run the @check functions and the message loop",
         positionals: &[PATH],
         flags: &[
-            Flag { phase: Some("P2"), ..flag("strict", FlagValue::Boolean, "fail on warnings, R-144") },
-            Flag { phase: Some("P5"), ..flag("all_targets", FlagValue::Boolean, "check every target pair, R-081") },
-            Flag { phase: Some("P5"), ..flag("context", FlagValue::Boolean, "list the context fields used, R-200") },
+            Flag { phase: Some("P2"), ..flag("strict", FlagValue::Boolean, "fail on warnings") },
+            Flag { phase: Some("P5"), ..flag("all_targets", FlagValue::Boolean, "check every target pair") },
+            Flag { phase: Some("P5"), ..flag("context", FlagValue::Boolean, "list the context fields used") },
         ],
         choices: &[],
         program_arguments: false,
@@ -167,7 +164,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "test",
-        summary: "run every #test and doc example, or those -only or -match select, R-009",
+        summary: "run every #test and doc example, or those -only or -match select",
         positionals: &[PATH],
         flags: &[
             MODE,
@@ -189,7 +186,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "fuzz",
-        summary: "run property tests coverage guided until a finding or the limit, R-166",
+        summary: "run property tests coverage guided until a finding or the limit",
         positionals: &[PATH],
         flags: &[
             ONLY,
@@ -203,7 +200,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "bench",
-        summary: "run #bench functions against the last run, R-167",
+        summary: "run #bench functions against the last run",
         positionals: &[PATH],
         flags: &[ONLY, MATCH],
         choices: ONLY_OR_MATCH,
@@ -223,7 +220,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "fix",
-        summary: "apply every certain edit, R-141",
+        summary: "apply every certain edit",
         positionals: &[PATH],
         flags: &[],
         choices: &[],
@@ -233,7 +230,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "query",
-        summary: "answer a question about the checked program, R-340",
+        summary: "answer a question about the checked program",
         positionals: &[positional("kind", true, false), positional("arguments", false, true)],
         flags: &[flag("at", FlagValue::Text("location"), "the file:line:column the question is about")],
         choices: &[],
@@ -243,7 +240,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "eval",
-        summary: "evaluate one compile time expression in that file's scope, R-340",
+        summary: "evaluate one compile time expression in that file's scope",
         positionals: &[positional("expression", true, false)],
         flags: &[Flag { required: true, ..flag("in", FlagValue::Text("file"), "the file whose scope evaluates it") }],
         choices: &[],
@@ -323,7 +320,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "mcp",
-        summary: "the query table, check, test and fix over MCP on stdio, R-340",
+        summary: "the query table, check, test and fix over MCP on stdio",
         positionals: &[],
         flags: &[],
         choices: &[],
@@ -333,9 +330,9 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "version",
-        summary: "print the version and build metadata, or the shipped skill, R-324",
+        summary: "print the version and build metadata, or the shipped skill",
         positionals: &[],
-        flags: &[Flag { phase: Some("P5"), ..flag("skill", FlagValue::Boolean, "print the shipped skill, R-324") }],
+        flags: &[Flag { phase: Some("P5"), ..flag("skill", FlagValue::Boolean, "print the shipped skill") }],
         choices: &[],
         program_arguments: false,
         hidden: false,

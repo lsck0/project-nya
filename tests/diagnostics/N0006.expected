@@ -1,0 +1,14 @@
+error[N0006]: doc comment above the scope line
+ --> /project/tests/diagnostics/N0006.nl:1:1
+  |
+1 | /// The limits of one run.
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ `///` documents the item after it
+  |
+  = note: above the scope line stand only `//!` documentation of the file and `//` comments
+help: make it file documentation, `//!`
+  |
+1 | //! The limits of one run.
+  | ~~~
+  |
+
+check: errors 1

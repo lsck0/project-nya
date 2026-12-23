@@ -1,0 +1,7 @@
+error[N0010]: `2` is no binary digit
+ --> /project/tests/diagnostics/N0010.nl:3:15
+  |
+3 | const x := 0b12;
+  |               ^ the first wrong byte
+
+check: errors 1

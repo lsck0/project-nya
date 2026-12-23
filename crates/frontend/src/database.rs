@@ -928,7 +928,8 @@ impl DeclarationTable {
 pub struct Import {
     /// The path in `FileSummary::text`, without its quotes.
     pub path: [u32; 2],
-    /// The bytes of the `scope "..."` expression in its file, where a diagnostic about it points.
+    /// The bytes of the path literal in its file, quotes included, where a diagnostic of a path that does not load
+    /// points, R-143.
     pub span: [u32; 2],
 }
 
@@ -1103,7 +1104,7 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
         }
         let quoted = tree.tokens.text(token, source);
         let unquoted = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
-        let bytes = tree.byte_range(node);
+        let bytes = tree.tokens.range(token);
         imports.push((
             bytes.start,
             Import {

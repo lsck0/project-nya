@@ -1,0 +1,7 @@
+error[N0011]: only the scope declaring `u16` or `u32` declares a conversion between them
+ --> /project/tests/diagnostics/N0011.nl:3:7
+  |
+3 | const u16.(_) := fn(count: u32) -> u16 {
+  |       ^^^^^^^ owns neither type
+
+check: errors 1

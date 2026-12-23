@@ -169,7 +169,7 @@ fn summary_names_kinds_imports_and_overloads() {
     assert_eq!(summary.imports.len(), 1);
     assert_eq!(summary.import_path(&summary.imports[0]), "std/io");
     let span = summary.imports[0].span;
-    assert_eq!(&SOURCE.as_bytes()[span[0] as usize..span[1] as usize], b"scope \"std/io\"");
+    assert_eq!(&SOURCE.as_bytes()[span[0] as usize..span[1] as usize], b"\"std/io\"");
     for (index, &declaration) in summary.declarations.iter().enumerate() {
         let key = database.declaration_key(declaration);
         let entry = summary.find(key.name, key.signature, key.ordinal).expect("every declaration is found");

@@ -1,0 +1,7 @@
+error[N0008]: no value named `cuont`
+ --> /project/tests/diagnostics/N0008.nl:4:12
+  |
+4 |     return cuont;
+  |            ^^^^^ not found
+
+check: errors 1
