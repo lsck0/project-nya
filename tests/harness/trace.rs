@@ -87,7 +87,7 @@ fn job_context_records_into_spawning_session() {
     let context = JobContext::capture();
     let other = session_counting(Level::Trace, None);
     {
-        let _entered = context.enter();
+        let _entered = context.install();
         drop(probe!("trace.test.in_job"));
     }
     drop(probe!("trace.test.in_other"));
@@ -104,7 +104,7 @@ fn job_context_of_no_session_records_nothing_into_the_running_threads_session() 
     let outside = JobContext::capture();
     let running = session_counting(Level::Trace, None);
     {
-        let _entered = outside.enter();
+        let _entered = outside.install();
         assert!(!session_is_active(), "a job spawned outside every session runs outside every session");
         harness::counter!("trace.test.foreign", 1);
     }

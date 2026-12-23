@@ -135,7 +135,7 @@ fn signal_watch(
 ) -> io::Result<SignalWatch> {
     let watch = SignalWatch::install()?;
     let (arguments, platform, counts) = (arguments.to_vec(), platform.clone(), counts.clone());
-    jobs::watcher_start("nya-signals", move || {
+    jobs::detached_thread_start("nya-signals", move || {
         if let Some(signal) = nya_native::signal_wait() {
             nya_native::process_exit(signal_end(signal, &arguments, &platform, build_metadata, started_ns, counts));
         }

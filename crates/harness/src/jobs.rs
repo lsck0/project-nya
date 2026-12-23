@@ -1,7 +1,7 @@
 //! Every thread the compiler runs, COMPILER_SPEC, Parallelism: one `Executor` trait, `ThreadExecutor` on a persistent
 //! work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue; and
 //! `watched_run`, a watchdog over a run of calls on a thread of its own, which the fuzz mutator's hang check needs; and
-//! `watcher_start`, the thread that waits for a crash signal.
+//! `detached_thread_start`, the thread that waits for a crash signal.
 //!
 //! A job carries the context of the thread that spawned it: its `JobContext`, the trace session and whether a
 //! `crash::catch` reports its panics, entered on the thread that runs the job, and every context of a hook
@@ -152,7 +152,7 @@ impl Task {
     /// Runs the job under its context, catching its panic into the run; true when it finished the run.
     fn execute(self, target: SpawnTarget) -> bool {
         let Task { job, job_context, context, run } = self;
-        let job_context_guard = job_context.enter();
+        let job_context_guard = job_context.install();
         let guard = context_install(context);
         let spawner = Spawner { target, run: run.clone() };
         let result = panic_catch(|| job(&spawner));
@@ -198,7 +198,7 @@ pub trait Executor: Send + Sync {
     fn thread_count(&self) -> usize;
 }
 
-/// What a job carries from the thread that spawned it: the executor captures it at `spawn` and enters it on the
+/// What a job carries from the thread that spawned it: the executor captures it at `spawn` and installs it on the
 /// thread running the job, so the job records into the spawner's trace session, or into none, and a panic the
 /// spawner's `crash::catch` will report prints nothing on the worker.
 #[derive(Clone)]
@@ -214,7 +214,7 @@ impl JobContext {
     }
 
     /// Makes the calling thread run under this context until the guard drops.
-    pub fn enter(&self) -> JobContextGuard {
+    pub fn install(&self) -> JobContextGuard {
         JobContextGuard {
             _trace: crate::trace::inherited_enter(&self.trace),
             _reported: crate::crash::reported_enter(self.panic_reported),
@@ -222,7 +222,7 @@ impl JobContext {
     }
 }
 
-/// Restores, when dropped, the context the thread ran under before `enter`.
+/// Restores, when dropped, the context the thread ran under before `install`.
 pub struct JobContextGuard {
     _trace: crate::trace::InheritedGuard,
     _reported: crate::crash::ReportedGuard,
@@ -663,7 +663,7 @@ where
 
 /// Starts `work` on a thread of its own that nothing joins, for work that waits as long as the process lives: the crash
 /// funnel's wait for a signal. It runs no job and carries no `JobContext`.
-pub fn watcher_start(name: &str, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+pub fn detached_thread_start(name: &str, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
     std::thread::Builder::new().name(name.to_owned()).spawn(work).map(drop)
 }
 

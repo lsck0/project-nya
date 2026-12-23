@@ -194,7 +194,7 @@ where
 /// the report's path. The running `catch` gives the report its context and events, `outside` when none runs.
 pub fn signal_report(signal: &str, outside: CrashContext, platform: &Platform) -> (String, PathBuf) {
     let running = lock(&RUNNING).take();
-    let entered = running.as_ref().map(|(_, session)| session.enter());
+    let entered = running.as_ref().map(|(_, session)| session.install());
     let message = format!("the compiler was stopped by {signal}");
     let record = PanicRecord { message, location: None, stacks: trace::stacks_snapshot() };
     let context = running.as_ref().map_or(&outside, |(context, _)| context);
