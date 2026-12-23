@@ -1349,25 +1349,27 @@ wall-time clause runs only under `full` with `NYA_REFERENCE=1`, printing `ci: sk
 `cargo xtask ci` relays.
 
 Red on the parent, `cargo xtask parent`, runs in a worktree at `target/parent`, built with the trunk's
-`CARGO_TARGET_DIR` so dependencies are not rebuilt. The change is everything `origin/master` does not hold,
-committed or not, so its parent is the commit where `HEAD` left `origin/master`. With no commit beyond it, or no such
-ref, the parent is `HEAD` while a tracked file differs from it and `HEAD^` otherwise, untracked files alone leaving the
-last commit in the change. `cargo xtask ci` resolves it at its start. A listed test of the current phase that failed in
-the run and passes on the parent fails it as a regression. A test is added when no test of the parent in its target has
-the last segment of its name and none has its body, its tokens hashed as the gate hashes are, so a test renamed or moved
-is not added. A test the change adds under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]`
-targets laid over the parent's tree, and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is
-vacuous, ...`, when the change also touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/`
-or `editors/`, and a change of tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a
-source file changes with its code and has no parent to run against. `cargo xtask ci fast` checks the fast tier's tests,
-`cargo xtask ci full` the full tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. Traceability,
-`cargo xtask trace`: every id `tests/requirements.toml` lists is a requirement the three specs define once, and each
-listed test is a `#[test]` function of a declared target, tagged with a phase of the Plan whose row closes its
-requirement; a tick holds only while every listed test of its requirement passes in the run, and under `cargo xtask ci
-fast`, where the full tier does not run, a tick held by a full-tier test prints `ci: skip trace` and is checked by
-`cargo xtask ci full`; every requirement a phase's row closes, up to the current phase, lists a test of that phase, so a
-gate naming no test fails; and no exit gate up to the current phase names a harness item, a backticked bench, test, fuzz
-target or xtask command, that only a later row's harness column adds.
+`CARGO_TARGET_DIR` so dependencies are not rebuilt. The change is everything `origin/master` does not hold, committed or
+not, so its parent is the commit where `HEAD` left `origin/master`. With no commit beyond it, or in a repository without
+a remote, which prints `ci: skip landed`, the parent is `HEAD` while a tracked file differs from it and `HEAD^`
+otherwise, untracked files alone leaving the last commit in the change. A history that cannot say what landed fails: a
+shallow clone, a remote whose `origin/master` was never fetched, and a `HEAD` sharing no commit with it. `cargo xtask
+ci` resolves the parent at its start. A listed test of the current phase that failed in the run and passes on the parent
+fails it as a regression. A test is added when no test of the parent in its target has the last segment of its name and
+none has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test the change
+adds under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over the parent's
+tree, and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`, when the change
+also touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`, and a change of
+tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a source file changes with its code
+and has no parent to run against. `cargo xtask ci fast` checks the fast tier's tests, `cargo xtask ci full` the full
+tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. Traceability, `cargo xtask trace`: every id
+`tests/requirements.toml` lists is a requirement the three specs define once, and each listed test is a `#[test]`
+function of a declared target, tagged with a phase of the Plan whose row closes its requirement; a tick holds only while
+every listed test of its requirement passes in the run, and under `cargo xtask ci fast`, where the full tier does not
+run, a tick held by a full-tier test prints `ci: skip trace` and is checked by `cargo xtask ci full`; every requirement
+a phase's row closes, up to the current phase, lists a test of that phase, so a gate naming no test fails; and no exit
+gate up to the current phase names a harness item, a backticked bench, test, fuzz target or xtask command, that only a
+later row's harness column adds.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; each later gate's CPU hours are
@@ -7130,3 +7132,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   - Every phase that lands leaves fewer programs to stop, so the exception ends by itself. Rejected: an option for it (a
     second way to run one command, needed only until the phases are in), and exit 0 or 1 (either claims a program that
     was checked).
+- 2026-12-23, a history that cannot say what landed, decided by the agent under the principles of Development's honesty
+  rules, a run is passed only when every check ran: a shallow clone, a configured remote without its `origin/master` ref
+  and a `HEAD` sharing no commit with it fail, each naming the fetch that mends it, where the first two passed with no
+  parent or a nearer one and the third failed without a word. A repository without a remote has no landed commit to ask
+  for: it keeps `HEAD` and `HEAD^` and prints `ci: skip landed`. Rejected: fetching from the gate (it would reach the
+  network and move a ref other checkouts share).

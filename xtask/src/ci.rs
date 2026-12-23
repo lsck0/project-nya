@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use crate::change::{PARENT_NONE, names, parent_commit};
+use crate::change::{PARENT_NONE, Parent, REMOTE_MISSING_LINE, names, parent_commit};
 use crate::trace::{
     Mode, TestFunction, TestTarget, cells_split, line_print, listed_function, manifest_names, test_targets_parse,
 };
@@ -278,8 +278,12 @@ impl Ci {
         // Resolved before any step runs, since the bench step's ratchet or cargo's lock files leave a clean tree dirty,
         // whose parent would be the change itself; the `xtask` alias passes `--locked`, so building this command wrote
         // no lock file either.
-        let parent = parent_commit(&self.root)?.unwrap_or_else(|| PARENT_NONE.to_owned());
+        let Parent { commit, remote_missing } = parent_commit(&self.root)?;
+        let parent = commit.unwrap_or_else(|| PARENT_NONE.to_owned());
         self.print(&format!("ci: parent {parent}"));
+        if remote_missing {
+            self.print(REMOTE_MISSING_LINE);
+        }
         let header = todo_header(&self.file_read(TODO_PATH)?);
         let phase = header.get("phase").cloned().unwrap_or_default();
         let current = phase_index(&phase).ok_or_else(|| {
@@ -1228,7 +1232,8 @@ mod tests {
         scratch.commit("second");
         assert!(ci.steps_run().is_ok());
         assert_eq!(ci.printed[0], format!("ci: parent {parent}"));
-        assert_eq!(ci.printed[1], "ci: gate P0, the gate's seed and input budgets and an hour of fuzzing run");
+        assert_eq!(ci.printed[1], REMOTE_MISSING_LINE);
+        assert_eq!(ci.printed[2], "ci: gate P0, the gate's seed and input budgets and an hour of fuzzing run");
         let calls = calls(&ci, "xtask");
         let expected = [
             format!("lines --parent {parent}"),

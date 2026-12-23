@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
+use crate::trace::line_print;
 use crate::{BUDGETS_PATH, Failures, PROJECT_SPEC_PATH, file_read, toml_parse};
 
 /// What `--parent` says for a change whose commit has no parent.
@@ -38,20 +39,56 @@ pub fn git(arguments: &[&str], directory: &Path) -> Result<String, Failures> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// The commit a change is measured against.
+pub struct Parent {
+    /// `None` when the change is the repository's first commit.
+    pub commit: Option<String>,
+    /// Whether the repository has no remote, so that nothing says which commits landed.
+    pub remote_missing: bool,
+}
+
+/// What a run in a repository without a remote says once.
+pub const REMOTE_MISSING_LINE: &str =
+    "ci: skip landed no remote is configured, so an earlier commit that has not landed is not judged";
+
 /// The commit the change is measured against. The change is everything the trunk's remote does not hold, committed or
-/// not, so its parent is the commit where `HEAD` left the remote. With no commit beyond it, or no such ref, that is
-/// `HEAD` while a tracked file differs from it, else `HEAD^`; `None` only when that commit does not exist. An untracked
-/// file alone, a scratch file or a new one not yet added, leaves the last commit in the change, since `HEAD` would hold
-/// every committed file against itself. A failing `git status` is an error, never a skip.
-pub fn parent_commit(root: &Path) -> Result<Option<String>, Failures> {
-    if let (Some(landed), Some(head)) = (commit_resolve(root, LANDED_REF)?, commit_resolve(root, "HEAD")?) {
-        let left = git(&["merge-base", &landed, &head], root)?.trim().to_owned();
+/// not, so its parent is the commit where `HEAD` left the remote. With no commit beyond it, or no remote, that is
+/// `HEAD` while a tracked file differs from it, else `HEAD^`. An untracked file alone, a scratch file or a new one not
+/// yet added, leaves the last commit in the change, since `HEAD` would hold every committed file against itself. A
+/// history that cannot say what landed is an error, never a skip: a shallow clone, a remote never fetched, two
+/// histories that share no commit.
+pub fn parent_commit(root: &Path) -> Result<Parent, Failures> {
+    if git(&["rev-parse", "--is-shallow-repository"], root)?.trim() != "false" {
+        let message = "a shallow clone holds no history to judge the change by; run git fetch --unshallow";
+        return Err(Failures::one("parent", "git", message));
+    }
+    let landed = commit_resolve(root, LANDED_REF)?;
+    if landed.is_none() && !git(&["remote"], root)?.trim().is_empty() {
+        return Err(Failures::one("parent", LANDED_REF, "is missing beside a remote; run git fetch origin"));
+    }
+    let remote_missing = landed.is_none();
+    if let (Some(landed), Some(head)) = (landed, commit_resolve(root, "HEAD")?) {
+        let left = merge_base(root, &landed, &head)?;
         if left != head {
-            return Ok(Some(left));
+            return Ok(Parent { commit: Some(left), remote_missing });
         }
     }
     let dirty = !git(&["status", "--porcelain", "--untracked-files=no"], root)?.trim().is_empty();
-    commit_resolve(root, if dirty { "HEAD" } else { "HEAD^" })
+    Ok(Parent { commit: commit_resolve(root, if dirty { "HEAD" } else { "HEAD^" })?, remote_missing })
+}
+
+/// The last commit both hold; git says nothing when there is none.
+fn merge_base(root: &Path, landed: &str, head: &str) -> Result<String, Failures> {
+    let output = Command::new("git")
+        .args(["merge-base", landed, head])
+        .current_dir(root)
+        .output()
+        .map_err(|error| Failures::one("parent", "git", error))?;
+    match output.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
+        Some(1) => Err(Failures::one("parent", LANDED_REF, "shares no commit with HEAD; fetch the full history")),
+        _ => Err(Failures::one("parent", "git_merge-base", String::from_utf8_lossy(&output.stderr).trim())),
+    }
 }
 
 fn commit_resolve(root: &Path, revision: &str) -> Result<Option<String>, Failures> {
@@ -87,7 +124,11 @@ impl Change {
     pub fn take(command: &str, arguments: &[String], root: &Path) -> Result<(Self, Vec<String>), Failures> {
         let mut rest = arguments.to_vec();
         let Some(index) = rest.iter().position(|argument| argument == "--parent") else {
-            return Ok((Self::against(parent_commit(root)?, root)?, rest));
+            let parent = parent_commit(root)?;
+            if parent.remote_missing {
+                line_print(REMOTE_MISSING_LINE);
+            }
+            return Ok((Self::against(parent.commit, root)?, rest));
         };
         let named: Vec<String> = rest.drain(index..(index + 2).min(rest.len())).collect();
         let [_, revision] = named.as_slice() else {
@@ -351,33 +392,64 @@ mod tests {
         assert!(none.parent.is_none() && matches!(none.parent_file(root, BUDGETS_PATH), Ok(None)));
     }
 
+    /// The parent, a failure its message.
+    fn parent(root: &Path) -> Result<Option<String>, String> {
+        parent_commit(root).map(|parent| parent.commit).map_err(|failures| failures.lines.join("\n"))
+    }
+
     #[test]
     fn parent_commit_is_head_while_dirty_and_its_parent_once_committed() {
         let scratch = Scratch::new("parent-commit");
         let root = &scratch.0;
         write(root, "file", "1\n");
         let first = scratch.commit("first");
-        assert!(matches!(parent_commit(root), Ok(None)), "a lone commit has no parent");
+        assert_eq!(parent(root), Ok(None), "a lone commit has no parent");
         write(root, "file", "2\n");
-        let Ok(dirty) = parent_commit(root) else { panic!("a dirty tree has HEAD as its parent") };
-        assert_eq!(dirty.as_deref(), Some(first.as_str()));
+        assert_eq!(parent(root), Ok(Some(first.clone())), "an edit has HEAD as its parent");
         scratch.commit("second");
-        let Ok(clean) = parent_commit(root) else { panic!("a clean tree has HEAD^ as its parent") };
-        assert_eq!(clean.as_deref(), Some(first.as_str()));
+        assert_eq!(parent(root), Ok(Some(first.clone())), "a clean tree has HEAD^ as its parent");
         write(root, "stray", "1\n");
-        let Ok(stray) = parent_commit(root) else { panic!("a stray file leaves the parent alone") };
-        assert_eq!(stray.as_deref(), Some(first.as_str()), "a stray file is not the change, the commit is");
+        assert_eq!(parent(root), Ok(Some(first.clone())), "a stray file is not the change, the commit is");
         assert!(matches!(file_at(root, &first, "file").as_ref().map(Option::as_deref), Ok(Some("1\n"))));
         assert!(matches!(file_at(root, &first, "absent"), Ok(None)));
-        let Err(failures) = parent_commit(&root.join("absent")) else { panic!("git status fails outside a tree") };
-        assert_eq!(failures.lines.len(), 1);
+        assert!(parent(&root.join("absent")).is_err(), "git fails outside a tree");
+    }
+
+    /// A history that does not say what landed ends the run; a repository without a remote says what it leaves out.
+    #[test]
+    fn parent_commit_fails_where_the_history_cannot_say_what_landed() {
+        let scratch = Scratch::new("parent-history");
+        let root = &scratch.0;
+        write(root, "file", "1\n");
+        scratch.commit("first");
+        assert!(matches!(parent_commit(root), Ok(Parent { remote_missing: true, .. })));
+        scratch.git(&["remote", "add", "origin", "."]);
+        let missing = "ci: FAIL parent refs/remotes/origin/master is missing beside a remote; run git fetch origin";
+        assert_eq!(parent(root), Err(missing.to_owned()));
+        scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
+        assert!(matches!(parent_commit(root), Ok(Parent { remote_missing: false, .. })));
+
+        write(root, "file", "2\n");
+        scratch.commit("second");
+        scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
+        // A path of its own transport, since git ignores the depth of a local clone.
+        let origin = format!("file://{}", std::fs::canonicalize(root).expect("the repository is there").display());
+        scratch.git(&["clone", "--quiet", "--depth", "1", &origin, "shallow"]);
+        let shallow = "ci: FAIL parent git a shallow clone holds no history to judge the change by; run git fetch \
+                       --unshallow";
+        assert_eq!(parent(&root.join("shallow")), Err(shallow.to_owned()));
+
+        scratch.git(&["checkout", "--quiet", "--orphan", "unrelated"]);
+        scratch.commit("unrelated");
+        let unrelated = "ci: FAIL parent refs/remotes/origin/master shares no commit with HEAD; fetch the full history";
+        assert_eq!(parent(root), Err(unrelated.to_owned()));
     }
 
     #[test]
     fn parent_commit_is_where_the_change_left_the_remote() {
         let scratch = Scratch::new("parent-landed");
         let root = &scratch.0;
-        let parent = || parent_commit(root).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+        let parent = || parent(root).unwrap_or_else(|failure| panic!("{failure}"));
         write(root, "file", "1\n");
         let first = scratch.commit("first");
         write(root, "file", "2\n");
