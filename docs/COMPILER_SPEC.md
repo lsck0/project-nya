@@ -999,7 +999,7 @@ and R-115 hold for every struct without fields and every union without variants 
 | `void`            | `std/core` `void`                              | result of a function without `->`; end of a `Result(void, E)` body, R-035, R-115          | struct without fields                                             | no        |
 | `noreturn`        | `std/core` `noreturn`                          | type of `return`, `break`, `continue` and an endless `loop`, R-060                        | union without variants                                            | no        |
 | `branch`          | `std/core` `Branch(T, R)`                      | early return of a postfix operator, R-036                                                 | union with `.proceed: T` and `.stop: R`                           | no        |
-| `option`          | `Option(T)`                                    | `.none` as `?_` in pass one; `?T`                                                         | union `none`, `some` (`@implicit`), in this order                 | no        |
+| `option`          | `Option(T)`                                    | `.none` as `?_` in pass one; `?T`                                                         | union `some` (`@implicit`), `none`, in this order                 | no        |
 | `result`          | `Result(T, E)`                                 | inferred error sets, R-253; end of a `Result(void, E)` body                               | union `value` (`@implicit`), `error`                              | no        |
 | `error`           | `std/error` `error.Error`                      | top of the error lattice: `Result(T, _)` inference, R-253; native `converts`, R-279       | struct; every error union converts to it                          | no        |
 | `trace`           | `std/error` `error.Trace`                      | laid into every anonymous union, R-213; read by `meta.trace` and `meta.trace_set`        | struct of the ring index and generation, R-242                    | no        |
@@ -1947,7 +1947,7 @@ Faults are injected at probe points: every query entry and exit, every file read
 | unreachable host      | `GitRemote` refuses to connect  | a diagnostic at the import naming the host      |
 | missing tag or commit | the remote lacks the `@`'s name | a diagnostic at the import naming the `@`       |
 | partial clone         | a fetch cut at a seeded byte    | no half clone kept; the next load clones again  |
-| moved tag             | the remote moves a tag's commit | the next build fails naming both, never changes |
+| moved tag             | the remote moves a tag's commit | a fresh clone's build fails naming both commits |
 | hostile tree          | a hook, symlink or CR path      | checkout refused with a diagnostic, nothing run |
 | corrupt cache file    | a flipped byte in a mapped `out/cache/` file | an xxh3 mismatch, a rebuild, output equal to a cold build |
 | macro host death      | the host process killed at a seeded step | a diagnostic at the use, the host restarted, R-081 |
@@ -2328,20 +2328,20 @@ ask the build for effects. Opening a program in the editor runs the same pure co
 requests, R-081, and the message loop's writes and runs stay in its journal there. Compile time code comes from the
 project and its vendored packages, and `build.nl` requests come from the project, as with `build.zig`, `build.rs` and
 `make`. Vendoring by commit is the supply chain pin: the submodule's recorded commit is the truth, so a tag moved
-upstream fails the build instead of changing it, R-286. Fetching runs nothing: a checkout runs no hook, follows no
-nested submodule and refuses escaping symlinks and the paths of git's clone-time bugs, R-292, and the language server
-never fetches, R-081. Platform modules are granted per package and per module, R-132, so a dependency cannot reach
-the network unless the build granted it. `file.embed` stays inside the calling file's repository, R-105, so a
-dependency cannot bake a secret of the machine into what it builds. A vendored package's `build.nl` never runs on its
-own, and its requests to run a process or write outside `out/` need a grant of the root, R-307. No build output is
-ever an input, R-260, so a build cannot rewrite its own source. A user macro of the project runs as native code
-inside the compiler's process, R-274, bound as all compile time code is: pure, R-078, refused what cannot run at
-compile time, R-077; a vendored package's macros run in the interpreter unless granted, since purity is checked on
-nya, not on machine code, and in `nya lsp` native macros run in a child process, R-081. Purity guards determinism and
-the build, not trust: a dependency's run time code is trusted as much as one's own, and runs with whatever the
-program may do. The step and memory budgets stop a runaway evaluation. Nothing is logged beyond
-diagnostics and the local crash report, which holds file hashes, never file contents. `unsafe_code` is forbidden in
-every crate and allowed only in `crates/nya_native`, the tree-sitter grammar's loader included.
+upstream never changes a build, and the build of a fresh clone, which fetches, fails naming both commits, R-286.
+Fetching runs nothing: a checkout runs no hook, follows no nested submodule and refuses escaping symlinks and the paths
+of git's clone-time bugs, R-292, and the language server never fetches, R-081. Platform modules are granted per package
+and per module, R-132, so a dependency cannot reach the network unless the build granted it. `file.embed` stays inside
+the calling file's repository, R-105, so a dependency cannot bake a secret of the machine into what it builds. A
+vendored package's `build.nl` never runs on its own, and its requests to run a process or write outside `out/` need a
+grant of the root, R-307. No build output is ever an input, R-260, so a build cannot rewrite its own source. A user
+macro of the project runs as native code inside the compiler's process, R-274, bound as all compile time code is: pure,
+R-078, refused what cannot run at compile time, R-077; a vendored package's macros run in the interpreter unless
+granted, since purity is checked on nya, not on machine code, and in `nya lsp` native macros run in a child process,
+R-081. Purity guards determinism and the build, not trust: a dependency's run time code is trusted as much as one's own,
+and runs with whatever the program may do. The step and memory budgets stop a runaway evaluation. Nothing is logged
+beyond diagnostics and the local crash report, which holds file hashes, never file contents. `unsafe_code` is forbidden
+in every crate and allowed only in `crates/nya_native`, the tree-sitter grammar's loader included.
 
 The hot reload agent links machine code into the running program, so any process reaching its socket could run code as
 the program: the socket is owner-only and token-checked, R-353, and so is the warm database's, R-351. Text a dependency
@@ -2388,8 +2388,8 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
     runner it needs; `nya build` still writes the output, R-287.
 23. The build's message loop adds a scope in a round past its `round_limit`, or starts a second round with none
     stated: an error naming the scopes that round added, R-260.
-24. A git import's `@` and its submodule's recorded commit disagree, a tag moved upstream among them: the build fails
-    naming both commits, and only `nya update` moves the submodule, R-286.
+24. A git import's `@` and its submodule's recorded commit disagree, or the tag has moved upstream, which only the build
+    of a fresh clone asks: the build fails naming both commits, and only `nya update` moves the submodule, R-286.
 25. A dependency's tree holds a hook, an escaping symlink, a `..`, carriage return or `.git` path, or two names
     differing by case, or the repository is SHA-256: the checkout refuses it with a diagnostic naming the path or the
     format, runs nothing and keeps nothing, R-292.
@@ -2748,8 +2748,5 @@ or none, makes a module pure, R-130.
 
 # Open questions of the compiler
 
-Everything still undecided. Deciding one moves it into Decisions, in `PROJECT_SPEC.md`, and into its requirement.
-
-- How vendor paths escape in stable symbols, R-025, decided before P5 brings vendored packages, so `github.com/x/y`
-  under `vendor/` and a local `github/com/x/y` cannot collide. Options: a fixed prefix before every vendored path;
-  escaping the dots of the host segment; or a compile error when two paths map to one symbol.
+None is open. A new one stands under Questions in `TODO.md` until it is decided, which moves it into Decisions, in
+`PROJECT_SPEC.md`, and into its requirement.
