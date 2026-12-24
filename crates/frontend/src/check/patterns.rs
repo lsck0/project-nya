@@ -139,8 +139,8 @@ pub(super) fn variant_is_empty(db: Db<'_>, variant: &VariantSignature) -> bool {
 const VALUE_TEXT_MAX: usize = 400;
 
 /// Writes the first value of a type as a pattern does, in R-046's order; `_` for what no pattern names by itself: a
-/// value behind a pointer, a string, a float, the elements of a container or an open enum none of whose values stands in
-/// `named`.
+/// value behind a pointer, a string, a float, the elements of a container or an open enum none of whose values stands
+/// in `named`.
 pub(super) fn value_first_write(db: Db<'_>, written: Type, named: &NamedValues, text: &mut String) {
     if text.len() > VALUE_TEXT_MAX {
         return text.push('_');
@@ -854,8 +854,8 @@ impl BodyChecker<'_> {
     ) -> Option<Pattern> {
         let inside = arguments.map(|arguments| self.view.children(arguments)).unwrap_or_default();
         if let Matched::Enum(enumeration) = self.matched(written) {
-            let pattern =
-                self.enum_value_pattern(node, arguments, EnumType { written, signature: enumeration.signature });
+            let enumeration = EnumType { written, signature: enumeration.signature };
+            let pattern = self.enum_value_pattern(node, arguments, enumeration, names);
             if pattern.is_none() {
                 self.refused_names_bind_all(&inside, names);
             }
@@ -906,18 +906,11 @@ impl BodyChecker<'_> {
         node: NodeIndex,
         arguments: Option<NodeIndex>,
         enumeration: EnumType,
+        names: &mut Names,
     ) -> Option<Pattern> {
-        let (name, span) = self.member_name(node);
-        let value = enum_value_named(self.db, &enumeration, name);
-        if value.is_none()
-            && let Some(constant) = self.attached_constant_find(enumeration.written, name)
-        {
-            return self.enum_constant_pattern(node, constant.declaration()?, enumeration.written);
-        }
-        let Some(value) = value else {
-            let message = format!("`{}` has no value `{name}`", self.name(enumeration.written));
-            self.error(Code::PatternInvalid, message, span, "no such value");
-            return None;
+        let name = self.member_name(node).0;
+        let Some(value) = enum_value_named(self.db, &enumeration, name) else {
+            return self.attached_constant_pattern(node, enumeration.written, names);
         };
         if let Some(arguments) = arguments {
             let message = format!("`.{name}` is a value of an enum and carries no payload");
@@ -927,12 +920,32 @@ impl BodyChecker<'_> {
         Some(self.enum_value_matched(value))
     }
 
+    /// `.name` where the enum names no such value: a constant attached to it, or an error, as a function or a type is.
+    fn attached_constant_pattern(&mut self, node: NodeIndex, enumeration: Type, names: &mut Names) -> Option<Pattern> {
+        let (name, span) = self.member_name(node);
+        if let Some(constant) = self.attached_constant_find(enumeration, name).and_then(|found| found.declaration()) {
+            match queries::declaration_signature(self.db, constant).kind {
+                SignatureKind::Constant(_) => return self.enum_constant_pattern(node, constant, enumeration),
+                // None is of the enum's type, which the check of the value reports.
+                SignatureKind::Error
+                | SignatureKind::Integer { .. }
+                | SignatureKind::Float { .. }
+                | SignatureKind::Boolean(_)
+                | SignatureKind::Text { .. } => return self.constant_read(node, enumeration, names),
+                _ => {}
+            }
+        }
+        let message = format!("`{}` has no value `{name}`", self.name(enumeration));
+        self.error(Code::PatternInvalid, message, span, "no such value");
+        None
+    }
+
     fn enum_value_matched(&mut self, value: EnumValue) -> Pattern {
         self.body.integers.push(value.bits);
         Pattern::Integer(self.body.integers.len() as u32 - 1)
     }
 
-    /// The constant of an enum's type that a path names.
+    /// The constant of an enum's type that a path names; `None` for any other, which `constant_read` checks as a value.
     fn enum_constant_named(&self, node: NodeIndex) -> Option<Declaration> {
         let (names, walk) = self.path_find(self.unwrapped(node))?;
         if walk.steps.len() < names.len() {
@@ -943,22 +956,25 @@ impl BodyChecker<'_> {
         self.is_enum_or_in_error(written).then_some(constant)
     }
 
-    /// A constant of an enum's type, matched by its value, R-212; `None` once a diagnostic refused it, a second name of
-    /// a value among them, which a `case` names by its own, R-304.
+    /// A constant whose value the interpreter gives, matched by that value, R-212; `None` once a diagnostic refused it,
+    /// one of another type or a second name of a value among them, which a `case` names by its own, R-304.
     fn enum_constant_pattern(&mut self, node: NodeIndex, constant: Declaration, scrutinee: Type) -> Option<Pattern> {
         let span = self.view.span(node);
         self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(constant));
         let written = queries::declaration_signature(self.db, constant).constant()?;
-        let Members::Values(signature) = members_of(self.db, written) else {
-            // The error stands at the enum, and this body is in error with it.
-            self.error_expression();
-            return None;
+        let signature = match members_of(self.db, written) {
+            // The error stands at the type, and this body is in error with it.
+            Members::Error => {
+                self.error_expression();
+                return None;
+            }
+            Members::Values(signature) if written == scrutinee => signature,
+            _ => {
+                let message = format!("expected `{}`, found `{}`", self.name(scrutinee), self.name(written));
+                self.error(Code::TypeMismatch, message, span, "another type");
+                return None;
+            }
         };
-        if written != scrutinee {
-            let message = format!("expected `{}`, found `{}`", self.name(scrutinee), self.name(written));
-            self.error(Code::TypeMismatch, message, span, "another type");
-            return None;
-        }
         let Some(bits) = enum_constant_bits(self.db, constant) else {
             // The error stands at the constant.
             self.error_expression();

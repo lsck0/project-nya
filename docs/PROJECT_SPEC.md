@@ -9638,15 +9638,17 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   from 0, and an error of the count stands at the name. A stated integer is a literal, a named integer constant or
   operators over those, as the count of an array is; any other expression waits for the evaluation of constants inside a
   type. The constant's type may be any integer type, as the count of an array takes one, since only its value is read,
-  and a count past 128 bits is an error like one past the backing type. `E.from_value(n)` of a closed enum is a `switch` over its integers, of an open one a `.some` always, so nothing
-  traps. An operator the program declares over an enum is taken before the comparison every enum has. A closed enum is
-  not `Plain`, and has a zero only when it names one. `meta.values(E)` points into read-only memory. Rejected: an own
-  evaluator for a value's expression.
+  and a count past 128 bits is an error like one past the backing type. `E.from_value(n)` of a closed enum is a `switch`
+  over its integers, of an open one a `.some` always, so nothing traps. An operator the program declares over an enum is
+  taken before the comparison every enum has. The enum that `compare` returns is its result itself, not one behind a
+  pointer. A closed enum is not `Plain`, and has a zero only when it names one. `meta.values(E)` points into read-only
+  memory. Rejected: an own evaluator for a value's expression.
 - 2026-12-24, the names and constants of an enum, decided by the agent under the principles of R-185, R-212 and R-304. A
   constant or function attached to an enum may not have the name of one of its values nor be named `from_value`, as one
-  attached to a union may not be named like a variant: `E.name` would mean two things. New sentence in R-037. A constant
-  of an enum's type in a `case` is matched by its value, which the check of that body asks the interpreter for, so a
-  constant that needs the function it is a pattern in is the cycle error of R-198. A constant attached to the enum is a
-  second name of the value and an error in a `case` in both spellings, `.UP` and `Direction.UP`, whose edit writes the
+  attached to a union may not be named like a variant: `E.name` would mean two things. For the same reason no value is
+  named `from_value`, and `nya bind` writes a C name `from_value` as `from_value_`, R-304. New sentence in R-037. A
+  constant of an enum's type in a `case` is matched by its value, which the check of that body asks the interpreter for,
+  so a constant that needs the function it is a pattern in is the cycle error of R-198. A constant attached to the enum
+  is a second name of the value and an error in a `case` in both spellings, `.UP` and `Direction.UP`, whose edit writes the
   value's own name; a free constant, which says what the program means by the value, is not. Rejected: waiting with
   every constant until the body runs, where coverage could no longer count it.

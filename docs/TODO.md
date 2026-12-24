@@ -203,9 +203,9 @@ Enums, ahead of P6 by the designer's decision of 2026-12-24, in `enums.rs`, R-03
 `==`, the order an attached `compare` gives, `meta.enum_value`, `meta.values`, `from_value`, a `switch` over them, their
 zero, their bytes and constants of them as patterns. Open and reported as P6 or P3: a value whose integer is a call or
 another expression the interpreter has to evaluate, as the count of an array is; the constant of an open enum as a
-pattern when it holds an integer the enum does not name; `Hashable`, `Equatable` and `Ordered` over enums; and
-`meta.Variant`. Open and not reported: the language server finds no declaration for an enum's value or a union's
-variant. R-086's enums in a `.ni` file wait for the resolution of such files.
+pattern when it holds an integer the enum does not name; `E.from_value` as a function value; `Hashable`, `Equatable` and
+`Ordered` over enums; and `meta.Variant`. Open and not reported: the language server finds no declaration for an enum's
+value or a union's variant. R-086's enums in a `.ni` file wait for the resolution of such files.
 
 Tuples, ahead of P6, in `tuples.rs`: the type and the literal of R-213, `let` patterns, patterns in `switch` and `for`,
 and conversions part by part of R-279. Open and reported as P6: a `let` pattern of a union's one variant; `b1` parts,

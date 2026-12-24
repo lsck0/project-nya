@@ -304,3 +304,69 @@ fn a_generic_function_takes_an_enum_type() {
         (&format!("{head}const f := fn(way: Direction) -> b8 {{ return same(way, .east); }};\n"), None),
     ]);
 }
+
+/// A name attached to an enum that is no value of it in a `case`: a function or a type names none, a constant of
+/// another type is of that type, and one in error is silent.
+#[test]
+fn an_attached_name_that_is_no_value_is_one_error_in_a_case() {
+    let head = "const Other := enum { a; };\nconst S := struct { x: u8; };\nconst three := fn() -> u8 { return 3; };\n";
+    let refused = |attached: &str, error: (&str, u64)| {
+        for pattern in [".e", ".e(n)", ".north, .e"] {
+            let program = format!(
+                "{head}const Direction.e{attached};\nconst f := fn(way: Direction) -> u8 {{\n    \
+                 return switch way {{ case {pattern} {{ 1 }} case _ {{ 2 }} }};\n}};\n"
+            );
+            programs_check(&[(&program, Some(error))]);
+        }
+    };
+    refused(" := fn(way: Direction) -> Direction { return way; }", ("N0037", 8));
+    refused(" := u32", ("N0037", 8));
+    refused(" := struct { x: u8; }", ("N0037", 8));
+    refused(": u8 = 3", ("N0009", 8));
+    refused(" := 3", ("N0009", 8));
+    refused(" := 1.5", ("N0009", 8));
+    refused(" := true", ("N0009", 8));
+    refused(" := \"x\"", ("N0009", 8));
+    refused(" := three()", ("N0009", 8));
+    refused(": S = .{ x = 1 }", ("N0009", 8));
+    refused(": Other = .a", ("N0009", 8));
+    refused(" := broken", ("N0008", 6));
+    refused(": Absent = 3", ("N0008", 6));
+}
+
+/// The answer of a `compare` is an enum itself: the operator has no pointer to read, so one that returns a pointer
+/// orders nothing.
+#[test]
+fn a_compare_that_returns_a_pointer_orders_nothing() {
+    for result in ["*Order", "*mut Order"] {
+        let program = format!(
+            "const Order := enum {{ less; equal; greater; }};\n\
+             const Direction.compare := fn(left: *Direction, right: *Direction) -> {result} {{\n    \
+             return Direction.compare(left, right);\n}};\n\
+             const f := fn(left: Direction, right: Direction) -> b8 {{\n    return left < right;\n}};\n"
+        );
+        programs_check(&[(&program, Some(("N0015", 8)))]);
+    }
+}
+
+#[test]
+fn no_value_is_named_from_value() {
+    programs_check(&[("const E := enum u8 {\n    a;\n    from_value;\n};\n", Some(("N0030", 5)))]);
+}
+
+#[test]
+fn a_value_called_takes_no_payload() {
+    programs_check(&[
+        ("const f := fn() { let way := Direction.north(); };\n", Some(("N0012", 3))),
+        ("const f := fn() { let way := Direction.north(3); };\n", Some(("N0012", 3))),
+        ("const f := fn(T: type) { let way := T.north(); };\nconst g := fn() { f(Direction); };\n", Some(("N0012", 3))),
+    ]);
+}
+
+/// `from_value` is no unknown name, and a function value of it waits for its phase.
+#[test]
+fn from_value_without_a_call_waits_for_its_phase() {
+    let source = format!("scope main;\n{DIRECTION}const f := fn() {{ let back := Direction.from_value; }};\n");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (2, 0), "{diagnostics:?}");
+}

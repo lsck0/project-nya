@@ -863,7 +863,8 @@ let (width, height) := wheel.bounds();
       order. `meta.enum_value(e)` gives an enum value's integer, and `E.from_value(n) -> ?E` the way back.
       `meta.values(E)` is a `Slice(*E)` of an enum's named values in declaration order, known while compiling. An enum
       is `Equatable` and `Hashable` by value and `Ordered` only where its scope attaches `compare`. An attachment named
-      like a value or `from_value` is an error, as one named like a variant is, R-102.
+      like a value or `from_value` is an error, as one named like a variant is, R-118, and so is a value named
+      `from_value`.
 - [ ] **R-211** `union { name: Payload; ... }` is a sum type: a value is exactly one of its variants, and the tag is
       implicit. A variant without payload is `name;`. A payload is any type, an anonymous `struct { ... }` included,
       R-213. `union u8 { ... }` states the tag's integer, otherwise the smallest that fits. `meta.Variant(U)` is the
@@ -3994,11 +3995,11 @@ pub const version_get := fn() -> Version {
       `std/core`, beside `c_fn`, R-201, whose width and signedness are the target's: `c_long` is 32-bit on Windows,
       `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a fixed `s64` or `u8`. An enum's names
       stay whole, `.SDL_GPU_FILLMODE_FILL`, never cut by a common prefix, so C's documentation and a search find them;
-      one that is a word of nya's gets a trailing `_`, and one that is then taken gets another. A variadic function
-      binds with `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field that points to a
-      variadic function, is skipped with the `warning` below. Where C gives one value of an enum a second name, the enum
-      keeps the first in C's order, and the other stands behind it as a constant, `pub const Kind.OTHER: Kind =
-      .FIRST;`: `.OTHER` is a value wherever a `Kind` is expected, and as a `case` of a `switch` an error that names
+      one that is a word of nya's or `from_value`, R-037, gets a trailing `_`, and one that is then taken gets another.
+      A variadic function binds with `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field
+      that points to a variadic function, is skipped with the `warning` below. Where C gives one value of an enum a
+      second name, the enum keeps the first in C's order, and the other stands behind it as a constant, `pub const
+      Kind.OTHER: Kind = .FIRST;`: `.OTHER` is a value wherever a `Kind` is expected, and as a `case` of a `switch` an error that names
       `.FIRST`, since the two are one arm. An object-like macro binds as a constant when clang evaluates it; a
       function-like macro is not bound, and the binder reports each one it skipped as a `warning` diagnostic on standard
       error, R-336. Each field of a struct it writes has its zero as its default, so `.{ target_unit_meters = 1.0 }`

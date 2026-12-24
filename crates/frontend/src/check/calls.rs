@@ -160,6 +160,18 @@ impl BodyChecker<'_> {
         Callees::Unknown
     }
 
+    /// A callee that names a variant through its union, which R-118 brings at P3, or a value through its enum `object`,
+    /// which no call takes.
+    fn variant_callee_check(&mut self, callee: NodeIndex, object: NodeIndex) -> Callees {
+        if let Some(enumeration) = self.enum_of_type_node(object) {
+            let (name, span) = self.member_name(callee);
+            self.enum_payload_refuse(enumeration.written, name, span);
+            return Callees::NoFunction;
+        }
+        self.value_waits("P3");
+        Callees::Unknown
+    }
+
     /// What a callee names, `name` or `scope.name`, or the value it is.
     pub(super) fn callees_find(&mut self, callee: NodeIndex) -> Callees {
         let (found, name, span) = match self.view.kind(callee) {
@@ -179,15 +191,13 @@ impl BodyChecker<'_> {
                 let (name, span) = self.member_name(callee);
                 match self.member_named(callee) {
                     Some(Found::Nothing { silent: false }) if self.names_variant(callee) => {
-                        self.value_waits("P3");
-                        return Callees::Unknown;
+                        return self.variant_callee_check(callee, object);
                     }
                     // A name its scope does not hold may be one that this file attaches.
                     Some(Found::Nothing { silent: false }) | None if self.names_type(object) => {
                         let attached = self.type_functions(object, name);
                         if attached.is_empty() && self.names_variant(callee) {
-                            self.value_waits("P3");
-                            return Callees::Unknown;
+                            return self.variant_callee_check(callee, object);
                         }
                         if attached.is_empty() {
                             let message = format!("nothing named `{name}` is attached to `{}`", self.view.text(object));

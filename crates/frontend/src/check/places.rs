@@ -99,6 +99,11 @@ impl BodyChecker<'_> {
             if is_unknown && let Some(value) = self.enum_member_value(node) {
                 return self.place_of(value);
             }
+            if is_unknown && self.enum_of_from_value(node).is_some() {
+                // `from_value` has no declaration that a function value could name.
+                let waiting = self.value_waits("P6");
+                return self.place_of(waiting);
+            }
             if is_unknown && self.names_variant(node) {
                 let waiting = self.value_waits("P3");
                 return self.place_of(waiting);

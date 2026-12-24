@@ -676,6 +676,12 @@ fn scope_identifier(name: &str) -> Result<String, Unbound> {
     Ok(if is_type_name(&own) { own + "_" } else { own })
 }
 
+/// A C name as one of an enum's values: `identifier`, and `from_value`, which every enum has, takes a `_`, R-037.
+fn enumerator_identifier(name: &str) -> Result<String, Unbound> {
+    let own = identifier(name)?;
+    Ok(if own == "from_value" { own + "_" } else { own })
+}
+
 /// `name`, or with as many `_` behind it as make it none of `given`, which it joins.
 fn name_free(given: &mut BTreeSet<String>, mut name: String) -> String {
     while !given.insert(name.clone()) {
@@ -887,7 +893,7 @@ impl<'header> Writer<'header> {
         for (index, row) in header.enums.iter().enumerate() {
             self.enum_names.push(tag_name("enum", row.symbol.name, row.is_anonymous, index));
             let names: Vec<&str> = self.enumerators(row).iter().map(|row| header.text(row.name)).collect();
-            self.enumerator_names.extend(names_settle(&names, &mut BTreeSet::new(), identifier));
+            self.enumerator_names.extend(names_settle(&names, &mut BTreeSet::new(), enumerator_identifier));
         }
         for (index, row) in header.records.iter().enumerate() {
             let keyword = if row.is_union { "union" } else { "struct" };

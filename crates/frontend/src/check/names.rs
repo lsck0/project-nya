@@ -1696,18 +1696,25 @@ impl<'checker> BodyChecker<'checker> {
         object.is_some_and(|object| queries::declaration_signature(self.db, object).kind == SignatureKind::Error)
     }
 
-    /// Whether a member writes a variant through its union, `Shape.circle`, which R-118 brings at P3.
+    /// Whether a member writes a variant through its union, `Shape.circle`, which R-118 brings at P3, or a value
+    /// through its enum.
     pub(super) fn names_variant(&self, member: NodeIndex) -> bool {
         // `T.dark`, of the type a parameter stands for in this instance.
         if let Some(argument) = self.view.slot(member, 0).and_then(|object| self.type_argument_find(object)) {
             let name = self.member_name(member).0;
-            let Members::Variants(variants) = members_of(self.db, argument) else { return false };
-            return variants.iter().any(|variant| name_text(self.db, variant.name) == name);
+            return match members_of(self.db, argument) {
+                Members::Variants(variants) => variants.iter().any(|variant| name_text(self.db, variant.name) == name),
+                Members::Values(signature) => {
+                    signature.values.iter().any(|value| name_text(self.db, value.name) == name)
+                }
+                _ => false,
+            };
         }
         self.path_follow(member).is_some_and(|(names, _)| self.path_names_variant(member, &names))
     }
 
-    /// Whether the last name of a path is a variant of the union that the names before it lead to.
+    /// Whether the last name of a path is a variant of the union, or a value of the enum, that the names before it lead
+    /// to.
     fn path_names_variant(&self, node: NodeIndex, names: &[PathName<'_>]) -> bool {
         let Some((variant, union)) = names.split_last() else { return false };
         let walk = path_walk(self.db, self.scope_at(node), &path_texts(union));

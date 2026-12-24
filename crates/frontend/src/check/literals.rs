@@ -525,8 +525,7 @@ impl BodyChecker<'_> {
             let Some(arguments) = arguments else {
                 return self.enum_literal_check(name_node, &EnumType { written, signature });
             };
-            let message = format!("a value of the enum `{}` takes no payload, `.{name}`", self.name(written));
-            self.error(Code::ArgumentsInvalid, message, span, "this value");
+            self.enum_payload_refuse(written, name, span);
             return self.arguments_alone(arguments, false);
         }
         let found = match members {

@@ -184,15 +184,20 @@ impl SignatureReader<'_> {
         let mut counted = Counted::Integer(Integer::positive(0));
         for member in members {
             let name = self.member_name_read(member, &mut names);
+            if name_text(self.db, name) == FROM_VALUE {
+                let message = from_value_taken_message();
+                self.error(Code::NameTaken, message, self.view.token_span(member), "a value under that name");
+            }
             let stated_value = self.view.slot(member, 2);
             if stated_value.is_none() && marks.serialized {
                 self.serialized_value_missing(member, name);
                 continue;
             }
-            let (integer, integer_span) = match stated_value {
-                Some(value) => (self.stated_integer_read(value, stated), self.view.span(value)),
-                None => (self.counted_integer_take(counted, member), self.view.token_span(member)),
+            let integer = match stated_value {
+                Some(value) => self.stated_integer_read(value, stated),
+                None => self.counted_integer_take(counted, member),
             };
+            let integer_span = stated_value.map_or(self.view.token_span(member), |value| self.view.span(value));
             counted = Counted::Unknown;
             let Some(integer) = integer else { continue };
             let value = NumberedValue { name, integer, integer_span };
@@ -304,7 +309,8 @@ impl SignatureReader<'_> {
 
     /// The error of a value whose integer the value `first` has: a value has one name, R-304.
     fn integer_named_twice(&mut self, value: NumberedValue, first: NumberedValue) {
-        let (name, first_name) = (name_text(self.db, value.name), name_text(self.db, first.name));
+        let name = name_text(self.db, value.name);
+        let first_name = name_text(self.db, first.name);
         let message = format!("`{name}` and `{first_name}` are both {}, and one value has one name", value.integer);
         let error = Diagnostic::error(Code::NameTaken, message)
             .with_primary(value.integer_span, "the same integer")
@@ -329,14 +335,18 @@ fn smallest_backing_type(values: &[NumberedValue]) -> Scalar {
 }
 
 fn ordering_operator(symbol: &str) -> Option<OrderingOperator> {
-    let (answer_name, comparison) = match symbol {
-        "<" => ("less", Operation::Equal),
-        "<=" => ("greater", Operation::NotEqual),
-        ">" => ("greater", Operation::Equal),
-        ">=" => ("less", Operation::NotEqual),
-        _ => return None,
-    };
-    Some(OrderingOperator { answer_name, comparison })
+    let operator = |answer_name, comparison| Some(OrderingOperator { answer_name, comparison });
+    match symbol {
+        "<" => operator("less", Operation::Equal),
+        "<=" => operator("greater", Operation::NotEqual),
+        ">" => operator("greater", Operation::Equal),
+        ">=" => operator("less", Operation::NotEqual),
+        _ => None,
+    }
+}
+
+fn from_value_taken_message() -> String {
+    format!("every enum has a `{FROM_VALUE}` of its own")
 }
 
 /// What an attached constant or function may not be named: like a value of its enum, or like the `from_value` every
@@ -344,7 +354,7 @@ fn ordering_operator(symbol: &str) -> Option<OrderingOperator> {
 pub(super) fn enum_name_taken(db: Db<'_>, owner: Declaration, name: &str) -> Option<String> {
     declared_enum_signature(db, owner)?;
     if name == FROM_VALUE {
-        return Some(format!("every enum has a `{FROM_VALUE}` of its own"));
+        return Some(from_value_taken_message());
     }
     variant_find(db, owner, name).map(|_| format!("`{}` names a value `{name}`", declaration_name(db, owner)))
 }
@@ -367,7 +377,7 @@ impl BodyChecker<'_> {
 
     /// The enum a node names as a type, `Direction` or `compass.Direction`, a compile time parameter's argument among
     /// them.
-    fn enum_of_type_node(&self, node: NodeIndex) -> Option<EnumType> {
+    pub(super) fn enum_of_type_node(&self, node: NodeIndex) -> Option<EnumType> {
         if let Some(argument) = self.type_argument_find(node) {
             return self.enum_of_value(argument).filter(|enumeration| enumeration.written == argument);
         }
@@ -415,6 +425,12 @@ impl BodyChecker<'_> {
         matches!(found, Found::Declarations(_)).then_some(found)
     }
 
+    /// A value of an enum written with a payload, `.north(1)` or `Direction.north()`.
+    pub(super) fn enum_payload_refuse(&mut self, enumeration: Type, name: &str, span: Span) {
+        let message = format!("a value of the enum `{}` takes no payload, `.{name}`", self.name(enumeration));
+        self.error(Code::ArgumentsInvalid, message, span, "this value");
+    }
+
     fn enum_value_push(&mut self, value: EnumValue, enumeration: Type) -> u32 {
         self.literal_push(value.bits, enumeration)
     }
@@ -460,7 +476,7 @@ impl BodyChecker<'_> {
         self.push(Expression::EnumValues { backing: signature.backing, values }, slice_type)
     }
 
-    /// The enum whose own `from_value` a call's callee names.
+    /// The enum whose own `from_value` a member names.
     pub(super) fn enum_of_from_value(&self, callee: NodeIndex) -> Option<EnumType> {
         if self.view.kind(callee) != NodeKind::Member || self.member_name(callee).0 != FROM_VALUE {
             return None;
@@ -584,13 +600,14 @@ impl BodyChecker<'_> {
         let function = instance_function(self.db, compare)?;
         let pointer = enumeration.pointer_to(self.db, false);
         // Its declaration says what is wrong with it.
-        if function.parameters.iter().chain([&function.result]).any(|written| written.is_error()) {
+        if function.parameters.iter().chain([&function.result]).any(|&written| self.is_type_in_error(written)) {
             return Some(self.error_expression());
         }
         if function.parameters != [pointer, pointer] {
             return None;
         }
-        let order = self.enum_of_value(function.result)?;
+        let Members::Values(signature) = members_of(self.db, function.result) else { return None };
+        let order = EnumType { written: function.result, signature };
         let answer_wanted = enum_value_named(self.db, &order, operator.answer_name)?;
 
         let pointers = operands.map(|operand| self.reading_pointer_push(operand)).to_vec();
