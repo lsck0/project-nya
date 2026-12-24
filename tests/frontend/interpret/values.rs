@@ -212,7 +212,7 @@ fn database() -> Database {
 
 fn database_of(source: &str) -> Database {
     let files = ["core.nl", "meta.nl"].map(|name| {
-        let text = RealFileSystem::new().read(&Path::new("std").join(name)).expect("the file of `std` reads");
+        let text = RealFileSystem::new().read(&Path::new("lib/std").join(name)).expect("the file of `std` reads");
         (name, text)
     });
     let files: Vec<(&str, &[u8])> = files.iter().map(|(name, text)| (*name, text.as_slice())).collect();

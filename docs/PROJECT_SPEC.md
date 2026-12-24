@@ -286,13 +286,14 @@ crates/
                             hands a fatal signal to the thread that reports it
     src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
     src/clang.rs clang.cpp  a C header read by clang into flat tables, behind the `clang` feature, R-304
-std/                        the standard library, in nya (see below); no engine module is in it
-bindings/                   raw bindings of the shipped C libraries, one each, sdl.ni and a sdl.<arch>-<os>.ni for each
+lib/                        all the code of the language, in nya, shipped along with it as this one folder
+  std/                      the standard library (see below); no engine module is in it
+  bindings/                 raw bindings of the shipped C libraries, one each, sdl.ni and a sdl.<arch>-<os>.ni for each
                             target that differs, R-304, written by nya bind and imported by name alone,
                             `scope "sdl"`, R-403, and beside it the C of the header's inline functions,
                             sdl.inline.c, R-304
-engine/                     the engine, in nya, shipped along with the language beside std/ and not in it
-  <module>/                 one file or directory per module, as in std/, imported as `scope "engine/window"`, R-021;
+  engine/                   the engine, beside std/ and not in it
+    <module>/               one file or directory per module, as in std/, imported as `scope "engine/window"`, R-021;
                             the section `engine` below lists them
 games/
   gnyame/                   the game written anew in nya, a directory with build.nl, its tests ported beside it
@@ -421,7 +422,7 @@ one is a convention for tests that span modules. An executable's root is whateve
 kind, one file or directory per module, its prelude in one file. `base` is split into the modules that table names.
 
 ```
-std/
+lib/std/
   core.nl                   the prelude, R-258: groups, control templates, `void`, `noreturn`, Array, Slice, ranges,
                             Option, `OneOf`, `f`, `|>`, `widen`, the shapes, `Plain` among them, R-331; the `@lang`
                             items, R-401
@@ -492,7 +493,7 @@ The engine's modules, one row as in `std` for each or for a few of one kind. A m
 holds the module's parts.
 
 ```
-engine/
+lib/engine/
   app/ event/                                      the phases of a program and its loop, `app.run`; what happened
   window/ input/                                   windows over SDL; actions, keys and gamepads
   gpu/                                             the device, its resources, pipelines and frames over SDL's GPU API,
@@ -545,10 +546,10 @@ out/
 ```
 
 `project-nya` is the one repository of the language, `std` and the engine. The engine ships along with the language,
-beside `std` and not in it, its modules under `engine/<module>`. The port lands here, each module written anew in nya,
-those of the std side under `std/`, The standard library, the engine's under `engine/`, gnyame under `games/`, while the
-C nyangine keeps shipping from its own repository and build, which `tests/oracle/` runs as the oracle, until its last
-module is ported.
+beside `std` and not in it, its modules under `lib/engine/<module>`. The port lands here, each module written anew in
+nya, those of the std side under `lib/std/`, The standard library, the engine's under `lib/engine/`, gnyame under
+`games/`, while the C nyangine keeps shipping from its own repository and build, which `tests/oracle/` runs as the
+oracle, until its last module is ported.
 
 # Plan
 
@@ -956,7 +957,7 @@ that order. `base` is split, since parts of it become language features and are 
 | 17 | `std/console`, `std/permission`, the engine's `synth` | `console`, `permission`, `synth`                       | 3 875  | P6          | console commands, permission grants, sound synthesis |
 | 18 | `std/nn`, `std/template`, the engine's `savediff`, `std/mcp`, `std/control` | `nn`, `template`, `savediff`, `mcp`, `control_client` | 7 224 | P7, `nn` P8 | rank 4; `nn` requires `serde`; the template library itself is R-173's `std/template` |
 
-Beside `std` stands `bindings/`, new, unlocked by P8: the raw bindings of the shipped C libraries, one binding per
+Beside `std` stands `lib/bindings/`, new, unlocked by P8: the raw bindings of the shipped C libraries, one binding per
 library, imported by name alone, `scope "sdl"`, R-403. Nothing in it is written by hand or wraps anything.
 
 Std and bindings first, the engine at P12 and P13 with its port started ahead, How a module moves, decided by the
@@ -964,9 +965,9 @@ designer 2026-12-23. What belongs in `std` follows one sentence of the designer'
 just have the language with all of the batteries, and you choose what to do with it." So `std` holds what any program
 may need, and `bindings/` beside it binds the C libraries raw; whatever wraps SDL or is made for games is the engine's,
 P12 and P13, and nothing in `std` presumes it: a crash prints to the terminal, R-121. The engine is a part of its own in
-this repository and ships along with the language, its modules under `engine/`, imported as `scope "engine/window"`,
-R-021. nyangine's `std` is ported but for what the language itself now does, the rows above marked "none, language"
-among it.
+this repository and ships along with the language, its modules under `lib/engine/`, imported as `scope
+"engine/window"`, R-021. nyangine's `std` is ported but for what the language itself now does, the rows above marked
+"none, language" among it.
 
 | module | side | why |
 | :----- | :--- | :-- |
@@ -1261,7 +1262,7 @@ The items land in dependency order, each adding the queries it serves; the hello
   `Database::apply_edit(paths, texts)` the one write path, Salsa, with a fence around it. The loader is the fixpoint of
   Packages and the loader, so each file parses once. The loader's rounds parse their new files through `jobs::map` from
   their first commit; `loader.rs` and `database.rs` are the `[stage.load]` row, fuzzed by `incremental_edit`. The
-  toolchain's `std/` is `<directory of the nya executable>/../std` when present, else the `std/` of the checkout it was
+  toolchain's `std/` is `<directory of the nya executable>/../lib/std` when present, else `lib/std/` of the checkout it was
   built from, the one holding `crates/cli`; `NYA_STD` overrides both for tests. A single file's project root is its
   directory, and `out/` is written there.
 - `tests/incremental.rs`: the query-counter invariant of R-381 over `declaration_syntax` and `signature_syntax`: a
@@ -1477,7 +1478,7 @@ instead of running into the limit. A test is added when no test of the parent in
 name and none has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test
 the change adds under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over
 the parent's tree, and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`,
-when the change also touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`,
+when the change also touches a source outside `tests/`, a file under `crates/`, `lib/`, `xtask/`, `fuzz/` or `editors/`,
 and a change of tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a source file
 changes with its code and has no parent to run against. `cargo xtask ci fast` checks the fast tier's tests, `cargo xtask
 ci full` the full tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. `cargo xtask ci fast` ends
@@ -1594,7 +1595,7 @@ phase that brings it. A reviewer fails a change holding a shortcut.
 
 A temporary the Plan orders is no shortcut: it is a row of the table below, marked at each place in code with `//
 temporary(<name>): until P<n>`, and `cargo xtask ci` fails a marker that no row names, a row whose phase has passed, and
-any other `TODO`, `FIXME`, `XXX` or `HACK` under `crates/`, `tests/`, `xtask/` or `std/`. `[workspace.lints]` denies
+any other `TODO`, `FIXME`, `XXX` or `HACK` under `crates/`, `tests/`, `xtask/` or `lib/std/`. `[workspace.lints]` denies
 `clippy::todo`, `clippy::unimplemented` and `clippy::unwrap_used`, `.clippy.toml` allowing unwrap in tests, and `cargo
 xtask ci` fails an `#[ignore]` test.
 
@@ -9355,3 +9356,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   that crashes under a test shows it in the test's output. Measured with one trap program under systemd-coredump: no
   limit and a limit of 0 leave an entry each, a limit of 1 leaves none, and the exit status is the same. Without
   `NYA_PRLIMIT`, or where the hard limit is 0, a program starts as it is.
+- 2026-12-24, all nya code of the toolchain stands in `lib/`, decided by the designer: "Put bindings engine and std in a
+  folder called lib/ and that folder then will be containing all the code in the language." `std/`, `engine/` and
+  `bindings/` are `lib/std/`, `lib/engine/` and `lib/bindings/`; `vendor/` stays at the root. No name in the language
+  changes: `scope "std/io"`, `scope "engine/window"` and `scope "sdl"` are names and not places. Entries before this one
+  name the folders at the root. No old place is looked at. The frozen gate tests that read these folders name the new
+  place and are hashed again, `r004_format_check_leaves_std_and_examples_as_written`,
+  `r007_std_core_operator_fixture_needs_no_grammar_change`, `r007_grammar_parses_every_std_and_example_file`,
+  `r275_while_takes_a_lazy_condition_and_a_loop_body`, `r144_ci_runs_nya_check_strict_over_examples_and_std`,
+  `r390_tail_is_a_std_core_template_over_meta_tail_call` and
+  `r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check`; none asks anything else than before.

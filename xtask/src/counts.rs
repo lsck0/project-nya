@@ -26,7 +26,7 @@ use crate::{BENCH_PACKAGE, RowBench, cargo_stdout, target_directory};
 /// The kept counts, one JSON object of bench id to its key and count.
 const KEPT_FILE: &str = "bench_counts.json";
 /// The checkout's directory the gate benches read while they run, which their executables' hashes do not cover.
-const RUN_TIME_INPUTS: &str = "std";
+const RUN_TIME_INPUTS: &str = "lib/std";
 /// gungraun reads its options from these variables too.
 const OPTION_PREFIX: &str = "GUNGRAUN_";
 

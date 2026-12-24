@@ -76,7 +76,7 @@ fn every_example_prints_its_expected_output() {
 fn r004_format_check_leaves_std_and_examples_as_written() {
     let console = Arc::new(SimulatedConsole::new());
     let platform = Platform { console: console.clone(), ..Platform::real() };
-    let code = cli::run(&arguments(&["format", "+check", "std", EXAMPLES_DIRECTORY]), &platform);
+    let code = cli::run(&arguments(&["format", "+check", "lib/std", EXAMPLES_DIRECTORY]), &platform);
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&console.error()));
 }
 

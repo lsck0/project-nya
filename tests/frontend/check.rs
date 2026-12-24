@@ -62,7 +62,7 @@ use crate::lines::line_of;
 use super::meta::{checks_clean, diagnostic_position, facts_hold};
 
 pub const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
+const STD_SOURCE_DIRECTORY: &str = "lib/std";
 pub const SOURCE_PATH: &str = "/project/main.nl";
 const CORPUS_LINES: &str = "1000000";
 const CORPUS_SEED: &str = "1";
@@ -1955,7 +1955,7 @@ fn r144_ci_runs_nya_check_strict_over_examples_and_std() {
     let [(step, body)] = strict.as_slice() else {
         panic!("one step of the gate runs the built `nya check +strict`: {strict:?}")
     };
-    for sources in ["examples", "std"] {
+    for sources in ["examples", "lib/std"] {
         assert!(body.contains(sources), "`{step}` checks `{sources}/` under `+strict`: {body}");
     }
     let (_, run) = methods.iter().find(|(name, _)| name == "steps_run").expect("the gate runs its steps");
@@ -5094,7 +5094,7 @@ const PRIMITIVE_BODY: &str = "BODY";
 #[test]
 fn r390_tail_is_a_std_core_template_over_meta_tail_call() {
     let platform = platform_with_std(Seed(0));
-    let core = RealFileSystem::new().read(Path::new("std/core.nl")).expect("std/core.nl reads");
+    let core = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("std/core.nl reads");
     let core = String::from_utf8(core).expect("std/core.nl is UTF-8");
     assert!(core.contains("const (tail _) := "), "std/core declares the template `(tail _)`, R-268");
     let program = |body: &str| PRIMITIVE_SOURCE.replace(PRIMITIVE_BODY, body);

@@ -14,7 +14,7 @@ use harness::sim::{FileSystem, RealFileSystem, Seed};
 
 use super::check::{STD_PATH, platform_with_std};
 
-const STD_DIRECTORY: &str = "std";
+const STD_DIRECTORY: &str = "lib/std";
 const STD_UNCHECKED_HEADING: &str = "\n## Files of `std/` with mistakes\n";
 const COMPILER_SPEC_PATH: &str = "docs/COMPILER_SPEC.md";
 const STD_FILES_REQUIRED: &[&str] = &["core", "io", "meta"];

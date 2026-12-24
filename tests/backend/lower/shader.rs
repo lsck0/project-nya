@@ -25,7 +25,7 @@ fn program_load(source: &str) -> loader::Loaded {
     };
     let std = Path::new("/toolchain/std");
     for file in ["core.nl", "io.nl", "meta.nl"] {
-        let bytes = Platform::real().files.read(&Path::new("std").join(file)).expect("std reads");
+        let bytes = Platform::real().files.read(&Path::new("lib/std").join(file)).expect("std reads");
         write(&std.join(file), &bytes);
     }
     write(&std.join("gpu.nl"), GPU.as_bytes());

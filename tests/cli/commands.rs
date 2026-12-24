@@ -3395,7 +3395,7 @@ impl Scratch {
         let scratch = Self { path: Path::new(env!("CARGO_TARGET_TMPDIR")).join(name) };
         assert!(scratch.remove(), "{} is removed", scratch.path.display());
         let files = RealFileSystem::new();
-        checkout_copy("std", &files, &scratch.path.join("std"));
+        checkout_copy("lib/std", &files, &scratch.path.join("std"));
         checkout_copy("examples", &files, &scratch.path.join("examples"));
         scratch
     }

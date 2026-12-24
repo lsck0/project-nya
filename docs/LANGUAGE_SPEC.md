@@ -5278,14 +5278,14 @@ const main := fn() {
 - [ ] **R-006** `nya doc <symbol>` prints a declaration's signature, `///` comment and examples as text, and
       `nya doc +html` writes one HTML page per module from the `///` comments on exported declarations (glyphs
       prototype: `src/documentation.rs`).
-- [ ] **R-007** A tree-sitter grammar, whose queries are R-402's, parses every file under `std/` and `examples/` without
-      an error node. It knows no precedence groups: an operator chain stays one flat node, as the parser keeps it before
-      the fold, R-269, and a form with words and blocks parses by the leading-word rule of R-270 as a generic `word
-      {block}` sequence, so a new `std` operator or word pattern needs no grammar change. A prefixed literal parses into
-      text and hole nodes by R-195's `{expr}` and `{{` rule, so injections reach the holes. User operators are
-      highlighted by the language server's semantic tokens, never by the grammar. It also parses every `.nc` file, whose
-      top level takes a `let` beside `const`, R-410, and the text form of `.ns`, its first line one token and then one
-      literal, in which the bare word `<redacted>` may stand for a value, R-408 (glyphs prototype:
+- [ ] **R-007** A tree-sitter grammar, whose queries are R-402's, parses every file under `lib/std/` and `examples/`
+      without an error node. It knows no precedence groups: an operator chain stays one flat node, as the parser keeps
+      it before the fold, R-269, and a form with words and blocks parses by the leading-word rule of R-270 as a generic
+      `word {block}` sequence, so a new `std` operator or word pattern needs no grammar change. A prefixed literal
+      parses into text and hole nodes by R-195's `{expr}` and `{{` rule, so injections reach the holes. User operators
+      are highlighted by the language server's semantic tokens, never by the grammar. It also parses every `.nc` file,
+      whose top level takes a `let` beside `const`, R-410, and the text form of `.ns`, its first line one token and then
+      one literal, in which the bare word `<redacted>` may stand for a value, R-408 (glyphs prototype:
       `tree-sitter-nya/grammar.js`).
 - [ ] **R-402** Neovim gets all of nya's language support from one plugin kept in the toolchain repository,
       `editors/nvim/`, with no other plugin required, on Neovim 0.13, the version PROJECT_SPEC's `[tools]` pins: the
@@ -5309,9 +5309,9 @@ const main := fn() {
       argument, which run with `-format json`, R-336, and fill the quickfix list from its `diagnostic` events, `:Nya
       watch` running as a job that replaces the list at each `watch` event. It loads from a checkout, `nvim --cmd "set
       rtp^=editors/nvim"` or a plugin manager's local directory, so it is developed against the compiler it ships with
-      before any machine installs it. A headless test, `nvim --headless`, opens every file under `examples/` and `std/`,
-      finds no error node, and the diagnostics it receives equal `nya check -format json`'s for that file. Installing it
-      on a machine is that machine's configuration, never the toolchain's.
+      before any machine installs it. A headless test, `nvim --headless`, opens every file under `examples/` and
+      `lib/std/`, finds no error node, and the diagnostics it receives equal `nya check -format json`'s for that file.
+      Installing it on a machine is that machine's configuration, never the toolchain's.
 - [ ] **R-010** The compiler stores build metadata (commit, dirty flag, timestamp, mode) in every executable, and
       `nya version` prints its own. No `std` function reads it back: a Rust test reads the section from the ELF and PE
       files.

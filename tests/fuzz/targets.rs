@@ -18,7 +18,7 @@ use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTes
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const PARSE_DIFFERENTIAL_SEED: Seed = Seed(0x7061_7273);
 /// The directories whose every `.nl` file the grammar holds to, R-007, seeding the mutated half of the differential.
-const GRAMMAR_GROUND: &[&str] = &["std", EXAMPLES_DIRECTORY];
+const GRAMMAR_GROUND: &[&str] = &["lib/std", EXAMPLES_DIRECTORY];
 const EXAMPLES_DIRECTORY: &str = "examples";
 /// Generated programs that seed the mutated half of the parser differential beside the grammar's ground.
 const PARSE_DIFFERENTIAL_GENERATED_CORPUS: u64 = 64;
@@ -716,7 +716,7 @@ fn check_target_takes_what_uses_a_declaration_in_error_in_another_file() {
         let declarations = 1 + used.matches("const ").count() as u32;
         assert_eq!((reach.declarations, reach.judged), (declarations, declarations), "{used}");
     }
-    for source in [&include_bytes!("../../std/rect.nl")[..], include_bytes!("../../std/geometry/tile.nl")] {
+    for source in [&include_bytes!("../../lib/std/rect.nl")[..], include_bytes!("../../lib/std/geometry/tile.nl")] {
         fuzz::targets::check(source);
     }
 }
@@ -1287,7 +1287,7 @@ fn r186_overload_target_reports_a_flipped_return_type_choice() {
 /// phase's not supported yet, the one panic the target lets pass.
 #[test]
 fn check_target_takes_std_core_as_its_root() {
-    let core = RealFileSystem::new().read(Path::new("std/core.nl")).expect("std/core.nl reads");
+    let core = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("std/core.nl reads");
     fuzz::targets::check(&core);
 }
 

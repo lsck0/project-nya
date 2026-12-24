@@ -3865,7 +3865,7 @@ mod tests {
     use crate::loader::Layout;
     use crate::query::Target;
 
-    const STD_CORE: &str = include_str!("../../../std/core.nl");
+    const STD_CORE: &str = include_str!("../../../lib/std/core.nl");
 
     /// A program of `std/core` and one function `main` with this body, and that function.
     fn program(body: &str) -> (Database, Declaration) {
@@ -4346,7 +4346,7 @@ mod tests {
         assert_eq!(text, "let code := quote { if a { break; } };");
     }
 
-    const STD_META: &str = include_str!("../../../std/meta.nl");
+    const STD_META: &str = include_str!("../../../lib/std/meta.nl");
     const HEAD: &str = "scope main;\n\nconst meta := scope \"std/meta\";\n\n";
 
     /// A program of `std` and these files of the project, the first one `main.nl`'s text without its scope line and its

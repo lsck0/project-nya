@@ -194,7 +194,7 @@ fn a_client_that_asks_again_is_offered_all_of_std() {
 fn toolchain_platform(shipped: &[&str], files: &[(&str, &str)]) -> Platform {
     let platform = script_platform(files);
     for path in shipped {
-        let bytes = RealFileSystem::new().read(Path::new(path)).expect("a file of the checkout reads");
+        let bytes = RealFileSystem::new().read(&Path::new("lib").join(path)).expect("a file of the checkout reads");
         let place = Path::new(SESSION_STD_PATH).with_file_name("").join(path);
         platform.files.write(&place, &bytes).expect("the simulated file system writes");
     }

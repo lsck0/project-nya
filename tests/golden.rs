@@ -20,7 +20,7 @@ use serde_json::Value;
 
 const DOCUMENT_PATH: &str = "tests/golden/language.md";
 const TODO_PATH: &str = "docs/TODO.md";
-const STD_DIRECTORY: &str = "std";
+const STD_DIRECTORY: &str = "lib/std";
 const PHASES: [&str; 15] =
     ["P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13"];
 /// The phase of a case of a `std` library the Phases table gives no row: after every phase, so always waiting.

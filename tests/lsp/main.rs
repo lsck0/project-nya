@@ -29,7 +29,7 @@ use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
 pub const STD_PATH: &str = "/toolchain/std";
-pub const STD_SOURCE_DIRECTORY: &str = "std";
+pub const STD_SOURCE_DIRECTORY: &str = "lib/std";
 pub const SOURCE_PATH: &str = "/project/main.nl";
 pub const SOURCE_URI: &str = "file:///project/main.nl";
 pub const ROOT_URI: &str = "file:///project";

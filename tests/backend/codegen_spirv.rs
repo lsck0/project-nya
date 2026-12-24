@@ -13,7 +13,7 @@ mod regions;
 mod words;
 
 const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
+const STD_SOURCE_DIRECTORY: &str = "lib/std";
 const SOURCE_PATH: &str = "/project/main.nl";
 
 /// Copies the real directory `source` into the simulated `target`, its subdirectories included.

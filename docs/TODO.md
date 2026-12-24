@@ -41,11 +41,11 @@ Landed on 2026-12-22 from reviewed branches: `cargo xtask lines` with the 24 com
 `cargo xtask ci full` with `cargo xtask parent` and `cargo xtask trace`, `cargo xtask ci` re-entering `fence devenv
 shell` from any shell and reading LLVM's version from `$LLVM_SYS_231_PREFIX/bin/llvm-config`; the `fuzz/` package with
 the `lex` wrapper and `cargo xtask fuzz-smoke` on the devenv's fuzzing nightly (every wrapper each run;
-`names_pick` dropped with the sample mode); the reducer, `crates/fuzz/src/reduce.rs`; week 4's `std/core.nl`,
-`std/io.nl` and `std/meta.nl`; week 4's backend, `crates/backend` and `crates/nya_native`, its `nya_native/build.rs`
-reading LLVM only from the devenv's prefix. `cargo xtask ci fast` and `cargo xtask ci full` printed `ci: PASS` there. Of
-P0's listed gate tests none stays open: with the goldens `r145_runner_reads_every_golden` and
-`golden_document_cases_of_the_phase_pass` pass, the last two.
+`names_pick` dropped with the sample mode); the reducer, `crates/fuzz/src/reduce.rs`; week 4's `lib/std/core.nl`,
+`lib/std/io.nl` and `lib/std/meta.nl`; week 4's backend, `crates/backend` and `crates/nya_native`, its
+`nya_native/build.rs` reading LLVM only from the devenv's prefix. `cargo xtask ci fast` and `cargo xtask ci full`
+printed `ci: PASS` there. Of P0's listed gate tests none stays open: with the goldens `r145_runner_reads_every_golden`
+and `golden_document_cases_of_the_phase_pass` pass, the last two.
 
 Week 2, landed ahead of week 1's last items: `crates/harness/src/intern.rs`, the sharded name interner, `NameId(u32)`
 dense first come, names in never-moving chunks read without a lock, each slot owning its name's bytes so a dropped
@@ -87,7 +87,7 @@ declaration's name is a `NameId` of the database's interner.
 
 Week 4's checker and first executable landed on 2026-12-23 from `wip/chain-check`: `check.rs` and `lang.rs`, the
 `[stage.check]` row, with `prelude`, `language_items`, `scope_declarations`, `names_lost`, `declaration_signature`,
-`file_operators`, `body_check` and `function_code` in `database.rs`; the loader adding the prelude, `std/core.nl`;
+`file_operators`, `body_check` and `function_code` in `database.rs`; the loader adding the prelude, `lib/std/core.nl`;
 `lower.rs` from checked bodies to nya IR, an aggregate result through codegen's hidden result address; `nya check`
 lowering every function of a program that checks and dumping `check` and `codegen`; `nya build` and `nya run` with
 `examples/hello`; the `language_item` and `check` fuzz targets with their wrappers; `FileSystem::rename` for the link;
@@ -253,7 +253,7 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
   7. the error for a named argument, `greeting = "hi"`, with its help to take an options struct, R-117.
 - Alternatives with a membership test, R-084, R-240: `requires (T: Numeric or T == b8)`. The parser reads no `T: Shape`
   inside parentheses, and without them it takes `Numeric or T == b8` as the shape, where R-240 has an error. The case is
-  `Render.induced` in `std/html.nl`, `requires T: Numeric or T == b8 or T == char`, which needs the parentheses too.
+  `Render.induced` in `lib/std/html.nl`, `requires T: Numeric or T == b8 or T == char`, which needs the parentheses too.
   Once it reads one, `not T: Shape` expands as any other `not`, R-268; until then the core forms keep it as written. The
   unit test `a_requires_clause_keeps_its_own_conjunction` of `crates/frontend/src/expand.rs` still expects `T: Numeric
   or dead` to read as one shape and changes with the parser.
@@ -365,10 +365,10 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
 - P8, SDL's archive for `windows` is built without the Direct3D 12 GPU backend, `src/gpu/d3d12` and `SDL_GPU_D3D12`,
   R-404, R-406; `SDL_build_config_windows.h` on wip/p8-archives still sets that define.
 - P10, atomics, barriers, `@gpu.local_invocation` and `@gpu.shared`, R-092: decided and declared in
-  `std/gpu.nl`, and not in the shader backend yet.
+  `lib/std/gpu.nl`, and not in the shader backend yet.
 - P10, what no device has run yet: the gate tests of `gpu.trap_read` and of a shader's arithmetic against Vulkan's
-  bounds, and `math.log1p`, a series in `std/math/shader.nl` within 5 ULP by a computation in `f32` on the CPU alone.
-  They need a `@shader` entry with `@gpu.storage`. A bound holds for one operation, since a device may fuse and
+  bounds, and `math.log1p`, a series in `lib/std/math/shader.nl` within 5 ULP by a computation in `f32` on the CPU
+  alone. They need a `@shader` entry with `@gpu.storage`. A bound holds for one operation, since a device may fuse and
   rearrange, so none of these compares a sum of several; a mark that forbids it, as GLSL's `precise`, is not planned.
 - `crates/backend/src/codegen_spirv.rs` and its directory were written before AGENTS.md's rules on readable Rust and
   have not been swept for names, order and destructuring.
@@ -383,17 +383,17 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
     may ask for a clause, so a run that waits for all constants is a cycle. A clause that asks for itself is an error,
     not a panic. A type's own requirement, `Texture2D(T)`'s, is checked at the call that settles `T`.
   - A generic `@intrinsic`, `fn(texture: Texture2D($Texel), at: f32x2) -> Texel`, R-095. The names are the `gpu.` and
-    `shader.` ones of `std/gpu` and `std/math/shader.nl`; each is one `Builtin` of `codegen_spirv.rs`, and
+    `shader.` ones of `std/gpu` and `lib/std/math/shader.nl`; each is one `Builtin` of `codegen_spirv.rs`, and
     `Shader::builtins` takes the callee's symbol, which the lowering leaves empty so far. The interpreter answers
-    `Code::Foreign`. `std/gpu.nl` writes `T.Texel` for the result; one declaration per texture type needs no such form.
-    `sample`, the derivatives and `discard` are an error in an entry that is not a fragment one.
+    `Code::Foreign`. `lib/std/gpu.nl` writes `T.Texel` for the result; one declaration per texture type needs no such
+    form. `sample`, the derivatives and `discard` are an error in an entry that is not a fragment one.
   - `meta.in_shader()`, private to `std/`, R-095. A body that asks it is checked twice, for the host with `false` and
     for a shader with `true`, and the arm not taken is not checked, for it may hold what that run has not. Every walk
     over what an entry reaches, and the lowering, take the shader's body; compile time is a host.
   - With those three the image program's fragment entry, `picture.sample(input.uv)`, and its drawing on lavapipe with
     both entries in nya.
-  - The index of an array in a shader, a `u32` by R-091. `std/core.nl` indexes through a pointer to the elements and a
-    `u64`, so an entry that reaches an index says P10 once; the lowering needs an access by a `u32` in its place. So
+  - The index of an array in a shader, a `u32` by R-091. `lib/std/core.nl` indexes through a pointer to the elements and
+    a `u64`, so an entry that reaches an index says P10 once; the lowering needs an access by a `u32` in its place. So
     does one that holds an array of `b1`, whose bits R-277 packs into words of 64.
   - A matrix's column by a variable index, `matrix[column]`, in a shader: the lowering lays a matrix out as a struct of
     its columns, of which SPIR-V takes a constant index alone, so an entry that reaches one says P10. A constant works.
@@ -423,7 +423,7 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
   evaluates before the check sees it. Whoever evaluates constants in the checker, R-070, lets `names_lost` tell the two
   apart, with a test that expects `Cause::Awaits("P6")`.
 - `minimum` and `maximum` of R-185: the checker finds a constant attached to a scalar type,
-  `a_scalar_type_has_the_constants_of_the_prelude`, but `std/core.nl` declares none, so `u32.maximum` is an unknown
+  `a_scalar_type_has_the_constants_of_the_prelude`, but `lib/std/core.nl` declares none, so `u32.maximum` is an unknown
   name. Open are the two for each integer and each float type, a float's `minimum` being `-T.maximum`; the library's own
   core declares them on the shape `Integer`, which gives them to every integer type at P5.
 - The evaluation of constants, `constant_order.rs`, R-070 and R-080. Suspended evaluations hold an entry for each callee
@@ -459,10 +459,10 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
   unsaved changes that is reached through a symbolic link is read from the disk, and one that was never saved there does
   not read. A package is known by a `.git` below `vendor/` alone: the cache per user of R-286 and a source archive
   without one need another way to know its directory. A program reaches `embed` through `std/file`, and that file's
-  imports are ahead of the checker: `std/allocation.nl` and more than 100 of the 309 files of `std/` have no outline,
-  for a tag before a declaration, `#context.Field.{ ... }`, among other things, so each is read whole and its errors are
-  the program's. Until those files check, a program that imports `std/file` is refused, and the tests of `embed` have a
-  `std/file` of their own.
+  imports are ahead of the checker: `lib/std/allocation.nl` and more than 100 of the 309 files of `std/` have no
+  outline, for a tag before a declaration, `#context.Field.{ ... }`, among other things, so each is read whole and its
+  errors are the program's. Until those files check, a program that imports `std/file` is refused, and the tests of
+  `embed` have a `std/file` of their own.
 - P4's FastISel counters count apart, beside a `musttail`'s fallbacks, those of a call through a function value on
   `aarch64`, whose environment is a `nest` argument, R-053, R-294.
 - A literal without captures or a named function given where a `c_fn` is wanted, R-201, is not built: neither the
@@ -587,30 +587,31 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
 
 Known wrong or unproven in the library of `std/`, found by reading:
 
-- `std/`: 306 of its 309 files have only been parsed. `nya check` stops at P5, in `std/math/shader.nl` at P1a, before
-  their types, so only the trunk's `core.nl`, `io.nl` and `meta.nl` are checked, and most of the library has never run.
+- `std/`: 306 of its 309 files have only been parsed. `nya check` stops at P5, in `lib/std/math/shader.nl` at P1a,
+  before their types, so only the trunk's `core.nl`, `io.nl` and `meta.nl` are checked, and most of the library has
+  never run.
 - `std/`, what stops each of the 309 files first, counted on 2026-12-23 with `nya check` over the P5 branches of
   constants and tags, before enums, optional pointers and function values. The first stop may lie in a file it reaches.
   Those branches stood on a loader that did not resolve a directory: 679 `N0007` over the runs of 305 files, an import
   reached from several files counted at each, which hides what is behind them, so this is an order of work and no
   progress measure. An `enum` 88 files; a `requires` clause of a form the checker does not read 63; a type that starts
   with an operator, taken for `?*T` and not confirmed file by file, 47; an `@intrinsic` of a later phase 20; other type
-  syntax 17; a constant's path through what is no scope 12, `std/container.nl`, `heap.nl`, `map.nl` and `handle.nl`
+  syntax 17; a constant's path through what is no scope 12, `lib/std/container.nl`, `heap.nl`, `map.nl` and `handle.nl`
   among them; a parameter's default 10; `distinct` 9; an operator chain in a constant 8; 33 in places that stop five
-  files or fewer each. Among these 33, `core.nl` and `std/math/shader.nl` ended in errors instead, 128 of them for
+  files or fewer each. Among these 33, `core.nl` and `lib/std/math/shader.nl` ended in errors instead, 128 of them for
   intrinsics those branches did not know, so `core.nl` was not clean there though the trunk checks its own. `io.nl` and
   `meta.nl` checked clean. The clauses the library writes most, by uses: `T: Float` 46, `T: Integer` 36,
   `V: Vector and V.Lane: Float` 12, `V: Vector and V.Lane: Numeric` and `I: Integer` 11 each, `F: Applicative` 10,
   `T: Formattable` 9, `T: Unsigned` and `T: Ordered` 7 each, `T: Serializable`, `T: Bindable` and
   `meta.kind(F) is .enum` 6 each, `T: Numeric`, `M: Monad`, `T == void`, `meta.kind(P) is .pointer` and
   `bytes.count > 0` 5 each.
-- `std/core.nl`, `io.nl` and `meta.nl` of the library wait on `wip/std-prelude-2`, the trunk's own in their place, so
-  `Slice`, `Result` and many more names of `std/` and `engine/` do not resolve. Each comes over in parts, a part as soon
-  as its phase lands. The phases below follow from Plan and what the files use; none was tried.
-- `std/meta.nl`, whole at P7, the first of the three: at P5 the intrinsics and types of reflection that name no `?T`,
-  and `meta.Code.prefixed` with its `?meta.Literal`, R-281, at P6 the others that name one, R-034, and at P7 the rest,
-  once `std/arena`, `std/error`, `std/list`, `std/slice` and `std/text`, which it imports, check.
-- `std/core.nl`, whole at P9, block by block, each with those of its 19 imports it uses: at P1b `Option`, `Slice`,
+- `lib/std/core.nl`, `io.nl` and `meta.nl` of the library wait on `wip/std-prelude-2`, the trunk's own in their place,
+  so `Slice`, `Result` and many more names of `std/` and `engine/` do not resolve. Each comes over in parts, a part as
+  soon as its phase lands. The phases below follow from Plan and what the files use; none was tried.
+- `lib/std/meta.nl`, whole at P7, the first of the three: at P5 the intrinsics and types of reflection that name no
+  `?T`, and `meta.Code.prefixed` with its `?meta.Literal`, R-281, at P6 the others that name one, R-034, and at P7 the
+  rest, once `std/arena`, `std/error`, `std/list`, `std/slice` and `std/text`, which it imports, check.
+- `lib/std/core.nl`, whole at P9, block by block, each with those of its 19 imports it uses: at P1b `Option`, `Slice`,
   ranges, `and`, `or` and the control forms the parser reads; at P5 `Result`, `!` and `?`, R-035, R-036, the generic
   operators and the templates that splice a label or a bound, `loop:$label` and `limit $bound`, 14 syntax errors today,
   R-268; at P6 the shapes, R-223, R-237; at P7 `Parseable`, printing and the test tags; at P9 `Sendable`, R-250.
@@ -647,61 +648,61 @@ Known wrong or unproven in the library of `std/`, found by reading:
   Compile time memory, has `meta.Code` a handle into the type pool, which would keep every step of an accumulator for
   the session. The change that builds it amends that text, with a dated Decisions entry by the agent.
 - `io.Writer` and the default forms of the scalars, R-209, are written on the branch `wip/p5-format-land` and do not
-  land yet: `std/core.nl` and `std/io.nl` would import `std/error` and `std/text`, whose imports reach 124 files of
-  `std` with mistakes, and every program then reports 1210 errors. They wait for an import of `std` read only where a
+  land yet: `lib/std/core.nl` and `lib/std/io.nl` would import `std/error` and `std/text`, whose imports reach 124 files
+  of `std` with mistakes, and every program then reports 1210 errors. They wait for an import of `std` read only where a
   used declaration needs it, or for those files to be whole.
 - The members of the scalars that `std/convert` and `std/text/number` read, `u8.maximum` and `s8.to_bits` among them,
   are on the branch `wip/p5-format-scalars`, over the constants, and their tests pass there. Each program pays for the
-  162 lines they add to `std/core.nl`, which puts five counts more than the allowed 10% above their budgets: `query`
+  162 lines they add to `lib/std/core.nl`, which puts five counts more than the allowed 10% above their budgets: `query`
   42946226 for 37120438, where it was 31198714 without them, `editor` 16979914 for 13956173, `check_grown_std` 19021793
   for 15369515, `language_server` 44388764 for 37958554 and `language_server_place` 17355929 for 14935364. Without them
   all five are within the 10%. Both branches wait for the next run, and the scalars for a prelude whose unused
   declarations cost less. Also missing are P3's float conversions, the bitcast of a float, for `to_bits`, `from_bits`,
-  `infinity` and `nan` of `f32` and `f64`, and a type as an attached constant, `u8.Bits := u8`, which `std/convert.nl`
-  reads as `T.Bits`.
-- `std/core.nl`, before it is whole: its names `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants of
-  `std/build.nl`, `std/meta.nl`, `std/cli.nl`, `std/text/index.nl`, `std/test/index.nl` and `std/test/tags.nl`, which
-  R-021 then refuses as shadowing.
-- `std/core.nl`, `io.nl` and `meta.nl` import `std/text`, `io.nl` also `std/math`, and both are directories, which the
-  loader resolves. The loader reads the prelude for every program, so a part that brings one of these imports makes
+  `infinity` and `nan` of `f32` and `f64`, and a type as an attached constant, `u8.Bits := u8`, which
+  `lib/std/convert.nl` reads as `T.Bits`.
+- `lib/std/core.nl`, before it is whole: its names `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants
+  of `lib/std/build.nl`, `lib/std/meta.nl`, `lib/std/cli.nl`, `lib/std/text/index.nl`, `lib/std/test/index.nl` and
+  `lib/std/test/tags.nl`, which R-021 then refuses as shadowing.
+- `lib/std/core.nl`, `io.nl` and `meta.nl` import `std/text`, `io.nl` also `std/math`, and both are directories, which
+  the loader resolves. The loader reads the prelude for every program, so a part that brings one of these imports makes
   every program load that directory's files, and what `nya check` does not support in them yet stops every program:
   a part comes over with such an import once those files check.
-- `std/io.nl`, whole at P9: at P5 `print` and `println` as macros and `Writer`'s `write`, with the `error.Error` it
+- `lib/std/io.nl`, whole at P9: at P5 `print` and `println` as macros and `Writer`'s `write`, with the `error.Error` it
   returns and the `format` of the integers, `f32`, `f64`, `b8`, `b1`, `char` and `String`, R-209; at P7 the streams and
   `Reader`, which need the rest of `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9
   `Stream`, whose lock comes from `std/thread` and `std/atomic`, R-202, R-250.
-- `std/sim/process.nl`, `Program.run`: a child program that leaves does not close its files, so its locks stay.
-- `std/sim/schedule.nl`, `Schedule.threads_end`: a visitor that lost its host to the power and had no turn yet is told
-  `.exited` where a second visitor's exit follows. It needs a value, set once, that says why the visit ended.
-- `std/sim/schedule.nl`, `Schedule.step_begin`: each step looks at every thread the run ever started.
-- `std/sim/record.nl`, `Log.start_refused`: each start walks to the caller's next entry, to the end for a thread that
-  has none.
-- `std/sim/record.nl`, `record` around a simulated table: a thread ended between the inner join and `Thread.join` taking
-  the arena over leaves an arena listed as joined that nobody holds.
-- `std/sim/record.nl`, `Log.turn_wait`: a replay past its recording says so only after some tens of seconds.
-- `std/db/notice.nl`, the timed wait of `Subscription.wait`: it is not recorded, so a replay of it can diverge.
-- `std/sim/record.nl`, `replay_start`: a crash of the replay before the end of the recording, as without memory, ends
-  with the recorded status. That should count only at the entry `the crash`, any other crash being 101.
-- `std/sim/record.nl`, suspected: what a replay prints has the real result, so with `| head` a faithful replay may note
-  a loss, change its status and report a divergence. Such a write should answer with the full count.
-- `std/sim/record.nl`, a replayed crash: the program's own crash handler does not run, so what it printed is not shown,
-  and a supervised program that started again has no status in its recording, so its replay ends with 101.
-- `std/os/windows/signal.nl`, `handler`, suspected: it puts a signal into the outermost platform table and `next` takes
-  it from the innermost, so a recorded program never receives Ctrl-C. All should use the innermost.
-- `std/http/transport.nl`, `curl_transfer`, R-165: HTTP is not recorded, so a replay refuses each request with
-  `.not_recorded`. It needs a table for `context.http` beside those that `std/sim/record.nl` records, whose entry holds
-  the request's digest and the whole reply without its secret headers, and `Context.for_thread`, `std/context.nl`,
-  handing `http` on.
-- `std/sim/record.nl`, two tests to write for replays: a thread that nobody joins calls in a loop while the main thread
-  exits, and one thread traps after a long computation while another calls in a loop.
-- `std/console/shell.nl`, `script_step` with `Refused.format`: who presses a key bound to a command they may not run is
-  told its name, which `Console.binding_at` hides from them. It should say only that the key's line is not for them.
-- `std/console/shell.nl`, `binding_run` and `Console.fire`: where the key's script cannot begin, `fire` answers true,
-  the presser is told nothing, and each press logs a warning without a bound.
-- `std/db/connection.nl`, `Statement.column_name` and `Row.value`: their `requires` calls SQLite, which is not pure,
+- `lib/std/sim/process.nl`, `Program.run`: a child program that leaves does not close its files, so its locks stay.
+- `lib/std/sim/schedule.nl`, `Schedule.threads_end`: a visitor that lost its host to the power and had no turn yet is
+  told `.exited` where a second visitor's exit follows. It needs a value, set once, that says why the visit ended.
+- `lib/std/sim/schedule.nl`, `Schedule.step_begin`: each step looks at every thread the run ever started.
+- `lib/std/sim/record.nl`, `Log.start_refused`: each start walks to the caller's next entry, to the end for a thread
+  that has none.
+- `lib/std/sim/record.nl`, `record` around a simulated table: a thread ended between the inner join and `Thread.join`
+  taking the arena over leaves an arena listed as joined that nobody holds.
+- `lib/std/sim/record.nl`, `Log.turn_wait`: a replay past its recording says so only after some tens of seconds.
+- `lib/std/db/notice.nl`, the timed wait of `Subscription.wait`: it is not recorded, so a replay of it can diverge.
+- `lib/std/sim/record.nl`, `replay_start`: a crash of the replay before the end of the recording, as without memory,
+  ends with the recorded status. That should count only at the entry `the crash`, any other crash being 101.
+- `lib/std/sim/record.nl`, suspected: what a replay prints has the real result, so with `| head` a faithful replay may
+  note a loss, change its status and report a divergence. Such a write should answer with the full count.
+- `lib/std/sim/record.nl`, a replayed crash: the program's own crash handler does not run, so what it printed is not
+  shown, and a supervised program that started again has no status in its recording, so its replay ends with 101.
+- `lib/std/os/windows/signal.nl`, `handler`, suspected: it puts a signal into the outermost platform table and `next`
+  takes it from the innermost, so a recorded program never receives Ctrl-C. All should use the innermost.
+- `lib/std/http/transport.nl`, `curl_transfer`, R-165: HTTP is not recorded, so a replay refuses each request with
+  `.not_recorded`. It needs a table for `context.http` beside those that `lib/std/sim/record.nl` records, whose entry
+  holds the request's digest and the whole reply without its secret headers, and `Context.for_thread`,
+  `lib/std/context.nl`, handing `http` on.
+- `lib/std/sim/record.nl`, two tests to write for replays: a thread that nobody joins calls in a loop while the main
+  thread exits, and one thread traps after a long computation while another calls in a loop.
+- `lib/std/console/shell.nl`, `script_step` with `Refused.format`: who presses a key bound to a command they may not run
+  is told its name, which `Console.binding_at` hides from them. It should say only that the key's line is not for them.
+- `lib/std/console/shell.nl`, `binding_run` and `Console.fire`: where the key's script cannot begin, `fire` answers
+  true, the presser is told nothing, and each press logs a warning without a bound.
+- `lib/std/db/connection.nl`, `Statement.column_name` and `Row.value`: their `requires` calls SQLite, which is not pure,
   R-240.
-- `std/file.nl`, `name_draw`: with no entropy and a clock that stands, a second try draws the same name.
-- `std/file.nl`, the leftovers of a crash: the owner of the directory could put a pipe in place of one.
+- `lib/std/file.nl`, `name_draw`: with no entropy and a clock that stands, a second try draws the same name.
+- `lib/std/file.nl`, the leftovers of a crash: the owner of the directory could put a pipe in place of one.
 
 ### Open in engine/
 
@@ -791,7 +792,7 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   count's load, the compare and the element's address. A better measure than a count of rows would help, a higher limit
   would copy more of every program.
 - The index operators whose body stands in the place of each call, `is_inlined_within` in `check/input.rs`, have no
-  bound on size. `Map.(_[_] = _)` of `std/map.nl` calls `get_or_put`, which grows the table, so each `map[k] = v`
+  bound on size. `Map.(_[_] = _)` of `lib/std/map.nl` calls `get_or_put`, which grows the table, so each `map[k] = v`
   outside `std` would hold all of it. The file does not check yet. Whoever lands it measures a program with many such
   writes against the 10% and 15% of that Decisions entry, taken on arrays and slices alone, and bounds the rule if it is
   over.
@@ -877,7 +878,7 @@ that can stop the query again gets a row in both.
   PROJECT_SPEC, Decisions.
 - 2026-12-22, week 4's `std`: the operator set before P1a and the shifts waiting on R-116's `$U`, `@precedence` on
   every overload, `.none` on `range`, `compare` and `equal`, R-269's literal, `compare_` intrinsics returning `b8`,
-  the checker skipping `PRECEDENCE`'s value, `std/meta.nl` opening with its scope line alone, `std/io`'s `write`
+  the checker skipping `PRECEDENCE`'s value, `lib/std/meta.nl` opening with its scope line alone, `std/io`'s `write`
   import, `std/` in the marker scan, the `print_line_function` temporary; PROJECT_SPEC, Decisions.
 - 2026-12-22, the golden document's format, decided by the designer's format: a section left out of an expected block is
   not compared, an empty one means no output; `check` and `error` cases compare the exit code and the `diagnostic`
@@ -925,7 +926,7 @@ that can stop the query again gets a row in both.
   `benches/budgets.toml`, R-014; the watch session's revisions and events, R-018, R-352, with R-018's and R-352's
   later parts moved to P5, P7, P8 and P10; the call table, safe points and the owner-only agent socket with the
   `socket_refused` log, R-019, R-353; the last rewrite of a watch session and the `[speed]` rows, R-016; the harness
-  column's names, `[bench]` rows and `std/hot.nl`'s functions; the Neovim plugin's names, R-402. One schema of the
+  column's names, `[bench]` rows and `lib/std/hot.nl`'s functions; the Neovim plugin's names, R-402. One schema of the
   `watch` event across the four groups that wrote one: `kind`, `revision`, `symbols`, `time_ms` in milliseconds with
   microsecond precision, `rebuild_ms` on `pending`, `caller`, and `threads` on `held` by index in start order, a held
   event written once the patch waited 1000 ms; R-336, COMPILER_SPEC, Hot reload (compiler side), PROJECT_SPEC,
@@ -1118,7 +1119,7 @@ Open, whether the file, `std` or the compiler is to change:
   when the checker is next worked on.
 - 2026-12-23, the names of `std/gpu` the designer has not seen, R-091, R-092: `gpu.Texture3D`,
   `gpu.ubyte4_norm_unpack`, `gpu.ubyte4_norm_pack`, `gpu.trap_sites` with `gpu.TrapSite`, and
-  `gpu.DISCARDED`. Each stands once in `std/gpu.nl`. Recommended: these.
+  `gpu.DISCARDED`. Each stands once in `lib/std/gpu.nl`. Recommended: these.
 - 2026-12-23, counting the pixels and vertices a debug build drops for a failed check, R-091. SDL's GPU API lets no
   graphics shader write a buffer. Options: (a) a second module of the entry, compiled in `debug` alone, whose trapped
   pixels write their site's number to an `R32_UINT` target, others discarded, drawn a second time, then counted by a
@@ -1246,7 +1247,7 @@ Open, whether the file, `std` or the compiler is to change:
   whose only line break lies in its last item, a trailing block or function or a lone `.{ }` literal, keeps its first
   line and overflows into that item, `run(a, fn() {` ... `});`, R-004 amended to say so. Recommendation: (b), as rustfmt
   and most formatters lay out a trailing closure, since (a) indents every callback body twice; it changes R-004's text,
-  so it waits for the designer, and the formatter does (a) meanwhile: `std/core.nl` is laid out so, its
+  so it waits for the designer, and the formatter does (a) meanwhile: `lib/std/core.nl` is laid out so, its
   `meta.precedence_groups(` with `.{` on the next line, one level deeper, while the examples of LANGUAGE_SPEC, among
   them that literal and `thread.group(fn[low, high](workers) -> ... {`, keep the opener on the call's line and change
   under (a).
@@ -1626,7 +1627,7 @@ Open, whether the file, `std` or the compiler is to change:
   postfix `[1..]`, the prefix `[..3]` and the nullary `[..]`, each unchanged. Options: (a) respace, the example
   rewritten; (b) keep a range's `..` unspaced when it touches both operands, an exception in R-004's fixed style.
   Recommended: (a), one rule with no exception.
-- R-401's `literal_struct` item and an untyped struct literal in an annotation argument, `std/io.nl`'s
+- R-401's `literal_struct` item and an untyped struct literal in an annotation argument, `lib/std/io.nl`'s
   `@c_import(.{ library = "c" })`: whether that is a use needing the item is unstated, so P1b's missing-item test
   accepts it as the first need. Options: (a) it is a use, an annotation argument being checked as any expression; (b)
   annotation arguments read their literals natively, without the item. Recommended: (a). Also unstated: where a
@@ -2015,8 +2016,8 @@ Open, whether the file, `std` or the compiler is to change:
   `hash.Hasher`. Recommended: (a), R-330's "nothing reads it but a byte copy" read as that rule.
 - P6's gate, the trap site of an `assert` inside `std`, R-121, R-231: R-121 names the `assert` keyword of the form as
   written, so `r231_removing_from_a_container_during_its_walk_traps_through_assert` expects the site in
-  `std/list.nl`; the designer's answer on trap sites names the innermost frame outside `std`, which R-121 does not yet
-  say. Options: (a) write that rule into R-121, the test then expecting the program's `for`; (b) keep R-121's text.
+  `lib/std/list.nl`; the designer's answer on trap sites names the innermost frame outside `std`, which R-121 does not
+  yet say. Options: (a) write that rule into R-121, the test then expecting the program's `for`; (b) keep R-121's text.
   Recommended: (a), the site the reader can act on; the test changes with it.
 - P6's gate, the backend tests' lowering assumptions: a 64-byte aggregate copy lowers to `llvm.memcpy` before any
   pass, R-305; R-277's `freeze` sits in the function that reads or in the `std` index it calls; a `Slice(*mut T)`
@@ -2135,7 +2136,7 @@ Parked until the next run: `wip/p2-resolver`, `wip/std-prelude-2`, `wip/p5-char-
 `wip/p5-format-land` and `wip/p5-format-scalars`, each with its entry above.
 
 2026-12-23: `nya bind` on `wip/p8-bind`, ahead of P8: `crates/nya_native/src/clang.{rs,cpp}`,
-`crates/backend/src/bind.rs`, `crates/cli/src/bind_command.rs`, `bindings/sdl.ni` with `sdl.inline.c`, and
+`crates/backend/src/bind.rs`, `crates/cli/src/bind_command.rs`, `lib/bindings/sdl.ni` with `sdl.inline.c`, and
 `tests/backend/bind.rs`, clang agreeing with every layout of SDL3, ufbx and Box3D on `x86_64-linux`. Open: the other
 targets' C library headers, which come at P8, and a function body of some 50,000 chained `else if`, on which clang ends
 the worker's stack where the `clang` command does not. The reviewer proposes a test that writes each bound struct back
@@ -2151,12 +2152,12 @@ reads both, and `pattern_names_check` in `syntax.rs` judges a whole file. Left t
 or in a call that is no variant, and `.width = w` or `width = (w)` in a pattern.
 
 2026-12-23: renamed `io.print_line` to `io.println` and the specs' `io.error_line` to `io.eprintln`, and added
-`io.print` to `std/io.nl`, the designer's answer, PROJECT_SPEC, Decisions, 2026-12-23; `io.eprint` and `io.eprintln`
+`io.print` to `lib/std/io.nl`, the designer's answer, PROJECT_SPEC, Decisions, 2026-12-23; `io.eprint` and `io.eprintln`
 come at P8 with the rest of R-317.
 
 2026-12-23: gave nya IR's opcodes and their intrinsics one naming system with the precedence groups, the designer's
 answer, PROJECT_SPEC, Decisions, 2026-12-23: `subtract`, `bit_and`, `shift_left`, `equal`, `compare_less` and their
-kin, in the specs, `std/core.nl`, `crates/` and `tests/`; two gate tests that spelled an old name are rehashed.
+kin, in the specs, `lib/std/core.nl`, `crates/` and `tests/`; two gate tests that spelled an old name are rehashed.
 
 2026-12-23: wrote six answers of the designer into the specs, logs on standard error, `cli.Diagnostics`, `scope
 "engine/window"` with the oracle at `tests/oracle/`, a writable texture's texel format, `gpu.trap_read`, and
@@ -2176,14 +2177,14 @@ target's own loader path end that.
 `cargo xtask archives` with `--save` and `--check`, and the link of a shipped library that `@c_import` names, through
 `system_cc_link`, with the licence notices beside the executable. `tests/shipped/sdl.nl` prints 3005000. Open: the glibc
 floor of R-011, since a program that opens a window now needs glibc 2.43; the musl archive; the named error for two
-libraries that share a symbol; `bindings/sdl.inline.c`, which SDL's archive has to compile, R-304, and does not yet; and
-R-403's exact call graph: a function that `main` never reaches still links the library it calls, with its notices, since
-the link reads the lowered functions; and R-021's refusal of a project's own `sdl.nl` beside the binding, which comes
-only where the project imports `sdl`. `r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects` and
-`r404_the_notices_of_what_a_program_links_stand_beside_it` wait first for a build to read only what it reaches of `std/`,
-R-258, since `std/core.nl` does not parse whole and no program builds before that, and then for `if` and `while` as
-templates, R-275. `scope "sdl"` waits for `c_int` and its kin, `@opaque` and `@c_union`, R-304, and for the types of C
-function pointers, R-201.
+libraries that share a symbol; `lib/bindings/sdl.inline.c`, which SDL's archive has to compile, R-304, and does not yet;
+and R-403's exact call graph: a function that `main` never reaches still links the library it calls, with its notices,
+since the link reads the lowered functions; and R-021's refusal of a project's own `sdl.nl` beside the binding, which
+comes only where the project imports `sdl`. `r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects`
+and `r404_the_notices_of_what_a_program_links_stand_beside_it` wait first for a build to read only what it reaches of
+`std/`, R-258, since `lib/std/core.nl` does not parse whole and no program builds before that, and then for `if` and
+`while` as templates, R-275. `scope "sdl"` waits for `c_int` and its kin, `@opaque` and `@c_union`, R-304, and for the
+types of C function pointers, R-201.
 
 2026-12-23: fixed the review's eleven findings on the lexer, the parser, the formatter and the renderer: `not` before
 any operand, the clauses and the block after a returned function type, a `;` after a block, `N0001`'s two fixes, a `:`

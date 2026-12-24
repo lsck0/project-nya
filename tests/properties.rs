@@ -375,7 +375,7 @@ fn hand_parser_and_grammar_agree_on_generated_and_mutated_programs() {
 
 const GRAMMAR_DIRECTORY: &str = "editors/tree-sitter-nya";
 /// The directories whose every source file the grammar parses, R-007.
-const SOURCE_DIRECTORIES: &[&str] = &["std", "examples"];
+const SOURCE_DIRECTORIES: &[&str] = &["lib/std", "examples"];
 
 /// Runs the `tree-sitter` CLI in the grammar's directory, its compiled parser kept under the test's target directory:
 /// its standard output on success, its output and exit code otherwise.
@@ -509,7 +509,7 @@ fn check_output(platform: &Platform, source: &str) -> (u8, String) {
 fn r007_std_core_operator_fixture_needs_no_grammar_change() {
     let platform = Platform::real();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let core = platform.files.read(&root.join("std/core.nl")).expect("std/core.nl reads");
+    let core = platform.files.read(&root.join("lib/std/core.nl")).expect("std/core.nl reads");
     let core_fixture = format!("{}{FIXTURE_OPERATOR}", String::from_utf8_lossy(&core));
     tree_shape(&platform, "core_fixture", &core_fixture);
     assert_eq!(
@@ -594,7 +594,7 @@ fn r007_grammar_parses_every_std_and_example_file() {
         source_files(&platform, &directory, &mut paths);
     }
     paths.sort();
-    assert!(paths.iter().any(|path| path.starts_with(root.join("std"))), "std holds a source file: {paths:?}");
+    assert!(paths.iter().any(|path| path.starts_with(root.join("lib/std"))), "std holds a source file: {paths:?}");
     for path in &paths {
         let source = platform.files.read(path).unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
         let relative = path.strip_prefix(root).expect("a path under the repository");

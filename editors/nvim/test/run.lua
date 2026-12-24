@@ -298,7 +298,7 @@ then
   vim.uv.fs_utime(nya.parser_path, os.time(), os.time())
 end
 
--- Every file under examples/ and std/: no error node, and the plugin's diagnostics are `nya check -format json`'s.
+-- Every file under examples/ and lib/std/: no error node, and the plugin's diagnostics are `nya check -format json`'s.
 local function event_rows(events)
   local rows = {}
   for _, line in ipairs(vim.split(events, '\n', { trimempty = true })) do
@@ -320,13 +320,13 @@ local function event_rows(events)
 end
 
 local corpus = {}
-for _, directory in ipairs({ 'examples', 'std' }) do
+for _, directory in ipairs({ 'examples', 'lib/std' }) do
   local found = vim.fs.find(function(name)
     return name:match('%.n[lic]$') ~= nil
   end, { path = vim.fs.joinpath(vim.fn.getcwd(), directory), type = 'file', limit = math.huge })
   vim.list_extend(corpus, found)
 end
-check('corpus', #corpus > 0, 'no file under examples/ or std/')
+check('corpus', #corpus > 0, 'no file under examples/ or lib/std/')
 table.insert(corpus, vim.fs.joinpath(fixtures, 'missing_scope.nl'))
 if not real_binary then
   corpus = {}

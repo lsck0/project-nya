@@ -1240,10 +1240,10 @@ fn r275_the_prelude_control_flow_expands_to_switch_and_loop_alone() {
 fn r275_while_takes_a_lazy_condition_and_a_loop_body() {
     let files = RealFileSystem::new();
     let mut sources = Vec::new();
-    if files.exists(Path::new("std/core.nl")) {
-        sources.push(files.read(Path::new("std/core.nl")).expect("std/core.nl reads"));
+    if files.exists(Path::new("lib/std/core.nl")) {
+        sources.push(files.read(Path::new("lib/std/core.nl")).expect("std/core.nl reads"));
     }
-    for path in files.read_dir(Path::new("std/core")).unwrap_or_default() {
+    for path in files.read_dir(Path::new("lib/std/core")).unwrap_or_default() {
         sources.push(files.read(&path).expect("a std/core file reads"));
     }
     let text: Vec<String> = sources.iter().map(|source| String::from_utf8_lossy(source).into_owned()).collect();

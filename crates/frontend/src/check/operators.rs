@@ -563,8 +563,8 @@ mod tests {
         let platform = Platform::simulated(Seed(0), Faults::NONE);
         let core = Path::new("/toolchain/std/core.nl");
         for (path, text) in [
-            (core, include_str!("../../../../std/core.nl")),
-            (Path::new("/toolchain/std/meta.nl"), include_str!("../../../../std/meta.nl")),
+            (core, include_str!("../../../../lib/std/core.nl")),
+            (Path::new("/toolchain/std/meta.nl"), include_str!("../../../../lib/std/meta.nl")),
         ] {
             platform.files.write(path, text.as_bytes()).expect("the simulated file system writes");
         }

@@ -47,7 +47,7 @@ const TESTS_PATH: &str = "tests";
 const MANIFEST_PATH: &str = "Cargo.toml";
 /// The roots of the sources a test exercises: a change touching a file under one of them is a fix or feature, so a
 /// vacuous test it adds fails the run, honesty rule 2.
-const SOURCE_ROOTS: &[&str] = &["crates", "std", "xtask", "fuzz", "editors"];
+const SOURCE_ROOTS: &[&str] = &["crates", "lib", "xtask", "fuzz", "editors"];
 /// How long the tests of a target may take together, and one alone.
 const LIMITS: [&str; 2] = [TOGETHER_LIMIT, ALONE_LIMIT];
 
@@ -1008,7 +1008,7 @@ mod tests {
             "benches/budgets.toml"
         ])));
         assert!(!sources_changed(&paths(&["cratesque/lib.rs", "tests/crates/lib.rs"])));
-        for source in ["crates/frontend/src/syntax.rs", "std/io.nl", "xtask/src/parent.rs", "fuzz/Cargo.toml"] {
+        for source in ["crates/frontend/src/syntax.rs", "lib/std/io.nl", "xtask/src/parent.rs", "fuzz/Cargo.toml"] {
             assert!(sources_changed(&paths(&["tests/lex.rs", source])), "{source}");
         }
     }

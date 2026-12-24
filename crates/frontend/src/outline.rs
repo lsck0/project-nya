@@ -634,8 +634,8 @@ mod tests {
     use crate::summary::summary_build;
     use crate::syntax::parse;
 
-    const CORE: &str = include_str!("../../../std/core.nl");
-    const LIVERELOAD: &str = include_str!("../../../std/http/livereload.nl");
+    const CORE: &str = include_str!("../../../lib/std/core.nl");
+    const LIVERELOAD: &str = include_str!("../../../lib/std/http/livereload.nl");
 
     fn names(source: &str) -> Option<Vec<String>> {
         let outline = outline_read(source.as_bytes())?;

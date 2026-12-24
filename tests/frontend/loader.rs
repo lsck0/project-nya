@@ -2117,10 +2117,16 @@ fn std_is_the_variable_then_beside_the_executable_then_the_checkout() {
     };
     let platform = simulated(Vec::new());
     assert_eq!(std_directory(&platform, checkout), checkout);
-    platform.files.write(Path::new("/nya/std/core.nl"), b"scope core;\n").expect("the simulated file system writes");
-    assert_eq!(std_directory(&platform, checkout), Path::new("/nya/std"));
+    platform
+        .files
+        .write(Path::new("/nya/lib/std/core.nl"), b"scope core;\n")
+        .expect("the simulated file system writes");
+    assert_eq!(std_directory(&platform, checkout), Path::new("/nya/lib/std"));
     let platform = simulated(vec![(STD_VARIABLE.to_owned(), "/tests/std".to_owned())]);
-    platform.files.write(Path::new("/nya/std/core.nl"), b"scope core;\n").expect("the simulated file system writes");
+    platform
+        .files
+        .write(Path::new("/nya/lib/std/core.nl"), b"scope core;\n")
+        .expect("the simulated file system writes");
     assert_eq!(std_directory(&platform, checkout), Path::new("/tests/std"));
     let relative = simulated(vec![(STD_VARIABLE.to_owned(), "tests/std".to_owned())]);
     let current = relative.environment.current_directory().expect("the simulated current directory");

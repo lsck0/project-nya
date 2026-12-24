@@ -999,9 +999,9 @@ pub fn expand_nested() {
 
 // -------------------------------------------------------------------------------------------------------------- check
 
-const STD_CORE: &[u8] = include_bytes!("../std/core.nl");
-const STD_IO: &[u8] = include_bytes!("../std/io.nl");
-const STD_META: &[u8] = include_bytes!("../std/meta.nl");
+const STD_CORE: &[u8] = include_bytes!("../lib/std/core.nl");
+const STD_IO: &[u8] = include_bytes!("../lib/std/io.nl");
+const STD_META: &[u8] = include_bytes!("../lib/std/meta.nl");
 /// Counted once here, since each count is one step of the compiler per byte.
 const STD_CORE_LINES: u64 = lines_count(STD_CORE);
 const STD_LINES: u64 = STD_CORE_LINES + lines_count(STD_IO) + lines_count(STD_META);

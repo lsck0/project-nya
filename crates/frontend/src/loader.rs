@@ -95,11 +95,11 @@ fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBu
     normal
 }
 
-/// The toolchain's `std/`, PROJECT_SPEC, Week 4: `NYA_STD` when set, else `<directory of the nya executable>/../std`
-/// when present, else the `std/` of the checkout the executable was built from, `checkout`. It is normalized onto the
+/// The toolchain's `std/`, PROJECT_SPEC, Week 4: `NYA_STD` when set, else `<directory of the nya executable>/../lib/std`
+/// when present, else the `lib/std/` of the checkout the executable was built from, `checkout`. It is normalized onto the
 /// current directory as `project_root` is, so a `std` file given as the root is the one file an import of it names.
 pub fn std_directory(platform: &Platform, checkout: &Path) -> PathBuf {
-    toolchain_directory(platform, STD_VARIABLE, STD_DIRECTORY, checkout)
+    toolchain_directory(platform, STD_VARIABLE, "lib/std", checkout)
 }
 
 /// The toolchain's directory `name`, found as its `std/` is: what `variable` names, else the one beside the executable's

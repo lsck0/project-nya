@@ -15,8 +15,8 @@ pub(crate) const TYPES: &str = "scope main;\n\nconst Point := struct { x: u32; y
                      const Link := struct { value: u32; to: *Point; };\n\n";
 
 pub(crate) fn program(constants: &str) -> Database {
-    let core = RealFileSystem::new().read(Path::new("std/core.nl")).expect("the prelude reads");
-    let meta = RealFileSystem::new().read(Path::new("std/meta.nl")).expect("std/meta reads");
+    let core = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("the prelude reads");
+    let meta = RealFileSystem::new().read(Path::new("lib/std/meta.nl")).expect("std/meta reads");
     database_with(&format!("{TYPES}{constants}"), &[("core.nl", &core), ("meta.nl", &meta)])
 }
 

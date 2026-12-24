@@ -58,7 +58,7 @@ pub const twice := fn(value: u64) -> u64 {
 pub fn program(files: &[(&str, &str)]) -> Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     for name in ["core", "io", "meta"] {
-        let text = RealFileSystem::new().read(Path::new(&format!("std/{name}.nl"))).expect("a std file reads");
+        let text = RealFileSystem::new().read(Path::new(&format!("lib/std/{name}.nl"))).expect("a std file reads");
         platform.files.write(Path::new(&format!("/toolchain/std/{name}.nl")), &text).expect("the file writes");
     }
     for (path, text) in files {

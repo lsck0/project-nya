@@ -2489,8 +2489,8 @@ mod tests {
     /// that was never saved.
     #[test]
     fn an_edited_embed_reads_its_new_file() {
-        let core = include_str!("../../../std/core.nl");
-        let meta = include_str!("../../../std/meta.nl");
+        let core = include_str!("../../../lib/std/core.nl");
+        let meta = include_str!("../../../lib/std/meta.nl");
         let file = "scope file;\n\n@intrinsic(\"file.embed\")\npub const embed := fn(path: String) -> Slice(*u8);\n";
         let platform = platform(&[
             ("/toolchain/std/core.nl", core),
@@ -3006,7 +3006,7 @@ mod tests {
         let importer = "scope main;\n\nconst cli := scope \"std/cli\";\nconst html := scope \"std/html\";\n\
                         const io := scope \"std/io\";\n";
         let platform = platform(&[("/project/main.nl", importer)]);
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/std");
         let real = RealFileSystem::new();
         for path in directory_files(&real, &checkout).expect("the checkout's std lists") {
             let held = settings().std_checkout.join(path.strip_prefix(&checkout).expect("it stands under std"));

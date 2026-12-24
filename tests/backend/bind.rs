@@ -1,7 +1,7 @@
 //! `crates/backend/src/bind.rs`, `nya bind` over C, R-227, R-304: every form it writes against its text; the headers of SDL3, ufbx and Box3D, as
 //! nyangine vendors them with their `SOURCE`, R-302, and generated headers, each bound record written back as a C
 //! struct from the `.ni` alone, so clang, compiling it beside the header, holds every size, alignment and offset of it
-//! to its own; and `bindings/sdl.ni` as the header it was written from gives it.
+//! to its own; and `lib/bindings/sdl.ni` as the header it was written from gives it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -714,7 +714,7 @@ fn bind_random_headers_agree_with_clang() {
 
 // ---------------------------------------------------------------------------------------------------------- bindings/
 
-/// `bindings/sdl.ni` and the C of its inline functions are what the vendored header gives today; `nya bind
+/// `lib/bindings/sdl.ni` and the C of its inline functions are what the vendored header gives today; `nya bind
 /// tests/bind/sdl3/include/SDL3/SDL.h` writes both under `vendor/`, from where they move.
 #[test]
 fn r403_sdl_binding_is_its_headers() {
@@ -722,9 +722,9 @@ fn r403_sdl_binding_is_its_headers() {
     let checkout = platform.environment.current_directory().expect("the working directory reads");
     let binding = bind(&platform, &checkout.join("tests/bind/sdl3/include/SDL3/SDL.h"));
     for interface in &binding.interfaces {
-        let path = checkout.join("bindings").join(&interface.file_name);
+        let path = checkout.join("lib/bindings").join(&interface.file_name);
         let held = platform.files.read(&path).unwrap_or_default();
-        assert!(held == interface.text.as_bytes(), "bindings/{} is not what the header gives", interface.file_name);
+        assert!(held == interface.text.as_bytes(), "lib/bindings/{} is not what the header gives", interface.file_name);
     }
     assert_eq!(binding.interfaces.len(), 2, "sdl.ni and sdl.inline.c");
 }

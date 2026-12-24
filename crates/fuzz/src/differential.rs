@@ -28,7 +28,7 @@ use harness::sim::{Platform, ProcessCommand};
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 /// The checkout's `std/`, the last place `loader::std_directory` looks.
 #[cfg(feature = "backend")]
-const STD_CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../std");
+const STD_CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/std");
 const CLANG_FLAGS: &[&str] = &["-std=c17", "-O0"];
 
 /// A lowering bug the build plants on request, each a standing CI test of the differential, PROJECT_SPEC, P1a.

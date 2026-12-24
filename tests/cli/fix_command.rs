@@ -132,7 +132,7 @@ fn fix_edits_neither_the_toolchain_nor_a_vendored_package() {
     let vendored = "const one := 1;\n";
     let main = "scope main;\n\nconst library := scope \"vendor/library\";\n";
     let platform = project(&[("main.nl", main), ("vendor/library.nl", vendored)]);
-    let core = RealFileSystem::new().read(Path::new("std/core.nl")).expect("std/core.nl reads");
+    let core = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("std/core.nl reads");
     let core = String::from_utf8(core).expect("std/core.nl is UTF-8").replacen("scope core;", ";", 1);
     platform.files.write(Path::new("/toolchain/std/core.nl"), core.as_bytes()).expect("the file writes");
     assert_eq!(nya(&platform, &["fix", "/project/main.nl"]).code, 1, "their errors are reported");

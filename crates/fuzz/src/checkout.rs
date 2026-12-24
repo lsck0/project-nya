@@ -14,7 +14,7 @@ use harness::sim::{FileSystem, RealFileSystem, directory_files};
 
 /// The checkout's `std/` on the disk.
 fn std_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(STD_DIRECTORY)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib").join(STD_DIRECTORY)
 }
 
 /// A file of `std/` and, once asked, the files its imports name.

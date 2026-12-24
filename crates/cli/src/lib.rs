@@ -468,7 +468,7 @@ fn std_directory(platform: &Platform) -> PathBuf {
 
 /// The checkout's `std/`.
 fn std_checkout() -> PathBuf {
-    checkout_directory("std")
+    checkout_directory("lib/std")
 }
 
 /// Where the archives of the shipped C libraries lie, R-404, found as `std/` is: a checkout's executable stands in

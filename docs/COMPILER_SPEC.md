@@ -498,9 +498,10 @@ builds a second database to give the answer. Every query answers with the phase 
 and does not panic, which a test holds of each: a query that panicked leaves no memo, so each asker would run it again,
 and a thread that waited for it is told that it panicked and not with what. The phase is kept as any answer is, until
 what the query read changes, so an edit of one file checks no body of another again. An operator is looked up at the types
-of its operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check std/core.nl` reads the file it is given whole, as a test does with every file of
-`std/`, and a file whose shape the pass does not know is read whole too. The bench `check_grown_std` checks the program of the
-`check` bench over a `std/core` of ten times the size, so its budget is what an unused declaration costs.
+of its operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check
+lib/std/core.nl` reads the file it is given whole, as a test does with every file of `std/`, and a file whose shape the
+pass does not know is read whole too. The bench `check_grown_std` checks the program of the `check` bench over a
+`std/core` of ten times the size, so its budget is what an unused declaration costs.
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
@@ -1651,7 +1652,7 @@ changed callee in `dev`, R-016; ORC links each into the program through the agen
 entries, R-018, R-019. The program never stops longer than the swap. Changed constants are patched the same way.
 
 `std/hot`'s nya side exists from P4: `hot.safe_point()`, the slot table swap of R-019 and the token check of R-353,
-the functions `safe_point`, `slots_swap` and `token_check` of `std/hot.nl`, each defined there in nya with its body.
+the functions `safe_point`, `slots_swap` and `token_check` of `lib/std/hot.nl`, each defined there in nya with its body.
 Until it has `Result` and system calls, P6 and P8, ORC's memory mapping and relocation in the program are LLVM's own
 `OrcTargetProcess`, linked into `debug` and `dev` programs on the host through `crates/nya_native` as a temporary C++
 executor, the temporary `orc_target_process` of Development. `std/hot` takes them over at P10, gated by a protocol
@@ -2240,7 +2241,7 @@ and P4 sets the peak from it:
 
 The compiler stays small by rule: each component has a line budget, counted by `cargo xtask lines` as `tokei` counts
 code: no comment, doc comment or blank line, no `#[cfg(test)]` item, nothing under `tests/`, `benches/`, `fuzz/`,
-`xtask/`, `std/`, `editors/tree-sitter-nya/`, or `editors/nvim/test/`; Rust and C++ under `crates/`, a crate's
+`xtask/`, `lib/`, `editors/tree-sitter-nya/`, or `editors/nvim/test/`; Rust and C++ under `crates/`, a crate's
 `build.rs`, and its root `src/lib.rs` when no row names it, in the first row listing a path of its crate, and Lua and
 query files under `editors/nvim/` count. The budgets are kept in `benches/budgets.toml` beside the speed budgets, one
 `[component.<name>]` per row below with the row's paths as its map from source path to component. A change that pushes a
@@ -2582,7 +2583,7 @@ Option and result are ordinary unions in `std/core`, `Option(T)` and `Result(T, 
 labelled `block`, R-267, R-275.
 
 ```nya
-//! std/core.nl
+//! lib/std/core.nl
 scope core;
 
 pub const Result := union(T: type, E: type) {

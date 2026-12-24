@@ -572,8 +572,8 @@ fn a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operat
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     };
     let with_extra = format!("{LONE}\nconst extra := scope \"std/extra\";\n");
-    write(CORE_PATH, include_str!("../std/core.nl"));
-    write("/toolchain/std/meta.nl", include_str!("../std/meta.nl"));
+    write(CORE_PATH, include_str!("../lib/std/core.nl"));
+    write("/toolchain/std/meta.nl", include_str!("../lib/std/meta.nl"));
     write(EXTRA_PATH, DECLARING_EXTRA);
     write(LONE_PATH, &with_extra);
     write(MAIN_PATH, SUM_MAIN);
@@ -615,8 +615,8 @@ fn a_syntax_error_in_one_signature_expands_no_other_declaration() {
     let mut database = Database::new(layout, 1);
     let files = [
         (MAIN_PATH, source("count: u32")),
-        (CORE_PATH, include_str!("../std/core.nl").to_owned()),
-        ("/toolchain/std/meta.nl", include_str!("../std/meta.nl").to_owned()),
+        (CORE_PATH, include_str!("../lib/std/core.nl").to_owned()),
+        ("/toolchain/std/meta.nl", include_str!("../lib/std/meta.nl").to_owned()),
     ];
     let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =
         files.into_iter().map(|(path, text)| (PathBuf::from(path), SourceText::read(text.into_bytes()))).unzip();
