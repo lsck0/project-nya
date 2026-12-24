@@ -410,6 +410,7 @@ const NAMING_MAIN: &str = "scope main;
 
 const shapes := scope \"shapes\";
 const extra := scope \"std/extra\";
+const Nothing := extra.nothing;
 
 const scale := fn(value: u64) -> u32 {
     return shapes.side(value);

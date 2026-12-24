@@ -18,7 +18,7 @@ use backend::codegen_spirv::{Form, shader_generate};
 use backend::ir::{Module, VerifyError};
 use frontend::check::{CheckedBody, FunctionInput, Implementation, InputMissing, SignatureKind};
 use frontend::constant::{ConstantData, DataTarget, EMPTY_ADDRESS};
-use frontend::database::{Database, Declaration, DeclarationSyntax, Instance, SourceFile, SourceText};
+use frontend::database::{Database, Declaration, DeclarationKind, DeclarationSyntax, Instance, SourceFile, SourceText};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
     render_human, render_json, render_short, render_terminal,
@@ -272,13 +272,18 @@ const OUTLINE_PATH: &str = "/toolchain/std/outlined.nl";
 pub fn outline(bytes: &[u8]) {
     let (outlined, file) = database_fresh_at(OUTLINE_PATH, bytes);
     let Some(outline) = outlined.file_outline(file) else { return };
-    let mut before = 0;
+    let mut before = [0, 0];
+    let mut named_before = 0;
     for entry in &outline.entries {
-        let ordered = [before, entry.span[0], entry.name[0], entry.owner_end, entry.name[1], entry.span[1]];
+        // The names of one scope pattern share the bytes of its statement and stand in it in source order.
+        let shares = entry.in_pattern && entry.span == before;
+        let start = if shares { named_before } else { before[1].max(entry.span[0]) };
+        let ordered = [entry.span[0], start, entry.name[0], entry.owner_end, entry.name[1], entry.span[1]];
         assert!(ordered.is_sorted(), "an entry's places are in order: {entry:?}");
         assert_eq!(bytes.get(entry.span[1] as usize - 1), Some(&b';'), "a declaration ends at its `;`");
         assert_eq!(outline.find(entry.key, entry.ordinal), Some(entry), "an entry is found by its name");
-        before = entry.span[1];
+        before = entry.span;
+        named_before = entry.name[1];
     }
     let (whole, whole_file) = database_fresh_at(INCREMENTAL_PATH, bytes);
     if !whole.file_diagnostics(whole_file).is_empty() {
@@ -286,6 +291,14 @@ pub fn outline(bytes: &[u8]) {
     }
     assert_eq!(outlined.file_head(file), whole.file_head(whole_file), "the scope name and the imports");
     let (named, summary) = (outlined.file_summary(file), whole.file_summary(whole_file));
+    // The names a pattern binds of an import with arguments are P5's: the tree gives one declaration without a name.
+    if summary
+        .entries
+        .iter()
+        .any(|entry| entry.kind == DeclarationKind::Import && summary.text_of(entry.name).is_empty())
+    {
+        return;
+    }
     assert_eq!(outline.entries.len(), summary.entries.len(), "as many declarations");
     for (index, entry) in outline.entries.iter().enumerate() {
         let (declaration, copied) = (named.declarations[index], summary.declarations[index]);
@@ -1384,8 +1397,10 @@ impl FoldProgram {
             .any(|from| (0..count).any(|to| graph.above(from, to) && !fold_joined(&self.owners, &relations, from, to)))
     }
 
+    /// Whether an import no file answers hides what else the program may declare. One of `core.nl` does not: it is read
+    /// by its outline, and its import in error is reported where the program reads it.
     fn incomplete(&self) -> bool {
-        self.import_missing || self.meta_missing.is_some()
+        self.import_missing || self.meta_missing.is_some_and(|file| file != FOLD_CORE)
     }
 
     /// What the program says of a group's operators.
@@ -1790,7 +1805,8 @@ fn fold_database(core: &str, library: &str, main: SourceText) -> Database {
 /// must end the run at it, as `TODO.md`'s question on bridging groups leaves it.
 fn fold_bridge_refused(mut graph: GroupGraph, program: &FoldProgram) -> Result<(), String> {
     graph.tighter.extend(program.refused);
-    let whole = !program.incomplete() && program.literal_bad.is_none() && program.misspelt.is_none();
+    let hides_nothing = !program.incomplete() && program.meta_missing.is_none();
+    let whole = hides_nothing && program.literal_bad.is_none() && program.misspelt.is_none();
     if !whole || !program.bridges(&graph) {
         return Ok(());
     }

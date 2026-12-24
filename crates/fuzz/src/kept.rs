@@ -48,7 +48,7 @@ pub fn target_start(target: &'static str, run: impl Fn(&[u8])) {
 }
 
 /// Runs a target over a program that imports every file of `std/` and calls a generic function. The kept program then
-/// holds what else the first input to reach `std/` would pay for, 39 G instructions of `check` on 2026-12-24.
+/// holds what else the first input to reach `std/` would pay for: the outlines and the declarations every program reads.
 pub fn std_run(run: impl Fn(&[u8])) {
     let imports = std_sources().enumerate().map(|(index, (path, _))| {
         format!("const file_{index} := scope \"std/{}\";\n", path.with_extension("").display())

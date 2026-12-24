@@ -277,7 +277,7 @@ fn a_second_language_item_names_the_first_in_its_own_file() {
     let extra_path = Path::new(super::check::STD_PATH).join("extra.nl");
     let extra = b"scope extra;\n\n@lang(.void)\npub const nothing := struct {};\n";
     platform.files.write(&extra_path, extra).expect("the simulated file system writes");
-    let source = b"scope main;\n\nconst extra := scope \"std/extra\";\n";
+    let source = b"scope main;\n\nconst extra := scope \"std/extra\";\nconst Nothing := extra.nothing;\n";
     let (code, output) = check_output(&platform, MAIN_PATH, source, "json");
     let diagnostics = compiler_errors(&output);
     assert_eq!((code, diagnostics.len()), (1, 1), "one second declaration: {output}");

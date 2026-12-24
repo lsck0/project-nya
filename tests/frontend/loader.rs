@@ -2360,8 +2360,14 @@ fn a_load_holds_at_most_the_lru_and_one_batch_of_trees() {
 fn load_follows_imports_to_a_fixpoint_once_each() {
     let platform = platform(&[
         ("/project/main.nl", "scope main;\nconst a := scope \"a\";\nconst io := scope \"std/io\";\n"),
-        ("/project/a.nl", "scope a;\nconst main := scope \"main\";\nconst io := scope \"std/io\";\n"),
-        ("/toolchain/std/io.nl", "scope io;\nconst gone := scope \"std/gone\";\nconst again := scope \"std/gone\";\n"),
+        (
+            "/project/a.nl",
+            "scope a;\nconst main := scope \"main\";\nconst io := scope \"std/io\";\nconst gone := io.gone;\n",
+        ),
+        (
+            "/toolchain/std/io.nl",
+            "scope io;\npub const gone := scope \"std/gone\";\nconst again := scope \"std/gone\";\n",
+        ),
     ]);
     let loaded = load(&platform, &SimulatedExecutor::new(Seed(5)), layout(), Path::new("/project/main.nl"));
     let order: Vec<(&Path, u32)> =

@@ -3059,10 +3059,11 @@ mod tests {
         const THREADS: usize = 8;
         const RUNS: usize = 5;
         const FORM: &str = "not supported yet: ";
-        // Of `std/` a program checks what it names: here two types that reach many files, one of them a form.
-        let importer = "scope main;\n\nconst build := scope \"std/build\";\nconst context := scope \"std/context\";\n\n\
-                        const planned := fn() {\n    let plan := build.Plan.{};\n};\n\n\
-                        const held := fn() {\n    let held := context.Context.{};\n};\n";
+        // Of `std/` a program checks what it names: here a type with errors in what it reaches and one with a form.
+        let importer = "scope main;\n\nconst list := scope \"std/list\";\n\
+                        const clock := scope \"std/clock\";\n\n\
+                        const grown := fn() {\n    let growth := list.Growth.{};\n};\n\n\
+                        const held := fn() {\n    let table := clock.Table;\n};\n";
         let platform = platform(&[("/project/main.nl", importer)]);
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/std");
         let real = RealFileSystem::new();

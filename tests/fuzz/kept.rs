@@ -60,24 +60,24 @@ fn input_check(target: &'static str, input: &[u8]) {
     });
 }
 
-/// How many bodies are checked for the input over the kept program of `target`.
-fn bodies_checked(target: &'static str, input: &[u8]) -> usize {
+/// How many declarations of files read by their outlines are parsed for the input over the kept program of `target`.
+fn declarations_parsed(target: &'static str, input: &[u8]) -> usize {
     let clock = Platform::simulated(Seed(0), Faults::NONE).clock;
     let session = session_begin(SessionOptions { clock, fault_probe: None, log_level: Level::Error });
     input_check(target, input);
     let trace = session.end();
     let begun = trace.events.iter().filter(|event| event.kind == EventKind::SpanBegin);
-    begun.filter(|event| trace.name(event) == "body_check").count()
+    begun.filter(|event| trace.name(event) == "statement_parse").count()
 }
 
-/// The first input pays for its own bodies, those of `std/` having been checked before it.
+/// The first input pays for what it alone names of `std/`: what every program reads of it was parsed before.
 #[test]
-fn the_first_input_after_std_run_checks_few_bodies_of_std() {
+fn the_first_input_after_std_run_parses_few_declarations_of_std() {
     let (_, input) = std_sources().find(|(path, _)| *path == Path::new("http/rules.nl")).expect("the file is in std/");
-    let alone = bodies_checked("first input", input);
+    let alone = declarations_parsed("first input", input);
     std_run(|source| input_check("input after std", source));
-    let after = bodies_checked("input after std", input);
-    assert!(after * 10 < alone, "{after} bodies after std_run, {alone} without it");
+    let after = declarations_parsed("input after std", input);
+    assert!(after * 10 < alone, "{after} declarations after std_run, {alone} without it");
 }
 
 #[test]
