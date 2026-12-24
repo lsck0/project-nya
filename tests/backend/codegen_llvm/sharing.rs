@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
+use backend::ir::opcode::Opcode;
 use backend::ir::{Class, FunctionBuilder, IrFunction, Module, SymbolKind, Symbols, Type, YIELD_SYMBOL};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::sim::{Platform, Seed};
@@ -103,6 +104,19 @@ fn module_of(name: &str, is_entry: bool, function: impl FnOnce(&mut Symbols) -> 
     Arc::new(Module { name: name.to_owned(), symbols, functions, entry: is_entry.then_some(0) })
 }
 
+/// A function of a `u32` that adds seven to it `additions` times.
+fn sevens_function(symbols: &mut Symbols, symbol: &[u8], additions: usize) -> IrFunction {
+    let u32_type = Type::class(Class::U32);
+    let mut builder = FunctionBuilder::new(symbols.add(SymbolKind::Function, symbol), &[u32_type], u32_type);
+    let seven = builder.integer(Class::U32, 7);
+    let mut sum = builder.argument(0);
+    for _ in 0..additions {
+        sum = builder.binary(Opcode::AddWrap, u32_type, sum, seven);
+    }
+    builder.return_value(Some(sum));
+    builder.finish()
+}
+
 /// The modules' LLVM IR before any pass, which LLVM's verifier has passed.
 fn texts_before_passes(modules: Vec<Arc<Module>>, options: CodegenOptions) -> Vec<String> {
     let options = CodegenOptions { passes: true, verify: true, ..options };
@@ -110,6 +124,8 @@ fn texts_before_passes(modules: Vec<Arc<Module>>, options: CodegenOptions) -> Ve
     let objects = generated.into_iter().map(|object| object.expect("it generates"));
     objects.filter_map(|object| object.passes).map(|passes| passes.before).collect()
 }
+
+const LARGE_SYMBOL: &[u8] = b"steps.large(u32) -> u32";
 
 /// The blocks of data of two modules have the same index in each one's symbols.
 #[test]
@@ -141,6 +157,35 @@ fn a_copied_function_reads_the_data_of_its_own_module() {
     };
     assert!(returned(&texts[1]).contains("__nya_data_"), "{}", returned(&texts[1]));
     assert_eq!(returned(&texts[0]), returned(&texts[1]), "the copy returns what the function returns");
+}
+
+/// The module holds the address of a function that only a function it copies calls.
+#[test]
+fn a_copied_function_calls_what_its_new_module_knows_by_address_alone() {
+    let main = module_of("main", true, |symbols| {
+        let function = symbols.add(SymbolKind::Function, b"main.main() -> void");
+        let large = symbols.add(SymbolKind::Function, LARGE_SYMBOL);
+        let calling = symbols.add(SymbolKind::Function, b"calling.calling() -> u32");
+        let mut builder = FunctionBuilder::new(function, &[], Type::VOID);
+        builder.address(large);
+        builder.call(calling, Type::class(Class::U32), &[]);
+        builder.return_value(None);
+        builder.finish()
+    });
+    let calling = module_of("calling", false, |symbols| {
+        let u32_type = Type::class(Class::U32);
+        let function = symbols.add(SymbolKind::Function, b"calling.calling() -> u32");
+        let large = symbols.add(SymbolKind::Function, LARGE_SYMBOL);
+        let mut builder = FunctionBuilder::new(function, &[], u32_type);
+        let seven = builder.integer(Class::U32, 7);
+        let sum = builder.call(large, u32_type, &[seven]);
+        builder.return_value(Some(sum));
+        builder.finish()
+    });
+    let steps = module_of("steps", false, |symbols| sevens_function(symbols, LARGE_SYMBOL, 64));
+    let texts = texts_before_passes(vec![main, calling, steps], CodegenOptions::release());
+    let call = "call i32 @\"steps.large(u32) -> u32\"(ptr %0, i32 7)";
+    assert!(texts[0].contains(call), "the copy passes its argument and reads the result: {}", texts[0]);
 }
 
 /// A `yield` names no symbol, and its function is still one another module calls, never copied, R-350.

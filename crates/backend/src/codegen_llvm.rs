@@ -1001,6 +1001,8 @@ struct PartWriter<'part, 'writer, 'context> {
     optimization: Optimization,
     /// Each declared function by its symbol's bytes, so one name is declared once.
     functions: BTreeMap<&'part [u8], FunctionId>,
+    /// Those of them declared for their address alone, whose type nothing told.
+    functions_untyped: BTreeSet<&'part [u8]>,
     /// Each string literal's global by its bytes, so equal literals share one copy.
     texts: BTreeMap<&'part [u8], GlobalId>,
     /// Each block of data's global by its hash, since a copied function's module has indices of its own.
@@ -1027,6 +1029,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             architecture: options.target.architecture()?,
             optimization: options.optimization,
             functions: BTreeMap::new(),
+            functions_untyped: BTreeSet::new(),
             texts: BTreeMap::new(),
             data: BTreeMap::new(),
             multiply_adds: BTreeMap::new(),
@@ -1109,6 +1112,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(function)
     }
 
+    /// Whether the function was declared for its address, with no call to tell its type: a module can hold the address
+    /// of a function that only a function it copies calls.
+    fn is_untyped(&self, symbol: SymbolIndex) -> bool {
+        let entry = self.module.symbols.get(symbol);
+        entry.is_some_and(|entry| self.functions_untyped.contains(self.module.symbols.symbol_bytes(entry)))
+    }
+
     /// The function `yield` calls, by nya's convention, one LLVM can neither remove, repeat nor see through, R-350.
     fn yield_function(&mut self) -> Result<FunctionId, NativeError> {
         if let Some(function) = self.functions.get(YIELD_SYMBOL.as_bytes()) {
@@ -1173,7 +1183,12 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         } else {
             let symbol = SymbolIndex(callee);
             let function = self.nya_function_declare(symbol, &signature)?;
-            self.writer.call(function, &arguments)?
+            if self.is_untyped(symbol) {
+                let address = self.writer.address(Address::Function(function))?;
+                self.writer.call_value(address, &signature.0, signature.1, &arguments)?
+            } else {
+                self.writer.call(function, &arguments)?
+            }
         };
         match (returned, result_slot) {
             (Some(returned), None) => self.prototype_leave(returned, result).map(Some),
@@ -1321,6 +1336,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     Some(definition) => Self::signature(definition),
                     None => {
                         let signature = self.import_signature(&self.ordered.import_signatures, bytes)?;
+                        if signature.is_none() {
+                            self.functions_untyped.insert(bytes);
+                        }
                         signature.cloned().unwrap_or_else(|| nya_signature(Type::VOID, std::iter::empty()))
                     }
                 };
