@@ -458,7 +458,8 @@ fn fix_writes_the_files_it_fixed_before_the_program_stops_at_a_later_phase() {
 fn fix_writes_new_names_with_as_where_the_program_stops_at_a_later_phase() {
     let source = |word| {
         format!(
-            "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {{\n    let .{{ width{word}w }} := size;\n}};\n"
+            "scope main;\n\nconst io := scope \"std/io\";\n\nconst Size := struct {{ width: u32; }};\n\n\
+             const measured := fn(size: Size) {{\n    let .{{ width{word}w }} := size;\n}};\n"
         )
     };
     let platform = project(&[("main.nl", &source(" = "))]);
