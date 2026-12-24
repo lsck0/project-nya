@@ -18,6 +18,18 @@ local linked = vim
 local linked_root = nya.grammar_root
 nya.grammar_root = grammar_copy
 nya.parser_path = vim.fs.joinpath(scratch, 'parser', 'nya.so')
+-- Neovim loads `parser/nya.so` of any directory on the runtimepath by itself, so the plugin's directory gives way to
+-- its entries without the parser a checkout may hold.
+local plugin_root = vim.fs.dirname(test_root)
+local plugin_view = vim.fs.joinpath(scratch, 'plugin_view')
+vim.fn.mkdir(plugin_view, 'p')
+for name in vim.fs.dir(plugin_root) do
+  if name ~= 'parser' then
+    assert(vim.uv.fs_symlink(vim.fs.joinpath(plugin_root, name), vim.fs.joinpath(plugin_view, name)))
+  end
+end
+vim.opt.runtimepath:remove({ 'editors/nvim', plugin_root })
+vim.opt.runtimepath:prepend(plugin_view)
 vim.o.foldenable = false
 vim.o.report = 10000
 
@@ -268,6 +280,7 @@ vim.wait(200)
 check_equal('refused commands run nothing', vim.fn.filereadable(lines_path), 0)
 
 -- The parser, built with the pinned CLI, current until grammar.js is newer.
+check_equal('parser before the build', vim.treesitter.language.add('nya'), nil)
 local build_failure = false
 nya.parser_build(function(failure)
   build_failure = failure
