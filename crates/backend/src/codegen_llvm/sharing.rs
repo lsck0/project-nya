@@ -17,7 +17,7 @@ use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use xxhash_rust::xxh3::xxh3_64;
 
-use super::{CodegenError, CodegenOptions, ModulePart, OrderedModule, STD_COPIED_INSTRUCTIONS_MAX, module_parts};
+use super::{CodegenError, CodegenOptions, ModulePart, OrderedModule, STD_COPIED_INSTRUCTIONS_MAX, module_split};
 use crate::ir::opcode::Opcode;
 use crate::ir::{IrFunction, Module, SymbolIndex, SymbolKind, Symbols, YIELD_SYMBOL};
 
@@ -352,7 +352,7 @@ impl SharingWalk {
         let mut walk = Self { modules: Vec::new(), parts: Vec::new() };
         for module in modules {
             let ordered = Arc::new(OrderedModule::of_module(module, &options.target.triple)?);
-            walk.parts.extend(module_parts(ordered.clone(), walk.modules.len() as u32));
+            walk.parts.extend(module_split(ordered.clone(), walk.modules.len() as u32));
             walk.modules.push(ordered);
         }
         Ok(walk)

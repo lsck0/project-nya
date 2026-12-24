@@ -1,26 +1,29 @@
-//! nya IR to objects through LLVM, R-069, over the facade of `crates/nya_native`: one LLVM module per file at `-O0`
-//! or, for `release`, `-O2`,
-//! a file over `MODULE_FUNCTIONS_MAX` functions split into modules of at most that many in symbol order, each module
-//! one job of `jobs::map`, so the objects come back in item order and are byte-identical at any thread count.
+//! Generates LLVM objects from nya IR, R-069, over the facade of `crates/nya_native`.
 //!
-//! Every nya function takes the context pointer first, R-315, and a `call` passes its caller's on; a `call_c` passes
-//! none. A string literal's bytes are read-only data with a zero byte after them, outside its count, R-106. A block
-//! argument is a phi of its LLVM block, and an edge that would give one block two values for it goes through a block of
-//! its own. The IR is shaped for FastISel, R-294: a `switch`, which it selects none of, is a search over its sorted
-//! values in compares and branches, a `b1` is a byte holding 0 or 1, an `i1` lives only between a compare and its branch
-//! or its byte, combined with others by `and`, `or`, `xor` and `select` on the way, a nya prototype takes and returns an
-//! 8- or 16-bit class as `i32`, and narrow checked arithmetic and division run at `i32` on `aarch64` and `wasm64`. No
-//! `nsw`, `nuw`, `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail` but a
-//! `tail_call`, R-390.
+//! In: the IR modules of a program, one per source file. Out: one object per LLVM module, in the order of the input,
+//! byte-identical at any thread count. The steps of `modules_generate`, of which 1, 3, 5 and 7 run on many threads:
 //!
-//! A vector is one LLVM vector, an argument too, and its row traps when any lane does. In memory its lanes lie in
-//! order, a `b1` as a byte and a third lane followed by a zero one, R-045, unless another field stands there, R-092; as
-//! a value a vector of `b1` is one of `i1`.
+//! 1. `modules_verify` verifies each module, sorts its functions by symbol and describes its C signatures.
+//! 2. `modules_classify` asks clang once how C passes the values of all of them, R-303.
+//! 3. `modules_order` gathers the prototype of each C function a module names.
+//! 4. `modules_split` splits a module of over `MODULE_FUNCTIONS_MAX` functions into parts, one LLVM module each.
+//! 5. `parts_share` decides which functions each part copies and which of its own it hides, `sharing.rs`.
+//! 6. `jobs_list` lists every part as a job, and the default trap handler as one more, `trap_report.rs`.
+//! 7. `jobs_generate` turns each job into an object. `part_write` writes a part's LLVM module:
+//!    1. `functions_declare` declares the part's functions and the ones it copies, so that each can call any other.
+//!    2. `function_write` writes each function. `function_blocks_create` creates its blocks and the values of their
+//!       arguments, then `instruction_write` writes one instruction after the other, each opcode by the function named
+//!       for it. `c_wrapper_write` writes the C function around one that C calls, `c_call.rs`.
+//!    3. `multiply_adds_define` and `c_main_write` add the functions no nya source holds.
+//!    4. `Traps::records_write` writes what the trap handler reads, `trap_report.rs`.
 //!
-//! A trap, R-121, is a block of its own that is one illegal instruction, beside a record of its address and of the line
-//! that names its kind and site. The default handler, which an output holds once and the system calls, finds the record
-//! by that address, `trap_report.rs`. A target without code addresses, wasm64, or without an operating system traps at
-//! `llvm.trap` and has no record.
+//!    LLVM then optimizes the module and emits the object, `nya_native::object_emit`.
+//! 8. `generated_count` records what the stage generated.
+//!
+//! The rules the LLVM IR keeps stand at the functions that keep them: the calling convention at `convention_signature`,
+//! traps at `trap_write`, FastISel's needs, R-294, at `value_bits`, `CONVENTION_BITS_MIN`, `computes_at_32_bits`,
+//! `memory_copy` and `switch_search_write`, and the bytes of vectors at `value_store`. No `nsw`, `nuw`, `exact`,
+//! `inbounds`, `noundef` or `noalias` is emitted anywhere, R-348, and every call is `notail` but a `tail_call`, R-390.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -46,8 +49,8 @@ use sharing::{PartSharing, SymbolLinkage, parts_share};
 use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
-    Class, Data, DataRelocation, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, Type, Value,
-    VerifyError, YIELD_SYMBOL, module_verify,
+    Class, Constant, Data, DataRelocation, Edge, Field, Instruction, IrFunction, Layout, Module, SymbolIndex,
+    SymbolKind, Type, Value, VerifyError, YIELD_SYMBOL, module_verify,
 };
 pub use crate::trap_report::REPORT_OBJECT;
 use crate::trap_report::{HANDLER_FUNCTIONS, TrapPlace, TrapReport, Traps};
@@ -296,8 +299,87 @@ impl CodegenError {
     }
 }
 
-/// A function's LLVM parameters and result.
-type Signature = (Vec<ValueType>, Option<ValueType>);
+/// Generates every module and returns their objects in the order of `modules` and, within a split module, of its parts;
+/// the module's header lists the steps. A module that nya's verifier or clang rejects is one error in place of its
+/// parts. Where one of them can trap, the default handler's object is one more, the last, the same whatever the modules
+/// are, so an edit of one generates no other again.
+pub fn modules_generate(
+    executor: &dyn Executor,
+    modules: Vec<Arc<Module>>,
+    options: &CodegenOptions,
+) -> Vec<Result<Object, CodegenError>> {
+    let names: Vec<String> = modules.iter().map(|module| module.name.clone()).collect();
+    let verified = modules_verify(executor, modules, &names);
+    let classified = modules_classify(verified, &options.target.triple);
+    let ordered = modules_order(executor, classified, &names);
+    let split = modules_split(ordered);
+    let accepted: Vec<Arc<ModulePart>> = split.parts.iter().flatten().cloned().collect();
+    let can_trap = split.modules.iter().any(|module| module.can_trap);
+    let sharings = match parts_share(executor, split.modules, &accepted, options.copied_instructions_max) {
+        Ok(sharings) => sharings,
+        Err(record) => return vec![Err(CodegenError::crashed("the program", record))],
+    };
+    let jobs = jobs_list(split.parts, sharings, can_trap && trap_report(options).is_some());
+    let generated = jobs_generate(executor, jobs, options);
+    generated_count(&generated);
+    generated.into_iter().map(|generated| generated.map(|generated| generated.object)).collect()
+}
+
+/// Generates one module whole, on the calling thread, as one part, which holds the default handler if it can trap: its
+/// object links alone.
+pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result<Object, CodegenError> {
+    let ordered = Arc::new(OrderedModule::of_module(module.clone(), &options.target.triple)?);
+    let end = ordered.order.len() as u32;
+    let part = ModulePart { module: ordered, module_index: 0, name: module.name.clone(), start: 0, end };
+    let is_output = true;
+    let generated = [part_generate(&part, &PartSharing::default(), options, trap_report(options).as_ref(), is_output)];
+    generated_count(&generated);
+    let [generated] = generated;
+    generated.map(|generated| generated.object)
+}
+
+// ------------------------------------------------------------------------------------------- a module and its order
+
+/// Verifies each module and reads out of it what it alone holds, one job per module.
+fn modules_verify(
+    executor: &dyn Executor,
+    modules: Vec<Arc<Module>>,
+    names: &[String],
+) -> Vec<Result<VerifiedModule, CodegenError>> {
+    module_outcomes(map(executor, modules, Arc::new(VerifiedModule::new)), names)
+}
+
+/// The outcome of one job per module, a job that panicked as its module's error.
+fn module_outcomes<T>(
+    outcomes: Vec<Result<Result<T, CodegenError>, PanicRecord>>,
+    names: &[String],
+) -> Vec<Result<T, CodegenError>> {
+    let mut results = Vec::with_capacity(outcomes.len());
+    for (outcome, name) in outcomes.into_iter().zip(names) {
+        results.push(outcome.unwrap_or_else(|record| Err(CodegenError::crashed(name, record))));
+    }
+    results
+}
+
+/// A verified module with what one job reads out of it alone, before clang classifies the build's C signatures.
+struct VerifiedModule {
+    module: Arc<Module>,
+    order: Vec<u32>,
+    import_signatures: ImportSignatures<LlvmSignature>,
+    c_signatures: ModuleSignatures,
+}
+
+impl VerifiedModule {
+    fn new(module: Arc<Module>) -> Result<Self, CodegenError> {
+        module_verify(&module).map_err(CodegenError::Invalid)?;
+        let mut order: Vec<u32> = (0..module.functions.len() as u32).collect();
+        order.sort_unstable_by(|left, right| module.function_name(*left).cmp(module.function_name(*right)));
+        let import_signatures = import_signatures(&module, &order);
+        let c_signatures =
+            ModuleSignatures::describe(&module).map_err(|error| CodegenError::c_signature(&module, &error))?;
+        Ok(Self { module, order, import_signatures, c_signatures })
+    }
+}
 
 /// The LLVM signature a file module gives a function: its first call's in symbol order, or its definition's for a C
 /// function the module defines, and whether every call agrees.
@@ -308,6 +390,34 @@ struct ImportSignature<Signature> {
 
 /// The import signatures of one kind of function by its symbol's bytes.
 type ImportSignatures<Signature> = BTreeMap<Box<[u8]>, ImportSignature<Signature>>;
+
+/// The signature of each nya function that `module` names by address, as the calls of its functions, taken in `order`,
+/// give it. An address says nothing of a function's type, and no call of the module may either.
+fn import_signatures(module: &Module, order: &[u32]) -> ImportSignatures<LlvmSignature> {
+    let addressed = functions_addressed(module);
+    let mut signatures = BTreeMap::new();
+    if addressed.is_empty() {
+        return signatures;
+    }
+    for function in order.iter().filter_map(|index| module.functions.get(*index as usize)) {
+        for instruction in &function.instructions {
+            if !matches!(instruction.opcode, Opcode::Call | Opcode::TailCall) {
+                continue;
+            }
+            let [callee, arguments] = instruction.operands;
+            let Some(symbol) = module.symbols.get(SymbolIndex(callee)) else { continue };
+            let name = module.symbols.symbol_bytes(symbol);
+            if !addressed.contains(name) {
+                continue;
+            }
+            let arguments = function.list(arguments).unwrap_or_default();
+            let types = arguments.iter().filter_map(|argument| function.value_type(Value(*argument)));
+            let signature = convention_signature(instruction.type_word, types);
+            import_signature_record(&mut signatures, name, signature, PartialEq::eq);
+        }
+    }
+    signatures
+}
 
 fn import_signature_record<Signature>(
     signatures: &mut ImportSignatures<Signature>,
@@ -341,32 +451,84 @@ fn functions_addressed(module: &Module) -> BTreeSet<&[u8]> {
     names
 }
 
-/// The signature of each nya function that `module` names by address, as the calls of its functions, taken in `order`,
-/// give it. An address says nothing of a function's type, and no call of the module may either.
-fn import_signatures(module: &Module, order: &[u32]) -> ImportSignatures<Signature> {
-    let addressed = functions_addressed(module);
-    let mut signatures = BTreeMap::new();
-    if addressed.is_empty() {
-        return signatures;
+/// A verified module and clang's answers for its C signatures.
+struct ClassifiedModule {
+    verified: VerifiedModule,
+    c_signatures: CSignatureTable,
+}
+
+/// The modules of one build with their C signatures classified, in their order, a rejected one as its error. Clang is
+/// opened once for all of them, so this alone runs on the calling thread, between two rounds of jobs, R-015.
+fn modules_classify(
+    mut modules: Vec<Result<VerifiedModule, CodegenError>>,
+    triple: &str,
+) -> Vec<Result<ClassifiedModule, CodegenError>> {
+    let mut described = Vec::with_capacity(modules.len());
+    for module in modules.iter_mut().flatten() {
+        described.push(std::mem::take(&mut module.c_signatures));
     }
-    for function in order.iter().filter_map(|index| module.functions.get(*index as usize)) {
-        for instruction in &function.instructions {
-            if !matches!(instruction.opcode, Opcode::Call | Opcode::TailCall) {
-                continue;
-            }
-            let [callee, arguments] = instruction.operands;
-            let Some(symbol) = module.symbols.get(SymbolIndex(callee)) else { continue };
-            let name = module.symbols.symbol_bytes(symbol);
-            if !addressed.contains(name) {
-                continue;
-            }
-            let arguments = function.list(arguments).unwrap_or_default();
-            let types = arguments.iter().filter_map(|argument| function.value_type(Value(*argument)));
-            let signature = nya_signature(instruction.type_word, types);
-            import_signature_record(&mut signatures, name, signature, PartialEq::eq);
-        }
+    let mut answers = CSignatureTable::classify_build(described, triple).into_iter();
+    let mut classified = Vec::with_capacity(modules.len());
+    for module in modules {
+        classified.push(module.and_then(|verified| {
+            let c_signatures = answers.next().unwrap_or_else(|| Err(c_abi_error("a module left unclassified")));
+            let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&verified.module, &error))?;
+            Ok(ClassifiedModule { verified, c_signatures })
+        }));
     }
-    signatures
+    classified
+}
+
+/// Gathers each module's C prototypes, one job per module.
+fn modules_order(
+    executor: &dyn Executor,
+    modules: Vec<Result<ClassifiedModule, CodegenError>>,
+    names: &[String],
+) -> Vec<Result<OrderedModule, CodegenError>> {
+    let module_order = |module: Result<ClassifiedModule, CodegenError>| module.map(OrderedModule::new);
+    module_outcomes(map(executor, modules, Arc::new(module_order)), names)
+}
+
+/// A verified module and its functions in symbol order, built once and shared by its parts: the order splits it and,
+/// searched by symbol bytes, finds each callee's definition. The import signatures are the whole module's, so what a
+/// part declares never depends on where the split falls.
+struct OrderedModule {
+    module: Arc<Module>,
+    /// Indices into the module's functions, sorted by their symbols' bytes, which the verifier made unique.
+    order: Vec<u32>,
+    import_signatures: ImportSignatures<LlvmSignature>,
+    /// Likewise of each C function, one that C calls by its definition's.
+    c_prototypes: ImportSignatures<CPrototype>,
+    c_signatures: CSignatureTable,
+    /// Whether an instruction of the module can trap, so its output needs the default handler.
+    can_trap: bool,
+}
+
+impl OrderedModule {
+    fn new(classified: ClassifiedModule) -> Self {
+        let ClassifiedModule { verified, c_signatures } = classified;
+        let VerifiedModule { module, order, import_signatures, .. } = verified;
+        let c_prototypes = c_import_prototypes(&module, &order, &c_signatures);
+        let mut functions = module.functions.iter();
+        let can_trap =
+            functions.any(|function| function.instructions.iter().any(|item| instruction_can_trap(function, item)));
+        Self { module, order, import_signatures, c_prototypes, c_signatures, can_trap }
+    }
+
+    /// One module that is a build of its own.
+    fn of_module(module: Arc<Module>, triple: &str) -> Result<Self, CodegenError> {
+        let mut verified = VerifiedModule::new(module)?;
+        let described = std::mem::take(&mut verified.c_signatures);
+        let c_signatures = CSignatureTable::classify_module(described, triple);
+        let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&verified.module, &error))?;
+        Ok(Self::new(ClassifiedModule { verified, c_signatures }))
+    }
+
+    /// The function defining the symbol with `name`, a binary search of the order.
+    fn definition(&self, name: &[u8]) -> Option<&IrFunction> {
+        let position = self.order.binary_search_by(|index| self.module.function_name(*index).cmp(name)).ok()?;
+        self.module.functions.get(self.order[position] as usize)
+    }
 }
 
 /// The prototype of each C function a module names, by the first of its calls, or its definition's where C calls a
@@ -413,103 +575,38 @@ fn c_callee_name<'module>(module: &'module Module, function: &IrFunction, call: 
     Some(module.symbols.symbol_bytes(symbol))
 }
 
-/// A verified module and its functions in symbol order, built once and shared by its parts: the order splits it and,
-/// searched by symbol bytes, finds each callee's definition. The import signatures are the whole module's, so what a
-/// part declares never depends on where the split falls.
-struct OrderedModule {
-    module: Arc<Module>,
-    /// Indices into the module's functions, sorted by their symbols' bytes, which the verifier made unique.
-    order: Vec<u32>,
-    import_signatures: ImportSignatures<Signature>,
-    /// Likewise of each C function, one that C calls by its definition's.
-    c_prototypes: ImportSignatures<CPrototype>,
-    c_signatures: CSignatureTable,
-    /// Whether an instruction of the module can trap, so its output needs the default handler.
-    traps: bool,
-}
-
-/// A verified module with what one job reads out of it alone, before clang classifies the build's C signatures.
-struct VerifiedModule {
-    module: Arc<Module>,
-    order: Vec<u32>,
-    import_signatures: ImportSignatures<Signature>,
-    c_signatures: ModuleSignatures,
-}
-
-impl VerifiedModule {
-    fn new(module: Arc<Module>) -> Result<Self, CodegenError> {
-        module_verify(&module).map_err(CodegenError::Invalid)?;
-        let mut order: Vec<u32> = (0..module.functions.len() as u32).collect();
-        order.sort_unstable_by(|left, right| module.function_name(*left).cmp(module.function_name(*right)));
-        let import_signatures = import_signatures(&module, &order);
-        let c_signatures =
-            ModuleSignatures::describe(&module).map_err(|error| CodegenError::c_signature(&module, &error))?;
-        Ok(Self { module, order, import_signatures, c_signatures })
-    }
-}
-
-/// A verified module and clang's answers for its C signatures.
-struct ClassifiedModule {
-    verified: VerifiedModule,
-    c_signatures: CSignatureTable,
-}
-
-/// The modules of one build with their C signatures classified, in their order, a rejected one as its error. Clang is
-/// opened once for all of them, so this alone runs on the calling thread, between two rounds of jobs, R-015.
-fn modules_classify(
-    mut modules: Vec<Result<VerifiedModule, CodegenError>>,
-    triple: &str,
-) -> Vec<Result<ClassifiedModule, CodegenError>> {
-    let mut described = Vec::with_capacity(modules.len());
-    for module in modules.iter_mut().flatten() {
-        described.push(std::mem::take(&mut module.c_signatures));
-    }
-    let mut answers = CSignatureTable::classify_build(described, triple).into_iter();
-    let mut classified = Vec::with_capacity(modules.len());
-    for module in modules {
-        classified.push(module.and_then(|verified| {
-            let c_signatures = answers.next().unwrap_or_else(|| Err(c_abi_error("a module left unclassified")));
-            let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&verified.module, &error))?;
-            Ok(ClassifiedModule { verified, c_signatures })
-        }));
-    }
-    classified
-}
-
-impl OrderedModule {
-    fn new(classified: ClassifiedModule) -> Self {
-        let ClassifiedModule { verified, c_signatures } = classified;
-        let VerifiedModule { module, order, import_signatures, .. } = verified;
-        let c_prototypes = c_import_prototypes(&module, &order, &c_signatures);
-        let mut functions = module.functions.iter();
-        let traps = functions.any(|function| function.instructions.iter().any(|item| can_trap(function, item)));
-        Self { module, order, import_signatures, c_prototypes, c_signatures, traps }
-    }
-
-    /// One module that is a build of its own.
-    fn of_module(module: Arc<Module>, triple: &str) -> Result<Self, CodegenError> {
-        let mut verified = VerifiedModule::new(module)?;
-        let described = std::mem::take(&mut verified.c_signatures);
-        let c_signatures = CSignatureTable::classify_module(described, triple);
-        let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&verified.module, &error))?;
-        Ok(Self::new(ClassifiedModule { verified, c_signatures }))
-    }
-
-    /// The function defining the symbol with `name`, a binary search of the order.
-    fn definition(&self, name: &[u8]) -> Option<&IrFunction> {
-        let position = self.order.binary_search_by(|index| self.module.function_name(*index).cmp(name)).ok()?;
-        self.module.functions.get(self.order[position] as usize)
-    }
-}
-
 /// Whether code generation writes a trap for `instruction`.
-fn can_trap(function: &IrFunction, instruction: &Instruction) -> bool {
+fn instruction_can_trap(function: &IrFunction, instruction: &Instruction) -> bool {
     if !matches!(instruction.opcode, Opcode::Convert | Opcode::ConvertRound | Opcode::ConvertTruncate) {
         return instruction.has_site();
     }
     let source = function.value_type(Value(instruction.operands[0])).and_then(Type::lane);
     let classes = source.zip(instruction.type_word.lane());
     classes.is_none_or(|(source, target)| number::conversion_traps(instruction.opcode, source, target))
+}
+
+// -------------------------------------------------------------------------------------------------- parts and jobs
+
+/// The modules that were ordered and the parts of every module, a rejected module's error in place of its parts.
+struct SplitModules {
+    modules: Vec<Arc<OrderedModule>>,
+    parts: Vec<Result<Arc<ModulePart>, CodegenError>>,
+}
+
+fn modules_split(ordered: Vec<Result<OrderedModule, CodegenError>>) -> SplitModules {
+    let mut split = SplitModules { modules: Vec::new(), parts: Vec::new() };
+    for module in ordered {
+        match module {
+            Ok(module) => {
+                let module = Arc::new(module);
+                let parts = module_split(module.clone(), split.modules.len() as u32);
+                split.parts.extend(parts.into_iter().map(Ok));
+                split.modules.push(module);
+            }
+            Err(error) => split.parts.push(Err(error)),
+        }
+    }
+    split
 }
 
 /// One job: the functions of one file module that one LLVM module holds.
@@ -543,28 +640,11 @@ impl ModulePart {
     }
 }
 
-/// What one job of `modules_generate` writes an object of.
-enum Job {
-    Part(Arc<ModulePart>, PartSharing),
-    TrapReport,
-}
-
-const _: () = assert!(size_of::<Job>() == 56);
-
-impl Job {
-    fn name(&self) -> &str {
-        match self {
-            Self::Part(part, _) => &part.name,
-            Self::TrapReport => REPORT_OBJECT,
-        }
-    }
-}
-
 /// Splits a module into parts of at most `MODULE_FUNCTIONS_MAX` functions in symbol order; a module that fits is one
 /// part under its own name, a split one's parts are named `<name>.<part>`, a name no module has, since a module's
 /// name holds no `.`. The part index is zero-padded to the digits of the last one, so the names sort in part order,
 /// the order the linker takes the objects in.
-fn module_parts(module: Arc<OrderedModule>, module_index: u32) -> Vec<Arc<ModulePart>> {
+fn module_split(module: Arc<OrderedModule>, module_index: u32) -> Vec<Arc<ModulePart>> {
     let count = module.order.len();
     if count <= MODULE_FUNCTIONS_MAX {
         let name = module.module.name.clone();
@@ -585,99 +665,55 @@ fn module_parts(module: Arc<OrderedModule>, module_index: u32) -> Vec<Arc<Module
         .collect()
 }
 
-/// The outcome of one job per module, a job that panicked as its module's error.
-fn module_outcomes<T>(
-    outcomes: Vec<Result<Result<T, CodegenError>, PanicRecord>>,
-    names: &[String],
-) -> Vec<Result<T, CodegenError>> {
-    let mut results = Vec::with_capacity(outcomes.len());
-    for (outcome, name) in outcomes.into_iter().zip(names) {
-        results.push(outcome.unwrap_or_else(|record| Err(CodegenError::crashed(name, record))));
-    }
-    results
+/// What one job of `modules_generate` writes an object of.
+enum Job {
+    Part(Arc<ModulePart>, PartSharing),
+    TrapReport,
 }
 
-/// Generates every module and returns their objects in the order of `modules` and, within a split module, of its parts.
-/// The steps, each but the second in jobs of `jobs::map`:
-///
-/// 1. Each module is verified and ordered and its C signatures are described, one job per module.
-/// 2. Clang classifies the C signatures of all modules, once, R-303.
-/// 3. Each module's C prototypes are gathered, one job per module.
-/// 4. The program's nya IR says what the parts share, `sharing.rs`: the functions each copies, the linkage of its own.
-/// 5. Each part is generated, one job per LLVM module. Where one of them can trap, the default handler's object is one
-///    more, the last, the same whatever the modules are, so an edit of one generates no other again.
-///
-/// A module the verifier or clang rejects is one error in place of its parts. The stage's counters are recorded once,
-/// over every part that generated, zero included.
-pub fn modules_generate(
-    executor: &dyn Executor,
-    modules: Vec<Arc<Module>>,
-    options: &CodegenOptions,
-) -> Vec<Result<Object, CodegenError>> {
-    let names: Vec<String> = modules.iter().map(|module| module.name.clone()).collect();
-    let verified = module_outcomes(map(executor, modules, Arc::new(VerifiedModule::new)), &names);
-    let classified = modules_classify(verified, &options.target.triple);
-    let module_order = |module: Result<ClassifiedModule, CodegenError>| module.map(OrderedModule::new);
-    let ordered = module_outcomes(map(executor, classified, Arc::new(module_order)), &names);
-    let mut results: Vec<Option<Result<Object, CodegenError>>> = Vec::new();
-    let mut shared_modules = Vec::new();
-    let mut parts = Vec::new();
-    let mut job_slots = Vec::new();
-    let mut traps = false;
-    for module in ordered {
-        match module {
-            Ok(module) => {
-                traps |= module.traps;
-                let module = Arc::new(module);
-                for part in module_parts(module.clone(), shared_modules.len() as u32) {
-                    job_slots.push(results.len());
-                    results.push(None);
-                    parts.push(part);
-                }
-                shared_modules.push(module);
-            }
-            Err(error) => results.push(Some(Err(error))),
+const _: () = assert!(size_of::<Job>() == 56);
+
+impl Job {
+    fn name(&self) -> &str {
+        match self {
+            Self::Part(part, _) => &part.name,
+            Self::TrapReport => REPORT_OBJECT,
         }
     }
-    let sharings = match parts_share(executor, shared_modules, &parts, options.copied_instructions_max) {
-        Ok(sharings) => sharings,
-        Err(record) => return vec![Err(CodegenError::crashed("the program", record))],
-    };
-    let mut jobs: Vec<Job> = parts.into_iter().zip(sharings).map(|(part, sharing)| Job::Part(part, sharing)).collect();
-    let report = trap_report(options);
-    if traps && report.is_some() {
-        job_slots.push(results.len());
-        results.push(None);
-        jobs.push(Job::TrapReport);
-    }
-    let job_names: Vec<String> = jobs.iter().map(|job| job.name().to_owned()).collect();
-    let options = options.clone();
-    let work = Arc::new(move |job: Job| match job {
-        Job::Part(part, sharing) => part_generate(&part, &sharing, &options, report.as_ref(), false),
-        Job::TrapReport => trap_report_generate(&options, report.as_ref()),
-    });
-    let mut counts = Counts::default();
-    for ((result, module), slot) in map(executor, jobs, work).into_iter().zip(job_names).zip(job_slots) {
-        results[slot] = Some(match result {
-            Ok(generated) => generated.map(|generated| counts.add(generated)),
-            Err(record) => Err(CodegenError::crashed(&module, record)),
-        });
-    }
-    counts.record();
-    results.into_iter().flatten().collect()
 }
 
-/// Generates one module whole, on the calling thread, as one part, which holds the default handler if it can trap: its
-/// object links alone.
-pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result<Object, CodegenError> {
-    let ordered = Arc::new(OrderedModule::of_module(module.clone(), &options.target.triple)?);
-    let end = ordered.order.len() as u32;
-    let part = ModulePart { module: ordered, module_index: 0, name: module.name.clone(), start: 0, end };
-    let generated = part_generate(&part, &PartSharing::default(), options, trap_report(options).as_ref(), true)?;
-    let mut counts = Counts::default();
-    let object = counts.add(generated);
-    counts.record();
-    Ok(object)
+/// The jobs of the parts in their order, with a rejected module's error in its place, then that of the trap report.
+fn jobs_list(
+    parts: Vec<Result<Arc<ModulePart>, CodegenError>>,
+    sharings: Vec<PartSharing>,
+    has_trap_report: bool,
+) -> Vec<Result<Job, CodegenError>> {
+    let mut sharings = sharings.into_iter();
+    let mut jobs = Vec::with_capacity(parts.len() + 1);
+    for part in parts {
+        jobs.push(part.map(|part| Job::Part(part, sharings.next().unwrap_or_default())));
+    }
+    if has_trap_report {
+        jobs.push(Ok(Job::TrapReport));
+    }
+    jobs
+}
+
+/// Generates the object of each job; a rejected module's error passes through in its place.
+fn jobs_generate(
+    executor: &dyn Executor,
+    jobs: Vec<Result<Job, CodegenError>>,
+    options: &CodegenOptions,
+) -> Vec<Result<Generated, CodegenError>> {
+    let name = |job: &Result<Job, CodegenError>| job.as_ref().map_or(String::new(), |job| job.name().to_owned());
+    let names: Vec<String> = jobs.iter().map(name).collect();
+    let options = options.clone();
+    let report = trap_report(&options);
+    let work = move |job: Result<Job, CodegenError>| match job? {
+        Job::Part(part, sharing) => part_generate(&part, &sharing, &options, report.as_ref(), false),
+        Job::TrapReport => trap_report_generate(&options, report.as_ref()),
+    };
+    module_outcomes(map(executor, jobs, Arc::new(work)), &names)
 }
 
 /// One generated part: its object and what the stage counts of it.
@@ -687,81 +723,6 @@ struct Generated {
     /// Those of `functions` that another module defines.
     copies: u32,
     fallbacks: Fallbacks,
-}
-
-/// What one call of the stage generated, its counters' totals, COMPILER_SPEC, Backends, linking and targets: every
-/// function emitted, C's `main`, the wrappers C calls nya through, the trap handler and the copies of functions that
-/// another module defines included, since their argument lowering falls back as any other's does; and those copies
-/// alone.
-#[derive(Default)]
-struct Counts {
-    functions: u64,
-    copies: u64,
-    bytes: u64,
-    fallbacks: u64,
-    fallbacks_apart: u64,
-}
-
-impl Counts {
-    /// Counts one part and gives its object.
-    fn add(&mut self, generated: Generated) -> Object {
-        self.functions += u64::from(generated.functions);
-        self.copies += u64::from(generated.copies);
-        self.bytes += generated.object.bytes.len() as u64;
-        self.fallbacks += u64::from(generated.fallbacks.counted);
-        self.fallbacks_apart += u64::from(generated.fallbacks.apart);
-        generated.object
-    }
-
-    fn record(&self) {
-        harness::counter!("codegen.functions", self.functions);
-        harness::counter!("codegen.copies", self.copies);
-        harness::counter!("codegen.bytes", self.bytes);
-        harness::counter!("codegen.fastisel_fallbacks", self.fallbacks);
-        harness::counter!("codegen.fastisel_fallbacks_apart", self.fallbacks_apart);
-    }
-}
-
-/// LLVM's ORC JIT inside the compiler's own process, R-069: the native path of R-274's macros and of R-345's tier-up,
-/// one `TargetMachine` per worker thread and no compile threads of its own. Each added module is one ORC module.
-pub struct Jit {
-    _session: (),
-}
-
-impl Jit {
-    /// An LLJIT on `options`' target, which must be the host's.
-    pub fn new(_options: &CodegenOptions) -> Result<Self, CodegenError> {
-        harness::not_supported("P4")
-    }
-
-    /// Compiles `module` as one ORC module and links it into the compiler's process; its functions are callable once
-    /// this returns.
-    pub fn module_add(&mut self, _module: Arc<Module>) -> Result<(), CodegenError> {
-        harness::not_supported("P4")
-    }
-
-    /// Calls the added function of `symbol`, whose parameters and result are integer scalars, with `arguments` as
-    /// their bits and the JIT's own context pointer first, R-315, and returns the result's bits, sign- or
-    /// zero-extended to 64 by its class.
-    pub fn call(&self, _symbol: &[u8], _arguments: &[u64]) -> Result<u64, CodegenError> {
-        harness::not_supported("P4")
-    }
-
-    /// The address of the added function of `symbol`'s code in the compiler's process.
-    pub fn symbol_address(&self, _symbol: &[u8]) -> Result<u64, CodegenError> {
-        harness::not_supported("P4")
-    }
-
-    /// The address range the JIT reserved at its start, R-069: every module's code and the call table of R-019 lie in
-    /// it.
-    pub fn reserved(&self) -> std::ops::Range<u64> {
-        harness::not_supported("P4")
-    }
-
-    /// The addresses of the call table of R-019, one slot per added function, inside `reserved`.
-    pub fn call_table(&self) -> std::ops::Range<u64> {
-        harness::not_supported("P4")
-    }
 }
 
 /// How the output's modules report a trap; `None` too for a target the facade refuses, which is each part's own error.
@@ -777,11 +738,11 @@ fn part_generate(
     report: Option<&TrapReport>,
     is_output: bool,
 ) -> Result<Generated, CodegenError> {
-    let handler = report.filter(|_| is_output && part.module.traps);
+    let handler = report.filter(|_| is_output && part.module.can_trap);
     let c_functions =
         u32::from(part.entry().is_some()) + part.wrapper_count() + handler.map_or(0, |_| HANDLER_FUNCTIONS);
     let mut generated = object_generate(&part.name, part.functions().len() as u32, c_functions, options, |writer| {
-        PartWriter::new(part, sharing, report, writer, options)?.write()?;
+        PartWriter::new(part, sharing, report, writer, options)?.part_write()?;
         match handler {
             Some(handler) => handler.write(writer),
             None => Ok(()),
@@ -856,145 +817,47 @@ fn definitions_pair(before: Vec<Definition>, after: Vec<Definition>) -> Vec<Pass
     functions
 }
 
-/// The width of the integer LLVM holds a value of `class` in: its bytes', so a `b1` is an `i8` of 0 or 1, R-294.
-fn value_bits(class: Class) -> u32 {
-    class.bytes() * 8
+/// What the stage counts of the parts that generated, COMPILER_SPEC, Backends, linking and targets. The functions are
+/// every one emitted, C's `main`, the wrappers C calls nya through, the trap handler and the copies of functions that
+/// another module defines included, since their argument lowering falls back as any other's does; `copies` counts those
+/// copies alone.
+#[derive(Default)]
+struct Counts {
+    functions: u64,
+    copies: u64,
+    bytes: u64,
+    fallbacks: u64,
+    fallbacks_apart: u64,
 }
 
-/// The LLVM type a value of an IR type has: an aggregate is its address, R-294.
-fn value_type(value_type: Type) -> ValueType {
-    let lanes = value_type.as_lanes().and_then(|(class, lanes)| Some((number::lane(class)?, lanes)));
-    match (value_type.as_class(), lanes) {
-        (_, None) => ValueType::Pointer,
-        (None, Some((lane, lanes))) => ValueType::Vector(lane, lanes),
-        (Some(Class::B1), _) => ValueType::Integer(value_bits(Class::B1)),
-        (Some(_), Some((lane, _))) => ValueType::Integer(1).with_lane(lane),
+impl Counts {
+    fn part_add(&mut self, part: &Generated) {
+        self.functions += u64::from(part.functions);
+        self.copies += u64::from(part.copies);
+        self.bytes += part.object.bytes.len() as u64;
+        self.fallbacks += u64::from(part.fallbacks.counted);
+        self.fallbacks_apart += u64::from(part.fallbacks.apart);
+    }
+
+    fn record(&self) {
+        harness::counter!("codegen.functions", self.functions);
+        harness::counter!("codegen.copies", self.copies);
+        harness::counter!("codegen.bytes", self.bytes);
+        harness::counter!("codegen.fastisel_fallbacks", self.fallbacks);
+        harness::counter!("codegen.fastisel_fallbacks_apart", self.fallbacks_apart);
     }
 }
 
-/// Whether a result is written to the address the caller passes: an aggregate's, and a vector's, since the registers a
-/// vector returns in differ by target and LLVM refuses a `musttail` call whose result fits none, R-390.
-fn is_result_addressed(result: Type) -> bool {
-    result.as_layout().is_some() || result.as_vector().is_some()
-}
-
-/// The least width of an integer in a nya prototype: FastISel lowers no narrower parameter on `x86_64` and no narrower
-/// result on `aarch64`, so an 8- or 16-bit class is widened by its sign at the call or the return and truncated on the
-/// other side, R-294.
-const PROTOTYPE_BITS_MIN: u32 = 32;
-
-/// The class of an integer or boolean narrower than its place in a nya prototype; an `f16` crosses as itself.
-fn prototype_narrow(value_type: Type) -> Option<Class> {
-    let is_narrow =
-        |class: &Class| (class.is_integer() || class.is_boolean()) && value_bits(*class) < PROTOTYPE_BITS_MIN;
-    value_type.as_class().filter(is_narrow)
-}
-
-/// The LLVM type a value of an IR type has as a nya parameter or result.
-fn prototype_type(crossing: Type) -> ValueType {
-    if prototype_narrow(crossing).is_some() { ValueType::Integer(PROTOTYPE_BITS_MIN) } else { value_type(crossing) }
-}
-
-/// An `i1` true when a lane of `first` is set below every set lane of `second`, two `i1` or two vectors of `lanes`.
-fn lanes_before(
-    writer: &mut ModuleWriter<'_>,
-    first: ValueId,
-    second: ValueId,
-    lanes: u32,
-) -> Result<ValueId, NativeError> {
-    if lanes == 1 {
-        return Ok(first);
+/// Records the stage's counters once over every part that generated, zero included.
+fn generated_count(generated: &[Result<Generated, CodegenError>]) {
+    let mut counts = Counts::default();
+    for part in generated.iter().flatten() {
+        counts.part_add(part);
     }
-    let mask = ValueType::Integer(lanes);
-    let (first, second) = (writer.bit_cast(first, mask)?, writer.bit_cast(second, mask)?);
-    let (zero, ones) = (writer.integer_constant(lanes, 0)?, writer.integer_constant(lanes, u128::MAX)?);
-    // The bits below the lowest one of `second`, every bit when it has none: `(second - 1) & !second`.
-    let below = writer.integer_binary(IntegerOperation::Add, second, ones)?;
-    let unset = writer.integer_binary(IntegerOperation::Xor, second, ones)?;
-    let below = writer.integer_binary(IntegerOperation::And, below, unset)?;
-    let before = writer.integer_binary(IntegerOperation::And, first, below)?;
-    writer.compare(Predicate::NotEqual, before, zero)
+    counts.record();
 }
 
-/// The LLVM result of a call returning `result`, `result_type` its type when it is a scalar: none for `void` and for
-/// one the caller's stack slot receives through the result address.
-fn call_result(result: Type, result_type: impl Fn(Type) -> ValueType) -> Option<ValueType> {
-    (!result.is_void() && !is_result_addressed(result)).then(|| result_type(result))
-}
-
-/// A nya function's LLVM parameters before its own: the context pointer, R-315, then, for an aggregate or a vector
-/// result, the address it is written to.
-fn leading_parameters(result: Type) -> Vec<ValueType> {
-    let mut parameters = vec![ValueType::Pointer];
-    if is_result_addressed(result) {
-        parameters.push(ValueType::Pointer);
-    }
-    parameters
-}
-
-/// The LLVM parameters and result of a nya function returning `result` and taking `parameters`.
-fn nya_signature(result: Type, parameters: impl Iterator<Item = Type>) -> Signature {
-    let mut types = leading_parameters(result);
-    types.extend(parameters.map(prototype_type));
-    (types, call_result(result, prototype_type))
-}
-
-pub(crate) fn invalid(message: &str) -> NativeError {
-    NativeError { message: format!("verified IR broke a rule codegen relies on: {message}") }
-}
-
-/// A function body being written: its context pointer, for an aggregate result the address the caller's slot gives,
-/// its blocks and the value each argument and instruction gave.
-struct Body<'module> {
-    /// The function's index in its module.
-    index: u32,
-    function: &'module IrFunction,
-    context: ValueId,
-    result_address: Option<ValueId>,
-    blocks: Vec<BlockId>,
-    /// Each block's first position in `arguments`.
-    argument_starts: Vec<u32>,
-    /// Each block argument's value, in block order, and where an edge passes it, `None` for a parameter.
-    arguments: Vec<(ValueId, Option<ArgumentId>)>,
-    instructions: Vec<Option<(ValueId, Type)>>,
-    /// `IrFunction::aggregates_given`.
-    given: Vec<u32>,
-}
-
-impl Body<'_> {
-    /// An operand's value and type.
-    fn operand(&self, operand: u32) -> Result<(ValueId, Type), NativeError> {
-        let value = Value(operand);
-        let found = match value.as_argument() {
-            Some(argument) => self.function.argument_block(argument).and_then(|block| {
-                let position = argument - self.function.blocks[block as usize].arguments_start;
-                let slot = self.argument_starts.get(block as usize)? + position;
-                Some((self.arguments.get(slot as usize)?.0, self.function.value_type(value)?))
-            }),
-            None => self.instructions.get(operand as usize).copied().flatten(),
-        };
-        found.ok_or_else(|| invalid("an operand without a value"))
-    }
-
-    fn value(&self, operand: u32) -> Result<ValueId, NativeError> {
-        self.operand(operand).map(|(value, _)| value)
-    }
-
-    /// Whether the one call that names the aggregate `value` gets the slot it lies in and no copy.
-    fn gives(&self, value: Value) -> bool {
-        value.as_instruction().is_some_and(|index| self.given.binary_search(&index).is_ok())
-    }
-
-    /// Where the edges into `block` pass its arguments.
-    fn block_arguments(&self, block: u32) -> &[(ValueId, Option<ArgumentId>)] {
-        let start = self.argument_starts.get(block as usize).map_or(0, |start| *start as usize);
-        let count = self.function.blocks.get(block as usize).map_or(0, |block| block.argument_count as usize);
-        self.arguments.get(start..start + count).unwrap_or_default()
-    }
-}
-
-/// The cases of a `switch` a run of compares equal tells apart before the search halves them.
-const SWITCH_RUN_MAX: usize = 4;
+// ------------------------------------------------------------------------------------------- a part's LLVM module
 
 /// Writes one part's functions into its LLVM module.
 struct PartWriter<'part, 'writer, 'context> {
@@ -1044,14 +907,22 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         })
     }
 
-    fn function_at(&self, index: u32) -> Result<&'part IrFunction, NativeError> {
-        self.module.functions.get(index as usize).ok_or_else(|| invalid("a function index out of range"))
+    /// Writes the part's module: its functions and the ones it copies, then those no nya source holds.
+    fn part_write(mut self) -> Result<(), NativeError> {
+        self.functions_declare()?;
+        self.functions_write()?;
+        self.multiply_adds_define()?;
+        if let Some(entry) = self.part.entry() {
+            self.c_main_write(self.function_by_index(entry)?)?;
+        }
+        self.trap_records_write()
     }
 
-    fn write(mut self) -> Result<(), NativeError> {
-        let part = self.part;
-        for (position, index) in part.functions().iter().enumerate() {
-            let function = self.function_at(*index)?;
+    /// Declares the part's functions, each with its linkage, and the ones it copies before any is written, so that each
+    /// can call any other.
+    fn functions_declare(&mut self) -> Result<(), NativeError> {
+        for (position, index) in self.part.functions().iter().enumerate() {
+            let function = self.function_by_index(*index)?;
             let declared = self.definition_declare(function)?;
             match self.sharing.linkages.get(position) {
                 Some(SymbolLinkage::Copied) => self.writer.function_copied(declared)?,
@@ -1063,20 +934,20 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.copies_each(|writer, _, function| {
             let declared = writer.definition_declare(function)?;
             writer.writer.function_copied(declared)
-        })?;
-        for index in part.functions() {
-            let function = self.function_at(*index)?;
+        })
+    }
+
+    fn functions_write(&mut self) -> Result<(), NativeError> {
+        for index in self.part.functions() {
+            let function = self.function_by_index(*index)?;
             self.function_write(*index, function)?;
             self.c_wrapper_write(*index, function)?;
         }
-        self.copies_each(Self::function_write)?;
-        for (class, function) in std::mem::take(&mut self.multiply_adds) {
-            number::float_multiply_add_define(self.writer, function, class)?;
-        }
-        if let Some(entry) = part.entry() {
-            self.c_main_write(self.function_at(entry)?)?;
-        }
-        let can_trap = self.ordered.traps || self.sharing.copies.iter().any(|copy| copy.module.traps);
+        self.copies_each(Self::function_write)
+    }
+
+    fn trap_records_write(mut self) -> Result<(), NativeError> {
+        let can_trap = self.ordered.can_trap || self.sharing.copies.iter().any(|copy| copy.module.can_trap);
         if self.traps.are_reported() && !can_trap {
             return Err(invalid("a trap in a module of which `can_trap` says none"));
         }
@@ -1091,27 +962,31 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         for copy in &self.sharing.copies {
             self.module = &copy.module.module;
             self.ordered = &copy.module;
-            write(self, copy.function, self.function_at(copy.function)?)?;
+            write(self, copy.function, self.function_by_index(copy.function)?)?;
         }
         self.module = &self.part.module.module;
         self.ordered = &self.part.module;
         Ok(())
     }
 
+    fn function_by_index(&self, index: u32) -> Result<&'part IrFunction, NativeError> {
+        self.module.functions.get(index as usize).ok_or_else(|| invalid("a function index out of range"))
+    }
+
     /// A nya function's LLVM parameters, the context pointer first, R-315, and the result address of an aggregate
     /// result after it, and its LLVM result. A closure's environment is none of them, R-053.
-    fn signature(function: &IrFunction) -> Signature {
+    fn definition_signature(function: &IrFunction) -> LlvmSignature {
         let environment_count = usize::from(function.takes_environment);
         let passed = function.parameters().iter().skip(environment_count);
-        nya_signature(function.result, passed.map(|parameter| Type(*parameter)))
+        convention_signature(function.result, passed.map(|parameter| Type(*parameter)))
     }
 
     /// Declares a function that this module defines.
     fn definition_declare(&mut self, function: &IrFunction) -> Result<FunctionId, NativeError> {
-        let mut signature = Self::signature(function);
+        let mut signature = Self::definition_signature(function);
         let has_parameter = function.takes_environment && self.has_environment_register();
         if has_parameter {
-            signature.0.push(ValueType::Pointer);
+            signature.parameters.push(ValueType::Pointer);
         }
         let declared = self.nya_function_declare(function.symbol, &signature)?;
         if has_parameter {
@@ -1127,14 +1002,18 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.architecture != Architecture::Wasm64
     }
 
-    fn nya_function_declare(&mut self, symbol: SymbolIndex, signature: &Signature) -> Result<FunctionId, NativeError> {
+    fn nya_function_declare(
+        &mut self,
+        symbol: SymbolIndex,
+        signature: &LlvmSignature,
+    ) -> Result<FunctionId, NativeError> {
         let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a symbol out of range"))?;
         let name = self.module.symbols.symbol_bytes(entry);
         if let Some(function) = self.functions.get(name) {
             return Ok(*function);
         }
         let text = std::str::from_utf8(name).map_err(|_| invalid("a function symbol that is not UTF-8"))?;
-        let function = self.writer.function_declare(text, &signature.0, signature.1)?;
+        let function = self.writer.function_declare(text, &signature.parameters, signature.result)?;
         if name == YIELD_SYMBOL.as_bytes() {
             self.writer.function_opaque(function)?;
         }
@@ -1142,176 +1021,249 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(function)
     }
 
-    /// Whether the function was declared for its address, with no call to tell its type: a module can hold the address
-    /// of a function that only a function it copies calls.
-    fn is_untyped(&self, symbol: SymbolIndex) -> bool {
-        let entry = self.module.symbols.get(symbol);
-        entry.is_some_and(|entry| self.functions_untyped.contains(self.module.symbols.symbol_bytes(entry)))
-    }
-
-    /// The function `yield` calls, by nya's convention, one LLVM can neither remove, repeat nor see through, R-350.
-    fn yield_function(&mut self) -> Result<FunctionId, NativeError> {
-        if let Some(function) = self.functions.get(YIELD_SYMBOL.as_bytes()) {
-            return Ok(*function);
-        }
-        let parameters = [ValueType::Pointer, ValueType::Integer(Class::U32.bits())];
-        let function = self.writer.function_declare(YIELD_SYMBOL, &parameters, None)?;
-        self.writer.function_opaque(function)?;
-        self.functions.insert(YIELD_SYMBOL.as_bytes(), function);
-        Ok(function)
-    }
-
-    /// The module's own fused multiply-add of `class`, `None` where the target's is used.
-    fn multiply_add_function(&mut self, class: Class) -> Result<Option<FunctionId>, NativeError> {
-        if self.writer.has_fused_multiply_add() {
-            return Ok(None);
-        }
-        if let Some(function) = self.multiply_adds.get(&class) {
-            return Ok(Some(*function));
-        }
-        let float = value_type(Type::class(class));
-        let name = format!("__nya_float_multiply_add_{}", class.name());
-        let function = self.writer.function_declare(&name, &[float; 3], Some(float))?;
-        self.writer.function_internal(function)?;
-        self.multiply_adds.insert(class, function);
-        Ok(Some(function))
-    }
-
-    /// The LLVM parameters and result of a call of `result` passing `arguments`.
-    fn call_signature(body: &Body<'_>, result: Type, arguments: &[u32]) -> Result<Signature, NativeError> {
-        let types: Vec<Type> =
-            arguments.iter().map(|argument| Ok(body.operand(*argument)?.1)).collect::<Result<_, NativeError>>()?;
-        Ok(nya_signature(result, types.into_iter()))
-    }
-
-    /// A `call` or `call_value`: the context first, R-315, then for an aggregate or vector result a slot of
-    /// the caller's its bytes are written to, whose address is an aggregate's value and which a vector is read from. A
-    /// `call_value` passes the environment beside its arguments, so the code of a function that takes none is called as
-    /// it is.
-    fn call_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<Option<ValueId>, NativeError> {
-        let [callee, list] = instruction.operands;
-        let mut list = body.function.list(list).ok_or_else(|| invalid("a call without arguments"))?;
-        let mut environment = None;
-        if instruction.opcode == Opcode::CallValue {
-            let (first, others) = list.split_first().ok_or_else(|| invalid("a function value without environment"))?;
-            environment = Some(body.value(*first)?);
-            list = others;
-        }
-        let result = instruction.type_word;
-        let result_slot = if is_result_addressed(result) {
-            let size_align = body.function.size_align(result);
-            let (size, align) = size_align.ok_or_else(|| invalid("a result without a size"))?;
-            Some(self.writer.stack_slot(size, align)?)
-        } else {
-            None
-        };
-        let mut arguments = vec![body.context];
-        arguments.extend(result_slot);
-        for argument in list {
-            let (value, argument_type) = body.operand(*argument)?;
-            arguments.push(match body.function.layout(argument_type) {
-                Some(_) if body.gives(Value(*argument)) => value,
-                Some(layout) => self.aggregate_copy(value, layout)?,
-                None => self.prototype_enter(value, argument_type)?,
-            });
-        }
-        let signature = Self::call_signature(body, result, list)?;
-        let returned = if let Some(environment) = environment {
-            self.closure_call(body.value(callee)?, environment, signature, arguments)?
-        } else {
-            let symbol = SymbolIndex(callee);
-            let function = self.nya_function_declare(symbol, &signature)?;
-            if self.is_untyped(symbol) {
-                let address = self.writer.address(Address::Function(function))?;
-                self.writer.call_value(address, &signature.0, signature.1, &arguments, false)?
-            } else {
-                self.writer.call(function, &arguments)?
+    /// Writes one nya function, block by block, keeping each instruction's value for those that read it. `index` is its
+    /// place in its module.
+    fn function_write(&mut self, index: u32, source: &'part IrFunction) -> Result<(), NativeError> {
+        let mut function = self.function_blocks_create(index, source)?;
+        for (block_index, block) in source.blocks.iter().enumerate() {
+            if block_index > 0 {
+                self.writer.block_begin(function.blocks[block_index])?;
             }
-        };
-        match (returned, result_slot) {
-            (Some(returned), None) => self.prototype_leave(returned, result).map(Some),
-            (_, Some(slot)) if result.as_vector().is_some() => self.place_load(result, slot).map(Some),
-            (_, result_slot) => Ok(result_slot),
+            for index in block.instructions_start..block.instructions_start + block.instruction_count {
+                let instruction = &source.instructions[index as usize];
+                let Some(value) = self.instruction_write(&function, index, instruction)? else {
+                    function.instructions.push(None);
+                    continue;
+                };
+                let value_type = source.value_type(Value(index));
+                let value_type = value_type.ok_or_else(|| invalid("an instruction value without an IR type"))?;
+                function.instructions.push(Some(Operand { value, value_type }));
+            }
         }
+        Ok(())
     }
 
-    /// A call of the code at `code`, a closure's or any function's, with `environment` where a closure reads it.
-    fn closure_call(
+    /// Creates the function's blocks and the values of their arguments; the entry block's are its parameters, a
+    /// closure's environment before them. A block argument is a phi of its LLVM block.
+    fn function_blocks_create(
         &mut self,
-        code: ValueId,
-        environment: ValueId,
-        mut signature: Signature,
-        mut arguments: Vec<ValueId>,
-    ) -> Result<Option<ValueId>, NativeError> {
-        let has_register = self.has_environment_register();
-        if has_register {
-            signature.0.push(ValueType::Pointer);
-            arguments.push(environment);
-        } else {
-            let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
-            self.writer.store(environment, word, POINTER_BYTES)?;
+        index: u32,
+        source: &'part IrFunction,
+    ) -> Result<LlvmFunction<'part>, NativeError> {
+        let declared = self.definition_declare(source)?;
+        self.writer.function_body_begin(declared)?;
+        let environment = if source.takes_environment { Some(self.environment_read(source)?) } else { None };
+        let hidden_count = hidden_parameters(source.result).len() as u32;
+        let context_pointer = self.writer.parameter(0)?;
+        let result_address = if is_returned_by_address(source.result) { Some(self.writer.parameter(1)?) } else { None };
+        let mut function = LlvmFunction {
+            index,
+            source,
+            context_pointer,
+            result_address,
+            blocks: vec![BlockId(0)],
+            argument_starts: Vec::with_capacity(source.blocks.len()),
+            arguments: Vec::with_capacity(source.parameters().len()),
+            instructions: Vec::with_capacity(source.instructions.len()),
+            passed_without_copy: source.aggregates_passed_without_copy(),
+        };
+        function.argument_starts.push(0);
+        function.arguments.extend(environment.map(|value| BlockArgument { value, slot: None }));
+        let passed = source.parameters().iter().skip(function.arguments.len());
+        for (position, parameter_type) in (hidden_count..).zip(passed) {
+            let parameter = self.writer.parameter(position)?;
+            let value = self.value_narrow_from_convention(parameter, Type(*parameter_type))?;
+            function.arguments.push(BlockArgument { value, slot: None });
         }
-        self.writer.call_value(code, &signature.0, signature.1, &arguments, has_register)
+        for block in source.blocks.iter().skip(1) {
+            let llvm_block = self.writer.block_create()?;
+            function.blocks.push(llvm_block);
+            function.argument_starts.push(function.arguments.len() as u32);
+            for word in block.arguments_start..block.arguments_start + block.argument_count {
+                let argument_type = Type(source.extra[word as usize]);
+                let (slot, value) = self.writer.block_argument(llvm_block, value_type(argument_type))?;
+                function.arguments.push(BlockArgument { value, slot: Some(slot) });
+            }
+        }
+        Ok(function)
     }
 
     /// The environment of the closure `function`, whose body was just begun. It is read before every other instruction,
     /// since the next call through a function value writes the word of `wasm64` again.
     fn environment_read(&mut self, function: &IrFunction) -> Result<ValueId, NativeError> {
         if self.has_environment_register() {
-            return self.writer.parameter(Self::signature(function).0.len() as u32);
+            return self.writer.parameter(Self::definition_signature(function).parameters.len() as u32);
         }
         let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
         self.writer.load(ValueType::Pointer, word, POINTER_BYTES)
     }
 
-    /// Copies `size` bytes at `align`, on `wasm64` at `-O0` by words, since FastISel selects no `llvm.memcpy` there,
-    /// R-294: every copy of the backend goes through here, never through the facade's `memory_copy`.
-    fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
-        if self.architecture == Architecture::Wasm64 && self.optimization == Optimization::None {
-            return wasm::memory_copy_words(self.writer, to, from, size, align);
-        }
-        self.writer.memory_copy(to, from, size, align)
-    }
-
-    /// The address of a copy of the aggregate at `from` in a stack slot of its own. A callee owns the bytes of its
-    /// aggregate parameters, R-390, so a call passes a copy, but where `Body::gives` it the value itself.
-    fn aggregate_copy(&mut self, from: ValueId, layout: &Layout) -> Result<ValueId, NativeError> {
-        let slot = self.writer.stack_slot(layout.size, layout.align)?;
-        self.memory_copy(slot, from, layout.size, layout.align)?;
-        Ok(slot)
-    }
-
-    /// A `tail_call`: the context, the address of the function's own addressed result and the arguments, which LLVM
-    /// passes in place of the function's own, R-390. An aggregate is written over the parameter it is passed for,
-    /// whose bytes outlive the frame, once every parameter such a write could reach has been read.
-    fn tail_call_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<(), NativeError> {
-        let [callee, list] = instruction.operands;
-        let list = body.function.list(list).ok_or_else(|| invalid("a call without arguments"))?;
-        let mut arguments = vec![body.context];
-        arguments.extend(body.result_address);
-        let mut writes = Vec::new();
-        for (position, argument) in list.iter().enumerate() {
-            let (value, argument_type) = body.operand(*argument)?;
-            let Some(layout) = body.function.layout(argument_type) else {
-                arguments.push(self.prototype_enter(value, argument_type)?);
-                continue;
-            };
-            let parameter = *body.arguments.get(position).ok_or_else(|| invalid("a tail call unlike its caller"))?;
-            arguments.push(parameter.0);
-            if value != parameter.0 {
-                // Another value than a parameter lies in this frame or in read-only data, which no write here reaches.
-                let is_parameter = Value(*argument).as_argument().is_some();
-                let from = if is_parameter { self.aggregate_copy(value, layout)? } else { value };
-                writes.push((parameter.0, from, layout));
+    /// Writes one instruction and returns the value it gives, `None` for a row that gives none.
+    fn instruction_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        index: u32,
+        instruction: &Instruction,
+    ) -> Result<Option<ValueId>, NativeError> {
+        let trap_place = &self.trap_place(function.source, index, instruction);
+        match instruction.opcode {
+            Opcode::Const => self.constant_write(function, instruction).map(Some),
+            Opcode::Add | Opcode::Subtract | Opcode::Multiply => {
+                self.trapping_arithmetic_write(function, instruction, trap_place).map(Some)
             }
+            Opcode::AddWrap => self.integer_binary_write(function, instruction, IntegerOperation::Add).map(Some),
+            Opcode::SubtractWrap => {
+                self.integer_binary_write(function, instruction, IntegerOperation::Subtract).map(Some)
+            }
+            Opcode::MultiplyWrap => {
+                self.integer_binary_write(function, instruction, IntegerOperation::Multiply).map(Some)
+            }
+            Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
+                self.overflow_flag_arithmetic_write(function, instruction).map(Some)
+            }
+            Opcode::Divide | Opcode::Remainder => self.divide_write(function, instruction, trap_place).map(Some),
+            Opcode::DivideWrap | Opcode::RemainderWrap => {
+                self.divide_or_first_value_write(function, instruction).map(Some)
+            }
+            Opcode::ShiftLeft | Opcode::ShiftRight => self.shift_write(function, instruction, trap_place).map(Some),
+            Opcode::BitAnd => self.integer_binary_write(function, instruction, IntegerOperation::And).map(Some),
+            Opcode::BitOr => self.integer_binary_write(function, instruction, IntegerOperation::Or).map(Some),
+            Opcode::BitXor => self.integer_binary_write(function, instruction, IntegerOperation::Xor).map(Some),
+            Opcode::BitNot => self.bit_not_write(function, instruction).map(Some),
+            Opcode::Equal
+            | Opcode::NotEqual
+            | Opcode::CompareLess
+            | Opcode::CompareLessEqual
+            | Opcode::CompareGreater
+            | Opcode::CompareGreaterEqual => self.compare_write(function, instruction).map(Some),
+            Opcode::ReduceAnd => self.reduce_and_write(function, instruction).map(Some),
+            Opcode::ReduceOr => self.reduce_or_write(function, instruction).map(Some),
+            Opcode::FloatAdd => self.float_binary_write(function, instruction, FloatOperation::Add).map(Some),
+            Opcode::FloatSubtract => self.float_binary_write(function, instruction, FloatOperation::Subtract).map(Some),
+            Opcode::FloatMultiply => self.float_binary_write(function, instruction, FloatOperation::Multiply).map(Some),
+            Opcode::FloatDivide => self.float_binary_write(function, instruction, FloatOperation::Divide).map(Some),
+            Opcode::FloatMultiplyAdd => self.float_multiply_add_write(function, instruction).map(Some),
+            Opcode::FloatNegate => self.float_negate_write(function, instruction).map(Some),
+            Opcode::Convert
+            | Opcode::ConvertWrap
+            | Opcode::ConvertRound
+            | Opcode::ConvertTruncate
+            | Opcode::ConvertSaturate => self.convert_write(function, instruction, trap_place).map(Some),
+            Opcode::Bitcast => self.bitcast_write(function, instruction).map(Some),
+            Opcode::Field => self.field_write(function, instruction).map(Some),
+            Opcode::Local => self.stack_slot_add(function, instruction.type_word).map(Some),
+            Opcode::Element => self.element_write(function, instruction).map(Some),
+            Opcode::Store => self.store_write(function, instruction).map(no_value),
+            Opcode::Copy => self.copy_write(function, instruction).map(no_value),
+            Opcode::Load => self.load_write(function, instruction, trap_place).map(Some),
+            Opcode::AtomicLoad => self.atomic_load_write(function, instruction).map(Some),
+            Opcode::AtomicStore => self.atomic_store_write(function, instruction).map(no_value),
+            Opcode::AtomicRmw => self.atomic_update_write(function, instruction).map(Some),
+            Opcode::CompareExchange | Opcode::CompareExchangeWeak => {
+                self.compare_exchange_write(function, instruction).map(Some)
+            }
+            Opcode::Fence => self.fence_write(instruction).map(no_value),
+            Opcode::Call | Opcode::CallValue => self.call_write(function, instruction),
+            Opcode::CallC | Opcode::CallCVariadic => self.call_c_write(function, index, instruction),
+            Opcode::TailCall => self.tail_call_write(function, instruction).map(no_value),
+            Opcode::Yield => self.yield_write(function, instruction).map(no_value),
+            Opcode::Asm => instruction.opcode.not_supported(),
+            Opcode::Check => self.check_write(function, instruction, trap_place).map(no_value),
+            Opcode::Trap => self.trap_row_write(function, instruction, trap_place).map(no_value),
+            Opcode::Jump => self.jump_write(function, instruction).map(no_value),
+            Opcode::Branch => self.branch_write(function, instruction).map(no_value),
+            Opcode::Switch => self.switch_write(function, instruction).map(no_value),
+            Opcode::Return => self.return_write(function, instruction).map(no_value),
         }
-        for (to, from, layout) in writes {
-            self.memory_copy(to, from, layout.size, layout.align)?;
+    }
+
+    /// Where the instruction stands, as the report of its trap names it.
+    fn trap_place(&self, source: &'part IrFunction, index: u32, instruction: &Instruction) -> TrapPlace<'part> {
+        let symbols = &self.module.symbols;
+        let path = source.path.and_then(|path| symbols.get(path)).map_or(&[][..], |entry| symbols.symbol_bytes(entry));
+        TrapPlace { path, site: if instruction.has_site() { source.site(index) } else { None } }
+    }
+
+    fn constant_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let constant = function.constant_required(instruction)?;
+        let constant_type = instruction.type_word;
+        if let Some(layout) = function.source.layout(constant_type) {
+            return self.aggregate_constant_write(constant, layout);
         }
-        let signature = Self::call_signature(body, instruction.type_word, list)?;
-        let function = self.nya_function_declare(SymbolIndex(callee), &signature)?;
-        let callee = self.writer.address(Address::Function(function))?;
-        self.writer.tail_call(callee, &arguments)
+        if let Some((_, symbol)) = constant.relocation_pairs().next() {
+            let address = self.symbol_address(symbol)?;
+            return self.writer.address(address);
+        }
+        if constant_type == Type::class(Class::Pointer) {
+            return self.writer.pointer_null();
+        }
+        if constant_type.as_vector().is_some() {
+            return self.vector_constant_write(constant, constant_type);
+        }
+        let mut bytes = [0u8; 16];
+        for (slot, byte) in bytes.iter_mut().zip(constant.bytes()) {
+            *slot = byte;
+        }
+        self.writer.splat_constant(value_type(constant_type), u128::from_le_bytes(bytes))
+    }
+
+    /// The address of a read-only global holding an aggregate constant.
+    fn aggregate_constant_write(&mut self, constant: Constant<'_>, layout: &Layout) -> Result<ValueId, NativeError> {
+        let mut relocations = Vec::with_capacity(constant.relocations.len());
+        for (offset, symbol) in constant.relocation_pairs() {
+            relocations.push((offset, self.symbol_address(symbol)?));
+        }
+        let bytes: Vec<u8> = constant.bytes().collect();
+        let global = self.writer.constant_global(&bytes, &relocations, layout.align)?;
+        self.writer.address(Address::Global(global))
+    }
+
+    fn vector_constant_write(&mut self, constant: Constant<'_>, vector: Type) -> Result<ValueId, NativeError> {
+        let (lane, lanes) = Self::lane_class_and_count(vector)?;
+        let bytes: Vec<u8> = constant.bytes().collect();
+        let mut values = Vec::with_capacity(lanes as usize);
+        for lane_bytes in bytes.chunks(lane.bytes() as usize).take(lanes as usize) {
+            let mut value = [0u8; 16];
+            value[..lane_bytes.len()].copy_from_slice(lane_bytes);
+            values.push(u128::from_le_bytes(value));
+        }
+        self.writer.lanes_constant(value_type(vector), &values)
+    }
+
+    /// The address a relocation names: a string literal's global, a block of data's or a function, declared once by
+    /// name with its definition's signature or, when the file module defines none, that of the module's first call of
+    /// it. Each C call states its own type again, which is all native code reads, but WebAssembly types the function
+    /// itself, so there a function whose address no call of the module types, or that a C call types unlike another or
+    /// unlike the module's own definition, is refused.
+    fn symbol_address(&mut self, symbol: SymbolIndex) -> Result<Address, NativeError> {
+        let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a relocation out of range"))?;
+        let bytes = self.module.symbols.symbol_bytes(entry);
+        match entry.kind {
+            SymbolKind::Text => self.string_global(bytes).map(Address::Global),
+            SymbolKind::Data => self.data_global(symbol).map(Address::Global),
+            SymbolKind::CFunction => {
+                let prototype = self.import_signature(&self.ordered.c_prototypes, bytes)?;
+                self.c_function_declare(symbol, prototype).map(Address::Function)
+            }
+            SymbolKind::Function => self.nya_function_by_name(symbol, bytes).map(Address::Function),
+        }
+    }
+
+    /// The global holding a string literal's `bytes` and a zero byte after them, outside its count, R-106.
+    fn string_global(&mut self, bytes: &'part [u8]) -> Result<GlobalId, NativeError> {
+        if let Some(global) = self.texts.get(bytes) {
+            return Ok(*global);
+        }
+        let mut terminated = Vec::with_capacity(bytes.len() + 1);
+        terminated.extend_from_slice(bytes);
+        terminated.push(0);
+        let global = self.writer.constant_global(&terminated, &[], 1)?;
+        self.texts.insert(bytes, global);
+        Ok(global)
     }
 
     /// The global of a block of data. The globals of the blocks it points into are written before it, without recursion
@@ -1366,50 +1318,29 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
     }
 
-    /// The address a relocation names: a string literal's global, its zero byte after its count, R-106, a block of
-    /// data's, or a function, declared once by name with its definition's signature or, when the file module defines
-    /// none, that of the module's first call of it. Each C call states its own type again, which is all native code
-    /// reads, but WebAssembly types the function itself, so there a function whose address no call of the module types,
-    /// or that a C call types unlike another or unlike the module's own definition, is refused.
-    fn symbol_address(&mut self, symbol: SymbolIndex) -> Result<Address, NativeError> {
-        let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a relocation out of range"))?;
-        let bytes = self.module.symbols.symbol_bytes(entry);
-        match entry.kind {
-            SymbolKind::Text => {
-                if let Some(global) = self.texts.get(bytes) {
-                    return Ok(Address::Global(*global));
-                }
-                let mut terminated = Vec::with_capacity(bytes.len() + 1);
-                terminated.extend_from_slice(bytes);
-                terminated.push(0);
-                let global = self.writer.constant_global(&terminated, &[], 1)?;
-                self.texts.insert(bytes, global);
-                Ok(Address::Global(global))
-            }
-            SymbolKind::Data => self.data_global(symbol).map(Address::Global),
-            SymbolKind::CFunction => {
-                let prototypes = &self.ordered.c_prototypes;
-                let prototype = self.import_signature(prototypes, bytes)?;
-                Ok(Address::Function(self.c_function_declare(symbol, prototype)?))
-            }
-            SymbolKind::Function => {
-                if bytes == YIELD_SYMBOL.as_bytes() {
-                    return self.yield_function().map(Address::Function);
-                }
-                if let Some(function) = self.functions.get(bytes) {
-                    return Ok(Address::Function(*function));
-                }
-                if let Some(definition) = self.ordered.definition(bytes) {
-                    return self.definition_declare(definition).map(Address::Function);
-                }
-                let signature = self.import_signature(&self.ordered.import_signatures, bytes)?;
-                if signature.is_none() {
-                    self.functions_untyped.insert(bytes);
-                }
-                let signature = signature.cloned().unwrap_or_else(|| nya_signature(Type::VOID, std::iter::empty()));
-                self.nya_function_declare(symbol, &signature).map(Address::Function)
-            }
+    /// The nya function a relocation names, declared as its definition or the module's calls type it.
+    fn nya_function_by_name(&mut self, symbol: SymbolIndex, name: &'part [u8]) -> Result<FunctionId, NativeError> {
+        if name == YIELD_SYMBOL.as_bytes() {
+            return self.yield_function();
         }
+        if let Some(function) = self.functions.get(name) {
+            return Ok(*function);
+        }
+        if let Some(definition) = self.ordered.definition(name) {
+            return self.definition_declare(definition);
+        }
+        if let Some(signature) = self.import_signature(&self.ordered.import_signatures, name)? {
+            return self.nya_function_declare(symbol, signature);
+        }
+        self.functions_untyped.insert(name);
+        self.nya_function_declare(symbol, &convention_signature(Type::VOID, std::iter::empty()))
+    }
+
+    /// Whether the function was declared for its address, with no call to tell its type: a module can hold the address
+    /// of a function that only a function it copies calls.
+    fn is_untyped(&self, symbol: SymbolIndex) -> bool {
+        let entry = self.module.symbols.get(symbol);
+        entry.is_some_and(|entry| self.functions_untyped.contains(self.module.symbols.symbol_bytes(entry)))
     }
 
     /// The signature the file module gives the function `name`, `None` where it has no call and no C definition. On
@@ -1448,255 +1379,437 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(function)
     }
 
-    fn function_write(&mut self, index: u32, function: &'part IrFunction) -> Result<(), NativeError> {
-        let llvm_function = self.definition_declare(function)?;
-        self.writer.function_body_begin(llvm_function)?;
-        let environment = if function.takes_environment { Some(self.environment_read(function)?) } else { None };
-        let context = self.writer.parameter(0)?;
-        let leading = leading_parameters(function.result).len() as u32;
-        let result_address = if leading > 1 { Some(self.writer.parameter(1)?) } else { None };
-        let mut body = Body {
-            index,
-            function,
-            context,
-            result_address,
-            blocks: vec![BlockId(0)],
-            argument_starts: Vec::with_capacity(function.blocks.len()),
-            arguments: Vec::with_capacity(function.parameters().len()),
-            instructions: Vec::with_capacity(function.instructions.len()),
-            given: function.aggregates_given(),
-        };
-        for (index, block) in function.blocks.iter().enumerate() {
-            body.argument_starts.push(body.arguments.len() as u32);
-            if index > 0 {
-                body.blocks.push(self.writer.block_create()?);
-            }
-            for position in 0..block.argument_count {
-                let word = function.extra[(block.arguments_start + position) as usize];
-                let argument = if index == 0 {
-                    match environment {
-                        Some(environment) if position == 0 => (environment, None),
-                        _ => {
-                            let passed = position - u32::from(environment.is_some()) + leading;
-                            let crossed = self.writer.parameter(passed)?;
-                            (self.prototype_leave(crossed, Type(word))?, None)
-                        }
-                    }
-                } else {
-                    let (argument, value) = self.writer.block_argument(body.blocks[index], value_type(Type(word)))?;
-                    (value, Some(argument))
-                };
-                body.arguments.push(argument);
-            }
-        }
-        for (block_index, block) in function.blocks.iter().enumerate() {
-            if block_index > 0 {
-                self.writer.block_begin(body.blocks[block_index])?;
-            }
-            for index in block.instructions_start..block.instructions_start + block.instruction_count {
-                let instruction = &function.instructions[index as usize];
-                let value = match self.instruction_write(&body, index, instruction)? {
-                    Some(value) => {
-                        let value_type = function.value_type(Value(index));
-                        Some((value, value_type.ok_or_else(|| invalid("an instruction value without an IR type"))?))
-                    }
-                    None => None,
-                };
-                body.instructions.push(value);
-            }
-        }
-        Ok(())
+    /// `add`, `subtract` and `multiply`, which trap when the exact result does not fit.
+    fn trapping_arithmetic_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        trap_place: &TrapPlace<'_>,
+    ) -> Result<ValueId, NativeError> {
+        let left = function.value(instruction.operands[0])?;
+        let right = function.value(instruction.operands[1])?;
+        let result = self.arithmetic_with_overflow(instruction.opcode, instruction.type_word, left, right)?;
+        self.trap_write(Some(result.overflows), TrapKind::Overflow, trap_place)?;
+        Ok(result.wrapped)
     }
 
-    /// `value` of `crossing` as a nya call passes it or a nya function returns it.
-    fn prototype_enter(&mut self, value: ValueId, crossing: Type) -> Result<ValueId, NativeError> {
-        match prototype_narrow(crossing) {
-            Some(class) => self.writer.integer_resize(value, PROTOTYPE_BITS_MIN, class.is_signed()),
-            None => Ok(value),
-        }
+    /// `add_overflow`, `subtract_overflow` and `multiply_overflow`, which give the wrapped result and whether it is
+    /// not the exact one.
+    fn overflow_flag_arithmetic_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let left = function.operand(instruction.operands[0])?;
+        let right = function.value(instruction.operands[1])?;
+        let result = self.arithmetic_with_overflow(instruction.opcode, left.value_type, left.value, right)?;
+        self.value_and_flag_store(function, instruction.type_word, result.wrapped, result.overflows)
     }
 
-    /// A parameter or call result of `crossing` as the body holds it, `prototype_enter` undone.
-    fn prototype_leave(&mut self, value: ValueId, crossing: Type) -> Result<ValueId, NativeError> {
-        match prototype_narrow(crossing) {
-            Some(class) => self.writer.integer_resize_unsigned(value, value_bits(class)),
-            None => Ok(value),
-        }
-    }
-
-    /// The truth of a scalar `b1` as the `i1` a branch or a trap reads.
-    fn truth_enter(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
-        let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
-        self.writer.compare(Predicate::NotEqual, value, zero)
-    }
-
-    /// An `i1`, one per lane, as the body holds a value of `truth_type`: a scalar `b1` as its byte, R-294.
-    fn truth_leave(&mut self, truth: ValueId, truth_type: Type) -> Result<ValueId, NativeError> {
-        match truth_type.as_class() {
-            Some(class) => self.writer.integer_resize_unsigned(truth, value_bits(class)),
-            None => Ok(truth),
-        }
-    }
-
-    /// Whether the target's FastISel takes checked arithmetic and division of `computed` only at `i32`, those of a
-    /// narrow scalar: `aarch64`'s, and `wasm64`'s, which selects no narrower arithmetic at all; neither takes a
-    /// vector's.
-    fn computes_widened(&self, computed: Type) -> bool {
-        matches!(self.architecture, Architecture::Aarch64 | Architecture::Wasm64)
-            && prototype_narrow(computed).is_some()
-    }
-
-    /// The wrapped result of an exact row over `computed` and the `i1`, one per lane, true when the exact result does
-    /// not fit; widened, the 32 bits hold every exact result of two 16-bit operands, so it fits when truncation keeps
-    /// it.
-    fn overflow_write(
+    /// The result of an exact row over `computed`; widened, the 32 bits hold every exact result of two 16-bit
+    /// operands, so it fits when truncation keeps it.
+    fn arithmetic_with_overflow(
         &mut self,
         opcode: Opcode,
         computed: Type,
         left: ValueId,
         right: ValueId,
-    ) -> Result<(ValueId, ValueId), NativeError> {
-        let (lane, _) = Self::lanes_of(computed)?;
-        let signed = lane.is_signed();
-        if !self.computes_widened(computed) {
-            let operation = overflow_operation(opcode, signed);
-            if self.architecture == Architecture::Wasm64 && computed.as_vector().is_none() {
-                return wasm::integer_overflow_plain(self.writer, operation, left, right, value_bits(lane));
-            }
-            return self.writer.integer_overflow(operation, left, right);
+    ) -> Result<CheckedResult, NativeError> {
+        let (lane, _) = Self::lane_class_and_count(computed)?;
+        let is_signed = lane.is_signed();
+        if !self.computes_at_32_bits(computed) {
+            let operation = overflow_operation(opcode, lane);
+            let (wrapped, overflows) = if self.architecture == Architecture::Wasm64 && computed.as_vector().is_none() {
+                wasm::integer_overflow_plain(self.writer, operation, left, right, value_bits(lane))?
+            } else {
+                self.writer.integer_overflow(operation, left, right)?
+            };
+            return Ok(CheckedResult { wrapped, overflows });
         }
         let operation = match opcode {
             Opcode::Add | Opcode::AddOverflow => IntegerOperation::Add,
             Opcode::Subtract | Opcode::SubtractOverflow => IntegerOperation::Subtract,
             _ => IntegerOperation::Multiply,
         };
+        let left = self.writer.integer_resize(left, CONVENTION_BITS_MIN, is_signed)?;
+        let right = self.writer.integer_resize(right, CONVENTION_BITS_MIN, is_signed)?;
+        let exact = self.writer.integer_binary(operation, left, right)?;
+        let wrapped = self.writer.integer_resize_unsigned(exact, value_bits(lane))?;
+        let back = self.writer.integer_resize(wrapped, CONVENTION_BITS_MIN, is_signed)?;
+        let overflows = self.writer.compare(Predicate::NotEqual, back, exact)?;
+        Ok(CheckedResult { wrapped, overflows })
+    }
+
+    /// Whether the target's FastISel takes checked arithmetic and division of `computed` only at `i32`, those of a
+    /// narrow scalar: `aarch64`'s, and `wasm64`'s, which selects no narrower arithmetic at all; neither takes a
+    /// vector's.
+    fn computes_at_32_bits(&self, computed: Type) -> bool {
+        matches!(self.architecture, Architecture::Aarch64 | Architecture::Wasm64)
+            && convention_widened_class(computed).is_some()
+    }
+
+    fn integer_binary_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        operation: IntegerOperation,
+    ) -> Result<ValueId, NativeError> {
+        let left = function.value(instruction.operands[0])?;
+        let right = function.value(instruction.operands[1])?;
+        self.writer.integer_binary(operation, left, right)
+    }
+
+    /// `divide` and `remainder`, which trap on a zero divisor and, signed, on the minimum by minus one.
+    fn divide_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        trap_place: &TrapPlace<'_>,
+    ) -> Result<ValueId, NativeError> {
+        let divided_type = instruction.type_word;
+        let dividend = function.value(instruction.operands[0])?;
+        let divisor = function.value(instruction.operands[1])?;
+        let faults = self.division_faults(divided_type, dividend, divisor)?;
+        let Some(overflows) = faults.overflows else {
+            self.trap_write(Some(faults.by_zero), TrapKind::Division, trap_place)?;
+            return self.division_write(instruction.opcode, divided_type, dividend, divisor);
+        };
+        // The first failing lane names the kind, R-045: a zero divisor traps here only below every lane that
+        // overflows, and past this trap a lane that overflows is the first.
+        let (_, lanes) = Self::lane_class_and_count(divided_type)?;
+        let zero_first = lane_fails_before(self.writer, faults.by_zero, overflows, lanes)?;
+        self.trap_write(Some(zero_first), TrapKind::Division, trap_place)?;
+        self.trap_write(Some(overflows), TrapKind::Overflow, trap_place)?;
+        self.division_write(instruction.opcode, divided_type, dividend, divisor)
+    }
+
+    /// `divide_wrap` and `remainder_wrap`, which give the first value and 0 where the others trap: a lane that would
+    /// is divided by 1.
+    fn divide_or_first_value_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let divided_type = instruction.type_word;
+        let dividend = function.value(instruction.operands[0])?;
+        let divisor = function.value(instruction.operands[1])?;
+        let faults = self.division_faults(divided_type, dividend, divisor)?;
+        let is_faulty = match faults.overflows {
+            Some(overflows) => self.writer.integer_binary(IntegerOperation::Or, faults.by_zero, overflows)?,
+            None => faults.by_zero,
+        };
+        let one = self.writer.splat_constant(value_type(divided_type), 1)?;
+        let divisor = self.writer.select(is_faulty, one, divisor)?;
+        self.division_write(instruction.opcode, divided_type, dividend, divisor)
+    }
+
+    /// The lanes a division has no value for.
+    fn division_faults(
+        &mut self,
+        divided_type: Type,
+        dividend: ValueId,
+        divisor: ValueId,
+    ) -> Result<DivisionFaults, NativeError> {
+        let (lane, _) = Self::lane_class_and_count(divided_type)?;
+        let lanes_type = value_type(divided_type);
         let writer = &mut *self.writer;
-        let left = writer.integer_resize(left, PROTOTYPE_BITS_MIN, signed)?;
-        let right = writer.integer_resize(right, PROTOTYPE_BITS_MIN, signed)?;
-        let exact = writer.integer_binary(operation, left, right)?;
-        let wrapped = writer.integer_resize_unsigned(exact, value_bits(lane))?;
-        let back = writer.integer_resize(wrapped, PROTOTYPE_BITS_MIN, signed)?;
-        Ok((wrapped, writer.compare(Predicate::NotEqual, back, exact)?))
+        let zero = writer.splat_constant(lanes_type, 0)?;
+        let by_zero = writer.compare(Predicate::Equal, divisor, zero)?;
+        if !lane.is_signed() {
+            return Ok(DivisionFaults { by_zero, overflows: None });
+        }
+        // The minimum by minus one: both differences are zero, so one compare asks for both.
+        let minimum = writer.splat_constant(lanes_type, 1u128 << (lane.bits() - 1))?;
+        let minus_one = writer.splat_constant(lanes_type, u128::MAX)?;
+        let dividend_difference = writer.integer_binary(IntegerOperation::Xor, dividend, minimum)?;
+        let divisor_difference = writer.integer_binary(IntegerOperation::Xor, divisor, minus_one)?;
+        let difference = writer.integer_binary(IntegerOperation::Or, dividend_difference, divisor_difference)?;
+        let overflows = writer.compare(Predicate::Equal, difference, zero)?;
+        Ok(DivisionFaults { by_zero, overflows: Some(overflows) })
     }
 
-    /// Traps for `kind` at `place`, R-121, when `condition`, one per lane, is true in any, or always without one, which
-    /// ends the block.
-    fn trap_write(
+    /// The quotient or remainder of a division that has one.
+    fn division_write(
         &mut self,
-        condition: Option<ValueId>,
-        kind: TrapKind,
-        place: &TrapPlace<'_>,
-    ) -> Result<(), NativeError> {
-        let is_failed = condition.map(|condition| number::any_lane(self.writer, condition)).transpose()?;
-        self.traps.trap_write(self.writer, is_failed, kind, place)
-    }
-
-    /// Passes the arguments of an edge from the LLVM block being written to its block.
-    fn edge_pass(&mut self, body: &Body<'_>, edge: Edge<'_>) -> Result<(), NativeError> {
-        for ((_, slot), argument) in body.block_arguments(edge.block).iter().zip(edge.arguments) {
-            let slot = slot.ok_or_else(|| invalid("an edge into the entry block"))?;
-            self.writer.argument_pass(slot, body.value(*argument)?)?;
+        opcode: Opcode,
+        divided_type: Type,
+        dividend: ValueId,
+        divisor: ValueId,
+    ) -> Result<ValueId, NativeError> {
+        let (lane, _) = Self::lane_class_and_count(divided_type)?;
+        let is_quotient = matches!(opcode, Opcode::Divide | Opcode::DivideWrap);
+        let operation = match lane.is_signed() {
+            true if is_quotient => IntegerOperation::DivideSigned,
+            true => IntegerOperation::RemainderSigned,
+            false if is_quotient => IntegerOperation::DivideUnsigned,
+            false => IntegerOperation::RemainderUnsigned,
+        };
+        if !self.computes_at_32_bits(divided_type) {
+            return self.writer.integer_binary(operation, dividend, divisor);
         }
-        Ok(())
+        let dividend = self.writer.integer_resize(dividend, CONVENTION_BITS_MIN, lane.is_signed())?;
+        let divisor = self.writer.integer_resize(divisor, CONVENTION_BITS_MIN, lane.is_signed())?;
+        let exact = self.writer.integer_binary(operation, dividend, divisor)?;
+        self.writer.integer_resize_unsigned(exact, value_bits(lane))
     }
 
-    /// The LLVM block a conditional edge goes to: its target, or for an edge with arguments a block of its own that
-    /// passes them and jumps there, since LLVM gives an argument one value per block it comes from.
-    fn edge_block(&mut self, body: &Body<'_>, edge: Edge<'_>) -> Result<BlockId, NativeError> {
-        if edge.arguments.is_empty() {
-            return Ok(body.blocks[edge.block as usize]);
-        }
-        self.writer.block_create()
-    }
-
-    /// Writes the blocks `edge_block` made, after the terminator that enters them.
-    fn edge_blocks_write(
+    fn shift_write(
         &mut self,
-        body: &Body<'_>,
-        edges: &[Edge<'_>],
-        blocks: &[BlockId],
-    ) -> Result<(), NativeError> {
-        for (edge, block) in edges.iter().zip(blocks) {
-            if !edge.arguments.is_empty() {
-                self.writer.block_begin(*block)?;
-                self.edge_pass(body, *edge)?;
-                self.writer.jump(body.blocks[edge.block as usize])?;
-            }
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        trap_place: &TrapPlace<'_>,
+    ) -> Result<ValueId, NativeError> {
+        let shifted_type = instruction.type_word;
+        let shifted = function.value(instruction.operands[0])?;
+        let count = function.operand(instruction.operands[1])?;
+        let (lane, lanes) = Self::lane_class_and_count(shifted_type)?;
+
+        let width = self.writer.splat_constant(value_type(count.value_type), u128::from(lane.bits()))?;
+        let past_width = self.writer.compare(Predicate::GreaterOrEqualUnsigned, count.value, width)?;
+        self.trap_write(Some(past_width), TrapKind::Shift, trap_place)?;
+
+        let mut lane_counts = self.writer.integer_resize_unsigned(count.value, lane.bits())?;
+        if lanes > 1 && count.value_type.as_class().is_some() {
+            lane_counts = number::splat(self.writer, lane_counts, lanes)?;
         }
-        Ok(())
+        // The trap leaves no count past the width, but a constant one still stands in the block after it, and
+        // `aarch64`'s FastISel takes a constant count only below the width.
+        let count_mask = self.writer.splat_constant(value_type(shifted_type), u128::from(lane.bits() - 1))?;
+        let masked_counts = self.writer.integer_binary(IntegerOperation::And, lane_counts, count_mask)?;
+        let operation = match instruction.opcode {
+            Opcode::ShiftLeft => IntegerOperation::ShiftLeft,
+            _ if lane.is_signed() => IntegerOperation::ShiftRightArithmetic,
+            _ => IntegerOperation::ShiftRightLogical,
+        };
+        self.writer.integer_binary(operation, shifted, masked_counts)
     }
 
-    /// A `switch` as a search of its sorted cases: halves by an unsigned compare down to `SWITCH_RUN_MAX`, then
-    /// compares for equality, falling to the default.
-    fn switch_write(
+    fn bit_not_write(
         &mut self,
-        scrutinee: ValueId,
-        bits: u32,
-        default: BlockId,
-        cases: &[(u128, BlockId)],
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let inverted = function.value(instruction.operands[0])?;
+        // A scalar `b1` is a byte of 0 or 1.
+        let ones = if instruction.type_word == Type::class(Class::B1) { 1 } else { u128::MAX };
+        let ones = self.writer.splat_constant(value_type(instruction.type_word), ones)?;
+        self.writer.integer_binary(IntegerOperation::Xor, inverted, ones)
+    }
+
+    fn compare_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let left = function.operand(instruction.operands[0])?;
+        let right = function.value(instruction.operands[1])?;
+        let lane = left.value_type.lane();
+        let bit = if lane.is_some_and(Class::is_float) {
+            self.writer.float_compare(float_compare(instruction.opcode)?, left.value, right)?
+        } else {
+            // A `ptr` compares as its address, unsigned.
+            let is_signed = lane.is_some_and(Class::is_signed);
+            self.writer.compare(predicate(instruction.opcode, is_signed), left.value, right)?
+        };
+        self.i1_to_b1(bit, instruction.type_word)
+    }
+
+    /// A `b1` of a compare's `i1`: a scalar one is its byte, R-294, and a vector of them stays one `i1` per lane.
+    fn i1_to_b1(&mut self, bit: ValueId, b1_type: Type) -> Result<ValueId, NativeError> {
+        match b1_type.as_class() {
+            Some(class) => self.writer.integer_resize_unsigned(bit, value_bits(class)),
+            None => Ok(bit),
+        }
+    }
+
+    fn reduce_and_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let lanes = function.value(instruction.operands[0])?;
+        let bit = number::every_lane(self.writer, lanes)?;
+        self.i1_to_b1(bit, instruction.type_word)
+    }
+
+    fn reduce_or_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let lanes = function.value(instruction.operands[0])?;
+        let bit = number::any_lane(self.writer, lanes)?;
+        self.i1_to_b1(bit, instruction.type_word)
+    }
+
+    fn float_binary_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        operation: FloatOperation,
+    ) -> Result<ValueId, NativeError> {
+        let left = function.value(instruction.operands[0])?;
+        let right = function.value(instruction.operands[1])?;
+        self.writer.float_binary(operation, left, right)
+    }
+
+    fn float_multiply_add_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let [right, addend] = function.record_required(instruction)? else {
+            return Err(invalid("a multiply-add without its record"));
+        };
+        let left = function.value(instruction.operands[0])?;
+        let right = function.value(*right)?;
+        let addend = function.value(*addend)?;
+        let (lane, _) = Self::lane_class_and_count(instruction.type_word)?;
+        let own_function = self.multiply_add_function(lane)?;
+        number::float_multiply_add_write(self.writer, own_function, [left, right, addend], instruction.type_word)
+    }
+
+    /// The module's own fused multiply-add of `class`, `None` where the target's is used.
+    fn multiply_add_function(&mut self, class: Class) -> Result<Option<FunctionId>, NativeError> {
+        if self.writer.has_fused_multiply_add() {
+            return Ok(None);
+        }
+        if let Some(function) = self.multiply_adds.get(&class) {
+            return Ok(Some(*function));
+        }
+        let float = value_type(Type::class(class));
+        let name = format!("__nya_float_multiply_add_{}", class.name());
+        let function = self.writer.function_declare(&name, &[float; 3], Some(float))?;
+        self.writer.function_internal(function)?;
+        self.multiply_adds.insert(class, function);
+        Ok(Some(function))
+    }
+
+    fn float_negate_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let negated = function.value(instruction.operands[0])?;
+        self.writer.float_negate(negated)
+    }
+
+    fn convert_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        trap_place: &TrapPlace<'_>,
+    ) -> Result<ValueId, NativeError> {
+        let source = function.operand(instruction.operands[0])?;
+        let types = [source.value_type, instruction.type_word];
+        let traps = &mut self.traps;
+        let mut inexact_trap = |writer: &mut ModuleWriter<'_>, inexact| {
+            let is_inexact = number::any_lane(writer, inexact)?;
+            traps.trap_write(writer, Some(is_inexact), TrapKind::Overflow, trap_place)
+        };
+        number::conversion_write(self.writer, instruction.opcode, source.value, types, &mut inexact_trap)
+    }
+
+    fn bitcast_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let source = function.operand(instruction.operands[0])?;
+        let target = value_type(instruction.type_word);
+        if value_type(source.value_type) == target {
+            return Ok(source.value);
+        }
+        self.writer.bit_cast(source.value, target)
+    }
+
+    fn field_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let [place, field_index] = instruction.operands;
+        let layout = function.layout_required(instruction.type_word)?;
+        let field = function.field_required(layout, field_index)?;
+        self.writer.offset_address(function.value(place)?, field.offset)
+    }
+
+    fn element_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let place = function.value(instruction.operands[0])?;
+        let element_index = function.value(instruction.operands[1])?;
+        let (size, _) = function.size_align_required(instruction.type_word)?;
+        self.writer.element_address(place, element_index, size)
+    }
+
+    fn store_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
+        let place = function.value(instruction.operands[0])?;
+        let stored = function.value(instruction.operands[1])?;
+        let is_shared = function.source.shares_tail(Value(instruction.operands[0]));
+        let tail = if is_shared { VectorTail::Kept } else { VectorTail::Zeroed };
+        self.value_store(instruction.type_word, stored, place, tail)
+    }
+
+    /// Stores a scalar or vector at `place`, each `b1` as a byte.
+    fn value_store(
+        &mut self,
+        stored_type: Type,
+        value: ValueId,
+        place: ValueId,
+        tail: VectorTail,
     ) -> Result<(), NativeError> {
-        if cases.len() > SWITCH_RUN_MAX {
-            let (low, high) = cases.split_at(cases.len() / 2);
-            let (low_block, high_block) = (self.writer.block_create()?, self.writer.block_create()?);
-            let middle = self.writer.integer_constant(bits, high[0].0)?;
-            let below = self.writer.compare(Predicate::LessUnsigned, scrutinee, middle)?;
-            self.writer.branch(below, low_block, high_block)?;
-            for (block, half) in [(low_block, low), (high_block, high)] {
-                self.writer.block_begin(block)?;
-                self.switch_write(scrutinee, bits, default, half)?;
-            }
-            return Ok(());
+        let (lane, lanes) = Self::lane_class_and_count(stored_type)?;
+        let mut value = value;
+        if lane == Class::B1 {
+            value = self.writer.integer_resize_unsigned(value, Class::B8.bits())?;
         }
-        for (index, (value, target)) in cases.iter().enumerate() {
-            let next = if index + 1 == cases.len() { default } else { self.writer.block_create()? };
-            let value = self.writer.integer_constant(bits, *value)?;
-            let equal = self.writer.compare(Predicate::Equal, scrutinee, value)?;
-            self.writer.branch(equal, *target, next)?;
-            if index + 1 < cases.len() {
-                self.writer.block_begin(next)?;
-            }
+        if !lanes.is_power_of_two() && tail == VectorTail::Zeroed {
+            value = self.writer.lanes_widen(value, lanes.next_power_of_two())?;
         }
-        if cases.is_empty() { self.writer.jump(default) } else { Ok(()) }
+        self.writer.store(value, place, lane.bytes() * lanes.next_power_of_two())
     }
 
-    fn edges_write(&mut self, body: &Body<'_>, instruction: &Instruction) -> Result<(), NativeError> {
-        let edges = body.function.edges(instruction).ok_or_else(|| invalid("a terminator without its edges"))?;
-        if let (Opcode::Jump, [edge]) = (instruction.opcode, edges.as_slice()) {
-            self.edge_pass(body, *edge)?;
-            return self.writer.jump(body.blocks[edge.block as usize]);
-        }
-        let (operand, operand_type) = body.operand(instruction.operands[0])?;
-        let blocks: Vec<BlockId> =
-            edges.iter().map(|edge| self.edge_block(body, *edge)).collect::<Result<_, NativeError>>()?;
-        match (instruction.opcode, blocks.as_slice()) {
-            (Opcode::Branch, [then, otherwise]) => {
-                let holds = self.truth_enter(operand)?;
-                self.writer.branch(holds, *then, *otherwise)?;
-            }
-            (Opcode::Switch, [default, targets @ ..]) => {
-                let values =
-                    body.function.switch_values(instruction).ok_or_else(|| invalid("a switch without its cases"))?;
-                let mut cases: Vec<(u128, BlockId)> = values.into_iter().zip(targets.iter().copied()).collect();
-                cases.sort_unstable_by_key(|(value, _)| *value);
-                self.switch_write(operand, Self::class_of(operand_type)?.bits(), *default, &cases)?;
-            }
-            _ => return Err(invalid("an edge of no terminator")),
-        }
-        self.edge_blocks_write(body, &edges, &blocks)
+    fn copy_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
+        let to = function.value(instruction.operands[0])?;
+        let from = function.value(instruction.operands[1])?;
+        let layout = function.layout_required(instruction.type_word)?;
+        self.memory_copy(to, from, layout.size, layout.align)
     }
 
-    fn class_of(value_type: Type) -> Result<Class, NativeError> {
-        value_type.as_class().ok_or_else(|| invalid("an aggregate where a scalar stands"))
+    /// Copies `size` bytes at `align`, on `wasm64` at `-O0` by words, since FastISel selects no `llvm.memcpy` there,
+    /// R-294: every copy of the backend goes through here, never through the facade's `memory_copy`.
+    fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
+        if self.architecture == Architecture::Wasm64 && self.optimization == Optimization::None {
+            return wasm::memory_copy_words(self.writer, to, from, size, align);
+        }
+        self.writer.memory_copy(to, from, size, align)
     }
 
-    /// The lane class and lanes of a scalar or vector, a scalar's one.
-    fn lanes_of(value_type: Type) -> Result<(Class, u32), NativeError> {
-        value_type.as_lanes().ok_or_else(|| invalid("an aggregate where a scalar or vector stands"))
+    fn load_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        trap_place: &TrapPlace<'_>,
+    ) -> Result<ValueId, NativeError> {
+        let place = function.value(instruction.operands[0])?;
+        let loaded_type = instruction.type_word;
+        if let Some(layout) = function.source.layout(loaded_type) {
+            return self.aggregate_copy_to_slot(place, layout);
+        }
+        let loaded = self.value_load(loaded_type, place)?;
+        let ranges = function.valid_ranges_required(instruction)?;
+        if !ranges.is_empty() {
+            self.valid_ranges_check(loaded_type, loaded, &ranges, trap_place)?;
+        }
+        Ok(loaded)
     }
 
     /// The scalar or vector at `place`, each `b1` the low bit of its byte.
-    fn place_load(&mut self, loaded_type: Type, place: ValueId) -> Result<ValueId, NativeError> {
-        let (lane, lanes) = Self::lanes_of(loaded_type)?;
+    fn value_load(&mut self, loaded_type: Type, place: ValueId) -> Result<ValueId, NativeError> {
+        let (lane, lanes) = Self::lane_class_and_count(loaded_type)?;
         let align = lane.bytes() * lanes.next_power_of_two();
         if lane != Class::B1 {
             return self.writer.load(value_type(loaded_type), place, align);
@@ -1709,33 +1822,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.writer.integer_resize_unsigned(bytes, 1)
     }
 
-    /// Stores a scalar or vector at `place`, each `b1` as a byte and a zero after a third lane, R-045, but where
-    /// another field `shares_tail`.
-    fn place_store(
-        &mut self,
-        stored_type: Type,
-        value: ValueId,
-        place: ValueId,
-        shares_tail: bool,
-    ) -> Result<(), NativeError> {
-        let (lane, lanes) = Self::lanes_of(stored_type)?;
-        let mut value = value;
-        if lane == Class::B1 {
-            value = self.writer.integer_resize_unsigned(value, Class::B8.bits())?;
-        }
-        if !lanes.is_power_of_two() && !shares_tail {
-            value = self.writer.lanes_widen(value, lanes.next_power_of_two())?;
-        }
-        self.writer.store(value, place, lane.bytes() * lanes.next_power_of_two())
-    }
-
     /// Traps `tag` unless every lane's bits lie in one of `ranges`, R-329.
-    fn valid_check(
+    fn valid_ranges_check(
         &mut self,
         loaded_type: Type,
         value: ValueId,
         ranges: &[(u128, u128)],
-        place: &TrapPlace<'_>,
+        trap_place: &TrapPlace<'_>,
     ) -> Result<(), NativeError> {
         let writer = &mut *self.writer;
         let mut bits_type = value_type(loaded_type);
@@ -1753,386 +1846,482 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             let outside = writer.integer_binary(IntegerOperation::Or, below, above)?;
             invalid = writer.integer_binary(IntegerOperation::And, invalid, outside)?;
         }
-        self.trap_write(Some(invalid), TrapKind::Tag, place)
+        self.trap_write(Some(invalid), TrapKind::Tag, trap_place)
+    }
+
+    fn atomic_load_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let [place, order] = instruction.operands;
+        self.writer.atomic_load(value_type(instruction.type_word), function.value(place)?, ordering(order)?)
+    }
+
+    fn atomic_store_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<(), NativeError> {
+        let [stored, order] = function.record_required(instruction)? else {
+            return Err(invalid("an atomic store without its record"));
+        };
+        let place = function.value(instruction.operands[0])?;
+        self.writer.atomic_store(function.value(*stored)?, place, ordering(*order)?)
+    }
+
+    fn atomic_update_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let [operation, operand, order] = function.record_required(instruction)? else {
+            return Err(invalid("an atomic update without its record"));
+        };
+        let place = function.value(instruction.operands[0])?;
+        self.writer.atomic_update(atomic_update(*operation)?, place, function.value(*operand)?, ordering(*order)?)
+    }
+
+    fn compare_exchange_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<ValueId, NativeError> {
+        let [expected, desired, success, failure] = function.record_required(instruction)? else {
+            return Err(invalid("a compare exchange without its record"));
+        };
+        let place = function.value(instruction.operands[0])?;
+        let values = [function.value(*expected)?, function.value(*desired)?];
+        let orderings = [ordering(*success)?, ordering(*failure)?];
+        let is_weak = instruction.opcode == Opcode::CompareExchangeWeak;
+        let (held, stored) = self.writer.atomic_compare_exchange(place, values, orderings, is_weak)?;
+        self.value_and_flag_store(function, instruction.type_word, held, stored)
     }
 
     /// A slot holding the tuple (T, b1) an `_overflow` or `compare_exchange` row gives, whose address is its value;
     /// `flag` is an `i1`.
-    fn flagged_write(
+    fn value_and_flag_store(
         &mut self,
-        function: &IrFunction,
+        function: &LlvmFunction<'_>,
         tuple: Type,
         value: ValueId,
         flag: ValueId,
     ) -> Result<ValueId, NativeError> {
-        let layout = function.layout(tuple).ok_or_else(|| invalid("a tuple without a layout"))?;
+        let layout = function.layout_required(tuple)?;
         let slot = self.writer.stack_slot(layout.size, layout.align)?;
-        let flag = self.truth_leave(flag, Type::class(Class::B1))?;
+        let flag = self.i1_to_b1(flag, Type::class(Class::B1))?;
         for (index, value) in [value, flag].into_iter().enumerate() {
-            let field = function.field(layout, index as u32).ok_or_else(|| invalid("a tuple without its fields"))?;
+            let field = function.field_required(layout, index as u32)?;
             let place = self.writer.offset_address(slot, field.offset)?;
-            self.place_store(field.field_type, value, place, false)?;
+            self.value_store(field.field_type, value, place, VectorTail::Zeroed)?;
         }
         Ok(slot)
     }
 
-    /// An atomic row but `atomic_load`; `atomic_store` and `fence` give no value.
-    fn atomic_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<Option<ValueId>, NativeError> {
-        let [first, _] = instruction.operands;
-        let record = body.function.record(instruction).ok_or_else(|| invalid("an atomic without its record"))?;
-        match (instruction.opcode, record) {
-            (Opcode::Fence, _) => self.writer.fence(ordering(first)?).map(|()| None),
-            (Opcode::AtomicStore, [value, order]) => {
-                self.writer.atomic_store(body.value(*value)?, body.value(first)?, ordering(*order)?).map(|()| None)
-            }
-            (Opcode::AtomicRmw, [operation, value, order]) => {
-                let update = match AtomicOperation::from_word(*operation) {
-                    Some(AtomicOperation::Exchange) => AtomicUpdate::Exchange,
-                    Some(AtomicOperation::Add) => AtomicUpdate::Add,
-                    Some(AtomicOperation::Subtract) => AtomicUpdate::Subtract,
-                    Some(AtomicOperation::BitAnd) => AtomicUpdate::And,
-                    Some(AtomicOperation::BitOr) => AtomicUpdate::Or,
-                    Some(AtomicOperation::BitXor) => AtomicUpdate::Xor,
-                    None => return Err(invalid("an atomic of no operation")),
-                };
-                let (place, value) = (body.value(first)?, body.value(*value)?);
-                self.writer.atomic_update(update, place, value, ordering(*order)?).map(Some)
-            }
-            (_, [expected, desired, success, failure]) => {
-                let (held, stored) = self.writer.atomic_compare_exchange(
-                    body.value(first)?,
-                    [body.value(*expected)?, body.value(*desired)?],
-                    [ordering(*success)?, ordering(*failure)?],
-                    instruction.opcode == Opcode::CompareExchangeWeak,
-                )?;
-                self.flagged_write(body.function, instruction.type_word, held, stored).map(Some)
-            }
-            _ => Err(invalid("an atomic's record")),
-        }
+    fn fence_write(&mut self, instruction: &Instruction) -> Result<(), NativeError> {
+        self.writer.fence(ordering(instruction.operands[0])?)
     }
 
-    fn instruction_write(
+    /// A `call` or `call_value`: the context first, R-315, then for an aggregate or vector result a slot of
+    /// the caller's its bytes are written to, whose address is an aggregate's value and which a vector is read from. A
+    /// `call_value` passes the environment beside its arguments, so the code of a function that takes none is called as
+    /// it is.
+    fn call_write(
         &mut self,
-        body: &Body<'part>,
-        index: u32,
+        function: &LlvmFunction<'part>,
         instruction: &Instruction,
     ) -> Result<Option<ValueId>, NativeError> {
-        let function = body.function;
-        let [first, second] = instruction.operands;
-        let operand = |operand: u32| body.operand(operand);
-        let place = TrapPlace {
-            path: function
-                .path
-                .and_then(|path| self.module.symbols.get(path))
-                .map_or(&[], |entry| self.module.symbols.symbol_bytes(entry)),
-            site: if instruction.has_site() { function.site(index) } else { None },
+        let [callee, list] = instruction.operands;
+        let mut arguments = function.list_required(list)?;
+        let mut environment = None;
+        if instruction.opcode == Opcode::CallValue {
+            let split = arguments.split_first().ok_or_else(|| invalid("a function value without environment"))?;
+            environment = Some(function.value(*split.0)?);
+            arguments = split.1;
+        }
+        let result = instruction.type_word;
+        let result_slot =
+            if is_returned_by_address(result) { Some(self.stack_slot_add(function, result)?) } else { None };
+
+        let mut passed = vec![function.context_pointer];
+        passed.extend(result_slot);
+        for argument in arguments {
+            passed.push(self.call_argument_value(function, *argument)?);
+        }
+        let signature = Self::call_signature(function, result, arguments)?;
+        let returned = match environment {
+            Some(environment) => self.closure_call(function.value(callee)?, environment, signature, passed)?,
+            None => self.direct_call(SymbolIndex(callee), &signature, &passed)?,
         };
-        let binary = |writer: &mut ModuleWriter<'_>, operation: IntegerOperation| {
-            writer.integer_binary(operation, operand(first)?.0, operand(second)?.0)
-        };
-        let value = match instruction.opcode {
-            Opcode::Const => self.constant_write(function, instruction)?,
-            Opcode::Call | Opcode::CallValue => return self.call_write(body, instruction),
-            Opcode::Add | Opcode::Subtract | Opcode::Multiply => {
-                let (wrapped, overflowed) = self.overflow_write(
-                    instruction.opcode,
-                    instruction.type_word,
-                    operand(first)?.0,
-                    operand(second)?.0,
-                )?;
-                self.trap_write(Some(overflowed), TrapKind::Overflow, &place)?;
-                wrapped
-            }
-            Opcode::AddWrap => binary(self.writer, IntegerOperation::Add)?,
-            Opcode::SubtractWrap => binary(self.writer, IntegerOperation::Subtract)?,
-            Opcode::MultiplyWrap => binary(self.writer, IntegerOperation::Multiply)?,
-            Opcode::BitAnd => binary(self.writer, IntegerOperation::And)?,
-            Opcode::BitOr => binary(self.writer, IntegerOperation::Or)?,
-            Opcode::BitXor => binary(self.writer, IntegerOperation::Xor)?,
-            Opcode::BitNot => {
-                // A scalar `b1` is a byte of 0 or 1.
-                let ones = if instruction.type_word == Type::class(Class::B1) { 1 } else { u128::MAX };
-                let ones = self.writer.splat_constant(value_type(instruction.type_word), ones)?;
-                self.writer.integer_binary(IntegerOperation::Xor, operand(first)?.0, ones)?
-            }
-            Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
-                let (left, left_type) = operand(first)?;
-                let (wrapped, overflowed) =
-                    self.overflow_write(instruction.opcode, left_type, left, operand(second)?.0)?;
-                self.flagged_write(function, instruction.type_word, wrapped, overflowed)?
-            }
-            opcode @ (Opcode::Divide | Opcode::Remainder | Opcode::DivideWrap | Opcode::RemainderWrap) => {
-                let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
-                let traps = matches!(opcode, Opcode::Divide | Opcode::Remainder);
-                let lanes_type = value_type(instruction.type_word);
-                let (left, mut right) = (operand(first)?.0, operand(second)?.0);
-                let widened = self.computes_widened(instruction.type_word);
-                let zero = self.writer.splat_constant(lanes_type, 0)?;
-                let divisor_zero = self.writer.compare(Predicate::Equal, right, zero)?;
-                let mut faults = divisor_zero;
-                if lane.is_signed() {
-                    // The minimum by minus one: both differences are zero, so one compare asks for both.
-                    let minimum = self.writer.splat_constant(lanes_type, 1u128 << (lane.bits() - 1))?;
-                    let minus_one = self.writer.splat_constant(lanes_type, u128::MAX)?;
-                    let left_difference = self.writer.integer_binary(IntegerOperation::Xor, left, minimum)?;
-                    let right_difference = self.writer.integer_binary(IntegerOperation::Xor, right, minus_one)?;
-                    let difference =
-                        self.writer.integer_binary(IntegerOperation::Or, left_difference, right_difference)?;
-                    let overflows = self.writer.compare(Predicate::Equal, difference, zero)?;
-                    if traps {
-                        // The first failing lane names the kind, R-045: a zero divisor traps here only below every lane
-                        // that overflows, and past this trap a lane that overflows is the first.
-                        let zero_first = lanes_before(self.writer, divisor_zero, overflows, lanes)?;
-                        self.trap_write(Some(zero_first), TrapKind::Division, &place)?;
-                        self.trap_write(Some(overflows), TrapKind::Overflow, &place)?;
-                    } else {
-                        faults = self.writer.integer_binary(IntegerOperation::Or, divisor_zero, overflows)?;
-                    }
-                } else if traps {
-                    self.trap_write(Some(divisor_zero), TrapKind::Division, &place)?;
-                }
-                if !traps {
-                    // By 1 the quotient is the first value and the remainder 0.
-                    let one = self.writer.splat_constant(lanes_type, 1)?;
-                    right = self.writer.select(faults, one, right)?;
-                }
-                let operation = match (matches!(opcode, Opcode::Divide | Opcode::DivideWrap), lane.is_signed()) {
-                    (true, true) => IntegerOperation::DivideSigned,
-                    (true, false) => IntegerOperation::DivideUnsigned,
-                    (false, true) => IntegerOperation::RemainderSigned,
-                    (false, false) => IntegerOperation::RemainderUnsigned,
-                };
-                if widened {
-                    let left = self.writer.integer_resize(left, PROTOTYPE_BITS_MIN, lane.is_signed())?;
-                    let right = self.writer.integer_resize(right, PROTOTYPE_BITS_MIN, lane.is_signed())?;
-                    let exact = self.writer.integer_binary(operation, left, right)?;
-                    self.writer.integer_resize_unsigned(exact, value_bits(lane))?
-                } else {
-                    self.writer.integer_binary(operation, left, right)?
-                }
-            }
-            Opcode::ShiftLeft | Opcode::ShiftRight => {
-                let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
-                let (count, count_type) = operand(second)?;
-                let width = self.writer.splat_constant(value_type(count_type), u128::from(lane.bits()))?;
-                let past_width = self.writer.compare(Predicate::GreaterOrEqualUnsigned, count, width)?;
-                self.trap_write(Some(past_width), TrapKind::Shift, &place)?;
-                let mut count = self.writer.integer_resize_unsigned(count, lane.bits())?;
-                if lanes > 1 && count_type.as_class().is_some() {
-                    count = number::splat(self.writer, count, lanes)?;
-                }
-                // The trap leaves no count past the width, but a constant one still stands in the block after it, and
-                // `aarch64`'s FastISel takes a constant count only below the width.
-                let count_mask =
-                    self.writer.splat_constant(value_type(instruction.type_word), u128::from(lane.bits() - 1))?;
-                let count = self.writer.integer_binary(IntegerOperation::And, count, count_mask)?;
-                let operation = match (instruction.opcode == Opcode::ShiftLeft, lane.is_signed()) {
-                    (true, _) => IntegerOperation::ShiftLeft,
-                    (false, true) => IntegerOperation::ShiftRightArithmetic,
-                    (false, false) => IntegerOperation::ShiftRightLogical,
-                };
-                self.writer.integer_binary(operation, operand(first)?.0, count)?
-            }
-            opcode @ (Opcode::Equal
-            | Opcode::NotEqual
-            | Opcode::CompareLess
-            | Opcode::CompareLessEqual
-            | Opcode::CompareGreater
-            | Opcode::CompareGreaterEqual) => {
-                let (left, left_type) = operand(first)?;
-                let right = operand(second)?.0;
-                // A `ptr` compares as its address, unsigned.
-                let truth = match left_type.lane() {
-                    Some(lane) if lane.is_float() => self.writer.float_compare(float_compare(opcode)?, left, right)?,
-                    lane => {
-                        let signed = lane.is_some_and(Class::is_signed);
-                        self.writer.compare(predicate(opcode, signed), left, right)?
-                    }
-                };
-                self.truth_leave(truth, instruction.type_word)?
-            }
-            Opcode::ReduceAnd => {
-                let truth = number::every_lane(self.writer, operand(first)?.0)?;
-                self.truth_leave(truth, instruction.type_word)?
-            }
-            Opcode::ReduceOr => {
-                let truth = number::any_lane(self.writer, operand(first)?.0)?;
-                self.truth_leave(truth, instruction.type_word)?
-            }
-            Opcode::FloatAdd | Opcode::FloatSubtract | Opcode::FloatMultiply | Opcode::FloatDivide => {
-                let operation = match instruction.opcode {
-                    Opcode::FloatAdd => FloatOperation::Add,
-                    Opcode::FloatSubtract => FloatOperation::Subtract,
-                    Opcode::FloatMultiply => FloatOperation::Multiply,
-                    _ => FloatOperation::Divide,
-                };
-                self.writer.float_binary(operation, operand(first)?.0, operand(second)?.0)?
-            }
-            Opcode::FloatNegate => self.writer.float_negate(operand(first)?.0)?,
-            Opcode::FloatMultiplyAdd => {
-                let (lane, _) = Self::lanes_of(instruction.type_word)?;
-                let Some([right, addend]) = function.record(instruction) else {
-                    return Err(invalid("a multiply-add without its record"));
-                };
-                let operands = [operand(first)?.0, operand(*right)?.0, operand(*addend)?.0];
-                let own = self.multiply_add_function(lane)?;
-                number::float_multiply_add_write(self.writer, own, operands, instruction.type_word)?
-            }
-            opcode @ (Opcode::Convert
-            | Opcode::ConvertWrap
-            | Opcode::ConvertRound
-            | Opcode::ConvertTruncate
-            | Opcode::ConvertSaturate) => {
-                let (source, source_type) = operand(first)?;
-                let types = [source_type, instruction.type_word];
-                let traps = &mut self.traps;
-                number::conversion_write(self.writer, opcode, source, types, &mut |writer, inexact| {
-                    let is_inexact = number::any_lane(writer, inexact)?;
-                    traps.trap_write(writer, Some(is_inexact), TrapKind::Overflow, &place)
-                })?
-            }
-            Opcode::Bitcast => {
-                let (source, source_type) = operand(first)?;
-                let target = value_type(instruction.type_word);
-                if value_type(source_type) == target { source } else { self.writer.bit_cast(source, target)? }
-            }
-            Opcode::AtomicLoad => {
-                self.writer.atomic_load(value_type(instruction.type_word), operand(first)?.0, ordering(second)?)?
-            }
-            Opcode::AtomicStore
-            | Opcode::AtomicRmw
-            | Opcode::CompareExchange
-            | Opcode::CompareExchangeWeak
-            | Opcode::Fence => return self.atomic_write(body, instruction),
-            Opcode::Yield => {
-                let function = self.yield_function()?;
-                let site = self.writer.integer_constant(Class::U32.bits(), u128::from(first))?;
-                self.writer.call(function, &[body.context, site])?;
-                return Ok(None);
-            }
-            Opcode::TailCall => {
-                self.tail_call_write(body, instruction)?;
-                return Ok(None);
-            }
-            Opcode::Asm => instruction.opcode.not_supported(),
-            Opcode::Field => {
-                let layout = function.layout(instruction.type_word).ok_or_else(|| invalid("a field of no layout"))?;
-                let field = function.field(layout, second).ok_or_else(|| invalid("a field out of its layout"))?;
-                self.writer.offset_address(operand(first)?.0, field.offset)?
-            }
-            Opcode::Local => {
-                let (size, align) =
-                    function.size_align(instruction.type_word).ok_or_else(|| invalid("a slot without a size"))?;
-                self.writer.stack_slot(size, align)?
-            }
-            Opcode::Element => {
-                let (size, _) =
-                    function.size_align(instruction.type_word).ok_or_else(|| invalid("an element without a size"))?;
-                self.writer.element_address(operand(first)?.0, operand(second)?.0, size)?
-            }
-            Opcode::Store => {
-                let shares_tail = function.shares_tail(Value(first));
-                self.place_store(instruction.type_word, operand(second)?.0, operand(first)?.0, shares_tail)?;
-                return Ok(None);
-            }
-            Opcode::Copy => {
-                let layout = function.layout(instruction.type_word).ok_or_else(|| invalid("a copy of no layout"))?;
-                self.memory_copy(operand(first)?.0, operand(second)?.0, layout.size, layout.align)?;
-                return Ok(None);
-            }
-            Opcode::Check => {
-                let (kind, _) = function.trap(instruction).ok_or_else(|| invalid("a check without its kind"))?;
-                let holds = operand(first)?.0;
-                let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
-                let failed = self.writer.compare(Predicate::Equal, holds, zero)?;
-                self.trap_write(Some(failed), kind, &place)?;
-                return Ok(None);
-            }
-            Opcode::Trap => {
-                let (kind, _) = function.trap(instruction).ok_or_else(|| invalid("a trap without its kind"))?;
-                self.trap_write(None, kind, &place)?;
-                return Ok(None);
-            }
-            Opcode::Jump | Opcode::Branch | Opcode::Switch => {
-                self.edges_write(body, instruction)?;
-                return Ok(None);
-            }
-            Opcode::Load => {
-                let address = operand(first)?.0;
-                if let Some(layout) = function.layout(instruction.type_word) {
-                    let slot = self.writer.stack_slot(layout.size, layout.align)?;
-                    self.memory_copy(slot, address, layout.size, layout.align)?;
-                    return Ok(Some(slot));
-                }
-                let loaded = self.place_load(instruction.type_word, address)?;
-                let ranges = function.valid_ranges(instruction).ok_or_else(|| invalid("a load without its ranges"))?;
-                if !ranges.is_empty() {
-                    self.valid_check(instruction.type_word, loaded, &ranges, &place)?;
-                }
-                loaded
-            }
-            Opcode::CallC | Opcode::CallCVariadic => return self.call_c_write(body, index, instruction),
-            Opcode::Return => {
-                let returned = if first == Value::NONE.0 { None } else { Some(operand(first)?) };
-                match (returned, body.result_address) {
-                    (Some((returned, returned_type)), Some(result_address)) => {
-                        // Whole, not by field, since a union's variants overlap.
-                        match function.layout(returned_type) {
-                            Some(layout) => {
-                                self.memory_copy(result_address, returned, layout.size, layout.align)?;
-                            }
-                            None => self.place_store(returned_type, returned, result_address, false)?,
-                        }
-                        self.writer.return_value(None)?;
-                    }
-                    (Some((value, value_type)), None) => {
-                        let value = self.prototype_enter(value, value_type)?;
-                        self.writer.return_value(Some(value))?;
-                    }
-                    (None, _) => self.writer.return_value(None)?,
-                }
-                return Ok(None);
-            }
-        };
-        Ok(Some(value))
+
+        if let Some(slot) = result_slot {
+            let is_vector = result.as_vector().is_some();
+            return if is_vector { self.value_load(result, slot).map(Some) } else { Ok(Some(slot)) };
+        }
+        let Some(returned) = returned else { return Ok(None) };
+        self.value_narrow_from_convention(returned, result).map(Some)
     }
 
-    fn constant_write(&mut self, function: &IrFunction, instruction: &Instruction) -> Result<ValueId, NativeError> {
-        let constant =
-            function.constant(instruction.operands[0]).ok_or_else(|| invalid("a constant without its record"))?;
-        if let Some(layout) = function.layout(instruction.type_word) {
-            let mut relocations = Vec::with_capacity(constant.relocations.len());
-            for (offset, symbol) in constant.relocation_pairs() {
-                relocations.push((offset, self.symbol_address(symbol)?));
+    /// The value a call passes for `argument`. A callee owns the bytes of its aggregate parameters, R-390, so an
+    /// aggregate is passed as a copy unless nothing but the call reads it, `LlvmFunction::is_passed_without_copy`.
+    fn call_argument_value(&mut self, function: &LlvmFunction<'part>, argument: u32) -> Result<ValueId, NativeError> {
+        let passed = function.operand(argument)?;
+        let Some(layout) = function.source.layout(passed.value_type) else {
+            return self.value_widen_for_convention(passed.value, passed.value_type);
+        };
+        if function.is_passed_without_copy(Value(argument)) {
+            return Ok(passed.value);
+        }
+        self.aggregate_copy_to_slot(passed.value, layout)
+    }
+
+    /// The LLVM parameters and result of a call of `result` passing `arguments`.
+    fn call_signature(
+        function: &LlvmFunction<'_>,
+        result: Type,
+        arguments: &[u32],
+    ) -> Result<LlvmSignature, NativeError> {
+        let mut types = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            types.push(function.operand(*argument)?.value_type);
+        }
+        Ok(convention_signature(result, types.into_iter()))
+    }
+
+    /// A call of the nya function `symbol`, through its address where its declaration tells no type.
+    fn direct_call(
+        &mut self,
+        symbol: SymbolIndex,
+        signature: &LlvmSignature,
+        passed: &[ValueId],
+    ) -> Result<Option<ValueId>, NativeError> {
+        let declared = self.nya_function_declare(symbol, signature)?;
+        if !self.is_untyped(symbol) {
+            return self.writer.call(declared, passed);
+        }
+        let address = self.writer.address(Address::Function(declared))?;
+        self.writer.call_value(address, &signature.parameters, signature.result, passed, false)
+    }
+
+    /// A call of the code at `code`, a closure's or any function's, with `environment` where a closure reads it.
+    fn closure_call(
+        &mut self,
+        code: ValueId,
+        environment: ValueId,
+        mut signature: LlvmSignature,
+        mut arguments: Vec<ValueId>,
+    ) -> Result<Option<ValueId>, NativeError> {
+        let has_register = self.has_environment_register();
+        if has_register {
+            signature.parameters.push(ValueType::Pointer);
+            arguments.push(environment);
+        } else {
+            let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
+            self.writer.store(environment, word, POINTER_BYTES)?;
+        }
+        self.writer.call_value(code, &signature.parameters, signature.result, &arguments, has_register)
+    }
+
+    /// The address of a stack slot of its own for a value of `value_type`.
+    fn stack_slot_add(&mut self, function: &LlvmFunction<'_>, value_type: Type) -> Result<ValueId, NativeError> {
+        let (size, align) = function.size_align_required(value_type)?;
+        self.writer.stack_slot(size, align)
+    }
+
+    /// The address of a copy of the aggregate at `from` in a stack slot of its own.
+    fn aggregate_copy_to_slot(&mut self, from: ValueId, layout: &Layout) -> Result<ValueId, NativeError> {
+        let slot = self.writer.stack_slot(layout.size, layout.align)?;
+        self.memory_copy(slot, from, layout.size, layout.align)?;
+        Ok(slot)
+    }
+
+    /// Widens an 8- or 16-bit integer to the `i32` the calling convention passes and returns it as; any other value
+    /// stays.
+    fn value_widen_for_convention(&mut self, value: ValueId, value_type: Type) -> Result<ValueId, NativeError> {
+        match convention_widened_class(value_type) {
+            Some(class) => self.writer.integer_resize(value, CONVENTION_BITS_MIN, class.is_signed()),
+            None => Ok(value),
+        }
+    }
+
+    /// Narrows a parameter or call result back to its own width, `value_widen_for_convention` undone.
+    fn value_narrow_from_convention(&mut self, value: ValueId, value_type: Type) -> Result<ValueId, NativeError> {
+        match convention_widened_class(value_type) {
+            Some(class) => self.writer.integer_resize_unsigned(value, value_bits(class)),
+            None => Ok(value),
+        }
+    }
+
+    /// A `tail_call`: the context, the address of the function's own addressed result and the arguments, which LLVM
+    /// passes in place of the function's own, R-390. An aggregate is written over the parameter it is passed for,
+    /// whose bytes outlive the frame, once every parameter such a write could reach has been read.
+    fn tail_call_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+    ) -> Result<(), NativeError> {
+        let [callee, list] = instruction.operands;
+        let arguments = function.list_required(list)?;
+        let mut passed = vec![function.context_pointer];
+        passed.extend(function.result_address);
+        let mut writes = Vec::new();
+        for (position, argument_word) in arguments.iter().enumerate() {
+            let argument = function.operand(*argument_word)?;
+            let Some(layout) = function.source.layout(argument.value_type) else {
+                passed.push(self.value_widen_for_convention(argument.value, argument.value_type)?);
+                continue;
+            };
+            let parameter =
+                function.arguments.get(position).ok_or_else(|| invalid("a tail call unlike its caller"))?.value;
+            passed.push(parameter);
+            if argument.value == parameter {
+                continue;
             }
-            let bytes: Vec<u8> = constant.bytes().collect();
-            let global = self.writer.constant_global(&bytes, &relocations, layout.align)?;
-            return self.writer.address(Address::Global(global));
+            // Another value than a parameter lies in this frame or in read-only data, which no write here reaches.
+            let is_parameter = Value(*argument_word).as_argument().is_some();
+            let from = if is_parameter { self.aggregate_copy_to_slot(argument.value, layout)? } else { argument.value };
+            writes.push(ParameterWrite { parameter, from, layout });
         }
-        if let Some((_, symbol)) = constant.relocation_pairs().next() {
-            let address = self.symbol_address(symbol)?;
-            return self.writer.address(address);
+        for write in writes {
+            self.memory_copy(write.parameter, write.from, write.layout.size, write.layout.align)?;
         }
-        if instruction.type_word == Type::class(Class::Pointer) {
-            return self.writer.pointer_null();
+        let signature = Self::call_signature(function, instruction.type_word, arguments)?;
+        let declared = self.nya_function_declare(SymbolIndex(callee), &signature)?;
+        let callee = self.writer.address(Address::Function(declared))?;
+        self.writer.tail_call(callee, &passed)
+    }
+
+    fn yield_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
+        let source_site = instruction.operands[0];
+        let yield_function = self.yield_function()?;
+        let source_site = self.writer.integer_constant(Class::U32.bits(), u128::from(source_site))?;
+        self.writer.call(yield_function, &[function.context_pointer, source_site])?;
+        Ok(())
+    }
+
+    /// The function `yield` calls, by nya's convention, one LLVM can neither remove, repeat nor see through, R-350.
+    fn yield_function(&mut self) -> Result<FunctionId, NativeError> {
+        if let Some(function) = self.functions.get(YIELD_SYMBOL.as_bytes()) {
+            return Ok(*function);
         }
-        let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
-        if lanes == 1 {
-            let mut bytes = [0u8; 16];
-            bytes.iter_mut().zip(constant.bytes()).for_each(|(slot, byte)| *slot = byte);
-            return self.writer.splat_constant(value_type(instruction.type_word), u128::from_le_bytes(bytes));
+        let parameters = [ValueType::Pointer, ValueType::Integer(Class::U32.bits())];
+        let function = self.writer.function_declare(YIELD_SYMBOL, &parameters, None)?;
+        self.writer.function_opaque(function)?;
+        self.functions.insert(YIELD_SYMBOL.as_bytes(), function);
+        Ok(function)
+    }
+
+    fn check_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        trap_place: &TrapPlace<'_>,
+    ) -> Result<(), NativeError> {
+        let holds = function.value(instruction.operands[0])?;
+        let kind = function.trap_kind_required(instruction)?;
+        let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
+        let failed = self.writer.compare(Predicate::Equal, holds, zero)?;
+        self.trap_write(Some(failed), kind, trap_place)
+    }
+
+    fn trap_row_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        trap_place: &TrapPlace<'_>,
+    ) -> Result<(), NativeError> {
+        let kind = function.trap_kind_required(instruction)?;
+        self.trap_write(None, kind, trap_place)
+    }
+
+    /// Traps for `kind` at `trap_place`, R-121, when `condition`, one per lane, is true in any, or always without one,
+    /// which ends the block. A trap is a block of its own that is one illegal instruction, beside a record of its
+    /// address and of the line that names its kind and site. The default handler, which an output holds once and the
+    /// system calls, finds the record by that address, `trap_report.rs`. A target without code addresses, wasm64, or
+    /// without an operating system traps at `llvm.trap` and has no record.
+    fn trap_write(
+        &mut self,
+        condition: Option<ValueId>,
+        kind: TrapKind,
+        trap_place: &TrapPlace<'_>,
+    ) -> Result<(), NativeError> {
+        let is_failed = condition.map(|condition| number::any_lane(self.writer, condition)).transpose()?;
+        self.traps.trap_write(self.writer, is_failed, kind, trap_place)
+    }
+
+    fn jump_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
+        let edges = function.edges_required(instruction)?;
+        let [edge] = edges.as_slice() else { return Err(invalid("a jump without its one edge")) };
+        self.edge_arguments_add(function, *edge)?;
+        self.writer.jump(function.blocks[edge.block as usize])
+    }
+
+    /// Adds an edge's arguments to the phis of the block it enters, as coming from the LLVM block being written.
+    fn edge_arguments_add(&mut self, function: &LlvmFunction<'_>, edge: Edge<'_>) -> Result<(), NativeError> {
+        for (target, argument) in function.block_arguments(edge.block).iter().zip(edge.arguments) {
+            let slot = target.slot.ok_or_else(|| invalid("an edge into the entry block"))?;
+            self.writer.argument_pass(slot, function.value(*argument)?)?;
         }
-        let bytes: Vec<u8> = constant.bytes().collect();
-        let value = |bytes: &[u8]| bytes.iter().rev().fold(0, |value, byte| value << 8 | u128::from(*byte));
-        let values: Vec<u128> = bytes.chunks(lane.bytes() as usize).take(lanes as usize).map(value).collect();
-        self.writer.lanes_constant(value_type(instruction.type_word), &values)
+        Ok(())
+    }
+
+    fn branch_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
+        let condition = function.value(instruction.operands[0])?;
+        let edges = function.edges_required(instruction)?;
+        let blocks = self.edge_argument_blocks_create(function, &edges)?;
+        let [then, otherwise] = blocks.as_slice() else { return Err(invalid("a branch without its two edges")) };
+        let holds = self.b1_to_i1(condition)?;
+        self.writer.branch(holds, *then, *otherwise)?;
+        self.edge_argument_blocks_write(function, &edges, &blocks)
+    }
+
+    /// The `i1` a branch reads, of a scalar `b1`, which is a byte.
+    fn b1_to_i1(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
+        let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
+        self.writer.compare(Predicate::NotEqual, value, zero)
+    }
+
+    fn switch_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
+        let scrutinee = function.operand(instruction.operands[0])?;
+        let edges = function.edges_required(instruction)?;
+        let blocks = self.edge_argument_blocks_create(function, &edges)?;
+        let [default, targets @ ..] = blocks.as_slice() else { return Err(invalid("a switch without a default")) };
+        let values = function.switch_values_required(instruction)?;
+        let mut cases = Vec::with_capacity(values.len());
+        for (value, target) in values.into_iter().zip(targets) {
+            cases.push(SwitchCase { value, target: *target });
+        }
+        cases.sort_unstable_by_key(|case| case.value);
+        let bits = Self::scalar_class(scrutinee.value_type)?.bits();
+        self.switch_search_write(scrutinee.value, bits, *default, &cases)?;
+        self.edge_argument_blocks_write(function, &edges, &blocks)
+    }
+
+    /// A `switch` as a search of its sorted cases, since FastISel selects no `switch`, R-294: halves by an unsigned
+    /// compare down to `SWITCH_RUN_MAX`, then compares for equality, falling to the default.
+    fn switch_search_write(
+        &mut self,
+        scrutinee: ValueId,
+        bits: u32,
+        default: BlockId,
+        cases: &[SwitchCase],
+    ) -> Result<(), NativeError> {
+        if cases.len() <= SWITCH_RUN_MAX {
+            return self.switch_run_write(scrutinee, bits, default, cases);
+        }
+        let (low, high) = cases.split_at(cases.len() / 2);
+        let low_block = self.writer.block_create()?;
+        let high_block = self.writer.block_create()?;
+        let middle = self.writer.integer_constant(bits, high[0].value)?;
+        let below = self.writer.compare(Predicate::LessUnsigned, scrutinee, middle)?;
+        self.writer.branch(below, low_block, high_block)?;
+        self.writer.block_begin(low_block)?;
+        self.switch_search_write(scrutinee, bits, default, low)?;
+        self.writer.block_begin(high_block)?;
+        self.switch_search_write(scrutinee, bits, default, high)
+    }
+
+    /// Compares `scrutinee` with each of a few cases in turn and goes to `default` when none is equal.
+    fn switch_run_write(
+        &mut self,
+        scrutinee: ValueId,
+        bits: u32,
+        default: BlockId,
+        cases: &[SwitchCase],
+    ) -> Result<(), NativeError> {
+        let Some((last, before)) = cases.split_last() else { return self.writer.jump(default) };
+        for case in before {
+            let next = self.writer.block_create()?;
+            self.switch_case_write(scrutinee, bits, case, next)?;
+            self.writer.block_begin(next)?;
+        }
+        self.switch_case_write(scrutinee, bits, last, default)
+    }
+
+    /// Goes to the case's target when `scrutinee` is its value, to `otherwise` when not.
+    fn switch_case_write(
+        &mut self,
+        scrutinee: ValueId,
+        bits: u32,
+        case: &SwitchCase,
+        otherwise: BlockId,
+    ) -> Result<(), NativeError> {
+        let value = self.writer.integer_constant(bits, case.value)?;
+        let equal = self.writer.compare(Predicate::Equal, scrutinee, value)?;
+        self.writer.branch(equal, case.target, otherwise)
+    }
+
+    /// The LLVM block each conditional edge goes to: its target, or for an edge with arguments a block of its own that
+    /// passes them and jumps there, since LLVM gives an argument one value per block it comes from.
+    fn edge_argument_blocks_create(
+        &mut self,
+        function: &LlvmFunction<'_>,
+        edges: &[Edge<'_>],
+    ) -> Result<Vec<BlockId>, NativeError> {
+        let mut blocks = Vec::with_capacity(edges.len());
+        for edge in edges {
+            let is_direct = edge.arguments.is_empty();
+            blocks.push(if is_direct { function.blocks[edge.block as usize] } else { self.writer.block_create()? });
+        }
+        Ok(blocks)
+    }
+
+    /// Writes the blocks `edge_argument_blocks_create` made, after the terminator that enters them.
+    fn edge_argument_blocks_write(
+        &mut self,
+        function: &LlvmFunction<'_>,
+        edges: &[Edge<'_>],
+        blocks: &[BlockId],
+    ) -> Result<(), NativeError> {
+        for (edge, block) in edges.iter().zip(blocks) {
+            if edge.arguments.is_empty() {
+                continue;
+            }
+            self.writer.block_begin(*block)?;
+            self.edge_arguments_add(function, *edge)?;
+            self.writer.jump(function.blocks[edge.block as usize])?;
+        }
+        Ok(())
+    }
+
+    fn return_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
+        let Some(returned) = function.operand_optional(instruction.operands[0])? else {
+            return self.writer.return_value(None);
+        };
+        let Some(result_address) = function.result_address else {
+            let widened = self.value_widen_for_convention(returned.value, returned.value_type)?;
+            return self.writer.return_value(Some(widened));
+        };
+        // An aggregate whole, not by field, since a union's variants overlap.
+        match function.source.layout(returned.value_type) {
+            Some(layout) => self.memory_copy(result_address, returned.value, layout.size, layout.align)?,
+            None => self.value_store(returned.value_type, returned.value, result_address, VectorTail::Zeroed)?,
+        }
+        self.writer.return_value(None)
+    }
+
+    fn scalar_class(value_type: Type) -> Result<Class, NativeError> {
+        value_type.as_class().ok_or_else(|| invalid("an aggregate where a scalar stands"))
+    }
+
+    /// The lane class and lanes of a scalar or vector, a scalar's one.
+    fn lane_class_and_count(value_type: Type) -> Result<(Class, u32), NativeError> {
+        value_type.as_lanes().ok_or_else(|| invalid("an aggregate where a scalar or vector stands"))
+    }
+
+    /// Defines the module's own fused multiply-adds that its functions called.
+    fn multiply_adds_define(&mut self) -> Result<(), NativeError> {
+        for (class, function) in std::mem::take(&mut self.multiply_adds) {
+            number::float_multiply_add_define(self.writer, function, class)?;
+        }
+        Ok(())
     }
 
     /// The C `main` until the `root` item lands: it builds the empty context, calls the root file's `main` with it
     /// and returns 0.
     fn c_main_write(&mut self, entry: &IrFunction) -> Result<(), NativeError> {
         // temporary(empty_context): until P5
-        let root = self.nya_function_declare(entry.symbol, &Self::signature(entry))?;
+        let root = self.nya_function_declare(entry.symbol, &Self::definition_signature(entry))?;
         let main = self.writer.function_declare("main", &[], Some(ValueType::Integer(32)))?;
         self.writer.function_body_begin(main)?;
         let context = self.writer.stack_slot(0, 8)?;
@@ -2142,29 +2331,301 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     }
 }
 
-fn overflow_operation(opcode: Opcode, signed: bool) -> OverflowOperation {
-    match (opcode, signed) {
-        (Opcode::Add | Opcode::AddOverflow, false) => OverflowOperation::AddUnsigned,
-        (Opcode::Add | Opcode::AddOverflow, true) => OverflowOperation::AddSigned,
-        (Opcode::Subtract | Opcode::SubtractOverflow, false) => OverflowOperation::SubtractUnsigned,
-        (Opcode::Subtract | Opcode::SubtractOverflow, true) => OverflowOperation::SubtractSigned,
-        (_, false) => OverflowOperation::MultiplyUnsigned,
-        (_, true) => OverflowOperation::MultiplySigned,
+// ------------------------------------------------------------------------------------ the function being written
+
+/// The LLVM side of the nya function being written: its blocks and the value of each argument and instruction so far.
+struct LlvmFunction<'module> {
+    /// The nya function's place in its module.
+    index: u32,
+    /// The nya function it is written from.
+    source: &'module IrFunction,
+    /// The context pointer every nya function takes first, R-315.
+    context_pointer: ValueId,
+    /// Where the function writes a result its caller passes the address for.
+    result_address: Option<ValueId>,
+    blocks: Vec<BlockId>,
+    /// Each block's first position in `arguments`.
+    argument_starts: Vec<u32>,
+    /// Each block's arguments, in block order.
+    arguments: Vec<BlockArgument>,
+    /// Each instruction written so far, `None` for one that gives no value.
+    instructions: Vec<Option<Operand>>,
+    /// The instructions `IrFunction::aggregates_passed_without_copy` gives.
+    passed_without_copy: Vec<u32>,
+}
+
+/// The lookups a row makes in its function. Each one fails only on IR the verifier refuses, and says so.
+impl<'module> LlvmFunction<'module> {
+    fn operand(&self, operand: u32) -> Result<Operand, NativeError> {
+        let found = match Value(operand).as_argument() {
+            Some(argument) => self.argument(argument),
+            None => self.instructions.get(operand as usize).copied().flatten(),
+        };
+        found.ok_or_else(|| invalid("an operand without a value"))
+    }
+
+    fn operand_optional(&self, operand: u32) -> Result<Option<Operand>, NativeError> {
+        if operand == Value::NONE.0 {
+            return Ok(None);
+        }
+        self.operand(operand).map(Some)
+    }
+
+    fn value(&self, operand: u32) -> Result<ValueId, NativeError> {
+        self.operand(operand).map(|operand| operand.value)
+    }
+
+    /// The block argument whose type is at `argument` in `extra`.
+    fn argument(&self, argument: u32) -> Option<Operand> {
+        let block = self.source.argument_block(argument)? as usize;
+        let position = argument - self.source.blocks[block].arguments_start;
+        let index = self.argument_starts.get(block)? + position;
+        let value = self.arguments.get(index as usize)?.value;
+        let value_type = Type(*self.source.extra.get(argument as usize)?);
+        Some(Operand { value, value_type })
+    }
+
+    /// Whether the one call that names the aggregate `value` gets the slot it lies in and no copy.
+    fn is_passed_without_copy(&self, value: Value) -> bool {
+        value.as_instruction().is_some_and(|index| self.passed_without_copy.binary_search(&index).is_ok())
+    }
+
+    /// Where the edges into `block` pass its arguments.
+    fn block_arguments(&self, block: u32) -> &[BlockArgument] {
+        let start = self.argument_starts.get(block as usize).map_or(0, |start| *start as usize);
+        let count = self.source.blocks.get(block as usize).map_or(0, |block| block.argument_count as usize);
+        self.arguments.get(start..start + count).unwrap_or_default()
+    }
+
+    fn constant_required(&self, instruction: &Instruction) -> Result<Constant<'module>, NativeError> {
+        self.source.constant(instruction.operands[0]).ok_or_else(|| invalid("a constant without its record"))
+    }
+
+    fn record_required(&self, instruction: &Instruction) -> Result<&'module [u32], NativeError> {
+        self.source.record(instruction).ok_or_else(|| invalid("an instruction without its record"))
+    }
+
+    fn list_required(&self, list: u32) -> Result<&'module [u32], NativeError> {
+        self.source.list(list).ok_or_else(|| invalid("a call without arguments"))
+    }
+
+    fn layout_required(&self, aggregate: Type) -> Result<&'module Layout, NativeError> {
+        self.source.layout(aggregate).ok_or_else(|| invalid("an aggregate without a layout"))
+    }
+
+    fn field_required(&self, layout: &Layout, index: u32) -> Result<Field, NativeError> {
+        self.source.field(layout, index).ok_or_else(|| invalid("a field out of its layout"))
+    }
+
+    fn size_align_required(&self, sized: Type) -> Result<(u64, u32), NativeError> {
+        self.source.size_align(sized).ok_or_else(|| invalid("a slot or an element without a size"))
+    }
+
+    fn valid_ranges_required(&self, load: &Instruction) -> Result<Vec<(u128, u128)>, NativeError> {
+        self.source.valid_ranges(load).ok_or_else(|| invalid("a load without its ranges"))
+    }
+
+    fn trap_kind_required(&self, instruction: &Instruction) -> Result<TrapKind, NativeError> {
+        let (kind, _) = self.source.trap(instruction).ok_or_else(|| invalid("a trap without its kind"))?;
+        Ok(kind)
+    }
+
+    fn edges_required(&self, terminator: &Instruction) -> Result<Vec<Edge<'module>>, NativeError> {
+        self.source.edges(terminator).ok_or_else(|| invalid("a terminator without its edges"))
+    }
+
+    fn switch_values_required(&self, switch: &Instruction) -> Result<Vec<u128>, NativeError> {
+        self.source.switch_values(switch).ok_or_else(|| invalid("a switch without its cases"))
     }
 }
 
-fn predicate(opcode: Opcode, signed: bool) -> Predicate {
-    match (opcode, signed) {
-        (Opcode::Equal, _) => Predicate::Equal,
-        (Opcode::NotEqual, _) => Predicate::NotEqual,
-        (Opcode::CompareLess, false) => Predicate::LessUnsigned,
-        (Opcode::CompareLess, true) => Predicate::LessSigned,
-        (Opcode::CompareLessEqual, false) => Predicate::LessOrEqualUnsigned,
-        (Opcode::CompareLessEqual, true) => Predicate::LessOrEqualSigned,
-        (Opcode::CompareGreater, false) => Predicate::GreaterUnsigned,
-        (Opcode::CompareGreater, true) => Predicate::GreaterSigned,
-        (_, false) => Predicate::GreaterOrEqualUnsigned,
-        (_, true) => Predicate::GreaterOrEqualSigned,
+/// An instruction's operand as LLVM holds it, and its IR type.
+#[derive(Clone, Copy)]
+struct Operand {
+    value: ValueId,
+    value_type: Type,
+}
+
+/// A block argument's value and where an edge passes it, `None` for a function's parameter.
+struct BlockArgument {
+    value: ValueId,
+    slot: Option<ArgumentId>,
+}
+
+/// The wrapped result of an exact row and an `i1`, one per lane, true when the exact result does not fit.
+struct CheckedResult {
+    wrapped: ValueId,
+    overflows: ValueId,
+}
+
+/// Where a division has no value, an `i1` for each lane.
+struct DivisionFaults {
+    /// The divisor is zero.
+    by_zero: ValueId,
+    /// The minimum is divided by minus one, for a signed class.
+    overflows: Option<ValueId>,
+}
+
+/// An aggregate a tail call writes over the function's own `parameter`.
+struct ParameterWrite<'module> {
+    parameter: ValueId,
+    from: ValueId,
+    layout: &'module Layout,
+}
+
+/// A case of a `switch`: its value and the block it goes to.
+struct SwitchCase {
+    value: u128,
+    target: BlockId,
+}
+
+/// What a store does with the bytes after a vector's third lane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VectorTail {
+    /// Writes them as zeros, R-045.
+    Zeroed,
+    /// Leaves them, since another field lies there.
+    Kept,
+}
+
+/// The cases of a `switch` a run of compares equal tells apart before the search halves them.
+const SWITCH_RUN_MAX: usize = 4;
+
+pub(crate) fn invalid(message: &str) -> NativeError {
+    NativeError { message: format!("verified IR broke a rule codegen relies on: {message}") }
+}
+
+/// What a row that gives no value returns to `instruction_write`.
+fn no_value((): ()) -> Option<ValueId> {
+    None
+}
+
+// ------------------------------------------------------------------------------ LLVM types and the calling convention
+
+/// The width of the integer LLVM holds a value of `class` in: its bytes', so a `b1` is an `i8` of 0 or 1, R-294. An
+/// `i1` lives only between a compare and its branch or its byte, combined with others by `and`, `or`, `xor` and
+/// `select` on the way.
+fn value_bits(class: Class) -> u32 {
+    class.bytes() * 8
+}
+
+/// The LLVM type a value of an IR type has: an aggregate is its address, R-294.
+fn value_type(value_type: Type) -> ValueType {
+    let lanes = value_type.as_lanes().and_then(|(class, lanes)| Some((number::lane(class)?, lanes)));
+    match (value_type.as_class(), lanes) {
+        (_, None) => ValueType::Pointer,
+        (None, Some((lane, lanes))) => ValueType::Vector(lane, lanes),
+        (Some(Class::B1), _) => ValueType::Integer(value_bits(Class::B1)),
+        (Some(_), Some((lane, _))) => ValueType::Integer(1).with_lane(lane),
+    }
+}
+
+/// A function's LLVM parameters and result.
+#[derive(Clone, PartialEq, Eq)]
+struct LlvmSignature {
+    parameters: Vec<ValueType>,
+    result: Option<ValueType>,
+}
+
+/// The LLVM parameters and result nya's calling convention gives a function returning `result` and taking `parameters`:
+/// the hidden parameters first, R-315, and an 8- or 16-bit class as `i32`. A `call_c` passes no hidden parameter.
+fn convention_signature(result: Type, parameters: impl Iterator<Item = Type>) -> LlvmSignature {
+    let mut types = hidden_parameters(result);
+    types.extend(parameters.map(convention_type));
+    LlvmSignature { parameters: types, result: direct_result_type(result, convention_type) }
+}
+
+/// A nya function's LLVM parameters before its own: the context pointer, R-315, then, for an aggregate or a vector
+/// result, the address it is written to.
+fn hidden_parameters(result: Type) -> Vec<ValueType> {
+    let mut parameters = vec![ValueType::Pointer];
+    if is_returned_by_address(result) {
+        parameters.push(ValueType::Pointer);
+    }
+    parameters
+}
+
+/// The LLVM result of a call returning `result`, `result_type` its type when it is a scalar: none for `void` and for
+/// one the caller's stack slot receives through the result address.
+fn direct_result_type(result: Type, result_type: impl Fn(Type) -> ValueType) -> Option<ValueType> {
+    (!result.is_void() && !is_returned_by_address(result)).then(|| result_type(result))
+}
+
+/// Whether a result is written to the address the caller passes: an aggregate's, and a vector's, since the registers a
+/// vector returns in differ by target and LLVM refuses a `musttail` call whose result fits none, R-390.
+fn is_returned_by_address(result: Type) -> bool {
+    result.as_layout().is_some() || result.as_vector().is_some()
+}
+
+/// The least width of an integer in a nya prototype: FastISel lowers no narrower parameter on `x86_64` and no narrower
+/// result on `aarch64`, so an 8- or 16-bit class is widened by its sign at the call or the return and truncated on the
+/// other side, R-294.
+const CONVENTION_BITS_MIN: u32 = 32;
+
+/// The class of an integer or boolean narrower than its place in a nya prototype; an `f16` crosses as itself.
+fn convention_widened_class(value_type: Type) -> Option<Class> {
+    let is_narrow =
+        |class: &Class| (class.is_integer() || class.is_boolean()) && value_bits(*class) < CONVENTION_BITS_MIN;
+    value_type.as_class().filter(is_narrow)
+}
+
+/// The LLVM type a value of an IR type has as a nya parameter or result.
+fn convention_type(passed: Type) -> ValueType {
+    if convention_widened_class(passed).is_some() {
+        return ValueType::Integer(CONVENTION_BITS_MIN);
+    }
+    value_type(passed)
+}
+
+/// An `i1` true when a lane of `failed` is set below every set lane of `other`, two `i1` or two vectors of `lanes`.
+fn lane_fails_before(
+    writer: &mut ModuleWriter<'_>,
+    failed: ValueId,
+    other: ValueId,
+    lanes: u32,
+) -> Result<ValueId, NativeError> {
+    if lanes == 1 {
+        return Ok(failed);
+    }
+    let mask = ValueType::Integer(lanes);
+    let failed = writer.bit_cast(failed, mask)?;
+    let other = writer.bit_cast(other, mask)?;
+    let zero = writer.integer_constant(lanes, 0)?;
+    let ones = writer.integer_constant(lanes, u128::MAX)?;
+    // The bits below the lowest one of `other`, every bit when it has none: `(other - 1) & !other`.
+    let decremented = writer.integer_binary(IntegerOperation::Add, other, ones)?;
+    let inverted = writer.integer_binary(IntegerOperation::Xor, other, ones)?;
+    let below = writer.integer_binary(IntegerOperation::And, decremented, inverted)?;
+    let failed_below = writer.integer_binary(IntegerOperation::And, failed, below)?;
+    writer.compare(Predicate::NotEqual, failed_below, zero)
+}
+
+/// The checked operation of an integer row over lanes of class `lane`.
+fn overflow_operation(opcode: Opcode, lane: Class) -> OverflowOperation {
+    let is_signed = lane.is_signed();
+    match opcode {
+        Opcode::Add | Opcode::AddOverflow if is_signed => OverflowOperation::AddSigned,
+        Opcode::Add | Opcode::AddOverflow => OverflowOperation::AddUnsigned,
+        Opcode::Subtract | Opcode::SubtractOverflow if is_signed => OverflowOperation::SubtractSigned,
+        Opcode::Subtract | Opcode::SubtractOverflow => OverflowOperation::SubtractUnsigned,
+        _ if is_signed => OverflowOperation::MultiplySigned,
+        _ => OverflowOperation::MultiplyUnsigned,
+    }
+}
+
+/// The predicate of an integer compare.
+fn predicate(opcode: Opcode, is_signed: bool) -> Predicate {
+    match opcode {
+        Opcode::Equal => Predicate::Equal,
+        Opcode::NotEqual => Predicate::NotEqual,
+        Opcode::CompareLess if is_signed => Predicate::LessSigned,
+        Opcode::CompareLess => Predicate::LessUnsigned,
+        Opcode::CompareLessEqual if is_signed => Predicate::LessOrEqualSigned,
+        Opcode::CompareLessEqual => Predicate::LessOrEqualUnsigned,
+        Opcode::CompareGreater if is_signed => Predicate::GreaterSigned,
+        Opcode::CompareGreater => Predicate::GreaterUnsigned,
+        _ if is_signed => Predicate::GreaterOrEqualSigned,
+        _ => Predicate::GreaterOrEqualUnsigned,
     }
 }
 
@@ -2181,6 +2642,18 @@ fn float_compare(opcode: Opcode) -> Result<FloatCompare, NativeError> {
     }
 }
 
+fn atomic_update(word: u32) -> Result<AtomicUpdate, NativeError> {
+    match AtomicOperation::from_word(word) {
+        Some(AtomicOperation::Exchange) => Ok(AtomicUpdate::Exchange),
+        Some(AtomicOperation::Add) => Ok(AtomicUpdate::Add),
+        Some(AtomicOperation::Subtract) => Ok(AtomicUpdate::Subtract),
+        Some(AtomicOperation::BitAnd) => Ok(AtomicUpdate::And),
+        Some(AtomicOperation::BitOr) => Ok(AtomicUpdate::Or),
+        Some(AtomicOperation::BitXor) => Ok(AtomicUpdate::Xor),
+        None => Err(invalid("an atomic of no operation")),
+    }
+}
+
 fn ordering(word: u32) -> Result<Ordering, NativeError> {
     match MemoryOrdering::from_word(word) {
         Some(MemoryOrdering::Relaxed) => Ok(Ordering::Relaxed),
@@ -2189,6 +2662,48 @@ fn ordering(word: u32) -> Result<Ordering, NativeError> {
         Some(MemoryOrdering::AcquireRelease) => Ok(Ordering::AcquireRelease),
         Some(MemoryOrdering::Sequential) => Ok(Ordering::Sequential),
         None => Err(invalid("an atomic of no ordering")),
+    }
+}
+
+/// LLVM's ORC JIT inside the compiler's own process, R-069: the native path of R-274's macros and of R-345's tier-up,
+/// one `TargetMachine` per worker thread and no compile threads of its own. Each added module is one ORC module.
+pub struct Jit {
+    _session: (),
+}
+
+impl Jit {
+    /// An LLJIT on `options`' target, which must be the host's.
+    pub fn new(_options: &CodegenOptions) -> Result<Self, CodegenError> {
+        harness::not_supported("P4")
+    }
+
+    /// Compiles `module` as one ORC module and links it into the compiler's process; its functions are callable once
+    /// this returns.
+    pub fn module_add(&mut self, _module: Arc<Module>) -> Result<(), CodegenError> {
+        harness::not_supported("P4")
+    }
+
+    /// Calls the added function of `symbol`, whose parameters and result are integer scalars, with `arguments` as
+    /// their bits and the JIT's own context pointer first, R-315, and returns the result's bits, sign- or
+    /// zero-extended to 64 by its class.
+    pub fn call(&self, _symbol: &[u8], _arguments: &[u64]) -> Result<u64, CodegenError> {
+        harness::not_supported("P4")
+    }
+
+    /// The address of the added function of `symbol`'s code in the compiler's process.
+    pub fn symbol_address(&self, _symbol: &[u8]) -> Result<u64, CodegenError> {
+        harness::not_supported("P4")
+    }
+
+    /// The address range the JIT reserved at its start, R-069: every module's code and the call table of R-019 lie in
+    /// it.
+    pub fn reserved(&self) -> std::ops::Range<u64> {
+        harness::not_supported("P4")
+    }
+
+    /// The addresses of the call table of R-019, one slot per added function, inside `reserved`.
+    pub fn call_table(&self) -> std::ops::Range<u64> {
+        harness::not_supported("P4")
     }
 }
 
@@ -2227,7 +2742,7 @@ mod tests {
         let options = CodegenOptions::host();
         let module = Arc::new(Module { name: "unit".to_owned(), symbols, functions, entry: Some(1) });
         let module = OrderedModule::of_module(module, &options.target.triple).expect("the module verifies");
-        let parts = module_parts(Arc::new(module), 0);
+        let parts = module_split(Arc::new(module), 0);
         let generated =
             part_generate(&parts[0], &PartSharing::default(), &options, None, false).expect("the part generates");
         assert_eq!(generated.object.function_count, 3);
@@ -2236,7 +2751,7 @@ mod tests {
 
     #[test]
     fn small_module_is_one_part_under_its_name() {
-        let parts = module_parts(module_with(3), 0);
+        let parts = module_split(module_with(3), 0);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].name, "unit");
         assert_eq!(parts[0].functions(), [0, 1, 2]);
@@ -2244,7 +2759,7 @@ mod tests {
 
     #[test]
     fn large_module_splits_in_symbol_order() {
-        let parts = module_parts(module_with(MODULE_FUNCTIONS_MAX * 2 + 1), 0);
+        let parts = module_split(module_with(MODULE_FUNCTIONS_MAX * 2 + 1), 0);
         let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
         assert_eq!(names, ["unit.0", "unit.1", "unit.2"]);
         assert!(parts.iter().all(|part| part.functions().len() <= MODULE_FUNCTIONS_MAX));
@@ -2253,7 +2768,7 @@ mod tests {
 
     #[test]
     fn part_names_sort_in_part_order_past_ten_parts() {
-        let parts = module_parts(module_with(MODULE_FUNCTIONS_MAX * 11 + 1), 0);
+        let parts = module_split(module_with(MODULE_FUNCTIONS_MAX * 11 + 1), 0);
         let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
         assert_eq!(names.len(), 12);
         assert_eq!((names[0], names[2], names[11]), ("unit.00", "unit.02", "unit.11"));

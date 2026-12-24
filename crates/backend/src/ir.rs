@@ -918,7 +918,7 @@ impl IrFunction {
     /// more than a `u64` counts. A `tail_call` may take fewer. The wrapper C calls the function through has a frame of
     /// its own, which is not counted here.
     pub fn frame_bytes(&self) -> u64 {
-        let given = self.aggregates_given();
+        let given = self.aggregates_passed_without_copy();
         let is_given =
             |argument: Value| argument.as_instruction().is_some_and(|index| given.binary_search(&index).is_ok());
         let mut end = 0u64;
@@ -2778,7 +2778,7 @@ impl IrFunction {
     /// The instructions, in order, whose aggregate a call passes without a copy: one that lies in a slot of its own, a
     /// `load`'s or a call's result, and that no operand of the function names but one argument of a later call of its
     /// own block. The callee may write those bytes, R-390, which the block fills again before it calls again.
-    pub fn aggregates_given(&self) -> Vec<u32> {
+    pub fn aggregates_passed_without_copy(&self) -> Vec<u32> {
         let mut candidates = Vec::new();
         for block in &self.blocks {
             let range = block.instructions_start..block.instructions_start + block.instruction_count;

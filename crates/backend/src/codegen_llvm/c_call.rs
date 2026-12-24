@@ -18,7 +18,7 @@
 use nya_native::c_abi::{Part, Passing, PassingKind};
 use nya_native::{NativeError, ValueId};
 
-use super::{Body, PartWriter, invalid, is_result_addressed, value_type};
+use super::{LlvmFunction, PartWriter, VectorTail, invalid, is_returned_by_address, value_type};
 use crate::c_import::{CSignatureView, part_type};
 use crate::ir::{Instruction, IrFunction, Layout, Type};
 
@@ -97,25 +97,25 @@ impl<'part> PartWriter<'part, '_, '_> {
     /// Writes a `call_c` or `call_c_variadic`; the module's header lists the steps.
     pub(super) fn call_c_write(
         &mut self,
-        body: &Body<'part>,
+        caller: &LlvmFunction<'part>,
         index: u32,
         instruction: &Instruction,
     ) -> Result<Option<ValueId>, NativeError> {
-        let function = body.function;
+        let function = caller.source;
         let call = function.c_call(instruction).ok_or_else(|| invalid("a C call without arguments"))?;
         let ordered = self.ordered;
-        let signature = ordered.c_signatures.call(body.index, index);
+        let signature = ordered.c_signatures.call(caller.index, index);
         let signature = signature.ok_or_else(|| invalid("a C call clang did not classify"))?;
         let result = CValue::new(function, instruction.type_word, &signature, signature.result);
-        let (callee, _) = body.operand(call.callee)?;
+        let callee = caller.operand(call.callee)?.value;
 
         let mut c_arguments = Vec::with_capacity(signature.prototype.parameters.len());
         let result_slot = self.result_slot_add(&result)?;
         c_arguments.extend(result_slot);
         for (argument, passing) in call.arguments.iter().zip(signature.parameters) {
-            let (value, nya_type) = body.operand(*argument)?;
-            let parameter = CValue::new(function, nya_type, &signature, *passing);
-            self.value_to_c(&parameter, value, &mut c_arguments)?;
+            let argument = caller.operand(*argument)?;
+            let parameter = CValue::new(function, argument.value_type, &signature, *passing);
+            self.value_to_c(&parameter, argument.value, &mut c_arguments)?;
         }
         let returned = self.writer.call_c(callee, signature.prototype, &c_arguments)?;
         match result_slot {
@@ -165,7 +165,7 @@ impl<'part> PartWriter<'part, '_, '_> {
     fn value_in_memory(&mut self, c_value: &CValue<'_>, value: ValueId) -> Result<Memory, NativeError> {
         let Some(layout) = c_value.function.layout(c_value.nya_type) else {
             let slot = self.c_slot_add(c_value)?;
-            self.place_store(c_value.nya_type, value, slot.address, false)?;
+            self.value_store(c_value.nya_type, value, slot.address, VectorTail::Zeroed)?;
             return Ok(slot);
         };
         if c_value.is_readable_in_place(layout) {
@@ -209,7 +209,7 @@ impl<'part> PartWriter<'part, '_, '_> {
         if c_value.is_aggregate() {
             return Ok(address);
         }
-        self.place_load(c_value.nya_type, address)
+        self.value_load(c_value.nya_type, address)
     }
 
     /// `c_address`, or the address of a copy where C aligns the bytes less than nya's type.
@@ -245,7 +245,7 @@ impl<'part> PartWriter<'part, '_, '_> {
         let signature = signature.ok_or_else(|| invalid("a function C calls that clang did not classify"))?;
         let result = CValue::new(function, function.result, &signature, signature.result);
         let wrapper = self.c_function_declare(c_symbol, Some(signature.prototype))?;
-        let nya_function = self.nya_function_declare(function.symbol, &Self::signature(function))?;
+        let nya_function = self.nya_function_declare(function.symbol, &Self::definition_signature(function))?;
 
         self.writer.function_body_begin(wrapper)?;
         // temporary(empty_context): until P5
@@ -264,7 +264,7 @@ impl<'part> PartWriter<'part, '_, '_> {
     /// Where the nya function writes a result it returns through memory: the address C passed for it, where that is
     /// aligned enough, or a slot.
     fn nya_result_address(&mut self, result: &CValue<'_>) -> Result<Option<ValueId>, NativeError> {
-        if !is_result_addressed(result.nya_type) {
+        if !is_returned_by_address(result.nya_type) {
             return Ok(None);
         }
         if is_written_where_c_reads(result)? {
@@ -293,7 +293,7 @@ impl<'part> PartWriter<'part, '_, '_> {
             next_index += count;
             let value = self.value_from_c(&parameter, &llvm_values)?;
             let value = value.ok_or_else(|| invalid("a parameter without a value"))?;
-            nya_arguments.push(self.prototype_enter(value, parameter.nya_type)?);
+            nya_arguments.push(self.value_widen_for_convention(value, parameter.nya_type)?);
         }
         Ok(())
     }
@@ -301,7 +301,7 @@ impl<'part> PartWriter<'part, '_, '_> {
     /// Returns a result to C that the nya function returned as an LLVM value, or none for `void`.
     fn nya_result_return(&mut self, result: &CValue<'_>, returned: Option<ValueId>) -> Result<(), NativeError> {
         let Some(returned) = returned else { return self.writer.return_values(&[]) };
-        let value = self.prototype_leave(returned, result.nya_type)?;
+        let value = self.value_narrow_from_convention(returned, result.nya_type)?;
         if result.is_passed_by_address() {
             let c_address = self.writer.parameter(0)?;
             self.writer.store(value, c_address, result.passing.align_bytes)?;
