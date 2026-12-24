@@ -446,6 +446,45 @@ Known wrong or unproven in the library of `std/`, found by reading:
   to a type, and one declared in a body or in the prelude. Two parts wait with them: the note that shows a macro's
   expansion in an error, R-272, which `r255_error_in_an_expansion_names_the_call_with_a_note` holds, and the arguments
   in the notes of an expansion past the depth of 64, R-274, which name the macros alone until one runs code.
+- Macros that run code, R-255, over the compile time interpreter, in this order, a program using them from the third on:
+  1. The checker reads the body of a function returning `meta.Code` as any other. `meta.Code` is a type of compile time
+     alone, `quote { ... }` a value of it whose `$name`s are checked as expressions, and a call of another macro in
+     such a body, outside its quotes, an ordinary call. So `UseFinder` expands no call there, and
+     `declaration_signature` gives a function's signature where it now says `not supported yet: P5`.
+  2. The interpreter holds a tree as an allocation of its own kind, as it holds a function's address: a pointer in a
+     register, its content a quote of a declaration by node beside the values of its splices, an operand of the call by
+     its place and kind, or a list of trees, so no token is copied while it runs. What leaves the evaluation, its result
+     or a `$` argument of another, is copied out once and keyed by its content, its tokens with their file of origin,
+     never by an address or by a quote's node alone, so the memo and the encoding of R-289 hold. Trees count toward the
+     byte budget of R-080 and in the trace counter `interpret.tree_bytes`. No program sees a tree's identity: comparing
+     two compares what they hold, or is an error where no requirement defines it. Four instructions: a tree from a
+     quote, `meta.Code.empty`, `append` and `kind`.
+  3. A call asks `evaluation` with its operands' kinds and its `$` arguments, a literal or a constant at first, so equal
+     calls share one run whatever their operands say. The returned tree's quotes then expand as nested uses, each a
+     `template_copy` whose key gains the quote beside the declaration and the shape of the operands, through the passes
+     that write templates today. A macro that needs its own expansion to be checked is R-198's error, by salsa's cycle.
+  4. A splice is checked against the kind its place takes. A trap, a budget or an effect in a macro is one error at the
+     call written in the source, with the interpreter's call stack, R-077, R-080, and the notes of R-272 and R-274 show
+     each call with its arguments.
+  Gate tests by then: `r255_macro_expands_where_it_stands_and_helpers_return_trees` and
+  `r267_quote_and_user_macro_run_compile_time_code`, the second once `println` prints an `f"..."`, and the splice kinds,
+  effect and depth tests of R-255 and R-274. It needs the chain on the interpreter, with slices, constants and function
+  values. The coordinator confirmed that a tree lives in the memory of the evaluation that made it, where COMPILER_SPEC,
+  Compile time memory, has `meta.Code` a handle into the type pool, which would keep every step of an accumulator for
+  the session. The change that builds it amends that text, with a dated Decisions entry by the agent.
+- `io.Writer` and the default forms of the scalars, R-209, are written on the branch `wip/p5-format-land` and do not
+  land yet: `std/core.nl` and `std/io.nl` would import `std/error` and `std/text`, whose imports reach 124 files of
+  `std` with mistakes, and every program then reports 1210 errors. They wait for an import of `std` read only where a
+  used declaration needs it, or for those files to be whole.
+- The members of the scalars that `std/convert` and `std/text/number` read, `u8.maximum` and `s8.to_bits` among them,
+  are on the branch `wip/p5-format-scalars`, over the constants, and their tests pass there. Each program pays for the
+  162 lines they add to `std/core.nl`, which puts five counts more than the allowed 10% above their budgets: `query`
+  42946226 for 37120438, where it was 31198714 without them, `editor` 16979914 for 13956173, `check_grown_std` 19021793
+  for 15369515, `language_server` 44388764 for 37958554 and `language_server_place` 17355929 for 14935364. Without them
+  all five are within the 10%. Both branches wait for the next run, and the scalars for a prelude whose unused
+  declarations cost less. Also missing are P3's float conversions, the bitcast of a float, for `to_bits`, `from_bits`,
+  `infinity` and `nan` of `f32` and `f64`, and a type as an attached constant, `u8.Bits := u8`, which `std/convert.nl`
+  reads as `T.Bits`.
 - `std/core.nl`, before it is whole: its names `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants of
   `std/build.nl`, `std/meta.nl`, `std/cli.nl`, `std/text/index.nl`, `std/test/index.nl` and `std/test/tags.nl`, which
   R-021 then refuses as shadowing.
