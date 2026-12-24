@@ -807,7 +807,11 @@ fn declaration_signature_or_phase(
 
 /// The answer of a query that keeps the phase which stopped it, or that phase raised again.
 fn answer_or_raise<Answer>(answer: Result<Answer, &'static str>) -> Answer {
-    answer.unwrap_or_else(|phase| harness::not_supported(phase))
+    answer.unwrap_or_else(|phase| {
+        #[cfg(test)]
+        tests::PHASES_RAISED.with(|raised| raised.set(raised.get() + 1));
+        harness::not_supported(phase)
+    })
 }
 
 /// Runs the body of a query; its answer is the phase of the form of a later phase that stopped it. A query that panicked
@@ -1349,18 +1353,21 @@ pub(crate) fn program_instances(db: &dyn salsa::Database) -> Arc<Vec<(SourceFile
 fn program_instances_or_phase(db: &dyn salsa::Database) -> Result<Arc<Vec<(SourceFile, Instance)>>, &'static str> {
     let _span = harness::probe!("program_instances");
     answer_or_phase(db, || {
-        let found = check::program_instances_build(db, |instance, depth| Some(reached_body(db, instance, depth)));
+        let found = check::program_instances_build(db, |instance, depth| {
+            Some(answer_or_raise(reached_body(db, instance, depth)))
+        });
         harness::counter!("check.instances", found.len() as u64);
         Arc::new(found)
     })
 }
 
-/// The body of an instance the program reaches `depth` calls deep; one past the depth is R-311's error.
-fn reached_body(db: &dyn salsa::Database, instance: Instance, depth: usize) -> Arc<CheckedBody> {
+/// The body of an instance the program reaches `depth` calls deep, or the phase that stops it; one past the depth is
+/// R-311's error.
+fn reached_body(db: &dyn salsa::Database, instance: Instance, depth: usize) -> Result<Arc<CheckedBody>, &'static str> {
     if depth > check::INSTANCE_DEPTH_MAX {
-        harness::not_supported("P5");
+        return Err("P5");
     }
-    body_check(db, instance)
+    body_check_or_phase(db, instance)
 }
 
 /// The hash and the stack of the function's lowered code, `None` for an instance that lowers to no function or when
@@ -1654,7 +1661,11 @@ impl Database {
     }
 
     pub fn declaration_signature(&self, declaration: Declaration) -> Arc<Signature> {
-        self.asked(|database| declaration_signature(database, declaration))
+        answer_or_raise(self.declaration_signature_or_phase(declaration))
+    }
+
+    fn declaration_signature_or_phase(&self, declaration: Declaration) -> Result<Arc<Signature>, &'static str> {
+        self.asked(|database| declaration_signature_or_phase(database, declaration))
     }
 
     pub fn precedence_table(&self) -> Arc<PrecedenceTable> {
@@ -1747,12 +1758,20 @@ impl Database {
     }
 
     pub fn instance_check(&self, instance: Instance) -> Arc<CheckedBody> {
-        self.asked(|database| body_check(database, instance))
+        answer_or_raise(self.instance_check_or_phase(instance))
+    }
+
+    fn instance_check_or_phase(&self, instance: Instance) -> Result<Arc<CheckedBody>, &'static str> {
+        self.asked(|database| body_check_or_phase(database, instance))
     }
 
     /// The instances with arguments that the program's functions reach, each with the file that reaches it first.
     pub fn program_instances(&self) -> Arc<Vec<(SourceFile, Instance)>> {
-        self.asked(|database| program_instances(database))
+        answer_or_raise(self.program_instances_or_phase())
+    }
+
+    fn program_instances_or_phase(&self) -> Result<Arc<Vec<(SourceFile, Instance)>>, &'static str> {
+        self.asked(|database| program_instances_or_phase(database))
     }
 
     /// The hash of the function's lowered code.
@@ -1771,7 +1790,7 @@ impl Database {
         let whole = self.files().iter().filter(|&&file| !is_outlined(self, file));
         let declared = whole.flat_map(|&file| self.declarations(file));
         let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(self, declaration)).collect();
-        let reached = self.part_ask(|| self.program_instances());
+        let reached = self.answer_ask(|| self.program_instances_or_phase());
         if let Some(NotSupported(phase)) = self.form_reached() {
             harness::not_supported(phase);
         }
@@ -1828,11 +1847,7 @@ impl Database {
     /// Asks all a check of the program reads. A form of a later phase stops the one query that asks it all, and each
     /// part is then asked alone, so that such a form in one body hides no mistake of `std/` that another reads.
     fn program_ask(&self) {
-        let whole = self.part_ask(|| {
-            self.asked(|database| {
-                program_read(database, Program::get(database));
-            });
-        });
+        let whole = self.answer_ask(|| self.asked(|database| program_read_or_phase(database, Program::get(database))));
         if whole.is_some() {
             return;
         }
@@ -1845,8 +1860,8 @@ impl Database {
             }
             self.part_ask(|| scope_diagnostics(self, file).len());
             for declaration in self.declarations(file) {
-                self.part_ask(|| self.declaration_signature(declaration));
-                self.part_ask(|| self.body_check(declaration));
+                self.answer_ask(|| self.declaration_signature_or_phase(declaration));
+                self.answer_ask(|| self.instance_check_or_phase(Instance::of(self, declaration)));
             }
         }
         self.instances_found();
@@ -1854,8 +1869,15 @@ impl Database {
 
     /// Asks one part of what the program reads; `None` where a form of a later phase stops it. The first form is held,
     /// `form_dropped`.
-    fn part_ask<Part>(&self, ask: impl FnMut() -> Part) -> Option<Part> {
-        match supported_or_form(ask) {
+    fn part_ask<Part>(&self, mut ask: impl FnMut() -> Part) -> Option<Part> {
+        self.answer_ask(|| Ok(ask()))
+    }
+
+    /// `part_ask` of a query that keeps the phase which stopped it: its answer is read as a value, since a panic for
+    /// each reader costs more than the rest of the read.
+    fn answer_ask<Part>(&self, ask: impl FnMut() -> Result<Part, &'static str>) -> Option<Part> {
+        let answer = supported_or_form(ask).and_then(|answer| answer.map_err(NotSupported));
+        match answer {
             Ok(part) => Some(part),
             Err(form) => {
                 self.outlined_held(|reads| &mut reads.form_dropped, || form);
@@ -1893,11 +1915,11 @@ impl Database {
 
     /// `program_instances`, past the bodies that hold a form of a later phase and past the depth.
     fn instances_found(&self) -> Arc<Vec<(SourceFile, Instance)>> {
-        self.part_ask(|| self.program_instances()).unwrap_or_else(|| {
+        self.answer_ask(|| self.program_instances_or_phase()).unwrap_or_else(|| {
             self.outlined_held(
                 |reads| &mut reads.instances,
                 || {
-                    let body_of = |instance, depth| self.part_ask(|| reached_body(self, instance, depth));
+                    let body_of = |instance, depth| self.answer_ask(|| reached_body(self, instance, depth));
                     check::program_instances_build(self, body_of)
                 },
             )
@@ -1987,7 +2009,7 @@ impl Database {
                 if self.declaration_syntax(declaration).is_none() {
                     return NamesChecked { diagnostics: file_parse(self, file).tree.diagnostics.clone(), is_whole };
                 }
-                match self.part_ask(|| self.declaration_signature(declaration)) {
+                match self.answer_ask(|| self.declaration_signature_or_phase(declaration)) {
                     Some(signature) => {
                         diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
                     }
@@ -2121,7 +2143,7 @@ impl Database {
     /// instances give it. A mistake in a `std` instance is the compiler's own: its `requires` let the call in.
     fn instance_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let is_generic = |&declaration: &Declaration| {
-            let signature = self.part_ask(|| self.declaration_signature(declaration));
+            let signature = self.answer_ask(|| self.declaration_signature_or_phase(declaration));
             signature.is_some_and(|signature| signature.function().is_some() && !signature.parameters.is_empty())
         };
         if check::file_is_std(self, file) || !self.declarations(file).iter().any(is_generic) {
@@ -2133,7 +2155,7 @@ impl Database {
             if declaration.file(self) != file {
                 continue;
             }
-            let Some(body) = self.part_ask(|| self.instance_check(instance)) else { continue };
+            let Some(body) = self.answer_ask(|| self.instance_check_or_phase(instance)) else { continue };
             for diagnostic in self.diagnostics_move(declaration, body.diagnostics.iter()) {
                 let known = diagnostics.iter().any(|known| {
                     known.code == diagnostic.code
@@ -2978,6 +3000,41 @@ mod tests {
             runs.retain(|_, count| *count > 1);
             assert!(runs.is_empty(), "{roots:?}: {runs:?}");
         }
+    }
+
+    thread_local! {
+        /// How many kept phases `answer_or_raise` raised on this thread.
+        pub(super) static PHASES_RAISED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// What reads the parts of a program past a form of a later phase takes the kept phase as a value: neither another
+    /// body that holds such a form nor another ask raises one more panic.
+    #[test]
+    fn the_phases_raised_do_not_grow_with_the_bodies_that_hold_one() {
+        let raised = |functions: usize, asks: usize| {
+            let declared =
+                |index| format!("\nconst waits_{index} := fn(value: $T) {{\n    let (low, high) := value;\n}};\n");
+            let call = |index| format!("    waits_{index}(true);\n");
+            let generics: String = (0..functions).map(declared).collect();
+            let calls: String = (0..functions).map(call).collect();
+            let main = format!("{USER}{generics}\nconst main := fn() {{\n{calls}}};\n");
+            let mut database = database();
+            let paths = [MAIN, "/std/core.nl"].map(PathBuf::from);
+            database.apply_edit(&paths, vec![read(&main), read(OPERATORS_CORE)]);
+            let before = PHASES_RAISED.with(Cell::get);
+            for _ in 0..asks {
+                database.program_ask();
+                let found = database.instances_found();
+                // The function of the outlined prelude that the program calls is among them, without arguments.
+                let generic = found.iter().filter(|(_, instance)| !instance.arguments(&database).is_empty());
+                assert_eq!(generic.count(), functions, "every instance is found past the forms");
+                assert!(database.form_dropped().is_some(), "the functions hold a form of a later phase");
+            }
+            PHASES_RAISED.with(Cell::get) - before
+        };
+        let few = raised(2, 1);
+        assert_eq!(raised(20, 1), few, "one more body raises none");
+        assert_eq!(raised(2, 5), few, "one more ask raises none");
     }
 
     const USER: &str = "scope main;\n\nconst tripled := fn(value: u8) -> u8 {\n    return twice(value) + value;\n};\n";
