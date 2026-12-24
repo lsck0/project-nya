@@ -19,8 +19,14 @@
 //! copy of the function's declaration, so moving the declaration leaves its IR and hash equal. `sites_place` gives
 //! each its line and column in the file, which the hash never reads.
 //!
-//! The verifier, R-347, checks types, each operand defined at a lower index in a block that dominates its use, block
-//! arguments against every edge, each block ending in its one terminator, call signatures agreeing and cleanup edges.
+//! `module_verify`, R-347, checks a module and stops at the first broken rule:
+//!
+//! 1. `module_name_verify`, `symbol_verify` and `symbol_kinds_verify`: the module's name and its symbols.
+//! 2. `functions_by_name`, `entry_verify` and `c_symbols_verify`: each function is defined once, the entry is one of
+//!    them, and each function C calls has a C symbol of its own.
+//! 3. `function_verify`, once per function: its layouts, signature, blocks, frame, sites and cleanup scopes.
+//! 4. `instruction_verify`, once per instruction: its types, and each operand defined at a lower index in a block that
+//!    dominates its use; for a terminator its edges, block arguments and cleanup edges, for a call one signature.
 //!
 //! A `defer` begins a cleanup scope, R-056: the blocks begun while it is live lie in it, and the only edges that leave
 //! it, its cleanup edges, enter a block that runs its deferred code, one expansion per exit, in the scope around it. A
@@ -914,13 +920,14 @@ impl IrFunction {
     }
 
     /// The bytes of the stack slots codegen gives the function: each `local`, the aggregate a `load`, a call or a
-    /// flagged row gives, a call's vector and the copy of each aggregate a call passes and is not given; `u64::MAX` for
-    /// more than a `u64` counts. A `tail_call` may take fewer. The wrapper C calls the function through has a frame of
-    /// its own, which is not counted here.
+    /// flagged row gives, a call's vector and the copy of each aggregate a call copies to pass it; `u64::MAX`
+    /// for more than a `u64` counts. A `tail_call` may take fewer. The wrapper C calls the function through has a frame
+    /// of its own, which is not counted here.
     pub fn frame_bytes(&self) -> u64 {
-        let given = self.aggregates_passed_without_copy();
-        let is_given =
-            |argument: Value| argument.as_instruction().is_some_and(|index| given.binary_search(&index).is_ok());
+        let passed_without_copy = self.aggregates_passed_without_copy();
+        let is_copied = |argument: Value| {
+            argument.as_instruction().is_none_or(|index| passed_without_copy.binary_search(&index).is_err())
+        };
         let mut end = 0u64;
         let mut slot_add = |size: u64, align: u32| {
             let start = end.checked_next_multiple_of(u64::from(align));
@@ -947,7 +954,7 @@ impl IrFunction {
                 slot(type_word);
             }
             let arguments = self.list(list).filter(|_| is_call).unwrap_or_default();
-            for argument in arguments.iter().filter(|argument| !is_given(Value(**argument))) {
+            for argument in arguments.iter().filter(|argument| is_copied(Value(**argument))) {
                 if let Some(passed) = self.value_type(Value(*argument)).filter(|passed| passed.as_layout().is_some()) {
                     slot(passed);
                 }
@@ -1515,136 +1522,157 @@ enum CallType {
     Layout(u128),
 }
 
-/// A call signature: parameter types and the result, `void` as its class.
-type Signature = (Vec<CallType>, CallType);
+/// A call signature, `void` as its class.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Signature {
+    parameters: Vec<CallType>,
+    result: CallType,
+}
 
 /// The signature of each callee no function of the module defines, its first call's, by its symbol's bytes, which
 /// codegen declares it by, so two symbols of one name are one callee.
 type Signatures<'module> = BTreeMap<&'module [u8], Signature>;
 
-/// Holds each function C calls to a C function's symbol of its own, or gives the broken rule.
-fn c_symbols_verify(module: &Module) -> Result<(), String> {
-    let mut names: BTreeSet<&[u8]> = BTreeSet::new();
-    for function in &module.functions {
-        let Some(c_symbol) = function.c_symbol else { continue };
-        let symbol = module.symbols.get(c_symbol).filter(|symbol| symbol.kind == SymbolKind::CFunction);
-        let symbol = symbol.ok_or("C calls a function by a C function's symbol")?;
-        let name = module.symbols.symbol_bytes(symbol);
-        if !names.insert(name) {
-            return Err(format!("C calls two functions by `{}`", String::from_utf8_lossy(name)));
-        }
-    }
-    Ok(())
-}
-
-/// Whether a field may state its own alignment: it has none, or one its offset keeps and its layout covers.
-fn is_own_align(field: &Field, layout_align: u32) -> bool {
-    if field.align == 0 {
-        return true;
-    }
-    field.align.is_power_of_two() && field.offset.is_multiple_of(field.align.into()) && field.align <= layout_align
-}
-
-/// Whether C promotes an argument of `class` after a variadic function's own. It leaves `_Float16` as it is.
-fn is_c_promoted(class: Class) -> bool {
-    class == Class::F32 || (class.bits() < 32 && class != Class::F16)
-}
-
 /// Checks every rule of the module; the first broken one is the error.
 pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
-    let module_error =
-        |rule: String| VerifyError { module: module.name.clone(), function: String::new(), instruction: None, rule };
-    let name_valid = !module.name.is_empty()
-        && module.name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
-    if !name_valid {
-        return Err(module_error(
-            "a module name is letters, digits, `_` and `-`, so a part's `.` names no module".to_owned(),
-        ));
+    module_name_verify(module)?;
+    for index in 0..module.symbols.entries.len() {
+        symbol_verify(module, SymbolIndex(index as u32))?;
     }
-    for (index, symbol) in module.symbols.entries.iter().enumerate() {
-        let range_valid =
-            symbol.bytes_start <= symbol.bytes_end && symbol.bytes_end as usize <= module.symbols.bytes.len();
-        if !range_valid {
-            return Err(module_error("a symbol's bytes lie outside the table".to_owned()));
-        }
-        let bytes = module.symbols.symbol_bytes(*symbol);
-        let named = matches!(symbol.kind, SymbolKind::Function | SymbolKind::CFunction);
-        if named && (bytes.is_empty() || std::str::from_utf8(bytes).is_err() || bytes.contains(&0)) {
-            return Err(module_error("a function's symbol is UTF-8 text without a zero byte".to_owned()));
-        }
-        if symbol.kind == SymbolKind::Text && std::str::from_utf8(bytes).is_err() {
-            return Err(module_error("a string literal is valid UTF-8, R-106".to_owned()));
-        }
-        if symbol.kind == SymbolKind::Data && !module.symbols.data_is_valid(SymbolIndex(index as u32)) {
-            return Err(module_error(
-                "a block of data has an alignment, its own hash, and relocations that fill its zeroed pointers in order"
-                    .to_owned(),
-            ));
-        }
-        if named && bytes.starts_with(LLVM_RESERVED_PREFIX) {
-            return Err(module_error(
-                "a function's symbol starts with `llvm.`, which LLVM keeps for intrinsics".to_owned(),
-            ));
-        }
-        let is_yield = symbol.kind == SymbolKind::Function && bytes == YIELD_SYMBOL.as_bytes();
-        if named && bytes.starts_with(NYA_RESERVED_PREFIX) && !is_yield {
-            return Err(module_error(format!(
-                "`{}`: codegen keeps the symbols that start with `__nya_`",
-                String::from_utf8_lossy(bytes)
-            )));
-        }
-        if named && module.entry.is_some() && bytes == C_MAIN_SYMBOL {
-            return Err(module_error("a function takes the symbol `main` of the emitted C main".to_owned()));
-        }
-    }
-    let symbol_names = |kind: SymbolKind| -> BTreeSet<&[u8]> {
-        let entries = module.symbols.entries.iter().filter(|symbol| symbol.kind == kind);
-        entries.map(|symbol| module.symbols.symbol_bytes(*symbol)).collect()
-    };
-    let nya_names = symbol_names(SymbolKind::Function);
-    if let Some(shared) = symbol_names(SymbolKind::CFunction).intersection(&nya_names).next() {
-        let name = String::from_utf8_lossy(shared);
-        return Err(module_error(format!("a C function and a nya function share the symbol `{name}`")));
-    }
-    let yield_signature = |function: &IrFunction| {
-        function.result.is_void() && function.parameters() == [Type::class(Class::U32).0].as_slice()
-    };
-    let mut defined: BTreeMap<&[u8], u32> = BTreeMap::new();
-    for (index, function) in module.functions.iter().enumerate() {
-        let symbol = module
-            .symbols
-            .get(function.symbol)
-            .filter(|symbol| symbol.kind == SymbolKind::Function)
-            .ok_or_else(|| module_error(format!("function {index} names no function symbol")))?;
-        let name = module.symbols.symbol_bytes(symbol);
-        if name == YIELD_SYMBOL.as_bytes() && !yield_signature(function) {
-            return Err(module_error(format!("`{YIELD_SYMBOL}` takes one u32 and returns nothing, R-350")));
-        }
-        if defined.insert(name, index as u32).is_some() {
-            return Err(module_error(format!("two functions define `{}`", String::from_utf8_lossy(name))));
-        }
-    }
-    if let Some(entry) = module.entry {
-        let function =
-            module.functions.get(entry as usize).ok_or_else(|| module_error("the entry is no function".to_owned()))?;
-        if !function.parameters().is_empty() || !function.result.is_void() {
-            return Err(module_error("the entry takes no parameter and returns nothing".to_owned()));
-        }
-    }
+    symbol_kinds_verify(module)?;
+    let defined = functions_by_name(module)?;
+    entry_verify(module)?;
+    c_symbols_verify(module)?;
+
     let layout_hashes: Vec<Vec<u128>> = module.functions.iter().map(IrFunction::layout_hashes).collect();
-    c_symbols_verify(module).map_err(module_error)?;
     let mut signatures: Signatures<'_> = BTreeMap::new();
     for (function, layouts) in module.functions.iter().zip(&layout_hashes) {
         let _span = harness::probe!("ir.verify", u64::from(function.symbol.0));
         let dominators = Dominators::new(function);
-        let defined = &defined;
-        let verifier =
-            FunctionVerifier { module, function, defined, layouts, layout_hashes: &layout_hashes, dominators };
-        verifier.verify(&mut signatures)?;
+        let verifier = FunctionVerifier {
+            module,
+            function,
+            defined: &defined,
+            layouts,
+            layout_hashes: &layout_hashes,
+            dominators,
+        };
+        verifier.function_verify(&mut signatures)?;
     }
     Ok(())
 }
 
+fn module_error(module: &Module, rule: impl Into<String>) -> VerifyError {
+    VerifyError { module: module.name.clone(), function: String::new(), instruction: None, rule: rule.into() }
+}
+
+fn module_name_verify(module: &Module) -> Result<(), VerifyError> {
+    let is_allowed = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+    if module.name.is_empty() || !module.name.bytes().all(is_allowed) {
+        let rule = "a module name is letters, digits, `_` and `-`, so a part's `.` names no module";
+        return Err(module_error(module, rule));
+    }
+    Ok(())
+}
+
+fn symbol_verify(module: &Module, index: SymbolIndex) -> Result<(), VerifyError> {
+    let fail = |rule: &str| Err(module_error(module, rule));
+    let symbol = module.symbols.entries[index.0 as usize];
+    if symbol.bytes_start > symbol.bytes_end || symbol.bytes_end as usize > module.symbols.bytes.len() {
+        return fail("a symbol's bytes lie outside the table");
+    }
+    let bytes = module.symbols.symbol_bytes(symbol);
+    let is_utf8 = std::str::from_utf8(bytes).is_ok();
+    if symbol.kind == SymbolKind::Text && !is_utf8 {
+        return fail("a string literal is valid UTF-8, R-106");
+    }
+    if symbol.kind == SymbolKind::Data && !module.symbols.data_is_valid(index) {
+        let rule =
+            "a block of data has an alignment, its own hash, and relocations that fill its zeroed pointers in order";
+        return fail(rule);
+    }
+    if !matches!(symbol.kind, SymbolKind::Function | SymbolKind::CFunction) {
+        return Ok(());
+    }
+    if bytes.is_empty() || !is_utf8 || bytes.contains(&0) {
+        return fail("a function's symbol is UTF-8 text without a zero byte");
+    }
+    if bytes.starts_with(LLVM_RESERVED_PREFIX) {
+        return fail("a function's symbol starts with `llvm.`, which LLVM keeps for intrinsics");
+    }
+    let is_yield = symbol.kind == SymbolKind::Function && bytes == YIELD_SYMBOL.as_bytes();
+    if bytes.starts_with(NYA_RESERVED_PREFIX) && !is_yield {
+        let name = String::from_utf8_lossy(bytes);
+        return fail(&format!("`{name}`: codegen keeps the symbols that start with `__nya_`"));
+    }
+    if module.entry.is_some() && bytes == C_MAIN_SYMBOL {
+        return fail("a function takes the symbol `main` of the emitted C main");
+    }
+    Ok(())
+}
+
+/// No C function has a nya function's symbol, since the linker would take one for the other.
+fn symbol_kinds_verify(module: &Module) -> Result<(), VerifyError> {
+    let names = |kind: SymbolKind| -> BTreeSet<&[u8]> {
+        let symbols = module.symbols.entries.iter().filter(|symbol| symbol.kind == kind);
+        symbols.map(|symbol| module.symbols.symbol_bytes(*symbol)).collect()
+    };
+    let nya_names = names(SymbolKind::Function);
+    if let Some(shared) = names(SymbolKind::CFunction).intersection(&nya_names).next() {
+        let name = String::from_utf8_lossy(shared);
+        return Err(module_error(module, format!("a C function and a nya function share the symbol `{name}`")));
+    }
+    Ok(())
+}
+
+/// The index of each function the module defines by its symbol's bytes, of which it defines each once.
+fn functions_by_name(module: &Module) -> Result<BTreeMap<&[u8], u32>, VerifyError> {
+    let mut defined = BTreeMap::new();
+    for (index, function) in module.functions.iter().enumerate() {
+        let symbol = module.symbols.get(function.symbol).filter(|symbol| symbol.kind == SymbolKind::Function);
+        let symbol =
+            symbol.ok_or_else(|| module_error(module, format!("function {index} names no function symbol")))?;
+        let name = module.symbols.symbol_bytes(symbol);
+        let takes_site = function.parameters() == [Type::class(Class::U32).0].as_slice();
+        if name == YIELD_SYMBOL.as_bytes() && !(takes_site && function.result.is_void()) {
+            return Err(module_error(module, format!("`{YIELD_SYMBOL}` takes one u32 and returns nothing, R-350")));
+        }
+        if defined.insert(name, index as u32).is_some() {
+            let name = String::from_utf8_lossy(name);
+            return Err(module_error(module, format!("two functions define `{name}`")));
+        }
+    }
+    Ok(defined)
+}
+
+fn entry_verify(module: &Module) -> Result<(), VerifyError> {
+    let Some(entry) = module.entry else { return Ok(()) };
+    let Some(function) = module.functions.get(entry as usize) else {
+        return Err(module_error(module, "the entry is no function"));
+    };
+    if !function.parameters().is_empty() || !function.result.is_void() {
+        return Err(module_error(module, "the entry takes no parameter and returns nothing"));
+    }
+    Ok(())
+}
+
+/// Holds each function C calls to a C function's symbol of its own, or gives the broken rule.
+fn c_symbols_verify(module: &Module) -> Result<(), VerifyError> {
+    let mut names: BTreeSet<&[u8]> = BTreeSet::new();
+    for function in &module.functions {
+        let Some(c_symbol) = function.c_symbol else { continue };
+        let symbol = module.symbols.get(c_symbol).filter(|symbol| symbol.kind == SymbolKind::CFunction);
+        let symbol = symbol.ok_or_else(|| module_error(module, "C calls a function by a C function's symbol"))?;
+        let name = module.symbols.symbol_bytes(symbol);
+        if !names.insert(name) {
+            let name = String::from_utf8_lossy(name);
+            return Err(module_error(module, format!("C calls two functions by `{name}`")));
+        }
+    }
+    Ok(())
+}
+
+/// Checks one function, in `function_verify`'s order.
 struct FunctionVerifier<'module> {
     module: &'module Module,
     function: &'module IrFunction,
@@ -1694,7 +1722,7 @@ impl Neighbours {
         let mut next = starts.clone();
         let mut blocks = vec![0u32; self.blocks.len()];
         for from in 0..count as u32 {
-            for &to in self.of(from) {
+            for &to in self.neighbours(from) {
                 blocks[next[to as usize] as usize] = from;
                 next[to as usize] += 1;
             }
@@ -1702,7 +1730,29 @@ impl Neighbours {
         Self { starts, blocks }
     }
 
-    fn of(&self, block: u32) -> &[u32] {
+    /// The blocks the entry reaches, each after every block first reached through it.
+    fn postorder(&self) -> Vec<u32> {
+        let count = self.starts.len() - 1;
+        let mut postorder: Vec<u32> = Vec::with_capacity(count);
+        let mut is_seen = vec![false; count];
+        // Each block entered and not yet left, with how many of its neighbours have been looked at.
+        let mut entered: Vec<(u32, usize)> = vec![(0, 0)];
+        is_seen[0] = true;
+        while let Some((block, looked_at)) = entered.last_mut() {
+            let Some(&neighbour) = self.neighbours(*block).get(*looked_at) else {
+                postorder.push(*block);
+                entered.pop();
+                continue;
+            };
+            *looked_at += 1;
+            if !std::mem::replace(&mut is_seen[neighbour as usize], true) {
+                entered.push((neighbour, 0));
+            }
+        }
+        postorder
+    }
+
+    fn neighbours(&self, block: u32) -> &[u32] {
         let block = block as usize;
         &self.blocks[self.starts[block] as usize..self.starts[block + 1] as usize]
     }
@@ -1725,21 +1775,7 @@ impl Dominators {
             return Self { order: vec![0; count], immediate: vec![0; count] };
         }
         let successors = Neighbours::successors(function);
-        let mut postorder: Vec<u32> = Vec::with_capacity(count);
-        let mut seen = vec![false; count];
-        let mut open: Vec<(u32, usize)> = vec![(0, 0)];
-        seen[0] = true;
-        while let Some((block, next)) = open.last_mut() {
-            let Some(&successor) = successors.of(*block).get(*next) else {
-                postorder.push(*block);
-                open.pop();
-                continue;
-            };
-            *next += 1;
-            if !std::mem::replace(&mut seen[successor as usize], true) {
-                open.push((successor, 0));
-            }
-        }
+        let postorder = successors.postorder();
         for (position, &block) in postorder.iter().rev().enumerate() {
             order[block as usize] = position as u32;
         }
@@ -1750,16 +1786,13 @@ impl Dominators {
         while changed {
             changed = false;
             for &block in postorder.iter().rev().filter(|&&block| block != 0) {
-                let known = predecessors
-                    .of(block)
-                    .iter()
-                    .copied()
-                    .filter(|&predecessor| dominators.immediate[predecessor as usize] != u32::MAX)
-                    .reduce(|left, right| dominators.common(left, right));
-                if let Some(known) = known
-                    && dominators.immediate[block as usize] != known
+                let placed = predecessors.neighbours(block).iter().copied();
+                let placed = placed.filter(|&before| dominators.immediate[before as usize] != u32::MAX);
+                let nearest = placed.reduce(|left, right| dominators.nearest_common(left, right));
+                if let Some(nearest) = nearest
+                    && dominators.immediate[block as usize] != nearest
                 {
-                    dominators.immediate[block as usize] = known;
+                    dominators.immediate[block as usize] = nearest;
                     changed = true;
                 }
             }
@@ -1768,7 +1801,7 @@ impl Dominators {
     }
 
     /// The nearest block dominating both.
-    fn common(&self, mut left: u32, mut right: u32) -> u32 {
+    fn nearest_common(&self, mut left: u32, mut right: u32) -> u32 {
         while left != right {
             if self.order[left as usize] > self.order[right as usize] {
                 left = self.immediate[left as usize];
@@ -1787,11 +1820,11 @@ impl Dominators {
         if self.order[dominator as usize] == u32::MAX {
             return false;
         }
-        let mut at = block;
-        while self.order[at as usize] > self.order[dominator as usize] {
-            at = self.immediate[at as usize];
+        let mut above = block;
+        while self.order[above as usize] > self.order[dominator as usize] {
+            above = self.immediate[above as usize];
         }
-        at == dominator
+        above == dominator
     }
 }
 
@@ -1831,6 +1864,27 @@ impl<'module> FunctionVerifier<'module> {
         if result.is_void() { Some(CallType::Value(Type::VOID)) } else { Self::call_type(layouts, result) }
     }
 
+    /// The signature the function at `index` of the module is defined with; `None` when a type of it crosses no call.
+    fn defined_signature(&self, index: u32) -> Option<Signature> {
+        let function = &self.module.functions[index as usize];
+        let layouts = &self.layout_hashes[index as usize];
+        let mut parameters = Vec::with_capacity(function.parameters().len());
+        for parameter in function.parameters() {
+            parameters.push(Self::call_type(layouts, Type(*parameter))?);
+        }
+        Some(Signature { parameters, result: Self::result_type(layouts, function.result)? })
+    }
+
+    fn function_verify(&self, signatures: &mut Signatures<'module>) -> Result<(), VerifyError> {
+        self.layouts_verify()?;
+        self.signature_verify()?;
+        self.blocks_verify()?;
+        self.frame_verify()?;
+        self.sites_verify()?;
+        self.cleanup_scopes_verify()?;
+        self.instructions_verify(signatures)
+    }
+
     fn layouts_verify(&self) -> Result<(), VerifyError> {
         for (index, layout) in self.function.layouts.iter().enumerate() {
             if !layout.align.is_power_of_two() || layout.size % u64::from(layout.align) != 0 {
@@ -1866,70 +1920,25 @@ impl<'module> FunctionVerifier<'module> {
         Ok(())
     }
 
-    fn verify(&self, signatures: &mut Signatures<'module>) -> Result<(), VerifyError> {
-        self.layouts_verify()?;
-        let function = self.function;
-        if Self::result_type(self.layouts, function.result).is_none() {
+    fn signature_verify(&self) -> Result<(), VerifyError> {
+        if Self::result_type(self.layouts, self.function.result).is_none() {
             return Err(self.error(None, "a function returns void, a scalar other than b1, or an aggregate"));
         }
-        if function.blocks.is_empty() {
+        if self.function.blocks.is_empty() {
             return Err(self.error(None, "a function has an entry block"));
         }
-        if function.c_symbol.is_some() && !self.is_callable_from_c() {
+        if self.function.c_symbol.is_some() && !self.is_callable_from_c() {
             let rule = "a function C calls takes and returns scalars other than b1, vectors of numbers and aggregates";
             return Err(self.error(None, rule));
         }
-        for parameter in function.parameters() {
+        for parameter in self.function.parameters() {
             if !self.is_parameter(Type(*parameter)) {
                 return Err(self.error(None, "a parameter is a scalar other than b1, or an aggregate"));
             }
         }
-        let first = function.parameters().first().map(|&word| Type(word));
-        if function.takes_environment && first != Some(Type::class(Class::Pointer)) {
+        let first_parameter = self.function.parameters().first().map(|&word| Type(word));
+        if self.function.takes_environment && first_parameter != Some(Type::class(Class::Pointer)) {
             return Err(self.error(None, "the first parameter of a closure's code is its environment, a ptr"));
-        }
-        let mut arguments_end = 0u64;
-        let mut instructions_end = 0u64;
-        for (index, block) in function.blocks.iter().enumerate() {
-            let start = block.arguments_start as usize;
-            let arguments = function.extra.get(start..start + block.argument_count as usize);
-            let Some(arguments) = arguments.filter(|_| u64::from(block.arguments_start) >= arguments_end) else {
-                return Err(
-                    self.error(None, format!("block {index}'s arguments lie in extra after the earlier block's"))
-                );
-            };
-            // An aggregate's value is an address its instruction writes again when it runs again, so none crosses an
-            // edge; the paths to a block write one slot instead.
-            let passes = |argument: &u32| Self::crosses_calls(Type(*argument));
-            if index > 0 && !arguments.iter().all(passes) {
-                return Err(self.error(None, format!("block {index}'s argument is a scalar or vector other than b1")));
-            }
-            arguments_end = u64::from(block.arguments_start) + u64::from(block.argument_count);
-            if u64::from(block.instructions_start) != instructions_end || block.instruction_count == 0 {
-                return Err(self.error(None, format!("block {index}'s instructions follow the earlier block's")));
-            }
-            instructions_end += u64::from(block.instruction_count);
-        }
-        if instructions_end != function.instructions.len() as u64 {
-            return Err(self.error(None, "every instruction is in a block"));
-        }
-        if function.frame_bytes() > FRAME_BYTES_MAX {
-            return Err(self.error(None, format!("the stack slots take at most {FRAME_BYTES_MAX} bytes, R-330")));
-        }
-        self.sites_verify()?;
-        self.cleanup_scopes_verify()?;
-        for (block_index, block) in function.blocks.iter().enumerate() {
-            let end = block.instructions_start + block.instruction_count;
-            for index in block.instructions_start..end {
-                let instruction = function.instructions[index as usize];
-                if instruction.opcode.is_terminator() != (index + 1 == end) {
-                    return Err(self.error(Some(index), "a block ends in its one terminator"));
-                }
-                if !self.type_valid(instruction.type_word) {
-                    return Err(self.error(Some(index), "the type word names no class or layout"));
-                }
-                self.instruction_verify(index, &instruction, block_index as u32, signatures)?;
-            }
         }
         Ok(())
     }
@@ -1955,32 +1964,58 @@ impl<'module> FunctionVerifier<'module> {
         is_result && self.function.parameters().iter().all(|parameter| self.is_passable_to_c(Type(*parameter)))
     }
 
-    /// A `call_c` or `call_c_variadic` of `block`: a callee C gave, values C takes, and after a variadic function's own
-    /// parameters what C promotes to.
-    fn c_call_verify(&self, index: u32, block: u32, instruction: &Instruction) -> Result<(), VerifyError> {
-        let fail = |rule: &str| Err(self.error(Some(index), rule));
-        let [callee, _] = instruction.operands;
-        let result = instruction.type_word;
-        if self.operand_class(index, block, callee)? != Class::Pointer {
-            return fail("the callee is a c_fn value, a ptr");
-        }
-        if !result.is_void() && !self.is_passable_to_c(result) {
-            return fail("a C call returns void, a scalar other than b1, a vector of numbers or an aggregate");
-        }
-        let call = self.function.c_call(instruction);
-        let call = call.ok_or_else(|| self.error(Some(index), "no argument list"))?;
-        let own = call.fixed.map_or(call.arguments.len(), |fixed| fixed as usize);
-        if own > call.arguments.len() {
-            return fail("a variadic C call passes an argument for each fixed parameter");
-        }
-        for (position, argument) in call.arguments.iter().enumerate() {
-            let argument_type = self.operand(index, block, *argument)?;
-            if !self.is_passable_to_c(argument_type) {
-                return fail("a C argument is a scalar other than b1, a vector of numbers or an aggregate");
+    /// Each block's arguments and instructions follow the earlier block's, and every instruction is in a block.
+    fn blocks_verify(&self) -> Result<(), VerifyError> {
+        let function = self.function;
+        let mut arguments_end = 0u64;
+        let mut instructions_end = 0u64;
+        for (index, block) in function.blocks.iter().enumerate() {
+            let start = block.arguments_start as usize;
+            let arguments = function.extra.get(start..start + block.argument_count as usize);
+            let Some(arguments) = arguments.filter(|_| u64::from(block.arguments_start) >= arguments_end) else {
+                return Err(
+                    self.error(None, format!("block {index}'s arguments lie in extra after the earlier block's"))
+                );
+            };
+            // An aggregate's value is an address its instruction writes again when it runs again, so none crosses an
+            // edge; the paths to a block write one slot instead.
+            let passes = |argument: &u32| Self::crosses_calls(Type(*argument));
+            if index > 0 && !arguments.iter().all(passes) {
+                return Err(self.error(None, format!("block {index}'s argument is a scalar or vector other than b1")));
             }
-            if position >= own && argument_type.as_class().is_some_and(is_c_promoted) {
-                return fail("an argument after a variadic C function's own is promoted as C promotes, R-303");
+            arguments_end = u64::from(block.arguments_start) + u64::from(block.argument_count);
+            if u64::from(block.instructions_start) != instructions_end || block.instruction_count == 0 {
+                return Err(self.error(None, format!("block {index}'s instructions follow the earlier block's")));
             }
+            instructions_end += u64::from(block.instruction_count);
+        }
+        if instructions_end != function.instructions.len() as u64 {
+            return Err(self.error(None, "every instruction is in a block"));
+        }
+        Ok(())
+    }
+
+    fn frame_verify(&self) -> Result<(), VerifyError> {
+        if self.function.frame_bytes() > FRAME_BYTES_MAX {
+            return Err(self.error(None, format!("the stack slots take at most {FRAME_BYTES_MAX} bytes, R-330")));
+        }
+        Ok(())
+    }
+
+    fn sites_verify(&self) -> Result<(), VerifyError> {
+        let mut next = 0u32;
+        for site in &self.function.sites {
+            let checks = self.function.instruction(site.instruction).is_some_and(Instruction::has_site);
+            if site.instruction < next || !checks || site.offset == SITE_NONE {
+                return Err(
+                    self.error(None, "each site is an offset, of an instruction that checks its operands, in order")
+                );
+            }
+            next = site.instruction + 1;
+        }
+        let path = self.function.path.map(|path| self.module.symbols.get(path).map(|symbol| symbol.kind));
+        if path.is_some_and(|kind| kind != Some(SymbolKind::Text)) {
+            return Err(self.error(None, "the sites' file is a text symbol"));
         }
         Ok(())
     }
@@ -2008,121 +2043,46 @@ impl<'module> FunctionVerifier<'module> {
         Ok(())
     }
 
-    /// An edge keeps its block's cleanup scope, enters one begun in it, or leaves it by a cleanup edge, R-056, R-347.
-    fn cleanup_edge_verify(&self, index: u32, block: u32, target: &Block) -> Result<(), VerifyError> {
-        let from = self.function.blocks[block as usize].cleanup_scope;
-        if target.cleanup_of != CLEANUP_NONE {
-            if target.cleanup_of != from {
-                return Err(self.error(Some(index), "a cleanup edge leaves the scope whose deferred code it enters"));
-            }
-            return Ok(());
-        }
-        let begun = self.function.cleanup_scopes.get(target.cleanup_scope as usize) == Some(&from);
-        if target.cleanup_scope != from && !begun {
-            return Err(self.error(Some(index), "an exit of a scope holding a `defer` takes its cleanup edge"));
-        }
-        Ok(())
-    }
-
-    fn sites_verify(&self) -> Result<(), VerifyError> {
-        let mut next = 0u32;
-        for site in &self.function.sites {
-            let checks = self.function.instruction(site.instruction).is_some_and(Instruction::has_site);
-            if site.instruction < next || !checks || site.offset == SITE_NONE {
-                return Err(
-                    self.error(None, "each site is an offset, of an instruction that checks its operands, in order")
-                );
-            }
-            next = site.instruction + 1;
-        }
-        let path = self.function.path.map(|path| self.module.symbols.get(path).map(|symbol| symbol.kind));
-        if path.is_some_and(|kind| kind != Some(SymbolKind::Text)) {
-            return Err(self.error(None, "the sites' file is a text symbol"));
-        }
-        Ok(())
-    }
-
-    /// The edges of a terminator: each enters a block other than the entry and passes values of its arguments' types.
-    fn edges_verify(&self, index: u32, instruction: &Instruction, block: u32) -> Result<(), VerifyError> {
-        if !instruction.type_word.is_void() {
-            return Err(self.error(Some(index), "a jump, a branch or a switch gives no value"));
-        }
-        let edges = self.function.edges(instruction);
-        let edges = edges.ok_or_else(|| self.error(Some(index), "the edges' record lies outside extra"))?;
-        for edge in edges {
-            let Some(target) = self.function.blocks.get(edge.block as usize).filter(|_| edge.block != 0) else {
-                return Err(self.error(Some(index), "an edge enters a block other than the entry"));
-            };
-            self.cleanup_edge_verify(index, block, target)?;
-            if edge.arguments.len() != target.argument_count as usize {
-                return Err(self.error(Some(index), "an edge passes one value for each argument of its block"));
-            }
-            for (position, argument) in edge.arguments.iter().enumerate() {
-                let wanted = Type(self.function.extra[target.arguments_start as usize + position]);
-                if self.operand(index, block, *argument)? != wanted {
-                    return Err(self.error(Some(index), "an edge passes values of its block's argument types"));
+    fn instructions_verify(&self, signatures: &mut Signatures<'module>) -> Result<(), VerifyError> {
+        for (block_index, block) in self.function.blocks.iter().enumerate() {
+            let end = block.instructions_start + block.instruction_count;
+            for index in block.instructions_start..end {
+                let instruction = &self.function.instructions[index as usize];
+                if instruction.opcode.is_terminator() != (index + 1 == end) {
+                    return Err(self.error(Some(index), "a block ends in its one terminator"));
                 }
+                if !self.type_valid(instruction.type_word) {
+                    return Err(self.error(Some(index), "the type word names no class or layout"));
+                }
+                let verifier = InstructionVerifier {
+                    verifier: self,
+                    function: self.function,
+                    instruction,
+                    index,
+                    block: block_index as u32,
+                };
+                verifier.instruction_verify(signatures)?;
             }
         }
         Ok(())
     }
+}
 
-    /// The operand's type when it is defined before `index`, in this block or one that dominates it: an instruction's
-    /// value or a block's argument.
-    fn operand(&self, index: u32, block: u32, operand: u32) -> Result<Type, VerifyError> {
-        let value = Value(operand);
-        let definition = match value.as_argument() {
-            Some(argument) => self.function.argument_block(argument),
-            None if value == Value::NONE || value.0 >= index => None,
-            None => {
-                let after = self.function.blocks.partition_point(|block| block.instructions_start <= value.0);
-                after.checked_sub(1).map(|index| index as u32)
-            }
-        };
-        let defined_before =
-            definition.is_some_and(|definition| definition <= block && self.dominators.dominates(definition, block));
-        let value_type = defined_before.then(|| self.function.value_type(value)).flatten();
-        value_type.ok_or_else(|| self.error(Some(index), format!("operand {operand:#x} is no value defined before it")))
-    }
+/// Checks one instruction by its row's rule, in the block it stands in.
+struct InstructionVerifier<'verifier, 'module> {
+    verifier: &'verifier FunctionVerifier<'module>,
+    function: &'module IrFunction,
+    instruction: &'module Instruction,
+    index: u32,
+    block: u32,
+}
 
-    fn operand_class(&self, index: u32, block: u32, operand: u32) -> Result<Class, VerifyError> {
-        self.operand(index, block, operand)?
-            .as_class()
-            .ok_or_else(|| self.error(Some(index), "an operand is an aggregate or a vector where a scalar stands"))
-    }
-
-    /// The class of each lane of a scalar or vector operand, and its lanes.
-    fn operand_lanes(&self, index: u32, block: u32, operand: u32) -> Result<(Class, u32), VerifyError> {
-        self.operand(index, block, operand)?
-            .as_lanes()
-            .ok_or_else(|| self.error(Some(index), "an operand is an aggregate where a scalar or vector stands"))
-    }
-
-    /// The layout of the tuple (T, b1) whose T `holds` accepts and whose flag lies past it, that T.
-    fn flagged_value(&self, tuple: Type, holds: impl Fn(Class) -> bool) -> Option<Type> {
-        let layout = self.function.layout(tuple).filter(|layout| layout.field_count == 2)?;
-        let (value, flag) = (self.function.field(layout, 0)?, self.function.field(layout, 1)?);
-        let class = value.field_type.as_class().filter(|class| holds(*class))?;
-        let valid =
-            value.offset == 0 && flag.offset >= u64::from(class.bytes()) && flag.field_type == Type::class(Class::B1);
-        valid.then_some(value.field_type)
-    }
-
-    fn instruction_verify(
-        &self,
-        index: u32,
-        instruction: &Instruction,
-        block: u32,
-        signatures: &mut Signatures<'module>,
-    ) -> Result<(), VerifyError> {
-        let [first, second] = instruction.operands;
-        let type_word = instruction.type_word;
-        let class = type_word.as_class();
-        let lane = type_word.lane();
-        let fail = |rule: &str| Err(self.error(Some(index), rule));
-        match instruction.opcode {
-            Opcode::Const => self.constant_verify(index, type_word, first),
-            opcode @ (Opcode::Add
+impl<'module> InstructionVerifier<'_, 'module> {
+    /// Checks the instruction by its row's rule, each family of rows by the function named for it.
+    fn instruction_verify(&self, signatures: &mut Signatures<'module>) -> Result<(), VerifyError> {
+        match self.instruction.opcode {
+            Opcode::Const => self.constant_verify(),
+            Opcode::Add
             | Opcode::Subtract
             | Opcode::Multiply
             | Opcode::AddWrap
@@ -2134,534 +2094,796 @@ impl<'module> FunctionVerifier<'module> {
             | Opcode::RemainderWrap
             | Opcode::BitAnd
             | Opcode::BitOr
-            | Opcode::BitXor) => {
-                let valid = lane.is_some_and(|lane| lane.is_integer() || (opcode.is_bitwise() && lane == Class::B1));
-                if !valid {
-                    return fail("the type word is an integer class or its vector, or of b1 for a bitwise row");
-                }
-                for operand in [first, second] {
-                    if self.operand(index, block, operand)? != type_word {
-                        return fail("both operands have the type word's class");
-                    }
-                }
-                Ok(())
-            }
-            Opcode::BitNot => {
-                if !lane.is_some_and(|lane| lane.is_integer() || lane == Class::B1) {
-                    return fail("the type word is an integer class, b1 or a vector of one");
-                }
-                if self.operand(index, block, first)? != type_word || second != Value::NONE.0 {
-                    return fail("the one operand has the type word's class");
-                }
-                Ok(())
-            }
-            Opcode::ShiftLeft | Opcode::ShiftRight => {
-                if !lane.is_some_and(Class::is_integer) || self.operand(index, block, first)? != type_word {
-                    return fail("the value is an integer of the type word's class");
-                }
-                let (count, counts) = self.operand_lanes(index, block, second)?;
-                if !count.is_integer() || (counts != 1 && type_word.as_lanes().is_none_or(|(_, lanes)| lanes != counts))
-                {
-                    return fail("the count is an integer, or a vector of one per lane");
-                }
-                Ok(())
-            }
+            | Opcode::BitXor => self.integer_binary_verify(),
+            Opcode::BitNot => self.bit_not_verify(),
+            Opcode::ShiftLeft | Opcode::ShiftRight => self.shift_verify(),
             Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
-                let Some(value_type) = self.flagged_value(type_word, Class::is_integer) else {
-                    return fail("the type word is the layout of a tuple of an integer at offset 0 and a b1");
-                };
-                for operand in [first, second] {
-                    if self.operand(index, block, operand)? != value_type {
-                        return fail("both operands have the tuple's integer class");
-                    }
-                }
-                Ok(())
+                self.overflow_flag_arithmetic_verify()
             }
-            opcode @ (Opcode::Equal
+            Opcode::Equal
             | Opcode::NotEqual
             | Opcode::CompareLess
             | Opcode::CompareLessEqual
             | Opcode::CompareGreater
-            | Opcode::CompareGreaterEqual) => {
-                let left = self.operand(index, block, first)?;
-                let Some(compared) = left.lane() else { return fail("a compare takes scalars or vectors") };
-                if type_word != left.with_lane(Class::B1) {
-                    return fail("a compare's type word is b1, one per lane");
-                }
-                if self.operand(index, block, second)? != left {
-                    return fail("both operands have one type");
-                }
-                let ordered = !matches!(opcode, Opcode::Equal | Opcode::NotEqual);
-                let number = compared.is_integer() || compared.is_arithmetic_float();
-                if !number && (ordered || !(compared.is_boolean() || compared == Class::Pointer)) {
-                    return fail("an ordered compare takes integers, f32 and f64, an equality also b1, b8 and ptr");
-                }
-                Ok(())
+            | Opcode::CompareGreaterEqual => self.compare_verify(),
+            Opcode::ReduceAnd | Opcode::ReduceOr => self.reduce_verify(),
+            Opcode::FloatAdd | Opcode::FloatSubtract | Opcode::FloatMultiply | Opcode::FloatDivide => {
+                self.float_binary_verify()
             }
-            Opcode::ReduceAnd | Opcode::ReduceOr => {
-                let vector = self.operand(index, block, first)?.as_vector();
-                if class != Some(Class::B1) || !vector.is_some_and(|(lane, _)| lane == Class::B1) {
-                    return fail("a reduction gives the b1 of a b1 vector");
-                }
-                if second != Value::NONE.0 {
-                    return fail("a reduction takes one operand");
-                }
-                Ok(())
-            }
-            Opcode::FloatAdd
-            | Opcode::FloatSubtract
-            | Opcode::FloatMultiply
-            | Opcode::FloatDivide
-            | Opcode::FloatMultiplyAdd
-            | Opcode::FloatNegate => {
-                if !lane.is_some_and(Class::is_arithmetic_float) {
-                    return fail("the type word is f32, f64 or a vector of one; f16 has no arithmetic, R-199");
-                }
-                let mut operands = vec![first];
-                match instruction.opcode {
-                    Opcode::FloatNegate if second != Value::NONE.0 => return fail("a negation takes one operand"),
-                    Opcode::FloatNegate => {}
-                    Opcode::FloatMultiplyAdd => operands.extend(self.record(index, instruction)?),
-                    _ => operands.push(second),
-                }
-                for operand in operands {
-                    if self.operand(index, block, operand)? != type_word {
-                        return fail("every operand has the type word's type");
-                    }
-                }
-                Ok(())
-            }
-            Opcode::Bitcast => {
-                let source = self.operand(index, block, first)?;
-                let bits = |value_type: Type| {
-                    let (lane, lanes) = value_type.as_lanes()?;
-                    (!matches!(lane, Class::Void | Class::B1)).then(|| lane.bits() * lanes)
-                };
-                if second != Value::NONE.0 || bits(source).is_none() || bits(source) != bits(type_word) {
-                    return fail("a bitcast is between scalars or vectors other than b1 of as many bits");
-                }
-                let address = |value_type: Type| value_type == Type::class(Class::Pointer);
-                let holds_address = |value_type: Type| {
-                    address(value_type) || matches!(value_type.as_class(), Some(Class::U64 | Class::S64))
-                };
-                if (address(source) || address(type_word)) && !(holds_address(source) && holds_address(type_word)) {
-                    return fail("a ptr's bits are a u64's or an s64's");
-                }
-                Ok(())
-            }
-            opcode @ (Opcode::Convert
+            Opcode::FloatMultiplyAdd => self.float_multiply_add_verify(),
+            Opcode::FloatNegate => self.float_negate_verify(),
+            Opcode::Convert
             | Opcode::ConvertWrap
             | Opcode::ConvertRound
             | Opcode::ConvertTruncate
-            | Opcode::ConvertSaturate) => {
-                let (source, lanes) = self.operand_lanes(index, block, first)?;
-                let Some((target, target_lanes)) = type_word.as_lanes() else {
-                    return fail("the target is a class or a vector");
-                };
-                if second != Value::NONE.0 || lanes != target_lanes {
-                    return fail("a conversion takes one operand, of as many lanes as its target");
-                }
-                let number = |class: Class| class.is_integer() || class.is_float();
-                let valid = match opcode {
-                    Opcode::Convert => {
-                        (source.is_bit_pattern() && target.is_bit_pattern()) || (number(source) && number(target))
-                    }
-                    Opcode::ConvertWrap => source.is_integer() && target.is_integer() && target.bits() <= source.bits(),
-                    Opcode::ConvertRound => {
-                        (number(source) && target.is_float()) || (source.is_float() && target.is_integer())
-                    }
-                    Opcode::ConvertTruncate => source.is_float() && target.is_integer(),
-                    _ => number(source) && target.is_integer(),
-                };
-                if !valid {
-                    return fail(
-                        "a convert_wrap's target is an integer no wider, and each row converts between its classes",
-                    );
-                }
-                Ok(())
-            }
-            Opcode::Field => {
-                let Some(layout) = self.function.layout(type_word) else {
-                    return fail("the type word is the place's layout");
-                };
-                let place = self.operand(index, block, first)?;
-                if place != type_word && place != Type::class(Class::Pointer) {
-                    return fail("the place is a ptr or a value of the type word's layout");
-                }
-                if second >= layout.field_count {
-                    return fail("the field's index is in the layout");
-                }
-                Ok(())
-            }
-            Opcode::Local => {
-                if self.function.size_align(type_word).is_none() || [first, second] != [Value::NONE.0; 2] {
-                    return fail("a slot holds a type with a size and takes no operand");
-                }
-                Ok(())
-            }
-            Opcode::Element => {
-                if self.function.size_align(type_word).is_none() {
-                    return fail("an element has a type with a size");
-                }
-                self.place(index, block, first)?;
-                if self.operand(index, block, second)? != Type::class(Class::U64) {
-                    return fail("an element's index is a u64");
-                }
-                Ok(())
-            }
-            Opcode::Load => {
-                if self.function.size_align(type_word).is_none() {
-                    return fail("a load reads a type with a size");
-                }
-                if second != Value::NONE.0 {
-                    let Some(lane) = lane else {
-                        return fail(
-                            "a validated load reads a scalar or a vector, an aggregate's parts each their own",
-                        );
-                    };
-                    let ranges = self.function.valid_ranges(instruction);
-                    let ranges = ranges.ok_or_else(|| self.error(Some(index), "the ranges lie outside extra"))?;
-                    let ordered = ranges.iter().all(|(low, high)| low <= high)
-                        && ranges.windows(2).all(|pair| pair[0].1 < pair[1].0);
-                    let fits = ranges.last().is_some_and(|(_, high)| lane.bits() == 128 || high >> lane.bits() == 0);
-                    if !ordered || !fits || !(lane.is_integer() || matches!(lane, Class::B8 | Class::Pointer)) {
-                        return fail("a validated load takes ranges of an integer's, a b8's or a ptr's bits, in order");
-                    }
-                }
-                self.place(index, block, first)?;
-                if !self.holds(index, block, first, type_word)? {
-                    return fail("a load from an aggregate's value fits the layout's size and alignment");
-                }
-                Ok(())
-            }
-            Opcode::Store => {
-                if !lane.is_some_and(|lane| lane != Class::Void) {
-                    return fail("a store writes a scalar or a vector; an aggregate is a copy");
-                }
-                self.place(index, block, first)?;
-                if !self.holds(index, block, first, type_word)? {
-                    return fail("a store to an aggregate's value fits the layout's size and alignment");
-                }
-                if self.operand(index, block, second)? != type_word {
-                    return fail("the stored value has the type word's type");
-                }
-                Ok(())
-            }
-            Opcode::AtomicLoad
-            | Opcode::AtomicStore
-            | Opcode::AtomicRmw
-            | Opcode::CompareExchange
-            | Opcode::CompareExchangeWeak => self.atomic_verify(index, instruction, block),
-            Opcode::Fence => {
-                if MemoryOrdering::from_word(first).is_none() || !type_word.is_void() || second != Value::NONE.0 {
-                    return fail("a fence is an ordering and gives no value");
-                }
-                Ok(())
-            }
-            Opcode::Yield => {
-                if !type_word.is_void() || second != Value::NONE.0 {
-                    return fail("a yield is a site's number and gives no value");
-                }
-                Ok(())
-            }
-            Opcode::Asm => instruction.opcode.not_supported(),
-            Opcode::Copy => {
-                if type_word.as_layout().is_none() {
-                    return fail("a copy moves an aggregate; a scalar is a store");
-                }
-                for place in [first, second] {
-                    self.place(index, block, place)?;
-                    if !self.holds(index, block, place, type_word)? {
-                        return fail("a copy at an aggregate's value fits the layout's size and alignment");
-                    }
-                }
-                Ok(())
-            }
-            Opcode::Check | Opcode::Trap => {
-                let Some((_, message)) = self.function.trap(instruction) else {
-                    return fail("the record names a trap kind");
-                };
-                if message.is_some_and(|message| {
-                    self.module.symbols.get(message).is_none_or(|symbol| symbol.kind != SymbolKind::Text)
-                }) {
-                    return fail("a trap's message is a text symbol");
-                }
-                if !type_word.is_void() {
-                    return fail("a trap gives no value");
-                }
-                if instruction.opcode == Opcode::Trap && first != Value::NONE.0 {
-                    return fail("a trap takes no condition");
-                }
-                if instruction.opcode == Opcode::Check && self.operand_class(index, block, first)? != Class::B1 {
-                    return fail("a check's condition is a b1");
-                }
-                Ok(())
-            }
-            Opcode::Jump => self.edges_verify(index, instruction, block),
-            Opcode::Branch => {
-                if self.operand_class(index, block, first)? != Class::B1 {
-                    return fail("a branch's condition is a b1");
-                }
-                self.edges_verify(index, instruction, block)
-            }
-            Opcode::Switch => {
-                let scrutinee = self.operand_class(index, block, first)?;
-                if !scrutinee.is_integer() && scrutinee != Class::B8 {
-                    return fail("a switch is over an integer or a b8");
-                }
-                let mut values =
-                    self.function.switch_values(instruction).ok_or_else(|| self.error(Some(index), "no cases"))?;
-                values.sort_unstable();
-                let wide = scrutinee.bits() < 128 && values.last().is_some_and(|last| last >> scrutinee.bits() != 0);
-                if wide || values.windows(2).any(|pair| pair[0] == pair[1]) {
-                    return fail("each case is another value of the scrutinee's bits");
-                }
-                self.edges_verify(index, instruction, block)
-            }
-            Opcode::Call => self.call_verify(index, block, instruction, signatures),
-            Opcode::TailCall => {
-                self.exit_verify(index, block)?;
-                self.call_verify(index, block, instruction, signatures)?;
-                self.tail_call_verify(index, block, instruction)
-            }
-            Opcode::CallValue => {
-                if self.operand_class(index, block, first)? != Class::Pointer {
-                    return fail("the callee is a function value's code, a ptr");
-                }
-                let environment = self.function.list(second).and_then(|list| list.first().copied());
-                let Some(environment) = environment else { return fail("a function value has an environment") };
-                if self.operand_class(index, block, environment)? != Class::Pointer {
-                    return fail("the environment is a ptr");
-                }
-                if Self::result_type(self.layouts, type_word).is_none() {
-                    return fail("a call returns void, a scalar or vector other than b1, or an aggregate");
-                }
-                self.arguments(index, block, second).map(|_| ())
-            }
-            Opcode::CallC | Opcode::CallCVariadic => self.c_call_verify(index, block, instruction),
-            Opcode::Return => {
-                self.exit_verify(index, block)?;
-                if !type_word.is_void() {
-                    return fail("a return gives no value");
-                }
-                if second != Value::NONE.0 {
-                    return fail("a return takes one operand");
-                }
-                let returned = if first == Value::NONE.0 { Type::VOID } else { self.operand(index, block, first)? };
-                if returned != self.function.result {
-                    return fail("the returned value has the function's result type");
-                }
-                Ok(())
-            }
+            | Opcode::ConvertSaturate => self.convert_verify(),
+            Opcode::Bitcast => self.bitcast_verify(),
+            Opcode::Field => self.field_verify(),
+            Opcode::Local => self.local_verify(),
+            Opcode::Element => self.element_verify(),
+            Opcode::Load => self.load_verify(),
+            Opcode::Store => self.store_verify(),
+            Opcode::Copy => self.copy_verify(),
+            Opcode::AtomicLoad => self.atomic_load_verify(),
+            Opcode::AtomicStore => self.atomic_store_verify(),
+            Opcode::AtomicRmw => self.atomic_update_verify(),
+            Opcode::CompareExchange | Opcode::CompareExchangeWeak => self.compare_exchange_verify(),
+            Opcode::Fence => self.fence_verify(),
+            Opcode::Call => self.call_verify(signatures),
+            Opcode::TailCall => self.tail_call_verify(signatures),
+            Opcode::CallValue => self.call_value_verify(),
+            Opcode::CallC | Opcode::CallCVariadic => self.call_c_verify(),
+            Opcode::Yield => self.yield_verify(),
+            Opcode::Asm => self.instruction.opcode.not_supported(),
+            Opcode::Check => self.check_verify(),
+            Opcode::Trap => self.trap_verify(),
+            Opcode::Jump => self.edges_verify(),
+            Opcode::Branch => self.branch_verify(),
+            Opcode::Switch => self.switch_verify(),
+            Opcode::Return => self.return_verify(),
         }
+    }
+
+    fn error(&self, rule: impl Into<String>) -> VerifyError {
+        self.verifier.error(Some(self.index), rule)
+    }
+
+    fn fail(&self, rule: &str) -> Result<(), VerifyError> {
+        Err(self.error(rule))
+    }
+
+    /// The operand's type when it is defined before the instruction, in this block or one that dominates it: an
+    /// instruction's value or a block's argument.
+    fn operand_type(&self, operand: u32) -> Result<Type, VerifyError> {
+        let value = Value(operand);
+        let definition = match value.as_argument() {
+            Some(argument) => self.function.argument_block(argument),
+            None if value == Value::NONE || value.0 >= self.index => None,
+            None => {
+                let after = self.function.blocks.partition_point(|block| block.instructions_start <= value.0);
+                after.checked_sub(1).map(|index| index as u32)
+            }
+        };
+        let is_defined_before = definition.is_some_and(|definition| {
+            definition <= self.block && self.verifier.dominators.dominates(definition, self.block)
+        });
+        let value_type = is_defined_before.then(|| self.function.value_type(value)).flatten();
+        value_type.ok_or_else(|| self.error(format!("operand {operand:#x} is no value defined before it")))
+    }
+
+    fn operand_class(&self, operand: u32) -> Result<Class, VerifyError> {
+        let class = self.operand_type(operand)?.as_class();
+        class.ok_or_else(|| self.error("an operand is an aggregate or a vector where a scalar stands"))
     }
 
     /// The words of `extra` the instruction's row holds.
-    fn record(&self, index: u32, instruction: &Instruction) -> Result<Vec<u32>, VerifyError> {
-        let record = self.function.record(instruction);
-        record.map(<[u32]>::to_vec).ok_or_else(|| self.error(Some(index), "the record lies outside extra"))
+    fn record(&self) -> Result<&'module [u32], VerifyError> {
+        self.function.record(self.instruction).ok_or_else(|| self.error("the record lies outside extra"))
     }
 
-    /// A `return` or `tail_call` leaves every scope, so each `defer` has run by a cleanup edge before it.
-    fn exit_verify(&self, index: u32, block: u32) -> Result<(), VerifyError> {
-        if self.function.blocks[block as usize].cleanup_scope != CLEANUP_NONE {
-            return Err(self.error(Some(index), "an exit of a scope holding a `defer` takes its cleanup edge"));
-        }
-        Ok(())
-    }
-
-    /// A `tail_call`'s callee takes and gives what its caller does, R-390, so each aggregate passed has the size of the
-    /// parameter whose bytes it is written over.
-    fn tail_call_verify(&self, index: u32, block: u32, instruction: &Instruction) -> Result<(), VerifyError> {
-        if self.function.takes_environment {
-            return Err(self.error(Some(index), "a closure's code, called with an environment, ends in no tail call"));
-        }
-        let passed = self.arguments(index, block, instruction.operands[1])?;
-        let parameters = self.function.parameters().iter().map(|word| Self::call_type(self.layouts, Type(*word)));
-        if !passed.iter().copied().map(Some).eq(parameters) || instruction.type_word != self.function.result {
-            return Err(self.error(Some(index), "a tail call's callee has its caller's parameters and result, R-390"));
-        }
-        Ok(())
-    }
-
-    /// An atomic row: an integer or a `ptr`, R-202, at a place, under orderings its access can take, R-333.
-    fn atomic_verify(&self, index: u32, instruction: &Instruction, block: u32) -> Result<(), VerifyError> {
-        let fail = |rule: &str| Err(self.error(Some(index), rule));
-        let atomic = |class: Class| class.is_integer() || class == Class::Pointer;
-        let exchange = matches!(instruction.opcode, Opcode::CompareExchange | Opcode::CompareExchangeWeak);
-        let value_type = if exchange {
-            self.flagged_value(instruction.type_word, atomic)
-        } else {
-            Some(instruction.type_word).filter(|word| word.as_class().is_some_and(atomic))
+    fn constant_verify(&self) -> Result<(), VerifyError> {
+        let constant_type = self.instruction.type_word;
+        let Some(constant) = self.function.constant(self.instruction.operands[0]) else {
+            return self.fail("the constant's record lies outside extra");
         };
-        let Some(value_type) = value_type else {
-            return fail("an atomic is an integer or a ptr, a compare_exchange's type word its tuple with a b1");
+        let Some((size, _)) = self.function.size_align(constant_type) else {
+            return self.fail("a constant has a type with a size");
         };
-        self.place(index, block, instruction.operands[0])?;
-        if !self.holds(index, block, instruction.operands[0], value_type)? {
-            return fail("an atomic at an aggregate's value fits the layout's size and alignment");
+        if u64::from(constant.byte_count) != size {
+            return self.fail("a constant holds exactly its type's bytes");
         }
-        let record = self.record(index, instruction)?;
-        let (values, orderings): (&[u32], Vec<u32>) = match (instruction.opcode, record.as_slice()) {
-            (Opcode::AtomicLoad, _) => (&[], vec![instruction.operands[1]]),
-            (Opcode::AtomicStore, [value, ordering]) => (std::slice::from_ref(value), vec![*ordering]),
-            (Opcode::AtomicRmw, [operation, value, ordering]) => {
-                let operation = AtomicOperation::from_word(*operation);
-                let exchanged = operation == Some(AtomicOperation::Exchange);
-                if operation.is_none() || (value_type == Type::class(Class::Pointer) && !exchanged) {
-                    return fail("an atomic_rmw names an operation, a ptr's the exchange");
+        self.relocations_verify(&constant)?;
+        if let Some((lane, lanes)) = constant_type.as_vector() {
+            return self.vector_constant_verify(&constant, lane, lanes);
+        }
+        match constant_type.as_class() {
+            Some(Class::Pointer) => {
+                let is_address = constant.relocations.len() == 1;
+                let is_null = constant.relocations.is_empty() && constant.bytes().all(|byte| byte == 0);
+                if !is_address && !is_null {
+                    return self.fail("a ptr constant is one symbol's address or zero");
                 }
-                (std::slice::from_ref(value), vec![*ordering])
             }
-            (_, [values @ .., success, failure]) => (values, vec![*success, *failure]),
-            _ => return fail("an atomic's record holds its values and orderings"),
-        };
-        for value in values {
-            if self.operand(index, block, *value)? != value_type {
-                return fail("an atomic's values have its type");
+            Some(Class::B1 | Class::B8) if constant.byte(0).is_some_and(|byte| byte > 1) => {
+                return self.fail("a boolean constant is 0 or 1");
+            }
+            Some(_) if !constant.relocations.is_empty() => {
+                return self.fail("only a ptr or an aggregate has relocations");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn relocations_verify(&self, constant: &Constant<'_>) -> Result<(), VerifyError> {
+        let mut end = 0u32;
+        for (offset, symbol) in constant.relocation_pairs() {
+            let slot_end = offset.checked_add(POINTER_BYTES);
+            let is_zeroed =
+                slot_end.is_some_and(|slot_end| (offset..slot_end).all(|index| constant.byte(index) == Some(0)));
+            if offset < end || offset % POINTER_BYTES != 0 || !is_zeroed {
+                return self.fail("each relocation fills its own aligned, zeroed pointer slot, in order");
+            }
+            end = offset + POINTER_BYTES;
+            if self.verifier.module.symbols.get(symbol).is_none() {
+                return self
+                    .fail("a relocation names a string literal, a block of data, a C function or a nya function");
             }
         }
-        let orderings: Option<Vec<MemoryOrdering>> = orderings.into_iter().map(MemoryOrdering::from_word).collect();
-        let valid = match (instruction.opcode, orderings.as_deref()) {
-            (Opcode::AtomicLoad, Some([ordering])) => ordering.orders_load(),
-            (Opcode::AtomicStore, Some([ordering])) => ordering.orders_store(),
-            (_, Some([_, failure])) => failure.orders_load(),
-            (_, orderings) => orderings.is_some(),
+        Ok(())
+    }
+
+    fn vector_constant_verify(&self, constant: &Constant<'_>, lane: Class, lanes: u32) -> Result<(), VerifyError> {
+        let lanes_end = lane.bytes() * lanes;
+        let is_padded = (lanes_end..constant.byte_count).all(|index| constant.byte(index) == Some(0));
+        if !constant.relocations.is_empty() || !is_padded {
+            return self.fail("a vector constant has no relocation, and the lane after a third is zero");
+        }
+        if lane.is_boolean() && constant.bytes().any(|byte| byte > 1) {
+            return self.fail("a boolean constant is 0 or 1");
+        }
+        Ok(())
+    }
+
+    fn integer_binary_verify(&self) -> Result<(), VerifyError> {
+        let result_type = self.instruction.type_word;
+        let is_bitwise = self.instruction.opcode.is_bitwise();
+        let takes = |lane: Class| lane.is_integer() || (is_bitwise && lane == Class::B1);
+        if !result_type.lane().is_some_and(takes) {
+            return self.fail("the type word is an integer class or its vector, or of b1 for a bitwise row");
+        }
+        for operand in self.instruction.operands {
+            if self.operand_type(operand)? != result_type {
+                return self.fail("both operands have the type word's class");
+            }
+        }
+        Ok(())
+    }
+
+    fn bit_not_verify(&self) -> Result<(), VerifyError> {
+        let result_type = self.instruction.type_word;
+        let [inverted, unused] = self.instruction.operands;
+        if !result_type.lane().is_some_and(|lane| lane.is_integer() || lane == Class::B1) {
+            return self.fail("the type word is an integer class, b1 or a vector of one");
+        }
+        if self.operand_type(inverted)? != result_type || unused != Value::NONE.0 {
+            return self.fail("the one operand has the type word's class");
+        }
+        Ok(())
+    }
+
+    fn shift_verify(&self) -> Result<(), VerifyError> {
+        let result_type = self.instruction.type_word;
+        let [shifted, count] = self.instruction.operands;
+        if !result_type.lane().is_some_and(Class::is_integer) || self.operand_type(shifted)? != result_type {
+            return self.fail("the value is an integer of the type word's class");
+        }
+        let count_type = self.operand_type(count)?;
+        let Some(count_lane) = count_type.lane() else {
+            return self.fail("an operand is an aggregate where a scalar or vector stands");
         };
-        if !valid {
-            return fail("an ordering is one its access can take, R-333");
+        let is_per_lane = count_type == result_type.with_lane(count_lane);
+        if !count_lane.is_integer() || (count_type.as_vector().is_some() && !is_per_lane) {
+            return self.fail("the count is an integer, or a vector of one per lane");
+        }
+        Ok(())
+    }
+
+    fn overflow_flag_arithmetic_verify(&self) -> Result<(), VerifyError> {
+        let Some(value_type) = self.flagged_value_type(Class::is_integer) else {
+            return self.fail("the type word is the layout of a tuple of an integer at offset 0 and a b1");
+        };
+        for operand in self.instruction.operands {
+            if self.operand_type(operand)? != value_type {
+                return self.fail("both operands have the tuple's integer class");
+            }
+        }
+        Ok(())
+    }
+
+    /// The T of the tuple (T, b1) the type word is the layout of, when `is_valid` accepts its class and the flag lies
+    /// past it.
+    fn flagged_value_type(&self, is_valid: impl Fn(Class) -> bool) -> Option<Type> {
+        let layout = self.function.layout(self.instruction.type_word).filter(|layout| layout.field_count == 2)?;
+        let value = self.function.field(layout, 0)?;
+        let flag = self.function.field(layout, 1)?;
+        let class = value.field_type.as_class().filter(|class| is_valid(*class))?;
+        let is_flag_past = flag.offset >= u64::from(class.bytes()) && flag.field_type == Type::class(Class::B1);
+        (value.offset == 0 && is_flag_past).then_some(value.field_type)
+    }
+
+    fn compare_verify(&self) -> Result<(), VerifyError> {
+        let [left, right] = self.instruction.operands;
+        let compared_type = self.operand_type(left)?;
+        let Some(compared) = compared_type.lane() else { return self.fail("a compare takes scalars or vectors") };
+        if self.instruction.type_word != compared_type.with_lane(Class::B1) {
+            return self.fail("a compare's type word is b1, one per lane");
+        }
+        if self.operand_type(right)? != compared_type {
+            return self.fail("both operands have one type");
+        }
+        let is_equality = matches!(self.instruction.opcode, Opcode::Equal | Opcode::NotEqual);
+        let is_number = compared.is_integer() || compared.is_arithmetic_float();
+        let is_equality_only = compared.is_boolean() || compared == Class::Pointer;
+        if !is_number && !(is_equality && is_equality_only) {
+            return self.fail("an ordered compare takes integers, f32 and f64, an equality also b1, b8 and ptr");
+        }
+        Ok(())
+    }
+
+    fn reduce_verify(&self) -> Result<(), VerifyError> {
+        let [reduced, unused] = self.instruction.operands;
+        let reduced_type = self.operand_type(reduced)?;
+        let is_b1_vector = reduced_type.as_vector().is_some() && reduced_type.lane() == Some(Class::B1);
+        if self.instruction.type_word != Type::class(Class::B1) || !is_b1_vector {
+            return self.fail("a reduction gives the b1 of a b1 vector");
+        }
+        if unused != Value::NONE.0 {
+            return self.fail("a reduction takes one operand");
+        }
+        Ok(())
+    }
+
+    fn float_binary_verify(&self) -> Result<(), VerifyError> {
+        self.float_type_verify()?;
+        self.float_operands_verify(&self.instruction.operands)
+    }
+
+    fn float_multiply_add_verify(&self) -> Result<(), VerifyError> {
+        self.float_type_verify()?;
+        let right_and_addend = self.record()?;
+        self.float_operands_verify(&self.instruction.operands[..1])?;
+        self.float_operands_verify(right_and_addend)
+    }
+
+    fn float_negate_verify(&self) -> Result<(), VerifyError> {
+        self.float_type_verify()?;
+        let [negated, unused] = self.instruction.operands;
+        if unused != Value::NONE.0 {
+            return self.fail("a negation takes one operand");
+        }
+        self.float_operands_verify(&[negated])
+    }
+
+    fn float_type_verify(&self) -> Result<(), VerifyError> {
+        if !self.instruction.type_word.lane().is_some_and(Class::is_arithmetic_float) {
+            return self.fail("the type word is f32, f64 or a vector of one; f16 has no arithmetic, R-199");
+        }
+        Ok(())
+    }
+
+    fn float_operands_verify(&self, operands: &[u32]) -> Result<(), VerifyError> {
+        for operand in operands {
+            if self.operand_type(*operand)? != self.instruction.type_word {
+                return self.fail("every operand has the type word's type");
+            }
+        }
+        Ok(())
+    }
+
+    fn convert_verify(&self) -> Result<(), VerifyError> {
+        let [converted, unused] = self.instruction.operands;
+        let source_type = self.operand_type(converted)?;
+        let target_type = self.instruction.type_word;
+        let Some(source) = source_type.lane() else {
+            return self.fail("an operand is an aggregate where a scalar or vector stands");
+        };
+        let Some(target) = target_type.lane() else { return self.fail("the target is a class or a vector") };
+        if unused != Value::NONE.0 || source_type.with_lane(target) != target_type {
+            return self.fail("a conversion takes one operand, of as many lanes as its target");
+        }
+        let is_number = |class: Class| class.is_integer() || class.is_float();
+        let is_valid = match self.instruction.opcode {
+            Opcode::Convert => {
+                let is_integral = source.is_bit_pattern() && target.is_bit_pattern();
+                is_integral || (is_number(source) && is_number(target))
+            }
+            Opcode::ConvertWrap => source.is_integer() && target.is_integer() && target.bits() <= source.bits(),
+            Opcode::ConvertRound if target.is_float() => is_number(source),
+            Opcode::ConvertRound | Opcode::ConvertTruncate => source.is_float() && target.is_integer(),
+            _ => is_number(source) && target.is_integer(),
+        };
+        if !is_valid {
+            return self
+                .fail("a convert_wrap's target is an integer no wider, and each row converts between its classes");
+        }
+        Ok(())
+    }
+
+    fn bitcast_verify(&self) -> Result<(), VerifyError> {
+        let [cast, unused] = self.instruction.operands;
+        let source_type = self.operand_type(cast)?;
+        let target_type = self.instruction.type_word;
+        let bits = |value_type: Type| {
+            let (lane, lanes) = value_type.as_lanes()?;
+            (!matches!(lane, Class::Void | Class::B1)).then(|| lane.bits() * lanes)
+        };
+        if unused != Value::NONE.0 || bits(source_type).is_none() || bits(source_type) != bits(target_type) {
+            return self.fail("a bitcast is between scalars or vectors other than b1 of as many bits");
+        }
+        let is_address = |value_type: Type| value_type == Type::class(Class::Pointer);
+        let holds_address =
+            |value_type: Type| is_address(value_type) || matches!(value_type.as_class(), Some(Class::U64 | Class::S64));
+        let casts_address = is_address(source_type) || is_address(target_type);
+        if casts_address && !(holds_address(source_type) && holds_address(target_type)) {
+            return self.fail("a ptr's bits are a u64's or an s64's");
+        }
+        Ok(())
+    }
+
+    fn field_verify(&self) -> Result<(), VerifyError> {
+        let [place, field_index] = self.instruction.operands;
+        let layout_type = self.instruction.type_word;
+        let Some(layout) = self.function.layout(layout_type) else {
+            return self.fail("the type word is the place's layout");
+        };
+        let place_type = self.operand_type(place)?;
+        if place_type != layout_type && place_type != Type::class(Class::Pointer) {
+            return self.fail("the place is a ptr or a value of the type word's layout");
+        }
+        if field_index >= layout.field_count {
+            return self.fail("the field's index is in the layout");
+        }
+        Ok(())
+    }
+
+    fn local_verify(&self) -> Result<(), VerifyError> {
+        let is_sized = self.function.size_align(self.instruction.type_word).is_some();
+        if !is_sized || self.instruction.operands != [Value::NONE.0; 2] {
+            return self.fail("a slot holds a type with a size and takes no operand");
+        }
+        Ok(())
+    }
+
+    fn element_verify(&self) -> Result<(), VerifyError> {
+        let [place, element_index] = self.instruction.operands;
+        if self.function.size_align(self.instruction.type_word).is_none() {
+            return self.fail("an element has a type with a size");
+        }
+        self.place_verify(place)?;
+        if self.operand_type(element_index)? != Type::class(Class::U64) {
+            return self.fail("an element's index is a u64");
         }
         Ok(())
     }
 
     /// An operand that is a place: a `ptr` or an aggregate's value, its address.
-    fn place(&self, index: u32, block: u32, operand: u32) -> Result<(), VerifyError> {
-        let place = self.operand(index, block, operand)?;
-        if place.as_layout().is_none() && place != Type::class(Class::Pointer) {
-            return Err(self.error(Some(index), "the place is a ptr or an aggregate's value"));
+    fn place_verify(&self, place: u32) -> Result<(), VerifyError> {
+        let place_type = self.operand_type(place)?;
+        if place_type.as_layout().is_none() && place_type != Type::class(Class::Pointer) {
+            return self.fail("the place is a ptr or an aggregate's value");
         }
         Ok(())
     }
 
-    /// Whether the place `operand`, when it is an aggregate's value, holds a value of `accessed`, a type with a size;
+    /// Whether the place, when it is an aggregate's value, has room for a value of `accessed_type`, a type with a size;
     /// what a `ptr` points at is not known.
-    fn holds(&self, index: u32, block: u32, operand: u32, accessed: Type) -> Result<bool, VerifyError> {
-        let held = self.function.layout(self.operand(index, block, operand)?);
-        let Some((held, (size, align))) = held.zip(self.function.size_align(accessed)) else { return Ok(true) };
-        Ok(size <= held.size && align <= held.align)
+    fn place_has_room(&self, place: u32, accessed_type: Type) -> Result<bool, VerifyError> {
+        let Some(layout) = self.function.layout(self.operand_type(place)?) else { return Ok(true) };
+        let Some((size, align)) = self.function.size_align(accessed_type) else { return Ok(true) };
+        Ok(size <= layout.size && align <= layout.align)
     }
 
-    /// The types the argument list of a nya call crosses as.
-    fn arguments(&self, index: u32, block: u32, list: u32) -> Result<Vec<CallType>, VerifyError> {
-        let arguments = self.function.list(list).ok_or_else(|| self.error(Some(index), "no argument list"))?;
-        let mut parameters = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            let argument_type = self.operand(index, block, *argument)?;
-            let call_type = Self::call_type(self.layouts, argument_type);
-            parameters.push(call_type.ok_or_else(|| {
-                self.error(Some(index), "an argument is a scalar or vector other than b1, or an aggregate")
-            })?);
+    fn load_verify(&self) -> Result<(), VerifyError> {
+        let [place, ranges] = self.instruction.operands;
+        let loaded_type = self.instruction.type_word;
+        if self.function.size_align(loaded_type).is_none() {
+            return self.fail("a load reads a type with a size");
         }
-        Ok(parameters)
-    }
-
-    fn call_verify(
-        &self,
-        index: u32,
-        block: u32,
-        instruction: &Instruction,
-        signatures: &mut Signatures<'module>,
-    ) -> Result<(), VerifyError> {
-        let fail = |rule: &str| Err(self.error(Some(index), rule));
-        let callee = SymbolIndex(instruction.operands[0]);
-        let Some(symbol) = self.module.symbols.get(callee).filter(|symbol| symbol.kind == SymbolKind::Function) else {
-            return fail("the callee is a nya function's symbol");
-        };
-        let Some(result) = Self::result_type(self.layouts, instruction.type_word) else {
-            return fail("a call returns void, a scalar or vector other than b1, or an aggregate");
-        };
-        let parameters = self.arguments(index, block, instruction.operands[1])?;
-        let name = self.module.symbols.symbol_bytes(symbol);
-        if name == YIELD_SYMBOL.as_bytes() {
-            return fail("a `yield` alone calls the scheduler, R-350");
+        if ranges != Value::NONE.0 {
+            self.valid_ranges_verify()?;
         }
-        if let Some(callee_index) = self.defined.get(name) {
-            let callee = &self.module.functions[*callee_index as usize];
-            if callee.takes_environment {
-                return fail("a `call_value` alone passes a closure's code its environment, R-053");
-            }
-            let callee_layouts = self.layout_hashes.get(*callee_index as usize).map_or(&[][..], Vec::as_slice);
-            let defined_parameters: Option<Vec<CallType>> =
-                callee.parameters().iter().map(|parameter| Self::call_type(callee_layouts, Type(*parameter))).collect();
-            let agrees = defined_parameters.as_ref() == Some(&parameters)
-                && Self::result_type(callee_layouts, callee.result) == Some(result);
-            if !agrees {
-                return fail("the call's arguments and result match the callee's definition, an aggregate by layout");
-            }
-            return Ok(());
-        }
-        let signature = (parameters, result);
-        if let Some(earlier) = signatures.get(name) {
-            if *earlier != signature {
-                return fail("every call of an undefined callee has one signature");
-            }
-        } else {
-            signatures.insert(name, signature);
+        self.place_verify(place)?;
+        if !self.place_has_room(place, loaded_type)? {
+            return self.fail("a load from an aggregate's value fits the layout's size and alignment");
         }
         Ok(())
     }
 
-    fn constant_verify(&self, index: u32, type_word: Type, record: u32) -> Result<(), VerifyError> {
-        let fail = |rule: &str| Err(self.error(Some(index), rule));
-        let Some(constant) = self.function.constant(record) else {
-            return fail("the constant's record lies outside extra");
+    fn valid_ranges_verify(&self) -> Result<(), VerifyError> {
+        let Some(lane) = self.instruction.type_word.lane() else {
+            return self.fail("a validated load reads a scalar or a vector, an aggregate's parts each their own");
         };
-        let Some((size, _)) = self.function.size_align(type_word) else {
-            return fail("a constant has a type with a size");
+        let Some(ranges) = self.function.valid_ranges(self.instruction) else {
+            return self.fail("the ranges lie outside extra");
         };
-        if u64::from(constant.byte_count) != size {
-            return fail("a constant holds exactly its type's bytes");
+        let is_each_ordered = ranges.iter().all(|(low, high)| low <= high);
+        let is_apart = |pair: &[(u128, u128)]| matches!(pair, [(_, high), (next_low, _)] if high < next_low);
+        let is_ordered = is_each_ordered && ranges.windows(2).all(is_apart);
+        let fits = ranges.last().is_some_and(|(_, high)| lane.bits() == 128 || high >> lane.bits() == 0);
+        let is_checked = lane.is_integer() || matches!(lane, Class::B8 | Class::Pointer);
+        if !is_ordered || !fits || !is_checked {
+            return self.fail("a validated load takes ranges of an integer's, a b8's or a ptr's bits, in order");
         }
-        let mut end = 0u32;
-        for (offset, symbol) in constant.relocation_pairs() {
-            let slot_end = offset.checked_add(POINTER_BYTES);
-            let zeroed =
-                slot_end.is_some_and(|slot_end| (offset..slot_end).all(|index| constant.byte(index) == Some(0)));
-            if offset < end || offset % POINTER_BYTES != 0 || !zeroed {
-                return fail("each relocation fills its own aligned, zeroed pointer slot, in order");
-            }
-            end = offset + POINTER_BYTES;
-            let kind = self.module.symbols.get(symbol).map(|symbol| symbol.kind);
-            if kind.is_none() {
-                return fail("a relocation names a string literal, a block of data, a C function or a nya function");
+        Ok(())
+    }
+
+    fn store_verify(&self) -> Result<(), VerifyError> {
+        let [place, stored] = self.instruction.operands;
+        let stored_type = self.instruction.type_word;
+        if !stored_type.lane().is_some_and(|lane| lane != Class::Void) {
+            return self.fail("a store writes a scalar or a vector; an aggregate is a copy");
+        }
+        self.place_verify(place)?;
+        if !self.place_has_room(place, stored_type)? {
+            return self.fail("a store to an aggregate's value fits the layout's size and alignment");
+        }
+        if self.operand_type(stored)? != stored_type {
+            return self.fail("the stored value has the type word's type");
+        }
+        Ok(())
+    }
+
+    fn copy_verify(&self) -> Result<(), VerifyError> {
+        if self.instruction.type_word.as_layout().is_none() {
+            return self.fail("a copy moves an aggregate; a scalar is a store");
+        }
+        for place in self.instruction.operands {
+            self.place_verify(place)?;
+            if !self.place_has_room(place, self.instruction.type_word)? {
+                return self.fail("a copy at an aggregate's value fits the layout's size and alignment");
             }
         }
-        if let Some((lane, lanes)) = type_word.as_vector() {
-            let padding = (lane.bytes() * lanes..constant.byte_count).any(|index| constant.byte(index) != Some(0));
-            if !constant.relocations.is_empty() || padding {
-                return fail("a vector constant has no relocation, and the lane after a third is zero");
-            }
-            if lane.is_boolean() && constant.bytes().any(|byte| byte > 1) {
-                return fail("a boolean constant is 0 or 1");
-            }
-            return Ok(());
+        Ok(())
+    }
+
+    fn atomic_load_verify(&self) -> Result<(), VerifyError> {
+        self.atomic_place_verify(self.atomic_type())?;
+        self.ordering_verify(self.instruction.operands[1], MemoryOrdering::orders_load)
+    }
+
+    fn atomic_store_verify(&self) -> Result<(), VerifyError> {
+        let value_type = self.atomic_place_verify(self.atomic_type())?;
+        let [value, ordering] = self.record()? else {
+            return self.fail("an atomic's record holds its values and orderings");
+        };
+        self.atomic_value_verify(*value, value_type)?;
+        self.ordering_verify(*ordering, MemoryOrdering::orders_store)
+    }
+
+    fn atomic_update_verify(&self) -> Result<(), VerifyError> {
+        let value_type = self.atomic_place_verify(self.atomic_type())?;
+        let [operation, value, ordering] = self.record()? else {
+            return self.fail("an atomic's record holds its values and orderings");
+        };
+        let operation = AtomicOperation::from_word(*operation);
+        let is_exchange = operation == Some(AtomicOperation::Exchange);
+        if operation.is_none() || (value_type == Type::class(Class::Pointer) && !is_exchange) {
+            return self.fail("an atomic_rmw names an operation, a ptr's the exchange");
         }
-        match type_word.as_class() {
-            Some(Class::Pointer) => {
-                let address = constant.relocations.len() == 1;
-                let null = constant.relocations.is_empty() && constant.bytes().all(|byte| byte == 0);
-                if !address && !null {
-                    return fail("a ptr constant is one symbol's address or zero");
+        self.atomic_value_verify(*value, value_type)?;
+        self.ordering_verify(*ordering, |_| true)
+    }
+
+    fn compare_exchange_verify(&self) -> Result<(), VerifyError> {
+        let value_type = self.atomic_place_verify(self.flagged_value_type(is_atomic))?;
+        let [expected, desired, success, failure] = self.record()? else {
+            return self.fail("an atomic's record holds its values and orderings");
+        };
+        self.atomic_value_verify(*expected, value_type)?;
+        self.atomic_value_verify(*desired, value_type)?;
+        self.ordering_verify(*success, |_| true)?;
+        self.ordering_verify(*failure, MemoryOrdering::orders_load)
+    }
+
+    /// The type word of an atomic row that names its value's class itself.
+    fn atomic_type(&self) -> Option<Type> {
+        Some(self.instruction.type_word).filter(|value_type| value_type.as_class().is_some_and(is_atomic))
+    }
+
+    /// Checks that an atomic row's place has room for a value of `value_type`, which it returns.
+    fn atomic_place_verify(&self, value_type: Option<Type>) -> Result<Type, VerifyError> {
+        let rule = "an atomic is an integer or a ptr, a compare_exchange's type word its tuple with a b1";
+        let value_type = value_type.ok_or_else(|| self.error(rule))?;
+        let place = self.instruction.operands[0];
+        self.place_verify(place)?;
+        if !self.place_has_room(place, value_type)? {
+            return Err(self.error("an atomic at an aggregate's value fits the layout's size and alignment"));
+        }
+        Ok(value_type)
+    }
+
+    fn atomic_value_verify(&self, value: u32, value_type: Type) -> Result<(), VerifyError> {
+        if self.operand_type(value)? != value_type {
+            return self.fail("an atomic's values have its type");
+        }
+        Ok(())
+    }
+
+    /// Checks that `word` is an ordering and one the row's access can take, R-333.
+    fn ordering_verify(&self, word: u32, can_take: impl Fn(MemoryOrdering) -> bool) -> Result<(), VerifyError> {
+        if !MemoryOrdering::from_word(word).is_some_and(can_take) {
+            return self.fail("an ordering is one its access can take, R-333");
+        }
+        Ok(())
+    }
+
+    fn fence_verify(&self) -> Result<(), VerifyError> {
+        let [ordering, unused] = self.instruction.operands;
+        let is_ordering = MemoryOrdering::from_word(ordering).is_some();
+        if !is_ordering || !self.instruction.type_word.is_void() || unused != Value::NONE.0 {
+            return self.fail("a fence is an ordering and gives no value");
+        }
+        Ok(())
+    }
+
+    fn yield_verify(&self) -> Result<(), VerifyError> {
+        if !self.instruction.type_word.is_void() || self.instruction.operands[1] != Value::NONE.0 {
+            return self.fail("a yield is a site's number and gives no value");
+        }
+        Ok(())
+    }
+
+    fn check_verify(&self) -> Result<(), VerifyError> {
+        self.trap_record_verify()?;
+        if self.operand_class(self.instruction.operands[0])? != Class::B1 {
+            return self.fail("a check's condition is a b1");
+        }
+        Ok(())
+    }
+
+    fn trap_verify(&self) -> Result<(), VerifyError> {
+        self.trap_record_verify()?;
+        if self.instruction.operands[0] != Value::NONE.0 {
+            return self.fail("a trap takes no condition");
+        }
+        Ok(())
+    }
+
+    /// What a `check` and a `trap` share: a kind, a message that is text, and no value.
+    fn trap_record_verify(&self) -> Result<(), VerifyError> {
+        let Some((_, message)) = self.function.trap(self.instruction) else {
+            return self.fail("the record names a trap kind");
+        };
+        let symbols = &self.verifier.module.symbols;
+        let is_text = |message| symbols.get(message).is_some_and(|symbol| symbol.kind == SymbolKind::Text);
+        if !message.is_none_or(is_text) {
+            return self.fail("a trap's message is a text symbol");
+        }
+        if !self.instruction.type_word.is_void() {
+            return self.fail("a trap gives no value");
+        }
+        Ok(())
+    }
+
+    fn branch_verify(&self) -> Result<(), VerifyError> {
+        if self.operand_class(self.instruction.operands[0])? != Class::B1 {
+            return self.fail("a branch's condition is a b1");
+        }
+        self.edges_verify()
+    }
+
+    fn switch_verify(&self) -> Result<(), VerifyError> {
+        let scrutinee = self.operand_class(self.instruction.operands[0])?;
+        if !scrutinee.is_integer() && scrutinee != Class::B8 {
+            return self.fail("a switch is over an integer or a b8");
+        }
+        let Some(mut values) = self.function.switch_values(self.instruction) else { return self.fail("no cases") };
+        values.sort_unstable();
+        let bits = scrutinee.bits();
+        let fits = values.last().is_none_or(|last| bits == 128 || last >> bits == 0);
+        let has_repeated = values.windows(2).any(|pair| pair[0] == pair[1]);
+        if !fits || has_repeated {
+            return self.fail("each case is another value of the scrutinee's bits");
+        }
+        self.edges_verify()
+    }
+
+    /// The edges of a terminator: each enters a block other than the entry and passes values of its arguments' types.
+    fn edges_verify(&self) -> Result<(), VerifyError> {
+        if !self.instruction.type_word.is_void() {
+            return self.fail("a jump, a branch or a switch gives no value");
+        }
+        let Some(edges) = self.function.edges(self.instruction) else {
+            return self.fail("the edges' record lies outside extra");
+        };
+        for edge in edges {
+            let Some(target) = self.function.blocks.get(edge.block as usize).filter(|_| edge.block != 0) else {
+                return self.fail("an edge enters a block other than the entry");
+            };
+            self.cleanup_edge_verify(target)?;
+            if edge.arguments.len() != target.argument_count as usize {
+                return self.fail("an edge passes one value for each argument of its block");
+            }
+            for (position, argument) in edge.arguments.iter().enumerate() {
+                let argument_type = Type(self.function.extra[target.arguments_start as usize + position]);
+                if self.operand_type(*argument)? != argument_type {
+                    return self.fail("an edge passes values of its block's argument types");
                 }
             }
-            Some(Class::B1 | Class::B8) if constant.byte(0).is_some_and(|byte| byte > 1) => {
-                return fail("a boolean constant is 0 or 1");
-            }
-            Some(_) if !constant.relocations.is_empty() => return fail("only a ptr or an aggregate has relocations"),
-            _ => {}
         }
         Ok(())
     }
+
+    /// An edge keeps its block's cleanup scope, enters one begun in it, or leaves it by a cleanup edge, R-056, R-347.
+    fn cleanup_edge_verify(&self, target: &Block) -> Result<(), VerifyError> {
+        let left_scope = self.function.blocks[self.block as usize].cleanup_scope;
+        if target.cleanup_of != CLEANUP_NONE {
+            if target.cleanup_of != left_scope {
+                return self.fail("a cleanup edge leaves the scope whose deferred code it enters");
+            }
+            return Ok(());
+        }
+        let is_begun = self.function.cleanup_scopes.get(target.cleanup_scope as usize) == Some(&left_scope);
+        if target.cleanup_scope != left_scope && !is_begun {
+            return self.fail("an exit of a scope holding a `defer` takes its cleanup edge");
+        }
+        Ok(())
+    }
+
+    /// A `return` or `tail_call` leaves every scope, so each `defer` has run by a cleanup edge before it.
+    fn no_cleanup_scope_verify(&self) -> Result<(), VerifyError> {
+        if self.function.blocks[self.block as usize].cleanup_scope != CLEANUP_NONE {
+            return self.fail("an exit of a scope holding a `defer` takes its cleanup edge");
+        }
+        Ok(())
+    }
+
+    fn return_verify(&self) -> Result<(), VerifyError> {
+        let [returned, unused] = self.instruction.operands;
+        self.no_cleanup_scope_verify()?;
+        if !self.instruction.type_word.is_void() {
+            return self.fail("a return gives no value");
+        }
+        if unused != Value::NONE.0 {
+            return self.fail("a return takes one operand");
+        }
+        let returned_type = if returned == Value::NONE.0 { Type::VOID } else { self.operand_type(returned)? };
+        if returned_type != self.function.result {
+            return self.fail("the returned value has the function's result type");
+        }
+        Ok(())
+    }
+
+    /// A `call`: its callee's definition has its signature, or, of a callee no function defines, every other call has.
+    fn call_verify(&self, signatures: &mut Signatures<'module>) -> Result<(), VerifyError> {
+        let module = self.verifier.module;
+        let callee = module.symbols.get(SymbolIndex(self.instruction.operands[0]));
+        let Some(callee) = callee.filter(|symbol| symbol.kind == SymbolKind::Function) else {
+            return self.fail("the callee is a nya function's symbol");
+        };
+        let result = self.call_result_type()?;
+        let parameters = self.call_argument_types()?;
+        let name = module.symbols.symbol_bytes(callee);
+        if name == YIELD_SYMBOL.as_bytes() {
+            return self.fail("a `yield` alone calls the scheduler, R-350");
+        }
+        let signature = Signature { parameters, result };
+        if let Some(function_index) = self.verifier.defined.get(name) {
+            if module.functions[*function_index as usize].takes_environment {
+                return self.fail("a `call_value` alone passes a closure's code its environment, R-053");
+            }
+            if self.verifier.defined_signature(*function_index).as_ref() != Some(&signature) {
+                return self
+                    .fail("the call's arguments and result match the callee's definition, an aggregate by layout");
+            }
+            return Ok(());
+        }
+        let earlier = signatures.entry(name).or_insert_with(|| signature.clone());
+        if *earlier != signature {
+            return self.fail("every call of an undefined callee has one signature");
+        }
+        Ok(())
+    }
+
+    /// A `tail_call`: a call whose callee takes and gives what its caller does, R-390, so each aggregate passed has the
+    /// size of the parameter whose bytes it is written over.
+    fn tail_call_verify(&self, signatures: &mut Signatures<'module>) -> Result<(), VerifyError> {
+        self.no_cleanup_scope_verify()?;
+        self.call_verify(signatures)?;
+        if self.function.takes_environment {
+            return self.fail("a closure's code, called with an environment, ends in no tail call");
+        }
+        let passed = self.call_argument_types()?.into_iter().map(Some);
+        let layouts = self.verifier.layouts;
+        let parameters =
+            self.function.parameters().iter().map(|word| FunctionVerifier::call_type(layouts, Type(*word)));
+        if !passed.eq(parameters) || self.instruction.type_word != self.function.result {
+            return self.fail("a tail call's callee has its caller's parameters and result, R-390");
+        }
+        Ok(())
+    }
+
+    fn call_value_verify(&self) -> Result<(), VerifyError> {
+        let [callee, list] = self.instruction.operands;
+        if self.operand_class(callee)? != Class::Pointer {
+            return self.fail("the callee is a function value's code, a ptr");
+        }
+        let Some(environment) = self.function.list(list).and_then(<[u32]>::first) else {
+            return self.fail("a function value has an environment");
+        };
+        if self.operand_class(*environment)? != Class::Pointer {
+            return self.fail("the environment is a ptr");
+        }
+        self.call_result_type()?;
+        self.call_argument_types()?;
+        Ok(())
+    }
+
+    /// The type a nya call's result crosses as.
+    fn call_result_type(&self) -> Result<CallType, VerifyError> {
+        let result = FunctionVerifier::result_type(self.verifier.layouts, self.instruction.type_word);
+        result.ok_or_else(|| self.error("a call returns void, a scalar or vector other than b1, or an aggregate"))
+    }
+
+    /// The types a nya call's arguments cross as.
+    fn call_argument_types(&self) -> Result<Vec<CallType>, VerifyError> {
+        let arguments = self.function.list(self.instruction.operands[1]);
+        let arguments = arguments.ok_or_else(|| self.error("no argument list"))?;
+        let mut types = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let call_type = FunctionVerifier::call_type(self.verifier.layouts, self.operand_type(*argument)?);
+            let rule = "an argument is a scalar or vector other than b1, or an aggregate";
+            types.push(call_type.ok_or_else(|| self.error(rule))?);
+        }
+        Ok(types)
+    }
+
+    /// A `call_c` or `call_c_variadic`: a callee C gave, values C takes, and after a variadic function's own parameters
+    /// what C promotes to.
+    fn call_c_verify(&self) -> Result<(), VerifyError> {
+        if self.operand_class(self.instruction.operands[0])? != Class::Pointer {
+            return self.fail("the callee is a c_fn value, a ptr");
+        }
+        let result = self.instruction.type_word;
+        if !result.is_void() && !self.verifier.is_passable_to_c(result) {
+            return self.fail("a C call returns void, a scalar other than b1, a vector of numbers or an aggregate");
+        }
+        let Some(call) = self.function.c_call(self.instruction) else { return self.fail("no argument list") };
+        let own_count = call.fixed.map_or(call.arguments.len(), |fixed| fixed as usize);
+        if own_count > call.arguments.len() {
+            return self.fail("a variadic C call passes an argument for each fixed parameter");
+        }
+        for (position, argument) in call.arguments.iter().enumerate() {
+            let argument_type = self.operand_type(*argument)?;
+            if !self.verifier.is_passable_to_c(argument_type) {
+                return self.fail("a C argument is a scalar other than b1, a vector of numbers or an aggregate");
+            }
+            let is_variadic = position >= own_count;
+            if is_variadic && argument_type.as_class().is_some_and(is_c_promoted) {
+                return self.fail("an argument after a variadic C function's own is promoted as C promotes, R-303");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether an atomic row takes the class, R-202.
+fn is_atomic(class: Class) -> bool {
+    class.is_integer() || class == Class::Pointer
+}
+
+/// Whether a field may state its own alignment: it has none, or one its offset keeps and its layout covers.
+fn is_own_align(field: &Field, layout_align: u32) -> bool {
+    if field.align == 0 {
+        return true;
+    }
+    field.align.is_power_of_two() && field.offset.is_multiple_of(field.align.into()) && field.align <= layout_align
+}
+
+/// Whether C promotes an argument of `class` after a variadic function's own. It leaves `_Float16` as it is.
+fn is_c_promoted(class: Class) -> bool {
+    class == Class::F32 || (class.bits() < 32 && class != Class::F16)
 }
 
 // ------------------------------------------------------------------------------------------------------------- hash
