@@ -1,0 +1,261 @@
+# raylib as `nya` ships it, R-403, R-404: what `cargo xtask archives` builds libraylib.a from.
+name = "raylib"
+version = "6.2"
+upstream = "https://github.com/raysan5/raylib.git"
+commit = "02566453880e06bec97f5b8160fa6fe1e98397ca"
+licence = "Zlib"
+# Upstream's directory, whole and unchanged, GLFW in it: git's hashes at the commit, which the build compares.
+trees = { src = "f120d4b8c80d837089b1c9cc36917dd6a6418c94", LICENSE = "bc6f4b8519d759f7d8d64311ffeeb0423cf127a8" }
+
+# What upstream's `make` generates for Wayland, checked in: `wayland-scanner` 1.26.0 over each protocol of
+# `src/external/glfw/deps/wayland/`. `LICENSE.txt` beside them holds the notices those files carry.
+generated = """
+wayland-scanner client-header <protocol>.xml generated/linux/wayland/<protocol>-client-protocol.h
+wayland-scanner private-code <protocol>.xml generated/linux/wayland/<protocol>-client-protocol-code.h
+"""
+# `headers/X11/extensions/Xinerama.h` is libXinerama 1.1.6's, whose types GLFW reads; the library is opened at run time.
+
+[[options]]
+name = "_GLFW_WAYLAND"
+value = "defined"
+reason = "Upstream builds GLFW for X11 alone. With both, the program takes the one its desktop runs."
+
+[[options]]
+name = "wp_fractional_scale_manager_v1_interface"
+value = "_glfw_wp_fractional_scale_manager_v1_interface"
+reason = "GLFW renames every interface of Wayland but this one, which SDL defines too, so no program could link both."
+
+[[options]]
+name = "SUPPORT_FILEFORMAT_*"
+value = "1"
+reason = "Upstream leaves 13 of its readers off to keep the library small. The link drops what no call reaches, R-403."
+
+[[options]]
+name = "SUPPORT_CLIPBOARD_IMAGE"
+value = "0, on Linux"
+reason = "Images of the clipboard are the one place that calls libX11 itself, which R-011 does not let an archive import."
+
+# The notice of every part compiled in, written beside a binary, R-404. `lines` are the first and last of a notice that
+# stands inside a source file.
+[[licences]]
+part = "raylib, with raymath, rlgl, rcamera, rgestures, rltexgpu and rprand"
+licence = "Zlib"
+file = "LICENSE"
+
+[[licences]]
+part = "GLFW"
+licence = "Zlib"
+file = "src/external/glfw/LICENSE.md"
+
+[[licences]]
+part = "SDL_GameControllerDB, in GLFW"
+licence = "Zlib"
+file = "src/external/glfw/src/mappings.h"
+lines = [41, 59]
+
+[[licences]]
+part = "Wayland's protocols"
+licence = "MIT"
+file = "generated/linux/wayland/LICENSE.txt"
+
+[[licences]]
+part = "khrplatform.h, in glad"
+licence = "MIT"
+file = "src/external/glad.h"
+lines = [2043, 2062]
+
+[[licences]]
+part = "miniaudio"
+licence = "Unlicense OR MIT-0"
+taken = "MIT-0"
+file = "src/external/miniaudio.h"
+lines = [95848, 95863]
+
+[[licences]]
+part = "dr_wav"
+licence = "Unlicense OR MIT-0"
+taken = "MIT-0"
+file = "src/external/dr_wav.h"
+lines = [9089, 9104]
+
+[[licences]]
+part = "dr_mp3"
+licence = "Unlicense OR MIT-0"
+taken = "MIT-0"
+file = "src/external/dr_mp3.h"
+lines = [5389, 5404]
+
+[[licences]]
+part = "dr_flac"
+licence = "Unlicense OR MIT-0"
+taken = "MIT-0"
+file = "src/external/dr_flac.h"
+lines = [12682, 12697]
+
+[[licences]]
+part = "stb_vorbis"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/stb_vorbis.c"
+lines = [5549, 5564]
+
+[[licences]]
+part = "stb_image"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/stb_image.h"
+lines = [7953, 7968]
+
+[[licences]]
+part = "stb_image_write"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/stb_image_write.h"
+lines = [1689, 1704]
+
+[[licences]]
+part = "stb_image_resize2"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/stb_image_resize2.h"
+lines = [10644, 10659]
+
+[[licences]]
+part = "stb_perlin"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/stb_perlin.h"
+lines = [393, 408]
+
+[[licences]]
+part = "stb_rect_pack"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/stb_rect_pack.h"
+lines = [588, 603]
+
+[[licences]]
+part = "stb_truetype"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/stb_truetype.h"
+lines = [5044, 5059]
+
+[[licences]]
+part = "sdefl"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/sdefl.h"
+lines = [74, 89]
+
+[[licences]]
+part = "sinfl"
+licence = "MIT OR Unlicense"
+taken = "MIT"
+file = "src/external/sinfl.h"
+lines = [75, 90]
+
+[[licences]]
+part = "qoi and qoa, whose files name the licence alone"
+licence = "MIT"
+file = "licences/qoi_qoa.txt"
+
+[[licences]]
+part = "qoaplay"
+licence = "MIT"
+file = "src/external/qoaplay.c"
+lines = [9, 29]
+
+[[licences]]
+part = "pep"
+licence = "CC0-1.0"
+file = "src/external/pep.h"
+lines = [3, 14]
+
+[[licences]]
+part = "jar_xm, with libxm"
+licence = "WTFPL"
+file = "src/external/jar_xm.h"
+lines = [3, 12]
+
+[[licences]]
+part = "jar_mod, with HxCMOD"
+licence = "WTFPL"
+file = "src/external/jar_mod.h"
+lines = [45, 53]
+
+[[licences]]
+part = "cgltf"
+licence = "MIT"
+file = "src/external/cgltf.h"
+lines = [7219, 7239]
+
+[[licences]]
+part = "jsmn, in cgltf"
+licence = "MIT"
+file = "src/external/cgltf.h"
+lines = [6881, 6899]
+
+[[licences]]
+part = "cgltf_write"
+licence = "MIT"
+file = "src/external/cgltf_write.h"
+lines = [1544, 1564]
+
+[[licences]]
+part = "tinyobj_loader_c"
+licence = "MIT"
+file = "src/external/tinyobj_loader_c.h"
+lines = [2, 22]
+
+[[licences]]
+part = "vox_loader"
+licence = "MIT"
+file = "src/external/vox_loader.h"
+lines = [2, 22]
+
+[[licences]]
+part = "m3d"
+licence = "MIT"
+file = "src/external/m3d.h"
+lines = [5, 25]
+
+[[licences]]
+part = "par_shapes"
+licence = "MIT"
+file = "src/external/par_shapes.h"
+lines = [2135, 2155]
+
+[targets.x86_64-linux-glibc]
+triple = "x86_64-unknown-linux-gnu"
+# The archives and then the system's libraries the link takes after this one, in order.
+archives = []
+system = ["m", "dl", "pthread"]
+flags = ["-fno-strict-aliasing"]
+defines = [
+    "PLATFORM_DESKTOP_GLFW",
+    "GRAPHICS_API_OPENGL_33",
+    "_GLFW_X11",
+    "_GLFW_WAYLAND",
+    "_GNU_SOURCE",
+    "wp_fractional_scale_manager_v1_interface=_glfw_wp_fractional_scale_manager_v1_interface",
+    "SUPPORT_CLIPBOARD_IMAGE=0",
+    "SUPPORT_FILEFORMAT_ASTC=1",
+    "SUPPORT_FILEFORMAT_BDF=1",
+    "SUPPORT_FILEFORMAT_FLAC=1",
+    "SUPPORT_FILEFORMAT_HDR=1",
+    "SUPPORT_FILEFORMAT_JPG=1",
+    "SUPPORT_FILEFORMAT_KTX=1",
+    "SUPPORT_FILEFORMAT_PEP=1",
+    "SUPPORT_FILEFORMAT_PIC=1",
+    "SUPPORT_FILEFORMAT_PKM=1",
+    "SUPPORT_FILEFORMAT_PNM=1",
+    "SUPPORT_FILEFORMAT_PSD=1",
+    "SUPPORT_FILEFORMAT_PVR=1",
+    "SUPPORT_FILEFORMAT_TGA=1",
+]
+includes = ["src", "src/external/glfw/include", "generated/linux/wayland", "headers"]
+# Under the prefix NYA_ARCHIVE_HEADERS names.
+system_includes = ["include"]
+fallback_includes = []
+sources = ["src/*.c"]

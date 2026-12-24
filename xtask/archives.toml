@@ -1,6 +1,7 @@
 # The xxh3-128 of every shipped archive per target, R-404, written by `cargo xtask archives --save`.
 
 [x86_64-linux-glibc]
+raylib = "638719c325cbaadbd0a6aef818a74d15"
 sdl = "c7d28920706871fdff642b1a75d9ca78"
 sqlite = "db5a6d08170937054944c1d9bfd18948"
 tomcrypt = "52e9acbc39d69a3e16cb05c7e99fde1a"
