@@ -864,9 +864,8 @@ fn loaded_check(
             let is_template = !signature.parameters.is_empty();
             // The constant's own file reports that it has no value, or the program waits for a later phase, and what
             // reads it says nothing.
-            let has_values = !is_defined
-                || is_template
-                || database.body_constants_have_values(&database.body_check(declaration));
+            let has_values =
+                !is_defined || is_template || database.body_constants_have_values(&database.body_check(declaration));
             let is_said = has_values || reported || database.phase_awaited().is_some();
             assert!(is_said, "a function reads a constant without a value and nothing says so");
             // Nothing names a function within a `const _`, and a body in error says what of its constants is. A chain
