@@ -470,7 +470,7 @@ impl<'checker> BodyChecker<'checker> {
             (Some((declaration, _)), 1) => {
                 let form = Span::new(FileId(0), self.view.span(type_node).end, self.view.span(value).start);
                 self.seen_at(node).uses(form, Target::Declaration(declaration));
-                self.operator_call(declaration, vec![checked], self.view.start_after(type_node))
+                self.operator_call(declaration, vec![checked], form, self.view.start_after(type_node))
             }
             (None, _) if lost || found.mistaken => self.error_expression(),
             // `noreturn` is every type's, so the target alone chooses, R-282's.
@@ -855,7 +855,7 @@ impl<'checker> BodyChecker<'checker> {
         match (found.first, found.count) {
             (Some((declaration, _)), 1) => {
                 self.seen_at(operator).uses(span, Target::Declaration(declaration));
-                self.operator_call(declaration, vec![left, right], self.view.start(operator))
+                self.operator_call(declaration, vec![left, right], span, self.view.start(operator))
             }
             (None, _) if lost || found.mistaken => self.error_expression(),
             // An operand of `noreturn` leaves the choice to the other, R-282's.

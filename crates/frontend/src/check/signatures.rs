@@ -1066,13 +1066,7 @@ impl SignatureReader<'_> {
                 &head.requirements,
                 &arguments,
             ) {
-                let message = format!("`{name}` {}", missed.message);
-                let error =
-                    Diagnostic::error(Code::ArgumentsInvalid, message).with_primary(self.view.span(node), "here");
-                self.diagnostics.push(match missed.help {
-                    Some(help) => error.with_help(help),
-                    None => error,
-                });
+                self.diagnostics.push(missed.error(&format!("`{name}`"), self.view.span(node), "here"));
                 return Type::ERROR;
             }
             let written = self.sized(Type::declared(self.db, declaration, &arguments), node);

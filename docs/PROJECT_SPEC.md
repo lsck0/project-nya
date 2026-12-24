@@ -8910,7 +8910,16 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   else; where a `,` stands in them they are a tuple, whose `name: T` is an element. The core text puts the test in
   parentheses where a template places it, `switch (T: Shape) {`, so it reads back. The parser refuses the bare `or` of
   a clause itself, with parentheses around its entry as the `suggested` edit: a clause on a scope line, a forward
-  declaration or run time values is refused as one on a type is, before any phase that reads it.
+  declaration or run time values is refused as one on a type is, before any phase that reads it. Parentheses around one
+  test alone change nothing on a function: `(T: A)` grants the body the shape as `T: A` does, and its failure names the
+  missing part. `(T: A and T: B)` is one entry that the clause evaluates, no test at its top, so it grants nothing;
+  `T: A and T: B` and `T: A + B` grant both.
+- 2026-12-24, a clause that reads no compile time parameter, decided by the agent under the principles of R-240 and
+  R-082. Its entries over constants have one answer. For a function it is asked at each use, a call, an operator and
+  the name as a value, and among overloads a function whose clause fails is no candidate. A type without parameters is
+  its own one instance, so its declaration has the error, at the entry, once and whether or not the program names it;
+  asking at each use would ask within the signatures that the entry itself reads. An entry whose value only run time
+  has, as one that calls a C function, is reported as P5's and not as false.
 - 2026-12-24, a form where the parser reads operands alone, decided by the agent under the principles of R-268 and
   R-240, extending the entry on a form in a `requires` clause: what a use expands to stands in parentheses as the bound
   of a `limit` too, as the type of a declaration, a field or a parameter, as a function's result and as the type of a

@@ -6,9 +6,10 @@
 //!    an `or` or a `not` among them.
 //! 2. An evaluated entry is a constant without a name that the declaration holds, of type `b8`, one for each instance,
 //!    so it has the checking, the evaluation and the budget every constant has, R-070, R-080. `entry_body` checks it.
-//! 3. `clause_diagnostics` checks each evaluated entry once where it is written, with no argument known.
-//! 4. `requirement_missed` asks where a call or a type names an instance, `entry_failure` for the value of an evaluated
-//!    entry.
+//! 3. `clause_diagnostics` checks each evaluated entry once where it is written, with no argument known, and gives the
+//!    error of a type without compile time parameters whose entry does not hold, `type_clause_error`.
+//! 4. `requirement_missed` asks where a use of a function or a type names an instance, `entry_failure` for the value of
+//!    an evaluated entry.
 
 use std::sync::Arc;
 
@@ -20,7 +21,7 @@ use super::{
     scope_name, type_name,
 };
 use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_intern, name_text};
-use crate::diagnostic::{Code, Diagnostic};
+use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::expand;
 use crate::interpret::{Cause, Failure};
 use crate::lang::{self, Primitive, Scalar};
@@ -69,6 +70,18 @@ pub(super) const SELF_PARAMETER: u32 = 0;
 pub(super) struct Missed {
     pub message: String,
     pub help: Option<String>,
+}
+
+impl Missed {
+    /// The error at `span` for `named`, a function, an operator or a type.
+    pub fn error(self, named: &str, span: Span, label: &str) -> Diagnostic {
+        let message = format!("{named} {}", self.message);
+        let error = Diagnostic::error(Code::ArgumentsInvalid, message).with_primary(span, label);
+        match self.help {
+            Some(help) => error.with_help(help),
+            None => error,
+        }
+    }
 }
 
 /// The first of the requirements the arguments do not meet, as the file that names the instance and the clause's own
@@ -159,6 +172,8 @@ pub(super) fn requirements_read(
     let mut requirements = Vec::new();
     for (ordinal, entry) in clause_entries(view, requires).iter().enumerate() {
         let text = entry_text(db, view, entry);
+        let lone = lone_membership(db, view, entry, parameters).map(|test| [test]);
+        let entry = lone.as_ref().map_or(entry.as_slice(), |test| test.as_slice());
         if let Some((subject, rules)) = parameter_rules_read(db, scope, view, entry, diagnostics) {
             // A clause over a value, `value != 0`.
             let subject = subject_read(db, view, subject, parameters).unwrap_or_else(|| harness::not_supported("P5"));
@@ -174,6 +189,24 @@ pub(super) fn requirements_read(
         requirements.push(Requirement { asks, text });
     }
     requirements
+}
+
+/// The test of a function's entry `(T: Shape)` over one of its parameters, which parentheses leave the entry it is
+/// without them, R-084. A type evaluates such an entry, since a rule over a shape of its parameter waits for P5.
+fn lone_membership(
+    db: Db<'_>,
+    view: &View<'_>,
+    entry: &[NodeIndex],
+    parameters: &[CompileTimeParameter],
+) -> Option<NodeIndex> {
+    let [mut node] = *entry else { return None };
+    while view.kind(node) == NodeKind::Paren {
+        node = view.slot(node, 0)?;
+    }
+    if view.kind(node) != NodeKind::Named || view.kind(clause_holder(view)?) != NodeKind::Function {
+        return None;
+    }
+    subject_read(db, view, view.slot(node, 0)?, parameters).map(|_| node)
 }
 
 /// The type parameter an entry is about, or a type attached to one, `V.Lane`; `None` for anything else.
@@ -477,7 +510,29 @@ pub(crate) fn clause_diagnostics(db: Db<'_>, signature: &Signature) -> Vec<Diagn
             }
         }
     }
+    diagnostics.extend(type_clause_error(db, signature));
     diagnostics
+}
+
+/// The error of the first entry that does not hold on a type without compile time parameters, at the entry: the type is
+/// its own one instance, so its declaration is where the clause is checked, R-240. Asked beside the signatures, never
+/// within one, since an entry may ask for the attachments of the type itself.
+fn type_clause_error(db: Db<'_>, signature: &Signature) -> Option<Diagnostic> {
+    if !signature.parameters.is_empty() || signature.function().is_some() {
+        return None;
+    }
+    signature.requirements.iter().find_map(|requirement| {
+        let Asks::Evaluated(constant) = requirement.asks else { return None };
+        let holder = constant.owner(db)?;
+        let files = [holder.file(db); 2];
+        let missed = requirement_missed(db, files, std::slice::from_ref(requirement), &[])?;
+        let syntax = queries::declaration_syntax(db, holder)?;
+        let view = View::new(&syntax);
+        let entries = clause_entries(&view, clause_node(&view)?);
+        let entry = entries.get(constant.ordinal(db) as usize)?;
+        let span = Span { end: view.span(*entry.last()?).end, ..view.span(*entry.first()?) };
+        Some(missed.error(&format!("`{}`", declaration_name(db, holder)), span, "required here"))
+    })
 }
 
 /// Why an evaluated entry does not hold for the arguments; `None` for one that does, for arguments in error or not
@@ -516,9 +571,8 @@ fn failure_text(db: Db<'_>, failure: &Failure) -> Option<String> {
         Cause::Broken(broken) => return broken_text(db, broken),
         Cause::Trap(kind) => format!("it traps with `{}`", kind.name()),
         Cause::Exceeded(_) => "it passes what one evaluation may take".to_owned(),
-        Cause::Unreachable(function) => {
-            format!("`{}` cannot run at compile time", declaration_name(db, function.declaration(db)))
-        }
+        // Only run time gives its value, so it is checked there, R-240.
+        Cause::Unreachable(_) => harness::not_supported("P5"),
         Cause::NeedsItself => "it needs itself".to_owned(),
         Cause::Awaits(phase) => harness::not_supported(phase),
         Cause::Dangling(_) | Cause::Writable(_) | Cause::Unevaluated(_) => {

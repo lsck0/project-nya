@@ -102,7 +102,7 @@ impl BodyChecker<'_> {
             && only.signature.parameters.is_empty()
             && let Some(function) = only.signature.function()
         {
-            return self.function_address_push(Instance::of(self.db, only.declaration), function);
+            return self.function_value_push(Instance::of(self.db, only.declaration), function, node);
         }
         let Some(wanted) = wanted else {
             return match candidates.as_slice() {
@@ -147,7 +147,7 @@ impl BodyChecker<'_> {
         let known = Instance::new(self.db, declaration, captured);
         if captures_nothing {
             let Some(function) = instance_function(self.db, known) else { return self.error_expression() };
-            return self.function_address_push(known, &function);
+            return self.function_value_push(known, &function, literal);
         }
         let environment = self.known_function_pass(FoldRef::syntax(literal), Type::known_function(self.db, known));
         let environment = self.place_push(Place::Value(environment), Type::known_function(self.db, known));
@@ -208,7 +208,7 @@ impl BodyChecker<'_> {
         self.function_name_seen(node, meant);
         if let [chosen] = matching.as_slice() {
             let Some(function) = instance_function(self.db, *chosen) else { return self.error_expression() };
-            return self.function_address_push(*chosen, &function);
+            return self.function_value_push(*chosen, &function, node);
         }
         if matching.is_empty() && is_generic_matching {
             return self.generic_function_value_report(node);
@@ -282,6 +282,14 @@ impl BodyChecker<'_> {
             .with_help("state the type, `let chosen: fn(value: u32) -> u32 = ...`".to_owned());
         self.body.diagnostics.push(error);
         self.error_expression()
+    }
+
+    /// The value of the function that `node` names or writes, whose clause no call through the value asks for.
+    fn function_value_push(&mut self, instance: Instance, function: &FunctionSignature, node: NodeIndex) -> u32 {
+        if !self.clause_check(instance, self.view.span(node)) {
+            return self.error_expression();
+        }
+        self.function_address_push(instance, function)
     }
 
     fn function_address_push(&mut self, instance: Instance, function: &FunctionSignature) -> u32 {
@@ -474,6 +482,13 @@ impl BodyChecker<'_> {
     /// the one a parameter passed on has, and no bytes for a function that captures nothing.
     pub(super) fn known_function_pass(&mut self, argument: FoldRef, passed: Type) -> u32 {
         let node = self.node_named(argument);
+        // A parameter passed on had its clause asked where it was given.
+        if let Some(known) = passed.as_known_function(self.db)
+            && node.is_none_or(|node| self.local_find(node).is_none())
+            && !self.clause_check(known, self.fold_span(argument))
+        {
+            return self.error_expression();
+        }
         if let Some(literal) = node.filter(|&node| self.view.kind(node) == NodeKind::Function) {
             if let Some(known) = passed.as_known_function(self.db)
                 && self.has_captures(literal)

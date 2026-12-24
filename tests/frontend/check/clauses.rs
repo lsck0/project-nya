@@ -621,6 +621,133 @@ fn a_membership_test_that_names_no_shape_is_one_error_in_its_clause() {
     }
 }
 
+/// A function without compile time parameters has one answer for its clause, which every use of it asks for, R-240.
+#[test]
+fn a_clause_that_is_false_without_parameters_is_an_error_at_each_use() {
+    let errors = |clause: &str, statement: &str| {
+        let locals = "    let rock: Rock = .{ mass = 1 };\n    let gem: Gem = .{ mass = 1 };\n";
+        let main = format!("const main := fn() {{\n{locals}    {statement}\n}};\n");
+        scope_check(&format!(
+            "const Weighted := struct {{}};
+const Weighted.weight: fn(item: *Self) -> u32;
+const Rock := struct {{ mass: u32; }};
+const Rock.weight := fn(rock: *Rock) -> u32 {{ return rock.mass; }};
+const Label := struct {{ name: u32; }};
+const Gem := struct {{ mass: u32; }};
+const LIMIT: u32 = 3;
+const taken := fn(item: u32) -> u32 requires {clause} {{ return item; }};
+const either := fn(item: u32) -> u32 requires {clause} {{ return item; }};
+const either := fn(item: b8) -> u32 {{ return 1; }};
+const Gem.cut := fn(gem: *Gem) -> u32 requires {clause} {{ return gem.mass; }};
+const Gem.(_) := fn(mass: u32) -> Gem requires {clause} {{ return .{{ mass = mass }}; }};
+const applied := fn($step: fn(item: u32) -> u32) -> u32 {{ return step(1); }};
+{main}"
+        ))
+    };
+    let uses = [
+        ("let found := taken(1);", "`taken`"),
+        ("let found := either(LIMIT);", "`either`"),
+        ("let found := gem.cut();", "`Gem.cut`"),
+        ("let found := Gem.(LIMIT);", "this operator"),
+        ("let step := taken;", "`taken`"),
+        ("let step: fn(item: u32) -> u32 = either;", "`either`"),
+        ("let found := applied(taken);", "`taken`"),
+    ];
+    for clause in ["not Rock: Weighted", "(Label: Weighted)", "1 > 2", "LIMIT > 1 and LIMIT > 3"] {
+        let failing = clause.rsplit(" and ").next().unwrap_or_default();
+        for (statement, named) in uses {
+            let found = errors(clause, statement);
+            assert_eq!(found, [format!("{named} requires `{failing}`, which is false here")], "{clause}: {statement}");
+        }
+    }
+    for literal in ["let step := {};", "let found := applied({});"] {
+        let written = "fn(item: u32) -> u32 requires 1 > 2 { return item; }";
+        let found = errors("2 > 1", &literal.replace("{}", written));
+        assert_eq!(found, ["this function requires `1 > 2`, which is false here"], "{literal}");
+    }
+    for clause in ["not Label: Weighted", "(Rock: Weighted)", "2 > 1", "LIMIT > 1 and LIMIT > 2"] {
+        for (statement, _) in uses {
+            assert_eq!(errors(clause, statement), Vec::<String>::new(), "{clause}: {statement}");
+        }
+    }
+}
+
+/// A type without compile time parameters is its own one instance, so its declaration has the error, once and whether or
+/// not the program names it.
+#[test]
+fn a_clause_that_is_false_on_a_type_without_parameters_is_one_error_at_its_entry() {
+    let shapes = "const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+const Rock := struct { mass: u32; };
+const Rock.weight := fn(rock: *Rock) -> u32 { return rock.mass; };
+const Label := struct { name: u32; };
+";
+    let uses = "const kept := fn(held: *Held) -> u32 { return 1; };
+const main := fn() {
+    let held: Held = .{ size = 1 };
+    let size := kept(&held);
+};
+";
+    for value in ["struct { size: u32; }", "union { size: u32; other: u8; }"] {
+        for (clause, failing) in [
+            ("not Rock: Weighted", "not Rock: Weighted"),
+            ("(Label: Weighted)", "(Label: Weighted)"),
+            ("1 < 2 and 1 > 2", "1 > 2"),
+        ] {
+            let declared = format!("{shapes}const Held := {value} requires {clause};\n");
+            let wanted = [format!("`Held` requires `{failing}`, which is false here")];
+            assert_eq!(scope_check(&declared), wanted, "{value}: {clause}");
+            if value.starts_with("struct") {
+                assert_eq!(scope_check(&format!("{declared}{uses}")), wanted, "{value}: {clause}");
+            }
+        }
+        for clause in ["not Label: Weighted", "(Rock: Weighted)", "1 < 2"] {
+            let declared = format!("{shapes}const Held := {value} requires {clause};\n");
+            assert_eq!(scope_check(&declared), Vec::<String>::new(), "{value}: {clause}");
+        }
+    }
+}
+
+/// What only run time knows is no error of the check and never passes in silence.
+#[test]
+fn a_clause_over_run_time_values_without_parameters_waits() {
+    let uses = [
+        "const taken := fn(item: u32) -> u32 requires item > 0 { return item; };
+const main := fn() { let found := taken(1); };",
+        "@c_import(.{ symbol = \"rand\" }) const rand: fn() -> s32;
+const taken := fn(item: u32) -> u32 requires rand() > 0 { return item; };
+const main := fn() { let found := taken(1); };",
+        "@c_import(.{ symbol = \"rand\" }) const rand: fn() -> s32;
+const Held := struct { size: u32; } requires rand() > 0;
+const main := fn() {};",
+        "const Held := struct { size: u32; } requires size > 0;
+const main := fn() {};",
+    ];
+    for source in uses {
+        let source = format!("scope main;\n\n{source}\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (2, 0), "{source}: {diagnostics:?}");
+    }
+}
+
+/// Parentheses around one test change nothing: it names the missing part and grants the shape.
+#[test]
+fn a_membership_test_alone_in_parentheses_reads_as_one_without_them() {
+    let found = |clause: &str| {
+        scope_check(&format!(
+            "const Weighted := struct {{}};
+const Weighted.weight: fn(item: *Self) -> u32;
+const taken := fn(item: $T) requires {clause} {{}};
+const main := fn() {{ taken(true); }};
+"
+        ))
+    };
+    for clause in ["T: Weighted", "(T: Weighted)", "((T: Weighted))"] {
+        let wanted = format!("`taken` requires `{clause}`; `b8` does not meet `Weighted`: missing `weight`");
+        assert_eq!(found(clause), [wanted]);
+    }
+}
+
 /// One instance answers every file that names it, so a type that meets a shape for some of them alone has no answer
 /// yet, and none that is wrong for the others.
 #[test]

@@ -1017,22 +1017,11 @@ impl BodyChecker<'_> {
                     }
                 }
                 Misfit::Requirement(missed) => {
-                    let named = match queries::declaration_name(self.db, candidate.declaration) {
-                        "" => "this operator".to_owned(),
-                        named => format!("`{named}`"),
-                    };
-                    (Code::ArgumentsInvalid, format!("{named} {}", missed.message), span)
+                    self.requirement_report(candidate.declaration, missed.clone(), span);
+                    return;
                 }
             };
-            let error = Diagnostic::error(code, message).with_primary(at, "called here");
-            let help = match misfit {
-                Misfit::Requirement(missed) => missed.help.clone(),
-                Misfit::Count | Misfit::Argument(_) => None,
-            };
-            self.body.diagnostics.push(match help {
-                Some(help) => error.with_help(help),
-                None => error,
-            });
+            self.error(code, message, at, "called here");
             return;
         }
         let given: Vec<String> =
@@ -1166,6 +1155,35 @@ impl BodyChecker<'_> {
         called
     }
 
+    /// Reports at `span` what the clause of a function or an operator asks and its use does not meet.
+    fn requirement_report(&mut self, declaration: Declaration, missed: Missed, span: Span) {
+        let named = match declaration_name(self.db, declaration) {
+            "" => "this operator".to_owned(),
+            queries::LITERAL_NAME => "this function".to_owned(),
+            named => format!("`{named}`"),
+        };
+        self.body.diagnostics.push(missed.error(&named, span, "called here"));
+    }
+
+    /// What the clause of a function asks and its instance does not meet, for a use that no choice among candidates
+    /// asked, R-240.
+    fn clause_missed(&self, instance: Instance) -> Option<Missed> {
+        let declaration = instance.declaration(self.db);
+        let signature = queries::declaration_signature(self.db, declaration);
+        let files = [self.scope.file, declaration.file(self.db)];
+        requirement_missed(self.db, files, &signature.requirements, instance.arguments(self.db))
+    }
+
+    /// Whether the instance meets the function's clause, with the error at `span` where it does not.
+    pub(super) fn clause_check(&mut self, instance: Instance, span: Span) -> bool {
+        let missed = self.clause_missed(instance);
+        let is_met = missed.is_none();
+        if let Some(missed) = missed {
+            self.requirement_report(instance.declaration(self.db), missed, span);
+        }
+        is_met
+    }
+
     /// A call of the one function its callee names, each argument checked into its parameter's type.
     fn function_call(
         &mut self,
@@ -1210,7 +1228,11 @@ impl BodyChecker<'_> {
             }
             checked.push(value);
         }
-        self.call_push(Instance::of(self.db, declaration), function, checked, site.trap)
+        let instance = Instance::of(self.db, declaration);
+        if !self.clause_check(instance, site.span) {
+            return self.error_expression();
+        }
+        self.call_push(instance, function, checked, site.trap)
     }
 
     /// The mismatch an argument was reported with, past the first `reported` diagnostics: the one at the argument
@@ -1472,10 +1494,23 @@ impl BodyChecker<'_> {
             }
             return self.error_expression();
         }
-        let mut fitting = signatures
+        let mut fitting: Vec<&(Declaration, FunctionSignature)> = signatures
             .iter()
-            .filter(|(_, function)| self.values_pass(function, &values, arguments) == Some(Passing::Exact));
-        let (chosen, more) = (fitting.next(), fitting.count());
+            .filter(|(_, function)| self.values_pass(function, &values, arguments) == Some(Passing::Exact))
+            .collect();
+        // One whose clause fails is no candidate, R-186, and the error where no other takes the arguments.
+        let mut refused = None;
+        fitting.retain(|(declaration, _)| {
+            let missed = self.clause_missed(Instance::of(self.db, *declaration));
+            let is_met = missed.is_none();
+            refused = refused.take().or(missed.map(|missed| (*declaration, missed)));
+            is_met
+        });
+        if let Some((declaration, missed)) = refused.filter(|_| fitting.is_empty()) {
+            self.requirement_report(declaration, missed, self.callee_span(callee));
+            return self.error_expression();
+        }
+        let (chosen, more) = (fitting.first().copied(), fitting.len().saturating_sub(1));
         match (chosen, more) {
             (Some((declaration, function)), 0) => {
                 self.seen_at(callee).uses(self.callee_span(callee), Target::Declaration(*declaration));
@@ -1592,9 +1627,12 @@ impl BodyChecker<'_> {
         callee
     }
 
-    /// The call of an operator or conversion declaration over its checked operands.
-    pub(super) fn operator_call(&mut self, declaration: Declaration, operands: Vec<u32>, site: u32) -> u32 {
+    /// The call of an operator or conversion declaration, written at `span`, over its checked operands.
+    pub(super) fn operator_call(&mut self, declaration: Declaration, operands: Vec<u32>, span: Span, site: u32) -> u32 {
         let instance = Instance::of(self.db, declaration);
+        if !self.clause_check(instance, span) {
+            return self.error_expression();
+        }
         match instance_function(self.db, instance) {
             Some(function) => self.call_push(instance, &function, operands, site),
             None => self.error_expression(),
