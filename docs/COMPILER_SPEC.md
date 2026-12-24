@@ -2533,7 +2533,8 @@ no crate. Line coverage is `-C instrument-coverage` read through `cargo xtask co
 the devenv's stable, listed in `devenv.nix`, so its profile format matches rustc's LLVM. The shader tests take
 `spirv-tools` and `spirv-cross` 1.4.363.0, `sdl3` 3.4.20, `vulkan-loader` and `vulkan-headers` 1.4.363.0, `mesa` 26.3.2
 for lavapipe and `vulkan-validation-layers` 1.4.363.0 from the devenv's nixpkgs, and the `shader` fuzz target reads its
-modules back with `naga`. Exact literal arithmetic, R-262, R-310, is own code, `crates/frontend/src/exact.rs`:
+modules back with `naga`. The tests start their programs through `prlimit` of the same nixpkgs' `util-linux` 2.42.4,
+which `NYA_PRLIMIT` names. Exact literal arithmetic, R-262, R-310, is own code, `crates/frontend/src/exact.rs`:
 schoolbook big integers up to 65,536 bits, rationals and correctly rounded `f32` and `f64` conversion, since the values
 are small, compile time only and their rounding rules nya's to state; `num-bigint` 0.4.8 and `num-rational` 0.4.2 are
 dev-dependencies only, the oracle of its property tests. `gix` fetches and runs the user's credential helpers; it has a

@@ -85,6 +85,7 @@ const VARIABLES_KEPT: &[&str] = &[
     "NYA_ARCHIVE_CLANG",
     "NYA_ARCHIVE_HEADERS",
     "NYA_C_LIBRARY_HEADERS",
+    "NYA_PRLIMIT",
     "NYA_SDL3",
     "NYA_VULKAN_DRIVER",
     "NYA_VULKAN_HEADERS",
@@ -1650,6 +1651,7 @@ mod tests {
             "NYA_C_LIBRARY_HEADERS",
             "NYA_FENCED",
             "NYA_FUZZ_TOOLCHAIN",
+            "NYA_PRLIMIT",
             "NYA_SDL3",
             "NYA_VULKAN_DRIVER",
             "NYA_VULKAN_HEADERS",
@@ -1945,7 +1947,12 @@ mod tests {
         let body = |body: &str| format!("#[test]\nfn {body}\n");
         let files = [
             ("a_fails", "a_first() { panic!(); }"),
-            ("b_dies", "b_second() { std::process::abort(); }"),
+            // By the one signal that leaves no core dump among the machine's.
+            (
+                "b_dies",
+                "b_second() { let id = std::process::id().to_string(); \
+                 std::process::Command::new(\"kill\").args([\"-KILL\", &id]).status().unwrap(); }",
+            ),
             ("c_leaves", "c_third() { std::process::exit(0); }"),
             ("d_fails", "d_fourth() { panic!(); }"),
             ("e_passes", "e_fifth() {}"),

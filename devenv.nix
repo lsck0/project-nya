@@ -130,6 +130,8 @@ in
     # shell's own, and the headers it reads, R-404.
     NYA_ARCHIVE_CLANG = "${lib.getBin llvmPackages.clang-unwrapped}/bin/clang";
     NYA_ARCHIVE_HEADERS = "${archiveHeaders}";
+    # What the tests start their programs through, so that one that crashes on purpose leaves no core dump.
+    NYA_PRLIMIT = "${lib.getBin pkgs.util-linux}/bin/prlimit";
     # Nix's linker wrapper keeps rustc's response file instead of expanding it into an oversized argument list.
     NIX_LD_USE_RESPONSE_FILE = "1";
   };
