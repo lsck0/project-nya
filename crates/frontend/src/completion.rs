@@ -941,12 +941,7 @@ fn signature_described(
     let start = database.declaration_start(function);
     let documentation =
         start.map_or(String::new(), |start| documentation_above(database, function.file(database), start));
-    Some(SignatureDescribed {
-        name: name.to_owned(),
-        parameters,
-        result: written_of(signature.result),
-        documentation,
-    })
+    Some(SignatureDescribed { name: name.to_owned(), parameters, result: written_of(signature.result), documentation })
 }
 
 #[cfg(test)]

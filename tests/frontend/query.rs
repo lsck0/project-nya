@@ -271,6 +271,20 @@ fn a_parameter_of_a_function_type_has_a_type_and_is_no_local() {
     assert_eq!(declared.start, offset(source, ", size: u64", "size"), "the function's own parameter");
 }
 
+/// A generic function's name has the result type of the instance a call chooses, and where it is declared that of the
+/// declaration, its compile time parameter written by its name.
+#[test]
+fn the_name_of_a_generic_function_has_a_type_without_numbered_parameters() {
+    let source = "scope main;\n\nconst same := fn(value: $T) -> T {\n    return value;\n};\n\n\
+                  const twice := fn(count: u32) -> u32 {\n    return same(count);\n};\n";
+    let loaded = program(&[(MAIN, source)]);
+    let (database, main) = (&loaded.database, file(&loaded, MAIN));
+    let answer = |context| query::type_answer(database, main, offset(source, context, "same")).value;
+    let (called, declared) = (answer("same(count)"), answer("same := fn"));
+    assert_eq!((called["type"].as_str(), called["overload"].is_string()), (Some("u32"), true), "{called}");
+    assert_eq!(declared["type"], "$T", "{declared}");
+}
+
 /// A program of one main file and the scope `other` that checks clean.
 fn checked_program(main: &str, other: &str) -> Loaded {
     let loaded = program(&[(MAIN, main), ("/project/other.nl", other)]);
