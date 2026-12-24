@@ -66,6 +66,11 @@ name = "hot_reload_ir"
 path = "benches/hot_reload_ir.rs"
 harness = false
 
+[[bench]]
+name = "runtime_release"
+path = "benches/runtime_release.rs"
+harness = false
+
 [[test]]
 name = "backend"
 path = "tests/backend/main.rs"

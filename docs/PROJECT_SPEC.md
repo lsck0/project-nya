@@ -356,6 +356,9 @@ benches/                    harness = false benchmarks, one per pipeline stage a
   hot_reload_ir.rs          the simulated session under gungraun, the row's instruction-count gate, from P4
   watch_session.rs          the real nya watch session with an editor beside it, which hot_reload.rs and
                             tests/backend/hot.rs call
+  runtime_release.rs        benches/runtime_release of R-069: nya programs beside their C twins under callgrind, at
+                            `-O0` and `-O2`, printing one table each, reported without a budget
+  runtime_release/          one directory per pair, main.nl and main.c alike line by line, files/ with a second file
 examples/                   programs that exercise the language: one file, or a directory with build.nl from P5
   hello/main.nl             the first golden program, and main.expected its output
   first_light/              the P1a gate in core forms, rewritten with `if` and `for` for P1b: about 300 lines

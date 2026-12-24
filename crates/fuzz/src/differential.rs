@@ -4,9 +4,13 @@
 //! clang the C side is built with, held to the release `benches/budgets.toml [tools]` pins.
 
 use std::path::Path;
+#[cfg(feature = "backend")]
+use std::sync::Arc;
 
 #[cfg(feature = "backend")]
 use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
+#[cfg(feature = "backend")]
+use backend::ir::Module;
 #[cfg(feature = "backend")]
 use backend::lower::{function_hash, program_lower};
 #[cfg(feature = "backend")]
@@ -16,7 +20,7 @@ use frontend::loader::{self, Layout};
 #[cfg(feature = "backend")]
 use harness::NotSupported;
 #[cfg(feature = "backend")]
-use harness::jobs::SimulatedExecutor;
+use harness::jobs::{Executor, SimulatedExecutor};
 use harness::sim::{Platform, ProcessCommand};
 
 const BUDGETS_PATH: &str = "benches/budgets.toml";
@@ -71,12 +75,25 @@ fn object_write(platform: &Platform, path: &Path, object: &Object) -> Result<(),
 /// The objects of the program at `source_path`, one per LLVM module, or its errors in the short form of R-336.
 #[cfg(feature = "backend")]
 fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Object>, String> {
+    let executor = SimulatedExecutor::new(platform.seed);
+    let modules = modules_lower(platform, &executor, source_path)?;
+    let generated = modules_generate(&executor, modules, &CodegenOptions::host());
+    generated.into_iter().map(|result| result.map_err(|error| error.to_string())).collect()
+}
+
+/// The lowered modules of the program at `source_path`, one per file, checked and lowered on `executor`, or its errors
+/// in the short form of R-336.
+#[cfg(feature = "backend")]
+pub fn modules_lower(
+    platform: &Platform,
+    executor: &dyn Executor,
+    source_path: &Path,
+) -> Result<Vec<Arc<Module>>, String> {
     let current = platform.environment.current_directory();
     let current = current.map_err(|error| format!("the current directory cannot be read: {error}"))?;
-    let executor = SimulatedExecutor::new(platform.seed);
     let (project, root) = loader::project_root(platform.files.as_ref(), source_path, &current);
     let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
-    let mut loaded = loader::load(platform, &executor, layout, &root);
+    let mut loaded = loader::load(platform, executor, layout, &root);
     loaded.database.code_hasher_install(function_hash);
     let mut errors = String::new();
     let mut unsupported: Option<NotSupported> = None;
@@ -103,8 +120,7 @@ fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Objec
     if !modules.iter().any(|module| module.entry.is_some()) {
         return Err(format!("{} declares no `main := fn()`", root.display()));
     }
-    let generated = modules_generate(&executor, modules, &CodegenOptions::host());
-    generated.into_iter().map(|result| result.map_err(|error| error.to_string())).collect()
+    Ok(modules)
 }
 
 /// Evaluates the compile time constant `name` of the nya program at `source_path` on `platform` in the compile time
