@@ -3057,7 +3057,7 @@ mod tests {
     #[test]
     fn a_form_of_a_later_phase_runs_no_query_twice_for_one_input() {
         let core = OPERATORS_CORE.to_owned() + "\n#(1) pub const tagged := struct {};\n";
-        let waits = "\nconst waits := fn(value: $T) {\n    let (low, high) := value;\n};\n\nconst main := fn() {\n    waits(true);\n};\n";
+        let waits = "\nconst waits := fn(value: $T) {\n    asm(.x86_64) { \"nop\" }\n};\n\nconst main := fn() {\n    waits(true);\n};\n";
         let main = USER.to_owned() + waits;
         for (core, roots) in [(core.as_str(), &["/std/core.nl"][..]), (OPERATORS_CORE, &[])] {
             let ask = |database: &Database| {
@@ -3090,7 +3090,8 @@ mod tests {
         }
     }
 
-    const WAITS: &str = "\npub const waits := fn(value: u8) {\n    let (low, high) := value;\n};\n";
+    /// Inline assembly waits for P8, longer than the other forms a body can hold.
+    const WAITS: &str = "\npub const waits := fn(value: u8) {\n    asm(.x86_64) { \"nop\" }\n};\n";
 
     /// The checks of every file, with the form that stopped each.
     fn checks(database: &Database) -> Vec<(Vec<Diagnostic>, Option<NotSupported>)> {
@@ -3141,7 +3142,7 @@ mod tests {
             (
                 "/std/core.nl",
                 OPERATORS_CORE.to_owned() + WAITS,
-                OPERATORS_CORE.to_owned() + &WAITS.replace("(low, high)", "low"),
+                OPERATORS_CORE.to_owned() + &WAITS.replace("asm(.x86_64) { \"nop\" }", "let low := value;"),
             ),
             ("/std/core.nl", tagged, untagged),
             (OPERATORS, GROUPS.to_owned(), "scope operators;\n".to_owned()),
@@ -3178,7 +3179,7 @@ mod tests {
     fn the_phases_raised_do_not_grow_with_the_bodies_that_hold_one() {
         let raised = |functions: usize, asks: usize| {
             let declared =
-                |index| format!("\nconst waits_{index} := fn(value: $T) {{\n    let (low, high) := value;\n}};\n");
+                |index| format!("\nconst waits_{index} := fn(value: $T) {{\n    asm(.x86_64) {{ \"nop\" }}\n}};\n");
             let call = |index| format!("    waits_{index}(true);\n");
             let generics: String = (0..functions).map(declared).collect();
             let calls: String = (0..functions).map(call).collect();
