@@ -2,6 +2,10 @@
 //! runs and compares exactly, the cases of later phases are counted, PROJECT_SPEC, Decisions, 2026-12-22, the golden
 //! document. A run case spawns `NYA_BIN`, so this target is the full tier.
 
+#[path = "process.rs"]
+#[allow(dead_code, reason = "this target starts its processes itself, not through `cli::run`")]
+mod process;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -867,7 +871,7 @@ fn native_run(case: &Case, nya: &Path) -> Observed {
         directory: Some(directory.clone()),
         environment: vec![("NYA_STD".to_owned(), standard.display().to_string())],
     };
-    match RealProcesses::new().run(&command) {
+    match RealProcesses::new().run(&process::core_limited(&command)) {
         Ok(output) => {
             observed.exit = output.code.and_then(|code| u8::try_from(code).ok());
             events_read(&output.stdout, &directory.display().to_string(), &mut observed);

@@ -15,6 +15,9 @@ mod kept;
 mod model;
 mod oracle;
 mod port;
+#[path = "../process.rs"]
+#[allow(dead_code, reason = "this target starts its processes itself, not through `cli::run`")]
+mod process;
 mod reduce;
 mod session;
 mod shifts;

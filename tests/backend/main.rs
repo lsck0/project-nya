@@ -18,6 +18,8 @@ mod lines;
 mod link;
 mod lower;
 mod macro_native;
+#[path = "../process.rs"]
+mod process;
 mod trap_report;
 #[path = "../../benches/watch_session.rs"]
 mod watch_session;
@@ -61,7 +63,12 @@ pub fn module_run_with(module: Module, options: &CodegenOptions) -> ProcessOutpu
     let executable = executable_build(&platform, &name, &[object]);
     platform
         .processes
-        .run(&ProcessCommand { program: executable, arguments: Vec::new(), directory: None, environment: Vec::new() })
+        .run(&crate::process::core_limited(&ProcessCommand {
+            program: executable,
+            arguments: Vec::new(),
+            directory: None,
+            environment: Vec::new(),
+        }))
         .expect("the executable runs")
 }
 
@@ -115,7 +122,7 @@ pub fn arguments(words: &[&str]) -> Vec<String> {
 /// The real platform with its console captured.
 pub fn platform_real_captured() -> (Platform, Arc<SimulatedConsole>) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     (platform, console)
 }
 
@@ -271,6 +278,11 @@ pub fn executable_run(executable: &Path, stack_kib: Option<u32>) -> ProcessOutpu
     };
     Platform::real()
         .processes
-        .run(&ProcessCommand { program, arguments, directory: None, environment: Vec::new() })
+        .run(&crate::process::core_limited(&ProcessCommand {
+            program,
+            arguments,
+            directory: None,
+            environment: Vec::new(),
+        }))
         .expect("the executable runs")
 }

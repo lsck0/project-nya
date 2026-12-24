@@ -211,7 +211,7 @@ fn nya_run(source: &str) -> Vec<u8> {
         directory: None,
         environment: Vec::new(),
     };
-    let output = platform.processes.run(&command).expect("the probe executable runs");
+    let output = platform.processes.run(&crate::process::core_limited(&command)).expect("the probe executable runs");
     assert_eq!(output.code, Some(0), "the probe exits 0: {}", String::from_utf8_lossy(&output.stderr));
     output.stdout
 }

@@ -164,7 +164,7 @@ fn files_remove(files: &dyn FileSystem, directory: &Path) {
 /// the program's own code, R-337, so 0 once `main` returns.
 fn session_run(name: &str, source: &str, edited: Option<String>) -> SessionEnd {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let directory = Path::new(SESSIONS_DIRECTORY).join(name);
     files_remove(platform.files.as_ref(), &directory);
     let source_path = directory.join(MAIN_FILE);

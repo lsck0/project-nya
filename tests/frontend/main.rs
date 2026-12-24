@@ -21,6 +21,8 @@ mod loader;
 mod meta;
 mod outline;
 mod precedence;
+#[path = "../process.rs"]
+mod process;
 mod query;
 mod resolve;
 mod schedule;

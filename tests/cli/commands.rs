@@ -50,7 +50,7 @@ fn arguments(words: &[&str]) -> Vec<String> {
 /// The real platform with its console captured, for the lines that build and run hello.
 fn platform_real() -> (Platform, Arc<SimulatedConsole>) {
     let console = Arc::new(SimulatedConsole::new());
-    (Platform { console: console.clone(), ..Platform::real() }, console)
+    (Platform { console: console.clone(), ..crate::process::platform_limited() }, console)
 }
 
 /// Where the schema test builds a copy of hello, so no other test's build of `examples/hello` races its `out/`.
@@ -726,7 +726,7 @@ fn platform_simulated_with_std(console: Arc<dyn Console>) -> Platform {
 /// The real platform with its console captured.
 fn platform_real_captured() -> (Platform, Arc<SimulatedConsole>) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     (platform, console)
 }
 
@@ -748,12 +748,12 @@ fn project_real(name: &str, source: &[u8]) -> (String, String) {
 fn executable_run(platform: &Platform, path: &str) -> ProcessOutput {
     platform
         .processes
-        .run(&ProcessCommand {
+        .run(&crate::process::core_limited(&ProcessCommand {
             program: PathBuf::from(path),
             arguments: Vec::new(),
             directory: None,
             environment: Vec::new(),
-        })
+        }))
         .expect("the executable starts")
 }
 
@@ -796,12 +796,12 @@ fn nya_bin_run(platform: &Platform, directory: &str, words: &[&str]) -> ProcessO
         platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya executable cargo xtask ci builds");
     platform
         .processes
-        .run(&ProcessCommand {
+        .run(&crate::process::core_limited(&ProcessCommand {
             program: PathBuf::from(program),
             arguments: arguments(words),
             directory: Some(PathBuf::from(directory)),
             environment: Vec::new(),
-        })
+        }))
         .expect("nya starts")
 }
 
@@ -2894,7 +2894,7 @@ const ORC_MODES: [&str; 2] = ["debug", "dev"];
 /// `nya <words> -format json` on the real platform with its console captured: the exit code and every JSON event.
 fn real_events(words: &[&str]) -> (u8, Vec<serde_json::Value>) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let mut line = arguments(words);
     line.extend(arguments(&["-format", "json"]));
     let code = cli::run(&line, &platform);
@@ -3402,7 +3402,10 @@ impl Scratch {
 
     /// The real platform, its current directory this one, its console captured by `run_captured`.
     fn platform(&self) -> Platform {
-        Platform { environment: Arc::new(ProjectEnvironment { directory: self.path.clone() }), ..Platform::real() }
+        Platform {
+            environment: Arc::new(ProjectEnvironment { directory: self.path.clone() }),
+            ..crate::process::platform_limited()
+        }
     }
 
     fn write(&self, path: &str, text: &str) {
@@ -3976,7 +3979,7 @@ struct RunResult {
 fn run_program(name: &str, source: &str) -> (String, RunResult) {
     let path = format!("target/cli/{name}/main.nl");
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
     let code = cli::run(&arguments(&["run", &path, "-format", "json"]), &platform);
     let output = String::from_utf8(console.output()).expect("json lines are UTF-8");
@@ -4387,7 +4390,7 @@ fn container_program(command: &str, name: &str, source: &str) -> ContainerRun {
     let path = Path::new(CONTAINER_PROGRAM_DIRECTORY).join(name).join("main.nl");
     RealFileSystem::new().write(&path, source.as_bytes()).expect("the program writes");
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path_text = path.to_string_lossy().into_owned();
     let code = cli::run(&arguments(&[command, &path_text, "-format", "json"]), &platform);
     let events: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())

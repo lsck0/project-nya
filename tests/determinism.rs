@@ -2,6 +2,10 @@
 //! and R-014's cold and warm builds, stage and memory budgets and full check of the 1M-line corpus, each `nya` its own
 //! process, since a cold build starts with no state.
 
+#[path = "process.rs"]
+#[allow(dead_code, reason = "this target starts its processes itself, not through `cli::run`")]
+mod process;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -398,12 +402,12 @@ fn spans_overlap_on_two_threads(spans: &[(String, SpanInterval)], probes: &[Stri
 fn executable_output(platform: &Platform, path: &str) -> (Option<i32>, Vec<u8>) {
     let output = platform
         .processes
-        .run(&ProcessCommand {
+        .run(&process::core_limited(&ProcessCommand {
             program: PathBuf::from(path),
             arguments: Vec::new(),
             directory: None,
             environment: Vec::new(),
-        })
+        }))
         .expect("the executable starts");
     (output.code, output.stdout)
 }
@@ -758,7 +762,7 @@ fn nya_spawn(platform: &Platform, directory: &Path, words: &[&str]) -> (ProcessO
         environment: Vec::new(),
     };
     let started_ns = platform.clock.now_ns();
-    let output = platform.processes.run(&command).expect("nya starts");
+    let output = platform.processes.run(&process::core_limited(&command)).expect("nya starts");
     let elapsed_ms = platform.clock.now_ns().saturating_sub(started_ns) / 1_000_000;
     (output, elapsed_ms)
 }

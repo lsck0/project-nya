@@ -1665,7 +1665,7 @@ fn program_output(console: &SimulatedConsole) -> String {
 /// edit of `poll` from 0 to 1 once the program printed `LAZY_OUTPUT`.
 fn lazy_run(command: &str, mode: &str, target: Option<&str>, program: LazyProgram) -> LazyRun {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let name = format!("{command}_{mode}_{}_{program:?}", target.unwrap_or("host"));
     let directory = Path::new(LAZY_DIRECTORY).join(name);
     files_remove(platform.files.as_ref(), &directory).expect("the last run's files are removed");
@@ -2016,7 +2016,7 @@ fn executable_exit_code(platform: &Platform, main: &Path) -> Option<i32> {
         directory: None,
         environment: Vec::new(),
     };
-    platform.processes.run(&command).expect("the executable runs").code
+    platform.processes.run(&crate::process::core_limited(&command)).expect("the executable runs").code
 }
 
 #[test]
@@ -4054,7 +4054,7 @@ fn allocates(called: &str) -> bool {
 /// build must succeed, and every module LLVM's passes left is returned.
 fn optimized_build(name: &str, source: &str) -> Vec<cli::OptimizedModule> {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = Path::new(crate::BUILD_DIRECTORY).join(SAME_CODE_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
     let path_text = path.to_str().expect("the build directory is UTF-8");

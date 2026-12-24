@@ -51,7 +51,12 @@ fn nya_command_run(command: &str, name: &str, source: &str) -> ProcessOutput {
     let arguments = [command, &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();
     platform
         .processes
-        .run(&ProcessCommand { program: nya.into(), arguments, directory: None, environment: Vec::new() })
+        .run(&crate::process::core_limited(&ProcessCommand {
+            program: nya.into(),
+            arguments,
+            directory: None,
+            environment: Vec::new(),
+        }))
         .expect("nya runs")
 }
 
@@ -560,7 +565,12 @@ fn a_full_standard_output_exits_3_and_a_closed_one_keeps_the_outcome() {
         let arguments = ["-c", script, "sh", &nya].map(str::to_owned).to_vec();
         platform
             .processes
-            .run(&ProcessCommand { program: "bash".into(), arguments, directory: None, environment: Vec::new() })
+            .run(&crate::process::core_limited(&ProcessCommand {
+                program: "bash".into(),
+                arguments,
+                directory: None,
+                environment: Vec::new(),
+            }))
             .expect("the shell runs")
     };
     let full = shell("\"$1\" version > /dev/full");
@@ -623,7 +633,12 @@ const main := fn() {
         let arguments = ["-c", script, "sh", &nya, &path.to_string_lossy()].map(str::to_owned).to_vec();
         let output = platform
             .processes
-            .run(&ProcessCommand { program: "bash".into(), arguments, directory: None, environment: Vec::new() })
+            .run(&crate::process::core_limited(&ProcessCommand {
+                program: "bash".into(),
+                arguments,
+                directory: None,
+                environment: Vec::new(),
+            }))
             .expect("the shell runs");
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         (output.code, text(&output.stdout), text(&output.stderr))
@@ -672,7 +687,12 @@ fn an_argument_that_is_not_utf8_ends_in_one_summary() {
         let arguments = ["-c".to_owned(), format!("\"$1\" {line}"), "sh".to_owned(), nya.clone()].to_vec();
         let output = platform
             .processes
-            .run(&ProcessCommand { program: "bash".into(), arguments, directory: None, environment: Vec::new() })
+            .run(&crate::process::core_limited(&ProcessCommand {
+                program: "bash".into(),
+                arguments,
+                directory: None,
+                environment: Vec::new(),
+            }))
             .expect("the shell runs");
         let error = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(output.code, Some(2), "nya {line}: {error}");
@@ -738,7 +758,12 @@ fn a_workers_panic_prints_the_internal_error_alone() {
         ["check", &source, "-compiler_fault", "load.read", "-compiler_threads", "4"].map(str::to_owned).to_vec();
     let output = platform
         .processes
-        .run(&ProcessCommand { program: nya.into(), arguments, directory: None, environment: Vec::new() })
+        .run(&crate::process::core_limited(&ProcessCommand {
+            program: nya.into(),
+            arguments,
+            directory: None,
+            environment: Vec::new(),
+        }))
         .expect("nya runs");
     let error = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.code, Some(4), "{error}");
@@ -758,7 +783,7 @@ fn format_of_standard_input_to_a_full_device_fails() {
         directory: None,
         environment: Vec::new(),
     };
-    let output = platform.processes.run(&command).expect("the shell starts");
+    let output = platform.processes.run(&crate::process::core_limited(&command)).expect("the shell starts");
     let error = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.code, Some(3), "{error}");
     assert!(error.contains("nya: the output was not written: "), "{error}");

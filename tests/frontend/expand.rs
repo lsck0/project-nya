@@ -2266,7 +2266,7 @@ fn program_directory(name: &str) -> PathBuf {
 /// platform, a single file program.
 pub fn expand_run(name: &str, source: &str) -> ExpandRun {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let directory = program_directory(name);
     let path = directory.join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");

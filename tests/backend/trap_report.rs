@@ -323,7 +323,7 @@ fn a_sigill_that_is_no_trap_of_nyas_goes_where_it_went_before() {
                 directory: None,
                 environment: Vec::new(),
             };
-            let run = platform.processes.run(&command).expect("the program runs");
+            let run = platform.processes.run(&crate::process::core_limited(&command)).expect("the program runs");
             let (written, reported) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
             assert_eq!((run.code, &*written, &*reported), (code, stdout, stderr), "{level}: {argument}");
         }
@@ -472,7 +472,7 @@ fn a_trap_ends_the_process_whatever_its_threads_and_outputs_wait_for() {
                 directory: None,
                 environment: Vec::new(),
             };
-            let run = platform.processes.run(&command).expect("the program runs");
+            let run = platform.processes.run(&crate::process::core_limited(&command)).expect("the program runs");
             let (written, reported) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
             assert_eq!((run.code, &*written, &*reported), (Some(101), stdout, stderr), "{level}: {argument}");
         }

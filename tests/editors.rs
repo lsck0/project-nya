@@ -2,6 +2,10 @@
 //! `nya` from `NYA_BIN`. A probe loaded before the plugin records every process it spawns, every request it sends the
 //! language server and every diagnostics publish it receives; each case's Lua body returns its findings as JSON.
 
+#[path = "process.rs"]
+#[allow(dead_code, reason = "this target starts its processes itself, not through `cli::run`")]
+mod process;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -579,12 +583,12 @@ fn process_run(
 ) -> ProcessOutput {
     platform
         .processes
-        .run(&ProcessCommand {
+        .run(&process::core_limited(&ProcessCommand {
             program: program.to_owned(),
             arguments: arguments(words),
             directory: Some(checkout(platform)),
             environment,
-        })
+        }))
         .unwrap_or_else(|error| panic!("{} runs: {error}", program.display()))
 }
 

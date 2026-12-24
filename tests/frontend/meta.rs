@@ -507,7 +507,7 @@ pub fn platform_with_files(files: &[(&str, &str)]) -> Platform {
 /// program's standard output, every `output` event's text in order.
 pub fn run_stdout(name: &str, main: &str, files: &[(&str, &str)]) -> (u8, String) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let directory = Path::new(RUN_DIRECTORY).join(name);
     for (file, text) in files.iter().chain(&[("main.nl", main)]) {
         platform.files.write(&directory.join(file), text.as_bytes()).expect("the program writes");

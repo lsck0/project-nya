@@ -6,4 +6,6 @@ mod commands;
 mod executable;
 mod fix_command;
 mod format_command;
+#[path = "../process.rs"]
+mod process;
 mod queries;

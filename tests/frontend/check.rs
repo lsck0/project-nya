@@ -235,7 +235,7 @@ pub fn program_path(name: &str) -> PathBuf {
 /// Writes `source` as `PROGRAM_DIRECTORY/<name>/main.nl` and runs it with `nya run -format json` on the real platform.
 pub fn program_run(name: &str, source: &str) -> ProgramRun {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = program_path(name);
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
     let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned);
@@ -1695,7 +1695,7 @@ fn r022_unexported_declaration_stays_in_its_module() {
 /// Builds `main` and `shapes` as a project under `SYMBOLS_DIRECTORY` at `threads` and returns the executable's symbols.
 fn symbols_built(main: &[u8], shapes: &[u8], threads: &str) -> BTreeSet<String> {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let main_path = format!("{SYMBOLS_DIRECTORY}/main.nl");
     let executable_path = format!("{SYMBOLS_DIRECTORY}/out/bin/main");
     platform.files.write(Path::new(&main_path), main).expect("the project writes");
@@ -2289,7 +2289,7 @@ pub fn error_line(files: &[(&str, &str)], file: &str, needle: &str) -> (String, 
 /// `output` event of `stream`, in order.
 pub fn run_output(path: &str, source: &str, stream: &str) -> (u8, Vec<String>) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     platform.files.write(Path::new(path), source.as_bytes()).expect("the program writes");
     let arguments = ["run", path, "-format", "json"].map(str::to_owned);
     let code = cli::run(&arguments, &platform);
@@ -6098,7 +6098,7 @@ fn source_one_error_at(source: &str, needle: &str, what: &str) -> serde_json::Va
 /// executable `out/bin/main` run to its end: its exit code and raw output.
 pub fn program_built_run(case: &str, source: &str) -> ProcessOutput {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("frontend").join(case);
     let source_path = directory.join("main.nl");
     let executable_path = directory.join("out").join("bin").join("main");
@@ -6115,7 +6115,7 @@ pub fn program_built_run(case: &str, source: &str) -> ProcessOutput {
         directory: Some(directory),
         environment: Vec::new(),
     };
-    platform.processes.run(&command).expect("the executable runs")
+    platform.processes.run(&crate::process::core_limited(&command)).expect("the executable runs")
 }
 
 /// `bytes[range]` equals `expected`, named by `what` on failure.
@@ -9509,7 +9509,7 @@ fn primary_span_line(diagnostic: &serde_json::Value) -> Option<u64> {
 /// executable run to its end.
 pub fn algebraic_build_run(name: &str, source: &str) -> ProcessOutput {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("algebraic").join(name);
     let source_path = directory.join("main.nl");
     let executable_path = directory.join("out").join("bin").join("main");
@@ -9526,7 +9526,7 @@ pub fn algebraic_build_run(name: &str, source: &str) -> ProcessOutput {
         directory: Some(directory),
         environment: Vec::new(),
     };
-    platform.processes.run(&command).expect("the executable runs")
+    platform.processes.run(&crate::process::core_limited(&command)).expect("the executable runs")
 }
 
 /// `source` builds, runs to exit 0 and writes exactly `labels`, one line each: every case a program reports holds.
@@ -12859,7 +12859,7 @@ const ERRORS_EXIT_PROGRAM_WRONG: u8 = 1;
 /// platform: the exit code, the program's standard output joined from its `output` events, and the diagnostics.
 fn errors_program(command: &str, name: &str, source: &str) -> (u8, String, Vec<serde_json::Value>) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = Path::new(ERRORS_PROGRAM_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
     let arguments = [command, &path.to_string_lossy(), "-format", "json"].map(str::to_owned);
@@ -14697,7 +14697,7 @@ fn shape_run_mode(name: &str, mode: &str, source: &str) -> (u8, String) {
 /// `shape_run_files` with `extra` arguments after the program's path.
 fn shape_run_arguments(name: &str, files: &[(&str, &str)], extra: &[&str], source: &str) -> (u8, String) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let directory = Path::new(SHAPE_PROGRAM_DIRECTORY).join(name);
     for (file, text) in files {
         platform.files.write(&directory.join(file), text.as_bytes()).expect("the program's file writes");

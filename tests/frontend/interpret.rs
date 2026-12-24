@@ -420,7 +420,7 @@ const main := fn() {
 /// `nya run` of `SOURCE` with `count` calls per case and the trace on: its stdout and the frame peak counter's total.
 fn interpreted_run(count: &str) -> (String, u64) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let directory = Path::new(SOURCE_DIRECTORY).join(count);
     let (source_path, trace_path) = (directory.join("main.nl"), directory.join("trace.json"));
     let source = SOURCE.replace(COUNT_TEXT, count);
@@ -1111,7 +1111,7 @@ fn executable_built(directory: &Path, epoch: &'static str, elapsed_ns: u64, entr
         clock: Arc::new(clock),
         entropy: Arc::new(SimulatedEntropy::new(entropy)),
         environment: Arc::new(EpochEnvironment { real: RealEnvironment::new(), epoch }),
-        ..Platform::real()
+        ..crate::process::platform_limited()
     };
     let executable = directory.join("out/bin/main");
     if platform.files.exists(&executable) {

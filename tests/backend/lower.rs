@@ -595,7 +595,7 @@ struct ModeRun {
 /// as hello's does beside `examples/hello/main.nl`.
 fn mode_run(name: &str, source: &str, mode: &str) -> ModeRun {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = format!("{BUILD_DIRECTORY}/lower/{name}/main.nl");
     platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
     let arguments = ["run", path.as_str(), "-mode", mode, "-format", "json"].map(str::to_owned);
@@ -620,7 +620,7 @@ fn mode_run(name: &str, source: &str, mode: &str) -> ModeRun {
 /// -compiler_dump llvm -format json`: the exit code and the `text` of each `llvm` dump event, one per LLVM module.
 fn llvm_texts(name: &str, source: &str, mode: &str) -> (u8, Vec<String>) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = format!("{BUILD_DIRECTORY}/lower/{name}/main.nl");
     platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
     let arguments =
@@ -2405,7 +2405,7 @@ fn r042_wasm64_web_emits_no_relaxed_simd() {
 /// platform: the exit code and every event.
 fn real_run(command: &str, name: &str, source: &[u8]) -> (u8, Vec<Value>) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = Path::new(BUILD_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source).expect("the program writes");
     let path_text = path.to_str().expect("the program's path is UTF-8").to_owned();
@@ -3274,7 +3274,7 @@ fn project_write(platform: &Platform, name: &str, files: &[(&str, &str)]) -> Str
 fn project_executable_run(platform: &Platform, project: &str, name: &str) -> ProcessOutput {
     let program = Path::new(project).join("out/bin").join(name);
     let command = ProcessCommand { program, arguments: Vec::new(), directory: None, environment: Vec::new() };
-    platform.processes.run(&command).expect("the executable runs")
+    platform.processes.run(&crate::process::core_limited(&command)).expect("the executable runs")
 }
 
 const R065_SOURCE: &str = r#"scope main;

@@ -790,7 +790,7 @@ fn attached_run(name: &str) -> BTreeMap<String, Vec<String>> {
     let location = |(line, column): (u64, u64)| format!("{}:{line}:{column}", source.display());
     let output = platform
         .processes
-        .run(&ProcessCommand {
+        .run(&crate::process::core_limited(&ProcessCommand {
             program: "sh".into(),
             arguments: vec![
                 "-c".to_owned(),
@@ -802,7 +802,7 @@ fn attached_run(name: &str) -> BTreeMap<String, Vec<String>> {
             ],
             directory: None,
             environment: Vec::new(),
-        })
+        }))
         .expect("the script runs");
     let found = sections(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(output.code, Some(0), "the script runs to its end: {found:?}");

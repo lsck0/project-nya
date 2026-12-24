@@ -13,6 +13,9 @@ mod hints;
 #[allow(dead_code, reason = "the sessions build their projects with a few of the bench inputs' functions")]
 mod inputs;
 mod language_server;
+#[path = "../process.rs"]
+#[allow(dead_code, reason = "this target starts its processes itself, not through `cli::run`")]
+mod process;
 mod public_names;
 
 use std::collections::BTreeMap;

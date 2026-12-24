@@ -264,7 +264,12 @@ fn program_run(name: &str, source: &str) -> Result<Run, String> {
     let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();
     let output = platform
         .processes
-        .run(&ProcessCommand { program: nya.into(), arguments, directory: None, environment: Vec::new() })
+        .run(&crate::process::core_limited(&ProcessCommand {
+            program: nya.into(),
+            arguments,
+            directory: None,
+            environment: Vec::new(),
+        }))
         .expect("nya runs");
     run_read(output.code, &output.stdout).map_err(|error| format!("{error}\n{source}"))
 }

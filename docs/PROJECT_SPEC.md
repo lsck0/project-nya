@@ -330,6 +330,7 @@ tests/
   incremental.rs            the query-counter invariant of R-381
   session.rs                the editor sessions of R-003's, R-381's, R-071's, R-175's and R-370's tests, included by
                             incremental.rs, simulation/ and frontend/, no target
+  process.rs                starts nya and the programs it built without core dumps, included by most targets, no target
   properties.rs             parse, print, format and grammar agreement; the canonical encoding, R-289
   diagnostics/              one .nl, or .h for a code of `nya bind`, and one .expected per code, N0001 on, a
                             .read_fails for a failing read, R-145
@@ -1370,7 +1371,7 @@ xtask ci full` at a finished feature, every few hours of work and at each gate, 
 simulation, fuzz and bench tiers against it, since optimizations expose bugs only the shipped build has. `cargo xtask
 ci` alone, or with any other argument, prints `usage: cargo xtask ci fast | cargo xtask ci full` and exits 2. A run
 takes nothing from the calling shell that steers a test or a build: `cargo xtask ci` first clears every `NYA_*` variable
-it inherits but the devenv's `NYA_FUZZ_TOOLCHAIN` and its own re-entry's `NYA_FENCED` and `NYA_CI_DEVENV`, `NYA_SEED`,
+it inherits but the devenv's own and its own re-entry's `NYA_FENCED` and `NYA_CI_DEVENV`, `NYA_SEED`,
 which cuts each seed budget to one seed, and `NYA_BLESS` among them; every `CARGO_*` variable but `CARGO_HOME`,
 `CARGO_INSTALL_ROOT` and `CARGO_TARGET_DIR`; every flag, wrapper and test setting that rustc, rustdoc, clippy, libtest,
 divan, gungraun, valgrind, the sanitizers and `rg` read from a variable; those that point git at another repository or
@@ -9346,3 +9347,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   symbols the error reads. `expression_fold` still reads the whole table, since its own answer is compared before what
   reads it is executed. Rejected: such a fold for each checked body, which keeps the expanded copy twice or expands it
   twice.
+- 2026-12-24, no core dumps of the tests' programs, decided by the agent, under the principles of R-121 and R-337, that
+  a trap ends a program by its signal, and of Development, that a test changes nothing the product does. The programs
+  crash on purpose, about 19,000 times a day, and bury a real crash of the machine. It concerns the tests only:
+  `tests/process.rs` starts `nya` and the programs it built through `prlimit --core=1`, and what they start inherits the
+  limit; `nya run` by hand is as before. The compiler that runs inside a test's own process still dumps, and a `nya`
+  that crashes under a test shows it in the test's output. Measured with one trap program under systemd-coredump: no
+  limit and a limit of 0 leave an entry each, a limit of 1 leaves none, and the exit status is the same. Without
+  `NYA_PRLIMIT`, or where the hard limit is 0, a program starts as it is.

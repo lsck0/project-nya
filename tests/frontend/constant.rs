@@ -37,7 +37,7 @@ pub fn real_run(command: &str, name: &str, source: &[u8]) -> (u8, Vec<Value>) {
 /// `real_run` with `flags` after the program's path.
 pub fn real_run_with(command: &str, name: &str, source: &[u8], flags: &[&str]) -> (u8, Vec<Value>) {
     let console = Arc::new(SimulatedConsole::new());
-    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = program_directory(name).join("main.nl");
     platform.files.write(&path, source).expect("the program writes");
     let path_text = path.to_str().expect("the program's path is UTF-8").to_owned();

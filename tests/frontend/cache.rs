@@ -325,7 +325,7 @@ impl Project {
             directory: None,
             environment: Vec::new(),
         };
-        let output = self.platform.processes.run(&command).expect("the executable runs");
+        let output = self.platform.processes.run(&crate::process::core_limited(&command)).expect("the executable runs");
         assert_eq!(output.code, Some(0), "the executable exits 0");
         String::from_utf8(output.stdout).expect("the output is UTF-8")
     }

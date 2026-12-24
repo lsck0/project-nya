@@ -464,6 +464,25 @@ fn simulated_platform_is_seeded_and_closed() {
     assert!(spawned.is_err(), "the simulated platform spawns no process");
 }
 
+/// The programs of a test crash on purpose, so they leave no core dump: the shell started here runs under the one limit
+/// at which no collector hears of a crash, 0 where the machine allows none, and still ends by its signal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_of_a_test_leaves_no_core_dump_and_ends_by_its_signal() {
+    let script = "while read -r a b c d soft hard e; do [ \"$a $b\" = 'Max core' ] && echo \"$soft $hard\"; done \
+                  < /proc/self/limits; kill -ILL $$";
+    let command = crate::process::core_limited(&ProcessCommand {
+        program: "/bin/sh".into(),
+        arguments: vec!["-c".to_owned(), script.to_owned()],
+        directory: None,
+        environment: Vec::new(),
+    });
+    let output = Platform::real().processes.run(&command).expect("the shell starts");
+    let limits = String::from_utf8(output.stdout).expect("the limits are text");
+    assert!(["1 1", "0 0"].contains(&limits.trim()), "the soft and the hard limit: {limits}");
+    assert_eq!(output.code, None, "the shell ends by its signal");
+}
+
 #[test]
 fn simulated_console_captures_both_streams() {
     let console = SimulatedConsole::new();
