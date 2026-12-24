@@ -8586,3 +8586,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   before it runs, the last 4,096 of them until the target's next run, so a hang or an abort names them too, and `cargo
   xtask fuzz <target> <directory>` runs them in order in one process. A fault that needs an input before those does not
   replay from them. An answer that is wrong without a panic is `incremental_edit`'s to find.
+- 2026-12-24, leaks in the targets that keep a program, decided by the agent under the principles of COMPILER_SPEC,
+  Fuzzing: `check`, `query` and `expand` run with libFuzzer's `-detect_leaks=0`, which ends its look between two inputs
+  and leaves LeakSanitizer's own at the process's end, and they free the program before that. Between two inputs the
+  sanitizer reported every memo the program holds: salsa keeps the address of a slot's one memo with the memo's index
+  in it, which the sanitizer takes for no pointer. Checked on 2026-12-24: with the flag and a program never freed the
+  end still reports 38,383 allocations of one input, and with the program freed none.

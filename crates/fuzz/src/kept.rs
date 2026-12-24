@@ -14,7 +14,7 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::Once;
 
 use frontend::database::SourceText;
 use frontend::loader::{Layout, Loaded};
@@ -67,9 +67,13 @@ pub fn kept_run<Output>(target: &'static str, bytes: &[u8], work: impl Fn(Option
 
 // ------------------------------------------------------------------------------------------------------------ programs
 
-/// The programs no input runs over now. A target's inputs run one at a time in a fuzzing process, which so has one, and
-/// at once in the threads of a test, which has one a thread at most.
-static PROGRAMS: Mutex<Vec<Program>> = Mutex::new(Vec::new());
+thread_local! {
+    /// The programs no input of the thread runs over now, one a target. They are dropped when the thread ends, the main
+    /// one's before LeakSanitizer looks at the process: salsa keeps the address of a memo with a tag in it, which the
+    /// sanitizer takes for none, so it would report what a program still holds as leaked. What it reports then is
+    /// what no program freed.
+    static PROGRAMS: RefCell<Vec<Program>> = const { RefCell::new(Vec::new()) };
+}
 
 struct Program {
     target: &'static str,
@@ -81,15 +85,15 @@ struct Program {
 }
 
 fn program_take(target: &'static str) -> Program {
-    let mut programs = PROGRAMS.lock().unwrap_or_else(PoisonError::into_inner);
-    match programs.iter().position(|program| program.target == target) {
-        Some(index) => programs.swap_remove(index),
-        None => Program::new(target),
-    }
+    let kept = PROGRAMS.with_borrow_mut(|programs| {
+        let index = programs.iter().position(|program| program.target == target)?;
+        Some(programs.swap_remove(index))
+    });
+    kept.unwrap_or_else(|| Program::new(target))
 }
 
 fn program_return(program: Program) {
-    PROGRAMS.lock().unwrap_or_else(PoisonError::into_inner).push(program);
+    PROGRAMS.with_borrow_mut(|programs| programs.push(program));
 }
 
 impl Program {

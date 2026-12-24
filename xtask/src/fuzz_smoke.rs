@@ -43,6 +43,10 @@ const SEED_CORPUS_PATHS: &[&str] = &["examples", "std"];
 /// The targets that read only the first bytes of an input, a generator's seed and shape: a source file is one more
 /// random seed to them, at the cost of a run, so none of `SEED_CORPUS_PATHS` is read for them.
 const SEED_READING_TARGETS: &[&str] = &["bind", "codegen", "shader"];
+/// The targets that keep a program from input to input, `crates/fuzz/src/kept.rs`, and free it when the process ends:
+/// LeakSanitizer looks for leaks there alone, since between two inputs it reports what the program still holds.
+const PROGRAM_KEEPING_TARGETS: &[&str] = &["check", "expand", "query"];
+const LEAKS_AT_EXIT_FLAG: &str = "-detect_leaks=0";
 /// cargo-fuzz passes its own `-artifact_prefix` naming `<this>/<target>/` before ours, and creates that directory;
 /// ours wins, so the directory stays empty and is removed after the run.
 const CARGO_FUZZ_ARTIFACTS_PATH: &str = "fuzz/artifacts";
@@ -120,6 +124,7 @@ pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
         Some(input) => {
             let mut command = cargo_fuzz_command("run", wrapper, &toolchain, &directory);
             command.args(replayed_inputs_list(Path::new(input)).map_err(failure)?);
+            command.arg("--").args(leak_flags(target));
             command
         }
         None => corpus_run_command(wrapper, &toolchain, &directory).map_err(failure)?,
@@ -533,13 +538,19 @@ fn corpus_run_command(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path
         .args(seed_corpus_paths(&wrapper.name).iter().filter(|path| Path::new(path).is_dir()))
         .arg("--")
         .arg(format!("-timeout={INPUT_SECONDS_LIMIT}"))
-        .arg(format!("-artifact_prefix={}/", artifacts.display()));
+        .arg(format!("-artifact_prefix={}/", artifacts.display()))
+        .args(leak_flags(&wrapper.name));
     Ok(command)
 }
 
 /// The directories whose files seed a target's corpus.
 fn seed_corpus_paths(target: &str) -> &'static [&'static str] {
     if SEED_READING_TARGETS.contains(&target) { &[] } else { SEED_CORPUS_PATHS }
+}
+
+/// What libFuzzer is told of leaks: nothing for a target that frees after each input all it allocated.
+fn leak_flags(target: &str) -> &'static [&'static str] {
+    if PROGRAM_KEEPING_TARGETS.contains(&target) { &[LEAKS_AT_EXIT_FLAG] } else { &[] }
 }
 
 /// Where the last inputs of a target's run stand, in the order they ran; empty for one that keeps nothing between them.
@@ -846,6 +857,18 @@ mod tests {
             assert!(seed_corpus_paths(target).is_empty(), "{target}");
         }
         assert_eq!(seed_corpus_paths("check"), SEED_CORPUS_PATHS);
+    }
+
+    #[test]
+    fn leak_flags_leave_the_check_to_the_exit_of_the_targets_that_keep_a_program_alone() {
+        let wrappers = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(WRAPPERS_PATH);
+        for entry in fs::read_dir(wrappers).expect("the wrappers list") {
+            let path = entry.expect("an entry reads").path();
+            let target = path.file_stem().and_then(|stem| stem.to_str()).expect("a wrapper has a name");
+            let wrapper = fs::read_to_string(&path).expect("the wrapper reads");
+            let keeps_program = wrapper.contains("fuzz::kept::target_start");
+            assert_eq!(leak_flags(target), if keeps_program { &[LEAKS_AT_EXIT_FLAG][..] } else { &[] }, "{target}");
+        }
     }
 
     #[test]
