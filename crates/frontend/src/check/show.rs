@@ -5,6 +5,7 @@
 //!    with its fields or a union with its variant.
 //! 3. The function of that form reads the bytes with `number_read` and `pointer_read` and formats each part as a value.
 
+use super::enums::EnumSignature;
 use super::generics::{Members, members_of};
 use super::input::instance_symbol;
 use super::{Db, Type, TypeKey, type_name};
@@ -54,7 +55,10 @@ impl ValueFormatter<'_> {
         }
         let layout = type_layout(self.db, written);
         match &layout.kind {
-            LayoutKind::Scalar(scalar) => self.scalar_format(*scalar, address),
+            LayoutKind::Scalar(scalar) => match members_of(self.db, written) {
+                Members::Values(signature) => self.enum_format(&signature, address),
+                _ => self.scalar_format(*scalar, address),
+            },
             LayoutKind::Lanes(lanes) => self.lanes_format(*lanes, address),
             LayoutKind::Pointer if written.is_optional_pointer(self.db) => {
                 self.optional_pointer_format(written, address)
@@ -98,6 +102,15 @@ impl ValueFormatter<'_> {
                 ((bits << unused) as i128 >> unused).to_string()
             }
             _ => bits.to_string(),
+        }
+    }
+
+    /// An enum's value by its name, and one that an open enum does not name by its integer.
+    fn enum_format(&self, enumeration: &EnumSignature, address: ValueAddress) -> String {
+        let bits = self.number_read(address, enumeration.backing.bytes());
+        match enumeration.values.iter().find(|value| Some(value.bits) == bits) {
+            Some(value) => format!(".{}", name_text(self.db, value.name)),
+            None => self.scalar_format(enumeration.backing, address),
         }
     }
 

@@ -10,6 +10,7 @@ const Empty := struct {};
 const Numbers := struct { low: s8; wide: u64; flag: b8; single: f32; double: f64; };
 const Pair := struct { left: s8; right: u32x2; };
 const Choice := union { first; second: Pair; };
+const Way := enum open s8 { back = -2; onward = 1; };
 const Texts := struct { empty: String; escaped: String; long: String; };
 const Named := struct { name: String; pair: *Pair; };
 
@@ -33,6 +34,8 @@ fn a_value_is_shown_by_its_type() {
         ("Pair", ".{ left = -3, right = .{ 4, 5 } }".to_owned(), "Pair.{ left = -3, right = .{ 4, 5 } }".to_owned()),
         ("Choice", ".first".to_owned(), ".first".to_owned()),
         ("Choice", ".second(PAIR)".to_owned(), ".second(Pair.{ left = -3, right = .{ 4, 5 } })".to_owned()),
+        ("Way", ".back".to_owned(), ".back".to_owned()),
+        ("Way[2]", ".{ .onward, .back }".to_owned(), "Array(Way, 2).{ items = .{ .onward, .back } }".to_owned()),
         (
             "Texts",
             format!(".{{ empty = \"\", escaped = \"a\\nb\", long = \"{long}\" }}"),

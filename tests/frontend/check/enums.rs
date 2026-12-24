@@ -3,7 +3,7 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::super::check::{check_run, codes_and_lines, edits_apply, platform_with_std};
 
 const DIRECTION: &str = "const Direction := enum u8 { north; east = 4; south; };\n";
 
@@ -167,5 +167,140 @@ fn an_enum_has_a_zero_where_it_names_one_and_bytes_where_it_is_open() {
         (&program("enum u8 { a = 1; }", zero), Some(("N0009", 6))),
         (&program("enum open u8 { a; }", bytes), None),
         (&program("enum u8 { a; }", bytes), Some(("N0009", 6))),
+    ]);
+}
+
+#[test]
+fn a_stated_integer_is_a_constant_of_any_integer_type() {
+    let head = "const three := fn() -> u8 { return 3; };\nconst COMPUTED := three();\nconst WIDE: s64 = 300;\n";
+    let declared = |values: &str| format!("{head}const E := enum {values};\n");
+    programs_check(&[
+        (&declared("u8 { a = COMPUTED; b = COMPUTED + 1; }"), None),
+        (&declared("{ a = COMPUTED; b; }"), None),
+        (&declared("s16 { a = WIDE; b; }"), None),
+        (&declared("u8 { a = WIDE; }"), Some(("N0010", 6))),
+        (&declared("u8 { a = 3; b = COMPUTED; }"), Some(("N0030", 6))),
+    ]);
+}
+
+#[test]
+fn a_count_ends_at_the_largest_integer_of_128_bits() {
+    let largest = u128::MAX;
+    programs_check(&[
+        (&format!("const E := enum {{ a = {largest}; b = 0; c; }};\n"), None),
+        (&format!("const E := enum {{\n    a = {largest};\n    b;\n    c;\n}};\n"), Some(("N0010", 5))),
+        (&format!("const E := enum u128 {{\n    a = {largest};\n    b;\n}};\n"), Some(("N0010", 5))),
+        ("const E := enum s128 { a = -170141183460469231731687303715884105728; b; };\n", None),
+    ]);
+}
+
+/// Each use of a name that an enum in error has is no error of its own, and neither is a pattern of its constant.
+#[test]
+fn a_name_of_an_enum_in_error_is_silent() {
+    let broken = "const E := enum u8 {\n    a = 256;\n};\n";
+    programs_check(&[
+        (&format!("{broken}const X := E.a;\nconst f := fn() -> E {{ return E.b; }};\n"), Some(("N0010", 4))),
+        (
+            &format!(
+                "{broken}const X: E = .a;\nconst f := fn(value: E) -> u8 {{\n    \
+                 return switch value {{ case X {{ 1 }} case _ {{ 2 }} }};\n}};\n"
+            ),
+            Some(("N0010", 4)),
+        ),
+    ]);
+}
+
+#[test]
+fn an_attachment_takes_no_name_an_enum_has() {
+    programs_check(&[
+        ("const Direction.north: Direction = .south;\n", Some(("N0030", 3))),
+        ("const Direction.north := fn(way: Direction) {};\n", Some(("N0030", 3))),
+        ("const Direction.from_value := fn(number: u8) -> Direction { return .north; };\n", Some(("N0030", 3))),
+        ("const Direction.values := fn() -> u8 { return 3; };\n", None),
+    ]);
+}
+
+#[test]
+fn a_constant_of_an_enum_is_matched_by_its_value() {
+    let head = "const EAST := Direction.east;\nconst turn := fn(way: Direction) -> Direction {\n    \
+                return if way == .east { .south } else { .north };\n};\nconst TURNED := turn(EAST);\n\
+                const Other := enum u8 { north; };\nconst OTHER := Other.north;\n";
+    let switch = |parameter: &str, arms: &str| {
+        format!("{head}const f := fn(way: {parameter}) -> u8 {{\n    return switch way {{\n{arms}    }};\n}};\n")
+    };
+    let all = "        case EAST { 1 }\n        case TURNED { 2 }\n        case .north { 3 }\n";
+    let nested = "        case .some(EAST), .some(TURNED) { 1 }\n        case .some(.north), .none { 3 }\n";
+    let missing = "        case EAST { 1 }\n        case .north { 3 }\n";
+    let twice = "        case EAST { 1 }\n        case .east { 2 }\n        case _ { 3 }\n";
+    let other = "        case OTHER { 1 }\n        case _ { 3 }\n";
+    programs_check(&[
+        (&switch("Direction", all), None),
+        (&switch("*Direction", all), None),
+        (&switch("?Direction", nested), None),
+        (&switch("Direction", missing), Some(("N0035", 11))),
+        (&switch("Direction", twice), Some(("N0036", 13))),
+        (&switch("Direction", other), Some(("N0009", 12))),
+        (&switch("u8", other), Some(("N0009", 12))),
+    ]);
+}
+
+/// A constant that needs the function whose pattern it is has one error, the cycle's.
+#[test]
+fn a_constant_that_needs_its_own_pattern_is_one_error() {
+    let source = format!(
+        "scope main;\n{DIRECTION}const FIRST := f(.north);\nconst f := fn(way: Direction) -> Direction {{\n    \
+         return switch way {{ case FIRST {{ .east }} case _ {{ .north }} }};\n}};\n"
+    );
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+}
+
+/// A value has one name in a `case`, its own, R-304, which the error's edit writes for the second.
+#[test]
+fn a_second_name_in_a_case_is_an_error_that_writes_the_first() {
+    let source = |pattern: &str| {
+        format!(
+            "scope main;\n{DIRECTION}const Direction.UP: Direction = .north;\n\
+             const f := fn(way: Direction) -> u8 {{\n    return switch way {{\n        case {pattern} {{ 1 }}\n        \
+             case _ {{ 2 }}\n    }};\n}};\n"
+        )
+    };
+    let platform = platform_with_std(Seed(0));
+    for second_name in [".UP", "Direction.UP"] {
+        let written = source(second_name);
+        let (_, _, diagnostics) = check_run(&platform, written.as_bytes());
+        assert_eq!(codes_and_lines(&diagnostics), [("N0037".to_owned(), 6)], "{second_name}: {diagnostics:?}");
+        let fixed = edits_apply(written.as_bytes(), &diagnostics[0]);
+        assert_eq!(String::from_utf8(fixed).expect("the edits write text"), source(".north"));
+    }
+}
+
+/// The first value no arm takes is written with an enum's name wherever the enum stands in the scrutinee.
+#[test]
+fn a_missing_value_names_the_enum_inside_it() {
+    let missing = |parameter: &str, arms: &str| {
+        let source = format!(
+            "scope main;\nconst Side := enum {{ left; right; }};\nconst Kind := enum open u8 {{ a; b; }};\n\
+             const f := fn(value: {parameter}) -> u8 {{\n    return switch value {{ {arms} }};\n}};\n"
+        );
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(codes_and_lines(&diagnostics), [("N0035".to_owned(), 5)], "{arms}: {diagnostics:?}");
+        diagnostics[0]["message"].as_str().expect("a message").to_owned()
+    };
+    let pair = "case .none { 0 } case .some((.left, _)) { 1 } case .some((_, .left)) { 2 }";
+    assert_eq!(missing("?(Side, Side)", pair), "no arm of this `switch` takes `.some((.right, .right))`");
+    let kinds = "case .some(.a), .some(.b), .none { 0 }";
+    assert_eq!(missing("?Kind", kinds), "no arm of this `switch` takes `.some(_)`");
+}
+
+/// A generic function reads the values and the enum of an integer of the enum it is called with, and of nothing else.
+#[test]
+fn a_generic_function_takes_an_enum_type() {
+    let head = "const meta := scope \"std/meta\";\n\
+                const count_of := fn(T: type) -> u64 { return meta.values(T).count; };\n\
+                const same := fn(left: $T, right: T) -> b8 { return left == right; };\n";
+    programs_check(&[
+        (&format!("{head}const f := fn() -> u64 {{ return count_of(Direction); }};\n"), None),
+        (&format!("{head}const f := fn(way: Direction) -> b8 {{ return same(way, .east); }};\n"), None),
     ]);
 }

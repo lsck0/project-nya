@@ -833,6 +833,11 @@ impl Value {
         &self.objects[0].bytes
     }
 
+    /// The bits of a scalar, the others zero.
+    pub fn scalar_bits(&self) -> u128 {
+        scalar_read(self.bytes())
+    }
+
     /// Makes every NaN among `count` floats side by side from `offset` of an object the canonical one, R-289; one that
     /// is unwritten or outside the object is none.
     pub(super) fn floats_canonicalize(&mut self, object: u32, offset: u64, scalar: Scalar, count: u64) {

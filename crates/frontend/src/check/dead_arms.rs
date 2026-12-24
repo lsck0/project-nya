@@ -8,13 +8,14 @@
 //! 4. `callees_keep` leaves the callees those rows name, so no code, data or instance is made for any other.
 //!
 //! The checker has checked every arm before, and the interpreter runs the whole body, whose dead arms it never enters:
-//! `body_check` asks for no constant's value, so a constant may call the function that branches on it.
+//! `body_check` asks for no value of the constant branched on, so a constant may call the function that branches on it.
 
 use std::sync::Arc;
 
 use super::{Arm, Block, CheckedBody, Db, Expression, Failure, Guard, Pattern, Place, Statement, Target, Type};
 use crate::database::{self as queries, Instance};
 use crate::interpret::intrinsic_operate;
+use crate::lang::Scalar;
 use crate::layout::{LayoutKind, type_layout};
 
 /// How deep a condition's operators may nest for its value to be found here. Past it both sides stay in the code.
@@ -57,10 +58,11 @@ fn condition_value(db: Db<'_>, body: &CheckedBody, expression: u32, depth: u32) 
     match body.expressions[index] {
         Expression::Boolean(truth) => Some(u128::from(truth)),
         Expression::Integer(bits) => Some(body.integers[bits as usize]),
+        Expression::Recast(value) => condition_value(db, body, value, depth + 1),
         Expression::Read(place) => constant_read(db, body, place, body.types[index]),
         Expression::Intrinsic { intrinsic, arguments } => {
             let &[left, right] = &body.arguments[arguments[0] as usize..arguments[1] as usize] else { return None };
-            if body.types[left as usize].as_scalar() != Some(intrinsic.operand) {
+            if scalar_of(db, body.types[left as usize]) != Some(intrinsic.operand) {
                 return None;
             }
             let left = condition_value(db, body, left, depth + 1)?;
@@ -87,9 +89,17 @@ fn block_value(db: Db<'_>, body: &CheckedBody, block: Block, depth: u32) -> Opti
     condition_value(db, body, block.value?, depth + 1)
 }
 
+/// The scalar that a value is one of, an enum's being its integer; `None` for any other type.
+fn scalar_of(db: Db<'_>, written: Type) -> Option<Scalar> {
+    written.as_scalar().or_else(|| match type_layout(db, written).kind {
+        LayoutKind::Scalar(scalar) => Some(scalar),
+        _ => None,
+    })
+}
+
 /// What a constant holds at a place in it. `None` for one without a value, whose own error is its report.
 fn constant_read(db: Db<'_>, body: &CheckedBody, place: u32, written: Type) -> Option<u128> {
-    let scalar = written.as_scalar()?;
+    let scalar = scalar_of(db, written)?;
     let mut offset = 0;
     let mut place = place as usize;
     let constant = loop {

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::clauses::{Requirement, is_struct, member_type_refuse, requirement_missed, requirements_read};
+use super::clauses::{Requirement, is_declared_as, member_type_refuse, requirement_missed, requirements_read};
 use super::enums::{EnumMarks, EnumSignature, declared_enum_signature};
 use super::folding::{FoldError, NamedNumber, NotFolded, UntypedFolder};
 use super::generics::{
@@ -558,13 +558,22 @@ impl SignatureReader<'_> {
         let scalar = written.as_scalar().filter(|scalar| scalar.is_integer())?;
         let evaluation = queries::constant_count_value(self.db, Instance::of(self.db, declaration));
         let value = evaluation.outcome.as_ref().ok()?;
-        let bits = value.bytes().iter().rev().fold(0u128, |bits, &byte| bits << 8 | u128::from(byte));
-        let unused = u128::BITS - scalar.bits();
-        let signed = ((bits << unused) as i128) >> unused;
-        Some(match scalar.is_signed() && signed < 0 {
-            true => Integer::negative(signed.unsigned_abs()),
-            false => Integer::positive(bits),
-        })
+        Some(scalar.integer(value.scalar_bits()))
+    }
+
+    /// The integer type of the constant a path names, `None` for an untyped one, any other and none.
+    pub(super) fn constant_scalar(&self, path: NodeIndex) -> Option<Scalar> {
+        let names = path_names(&self.view, path)?;
+        let walk = path_walk(self.db, self.scope, &path_texts(&names));
+        if walk.steps.len() < names.len() {
+            return None;
+        }
+        let declared = match queries::declaration_signature(self.db, walk.found.declaration()?).kind {
+            SignatureKind::Integer { declared, .. } => declared?,
+            SignatureKind::Constant(written) => written,
+            _ => return None,
+        };
+        declared.as_scalar().filter(|scalar| scalar.is_integer())
     }
 
     pub(super) fn error(&mut self, code: Code, message: String, span: Span, label: &str) {
@@ -2325,7 +2334,8 @@ impl SignatureReader<'_> {
         SignatureKind::Attached(AttachedSignature { owner, name, group, function })
     }
 
-    /// The name of a struct's field, a union's variant or an enum's value, which joins `named`, those of its type before it.
+    /// The name of a struct's field, a union's variant or an enum's value, which joins `named`, those of its type
+    /// before it.
     pub(super) fn member_name_read(&mut self, member: NodeIndex, named: &mut BTreeSet<String>) -> NameId {
         // A marked member and a declaration in a type.
         if self.view.kind(member) != NodeKind::Field {
@@ -2395,7 +2405,8 @@ impl SignatureReader<'_> {
             Found::Scalar(_) => false,
             // `member_owner_check` reports an owner that is no type.
             found => found.declaration().is_none_or(|owner| {
-                declaration_kind(self.db, owner) != Some(DeclarationKind::Type) || is_struct(self.db, owner)
+                declaration_kind(self.db, owner) != Some(DeclarationKind::Type)
+                    || is_declared_as(self.db, owner, NodeKind::Struct)
             }),
         };
         if !is_struct_owned {

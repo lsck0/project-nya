@@ -89,6 +89,26 @@ const by_sign := fn() -> u32 {
     return if DEPTH < 0 { left() } else { right() };
 };
 
+const System := enum s8 { linux = -1; windows; };
+const Machine := struct { cores: u32; system: System; };
+
+const machine_of := fn() -> Machine {
+    return .{ cores = 4, system = .linux };
+};
+
+const MACHINE := machine_of();
+
+const by_enum := fn() -> u32 {
+    return if MACHINE.system == .windows { left() } else { right() };
+};
+
+const by_enum_arm := fn() -> u32 {
+    return switch MACHINE.system {
+        case .windows { right() }
+        case .linux { left() }
+    };
+};
+
 ";
 
 /// R-197: the side of a constant condition that never runs leaves no name in the generated code, and the interpreter,
@@ -106,6 +126,8 @@ fn a_side_that_never_runs_is_not_generated() {
     assert_eq!(functions("by_number"), ["left"]);
     assert_eq!(functions("by_negative"), ["left"]);
     assert_eq!(functions("by_sign"), ["left"]);
+    assert_eq!(functions("by_enum"), ["right"]);
+    assert_eq!(functions("by_enum_arm"), ["left"]);
     assert_eq!(functions("by_guard"), ["left", "right"]);
     assert_eq!(functions("by_argument"), ["left", "right"]);
     let whole = database.instance_check(declared(&database, "by_constant"));

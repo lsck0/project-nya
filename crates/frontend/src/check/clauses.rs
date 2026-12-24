@@ -315,7 +315,7 @@ fn shape_find(
     if walk.found == (Found::Nothing { silent: true }) {
         return None;
     }
-    let shape = walk.found.declaration().filter(|&shape| is_whole && is_struct(db, shape));
+    let shape = walk.found.declaration().filter(|&shape| is_whole && is_declared_as(db, shape, NodeKind::Struct));
     if shape.is_none() {
         let error = Diagnostic::error(Code::KindWrong, format!("`{name}` is no shape"));
         diagnostics.push(error.with_primary(span, "a struct goes here"));
@@ -323,12 +323,13 @@ fn shape_find(
     shape
 }
 
-/// Whether a declaration is a struct, by its syntax: its signature may wait on the one that asks.
-pub(super) fn is_struct(db: Db<'_>, declaration: Declaration) -> bool {
+/// Whether a declaration's value is a struct, a union or an enum, whichever `form` is, by its syntax: its signature may
+/// wait on the one that asks.
+pub(super) fn is_declared_as(db: Db<'_>, declaration: Declaration, form: NodeKind) -> bool {
     let Some(syntax) = queries::signature_syntax(db, declaration) else { return false };
     let view = View::new(&syntax);
     let value = view.declaration().and_then(|node| view.slot(node, 2));
-    value.is_some_and(|value| view.kind(value) == NodeKind::Struct)
+    value.is_some_and(|value| view.kind(value) == form)
 }
 
 // --------------------------------------------------------------------------------------------------- evaluated entries

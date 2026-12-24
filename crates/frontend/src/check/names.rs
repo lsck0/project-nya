@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::enums::enum_names_value;
+use super::clauses::is_declared_as;
 use super::generics::{self, CompileTimeKind, CompileTimeParameter, Members, ParameterMeaning, members_of};
 use super::operators::is_alike;
 use super::patterns::variant_find;
@@ -432,8 +432,12 @@ fn member_of(
         (None, Found::Declarations(named)) if named.kind() == DeclarationKind::Type => {
             let member = type_member(db, file, named.first(), name, followed)?;
             let is_unknown = member == (Found::Nothing { silent: false });
-            let is_value = is_unknown && enum_names_value(db, named.first(), name);
-            Ok((!is_value).then_some(member))
+            if !is_unknown || !is_declared_as(db, named.first(), NodeKind::Enum) {
+                return Ok(Some(member));
+            }
+            let is_value = variant_find(db, named.first(), name).is_some();
+            let in_error = queries::declaration_signature(db, named.first()).kind == SignatureKind::Error;
+            Ok((!is_value).then_some(Found::Nothing { silent: in_error }))
         }
         (None, Found::Scalar(scalar)) => Ok(Some(scalar_member(db, file, *scalar, name))),
         _ => Ok(None),

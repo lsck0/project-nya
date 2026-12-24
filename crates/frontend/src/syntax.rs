@@ -1991,7 +1991,11 @@ impl<'source> Parser<'source> {
 
     /// The bytes of the token here.
     fn span_here(&self) -> Span {
-        let range = self.tree.tokens.range(TokenIndex(self.token_ahead(0)));
+        self.token_span(self.token_ahead(0))
+    }
+
+    fn token_span(&self, token: u32) -> Span {
+        let range = self.tree.tokens.range(TokenIndex(token));
         Span::new(self.file, range.start, range.end)
     }
 
@@ -4276,7 +4280,7 @@ impl<'source> Parser<'source> {
         let parameters = if kind == NodeKind::Enum { 0 } else { self.touching_parameters_read() };
         self.stack.push(parameters);
         if kind == NodeKind::Enum {
-            self.open_enum_word_read();
+            self.open_enum_word_read(first);
         }
         let has_head = kind != NodeKind::Struct && self.kind_here() == TokenKind::Identifier;
         let head = if has_head { self.leaf_add(NodeKind::Identifier) } else { 0 };
@@ -4289,16 +4293,19 @@ impl<'source> Parser<'source> {
         self.list_node_add(kind, first, children_start)
     }
 
-    /// Passes the `open` of `enum open u8`, which needs its backing type.
-    fn open_enum_word_read(&mut self) {
+    /// Passes the `open` of `enum open u8`; one without a backing type is an error at the `enum`, R-037.
+    fn open_enum_word_read(&mut self, enum_token: u32) {
         let is_open =
             self.text_ahead(0) == b"open" && matches!(self.kind_ahead(1), TokenKind::Identifier | TokenKind::BraceOpen);
         if !is_open {
             return;
         }
         self.token_take();
-        if self.kind_here() == TokenKind::BraceOpen {
-            self.expected_report("the open enum's backing type");
+        if self.kind_here() == TokenKind::BraceOpen && self.is_report_due() {
+            let message = "an open enum states its backing type, as `enum open u32` does";
+            let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
+                .with_primary(self.token_span(enum_token), "of which integer type?");
+            self.tree.diagnostics.push(diagnostic);
         }
     }
 

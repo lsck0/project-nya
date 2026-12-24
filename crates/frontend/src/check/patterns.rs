@@ -9,6 +9,8 @@
 //! 3. `coverage_check` reports each arm no value reaches and the first value no arm takes, which `arms_judge` of
 //!    `coverage.rs` finds.
 //!
+//! A constant of an enum's type is a pattern of its value, which `enum_constant_pattern` asks the interpreter for.
+//!
 //! Ranges and the patterns of structs and strings are P6's.
 
 use std::collections::BTreeMap;
@@ -18,7 +20,7 @@ use harness::intern::NameId;
 
 use super::control::Wanted;
 use super::coverage::{Judgement, Missing, NamedValues, ROWS_MAX};
-use super::enums::{EnumSignature, EnumType, EnumValue, enum_value_named};
+use super::enums::{EnumSignature, EnumType, EnumValue, enum_constant_bits, enum_value_named};
 use super::generics::{Members, members_of};
 use super::names::{self, Binding, Found, name_find};
 use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, SignatureKind, Type, VariantSignature};
@@ -26,6 +28,7 @@ use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::layout::{LayoutKind, type_layout};
+use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind, TokenIndex};
 
 /// What a scrutinee's type offers its patterns.
@@ -212,8 +215,8 @@ fn variant_names(kind: &SignatureKind) -> Vec<NameId> {
     }
 }
 
-/// The index of the first variant of the declared union, or value of the declared enum, of that name, found by a binary search, so a `switch` with an
-/// arm for each variant grows with them and not with their square.
+/// The index of the first variant of the declared union, or value of the declared enum, of that name. It is found by a
+/// binary search, so a `switch` with an arm for each grows with them and not with their square.
 pub(super) fn variant_find(db: Db<'_>, declaration: Declaration, name: &str) -> Option<usize> {
     let signature = queries::declaration_signature(db, declaration);
     let name_at = |index: usize| match &signature.kind {
@@ -340,7 +343,8 @@ impl BodyChecker<'_> {
                 return self.error(Code::SwitchUncovered, message, self.view.token_span(node), label);
             }
         };
-        // A `switch` over a number or an open enum ends in one `case _`, which stands even where the others leave it no value.
+        // A `switch` over a number or an open enum ends in one `case _`, which stands even where the others leave it no
+        // value.
         let is_open = self.matched(scrutinee).is_open();
         let wildcard = arms.iter().position(|arm| self.is_wildcard(arm));
         if let Some(wildcard) = wildcard.filter(|_| is_open) {
@@ -618,7 +622,7 @@ impl BodyChecker<'_> {
     fn refused_names_bind(&mut self, node: NodeIndex, names: &mut Names) {
         match self.view.kind(node) {
             NodeKind::Identifier => {
-                if self.view.token_text(node) != "_" && !self.names_number(node) {
+                if self.view.token_text(node) != "_" && !self.names_matched_constant(node) {
                     self.name_read(node, Type::ERROR, names, Pattern::Bind);
                 }
             }
@@ -701,7 +705,7 @@ impl BodyChecker<'_> {
             self.refused_names_bind(node, names);
             return None;
         }
-        if kind == NodeKind::Identifier && !self.names_number(node) {
+        if kind == NodeKind::Identifier && !self.names_matched_constant(node) {
             return self.name_pattern(node, written, pointed, names);
         }
         if let Some((pointee, mutable)) = written.pointee(self.db) {
@@ -813,15 +817,21 @@ impl BodyChecker<'_> {
         Some(Pattern::Parts([start, self.body.arguments.len() as u32]))
     }
 
-    /// Whether a name is a number's constant, which a pattern matches by value, R-212, instead of binding the name.
-    fn names_number(&self, node: NodeIndex) -> bool {
+    /// Whether a name is a number's or an enum's constant, which a pattern matches by value, R-212, instead of binding
+    /// the name.
+    fn names_matched_constant(&self, node: NodeIndex) -> bool {
         let name = self.view.token_text(node);
         let Found::Declarations(named) = name_find(self.db, self.scope_at(node), name) else { return false };
         self.local_find(node).is_none()
-            && matches!(
-                queries::declaration_signature(self.db, named.first()).kind,
-                SignatureKind::Integer { .. } | SignatureKind::Float { .. }
-            )
+            && match queries::declaration_signature(self.db, named.first()).kind {
+                SignatureKind::Integer { .. } | SignatureKind::Float { .. } => true,
+                SignatureKind::Constant(written) => self.is_enum_or_in_error(written),
+                _ => false,
+            }
+    }
+
+    fn is_enum_or_in_error(&self, written: Type) -> bool {
+        matches!(members_of(self.db, written), Members::Values(_) | Members::Error)
     }
 
     /// Whether a name is a declaration's or a compile time parameter's, which no local hides.
@@ -898,7 +908,13 @@ impl BodyChecker<'_> {
         enumeration: EnumType,
     ) -> Option<Pattern> {
         let (name, span) = self.member_name(node);
-        let Some(value) = enum_value_named(self.db, &enumeration, name) else {
+        let value = enum_value_named(self.db, &enumeration, name);
+        if value.is_none()
+            && let Some(constant) = self.attached_constant_find(enumeration.written, name)
+        {
+            return self.enum_constant_pattern(node, constant.declaration()?, enumeration.written);
+        }
+        let Some(value) = value else {
             let message = format!("`{}` has no value `{name}`", self.name(enumeration.written));
             self.error(Code::PatternInvalid, message, span, "no such value");
             return None;
@@ -908,13 +924,69 @@ impl BodyChecker<'_> {
             self.error(Code::PatternInvalid, message, self.view.span(arguments), "no payload to match");
             return None;
         }
+        Some(self.enum_value_matched(value))
+    }
+
+    fn enum_value_matched(&mut self, value: EnumValue) -> Pattern {
         self.body.integers.push(value.bits);
-        let bits = self.body.integers.len() as u32 - 1;
-        Some(Pattern::Integer(bits))
+        Pattern::Integer(self.body.integers.len() as u32 - 1)
+    }
+
+    /// The constant of an enum's type that a path names.
+    fn enum_constant_named(&self, node: NodeIndex) -> Option<Declaration> {
+        let (names, walk) = self.path_find(self.unwrapped(node))?;
+        if walk.steps.len() < names.len() {
+            return None;
+        }
+        let constant = walk.found.declaration()?;
+        let written = queries::declaration_signature(self.db, constant).constant()?;
+        self.is_enum_or_in_error(written).then_some(constant)
+    }
+
+    /// A constant of an enum's type, matched by its value, R-212; `None` once a diagnostic refused it, a second name of
+    /// a value among them, which a `case` names by its own, R-304.
+    fn enum_constant_pattern(&mut self, node: NodeIndex, constant: Declaration, scrutinee: Type) -> Option<Pattern> {
+        let span = self.view.span(node);
+        self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(constant));
+        let written = queries::declaration_signature(self.db, constant).constant()?;
+        let Members::Values(signature) = members_of(self.db, written) else {
+            // The error stands at the enum, and this body is in error with it.
+            self.error_expression();
+            return None;
+        };
+        if written != scrutinee {
+            let message = format!("expected `{}`, found `{}`", self.name(scrutinee), self.name(written));
+            self.error(Code::TypeMismatch, message, span, "another type");
+            return None;
+        }
+        let Some(bits) = enum_constant_bits(self.db, constant) else {
+            // The error stands at the constant.
+            self.error_expression();
+            return None;
+        };
+        let Some(&value) = signature.values.iter().find(|value| value.bits == bits) else {
+            // The coverage check counts the values that an open enum names.
+            self.value_waits("P6");
+            return None;
+        };
+        if names::member_owner(self.db, constant) == scrutinee.as_named(self.db) {
+            let name = format!(".{}", name_text(self.db, value.name));
+            let message = format!("`{}` is a second name of `{name}`, and one value has one arm", self.view.text(node));
+            let error = Diagnostic::error(Code::PatternInvalid, message)
+                .with_primary(span, "a second name")
+                .with_help(format!("write `{name}`"))
+                .with_edit(Applicability::Certain, span, name);
+            self.body.diagnostics.push(error);
+            return None;
+        }
+        Some(self.enum_value_matched(value))
     }
 
     /// A literal or a named constant, matched by value, in the scrutinee's type.
     fn constant_read(&mut self, node: NodeIndex, scrutinee: Type, names: &mut Names) -> Option<Pattern> {
+        if let Some(constant) = self.enum_constant_named(node) {
+            return self.enum_constant_pattern(node, constant, scrutinee);
+        }
         let ended_before = self.path_ended;
         let reported = self.body.diagnostics.len();
         let checked = self.expression_check(node, Some(scrutinee));

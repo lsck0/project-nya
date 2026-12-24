@@ -862,7 +862,8 @@ let (width, height) := wheel.bounds();
       non-negative unless the backing type is signed. A nominal union's tags number its variants from 0 in declaration
       order. `meta.enum_value(e)` gives an enum value's integer, and `E.from_value(n) -> ?E` the way back.
       `meta.values(E)` is a `Slice(*E)` of an enum's named values in declaration order, known while compiling. An enum
-      is `Equatable` and `Hashable` by value and `Ordered` only where its scope attaches `compare`.
+      is `Equatable` and `Hashable` by value and `Ordered` only where its scope attaches `compare`. An attachment named
+      like a value or `from_value` is an error, as one named like a variant is, R-102.
 - [ ] **R-211** `union { name: Payload; ... }` is a sum type: a value is exactly one of its variants, and the tag is
       implicit. A variant without payload is `name;`. A payload is any type, an anonymous `struct { ... }` included,
       R-213. `union u8 { ... }` states the tag's integer, otherwise the smallest that fits. `meta.Variant(U)` is the

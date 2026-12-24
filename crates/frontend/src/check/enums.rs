@@ -9,7 +9,8 @@
 //! A body then uses the signature, each function a use of its own: a value by its name (`enum_member_value`,
 //! `enum_literal_check`), its integer (`enum_integer_check`), all values (`enum_values_check`), the value of an integer
 //! (`enum_from_integer_check`) and the comparison of two values (`enum_comparison_check`). What a `switch` over one
-//! matches is `patterns.rs`'s.
+//! matches is `patterns.rs`'s. `enum_name_taken` says which names a constant or function attached to an enum may not
+//! have.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -24,9 +25,10 @@ use super::patterns::variant_find;
 use super::signatures::SignatureReader;
 use super::types::type_name;
 use super::{Arm, Block, BodyChecker, Db, Expression, Pattern, Place, SignatureKind, Statement, Type};
-use crate::database::{self as queries, Declaration, Instance, name_text};
+use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::exact::{FoldValue, Number};
+use crate::interpret::Value;
 use crate::lang::{self, Integer, Intrinsic, Operation, Scalar};
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -70,6 +72,16 @@ struct NumberedValue {
     integer_span: Span,
 }
 
+/// What a value that states no integer has.
+#[derive(Clone, Copy)]
+enum Counted {
+    Integer(Integer),
+    /// The value before has the largest integer of 128 bits.
+    TooLarge,
+    /// The value before is in error.
+    Unknown,
+}
+
 /// A type that is an enum, with its declaration's signature.
 pub(super) struct EnumType {
     pub written: Type,
@@ -95,11 +107,6 @@ pub(super) fn declared_enum_signature(db: Db<'_>, declaration: Declaration) -> O
 pub(super) fn enum_value_named(db: Db<'_>, enumeration: &EnumType, name: &str) -> Option<EnumValue> {
     let index = variant_find(db, enumeration.written.as_named(db)?, name)?;
     Some(enumeration.signature.values[index])
-}
-
-/// Whether a declaration is an enum that names a value `name`.
-pub(super) fn enum_names_value(db: Db<'_>, declaration: Declaration, name: &str) -> bool {
-    declared_enum_signature(db, declaration).is_some() && variant_find(db, declaration, name).is_some()
 }
 
 impl SignatureReader<'_> {
@@ -174,8 +181,7 @@ impl SignatureReader<'_> {
         // Each integer's bits and the index of the value that has it.
         let mut named_integers: BTreeMap<u128, usize> = BTreeMap::new();
         let mut values: Vec<NumberedValue> = Vec::new();
-        // The integer of a value that states none; `None` after a value whose own is an error.
-        let mut counted = Some(Integer::positive(0));
+        let mut counted = Counted::Integer(Integer::positive(0));
         for member in members {
             let name = self.member_name_read(member, &mut names);
             let stated_value = self.view.slot(member, 2);
@@ -185,13 +191,13 @@ impl SignatureReader<'_> {
             }
             let (integer, integer_span) = match stated_value {
                 Some(value) => (self.stated_integer_read(value, stated), self.view.span(value)),
-                None => (counted, self.view.token_span(member)),
+                None => (self.counted_integer_take(counted, member), self.view.token_span(member)),
             };
-            counted = None;
+            counted = Counted::Unknown;
             let Some(integer) = integer else { continue };
             let value = NumberedValue { name, integer, integer_span };
             let Some(bits) = self.bits_in_backing_type(value, stated) else { continue };
-            counted = integer_plus_one(integer);
+            counted = integer_plus_one(integer).map_or(Counted::TooLarge, Counted::Integer);
             match named_integers.get(&bits) {
                 Some(&first) => self.integer_named_twice(value, values[first]),
                 None => {
@@ -209,6 +215,20 @@ impl SignatureReader<'_> {
         self.error(Code::BodyMissing, message, self.view.token_span(member), "of which value?");
     }
 
+    /// The integer counted for a value that states none; `None` once reported that the count passed 128 bits.
+    fn counted_integer_take(&mut self, counted: Counted, member: NodeIndex) -> Option<Integer> {
+        match counted {
+            Counted::Integer(integer) => Some(integer),
+            Counted::TooLarge => {
+                let name = self.view.token_text(member);
+                let message = format!("`{name}` counts on past {}, the largest integer", u128::MAX);
+                self.error(Code::LiteralInvalid, message, self.view.token_span(member), "out of range");
+                None
+            }
+            Counted::Unknown => None,
+        }
+    }
+
     /// The integer after a value's `=`: a literal, an integer constant by its name, or operators over those.
     fn stated_integer_read(&mut self, value: NodeIndex, stated: Option<Scalar>) -> Option<Integer> {
         if let Some((negative, number)) = number_literal(&self.view, value) {
@@ -220,11 +240,7 @@ impl SignatureReader<'_> {
                 }
             };
         }
-        let mut folded = self.stated_value_fold(value, None);
-        if stated.is_some() && matches!(folded, Err(NotFolded::HasType)) {
-            folded = self.stated_value_fold(value, stated);
-        }
-        match folded {
+        match self.stated_value_fold(value, stated) {
             Ok(FoldValue::Number(number)) => return self.integer_of_number(&number, value),
             Ok(FoldValue::Boolean(_)) => self.non_integer_refuse(value),
             Err(NotFolded::Error(error)) => self.fold_error_report(error),
@@ -240,12 +256,17 @@ impl SignatureReader<'_> {
         None
     }
 
-    /// The value of a constant's name or of operators, `scalar` letting the constants of that type stand in it.
-    fn stated_value_fold(&self, value: NodeIndex, scalar: Option<Scalar>) -> Result<FoldValue, NotFolded> {
+    /// The value of a constant's name, whatever integer type it states, as the count of an array takes one, or of
+    /// operators over untyped constants and those of the backing type.
+    fn stated_value_fold(&self, value: NodeIndex, stated: Option<Scalar>) -> Result<FoldValue, NotFolded> {
         if matches!(self.view.kind(value), NodeKind::Identifier | NodeKind::Member) {
-            return Ok(FoldValue::Number(self.number_constant_find(value, scalar)?.number));
+            let own = self.constant_scalar(value);
+            return Ok(FoldValue::Number(self.number_constant_find(value, own)?.number));
         }
-        self.untyped_value_read(value, scalar)
+        match self.untyped_value_read(value, None) {
+            Err(NotFolded::HasType) if stated.is_some() => self.untyped_value_read(value, stated),
+            folded => folded,
+        }
     }
 
     fn integer_of_number(&mut self, number: &Number, value: NodeIndex) -> Option<Integer> {
@@ -318,6 +339,22 @@ fn ordering_operator(symbol: &str) -> Option<OrderingOperator> {
     Some(OrderingOperator { answer_name, comparison })
 }
 
+/// What an attached constant or function may not be named: like a value of its enum, or like the `from_value` every
+/// enum has. `None` for a free name and for the member of any other type.
+pub(super) fn enum_name_taken(db: Db<'_>, owner: Declaration, name: &str) -> Option<String> {
+    declared_enum_signature(db, owner)?;
+    if name == FROM_VALUE {
+        return Some(format!("every enum has a `{FROM_VALUE}` of its own"));
+    }
+    variant_find(db, owner, name).map(|_| format!("`{}` names a value `{name}`", declaration_name(db, owner)))
+}
+
+/// The bits of a constant of an enum's type; `None` for one without a value, which its own declaration reports.
+pub(super) fn enum_constant_bits(db: Db<'_>, constant: Declaration) -> Option<u128> {
+    let evaluation = queries::constant_count_value(db, Instance::of(db, constant));
+    evaluation.outcome.as_ref().ok().map(Value::scalar_bits)
+}
+
 impl BodyChecker<'_> {
     /// The enum a value's type is, itself or read through one pointer, R-283.
     pub(super) fn enum_of_value(&self, written: Type) -> Option<EnumType> {
@@ -373,7 +410,7 @@ impl BodyChecker<'_> {
         self.error_expression()
     }
 
-    fn attached_constant_find(&self, enumeration: Type, name: &str) -> Option<Found> {
+    pub(super) fn attached_constant_find(&self, enumeration: Type, name: &str) -> Option<Found> {
         let found = type_constant_seen(self.db, self.scope.file, enumeration, name);
         matches!(found, Found::Declarations(_)).then_some(found)
     }

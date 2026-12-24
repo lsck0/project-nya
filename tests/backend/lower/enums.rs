@@ -298,3 +298,73 @@ fn enums_equal_their_c_twins_in_size_values_arms_and_conversions() {
         Ok(())
     });
 }
+
+/// An enum in the parts of other types, in generics, in constants the interpreter gave and matched by a constant, its
+/// integers as wide and as negative as they come. Each line that holds is one `1`.
+#[test]
+fn an_enum_stands_wherever_a_value_does() {
+    let program = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Way := enum { north; east; south; };
+const Wide := enum open u128 { low = 1; high = 340282366920938463463374607431768211455; };
+const Deep := enum s128 { least = -170141183460469231731687303715884105728; next; };
+const Small := enum s8 { minimum = -128; zero = 0; maximum = 127; };
+
+const Holder := struct { way: Way = .east; more: Way[2] = .{ .north, .south }; small: Small = .maximum; };
+const Found := union { one: Way; many: Holder; nothing; };
+const Pair := struct(A: type, B: type) { left: A; right: B; };
+
+const index_of := fn(value: $T) -> u64 {
+    let mut index: u64 = 0;
+    for one in meta.values(T) {
+        if one == value { return index; }
+        index += 1;
+    }
+    return 99;
+};
+const next_of := fn(way: Way) -> Way {
+    return switch way { case .north { .east } case .east { .south } case .south { .north } };
+};
+const digit_of := fn(found: Found) -> u64 {
+    return switch found {
+        case .one(.north), .many(_) { 1 }
+        case .one(LAST) { 2 }
+        case .one(.east) { 3 }
+        case .nothing { 4 }
+    };
+};
+
+const LAST := next_of(.east);
+const LAST_INDEX := index_of(LAST);
+const LEAST := meta.enum_value(Small.minimum);
+const TABLE: Way[3] = .{ .south, next_of(.south), .east };
+
+const holds_put := fn(holds: b8) { decimal_put(if holds { 1 } else { 0 }); };
+
+const main := fn() {
+    holds_put(LAST_INDEX == 2 and LEAST == -128);
+    holds_put(TABLE[0] == LAST and TABLE[1] == .north);
+    holds_put(index_of(Wide.high) == 1 and index_of(Small.maximum) == 2);
+    holds_put(meta.enum_value(Wide.high) == 340282366920938463463374607431768211455);
+    holds_put(meta.enum_value(Deep.least) < 0);
+    let next := Deep.from_value(-170141183460469231731687303715884105727);
+    holds_put(switch next { case .some(.next) { true } case _ { false } });
+    let mut holder := Holder.{};
+    let written := &mut holder;
+    written.more[1] = .east;
+    holds_put(holder.more[1] == .east and holder.small == .maximum);
+    let pair: Pair(Way, Small) = .{ left = .south, right = .minimum };
+    holds_put(pair.left == LAST and pair.right == .minimum);
+    holds_put(meta.size_of(Pair(Way, Wide)) == 32);
+    byte_put(10);
+    decimal_put(digit_of(.one(.north)));
+    decimal_put(digit_of(.one(.south)));
+    decimal_put(digit_of(.one(.east)));
+    decimal_put(digit_of(.many(holder)));
+    decimal_put(digit_of(.nothing));
+};
+";
+    assert_eq!(program_run("enum_everywhere", program), (0, "111111111\n12314".to_owned()));
+}

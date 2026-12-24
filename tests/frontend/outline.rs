@@ -343,7 +343,7 @@ fn the_load_dump_names_the_outlined_files() {
 /// the file that holds one still names after it.
 #[test]
 fn a_form_of_a_later_phase_is_named_by_its_file_whichever_is_checked_first() {
-    let source = b"scope main;\n\nconst Kind := enum { first; };\n";
+    let source = b"scope main;\n\nconst Kind := union u8 { first; };\n";
     for std_first in [false, true] {
         let platform = platform_with_std(Seed(0));
         platform.files.write(Path::new(MAIN_PATH), source).expect("the simulated file system writes");
@@ -361,8 +361,7 @@ fn a_form_of_a_later_phase_is_named_by_its_file_whichever_is_checked_first() {
 /// the file that holds it still names it, so no command goes on to lower the program.
 #[test]
 fn a_form_of_a_later_phase_behind_a_function_of_std_is_refused_with_its_phase() {
-    let waits =
-        "\nconst Kind := enum { first; };\npub const waits := fn(text: String) {\n    let kind: Kind = .first;\n};\n";
+    let waits = "\nconst Kind := union u8 { first; };\npub const waits := fn(text: String) {\n    let kind: Kind = .first;\n};\n";
     let main = program_calling("waits");
     for std_first in [false, true] {
         let (platform, _) = platform_with_io(waits);
@@ -382,8 +381,7 @@ fn a_form_of_a_later_phase_behind_a_function_of_std_is_refused_with_its_phase() 
 /// of the files refuses the program, and with the same phase in whatever order the files were checked.
 #[test]
 fn a_form_no_file_names_is_refused_before_the_lowering_whichever_file_is_checked_first() {
-    let waits =
-        "\npub const waits := fn(value: $T) {\n    const Kind := enum { first; };\n    let kind: Kind = .first;\n};\n";
+    let waits = "\npub const waits := fn(value: $T) {\n    const Kind := union u8 { first; };\n    let kind: Kind = .first;\n};\n";
     let source = "scope main;\n\nconst io := scope \"std/io\";\n\nconst Pair := struct(T: type) { first: T; second: T; };\n\
                   const hold := fn(value: $T) {\n    let pair: Pair(T) = .{ first = value, second = value };\n    \
                   defer { }\n};\nconst main := fn() {\n    io.waits(\"hello\");\n    hold(true);\n};\n";
@@ -404,7 +402,7 @@ fn a_form_no_file_names_is_refused_before_the_lowering_whichever_file_is_checked
 }
 
 const WAITS: &str =
-    "\nconst Kind := enum { first; };\npub const waits := fn(text: String) {\n    let kind: Kind = .first;\n};\n";
+    "\nconst Kind := union u8 { first; };\npub const waits := fn(text: String) {\n    let kind: Kind = .first;\n};\n";
 
 /// A form in what one name of `std/` reads hides no mistake of another name of the same file, R-142.
 #[test]

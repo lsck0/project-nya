@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::clauses::evaluated_nodes;
+use super::enums::enum_name_taken;
 use super::names::{
     Named, Scope, first_names, import_split, member_name, member_owner, path_names, path_texts, path_walk, scope_bound,
     target_walk, type_members,
@@ -309,6 +310,13 @@ pub(super) fn names_diagnostics(
         let name = names.text_of(entry.name);
         let owner = member_owner(db, entry.declaration).filter(|_| named(name).contains(&(position as usize)));
         let Some((owner, (_, name))) = owner.zip(name.rsplit_once('.')) else { continue };
+        if let Some(why) = enum_name_taken(db, owner, name) {
+            diagnostics
+                .extend(declaration_name_span(db, entry.declaration).map(|span| {
+                    Diagnostic::error(Code::NameTaken, why).with_primary(span, "attached under that name")
+                }));
+            continue;
+        }
         let members =
             type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias))).unwrap_or_default();
         // Each member is one name of the type's, whichever of its aliases a declaration writes.
