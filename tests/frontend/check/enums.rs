@@ -363,10 +363,12 @@ fn a_value_called_takes_no_payload() {
     ]);
 }
 
-/// `from_value` is no unknown name, and a function value of it waits for its phase.
+/// `from_value` is no unknown name: a call of it checks, and a function value of it waits for its phase.
 #[test]
 fn from_value_without_a_call_waits_for_its_phase() {
-    let source = format!("scope main;\n{DIRECTION}const f := fn() {{ let back := Direction.from_value; }};\n");
-    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-    assert_eq!((code, diagnostics.len()), (2, 0), "{diagnostics:?}");
+    for (value, expected) in [("Direction.from_value(1)", 0), ("Direction.from_value", 2)] {
+        let source = format!("scope main;\n{DIRECTION}const f := fn() {{ let back := {value}; }};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (expected, 0), "{value}: {diagnostics:?}");
+    }
 }
