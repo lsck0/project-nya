@@ -5352,8 +5352,8 @@ const main := fn() {
       behind the command formats around the error for an editor. Blank lines, comment placement and anything else these
       rules do not fix are kept as written, so formatting is idempotent.
 - [ ] **R-005** `nya lsp` serves the language server protocol over stdio with diagnostics on open and change,
-      formatting, document symbols, hover, completion, go to definition, references, rename and semantic tokens, the
-      last for user operators, R-007.
+      formatting, document symbols, hover, completion, go to definition, references, rename and semantic tokens, each
+      of them over the project of the file asked about, R-442, the last for user operators, R-007.
 - [ ] **R-006** `nya doc <symbol>` prints a declaration's signature, `///` comment and examples as text, and `nya doc
       +html` writes one HTML page per module from the `///` comments on exported declarations.
 - [ ] **R-007** A tree-sitter grammar, whose queries are R-402's, parses every file under `lib/std/` and `examples/`
@@ -5519,11 +5519,27 @@ pub const main := fn(builder: *mut build.Builder) {
       `build.nl` nor a `src/main.nl` is a usage error of these four, exit 2, R-337, naming both files, and so is the
       target `none`, whose layout only a `build.nl` of the project states, R-288. Every other command needs no
       executable and never runs it: over such a directory it takes the `.nl` files below it, `vendor/` and `out/` left
-      out, under the same grants, so what `nya check` accepts no build refuses for a grant. Copied to the project's root
-      as `build.nl` with its scope line changed to `scope build;`, the file builds the same executable. A single file is
-      built without it, by the same defaults held in the compiler: a program of one file and a directory holding that
-      file as `src/main.nl` give the same diagnostics, the same plan and the same executable, but for the program's name
-      and the paths in each.
+      out, by the walk of R-442, under the same grants, so what `nya check` accepts no build refuses for a grant.
+      Copied to the project's root as `build.nl` with its scope line changed to `scope build;`, the file builds the
+      same executable. A single file is built without it, by the same defaults held in the compiler: a program of one
+      file and a directory holding that file as `src/main.nl` give the same diagnostics, the same plan and the same
+      executable, but for the program's name and the paths in each.
+- [ ] **R-442** A file's project is the nearest directory, its own or one above it, that holds a file `build.nl`;
+      without one the file stands alone. A folder of the toolchain's `lib/` is a project by its place, R-021, since
+      `std/build` is a module and no build program. The way up is the one from inside the directory: above a symbolic
+      link stands the parent of the directory it leads to, as after a `..` in a path. The project's directory is the
+      project root of R-021, so a file in `src/world/` resolves its imports from there whichever command names it. A
+      file that stands alone is a program of its own: the file, what its imports reach and the toolchain's `lib/`. Its
+      imports resolve from its own directory, so `scope "helper"` written in it names the `helper.nl` beside it, but
+      no answer offers, lists or searches a file that its imports do not reach. A project's files are the `.nl` files
+      below its root, but for those of a project below it, those in `out/` and `vendor/`, and hidden entries and
+      symbolic links; a directory scope of R-021 leaves a project below it out too. Asked for the uses of a name in a
+      file in `out/`, `vendor/` or a hidden directory, the language server also reads the files below that entry, and
+      of a file reached through a link it says so and answers nothing, since the project's files name that file by its
+      other path. The same function finds the project for `nya check`, `nya query` and `nya lsp`, and a client's
+      workspace folder has no part in it. A query of the whole program, R-340, reads the project of the current
+      directory, and outside any the files below that directory that are of no project. `nya format` of a directory
+      formats what is below it, the projects there too.
 - [ ] **R-307** Only the root project's `build.nl` runs, or without one the default of R-440. A vendored package's
       `build.nl` never runs on its own: its functions run only where the root `build.nl` calls them, and every `Builder`
       request carries the package its code came from. A request from a vendored package to run a process, or to write
@@ -6034,17 +6050,18 @@ help: a function with a similar name exists
       code action on a name nothing declares, one action per scope that has it. The scopes are the project's files and
       the toolchain's: `std`'s, the engine's, `scope "engine/window"`, and the bindings of the shipped C libraries,
       `sdl.SDL_Init` with `const sdl := scope "sdl";`, R-021, R-403, each once where the project holds the toolchain's
-      directories, and none that the project's root has a scope of its own for, whose import would be R-021's error. A
-      scope the file does not import is offered by its own name too, `sdl`, and accepting it adds the import alone. A
-      name that is not `pub` is never offered, nor a scope the file imports already, whose names are written through
-      that import. One answer holds a part of what there is and then says that it is incomplete, so that the next letter
-      asks again. The whole name stands first, then the project's names, then those of the scopes the file imports,
-      `std`'s, the engine's and the bindings', so that the toolchain's thousands never take the place of the project's;
-      the scopes themselves have a small part of the places. The import, `const list := scope "std/list";`, takes its
-      place by path among the imports at the top of the file, or stands under the scope line; its name is the one the
-      scope states, R-238, with its directory's before it where the file has that name or cannot declare it, a directory
-      left out whose name makes no identifier. While the index of these names is still being filled, a completion says
-      that it is incomplete, and a client asks again as the name grows.
+      directories, for a file outside any project the toolchain's alone, R-442, and none that the project's root has a
+      scope of its own for, whose import would be R-021's error. A scope the file does not import is offered by its
+      own name too, `sdl`, and accepting it adds the import alone. A name that is not `pub` is never offered, nor a
+      scope the file imports already, whose names are written through that import. One answer holds a part of what
+      there is and then says that it is incomplete, so that the next letter asks again. The whole name stands first,
+      then the project's names, then those of the scopes the file imports, `std`'s, the engine's and the bindings', so
+      that the toolchain's thousands never take the place of the project's; the scopes themselves have a small part of
+      the places. The import, `const list := scope "std/list";`, takes its place by path among the imports at the top
+      of the file, or stands under the scope line; its name is the one the scope states, R-238, with its directory's
+      before it where the file has that name or cannot declare it, a directory left out whose name makes no
+      identifier. While the index of these names is still being filled, a completion says that it is incomplete, and a
+      client asks again as the name grows.
 - [ ] **R-439** What the server says of a place. Hover shows a declaration as it is written, without a function's body,
       its `///` text, a constant's value, a type's size and alignment, and where it is declared; of any other expression
       its type. Completion offers, where a value goes, the names in scope, the keywords and the prelude's forms; after

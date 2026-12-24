@@ -544,18 +544,19 @@ watcher reported and runs the fixpoint again only when a summary's imports or a 
 any more, and each import's path is a query of its own, so what names neither the directory nor the file executes
 nothing. Measured 2026-12-22 (design repo: `experiments/mini-a/`, `experiments/mini-b/`): a loader parsing on its own
 took 100 of 250 ms wall at 109k lines and read at 110 MB/s, and re-reading every file cost 13 to 15 ms per save at 55k
-lines against 0.5 ms for the notified paths. Every command that loads the graph but the language server fetches what is
-missing before checking starts: `crates/frontend/src/loader.rs` walks the imports, keys each repository by its
-lowercased host and the path the remote reports, and for each one missing under `vendor/` fetches the one commit through
-`gix` over `rustls`, shallow, behind the `GitRemote` trait of `crates/harness`, so the simulated build serves a seeded
-remote and a compile still replays from its seed. An `@` that disagrees with the submodule's recorded commit fails the
-load; only `nya update` moves it. `gix` only fetches: `crates/frontend/src/checkout.rs` writes the working tree from the
-tree object, refusing what R-292 refuses before anything reaches disk, which `gix`'s own checkout would not, and writes
-`.gitmodules` and the gitlink itself, about 1k lines under scopes, modules and packages, since `gix` has no submodule
-editing. The fetch names `HEAD`, a full ref or a full commit id, all `gix`'s `with_revision` accepts; the user's
-credential helpers are read by copying only `credential.*` from the user's git config into an isolated open, so no other
-git config applies. The language server reads what is there and reports a missing repository, R-081. A failed fetch
-leaves no partial clone and is a diagnostic at the import, Failure modes.
+lines against 0.5 ms for the notified paths. Which project a file belongs to and which files a project has is
+`crates/frontend/src/project.rs`'s to say and no other code's, R-442. Every command that loads the graph but the
+language server fetches what is missing before checking starts: `crates/frontend/src/loader.rs` walks the imports, keys
+each repository by its lowercased host and the path the remote reports, and for each one missing under `vendor/` fetches
+the one commit through `gix` over `rustls`, shallow, behind the `GitRemote` trait of `crates/harness`, so the simulated
+build serves a seeded remote and a compile still replays from its seed. An `@` that disagrees with the submodule's
+recorded commit fails the load; only `nya update` moves it. `gix` only fetches: `crates/frontend/src/checkout.rs` writes
+the working tree from the tree object, refusing what R-292 refuses before anything reaches disk, which `gix`'s own
+checkout would not, and writes `.gitmodules` and the gitlink itself, about 1k lines under scopes, modules and packages,
+since `gix` has no submodule editing. The fetch names `HEAD`, a full ref or a full commit id, all `gix`'s
+`with_revision` accepts; the user's credential helpers are read by copying only `credential.*` from the user's git
+config into an isolated open, so no other git config applies. The language server reads what is there and reports a
+missing repository, R-081. A failed fetch leaves no partial clone and is a diagnostic at the import, Failure modes.
 
 ### Source layout
 
@@ -2073,9 +2074,10 @@ protocol instead, R-287.
 
 ## LSP and the tool surface
 
-`nya lsp` holds one `Database` per program, a program being what `nya check` loads for an open file that no other open
-file's program holds, and the main thread alone applies edits to them. Requests run as jobs on database clones. An edit
-bumps the revision, and running queries unwind with `salsa::Cancelled`, which the request turns into a `ContentModified`
+`nya lsp` holds one `Database` per program, a program being what `nya check` loads for an open file. One program answers
+for every open file of its project that it holds, and a file that stands alone for itself only, whichever program
+imports it, R-442. The main thread alone applies edits to them. Requests run as jobs on database clones. An edit bumps
+the revision, and running queries unwind with `salsa::Cancelled`, which the request turns into a `ContentModified`
 error. `$/cancelRequest` cancels one request through its clone's `cancellation_token()`, found in the server's own map
 from `RequestId` to token, since `lsp-server` tracks no cancellation. Measured 2026-12-22 through
 `Connection::memory()`: a hover round trip 12.7 us median, `ContentModified` 0.01 to 0.15 ms after an edit,
@@ -2099,12 +2101,12 @@ operators are highlighted by semantic tokens, never by the tree-sitter grammar, 
 
 Hints, R-437, are read from `declaration_names` of the declarations the asked range meets. Completion and signature help
 check a copy of the function around the cursor with the name being written replaced, which writes no revision. The index
-of public names, R-438, holds one entry per file of the project and of each folder of the toolchain's `lib/`, made from
-the file's summary, or from its outline for a file of `std/`, by a job at priority one and again for a file that
-changed; no file is checked for it. A declaration of `std/` being written without its `;` hides the one behind it until
-it has one. A request reads the project's files still missing first, then those of `lib/std/` and `lib/bindings/` before
-the other folders, up to 256 KiB, or one larger file alone, and offers at most 100 of what it finds, 20 scopes among
-them.
+of public names, R-438, holds one entry per file of the project, R-442, and of each folder of the toolchain's `lib/`,
+made from the file's summary, or from its outline for a file of `std/`, by a job at priority one and again for a file
+that changed; no file is checked for it. A declaration of `std/` being written without its `;` hides the one behind it
+until it has one. A request reads the project's files still missing first, then those of `lib/std/` and `lib/bindings/`
+before the other folders, up to 256 KiB, or one larger file alone, and offers at most 100 of what it finds, 20 scopes
+among them.
 
 The formatter and the server read the tree as written, never an expansion, R-004, R-272; a hover shows the expansion
 of the form under the cursor, and `nya query expand -at <file:line:column>` prints it. Completion inside a macro
@@ -2652,7 +2654,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.11k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
-| scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
+| scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,project,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
 | type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 24k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
 | overload resolution | `crates/frontend/src/resolve.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
