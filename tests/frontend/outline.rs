@@ -62,6 +62,36 @@ fn a_mistake_in_std_is_reported_where_a_program_reads_it() {
     }
 }
 
+/// What a constant or a type says of itself and no signature does: the cycle it is on, R-198, whichever of its
+/// declarations starts it, and a field's default of another type.
+#[test]
+fn a_mistake_in_a_constant_or_a_type_of_std_is_reported_where_a_program_reads_it() {
+    for (declarations, used, code, place) in [
+        ("pub const FIRST: u32 = NEXT;\nconst NEXT: u32 = FIRST;\n", "FIRST", "N0041", "FIRST: u32"),
+        ("pub const LAST: u32 = EARLIER;\nconst EARLIER: u32 = LAST;\n", "LAST", "N0041", "EARLIER: u32"),
+        (
+            "pub const Left := struct { right: Right; };\nconst Right := struct { left: Left; };\n",
+            "Left",
+            "N0041",
+            "Left :=",
+        ),
+        ("pub const Held := struct { count: u32 = true; };\n", "Held", "N0009", "Held :="),
+    ] {
+        let (platform, text) = platform_with_io(declarations);
+        let (_, exit, diagnostics) = check_run(&platform, program_calling("println").as_bytes());
+        assert_eq!((exit, diagnostics.len()), (0, 0), "{declarations} is not named: {diagnostics:?}");
+        let source = match used.ends_with(char::is_uppercase) {
+            true => format!("const read := fn() -> u32 {{\n    return io.{used};\n}};\n"),
+            false => format!("const read := fn(value: io.{used}) {{ }};\n"),
+        };
+        let source = format!("scope main;\n\nconst io := scope \"std/io\";\n\n{source}");
+        let (_, exit, diagnostics) = check_run(&platform, source.as_bytes());
+        let found = (exit, codes_and_lines(&diagnostics));
+        assert_eq!(found, (1, vec![(code.to_owned(), line_of(text.as_bytes(), place))]), "{diagnostics:?}");
+        assert!(primary_place(&diagnostics[0]).0.ends_with("std/io.nl"), "{diagnostics:?}");
+    }
+}
+
 /// Instances without an end are R-311's error, of a later phase, and hide no other mistake of the program, R-142.
 #[test]
 fn an_endless_instantiation_hides_no_mistake_of_the_program() {

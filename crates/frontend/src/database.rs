@@ -1846,7 +1846,8 @@ impl Database {
             .collect()
     }
 
-    /// The diagnostics of an outlined file's names and their signatures, the file's own report where one does not parse.
+    /// The diagnostics of an outlined file's names, of their signatures and of the constants and types among them, the
+    /// file's own report where one does not parse.
     /// A form of a later phase stops the one part that holds it, and hides no mistake of another name.
     fn names_diagnostics(&self, file: SourceFile, outline: &Outline, names: &BTreeSet<u64>) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
@@ -1858,6 +1859,13 @@ impl Database {
                 }
                 if let Some(signature) = self.part_ask(|| self.declaration_signature(declaration)) {
                     diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
+                    // A constant's and a type's own mistakes, such as a cycle, R-198; a function's body is reported
+                    // where the program reaches it, `outlined_functions`.
+                    if signature.function().is_none()
+                        && let Some(body) = self.part_ask(|| self.body_check(declaration))
+                    {
+                        diagnostics.extend(self.diagnostics_move(declaration, body.diagnostics.iter()));
+                    }
                 }
                 if !entry.operator {
                     diagnostics.extend(self.part_ask(|| self.duplicate_diagnostic(declaration)).flatten());
