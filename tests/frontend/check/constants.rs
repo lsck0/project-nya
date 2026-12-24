@@ -155,6 +155,12 @@ fn a_count_that_reads_what_it_counts_is_one_cycle() {
              const N := taken(&LIST);",
             &["`N` needs `taken`", "`taken` needs `N`"][..],
         ),
+        // The function comes first in the order of keys and has no body.
+        (
+            "@c_import const a_read: fn(list: *u8[size]) -> u64;\nconst LIST: u8[2] = .{ 1, 2 };\n\
+             const size := a_read(&LIST);",
+            &["`a_read` needs `size`", "`size` needs `a_read`"][..],
+        ),
     ] {
         let (code, diagnostics) = rest_run(rest);
         let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();

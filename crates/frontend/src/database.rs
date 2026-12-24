@@ -1539,8 +1539,8 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Result<(
             }
             scope_diagnostics(db, file);
             for placed in declarations_placed(db, file) {
-                declaration_signature(db, placed.declaration);
-                if !placed.is_bodiless {
+                let signature = declaration_signature(db, placed.declaration);
+                if !placed.is_bodiless || signature.is_cyclic {
                     body_check(db, Instance::of(db, placed.declaration));
                 }
             }
@@ -2497,11 +2497,14 @@ impl Database {
             }
         }
         for &PlacedDeclaration { declaration, start, is_bodiless, .. } in &declarations {
+            let mut is_cyclic = false;
             step_run(start, &mut |database| {
                 let signature = database.declaration_signature(declaration);
+                is_cyclic = signature.is_cyclic;
                 signature.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect()
             })?;
-            if is_bodiless {
+            // The check of a body reports a signature that needs itself, that of a function without a body too.
+            if is_bodiless && !is_cyclic {
                 continue;
             }
             step_run(start, &mut |database| {
