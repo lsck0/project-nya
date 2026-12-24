@@ -699,7 +699,9 @@ pub const Option.from_residual := fn(residual: void) -> Option($T) {
 };
 
 /// Only a union's variants lie in R-253's lattice, so an error of any other type takes no `!`.
-pub const Result.(_!) := fn(result: Result($T, $E)) -> Branch(T, E) requires meta.kind(E) is .union {
+pub const Result.(_!) := fn(result: Result($T, $E)) -> Branch(T, E)
+requires meta.kind(E) is .union
+{
     return switch result {
         case .value(value) { .proceed(value) }
         case .error(failure) { .stop(failure) }
