@@ -707,6 +707,19 @@ fn check_target_takes_a_cycle_that_another_declaration_reports() {
     );
 }
 
+/// A function that reads a constant without a value has no error of its own and no input, R-070.
+#[test]
+fn check_target_takes_a_function_that_reads_a_constant_without_a_value() {
+    fuzz::targets::check(
+        b"scope main;\nconst zero := fn() -> u64 {\n    return 0;\n};\nconst N: u64 = 1 / zero();\n\
+          const g := fn() -> u64 {\n    return N;\n};\n",
+    );
+    fuzz::targets::check(
+        b"scope main;\nconst f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\n\
+          const N: u64 = f();\nconst g := fn() -> u64 {\n    return N;\n};\n",
+    );
+}
+
 /// A function that checked and has no input to lower is a finding, and one that calls a function in error is none.
 #[test]
 fn check_target_finds_a_planted_missing_input() {

@@ -1989,6 +1989,15 @@ impl Database {
         self.asked(|database| program_constant_value(database, instance))
     }
 
+    /// Whether every constant that a body names has a value; a function that names one without has no input, R-070.
+    pub fn body_constants_have_values(&self, body: &CheckedBody) -> bool {
+        self.asked(|database| {
+            let mut constants =
+                body.callees.iter().filter(|callee| check::is_constant(database, callee.declaration(database)));
+            constants.all(|&constant| constant_data(database, constant).is_some())
+        })
+    }
+
     /// `evaluation` under other budgets than the build's, outside salsa, for the executors of the differential tests.
     pub fn evaluation_within(&self, instance: Instance, arguments: &interpret::Value, limits: Limits) -> Evaluation {
         interpret::evaluate(self, &FunctionsForCall { db: self }, instance, arguments, limits)
