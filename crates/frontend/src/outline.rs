@@ -207,6 +207,12 @@ struct Closed {
     count: u32,
 }
 
+/// Whether the last word of `text` is `word`, with nothing after it.
+fn ends_with_word(text: &[u8], word: &[u8]) -> bool {
+    let rest = text.strip_suffix(word);
+    rest.is_some_and(|rest| rest.last().is_none_or(|&byte| !is_identifier_continue(byte)))
+}
+
 /// The outline of a file, `None` for one the pass does not know, which its tree then says all about: a text that is not
 /// UTF-8, a file without a scope line, a top level item that is no `const`, a pattern, a bracket too many or too few.
 pub fn outline_read(source: &[u8]) -> Option<Outline> {
@@ -366,18 +372,14 @@ impl<'source> Pass<'source> {
     /// Whether the last word before `at`, whitespace alone between, is `scope` and no comment's.
     fn follows_scope(&self, at: usize) -> bool {
         let before = self.source[..at].trim_ascii_end();
-        let rest = before.strip_suffix(b"scope");
-        before.len() > self.comment_end
-            && rest.is_some_and(|rest| rest.last().is_none_or(|&byte| !is_identifier_continue(byte)))
+        before.len() > self.comment_end && ends_with_word(before, b"scope")
     }
 
     /// Whether the word before `at` is `embed` and no comment's, whitespace and the `(` of a call alone between.
     fn follows_embed(&self, at: usize) -> bool {
         let before = self.source[..at].trim_ascii_end();
         let callee = before.strip_suffix(b"(").unwrap_or(before).trim_ascii_end();
-        let rest = callee.strip_suffix(EMBED_NAME);
-        before.len() > self.comment_end
-            && rest.is_some_and(|rest| rest.last().is_none_or(|&byte| !is_identifier_continue(byte)))
+        before.len() > self.comment_end && ends_with_word(callee, EMBED_NAME)
     }
 
     /// Notes the path of `name.embed("path")`, the way `std/` writes it; `None` for any other text around the string,
@@ -386,15 +388,23 @@ impl<'source> Pass<'source> {
         let callee = self.source[..start].trim_ascii_end().strip_suffix(b"(")?;
         let scope = callee.strip_suffix(EMBED_NAME)?.strip_suffix(b".")?;
         let name_length = scope.iter().rev().take_while(|&&byte| is_identifier_continue(byte)).count();
-        let name = &scope[scope.len() - name_length..];
+        let (before, name) = scope.split_at(scope.len() - name_length);
         let is_name = name.first().is_some_and(|&byte| is_identifier_start(byte)) && TokenKind::keyword(name).is_none();
         let rest = self.source[end..].trim_ascii_start();
         let after_comma = rest.strip_prefix(b",").map_or(rest, <[u8]>::trim_ascii_start);
-        if !is_name || !after_comma.starts_with(b")") || self.source[start] != b'"' {
+        if !is_name || self.may_hold_label(before) || !after_comma.starts_with(b")") || self.source[start] != b'"' {
             return None;
         }
         self.outline.embeds.push([start as u32, end as u32]);
         Some(())
+    }
+
+    /// Whether a name after `before` may be a label, as in `break file.embed("path")`, which calls the enum literal
+    /// `.embed`. What a comment hides may be the `break`. The label of a form, `while:file .embed("path")`, has a space
+    /// after it, so no name touches the `.` there.
+    fn may_hold_label(&self, before: &[u8]) -> bool {
+        let before = before.trim_ascii_end();
+        before.len() <= self.comment_end || ends_with_word(before, b"break")
     }
 
     /// Skips the brackets that open here with all they hold.
@@ -727,6 +737,26 @@ mod tests {
             let Some(found) = embeds_outlined(&source) else { continue };
             assert_eq!(found, embeds_parsed(&source), "{source:?}");
         }
+    }
+
+    /// A label takes the name before the `.`, so the call is on the enum literal `.embed`, and nothing is embedded.
+    #[test]
+    fn a_name_that_may_be_a_label_embeds_nothing() {
+        for statements in [
+            "block:file { break file.embed(\"c\"); }",
+            "block:file { break // c\nfile.embed(\"c\"); }",
+            "while:file .embed(\"c\") { }",
+            "return quote { while:$file .embed(\"c\") { } };",
+        ] {
+            let source = format!("scope a;\nconst b := fn() {{ {statements} }};");
+            let tree = parse(source.as_bytes(), FileId(0), "a");
+            assert_eq!(tree.diagnostics, [], "{source:?} parses");
+            assert_eq!(embeds_parsed(&source), [""; 0], "{source:?}");
+            assert_eq!(embeds_outlined(&source), None, "only the tree tells of {source:?}");
+        }
+        let member = "scope a;\nconst b := fn() { block:c { break c d.file.embed(\"e\"); } };";
+        assert_eq!(embeds_parsed(member), ["e"]);
+        assert_eq!(embeds_outlined(member), Some(vec!["e".to_owned()]), "a scope before the name is no label");
     }
 
     #[test]
