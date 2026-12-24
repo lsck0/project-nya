@@ -2962,44 +2962,45 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       fault or a signal from C: segmentation, bus error, illegal instruction, a memory tag mismatch or a Windows access
       violation, R-316. `checks = .off`, R-240, removes `assert`, `predicate` but a distinct type's, R-154, `alias`,
       `uninitialized`, whose loads then `freeze`, R-277, and `limit`; every build keeps `bounds`, `overflow`, `shift`,
-      `division`, `tag`, `handle`, `hole`, `memory`, `stack`, `fault` and `out_of_memory`. `debug`, `test` and `fuzz`
-      builds ignore `checks = .off`, since there the checks are the oracle, and a removed check is never an assumption,
-      no `llvm.assume` and no `unreachable` on its failure path. A check lowers to LLVM's `llvm.*.with.overflow`
-      intrinsic or the comparison its kind needs and a branch to a trap call of its own, marked `nomerge` so no two
-      sites share one, and the kind and site come from a side table keyed by the trap's address, never from call
-      arguments, so the hot path pays one branch. The handler's type is `fn(trap: *meta.Trap) -> noreturn`, `meta.Trap`
-      holding `kind`, `site`, the message, the stack of R-242 and `report_path`, where the report of R-208 was written
-      before the handler ran. A second handler, or one of another type, is a compile error. This mark is the one point
-      where a program puts in its own handler, in any of its files, an engine it imports included, and it replaces
-      `std`'s default whole. It never replaces the capture, which has written the report by then on preallocated memory
-      and raw system calls, R-208, so no handler can cost a report. `crash.is_sound(trap)` is true for a trap a check
-      caught, `memory` included, which leaves memory sound, and false for `stack`, `fault` and `out_of_memory`, after
-      which a handler keeps to raw system calls and touches no heap, as the default does. `std`'s default handler writes
-      to the terminal alone: `std` opens no window and starts no process for a crash. On a sound trap it first flushes
-      standard output, so what the program printed before the trap stands ahead of it, in order; on an unsound one,
-      `stack`, `fault` or `out_of_memory`, it drops the buffer and touches no heap. Then it writes to standard error,
-      after any log lines there, R-265, first the line `trap: <kind> at path:line:column`, the path as the file's
-      diagnostics name it and the column the byte column, R-140, of the trap's site, and ends the process with status
-      101, which no `exit_code` of R-242 uses, so a test and a differential tell a trap from an error return; the lines
-      after the first, R-164's and R-242's, are not fixed: the stack, the locals where R-164 prints them, and the
-      report's path. `nya crash` renders the report whole. A trap's site is the operation as written in the innermost
-      frame outside `std`, as `meta.caller()` gives it, R-063, R-143: an operator's first byte, a compound assignment's
-      `+=` and an index's `[` included; a call's first byte, its callee path's, for the call's own checks, `alias` among
-      them, R-087, R-192, and for a check inside a `std` function it reached, so `math.div_truncate(a, b)` names its
-      `math`; a template's form as written, the `assert` or `while`, for a check the template makes, R-272, R-273, so a
-      failed `assert` names its `assert` keyword and a walk's check its `for`; the call that left the argument out, for
-      a check of a parameter's default itself, R-063, a function that the default calls being a frame of its own. A
-      conversion `T.(x)` is the operator `T.(_)`, R-044, its site the `.` that opens its `.(`, so the two checks of
-      `u8.(Score.(raw))` stand apart; a `limit` trap's site is the operation that passed the bound, R-067: the recursive
-      call for `depth`, the call for `calls`, and the `while` or `loop` word for `iterations`, the line naming the
-      entry's kind. A failed `requires` entry's site is where the check runs and the fault lies, R-240, R-319: the call
-      for an input entry, the `return` statement for an entry naming the return, the writing statement or the outermost
-      bare block for a struct, distinct struct or variable clause, the literal for a build, the conversion into a
-      distinct type and the store for a `*mut` store. `meta.Trap.site` holds that site, and R-242's stack still shows
-      the `std` frames, each marked inlined where it was. A trap inside the handler prints the report and exits with
-      status 70, without running it again. A trap never unwinds, through nya or C frames: a trap inside a C callback
-      symbolizes the C frames in its stack and ends the process, and the one place a sound trap does not end the process
-      is a `testing.boundary` in a `test` or `fuzz` build, R-334.
+      `division`, `tag`, `handle`, `hole`, `unreachable`, `unimplemented`, `memory`, `stack`, `fault` and
+      `out_of_memory`. `debug`, `test` and `fuzz` builds ignore `checks = .off`, since there the checks are the oracle,
+      and a removed check is never an assumption, no `llvm.assume` and no `unreachable` on its failure path. A check
+      lowers to LLVM's `llvm.*.with.overflow` intrinsic or the comparison its kind needs and a branch to a trap call of
+      its own, marked `nomerge` so no two sites share one, and the kind and site come from a side table keyed by the
+      trap's address, never from call arguments, so the hot path pays one branch. The handler's type is `fn(trap:
+      *meta.Trap) -> noreturn`, `meta.Trap` holding `kind`, `site`, the message, the stack of R-242 and `report_path`,
+      where the report of R-208 was written before the handler ran. A second handler, or one of another type, is a
+      compile error. This mark is the one point where a program puts in its own handler, in any of its files, an engine
+      it imports included, and it replaces `std`'s default whole. It never replaces the capture, which has written the
+      report by then on preallocated memory and raw system calls, R-208, so no handler can cost a report.
+      `crash.is_sound(trap)` is true for a trap a check caught, `memory` included, which leaves memory sound, and false
+      for `stack`, `fault` and `out_of_memory`, after which a handler keeps to raw system calls and touches no heap, as
+      the default does. `std`'s default handler writes to the terminal alone: `std` opens no window and starts no
+      process for a crash. On a sound trap it first flushes standard output, so what the program printed before the trap
+      stands ahead of it, in order; on an unsound one, `stack`, `fault` or `out_of_memory`, it drops the buffer and
+      touches no heap. Then it writes to standard error, after any log lines there, R-265, first the line `trap: <kind>
+      at path:line:column`, the path as the file's diagnostics name it and the column the byte column, R-140, of the
+      trap's site, and ends the process with status 101, which no `exit_code` of R-242 uses, so a test and a
+      differential tell a trap from an error return; the lines after the first, R-164's and R-242's, are not fixed: the
+      stack, the locals where R-164 prints them, and the report's path. `nya crash` renders the report whole. A trap's
+      site is the operation as written in the innermost frame outside `std`, as `meta.caller()` gives it, R-063, R-143:
+      an operator's first byte, a compound assignment's `+=` and an index's `[` included; a call's first byte, its
+      callee path's, for the call's own checks, `alias` among them, R-087, R-192, and for a check inside a `std`
+      function it reached, so `math.div_truncate(a, b)` names its `math`; a template's form as written, the `assert` or
+      `while`, for a check the template makes, R-272, R-273, so a failed `assert` names its `assert` keyword and a
+      walk's check its `for`; the call that left the argument out, for a check of a parameter's default itself, R-063, a
+      function that the default calls being a frame of its own. A conversion `T.(x)` is the operator `T.(_)`, R-044, its
+      site the `.` that opens its `.(`, so the two checks of `u8.(Score.(raw))` stand apart; a `limit` trap's site is
+      the operation that passed the bound, R-067: the recursive call for `depth`, the call for `calls`, and the `while`
+      or `loop` word for `iterations`, the line naming the entry's kind. A failed `requires` entry's site is where the
+      check runs and the fault lies, R-240, R-319: the call for an input entry, the `return` statement for an entry
+      naming the return, the writing statement or the outermost bare block for a struct, distinct struct or variable
+      clause, the literal for a build, the conversion into a distinct type and the store for a `*mut` store.
+      `meta.Trap.site` holds that site, and R-242's stack still shows the `std` frames, each marked inlined where it
+      was. A trap inside the handler prints the report and exits with status 70, without running it again. A trap never
+      unwinds, through nya or C frames: a trap inside a C callback symbolizes the C frames in its stack and ends the
+      process, and the one place a sound trap does not end the process is a `testing.boundary` in a `test` or `fuzz`
+      build, R-334.
 - [ ] **R-325** A program's illegal behaviour is this closed list, each with what detects it: an access through a
       pointer whose target's lifetime ended, or outside the provenance it was derived from, R-327, found by
       AddressSanitizer modes, R-188, and the interpreter's reference mode, R-335; a data race on a non-atomic location,
@@ -3279,9 +3280,9 @@ const Entity.damage := fn(entity: *mut Entity, amount: u32) {
       by equality, struct types have no width subtyping, and distinct and predicated types stay out of both relations,
       `T.(_)` being their conversion, R-044. Where `subtype` holds, `widen` is a cast and emits no code, and the
       language server marks every other conversion it applies, as it marks an allocation, R-193. A `std/check` lint,
-      R-246, flags an `@implicit` other than `widen` whose body allocates or loops, and a fuzzed law checks every pair
-      `std` declares: `widen(widen(x)) == widen(x)`, and `subtype` agrees with `converts`. `std/check` warns, R-144, at
-      an `@implicit` function whose body allocates or loops, since the call site shows no cost.
+      R-246, flags an `@implicit` other than `widen` whose body allocates or loops, a warning, R-144, since the call
+      site shows no cost, and a fuzzed law checks every pair `std` declares: `widen(widen(x)) == widen(x)`, and
+      `subtype` agrees with `converts`.
 
 ## Operators
 
@@ -3496,16 +3497,15 @@ let ready := (count > 0 and open) or forced;
       Two imported scopes that each declare a pattern of one shape, as two `(retry _ {_})`, are an error at the import,
       never at a use, from P2, P1b matching a template declared once, while overloads of one symbol, as `+`, choose by
       type, R-186. The keywords of the core and of
-      `std/core`, the core's `switch` and `loop`, R-267, and the prelude's `if`, `for`, `while`, R-275, and `tail`,
-      R-390, are reserved, and a scope redefines a prelude one only after `@override_syntax` on the line after its scope
-      line, R-073.
-      Parsing needs no types or imports: a form opens at a leading word, as `retry` in `retry 3 { send() }`; inside it
-      a name where the expression cannot go on is a word and a `{` at depth zero is a block, so a form parses before
-      its declaration is known. The same holds wherever the core puts a block after an expression: a `switch`
-      scrutinee, a `case` pattern and a function type's result. There a `{` at depth zero ends the expression and only
-      a reserved leading word opens a form, so `switch shape {` and `-> u32 {` open none. Beside the reserved words of
-      R-122, `limit` among them, only a leading word is reserved, so in `while count < bound {}` `bound` is a variable.
-      After a block, a name continues the form only on the line of the closing `}`, as in `} else {`, and any
+      `std/core`, the core's `switch` and `loop`, R-267, and the prelude's `if`, `for`, `while`, `unroll`, R-275, and
+      `tail`, R-390, are reserved, and a scope redefines a prelude one only after `@override_syntax` on the line after
+      its scope line, R-073. Parsing needs no types or imports: a form opens at a leading word, as `retry` in `retry 3 {
+      send() }`; inside it a name where the expression cannot go on is a word and a `{` at depth zero is a block, so a
+      form parses before its declaration is known. The same holds wherever the core puts a block after an expression: a
+      `switch` scrutinee, a `case` pattern and a function type's result. There a `{` at depth zero ends the expression
+      and only a reserved leading word opens a form, so `switch shape {` and `-> u32 {` open none. Beside the reserved
+      words of R-122, `limit` among them, only a leading word is reserved, so in `while count < bound {}` `bound` is a
+      variable. After a block, a name continues the form only on the line of the closing `}`, as in `} else {`, and any
       name there does, so the next statement starts on a line of its own, `if a { b }` and below it `c = 1;`; both on
       one line are an error, at `c` with a fix that breaks the line unless the form assigns itself, `with x = 1 { b }`.
       Inside a form only a reserved leading word, `switch`, `loop`, `if`, `for`, `while`, `unroll` or `tail`, opens a
@@ -3706,18 +3706,18 @@ const Permissions := flags(Permission);
       whose library comes from the developer's own SDK and lies beside the executable, R-405, and the Android activity.
 - [ ] **R-204** A library, `std/flags`, not the language: `flags(E)` is the set over any enum `E` of at most 64 values,
       one bit per value in declaration order, held in the smallest unsigned integer that fits, or in a stated one,
-      `flags(Permission, u32)`, where the layout is an ABI or a file format, a type built with `meta.struct_make`,
-      R-170. So one enum names a single choice and its set alike, `const Permissions := flags(Permission);`. `.{ .read,
-      .write }` builds a set through its `(.{ _ })` hook, R-249, R-280, `.{}` is empty and `Permissions.all` full; `| &
-      ^ ~` combine as attached operators, R-249; `~set` is the set of the values not in `set`, `Permissions.all ^ set`,
-      so a set never holds a bit that names no value; `.execute in set` tests one, R-192, and `set <= other` is the
-      subset order, partial like the inclusion of shapes. `set.count()`, `set.with(.execute)`, `set.without(.execute)`
-      and `for value in set`, in declaration order, are attached functions, R-185. A set is equatable, hashable,
-      formattable and serializable by R-237, read and written as its value names, `.{ .read, .write }`, the empty set as
-      `.{}`, never as a number, so a file survives values added to the enum, but for `.ns`'s binary form, whose schema
-      names each bit, R-409; `{set}` and `{set:?}` print the same form, its values in declaration order, R-209. A
-      `switch` over a set is an error the library's check reports, R-246. That it needs nothing more is the acceptance
-      test of R-170, R-237, R-246 and R-249.
+      `flags(Permission, u32)`, where the layout is an ABI or a file format, an instance of the `@opaque` struct
+      `Flags(E, Word)`, R-071. So one enum names a single choice and its set alike, `const Permissions :=
+      flags(Permission);`. `.{ .read, .write }` builds a set through its `(.{ _ })` hook, R-249, R-280, `.{}` is empty
+      and `Permissions.all` full; `| & ^ ~` combine as attached operators, R-249; `~set` is the set of the values not in
+      `set`, `Permissions.all ^ set`, so a set never holds a bit that names no value; `.execute in set` tests one,
+      R-192, and `set <= other` is the subset order, partial like the inclusion of shapes. `set.count()`,
+      `set.with(.execute)`, `set.without(.execute)` and `for value in set`, in declaration order, are attached
+      functions, R-185. A set is equatable, hashable, formattable and serializable by R-237, read and written as its
+      value names, `.{ .read, .write }`, the empty set as `.{}`, never as a number, so a file survives values added to
+      the enum, but for `.ns`'s binary form, whose schema names each bit, R-409; `{set}` and `{set:?}` print the same
+      form, its values in declaration order, R-209. A `switch` over a set is an error the library's check reports,
+      R-246. That it needs nothing more is the acceptance test of R-071, R-237, R-246 and R-249.
 
 ### Reflection and induced shapes
 
@@ -3751,24 +3751,25 @@ const value_describe := fn(value: meta.Any) {
       tuple whose parts are all hashable is hashable, so `Map(Key, Value)` takes a struct key with no code, and a key
       with a custom identity says so in one attached function. A raw pointer is not hashable, R-110. A `Map` or `Set`
       iterates in insertion order with O(1) removal, as Python's compact dict does, and `map.get_or_put(key, default)`
-      returns a `*mut V`. `std/map`, imported as `scope "std/map"`, declares `Map(K, V)` and `Set(K)`, each made by
-      `.create(memory)` or by `.{}`, which captures `context.allocator` as `DynamicArray` does, R-277, so the prelude of
-      R-258 stays unchanged; a `Map` has `put(key, value) -> Result(void, arena.OutOfMemory)`, `get(key) -> ?V`, as
-      `m[key]` gives it, R-193, `contains(key) -> b8`, `remove(key) -> ?V` and `walk`, and iterates as a tuple of
-      pointers, `for (key, value) in table`, the key a `*K` and the value a `*V`, R-278. A `Map` or `Set` hashes with
-      SipHash-1-3 under a key of 128 bits, `context.hash_key`, R-200, its creation site mixed in, so whoever chooses the
-      keys of a request cannot choose where they collide. `std/start` draws the key once per process from
-      `context.entropy`, before `main`; where the system gives none it hashes the clock, the process id and an address
-      into one and logs a warning that the key may be guessed. A simulated context, a test's and that of compile time
-      code hold the constant `hash.KEY_FIXED`, so a run replays, no map draws from `context.random`, and adding one
-      shifts no draw. A map compares its key with the context's at every growth and files its entries again where they
-      differ, so one built at compile time, R-070, is read as it is and takes the process's key when it first grows. The
-      order of iteration never depends on the key. `map.Map(u32, Place).create(.{ memory, hashing = .fast })`, and a
-      `Set`'s the same, hashes with the unkeyed hash of `hash.of` instead. `hashing` is a `hash.Hashing`, `.keyed`
-      unless stated, and stays the table's for good. `.fast` is unsafe where a stranger can choose the keys, who can
-      then make them all collide, so it is for keys the program makes itself. `hash.of` is unseeded and stable, the same
-      on every run, so it is the one hash a program stores or sends; it does not withstand chosen keys, and a map's own
-      hash is never handed out. That it needs nothing more is the acceptance test of R-223 and R-237.
+      returns a `*mut V`. `std/map` declares `Map(K, V)` and `std/set` declares `Set(K)`, each imported by its path,
+      `scope "std/map"`, and made by `.create(memory)` or by `.{}`, which captures `context.allocator` as `DynamicArray`
+      does, R-277, so the prelude of R-258 stays unchanged; a `Map` has `put(key, value) -> Result(void,
+      arena.OutOfMemory)`, `get(key) -> ?V`, as `m[key]` gives it, R-193, `contains(key) -> b8`, `remove(key) -> ?V` and
+      `walk`, and iterates as a tuple of pointers, `for (key, value) in table`, the key a `*K` and the value a `*V`,
+      R-278. A `Map` or `Set` hashes with SipHash-1-3 under a key of 128 bits, `context.hash_key`, R-200, its creation
+      site mixed in, so whoever chooses the keys of a request cannot choose where they collide. `std/start` draws the
+      key once per process from `context.entropy`, before `main`; where the system gives none it hashes the clock, the
+      process id and an address into one and logs a warning that the key may be guessed. A simulated context, a test's
+      and that of compile time code hold the constant `hash.KEY_FIXED`, so a run replays, no map draws from
+      `context.random`, and adding one shifts no draw. A map compares its key with the context's at every growth and
+      files its entries again where they differ, so one built at compile time, R-070, is read as it is and takes the
+      process's key when it first grows. The order of iteration never depends on the key. `map.Map(u32, Place).create(.{
+      memory, hashing = .fast })`, and a `Set`'s the same, hashes with the unkeyed hash of `hash.of` instead. `hashing`
+      is a `hash.Hashing`, `.keyed` unless stated, and stays the table's for good. `.fast` is unsafe where a stranger
+      can choose the keys, who can then make them all collide, so it is for keys the program makes itself. `hash.of` is
+      unseeded and stable, the same on every run, so it is the one hash a program stores or sends; it does not withstand
+      chosen keys, and a map's own hash is never handed out. That it needs nothing more is the acceptance test of R-223
+      and R-237.
 
 ### Context
 
@@ -3847,16 +3848,17 @@ with context.allocator = memory {
       `process_id`; and `platform`, the operating system, architecture, CPU features, page size and processor count,
       R-232. Beside it stand `context.allocator`, the default arena, and `context.temporary`, a scratch arena reset per
       frame or request; the observers `context.logger` and `context.profiler`, and `context.live`, the list of what the
-      program holds open, R-432, and `context.defaults`, a `*mut` to the record of the `logger`, `profiler` and `live`
-      that threads start with, whose type is `@synchronizes`, R-250, so one thread may set a field while another starts
-      a thread, and which a test and a simulation replace by one of their own, so that they see what their threads log,
-      trace and open, and which ends only once those threads have, while the crash handler is only the one
-      `@crash_handler` function, R-121, never a context field; `context.random`, the seeded generator, and
-      `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the effect tables of
-      R-224 and the registries of R-263; `context.thread`, the index and the name of the thread that owns this context,
-      `main`'s and each started thread's from its first instruction; and `context.state`, the one struct the program
-      tags `#context.State`. A program reads its arguments as `context.environment.arguments` and nowhere else, so a
-      test runs `main` with any command line.
+      program holds open, R-432, `context.allocations`, the ledger of who holds how much memory, and `context.crashing`,
+      the state the crash capture of R-208 was given at the start, and `context.defaults`, a `*mut` to the record of the
+      `logger`, `profiler` and `live` that threads start with, whose type is `@synchronizes`, R-250, so one thread may
+      set a field while another starts a thread, and which a test and a simulation replace by one of their own, so that
+      they see what their threads log, trace and open, and which ends only once those threads have, while the crash
+      handler is only the one `@crash_handler` function, R-121, never a context field; `context.random`, the seeded
+      generator, and `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the
+      effect tables of R-224 and the registries of R-263; `context.thread`, the index and the name of the thread that
+      owns this context, `main`'s and each started thread's from its first instruction; and `context.state`, the one
+      struct the program tags `#context.State`. A program reads its arguments as `context.environment.arguments` and
+      nowhere else, so a test runs `main` with any command line.
 - [ ] **R-315** nya's calling convention passes `context` to every nya function as an implicit first parameter in a
       register, as Odin does, and no signature shows it, R-200. A `@c_import` call passes none. One thread-local slot
       per thread holds the pointer only for entry from C, a `@c_export` function or a callback trampoline, R-227, and
@@ -3961,19 +3963,19 @@ pub const version_get := fn() -> Version {
       thread, with the guard page and signal stack of R-316, and destroyed by a thread-exit destructor. C's calls are
       roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
-      asking the embedded clang: the binder builds clang's function info for the C type it knows, R-227, through
-      `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend, indirect,
-      expand or coerced to a type, into the LLVM call, so a struct by value, a `u128` and a vector cross exactly as
-      clang passes them on each target. Once LLVM's own ABI library covers every target of R-012 in the pinned release,
-      the lowering moves to it, R-069. A variadic C call is allowed only to a function declared `variadic = true`,
-      R-057, its arguments promoted as C promotes, `f32` to `f64` and integers narrower than `c_int` to `c_int`; nya has
-      no variadic functions of its own. A program's own C sources are data in the options `build.add_executable` takes,
-      `.{ name, root, c_sources = .{ "src/helpers.c" } }`, R-288. `f32x4` crosses as clang lowers `float
-      __attribute__((vector_size(16)))`; `f16` crosses as `_Float16` only on targets where clang defines it, and
-      elsewhere is an error, R-199; a struct aligned over 16 bytes passed by value is an error, since Win64 and SysV
-      both pass it by reference but differ in who copies; a `@c_export` function may return a struct, declared in the
-      header of R-227. A `u128` parameter is ABI-safe only with clang-built C, since gcc passes `__int128` on the stack
-      differently, and the `.ni` says so.
+      asking the embedded clang: the build describes the program's C signatures and asks once, before code generation,
+      for clang's function info for each C type, R-227, through `clang/CodeGen/CodeGenABITypes.h`, and copies each
+      argument's and the result's decision, direct, extend, indirect, expand or coerced to a type, into the LLVM call,
+      so a struct by value, a `u128` and a vector cross exactly as clang passes them on each target. Once LLVM's own ABI
+      library covers every target of R-012 in the pinned release, the lowering moves to it, R-069. A variadic C call is
+      allowed only to a function declared `variadic = true`, R-057, its arguments promoted as C promotes, `f32` to `f64`
+      and integers narrower than `c_int` to `c_int`; nya has no variadic functions of its own. A program's own C sources
+      are data in the options `build.add_executable` takes, `.{ name, root, c_sources = .{ "src/helpers.c" } }`, R-288.
+      `f32x4` crosses as clang lowers `float __attribute__((vector_size(16)))`; `f16` crosses as `_Float16` only on
+      targets where clang defines it, and elsewhere is an error, R-199; a struct aligned over 16 bytes passed by value
+      is an error, since Win64 and SysV both pass it by reference but differ in who copies; a `@c_export` function may
+      return a struct, declared in the header of R-227. A `u128` parameter is ABI-safe only with clang-built C, since
+      gcc passes `__int128` on the stack differently, and the `.ni` says so.
 - [ ] **R-304** `nya bind` runs clang's preprocessor and record layout once per target of R-012 and writes one `.ni`
       when every target agrees, or `<stem>.ni` holding the binding most targets share and one `<stem>.<arch>-<os>.ni`
       for each target that differs, `sdl.x86_64-windows.ni` beside `sdl.ni`, the import `scope "sdl"` resolving to the
@@ -4320,19 +4322,19 @@ requires T: Ordered
 
 | shape                  | `Self`         | requires                                                                                                                                            | defaults                                                        | in `std`                                                                      | laws                                                                    |
 | :--------------------- | :------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------- | :---------------------------------------------------------------------------- | :---------------------------------------------------------------------- |
-| `Semigroup`            | a type         | `combine(left: Self, right: Self) -> Self`                                                                                                          | `<>`                                                            | `Sum` to `Any`, `CheckedSum`, `CheckedProduct`, `?T` of a `Semigroup` `T`, structs and tuples of members | associativity                                                           |
-| `Monoid`               | a type         | includes `Semigroup`; `empty() -> Self`                                                                                                             |                                                                 | as `Semigroup`                                                                | left and right identity                                                 |
-| `CommutativeMonoid`    | a type         | includes `Monoid`; `commutative`, its `combine` again: `const Sum.commutative := Sum.combine;`                                                      |                                                                 | `Sum`, `Product`, `Minimum`, `Maximum`, `All`, `Any`                          | commutativity                                                           |
-| `Functor`              | `Self($A)`     | `map(value: Self($A), $transform: fn(item: A) -> $B) -> Self(B)`                                                                                    | `<$>`, transform first                                          | `Option`, `Result(_, E)`, `Either(_, R)`, `Identity`, `T[N]`                  | identity, composition                                                   |
-| `Contravariant`        | `Self($A)`     | `contramap(value: Self($A), $transform: fn(item: $B) -> A) -> Self(B)`                                                                              |                                                                 | `Predicate`, `Comparison`                                                     | identity, composition                                                   |
+| `Semigroup`            | a type         | `combine(left: Self, right: Self) -> Self`                                                                                                          | `<>`                                                            | `Sum` to `Any`, `CheckedSum`, `CheckedProduct`, `Comparison`, `?T` of a `Semigroup` `T`, structs and tuples of members | associativity                                                           |
+| `Monoid`               | a type         | includes `Semigroup`; `empty() -> Self`                                                                                                             |                                                                 | as `Semigroup`, but `First` and `Last`, whose optionals are monoids           | left and right identity                                                 |
+| `CommutativeMonoid`    | a type         | includes `Monoid`; `commutative`, its `combine` again: `const Sum.commutative := Sum.combine;`                                                      |                                                                 | `Sum`, `Product`, `Minimum`, `Maximum`, `All`, `Any`, `CheckedSum`, `CheckedProduct` | commutativity                                                           |
+| `Functor`              | `Self($A)`     | `map(value: Self($A), $transform: fn(item: A) -> $B) -> Self(B)`                                                                                    | `<$>`, transform first                                          | `Option`, `Result(_, E)`, `Either(_, R)`, `Identity`, `T[N]`, `Store(_, S)`   | identity, composition                                                   |
+| `Contravariant`        | `Self($A)`     | `contramap(value: Self($A), $transform: fn(item: $B) -> A) -> Self(B)`                                                                              |                                                                 | `Predicate`, `Comparison`, `Function(_, B)`                                   | identity, composition                                                   |
 | `Bifunctor`            | `Self($A, $B)` | `map_both(value: Self($A, $B), $first: fn(item: A) -> $C, $second: fn(item: B) -> $D) -> Self(C, D)`                                                |                                                                 | `Result` with `map_error`, `Either` with `map_right`                          | identity, composition, agreement with the halves                        |
 | `Profunctor`           | `Self($A, $B)` | `map_ends(value: Self($A, $B), $before: fn(item: $C) -> A, $after: fn(item: B) -> $D) -> Self(C, D)`                                                |                                                                 | `Function`, `Kleisli(M, _, _)`                                                | identity, composition                                                   |
-| `Applicative`          | `Self($A)`     | includes `Functor`; `pure(item: $A) -> Self(A)`, `zip(first: Self($A), second: Self($B)) -> Self((A, B))`                                           | `<*>` for `zip`, `*>`, `<*`, `zip_with`, `zip_all`              | as `Functor`                                                                  | `zip` associative with unit `pure(.{})` up to R-377's isos, naturality  |
+| `Applicative`          | `Self($A)`     | includes `Functor`; `pure(item: $A) -> Self(A)`, `zip(first: Self($A), second: Self($B)) -> Self((A, B))`                                           | `<*>` for `zip`, `*>`, `<*`, `zip_with`, `zip_all`              | as `Functor`, but `Store`                                                     | `zip` associative with unit `pure(.{})` up to R-377's isos, naturality  |
 | `Alternative`          | `Self($A)`     | includes `Applicative`; `fail(A: type) -> Self(A)`, `choice(first: Self($A), second: Self(A)) -> Self(A)`                                           | `<\|>`                                                          | `Option`, `std/parse`'s parsers                                               | `fail` the identity of `choice`, associativity                          |
 | `Monad`                | `Self($A)`     | `pure`, `bind(value: Self($A), $next: fn(item: A) -> Self($B)) -> Self(B)`                                                                          | `map`, `zip`, `join`, `>>-`                                     | `Option`, `Result(_, E)`, `Either(_, R)`, `Identity`                          | left and right identity, associativity                                  |
 | `Comonad`              | `Self($A)`     | includes `Functor`; `extract(value: *Self($A)) -> A`, `extend(value: *Self($A), $transform: fn(focus: *Self(A)) -> $B) -> Self(B)`                  | `duplicate`                                                     | `Identity`, `Store(_, S)`, a stencil built while compiling being `Store(Cell, Index)` | `extend(extract)` the identity, `extract` after `extend`, associativity |
 | `Foldable`             | a type         | `walk`, R-059, and `Item: type`, R-217                                                                                                              | `types.fold(items, initial, $step)`, `types.fold_monoid(items)` | all `for` walks, iterators; no tuple, `Result` or `Either`                    | `fold_monoid` the fold of `combine` from `empty`                        |
-| `Traversable`          | `Self($A)`     | includes `Functor`; `traverse(items: Self($A), $transform: fn(item: *A) -> $F($B), memory: *mut arena.Arena) -> F(Self(B)) requires F: Applicative` | `sequence`                                                      | `Option`, `Result(_, E)`, `T[N]`; `types.traverse` over a slice into `memory` | naturality, identity, composition                                       |
+| `Traversable`          | `Self($A)`     | includes `Functor`; `traverse(items: Self($A), $transform: fn(item: *A) -> $F($B), memory: *mut arena.Arena) -> F(Self(B)) requires F: Applicative` | `sequence`                                                      | `Option`, `Result(_, E)`, `Either(_, R)`, `T[N]`; `types.traverse` over a slice into `memory` | naturality, identity, composition                                       |
 | `Category`             | `Self($A, $B)` | `identity(A: type) -> Self(A, A)`, `compose(second: Self($B, $C), first: Self($A, B)) -> Self(A, C)`                                                | `>>>`, `<<<`                                                    | `Function`, `Kleisli(M, _, _)` of a `Monad` `M`                               | left and right identity, associativity                                  |
 | `Arrow`                | `Self($A, $B)` | includes `Category`; `lift($transform: fn(item: $A) -> $B) -> Self(A, B)`, `first(arrow: Self($A, $B), C: type) -> Self((A, C), (B, C))`            | `second`, `split`, `fanout`                                     | as `Category`                                                                 | Hughes's arrow laws                                                     |
 | natural transformation | none           | a generic `fn(value: $F($A)) -> G(A)`                                                                                                               |                                                                 | `Option.or_error`, `iter.first`                                               | naturality, `check.natural(transform, F, G)`                            |
@@ -4407,8 +4409,8 @@ const COMMANDS := meta.tagged(Command);
       speaks to the compiler and comes from one fixed list, each mark with its argument type and the requirement that
       gives it meaning: `@implicit` on a union variant or a conversion function, R-279, `@precedence`, R-269,
       `@override_syntax`, R-270, `@debug_info`, R-273, `@must_use`, `@align`, `@synchronizes`, `@not`, `@c_import`,
-      `@c_export`, `@c_layout`, `@layout`, R-330, `@c_union`, `@c_promoted`, R-227, `@intrinsic`, `@lang`, R-401,
-      `@check`, `@link_sized`, `@opaque`, `@serialized`, `@single`, `@deprecated`, `@allocates`, `@trace`,
+      `@c_export`, `@c_layout`, `@layout` and `@niche`, R-330, `@c_union`, `@c_promoted`, R-227, `@intrinsic`, `@lang`,
+      R-401, `@check`, `@link_sized`, `@opaque`, `@serialized`, `@single`, `@deprecated`, `@allocates`, `@trace`,
       `@crash_handler`, `@shader`, the `@gpu` marks of R-092, `@naked`, `@interrupt`, `@section` and `@inline`, R-016.
       The list holds only what the compiler acts on. `#` tags a declaration with data: any struct value, `#Bounds.{
       minimum = 0, maximum = 1 }`, a typed literal, R-102, R-280, a constant, `#context.State`, or a compile time call
@@ -4568,17 +4570,17 @@ the debug info locates from it. The debugger replays a recorded run, R-163, R-16
       path:line:column`, the site where the error was created, the innermost frame outside `std` as a trap's site is,
       R-121, so `.error(.missing)` names its `.` and a `std` call its callee, then one `note: <text>` line per
       `result.context` note, innermost last, then the frames, one per `!` the error passed, in the frame form above;
-      only the head line is fixed. It exits with the error's `exit_code`, R-253: 64 usage, 65 data, 66 no input, 74 I/O,
-      78 config, else 1. `exit_code` is a constant `u8` attached to a variant's payload type and read from the failing
-      variant's payload, 1 where it has no payload or the payload attaches none, so `usage: cli.Usage` exits 64, and 70
-      or 101 is a compile error at the attachment, since a trap in the crash handler and a trap exit with them, R-121.
-      `main` is `fn()`, `fn() -> noreturn`, `fn() -> Result(void, E)` or `fn() -> Result(process.Exit, E)`; a return
-      exits 0, the `Exit` value or the error's `exit_code`, and any other `main` type, outside `build.nl`, R-008, is a
-      compile error at `main`. `std/process` declares `pub const Exit := pub distinct u8;`, so `main` returns
-      `process.Exit.(1)`, a chosen code leaving through the normal return and its defers; a bare `u8` is not a `main`
-      result. Outside `release` the trace prints with it; a `release` build prints one hint line naming the innermost
-      site, `path:line:column`, and prints the whole trace only with `NYA_TRACE=1`. That the ring needs nothing more is
-      the acceptance test of R-036 and R-063.
+      only the head line is fixed. It exits with the error's `exit_code`, R-253: in `std` 64 usage, 65 data, 66 no
+      input, 74 I/O, 78 config and what a module states beside them, 1 where none is attached. `exit_code` is a constant
+      `u8` attached to a variant's payload type and read from the failing variant's payload, 1 where it has no payload
+      or the payload attaches none, so `usage: cli.Usage` exits 64, and 70 or 101 is a compile error at the attachment,
+      since a trap in the crash handler and a trap exit with them, R-121. `main` is `fn()`, `fn() -> noreturn`, `fn() ->
+      Result(void, E)` or `fn() -> Result(process.Exit, E)`; a return exits 0, the `Exit` value or the error's
+      `exit_code`, and any other `main` type, outside `build.nl`, R-008, is a compile error at `main`. `std/process`
+      declares `pub const Exit := pub distinct u8;`, so `main` returns `process.Exit.(1)`, a chosen code leaving through
+      the normal return and its defers; a bare `u8` is not a `main` result. Outside `release` the trace prints with it;
+      a `release` build prints one hint line naming the innermost site, `path:line:column`, and prints the whole trace
+      only with `NYA_TRACE=1`. That the ring needs nothing more is the acceptance test of R-036 and R-063.
 - [ ] **R-163** `nya debug` serves the Debug Adapter Protocol through the hot reload agent, R-018, on every target
       that patches, through QEMU's gdb stub on `none` and through the browser's debugging protocol on `wasm64-web`,
       R-287. Through the agent a breakpoint is the function rebuilt with a stop at that line and patched in, and on
@@ -5526,9 +5528,10 @@ R-197; only what the compiler adds around it changes.
 | `coverage` | LLVM `-O0`               | no    | line counters                                                       |
 
 `debug` selects instructions fast: FastISel on `x86_64`, `aarch64` and `wasm64`, SelectionDAG on `riscv64`, and
-GlobalISel nowhere, R-294. Under `nya run` on the host, `debug` and `dev` generate per function through ORC instead,
-R-014. Every mode but `release` and `bench` keeps the locals of R-162 in the executable, as DWARF in the ELF on `none`
-and in wasm custom sections on `wasm64-web`; those two write them to the separate debug file of R-208.
+GlobalISel nowhere, R-294. Under `nya run` on the host, `debug` and `dev` generate through ORC instead, a file's
+uncompiled functions at the first call into it, R-014. Every mode but `release` and `bench` keeps the locals of R-162 in
+the executable, as DWARF in the ELF on `none` and in wasm custom sections on `wasm64-web`; those two write them to the
+separate debug file of R-208.
 
 ```nya
 // A span of its own inside a function; `@trace(false)` would leave a hot leaf out.
@@ -5561,10 +5564,10 @@ const distance_total := fn(positions: Slice(*f32x2)) -> f32 {
       line counters. Function names, line tables and frame pointers stay in release builds for the stack traces of
       R-242. Each mode fixes its backend and optimization, R-069. Every mode's CPU code is LLVM, and shaders are SPIR-V
       in every mode, R-090. `debug` is `-O0` with fast instruction selection and `dev` `-O1`, both one module per file
-      ahead of time and one per function through ORC under `nya run`, R-069. `release` is `-O2` with ThinLTO, `bench`
-      the same, and `profile` the same with spans. `test` and `fuzz` are `-O1`, `fuzz` with its counters, and `coverage`
-      `-O0` with line counters, all three over codegen units with no ThinLTO. The measuring builds of R-259, which hand
-      every allocation its call site, are `debug`, `dev`, `test` and `profile`.
+      ahead of time and, under `nya run`, one per file at its first call through ORC, R-069. `release` is `-O2` with
+      ThinLTO, `bench` the same, and `profile` the same with spans. `test` and `fuzz` are `-O1`, `fuzz` with its
+      counters, and `coverage` `-O0` with line counters, all three over codegen units with no ThinLTO. The measuring
+      builds of R-259, which hand every allocation its call site, are `debug`, `dev`, `test` and `profile`.
 
 ### Targets and linking
 
@@ -7027,26 +7030,26 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
       ignores `SIGPIPE` at startup, so a closed socket is an error value. `io.println(text)` writes `text` and a newline
       to standard output and `io.print(text)` `text` alone, so a prompt with no newline shows before its answer is read.
       Both return nothing: standard output is line-buffered on a terminal and block-buffered otherwise, flushed before
-      input is read, at exit and when a trap ends the process, the capture of R-208 writing the unflushed buffer, which
-      is preallocated, with a raw `write` before the trap line, so output printed before a trap is never lost; a short
-      write is retried until every byte is written, a broken pipe exits 141 quietly, any other failed write exits 74 at
-      exit, both exits the two calls' own, through `context.processes`, R-224, and `io.output().write(...)!` is the
-      checked form, `write` taking a `Slice(*u8)` or a `String` as `File.write` does and returning `Result(void,
-      io.Error)`, `io.Error` attaching `exit_code` 74 and its `broken_pipe` variant 141, R-242. `io.eprintln` and
-      `io.eprint` are the same on standard error. `io.Writer` and `io.Reader` hold their buffer: `Reader.line()` returns
-      `Result(?String, union { too_long; failed: io.Failure; })`, a view valid to the next call with its newline
-      stripped, `.none` at the end and `.too_long` past the buffer, and `line_copy(memory)` returns the same result with
-      a line of any length copied into `memory`. `io.input()`'s buffer is 4 KiB. `io.input()` is the `io.Reader` over
-      standard input, which `testing.main`'s `input` feeds; `io.Reader.read(into: Slice(*mut u8)) -> Result(u64, E)`
-      reads up to `into.count` bytes, 0 at the end; `file.File.reader()` is one, and `file.read_all` is built on it.
-      `terminal.color(stream)` decides colour from the flag, `NO_COLOR`, `FORCE_COLOR`, then whether the stream is a
-      terminal, and `process.run(arguments: Slice(*String), options)`, `options` `.{ input, environment, directory }`,
-      takes an argument vector, never a shell string, and returns `Result(.{ exit_code: u8, output: String,
-      error_output: String }, process.Error)`, the result `testing.main` gives, R-009. `fork` is not offered:
-      `std/process` spawns with `posix_spawn` or the platform's equivalent, so no child inherits a half-held lock.
-      `std/io` chooses io_uring, epoll or IOCP at run time with a fallback, since io_uring may be disabled, and the
-      simulation models completions, never a backend. That they need nothing more is the acceptance test of R-224 and
-      R-235.
+      input is read, at exit and, when a sound trap ends the process, before the trap line, the buffer, which is
+      preallocated, written with a raw `write`, so output printed before such a trap is never lost, while an unsound
+      trap drops the buffer, R-121; a short write is retried until every byte is written, a broken pipe exits 141
+      quietly, any other failed write exits 74 at exit, both exits the two calls' own, through `context.processes`,
+      R-224, and `io.output().write(...)!` is the checked form, `write` taking a `Slice(*u8)` or a `String` as
+      `File.write` does and returning `Result(void, io.Error)`, `io.Error` attaching `exit_code` 74 and its
+      `broken_pipe` variant 141, R-242. `io.eprintln` and `io.eprint` are the same on standard error. `io.Writer` and
+      `io.Reader` hold their buffer: `Reader.line()` returns `Result(?String, union { too_long; failed: io.Failure; })`,
+      a view valid to the next call with its newline stripped, `.none` at the end and `.too_long` past the buffer, and
+      `line_copy(memory)` returns the same result with a line of any length copied into `memory`. `io.input()`'s buffer
+      is 4 KiB. `io.input()` is the `io.Reader` over standard input, which `testing.main`'s `input` feeds;
+      `io.Reader.read(into: Slice(*mut u8)) -> Result(u64, E)` reads up to `into.count` bytes, 0 at the end;
+      `file.File.reader()` is one, and `file.read_all` is built on it. `terminal.color(stream)` decides colour from the
+      flag, `NO_COLOR`, `FORCE_COLOR`, then whether the stream is a terminal, and `process.run(arguments:
+      Slice(*String), options)`, `options` `.{ input, environment, directory }`, takes an argument vector, never a shell
+      string, and returns `Result(.{ exit_code: u8, output: String, error_output: String }, process.Error)`, the result
+      `testing.main` gives, R-009. `fork` is not offered: `std/process` spawns with `posix_spawn` or the platform's
+      equivalent, so no child inherits a half-held lock. `std/io` chooses io_uring, epoll or IOCP at run time with a
+      fallback, since io_uring may be disabled, and the simulation models completions, never a backend. That they need
+      nothing more is the acceptance test of R-224 and R-235.
 - [ ] **R-372** Libraries, `std/random`, `std/time`, `std/clock`, `std/sim`, `std/math`, `std/bits`, `std/slice` and
       `std/core`, not the language: `std/random`'s generator is ChaCha8Rand, every draw function has a golden stream
       test, `random.create(.{ seed })` makes a `Generator`, drawn by `generator.next(u64)`, `generator.below(n)`,

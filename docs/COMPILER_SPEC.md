@@ -30,7 +30,7 @@ benchmarked against budgets and fuzzed from its first query on, and its data is 
 | internal IR             | one typed SSA CFG per function instance, nya IR, for LLVM; SPIR-V from regions, R-090 | decided         |
 | compile time execution  | a register bytecode compiled from the checked bodies, frames and registers in a heap arena; hot functions tier up to ORC `-O0`, R-345 | decided |
 | backend                 | LLVM the only CPU backend, in every mode, R-069; SPIR-V the shader backend, R-090     | decided         |
-| debug and hot reload    | LLVM `-O0`/`-O1` per file, per function through ORC, agent `std/hot`, R-069, R-019    | decided         |
+| debug and hot reload    | LLVM `-O0`/`-O1` per file, ahead of time and through ORC, agent `std/hot`, R-069, R-019 | decided         |
 | release                 | LLVM `-O2`, parallel codegen units and ThinLTO, R-069, in `bench` and `profile` too   | decided         |
 | linking                 | lld linked into `nya`, R-011                                                          | decided         |
 | build metaprogram       | a message loop in `build.nl`, R-260, delivered in canonical order and journaled       | decided         |
