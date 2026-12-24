@@ -4939,13 +4939,14 @@ started.add(1, .relaxed);
       declares every `meta` primitive this way, `@intrinsic("meta.fields")`, implemented by the interpreter alone, so
       one form serves backend operations and reflection, and `std/meta` lists the whole primitive set in nya. An
       intrinsic is marked `@intrinsic("name", .{ effect = true })` when it reads or writes outside its arguments:
-      atomics, volatile access, `meta.trap`, `meta.check`, the cycle counter. Arithmetic, conversion and `meta` reads
-      are pure. A type whose values the compiler builds or reads, `meta.Code`, `meta.Diagnostic`, `meta.Program`,
-      `build.Message` and `build.Mode` among them, is declared the same way, `@intrinsic("meta.Diagnostic")`, a handle
-      whose fields and constructors are intrinsics. COMPILER_SPEC's Intrinsics table lists every name, and an intrinsic
-      it does not list is an error at the declaration, as a missing item is, R-401. An operator's intrinsic is named
-      by the rule its precedence group is, R-269: full words, the group's name where the operation is alone in its
-      group, `u8.bit_and` in `.bit_and`, and a variant's qualifier last, `u8.compare_less` in `.compare`.
+      atomics, volatile access, `meta.trap`, `meta.check`, the cycle counter and the others COMPILER_SPEC, Intrinsics,
+      lists. Arithmetic, conversion and `meta` reads are pure. A type whose values the compiler builds or reads,
+      `meta.Code`, `meta.Diagnostic`, `meta.Program`, `build.Message` and `build.Mode` among them, is declared the same
+      way, `@intrinsic("meta.Diagnostic")`, a handle whose fields and constructors are intrinsics. COMPILER_SPEC's
+      Intrinsics table lists every name, and an intrinsic it does not list is an error at the declaration, as a missing
+      item is, R-401. An operator's intrinsic is named by the rule its precedence group is, R-269: full words, the
+      group's name where the operation is alone in its group, `u8.bit_and` in `.bit_and`, and a variant's qualifier
+      last, `u8.compare_less` in `.compare`.
 - [ ] **R-248** `meta.imports(scope)` lists a scope's imports, `meta.imports(checked)` a `@check`'s import edges,
       R-246, `meta.files()` the project's files, and an executable's root is a function of `std` chosen by build mode,
       which calls `main`, the test root or the bench root, a language item, R-401. So is `std/core`'s `Slice`, R-277:

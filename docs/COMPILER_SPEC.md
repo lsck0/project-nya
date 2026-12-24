@@ -39,9 +39,9 @@ benchmarked against budgets and fuzzed from its first query on, and its data is 
 | language items          | `@lang(.name)` in `std`, one table, native mirrors held equal by a differential, R-401 | decided        |
 | tracing                 | the compiler's own per-thread ring of fixed events, not the `tracing` crate           | decided         |
 | threads                 | one `Executor` trait, a work-stealing pool and a seeded simulated one                 | decided         |
-| crates                  | `harness`, `frontend`, `backend`, `lsp`, `documentation`, `cli`, `fuzz`, and `nya_native` for `unsafe` | decided |
+| crates                  | `harness`, `frontend`, `backend`, `lsp`, `documentation`, `cli`, `nya` (the binary alone), `fuzz`, and `nya_native` for `unsafe` | decided |
 | precedence              | a graph of named groups in `std/core`, chains parsed flat, a syntax-only fold, R-269  | decided         |
-| syntax extension        | templates copied per use; macros native, a vendored package's interpreted unless granted; code keyed by the IR hash of all it reaches, expansions by that key and the input hash, R-345 | decided |
+| syntax extension        | templates copied per operand shape; macros native, a vendored package's interpreted unless granted; code keyed by the IR hash of all it reaches, expansions by that key and the input hash, R-345 | decided |
 | hygiene                 | scope-set semantics held as interned mark chains, syntax parameters, R-271            | decided         |
 | overload resolution     | two passes, result-type sets bottom-up and the choice top-down, R-282                 | decided         |
 | oracles                 | the generator's typed model and C twin, the brute-force resolver, the reference interpreter, R-346, R-349 | decided |
@@ -101,13 +101,13 @@ nya <command>
        fetch: each missing git import's commit through `GitRemote`, never in `nya lsp`  R-286 R-291
        checkout: write its tree under vendor/, no hooks, no escaping paths              R-292
   -> database (salsa), names resolved on demand in any order                             R-003 R-198
-       SourceFile, EmbeddedFile (inputs) -> file_parse -> SyntaxTree, chains flat, + diagnostics
+       SourceFile, SourceDirectory, EmbeddedFile (inputs) -> file_parse -> SyntaxTree, chains flat, + diagnostics
        file_precedence -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
        file_summary -> declaration_syntax -> signature_syntax -> declaration_signature -> constant_value
        file_summary -> scope_declarations, names resolved per scope
        file_outline -> outline_named, for a file of std/: a declaration parsed when the program first names it
        body_check per instance, compile time interpreter called from checking            R-077 to R-081
-       expansion per use: templates copied in body_check, macro code native, cached     R-268 R-345
+       templates copied once per operand shape, macro code native, cached               R-268 R-345
   -> @check functions and the build's message loop over the typed program                R-246 R-260
   -> CPU backend, LLVM: nya IR hashed per function instance, machine code per file      R-002 R-014 R-069
        a module per file at -O0 or -O1 in debug and dev, through ORC on first call under `nya run`; ThinLTO units else
@@ -120,23 +120,22 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 
 | stage            | query                                | output data                                                  | parallel grain   |
 | :--------------- | :----------------------------------- | :----------------------------------------------------------- | :--------------- |
-| load             | inputs `SourceFile`, `EmbeddedFile`  | bytes through `FileSystem`, git clones through `GitRemote`   | per file         |
+| load             | inputs `SourceFile`, `SourceDirectory`, `EmbeddedFile` | bytes through `FileSystem`, git clones through `GitRemote`   | per file         |
 | lex and parse    | `file_parse(file)`                   | `SyntaxTree`: token and node arrays, `extra: Vec<u32>`       | per file         |
 | summary          | `file_summary(file)`                 | scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
 | outline          | `file_outline(file)`, `is_outlined(file)` | of a file of `std/` the command does not name: each top level declaration's name, kind and bytes, without a token or a tree | per file |
 | outlined names   | `outline_keys(file)`, `outline_named(file, key)`, `outlined_attached(program, key)` | the keys of an outlined file's names, which answer for a name it lacks, the `DeclarationTable` of one name, and what the outlined files attach under one name | per file, and per name the program looks up |
 | declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes copied out, position-free, R-381, compared by value | per declaration |
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
-| scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |
+| scopes and names | `scope_declarations(file)`           | `DeclarationTable` sorted by name, overload sets as ranges   | per file         |
 | body constants   | `body_summary(declaration)`, `body_declarations(declaration)` | the constants a function's body declares and the tags the declaration holds, each a constant without a name, R-073, with their positions in its copy and the locals their types, signatures and values name, R-210, and their `DeclarationTable` with each one's block and locals, position-free | per declaration that holds one |
 | aliases          | `alias_target(declaration)`          | what `const area := geometry.area;` or a scope pattern's name finds, followed to its end on a stack of its own, nothing for one on a cycle or past 256 needs | per alias |
 | needs            | `declaration_needs(declaration)`, `needs_too_long(declaration)`, `needs_past(needs)` | the declarations a constant's value or a type's layout needs, whether they run past 256, and every declaration of which that holds, found by one pass once a run is past 16 needs or 256 declarations, R-198 | per declaration, the last per program |
 | cycles           | `cycles(program)`                    | every cycle of constants, aliases and types by the declaration it starts at, one search, asked only once one cannot be computed | whole |
 | scope paths      | `scope_paths(program)`               | the first file of each scope path, R-025, for the error of a second | whole, cheap |
-| import paths     | `import_scope(program, path)`        | the file or directory an import's path names, R-021         | per path, cheap  |
+| import paths     | `import_scope(program, path)`        | the file or directory an import's path names, R-021, cycles allowed, R-024; no query holds the graph | per path, cheap  |
 | directories      | `directory_scopes(directory)`        | the scopes a directory holds by name, R-021, sorted          | per directory    |
 | names bound twice | `scope_diagnostics(file)`           | R-210's errors between a file's names, by declaration, position-free | per file |
-| imports          | `import_graph(program)`              | edge list, cycles allowed, R-024, unused imports, R-124      | whole, cheap     |
 | file precedence  | `file_precedence(file)`              | the file's group literals and operators' `@precedence`, syntax only | per file  |
 | precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |
 | precedence of a copy | `precedence_part(program, operators)` | the part of that table that a copy's operators name, nothing where one is undeclared | per set of operators |
@@ -149,24 +148,29 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | a file's failed constants | `file_constants_failed(file)` | the same among the constants that stand in the file and those they reach, so an edit asks nothing of the rest of the program, R-016; a file with a generic function or a literal that captures reads `constants_failed` | per file |
 | constant data    | `constant_data(instance)`            | a constant's blocks of read-only bytes and their relocations, which a function that reads it lowers to, R-070 | per constant |
 | an index's input | `is_index_trapping(instance)`, `index_input(instance)` | whether a function is an index operator of `std` that reaches a trap, and its body as the callers lower it in the place of the call, R-121 | per instance |
-| layouts          | `type_layout(type, target)`          | size, alignment, field offsets, niche                        | per declared type |
+| layouts          | `declaration_layout(instance)`       | size, alignment, field offsets, niche                        | per declared type |
 | bodies           | `body_check(instance)`               | `CheckedBody` plus diagnostics                               | per instance     |
-| expansion        | `expansion(use)`                     | interned `ExpansionId`: tree, origins, mark chains           | per use          |
-| macro code       | `macro_code(definition, target)`     | a macro's native code under `out/cache/macros/`           | per definition   |
+| expansion        | `expansion(declaration)`             | the uses of templates in it, what each matched, and their diagnostics | per declaration  |
+| template copies  | `template_copy(copy)`                | a template's tree for one operand shape, shared by its uses  | per template and shape |
+| macro code       | `macro_code(definition, target)`, P5 | a macro's native code under `out/cache/macros/`              | per definition   |
 | lowering         | `function_ir(instance)`, a plain function inside `function_code` | `IrFunction`, dropped after hashing and codegen, never memoized | per instance |
-| whole program    | `call_graph`, `tagged(tag)`, checks  | built from per-instance `callees` and per-file tag lists     | waits, R-015     |
-| build loop       | `build_loop(program)`                | `BuildJournal`                                               | one thread       |
+| whole program    | `call_graph`, `tagged(tag)`, checks, P5 | built from per-instance `callees` and per-file tag lists     | waits, R-015     |
+| build loop       | `build_loop(program)`, P5            | `BuildJournal`                                               | one thread       |
 | lowerable        | `declaration_lowers(declaration)`    | whether its file parsed and it duplicates none above it      | per declaration  |
-| machine code     | `function_code(instance, mode, target)` | `CodeHash` of the IR lowered inline; objects into `out/cache/`, R-017 | per instance, objects per file |
-| shader code      | `shader_code(entry)`                 | SPIR-V bytes, `gpu.spirv`'s value, R-090, R-093              | per entry        |
+| machine code     | `function_code(instance)`            | `CodeHash` of the IR lowered inline, which mode and target join in the cache's key; objects into `out/cache/`, R-017 | per instance, objects per file |
+| shader code      | `shader_code(entry)`, P10            | SPIR-V bytes, `gpu.spirv`'s value, R-090, R-093              | per entry        |
 | link or patch    | outside salsa                        | ELF, PE, wasm, or patches to the agent                       | serial           |
 
+The table holds the queries of the plan and those other text names; `crates/frontend/src/database.rs` lists every one. A
+phase beside a name says when a query not written yet lands.
+
 Sources are read with `read()` into the input's owned buffer, never mapped, since an editor truncating a mapped file
-mid-read raises `SIGBUS`; cold files are read from the executor's threads. A file is re-read when its (mtime, size,
-inode) changed and re-parsed when its xxh3-128 changed. A scope's directory is listed through `FileSystem::read_dir`,
-never the `ignore` crate: the loader follows imports and the layout is fixed. Measured 2026-12-22: warm read and hash
-3.8 GB/s per core; mmap 40% more CPU per 10 KB file; a cold 10k-file project 58 ms on 16 threads, 410 ms on one; xxh3
-0.15 cycles per byte on 10 KB files, blake3 1.6 (design repo: `experiments/bench-io/REPORT.md` 3).
+mid-read raises `SIGBUS`; cold files are read from the executor's threads. An edit re-reads the paths the watcher or the
+editor reported, Packages and the loader, and a text equal to the held one changes nothing. The polling fallback of P4
+finds changed files by (mtime, size, inode). A scope's directory is listed through `FileSystem::read_dir`, never the
+`ignore` crate: the loader follows imports and the layout is fixed. Measured 2026-12-22: warm read and hash 3.8 GB/s per
+core; mmap 40% more CPU per 10 KB file; a cold 10k-file project 58 ms on 16 threads, 410 ms on one; xxh3 0.15 cycles per
+byte on 10 KB files, blake3 1.6 (design repo: `experiments/bench-io/REPORT.md` 3).
 
 Each instance has two back-end queries, `body_check` and `function_code`. `function_code` lowers to nya IR and hashes it
 inline, and the per-file module job lowers its functions again for LLVM, so no IR is memoized and no back-end query
@@ -183,14 +187,15 @@ is parsed once per distinct spelling, when the checker first needs it, and inter
 Nodes are `kinds: Vec<NodeKind>`, `main_token: Vec<u32>` and `last_token: Vec<u32>`, a node's first and last
 significant token, and `data: Vec<[u32; 2]>`, with variable-length children in `extra`, a list being a `[start, end]`
 pair there: 17 bytes per node, the 13 measured below and 4 for `last_token`, since an error node and a node's own
-closing tokens, `)`, `}` and `;`, lie past its last child, so its end cannot be derived from its children. A node is a
-`NodeIndex(u32)`. Node 0 is the root and never a child, so 0 in a child slot means absent, and the one item walker
+closing tokens, `)`, `}` and `;`, lie past its last child, so its end cannot be derived from its children. `named_items`
+holds the `field = name` items of patterns and literals, 8 bytes each, which the check of pattern names reads. A node is
+a `NodeIndex(u32)`. Node 0 is the root and never a child, so 0 in a child slot means absent, and the one item walker
 never visits it. Nesting deeper than 256 is an error node, so the parser and every recursive walk of the tree are
-bounded; an error node never covers `Eof`. Parsing a file allocates eight vectors, the two token arrays sized from the
-byte count, about one token per 2.5 bytes, the four node arrays and `extra` from the lexed token count, and the
-diagnostics, and nothing per node. The parser's scratch is reused per thread, not a bump arena, which measured no
-faster: two vectors, the indices of the significant tokens and the one stack lists build on. Doc comments attach to the
-declaration that follows them through the token stream.
+bounded; an error node never covers `Eof`. Parsing a file allocates nine vectors, the two token arrays sized from the
+byte count, about one token per 2.5 bytes, the four node arrays and `extra` from the lexed token count, the diagnostics
+and the named items, the last two only where there are any, and nothing per node. The parser's scratch is reused per
+thread, not a bump arena, which measured no faster: two vectors, the indices of the significant tokens and the one stack
+lists build on. Doc comments attach to the declaration that follows them through the token stream.
 
 The flat tree replaces the prototype's pointer tree outright, and `CheckedBody` below holds parallel arrays; rowan's
 green trees are not used. The parser, the formatter, the documentation writer and the language server read one
@@ -218,10 +223,11 @@ The parser never fails: it returns the tree and its diagnostics, rust-analyzer's
 `editors/tree-sitter-nya/` is its differential fuzzing oracle, the method Zig used after its two parsers "did not agree
 in many places".
 
-`CheckedBody` stores one `TypeId` per expression node in a parallel `Vec<TypeId>`, one `Resolution` per name node, one
-`Callee` per call site, and one target `TypeId` per expression node where an implicit conversion applies, widening, a
-pointer read or an `@implicit` wrap, so the interpreter and the lowering derive one conversion from the pair and
-neither re-derives an expected type. `meta.body`, R-244, reads this structure; the IR stays internal.
+`CheckedBody` stores one `TypeId` per expression in the parallel `types`, and in `converted` the type its place wants
+where an implicit conversion applies, widening, a pointer read or an `@implicit` wrap, so the interpreter and the
+lowering derive one conversion from the pair and neither re-derives an expected type. It keeps a trap site per
+expression in `sites` and the instances the body calls in `callees`, and a name is resolved while its row is built, to a
+local, a place or a callee's index. `meta.body`, R-244, reads this structure; the IR stays internal.
 
 The rows are a tree over parallel arrays: an expression names its operands, a place or a block by index, lists are
 ranges of one argument array, and every operand comes before its user. Storage is a `Place`: a local, a pointer's
@@ -251,21 +257,22 @@ joining several paths is copied into one slot on each and loaded where they join
       known cascade, an unknown name read five times on one line, a fold error then typed, a non-block body, a
       missing import's names, holds each to one diagnostic. P2, with the golden suite.
 
-`expansion(use) -> ExpansionId` is interned, keyed by the input's hash and, for a macro, its code key, R-345, for a
-template its definition's hash, so an edit of a macro or of any helper it reaches expands its uses again and any other
-edit expands again only its own uses. A template, a macro whose body is one `quote`, is one tree copy per use inside
-`body_check`, with no interpreter, R-268; `if`, `while` and `for` from `std/core` take this path. A desugaring tag on
-each expanded node reaches the IR and the diagnostics, so an error names the `if let` or `for` as written, R-272. A
-template that needs itself is found over the templates its quote uses, `template_needs`, before any use of it expands,
-and any other expansion that does is salsa's `cycle_result`; both are R-198's error. Each expansion carries a span
-origin table, parallel arrays recording for every token whether it came from an operand, with the user's span, or from
-the template, with the definition's span and the expansion id; diagnostics, `DILocation.inlinedAt`, go to definition,
-rename and hover read it, R-273. Hygiene has the semantics of scope sets, R-271, held as rustc holds them: each
-identifier carries one interned `SyntaxContext`, a chain of expansion marks, and a name resolves by stripping marks to
-the binding it was written beside, which suffices because a template binds nothing its caller sees. Full scope sets stay
-only for `meta.name` and the syntax parameter map per expansion that binds `current_loop`, `break` and `continue`.
-Prelude expansions are interned by template and operand shape, so a copy is shared until the checker types it; the
-hygiene fuzz target compares the resolver with a reference scope-set resolver.
+`expansion(declaration)` keeps for each use of a template what it matched. `template_copy`, interned by template and
+operand shape, holds the template's tree, which its uses share, and `expanded_build` writes the declaration's core tree
+for each reader and is never stored, so an edit of a template expands its uses again and any other edit only its own
+uses. A template, a macro whose body is one `quote`, needs no interpreter, R-268; `if`, `while` and `for` from
+`std/core` take this path. A macro's expansion, P5, is keyed by its code key, R-345, and its input's hash, so an edit of
+a macro or of any helper it reaches expands its uses again. A desugaring tag on each expanded node reaches the IR and
+the diagnostics, so an error names the `if let` or `for` as written, R-272. A template that needs itself is found over
+the templates its quote uses, `template_needs`, before any use of it expands, and a macro's expansion that does, P5, is
+salsa's `cycle_result`; both are R-198's error. Each expansion carries a span origin table, parallel arrays recording
+for every token whether it came from an operand, with the user's span, or from the template, with the definition's span
+and the expansion id; diagnostics, `DILocation.inlinedAt`, go to definition, rename and hover read it, R-273. Hygiene
+has the semantics of scope sets, R-271, held as rustc holds them: each identifier carries one interned `SyntaxContext`,
+a chain of expansion marks, and a name resolves by stripping marks to the binding it was written beside, which suffices
+because a template binds nothing its caller sees. Full scope sets stay only for `meta.name` and the syntax parameter map
+per expansion that binds `current_loop`, `break` and `continue`. A template's copy is shared until the checker types it;
+the hygiene fuzz target compares the resolver with a reference scope-set resolver.
 
 ### Interned ids and arenas
 
@@ -273,12 +280,14 @@ hygiene fuzz target compares the resolver with a reference scope-set resolver.
 | :-------------- | :---- | :---------------------------------- | :------------------------------- |
 | `NameId`        | u32   | sharded interner in `crates/harness/src/intern.rs`, each shard keeping every name's hash beside it, behind a per-thread cache kept across files; names in append-only chunks of doubling size that never move, a read two acquire loads and no lock | the string |
 | `FileId`        | u32   | salsa input                         | the path                         |
-| `DeclarationId` | u32   | salsa, the immortal adapter below   | its stable symbol, R-025: scope, name and, for a function, its signature syntax hash |
+| `DeclarationId` | u32   | salsa, the immortal adapter below   | its file, the function whose body declares it, its name, for a function its signature syntax hash, for a declaration of `std/` its name's hash, and its ordinal among equals; ordered by path, name, signature and ordinal |
 | `TypeId`        | u32   | hash-consed pool in `crates/harness/src/intern.rs`, the interner of `NameId`, interned lock-free, never behind a mutex | canonical type key |
 | `InstanceId`    | u32   | salsa, the immortal adapter below   | symbol plus canonical arguments  |
 | `AllocationId`  | u32   | per evaluation                      | creation step in that evaluation |
-| `ExpansionId`   | u32   | salsa, the immortal adapter below   | macro code key or template hash, plus input hash |
-| `ScopeSetId`    | u32   | interned per expansion step         | creation order in its expansion, never its value |
+| `TemplateCopyId` | u32  | salsa, the immortal adapter below   | template plus operand shape      |
+| `Invocation`    | u32   | salsa, the immortal adapter below   | instance plus arguments          |
+| `ExpansionId`, P5 | u32 | salsa, the immortal adapter below   | macro code key plus input hash   |
+| `ScopeSetId`, P5 | u32  | interned per expansion step         | creation order in its expansion, never its value |
 
 A salsa-interned kind is `#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = …)]` over a u32 adapter,
 its fields `#[returns(copy)]`: `salsa::Id` is 8 bytes, a u32 index and a u32 generation, and in an interner that never
@@ -328,14 +337,12 @@ Instance keys are canonicalized before interning: phantom parameters erased, R-0
 class, so R-085's sharing happens at the key, where rustc's abandoned polymorphization showed it must.
 
 Query results are owned values, as salsa requires: a few large `Vec`s inside an `Arc`, never a graph of boxes. Scratch
-memory inside a query is a per-thread stack of `bumpalo::Bump`s, one per query nesting depth, taken at entry and reset
-when that query returns, so a nested query never frees its caller's scratch; the stack's depth is bounded by the 64 MB
-worker stack. Maps use `rustc_hash::FxHashMap`,
-which has no random seed; clippy forbids the randomly seeded `HashMap` and `HashSet`, Deterministic simulation with
-seeds and faults. A key packing two ids
-puts the varying one in the low bits, since Fx clusters keys differing only in their high 32 bits. Measured 2026-12-22
-against foldhash, ahash, wyhash, gxhash and SipHash: Fx and foldhash-fast within 9% of each other and fastest, Fx a
-bijection on dense u32 ids (design repo: `experiments/bench-data/REPORT.md` 2).
+memory inside a query is the stage's own vectors, kept per thread and reused, never borrowed across a nested query, so a
+nested query never touches its caller's scratch. Maps use `rustc_hash::FxHashMap`, which has no random seed; clippy
+forbids the randomly seeded `HashMap` and `HashSet`, Deterministic simulation with seeds and faults. A key packing two
+ids puts the varying one in the low bits, since Fx clusters keys differing only in their high 32 bits. Measured
+2026-12-22 against foldhash, ahash, wyhash, gxhash and SipHash: Fx and foldhash-fast within 9% of each other and
+fastest, Fx a bijection on dense u32 ids (design repo: `experiments/bench-data/REPORT.md` 2).
 
 ### Packages and the loader
 
@@ -391,16 +398,16 @@ code from a panic or a built executable run, spawns `target/<profile>/nya` throu
 fast` builds first with `cargo build --package nya --bin nya` and `cargo xtask ci full` with `--release`, and finds it
 through `NYA_BIN`; such a test's target is of the full tier, PROJECT_SPEC, Development. `Platform`, in
 `crates/harness/src/sim.rs`, is a `Clone` struct of one `Arc<dyn Trait + Send + Sync>` per trait of Deterministic
-simulation's table but the executor, `files`, `clock`, `budget`, `git`, `processes`, `environment`, `sockets`, `console`
-and `entropy`, each field joining with its trait and its first user, and the seed; a job and the database each hold a
-clone. The simulated implementations, which run on the `SimulatedExecutor`'s one thread, keep their state behind a
-`Mutex` for the bound. The executor is no field: `cli::run` builds it after parsing its flags, a `SimulatedExecutor`
+simulation's table but the executor, `files`, `clock`, `budget`, `git`, `processes`, `environment`, `sockets`, `agent`,
+`console` and `entropy`, each field joining with its trait and its first user, and the seed; a job and the database each
+hold a clone. The simulated implementations, which run on the `SimulatedExecutor`'s one thread, keep their state behind
+a `Mutex` for the bound. The executor is no field: `cli::run` builds it after parsing its flags, a `SimulatedExecutor`
 seeded by `-compiler_seed` when that flag is given, else by the platform's seed when the platform is simulated, else a
 `ThreadExecutor` of `-compiler_threads` workers, the `Environment`'s thread count by default. `Platform::real()` builds
 the real implementations, and `Platform::simulated(seed, faults)` the seeded ones, both returning an owned platform.
 `main.rs` calls `cli::process_run` on `Platform::real()`, which reads its arguments through `Environment`, and `nya-sim`
-and the tests pass `cli::run` the simulated one; the editor, agent and debugger connections are opened by their
-commands, never held in it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable.
+and the tests pass `cli::run` the simulated one; the editor and debugger connections are opened by their commands, never
+held in it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable.
 
 The compiler's own builds have two profiles in `Cargo.toml`. Development, `dev`, is built for compile time and link
 speed: `incremental`, `codegen-units = 256`, `split-debuginfo = "unpacked"`, `debug = "line-tables-only"` for workspace
@@ -419,14 +426,17 @@ for the compiler's own builds is untested.
 
 ## Incremental model and queries
 
-Salsa inputs are `SourceFile { path, text }`, `EmbeddedFile { key, content }` for R-105, the calling directory and the
-path as written with the bytes or why there are none, `BuildOptions` and the `Program` file set. A text's durability is
-high for `std`, medium for `vendor/` and low for project files, and high for the file set, which an edit of a text
-never writes and a lookup in `std` reads, so a query whose texts are all `std`'s is verified in O(1) after a project
-edit. What is never written again, every path, the layout, the name interner and the type pool, is of `NEVER_CHANGE`
-durability, whose reads salsa does not record. A query over the whole program still visits each `std` memo once.
-rust-analyzer paid 300 ms per edit before it had durability. Such a query takes the one `Program` as its key, never no
-argument, for which salsa would build an interner per query and database.
+Salsa inputs are `SourceFile { path, text }`, `SourceDirectory { path, held }` for R-021, `EmbeddedFile { key, content
+}` for R-105, the calling directory and the path as written with the bytes or why there are none, and the singleton
+`Program`: the files, directories and embedded files, the layout and the roots. Beside them stand singletons for the
+precedence held, the names noted, the shipped libraries, the installed lowering, the name interner, the type pool and
+the trees kept. `BuildOptions` joins with `build.nl`, P5. A text's durability is high for `std`, medium for `vendor/`
+and low for project files, and high for the file set, which an edit of a text never writes and a lookup in `std` reads,
+so a query whose texts are all `std`'s is verified in O(1) after a project edit. What is never written again, every
+path, the layout, the name interner and the type pool, is of `NEVER_CHANGE` durability, whose reads salsa does not
+record. A query over the whole program still visits each `std` memo once. rust-analyzer paid 300 ms per edit before it
+had durability. Such a query takes the one `Program` as its key, never no argument, for which salsa would build an
+interner per query and database.
 
 There are no textual includes: each file, `.ni` included, parses once. Signatures are explicit and inference stays
 inside a body, so a body checks on its own once the signatures it calls are known, and recursion needs no fixed point.
@@ -520,18 +530,20 @@ Inferred error unions, `Result(T, _)`, R-253, are a finite lattice. `error_sets(
 components of the call graph, Tarjan over per-instance `callees`, and one `component_error_set(component)` query
 iterates each component to its fixed point; salsa's `cycle_fn` is not used, since its fixed point is quadratic in a
 component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms for the same chain without its back
-edge. Every query that may cycle as an error, `constant_value`, `declaration_signature`, `body_check`,
-`function_bytecode`, `declaration_lowers`, `type_layout` and `expansion` among them, declares `cycle_result`, salsa's
-immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does not handle would panic. Name and type
-resolution read a declaration's kind, type, function, constant or import, from its file's summary, never from its
+edge. Every query that may cycle as an error, `constant_value`, `constant_count_value`, `constant_body`,
+`declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers` and `declaration_layout`, declares
+`cycle_result`, salsa's immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does not handle would
+panic. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`. Name and
+type resolution read a declaration's kind, type, function, constant or import, from its file's summary, never from its
 signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is acyclic
 by construction or declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found that
-panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The fallback reads
-`salsa::Backtrace::capture()` for the steps and maps each id to its stable key; the cycles of constants through their
-values have their steps from the suspended evaluations instead, `constants_failed`, which asks for no constant that
-needs itself, and `constant_count_value` for a count, whose own cycle through signatures ends in the fallback. Which
-query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at the step with the smallest
-stable key and reported once per cycle, from whichever query found it, R-198.
+panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The fallback marks its result
+cyclic, and the steps are the shortest way of names back to it, found by `cycles` and `instance_cycle_diagnostic` over
+what each declaration needs and the names in the bodies; the cycles of constants through their values have their steps
+from the suspended evaluations instead, `constants_failed`, which asks for no constant that needs itself, and
+`constant_count_value` for a count, whose own cycle through signatures ends in the fallback. Which query meets a cycle
+first depends on thread timing, so the diagnostic is rotated to start at the step with the smallest stable key and
+reported once per cycle, from whichever query found it, R-198.
 
 The machine code cache, R-017, keys on the hash of the function's nya IR, which already contains the bodies it inlines,
 plus target and compiler version. A fresh process reads `out/cache/` and skips every unchanged function. Constant
@@ -592,8 +604,9 @@ query that runs long polls `unwind_if_revision_cancelled` every 4096 steps; meas
 
 `Program` is a `#[salsa::input(singleton)]`, so a tracked function takes `&dyn salsa::Database`, the literal type salsa
 0.29 accepts, and the one-argument queries read as this spec writes them. `Database::apply_edit(paths, texts)` is the
-one write path, for the driver, the language server and hot reload alike, and returns the changed declarations, so
-`crates/lsp` and `crates/cli` need no salsa dependency.
+one way a source text is written, for the driver, the language server and hot reload alike, while `program_set` writes
+the file set and `embeds_apply` the embedded files; it returns the changed declarations, so `crates/lsp` and
+`crates/cli` need no salsa dependency.
 
 Salsa 0.29 stays, at declaration and instance grain, behind the project's own scheduler, with an exit criterion measured
 in the speed phase. Revalidation after a body edit is budgeted under 3 ms at one million lines over the edit path's
@@ -715,21 +728,15 @@ platform module is the error of R-077 at the compile time call.
 
 ### Native macros
 
-A user macro compiles once to native code, `macro_code(definition, target)`, cached under `out/cache/macros/` by the nya
-IR hash of everything it reaches, the host, the target and the compiler version, R-345, since a macro's code may read
-`build.target` and an edited helper must not leave old code cached; a hot ordinary compile time function takes the same
-path. Native compile time code counts steps per back edge and call as the interpreter does, polls cancellation every
-4096 steps, R-081, and runs on a guarded thread whose trap handler turns a trap or overrun into the compile time error,
-so a trap or an endless loop in a macro is a diagnostic; under `nya lsp` that thread lives in the macro host process of
-R-081, so a fault the handler cannot classify restarts the host, never the server. It lowers through nya IR and LLVM's
-ORC inside the compiler's process. `crates/frontend` cannot depend on `crates/backend`, so the driver injects a
-`MacroCompiler` trait into the database and the frontend calls through it. The prelude's macros ship compiled with the
-toolchain, one entry per host and target, read in place beside `lib/` and never copied into a project's `out/`. Until
-ORC runs in the compiler, Plan, macros run in the interpreter, which stays the reference: the `macro_native` fuzz target
-holds native output equal to it. Native code is laid out with the target's sizes, not the host's: every target is 64-bit
-and little-endian, R-012, floating point is fixed, R-042, and every type whose layout differs between operating systems,
-a C type among them, is lowered with the target's layout, so R-080 holds for native macros too. A vendored package's
-macros run in the interpreter unless the root grants them native code, R-274.
+A user macro compiles once to native code, `macro_code(definition, target)`, cached under `out/cache/macros/`, R-345. It
+lowers through nya IR and LLVM's ORC inside the compiler's process. `crates/frontend` cannot depend on `crates/backend`,
+so the driver injects a `MacroCompiler` trait into the database and the frontend calls through it. The prelude's macros
+ship compiled with the toolchain, one entry per host and target, read in place beside `lib/` and never copied into a
+project's `out/`. Until ORC runs in the compiler, Plan, macros run in the interpreter, which stays the reference: the
+`macro_native` fuzz target holds native output equal to it. Native code is laid out with the target's sizes, not the
+host's: every target is 64-bit and little-endian, R-012, floating point is fixed, R-042, and every type whose layout
+differs between operating systems, a C type among them, is lowered with the target's layout, so R-080 holds for native
+macros too. A vendored package's macros run in the interpreter unless the root grants them native code, R-274.
 
 - [ ] **R-345** A macro's native code, R-274, compiles through nya IR and ORC in the compiler's process, R-069,
       cached by the nya IR hash of everything it can reach, as R-017 keys inlined bodies, plus the host, the target and
@@ -747,55 +754,56 @@ macros run in the interpreter unless the root grants them native code, R-274.
       runs it in the interpreter through the host. The interpreter's frames and allocations are host memory and its
       addresses host pointers, Compile time memory, so tiered-up code takes aggregates by address and writes results
       through a destination as compiled code does, and a function returning `?T` or a `Result` tiers up like a scalar
-      one. A
-      fault the handler cannot classify reruns that call in the interpreter and reports the native fault as a compiler
-      bug. Where native and interpreted results differ, the interpreter's is used, the difference goes through the crash
-      funnel as a compiler bug, and the native entry is evicted. Every expansion is an interned salsa entry, R-003,
-      keyed by the input's hash and the macro's code key, a template's by its definition's hash, so an edit of the
-      macro or of a helper it reaches expands its uses again, and any other edit expands again only its own uses.
-      The interpreter opens the trace span `interpret.tier_up` where a function passes the tier-up threshold, once
-      per function tiered up, its argument the ORC optimization level, 0 for `-O0`, and counts each call entered in
-      tiered-up code in the trace counter `interpret.native_calls`.
+      one. A fault the handler cannot classify reruns that call in the interpreter, after a restart of the macro host
+      under `nya lsp`, never of the server, and reports the native fault as a compiler bug. Where native and interpreted
+      results differ, the interpreter's is used, the difference goes through the crash funnel as a compiler bug, and the
+      native entry is evicted. Every expansion is an interned salsa entry, R-003, keyed by the input's hash and the
+      macro's code key, a template's by its definition's hash, so an edit of the macro or of a helper it reaches expands
+      its uses again, and any other edit expands again only its own uses. The interpreter opens the trace span
+      `interpret.tier_up` where a function passes the tier-up threshold, once per function tiered up, its argument the
+      ORC optimization level, 0 for `-O0`, and counts each call entered in tiered-up code in the trace counter
+      `interpret.native_calls`.
 
 ### nya IR
 
 `IrFunction` is a typed SSA CFG with block arguments. Its parts are `blocks: Vec<Block>`,
-`instructions: Vec<Instruction>`, each an opcode `u16`, a type word `u32` and two `u32` operands, `extra: Vec<u32>` and
-`layouts`, the function's own table of aggregate layouts. An instruction's type is a machine class, `b1`, `b8`, `u8` to
-`u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a vector of one but `ptr`, or an index into `layouts` for an
-aggregate, never a `TypeId`. A layout also says what C alone reads beside its bytes, R-303: whether it is a C union,
-and the alignment a field was given by itself. An array is a layout of one field repeated to its size. A function C
-calls, R-058, carries the C symbol it is called by. `f16` is only moved and converted, R-199: no arithmetic and no
-compare takes it. A row over vectors traps when any lane does, before any lane's result is used. A compare's predicate
-is part of the opcode, and a conversion's source type, signedness included, is its operand's machine class, since two
-operand words leave no room for either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s
-`InstanceId` hashes as its stable symbol plus
-canonical arguments and a layout as its canonical type key, the keys of Interned ids and arenas, so one function's IR
-hashes equal in every process. Interned ids are first come, first served, so a hash over them would miss the disk cache
-across processes and could let two different IRs hash equal and serve wrong code. A test builds one program in two
-processes at different thread counts and asserts equal IR hashes per function, from P3. An instruction is 16 bytes;
-variadic operands live in `extra`, never an enum with heap payloads or a box per instruction. Measured 2026-12-22 at 1M
-instructions: struct-of-arrays holds 17% less at the same speed on passes reading every field; a 32-byte Rust enum with
-a `Vec` per call costs 1.9 times the memory and 12 times the cycles to scan opcodes; a box per instruction 3 times the
-memory and 2 times the build (design repo: `experiments/bench-data/REPORT.md` 5). Every layout is resolved, every
-conversion explicit, every `defer` expanded into cleanup edges, every overload and operator resolved to one
-`InstanceId`, every default argument inlined at its call. It is the one input of LLVM and SPIR-V, and its hash is the
-R-017 cache key. The interpreter does not read it, and the cost is one more place that expands cleanup edges, which the
-differential tests cover. `crates/frontend/src/interpret.rs` compiles and runs the bytecode; its target is about a
-hundredth of debug executable speed, a target measured at P3 by `benches/compile_time_execution`, and the step and
-memory budgets are the real guard. The speed question is settled at P3 on real work, not at P11:
-`benches/compile_time_execution` runs a compile time corpus taken from nyangine, its books parsed through `serde`, its
-SoA tables, its tag sets and one shader, with a budget per item. Memory stays bytes plus masks, never a value per
-element, which is what made Zig's arrays slow. A function tiers up to ORC `-O0`, R-345, once its interpreted steps pass
-about 1 ms of work, twice the measured break-even; `-O1` for compile time code waits for a measured need. Measured
-2026-12-22 on four kernels and `fib(15)`: the bytecode runs at 3 to 5 ns per operation, 8 to 23 times slower than ORC
-`-O0`; ORC `-O0` costs 0.25 to 0.45 ms of setup per function, so it wins after 100k to 160k interpreted operations;
-`-O1` costs 6 times that setup for 2 to 6 times the speed (design repo: `experiments/bench-pipeline/REPORT.md` 2).
-Measured again 2026-12-22 on a register bytecode with heap frames, over a Collatz kernel of 1.15 G steps (design repo:
-`experiments/mini-d/`): the interpreter took 2.32 s, 497 M steps/s, and 244 to 309 M steps/s on generated programs;
-tier-up at 1 000, 100 000 or 1 000 000 steps took 0.25 s, 9.3 times faster, its compile 1.27 ms, 1.11 ms of it LLVM;
-native `-O0` 0.18 s and `-O2` 0.04 s. A salsa lookup of the callee's bytecode per call cost 16% of interpreter time, so
-the interpreter caches each callee's bytecode per instance.
+`instructions: Vec<Instruction>`, each an opcode `u16`, a type word `u32` and two `u32` operands, `extra: Vec<u32>`,
+`layouts`, the function's own table of aggregate layouts, `cleanup_scopes`, each scope's parent, and `sites`, the source
+site of each instruction that can trap, beside its symbol, its result type and the C symbol it may have. An
+instruction's type is a machine class, `b1`, `b8`, `u8` to `u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a
+vector of one but `ptr`, or an index into `layouts` for an aggregate, never a `TypeId`. A layout also says what C alone
+reads beside its bytes, R-303: whether it is a C union, and the alignment a field was given by itself. An array is a
+layout of one field repeated to its size. A function C calls, R-058, carries the C symbol it is called by. `f16` is only
+moved and converted, R-199: no arithmetic and no compare takes it. A row over vectors traps when any lane does, before
+any lane's result is used. A compare's predicate is part of the opcode, and a conversion's source type, signedness
+included, is its operand's machine class, since two operand words leave no room for either. nya IR's hash, the R-017
+key, never reads an id value: a `call`'s `InstanceId` hashes as its stable symbol plus canonical arguments and a layout
+as its canonical type key, the keys of Interned ids and arenas, so one function's IR hashes equal in every process.
+Interned ids are first come, first served, so a hash over them would miss the disk cache across processes and could let
+two different IRs hash equal and serve wrong code. A test builds one program in two processes at different thread counts
+and asserts equal IR hashes per function, from P3. An instruction is 16 bytes; variadic operands live in `extra`, never
+an enum with heap payloads or a box per instruction. Measured 2026-12-22 at 1M instructions: struct-of-arrays holds 17%
+less at the same speed on passes reading every field; a 32-byte Rust enum with a `Vec` per call costs 1.9 times the
+memory and 12 times the cycles to scan opcodes; a box per instruction 3 times the memory and 2 times the build (design
+repo: `experiments/bench-data/REPORT.md` 5). Every layout is resolved, every conversion explicit, every `defer` expanded
+into cleanup edges, every overload and operator resolved to one `InstanceId`, every default argument inlined at its
+call. It is the one input of LLVM and SPIR-V, and its hash is the R-017 cache key. The interpreter does not read it, and
+the cost is one more place that expands cleanup edges, which the differential tests cover.
+`crates/frontend/src/interpret.rs` compiles and runs the bytecode; its target is about a hundredth of debug executable
+speed, a target measured at P3 by `benches/compile_time_execution`, and the step and memory budgets are the real guard.
+The speed question is settled at P3 on real work, not at P11: `benches/compile_time_execution` runs a compile time
+corpus taken from nyangine, its books read by a reader the bench writes, since `std/serde` is P8's, its SoA tables, its
+tag sets and one shader, with a budget per item. Memory stays bytes plus masks, never a value per element, which is what
+made Zig's arrays slow. A function tiers up to ORC `-O0`, R-345, once its interpreted steps pass about 1 ms of work,
+twice the measured break-even; `-O1` for compile time code waits for a measured need. Measured 2026-12-22 on four
+kernels and `fib(15)`: the bytecode runs at 3 to 5 ns per operation, 8 to 23 times slower than ORC `-O0`; ORC `-O0`
+costs 0.25 to 0.45 ms of setup per function, so it wins after 100k to 160k interpreted operations; `-O1` costs 6 times
+that setup for 2 to 6 times the speed (design repo: `experiments/bench-pipeline/REPORT.md` 2). Measured again 2026-12-22
+on a register bytecode with heap frames, over a Collatz kernel of 1.15 G steps (design repo: `experiments/mini-d/`): the
+interpreter took 2.32 s, 497 M steps/s, and 244 to 309 M steps/s on generated programs; tier-up at 1 000, 100 000 or 1
+000 000 steps took 0.25 s, 9.3 times faster, its compile 1.27 ms, 1.11 ms of it LLVM; native `-O0` 0.18 s and `-O2` 0.04
+s. A salsa lookup of the callee's bytecode per call cost 16% of interpreter time, so the interpreter caches each
+callee's bytecode per instance.
 
 A `defer` begins a cleanup scope, R-056. Each block names the scope it lies in, and each scope the one around it. An
 edge keeps its block's scope, enters one begun in it, or is a cleanup edge: it leaves the scope for a block marked as
@@ -836,7 +844,7 @@ untrapped beside the checked `add`; `and`, `or` and `not` are the logical operat
 | `field`, `element`                      | a place and an index              | the place of a field or element, same provenance          | none: a step is address arithmetic, and a load or store outside the provenance is illegal behaviour, R-325, R-327 |
 | `load`                                  | a type, a layout included, and a place | the bytes read, an aggregate's a value no later write to the place reaches; a `validated` load checks the valid patterns of R-329: `b8`, enum, tag, `char` and a declared niche | `tag`; `uninitialized`, removable |
 | `store`, `copy`                         | a place and a value, or two places and a size | bytes written                                 | none |
-| `atomic_load`, `atomic_store`, `atomic_rmw`, `compare_exchange`, `compare_exchange_weak`, `fence` | a place, values, orderings | R-297's model over an integer or a `ptr`; `atomic_rmw` exchanges, adds, subtracts or takes `bit_and`, `bit_or`, `bit_xor` and gives the value held; `compare_exchange` takes a failure ordering and gives the value held and a `b1`; an atomic wider than the target's widest without a lock is an error, never a library call | none |
+| `atomic_load`, `atomic_store`, `atomic_rmw`, `compare_exchange`, `compare_exchange_weak`, `fence` | a place, values, orderings | R-297's model over an integer or a `ptr`; `atomic_rmw` exchanges, adds, subtracts or takes `bit_and`, `bit_or`, `bit_xor` and gives the value held, a `ptr` only exchanging; `compare_exchange` takes a failure ordering and gives the value held and a `b1`; an atomic wider than the target's widest without a lock is an error, never a library call | none |
 | `check`                                 | a trap kind, a `b1`, a message    | traps when false; never an assumption, R-348              | its kind; `assert`, `predicate`, `alias`, `uninitialized`, `limit` removable |
 | `trap`                                  | a trap kind, a message            | ends the thread's run at the crash handler, R-242         | its kind |
 | `call`                                  | an `InstanceId`, arguments        | a direct call; under `nya run` and `nya watch` from P4, R-002, through its slot of R-019 | `stack` |
@@ -898,10 +906,12 @@ Evaluation is on the critical path of checking, because types are built by calls
 the value, on that query's worker. Each top-level evaluation counts steps and bytes against its budget, R-080, and
 exceeding it is an error with the compile time call stack. Results are memoized by `(InstanceId, canonical argument
 encoding)`, R-289, legal because compile time code has no effects, and each memo entry keeps the steps and bytes its
-first evaluation charged, which a hit charges again, R-080. Memoization never defines identity: a type's identity is its
-constructing expression's stable key plus its captures, R-071, so the memo, the disk cache, eviction and the language
-server can disagree on hits without splitting a type in two. Zig still runs with comptime memoization off in
-incremental builds, having defined identity by the call until 0.12.
+first evaluation charged, which a hit charges again, R-080. A call is remembered within its evaluation, from 256 steps
+up, for arguments and results of at most 1024 bytes each and at most 65536 results, and no longer for a function whose
+lookups mostly miss. Memoization never defines identity: a type's identity is its constructing expression's stable key
+plus its captures, R-071, so the memo, the disk cache, eviction and the language server can disagree on hits without
+splitting a type in two. Zig still runs with comptime memoization off in incremental builds, having defined identity by
+the call until 0.12.
 
 A constant's allocations serialize into read-only data with relocations, R-070, after the interning walk of R-290. That
 serializer is its own fuzz target. Pointers carry their allocation, so comparing or ordering two from different
@@ -935,20 +945,22 @@ falls back to `meta.zero` only where none is declared.
 ## Language items
 
 The compiler finds a `std` declaration only by its `@lang(.name)` mark, R-401, or by its `@intrinsic` name, R-247, and
-the two tables below are every such crossing. `crates/frontend/src/lang.rs` checks each item against its row when its
-declaring file loads, its kind and signature included, reports a duplicate or mistyped item as an error at the
-declaration and a missing one where the compiler first needs it, naming the row, and holds the native implementations,
-inside the type checker's line budget. A `@lang` mark in a file outside the `std` package is an error at the mark. The
-native column says what kind each is: a `mirror` is a native implementation of the item's `std` body, since `widen`,
-`types.converts` and `types.subtype` run per node of overload resolution from P2, before P3's interpreter, and the
-scalars' literal hooks per literal; `layout, no body` is `std.Context`, laid out by one whole-program query, R-175;
-`supplied` is a type `lang.rs` builds and names itself, since a member of it is a reserved word, R-122, so no file
-declares or marks it and a declaration of its name in its scope is a duplicate. the `language_item` fuzz target holds
-each `mirror` equal to its `std` body, and `tests/frontend/lang.rs` runs it, on generated types and literals, natively
-against a hand-written oracle from the phase each native lands, the scalars' literal conversion from P0 and the
-relations from P2, and against the interpreted `std` body from P5, when the `meta` primitives those bodies read land,
-R-247; `std.Context`'s layout is tested by a fixture reading each field's offset through `meta.fields`, R-200. The same
-test fails when R-401's list and this table differ.
+the two tables below are every such crossing. `crates/frontend/src/lang.rs` holds the rows and the scalars' native
+conversions. The checker, in `check/signatures.rs`, checks each item against its row when its declaring file loads, its
+kind and signature included, and reports a duplicate or mistyped item as an error at the declaration and a missing one
+where the compiler first needs it, naming the row. `check/types.rs` and `check/union_conversions.rs` hold the native
+implementations of the relations, inside the type checker's line budget. A `@lang` mark in a file outside the `std`
+package is an error at the mark. The native column says what kind each is: a `mirror` is a native implementation of the
+item's `std` body, since `widen`, `types.converts` and `types.subtype` run per node of overload resolution from P2,
+before P3's interpreter, and the scalars' literal hooks per literal; `layout, no body` is `std.Context`, laid out by one
+whole-program query, R-175; `supplied` is a type `lang.rs` builds and names itself, since a member of it is a reserved
+word, R-122, so no file declares or marks it and a declaration of its name in its scope is a duplicate. the
+`language_item` fuzz target holds each `mirror` equal to its `std` body, and `tests/frontend/lang.rs` runs it, on
+generated types and literals, natively against a hand-written oracle from the phase each native lands, the scalars'
+literal conversion from P0 and the relations from P2, and against the interpreted `std` body from P5, when the `meta`
+primitives those bodies read land, R-247; `std.Context`'s layout is tested by a fixture reading each field's offset
+through `meta.fields`, R-200. A test, still to be written, fails when R-401's list, this table and the rows of `lang.rs`
+differ.
 
 Not items, though prose suggests it: `walk`, `next`, `Propagating`, `propagated`, `observe`, `#resource.Release`,
 `#bench`, `#invariant` and the `std/types` tower, which only `std` code names. The compiler resolves four attached
@@ -995,13 +1007,13 @@ and R-115 hold for every struct without fields and every union without variants 
 
 ### Intrinsics
 
-A function or type marked `@intrinsic("name")` has no `std` body, R-247; its name is one of the forms below, and
-`lang.rs` checks it as it checks items: a name the table does not list, or a signature its row does not give, is an
-error at the declaration, as a missing item is, R-401. A type whose values the compiler builds or reads is such a
-handle, its fields and constructors intrinsics, so the compiler reads no `std` layout. A struct
-or an enum that an intrinsic returns whole stands in the row of `meta` results: `std/meta` declares it as the row says,
-and `lang.rs` checks its fields' names and types as it checks a signature. `meta.same` is the one
-address comparison, lowering to `equal` on `ptr`, R-110. A new name is a row change and a dated decision.
+A function or type marked `@intrinsic("name")` has no `std` body, R-247; its name is one of the forms below, and the
+checker checks it as it checks items: a name the table does not list, or a signature its row does not give, is an error
+at the declaration, as a missing item is, R-401. A type whose values the compiler builds or reads is such a handle, its
+fields and constructors intrinsics, so the compiler reads no `std` layout. A struct or an enum that an intrinsic returns
+whole stands in the row of `meta` results: `std/meta` declares it as the row says, and the checker checks its fields'
+names and types as it checks a signature. `meta.same` is the one address comparison, lowering to `equal` on `ptr`,
+R-110. A new name is a row change and a dated decision.
 
 | family             | names                                                                                       | declared in  | implemented by                                           |
 | :----------------- | :------------------------------------------------------------------------------------------ | :----------- | :------------------------------------------------------- |
@@ -1011,14 +1023,15 @@ address comparison, lowering to `equal` on `ptr`, R-110. A new name is a row cha
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
 | `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order`, `meta.in_shader`, callable from `std` alone, R-095, among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
 | files              | `file.embed`                                                                                | `std/file`   | the checker, over the bytes the loader read, R-105       |
-| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
+| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Limit`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-067, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
 | `meta` results     | `meta.Use := struct { span: meta.Span; user: meta.Declaration; field: ?String; }`, `field` the field that the same word names in a `.{ width }`; `meta.Body := struct { statements: Slice(*meta.Node); expressions: Slice(*meta.Expression); stores: Slice(*meta.Expression); }`, R-244; `meta.Origin := enum u8 { own; handed; foreign; }`, what the handle field `meta.Expression.origin` gives, R-244; `meta.Written := struct { form: String; span: meta.Span; sign_span: meta.Span; operands: Slice(**meta.Written); type_span: ?meta.Span; expression: ?meta.Expression; callee: ?meta.Declaration; expected: ?type; reads_expected: b8; }`, a piece of a body as it was written, before any template was expanded, R-268, `expected` the type its place states and `reads_expected` whether that type had a part in what stands there | `std/meta` | what `meta.uses(declaration) -> Slice(*meta.Use)`, `meta.body(function) -> meta.Body` and `meta.written(function) -> Slice(*meta.Written)`, over a `meta.Scope` too, return, built by the checker for `@check` functions, R-244 to R-246; beside them `meta.names_bound(scope) -> Slice(*String)`, every name a file declares or binds, once each |
-| `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
+| `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.Plan`, `build.mode`, `build.target`, `build.metadata`, `build.plan`, `build.executable`, `build.caller_package`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
 | GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.shader_info`, `gpu.pipeline`, `gpu.trap_sites`, `gpu.sample`, `gpu.sample_level`, `gpu.load`, `gpu.gather`, `gpu.store`, `gpu.size`, `gpu.level_count`, `gpu.ddx`, `gpu.ddy`, `gpu.fwidth`, `gpu.discard`, `gpu.atomic_add`, `gpu.atomic_max`, `gpu.atomic_min`, `gpu.atomic_exchange`, `gpu.atomic_compare_exchange`, `gpu.workgroup_barrier`, `gpu.storage_barrier` and, for `std/math`, `shader.absolute`, `shader.square_root`, `shader.sine`, `shader.cosine`, `shader.tangent`, `shader.arcsine`, `shader.arccosine`, `shader.arctangent`, `shader.sine_hyperbolic`, `shader.cosine_hyperbolic`, `shader.tangent_hyperbolic`, `shader.exponential`, `shader.exponential_2`, `shader.logarithm`, `shader.logarithm_2`, `shader.floor`, `shader.ceil`, `shader.truncate`, `shader.round_even`, `shader.power`, `shader.arctangent_2`    | `std/gpu`, `std/math` | the SPIR-V backend and naga, R-090 to R-094; `gpu.trap_sites` the entry's table of checks, over which `gpu.trap_read` is nya, R-091; the builtins behind `std/gpu`'s and `std/math`'s functions, whose CPU run is nya, R-092, R-095 |
 
-An intrinsic with an effect is declared `.{ effect = true }`, R-247: atomics, volatile access, `meta.trap`, `meta.check`
-and the cycle counter, `cpu.cycles`; `#pure` and R-130 read that flag.
+An intrinsic with an effect is declared `.{ effect = true }`, R-247: atomics, volatile access, `meta.trap`,
+`meta.check`, `meta.storage_bit_set`, the cycle counter, `cpu.cycles`, `bench.keep`, the `next` of `build.messages`, and
+on the GPU `gpu.store`, `gpu.discard`, its atomics and its barriers; `#pure` and R-130 read that flag.
 
 ## Overload and return-type resolution
 
@@ -1104,15 +1117,9 @@ R-260; below is how the compiler delivers it.
 
 The loop as a project writes it is the example under The build's message loop, in Toolchain and build.
 
-R-260 wins over the 2026-12-19 technical review in four places. Messages are `.file`, `.declaration`, `.diagnostic`,
-`.checked`, `.linked` and `.complete`. Files arrive in a depth-first import walk, each once at its first visit, not by
-import depth then path. A handler adds no source file, so the review's `build.add_file` is out; it adds a constructed
-scope with `build.add_scope` instead. Options freeze at the first `build.messages` call, so link options such as the
-stack size are set in `main` before it, not by the review's `build.link_option` during the loop.
-
-Three more messages from the technical review are added within R-260's order once a handler in the port needs one:
-`.import(meta.Import)` after each `.file`, `.embedded(meta.Embed)` when a constant reads a file, and
-`.generated(sizes)` after code generation and before `.linked`, carrying function and data sizes for size budgets.
+Three more messages are added within R-260's order once a handler in the port needs one: `.import(meta.Import)` after
+each `.file`, `.embedded(meta.Embed)` when a constant reads a file, and `.generated(sizes)` after code generation and
+before `.linked`, carrying function and data sizes for size budgets.
 
 ### Canonical order
 
@@ -1155,6 +1162,7 @@ R-260, filters the stream before the reorder buffer, so a loop subscribed to the
 | `build.report`      | any message             | a `meta.Diagnostic`, R-245; an error fails the build                |
 | `build.write_data`  | any, carried out after  | an `.ns` text file, R-408, under `out/gen/`, never an input of any build |
 | `build.request_run` | any, carried out after  | a `Builder` request, R-078, never in the language server            |
+| `build.copy_file`   | any, carried out after  | a `Builder` request, R-078, never in the language server; a target outside `out/` needs the `.write` grant, R-307 |
 | `build.add_scope`   | any message             | a constructed scope, R-243; at `.checked` or later, a new round     |
 
 Files under `out/` are never program inputs, and no request may write a file the build reads as source or through
@@ -1393,14 +1401,15 @@ same way, `c_values_fall_back_only_where_the_spec_says` holding the list:
 The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits, C's `main`, the
 wrappers C calls nya through, the trap handler and its copies of other modules' functions included, `codegen.copies`,
 those copies alone, `codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and
-`codegen.fastisel_fallbacks_apart`, those reported apart, Windows' argument lowering and the `musttail` blocks of tail
-calls. Beside its row's dump, it prints `-compiler_dump llvm`: one `dump` event per LLVM module it hands to LLVM's pass
-manager or to ORC, before any pass runs, `nya build` and `nya run` alike, but none for the trap handler's own module,
-which lowers no file and is the same for every program of a target, carrying `file`, the source file the module lowers,
-`target`, the target row as `-target` names it, `fast_isel` and `global_isel`, the instruction selection set on that
-module's TargetMachine, `level`, the optimization level the build's mode runs the module's passes at, 0, 1 or 2, and
-`text`, the module's LLVM IR, so a backend test reads the emitted shape of R-294, R-315 and R-348 through `cli::run`, at
-every level and for the modules `nya run` hands ORC in `debug` and `dev`.
+`codegen.fastisel_fallbacks_apart`, those reported apart, Windows' argument lowering, the `musttail` blocks of tail
+calls and each call through a function value on `aarch64`. Beside its row's dump, it prints `-compiler_dump llvm`: one
+`dump` event per LLVM module it hands to LLVM's pass manager or to ORC, before any pass runs, `nya build` and `nya run`
+alike, but none for the trap handler's own module, which lowers no file and is the same for every program of a target,
+carrying `file`, the source file the module lowers, `target`, the target row as `-target` names it, `fast_isel` and
+`global_isel`, the instruction selection set on that module's TargetMachine, `level`, the optimization level the build's
+mode runs the module's passes at, 0, 1 or 2, and `text`, the module's LLVM IR, so a backend test reads the emitted shape
+of R-294, R-315 and R-348 through `cli::run`, at every level and for the modules `nya run` hands ORC in `debug` and
+`dev`.
 
 `-compiler_dump llvm_passes` shows the same modules function by function, on both sides of the passes `level` runs: one
 `dump` event per function a module defines on either side, in the module's order and then those a pass made, with the
@@ -1489,13 +1498,14 @@ of the shipped C libraries, R-403, whose archives `cargo xtask archives` builds,
 `@c_import`'s library to `build.nl`'s own archives first and a shipped one second, and hands lld the shipped archives in
 the order their `SOURCE`s state.
 
-The shipped archives lie in `archives/<arch>-<os>-<libc>/<name>/` of the toolchain: `lib<name>.a`; `link`, a line
-`archive <name>` or `system <name>` for each of what follows it on the link line, in order; and `licences.txt`. The
-directory is the one `NYA_ARCHIVES` names, else `../archives` beside the `nya` executable, else the checkout's
-`target/archives`, which `cargo xtask archives` writes. The driver installs the names it finds there in the database,
-since a query reads no file, and the checker refuses an `@c_import` of any other name but `c`. A link takes the
-libraries the lowered functions call into and no others, after the objects, each before what it needs, with unreached
-sections collected. Until lld arrives the same archives go to `system_cc_link`.
+The shipped archives lie in `archives/<directory>/<name>/` of the toolchain, the directory the target table's,
+`<arch>-linux-glibc` on Linux and the pair's name elsewhere: `lib<name>.a`; `link`, a line `archive <name>` or `system
+<name>` for each of what follows it on the link line, in order; and `licences.txt`. The directory is the one
+`NYA_ARCHIVES` names, else `../archives` beside the `nya` executable, else the checkout's `target/archives`, which
+`cargo xtask archives` writes. The driver installs the names it finds there in the database, since a query reads no
+file, and the checker refuses an `@c_import` of any other name but `c`. A link takes the libraries the lowered functions
+call into and no others, after the objects, each before what it needs, with unreached sections collected. Until lld
+arrives the same archives go to `system_cc_link`.
 
 ### The SPIR-V backend
 
@@ -1735,9 +1745,10 @@ at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot
       trace frames under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC
       registers per revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite,
       but crash reports, trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10.
-      The event is `{"nya":1,"event":"watch","kind":"applied","revision":15,"running":14,"symbols":[...],"ms":3}`, each
-      symbol an object of `name`, `file` and `line`, with `caller`, `field` or `thread` where a rule of R-018 names one,
-      and the human line of R-336 renders from it; fixtures compare the JSON.
+      The event is
+      `{"nya":1,"event":"watch","kind":"applied","revision":15,"symbols":[...],"time_ms":3.0,"rebuild_ms":null,"caller":null,"threads":null}`,
+      its fields those of R-336, each symbol an object of `symbol`, `file` and `line`, and the human line of R-336
+      renders from it; fixtures compare the JSON.
 - [ ] **R-353** The agent's socket is owner-only: a Unix socket under `out/` with mode 0600, on Windows a named pipe
       with an owner-only ACL, and on Android a port bound to localhost on the device that `adb forward` maps. Every
       connection presents a random token `nya watch` writes beside the socket with the same permissions; a connection
@@ -1797,10 +1808,11 @@ protocol instead, R-287.
 
 ## LSP and the tool surface
 
-`nya lsp` keeps the `Database` on the main thread, which alone applies edits. Requests run as jobs on database clones.
-An edit bumps the revision, and running queries unwind with `salsa::Cancelled`, which the request turns into a
-`ContentModified` error. `$/cancelRequest` cancels one request through its clone's `cancellation_token()`, found in the
-server's own map from `RequestId` to token, since `lsp-server` tracks no cancellation. Measured 2026-12-22 through
+`nya lsp` holds one `Database` per program, a program being what `nya check` loads for an open file that no other open
+file's program holds, and the main thread alone applies edits to them. Requests run as jobs on database clones. An edit
+bumps the revision, and running queries unwind with `salsa::Cancelled`, which the request turns into a `ContentModified`
+error. `$/cancelRequest` cancels one request through its clone's `cancellation_token()`, found in the server's own map
+from `RequestId` to token, since `lsp-server` tracks no cancellation. Measured 2026-12-22 through
 `Connection::memory()`: a hover round trip 12.7 µs median, `ContentModified` 0.01 to 0.15 ms after an edit,
 `RequestCanceled` 0.10 to 0.14 ms after a cancel (design repo: `notes/2026-12-22-spikes/tooling.md`). Every request runs
 under `catch_unwind` and reports through the crash funnel instead of dying.
@@ -1873,7 +1885,7 @@ and `notify::recommended_watcher`; `disallowed-types` `std::fs::File`, `std::fs:
 `std::collections::HashMap` and `std::collections::HashSet` with their `RandomState`, so `FxHashMap` passes;
 `disallowed-macros` `println`, `eprintln`, `print`, `eprint` and `dbg`. Clippy matches no glob, so each path is listed,
 and week 1 plants a call of each entry to test the list. `clippy::iter_over_hash_type` is denied in `[workspace.lints]`,
-so no output depends on a hash map's order. Exempt are `sim.rs`, `jobs.rs` and `log.rs` of `crates/harness`, each by one
+so no output depends on a hash map's order. Exempt are `sim.rs` and `jobs.rs` of `crates/harness`, each by one
 file-level `#![allow]`, `xtask/`, by its own `xtask/clippy.toml` without the lists, each `build.rs`, by the same
 `#![allow]`, and `benches/compile_frontend_ir.rs` and `benches/hot_reload_ir.rs`, whose gungraun `main!` expands
 `std::env::args` and `eprintln!`, each by one of `disallowed-methods` and `disallowed-macros`; `cargo xtask structure`
@@ -1955,8 +1967,8 @@ Live invariants run after every simulated step:
 - Every request is answered once; no job outlives its revision.
 - The executable hash is equal across seeds and thread counts.
 
-In production builds the same `invariant!` macro logs and recovers on paths the language server reaches,
-rust-analyzer's `never!`, and panics in `cargo test`.
+In production builds the same `invariant!` macro, not written yet, logs and recovers on paths the language server
+reaches, rust-analyzer's `never!`, and panics in `cargo test`.
 
 ### Tracing
 
@@ -2030,10 +2042,8 @@ to 145% (design repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-
 reports interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
 regression past 10 percent fails the change.
 
-A stage's first budget, until its own first count replaces it, is a prototype's count per line,
-times its gate input's lines, plus 10%, measured 2026-12-22 by `gungraun` 0.20.1 on a generated 1 240-line input (design
-repo: `experiments/mini-d/`). A count more than 10% below its budget lowers the budget to the count plus 10% in the
-same change, a ratchet that needs no decision, and only a rise needs one.
+A row's budget is 0 until its first count writes it. A count more than 10% below its budget lowers the budget to the
+count plus 10% in the same change, a ratchet that needs no decision, and only a rise needs one.
 
 Three rows, `query`, `outline` and `check_grown_std`, have `instructions_per_byte` in place of `instructions`. The bench
 of `query` asks the names and types of every declaration of `lib/std/`, that of `outline` reads the outline of
@@ -2043,16 +2053,6 @@ for each of the `std/core` it grows from. The bench prints those bytes, the marg
 total, and a row whose bench prints no bytes, or 0, fails. No program pays for `query`. Every program pays for the
 outline, once per load, and `check`, `names` and `load`, which say what a program pays, keep totals. A comment is as
 good a byte as any other, so long comments in `lib/std/` buy the three rows some room.
-
-| gate             | instructions | per line |
-| :--------------- | -----------: | -------: |
-| parse            |    3 679 866 |    2 968 |
-| expand and check |   31 913 290 |   25 737 |
-| interpret `main` |    9 946 131 |          |
-| bytecode compile |    1 025 269 |      827 |
-| lower            |    1 029 074 |      830 |
-| emit `-O0`       |  145 624 194 |  117 439 |
-| build and link   |  167 695 000 |  135 238 |
 
 ### Fuzzing
 
@@ -2098,20 +2098,21 @@ drives them with libFuzzer, from `fuzz/`, the package `nya-fuzz` outside the wor
 by path, its bodies reaching the backend or tree-sitter under `#[cfg(feature = "backend")]` and `#[cfg(feature =
 "tree_sitter")]`, each such binary's `required-features` naming them, so a target that reaches no backend builds without
 LLVM: measured 2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `cargo xtask ci full` runs
-`cargo xtask fuzz-smoke`, every wrapper at once, one core each and four for each of `check`, `expand` and `query`, whose
-seeds four processes share, 30 s of wall in all, counted as one heavy process, so none bitrots, the fate of
-rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s, and `codegen`
-makes 20, `implicit_relations` 21, `query` 22 and `render` 23, unmeasured until the next `cargo xtask ci full`
-fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags,
-SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out of build scripts, reached only
-through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`; everything else builds on the devenv's stable 1.100.1, edition
-2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most inputs reach deep parser
-states. `check`, `query` and `expand` keep one loaded `std/` a process, over which the target has run once before the
-first input, and exchange the input's file in it, as the language server does: a panic there runs again over a program
-loaded for that input alone, and one that needs the inputs before it is a finding of its own kind, a fault of the
-incremental database, whose last 4,096 inputs `cargo xtask fuzz <target> <directory>` replays in one process.
-LeakSanitizer looks at these three once, at the process's end, when their program is freed. Measured 2026-12-22: three
-absent-child bugs found within seconds, then 35k executions/s without ASan, 13k with it.
+`cargo xtask fuzz-smoke`, every wrapper at once, one process each and four for each of `check`, `expand` and `query`,
+which share its seeds, each given 30 s and longer where its seeds alone take more, counted as one heavy process, so none
+bitrots, the fate of rust-analyzer's fuzz targets. A wrapper stands for each target with a body. Measured 2026-12-24 on
+16 threads of the loaded reference machine: 26 processes for 17 targets took 81 s and 14.0 GiB. Fuzzing uses the pinned
+nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags, SanitizerCoverage and AddressSanitizer, and an explicit
+`--target` that keeps them out of build scripts, reached only through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`;
+everything else builds on the devenv's stable 1.100.1, edition
+2024. The parser's input is raw bytes, seeded from sources, and is to become `arbitrary`'s enum of raw bytes or
+      token-shaped pieces, not written yet, so that most inputs reach deep parser states. `check`, `query` and `expand`
+      keep one loaded `std/` a process, over which the target has run once before the first input, and exchange the
+      input's file in it, as the language server does: a panic there runs again over a program loaded for that input
+      alone, and one that needs the inputs before it is a finding of its own kind, a fault of the incremental database,
+      whose last 4,096 inputs `cargo xtask fuzz <target> <directory>` replays in one process. LeakSanitizer looks at
+      these three once, at the process's end, when their program is freed. Measured 2026-12-22: three absent-child bugs
+      found within seconds, then 35k executions/s without ASan, 13k with it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
 phase's features. Its programs run three ways, through the interpreter, the `debug` build and the `release` build, and
@@ -2263,20 +2264,20 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 
 | component | paths | lines | basis |
 | :-- | :-- | --: | :-- |
-| CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,commands,queries,format_command,fix_command}.rs`, `crates/cli/src/bin/**`, `crates/nya/src/main.rs` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
+| CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,commands,queries,format_command,fix_command,bind_command}.rs`, `crates/cli/src/bin/**`, `crates/nya/src/main.rs` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
 | harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
-| scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,checkout,summary,interface}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
+| scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
 | type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 24k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
 | overload resolution | `crates/frontend/src/resolve.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
-| compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,meta,build_loop}.rs` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k: 14k to 14.5k, the slack kept for R-349's unmeasured threaded mode |
+| compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,constant_order,meta,build_loop}.rs`, `crates/frontend/src/interpret/**` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k: 14k to 14.5k, the slack kept for R-349's unmeasured threaded mode |
 | incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,query,schedule,cache}.rs` | 3.5k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |
 | diagnostics | `crates/frontend/src/diagnostic.rs` | 3k | measured 0.06 to 0.16k for a renderer; R-140's model, secondary spans, edits, JSON, candidate lists closest first; `nya explain`'s long texts are data files, not code |
 | IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/{ir,lower}/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
-| LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native}.rs` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
-| SPIR-V backend | `crates/backend/src/codegen_spirv.rs` | 5k | unmeasured; reset after P3's compute shader spike |
+| LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native,trap_report}.rs`, `crates/backend/src/codegen_llvm/**` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
+| SPIR-V backend | `crates/backend/src/codegen_spirv.rs`, `crates/backend/src/codegen_spirv/**` | 5k | unmeasured; reset after P3's compute shader spike |
 | linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 12k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
 | `nya bind`, C headers to `.ni` | `crates/backend/src/bind.rs` | 1.5k | unmeasured; reset after P3's SDL3 spike |
 | `nya_native`: LLVM facade, C++ shims, signal handler | `crates/nya_native/**` | 3.72k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess` |
@@ -2453,9 +2454,9 @@ None are broken; there is no prior version.
 
 ## Dependencies
 
-All pinned exactly in `Cargo.toml`. The command line has no parser crate: `clap` cannot read R-178's flags, `-name
-value`, `+name` and `-/name`, so `crates/cli/src/commands.rs` declares every command and flag once and parses, prints
-help and writes shell completions from that table, beside the query table of R-351.
+Each is pinned exactly in `Cargo.toml` from the change that first uses it. The command line has no parser crate: `clap`
+cannot read R-178's flags, `-name value`, `+name` and `-/name`, so `crates/cli/src/commands.rs` declares every command
+and flag once and parses, prints help and writes shell completions from that table, beside the query table of R-351.
 
 | crate                                   | why                                                        |
 | :-------------------------------------- | :--------------------------------------------------------- |
@@ -2466,7 +2467,6 @@ help and writes shell completions from that table, beside the query table of R-3
 | `inkwell` 0.11.0; `llvm-sys` 231.0.6 | the LLVM 23.1.7 C API, feature `llvm23-1-prefer-dynamic` in development, `llvm23-1-force-static` from P8 |
 | `salsa` 0.29.0                          | incremental queries shared by compiler and language server |
 | `lsp-server` 0.10.0, `lsp-types` 0.97.0 | the synchronous LSP scaffold rust-analyzer uses, no async  |
-| `target-lexicon` 0.13.6                 | target triples                                             |
 
 lld links every object format, and `object` reads C archives. LLVM, clang and lld are linked into `nya` by `build.rs`,
 with the musl, glibc stub, mingw-w64 and bionic headers under `vendor/`, R-011, R-013. Building `nya` from source then
@@ -2485,10 +2485,11 @@ upgrade touches code generation, debug info and ORC at once and `inkwell` may tr
 two months after LLVM 23.1.0; the LLVM build is a Nix store path cached by the pin, never rebuilt per change. Running a
 program on another target needs that target's runner on the host, R-287: `qemu-user`, `qemu-system`, Wine, `adb` or a
 headless browser, which `nya` finds and never ships; the devenv gains them before P8. The tools come from the devenv
-too, their versions in `benches/budgets.toml [tools]` and checked by `cargo xtask ci`: Rust stable 1.100.1 with
-`clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly `nightly-2026-12-19` through `cargo xtask fuzz`
-and `cargo xtask fuzz-smoke`, its directory named in `NYA_FUZZ_TOOLCHAIN`, the `tree-sitter` CLI 0.26.9, `cargo-fuzz`
-0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs'
+too. `benches/budgets.toml [tools]` holds the versions of those it names, which `cargo xtask ci` checks, `cargo xtask
+fuzz-smoke` checks the nightly, and `devenv.nix` alone pins Rust, mold, ripgrep and git. They are Rust stable 1.100.1
+with `clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly `nightly-2026-12-19` through `cargo xtask
+fuzz` and `cargo xtask fuzz-smoke`, its directory named in `NYA_FUZZ_TOOLCHAIN`, the `tree-sitter` CLI 0.26.9,
+`cargo-fuzz` 0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs'
 `neovim-unwrapped`, for the plugin's headless test in `cargo xtask ci` from P0, R-402, PROJECT_SPEC, Decisions, mold,
 ripgrep and git. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine. For
 `cargo xtask archives`, R-404, the devenv exports `NYA_ARCHIVE_CLANG`, its clang without Nix's wrapper, whose own flags
@@ -2496,25 +2497,24 @@ would end in the archives, and `NYA_ARCHIVE_HEADERS`, one prefix joining glibc's
 libraries SDL opens at run time.
 
 Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
-the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown`
-0.17.2, `default-features = false`, for the interners' `HashTable`, the version `salsa` 0.29.0 and `naga` 31.0.1 take,
-so the tree holds one copy, whose names live in the never-moving chunks of Interned ids and arenas, written here;
-`mimalloc` 0.1.52 as the global allocator of the `nya` binary only, set in `crates/nya`, system malloc in tests;
-`notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and
-cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 as a build-dependency of
-`crates/nya_native`, for its C and C++ shims and, behind its `tree_sitter` feature,
-`editors/tree-sitter-nya/src/parser.c`; `getrandom` 0.4.4 for the `Entropy` trait, used only in `sim.rs`; `object`
-0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM; `rspirv`
-`0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out` for
-WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner` 0.20.1,
-for benchmarks; `libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind `--cfg
-shuttle`; `serde_json` 1.0.157 for JSON output; `unicode-width` 0.2.3, `default-features = false`, the table rustc
-underlines by, for the terminal cells of a diagnostic's source text, a dependency of `crates/frontend`; `regex` 1.13.2,
-the version the tree already holds, for the golden runner's `~ ` pattern lines, a dev-dependency of `nya-tests` alone;
-and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git client over TLS, so cloning needs no
-system git or OpenSSL. `gix` takes `default-features = false` and `blocking-http-transport-reqwest-rust-tls`, `sha1` and
-`parallel`; `rustls` uses its default provider, `aws-lc-rs`, the faster of its two and the one it maintains first, at
-about 15 s of a cold build of `nya` and none after. Certificates come from the system's store through
+the executor; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown` 0.17.2, `default-features = false`, for the interners'
+`HashTable`, the version `salsa` 0.29.0 and `naga` 31.0.1 take, so the tree holds one copy, whose names live in the
+never-moving chunks of Interned ids and arenas, written here; `mimalloc` 0.1.52 as the global allocator of the `nya`
+binary only, set in `crates/nya`, system malloc in tests; `notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file
+watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the
+mapped cache; `cc` 1.15.0 as a build-dependency of `crates/nya_native`, for its C and C++ shims and, behind its
+`tree_sitter` feature, `editors/tree-sitter-nya/src/parser.c`; `getrandom` 0.4.4 for the `Entropy` trait, used only in
+`sim.rs`; `object` 0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM;
+`rspirv` `0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out`
+for WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner`
+0.20.1, for benchmarks; `libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind
+`--cfg shuttle`; `serde_json` 1.0.157 for JSON output; `unicode-width` 0.2.3, `default-features = false`, the table
+rustc underlines by, for the terminal cells of a diagnostic's source text, a dependency of `crates/frontend`; `regex`
+1.13.2, the version the tree already holds, for the golden runner's `~ ` pattern lines, a dev-dependency of `nya-tests`
+alone; and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git client over TLS, so cloning needs
+no system git or OpenSSL. `gix` takes `default-features = false` and `blocking-http-transport-reqwest-rust-tls`, `sha1`
+and `parallel`; `rustls` uses its default provider, `aws-lc-rs`, the faster of its two and the one it maintains first,
+at about 15 s of a cold build of `nya` and none after. Certificates come from the system's store through
 `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of `crates/nya_native` and `crates/fuzz`, each
 behind its `tree_sitter` feature, for the parser differential, R-007, and `tree-sitter-language` 0.1.9, whose
 `LanguageFn` it takes a language from, of `crates/nya_native` alone. Behind it `crates/nya_native` holds the one `extern
@@ -2531,17 +2531,17 @@ the `proc-macro2` tokens of the test's function item, which hold no comments but
 xxh3-128. `aws-lc-rs` 1.20.0, already in the tree under `rustls`, is pinned as a direct dependency of `crates/backend`
 for the `.apk` signatures, R-300; the certificate's DER and the zip are written in `package.rs`. The web runner speaks
 WebDriver BiDi and the state channel's WebSocket over `std::net` in `runner.rs`, through `LocalSocket`'s TCP form, with
-no crate. Line coverage is `-C instrument-coverage` read through `cargo xtask coverage` by the component `llvm-tools` of
-the devenv's stable, listed in `devenv.nix`, so its profile format matches rustc's LLVM. The shader tests take
-`spirv-tools` and `spirv-cross` 1.4.363.0, `sdl3` 3.4.20, `vulkan-loader` and `vulkan-headers` 1.4.363.0, `mesa` 26.3.2
-for lavapipe and `vulkan-validation-layers` 1.4.363.0 from the devenv's nixpkgs, and the `shader` fuzz target reads its
-modules back with `naga`. The tests start their programs through `prlimit` of the same nixpkgs' `util-linux` 2.42.4,
-which `NYA_PRLIMIT` names. Exact literal arithmetic, R-262, R-310, is own code, `crates/frontend/src/exact.rs`:
-schoolbook big integers up to 65,536 bits, rationals and correctly rounded `f32` and `f64` conversion, since the values
-are small, compile time only and their rounding rules nya's to state; `num-bigint` 0.4.8 and `num-rational` 0.4.2 are
-dev-dependencies only, the oracle of its property tests. `gix` fetches and runs the user's credential helpers; it has a
-checkout but no submodule editing, so `nya` writes the tree, `.gitmodules` and the gitlink itself, R-292. Fetches name a
-full commit id, since git fetches nothing by a prefix.
+no crate. Line coverage is `-C instrument-coverage` read through `cargo xtask coverage`, a command not written yet, by
+the component `llvm-tools` of the devenv's stable, listed in `devenv.nix`, so its profile format matches rustc's LLVM.
+The shader tests take `spirv-tools` and `spirv-cross` 1.4.363.0, `sdl3` 3.4.20, `vulkan-loader` and `vulkan-headers`
+1.4.363.0, `mesa` 26.3.2 for lavapipe and `vulkan-validation-layers` 1.4.363.0 from the devenv's nixpkgs, and the
+`shader` fuzz target reads its modules back with `naga`. The tests start their programs through `prlimit` of the same
+nixpkgs' `util-linux` 2.42.4, which `NYA_PRLIMIT` names. Exact literal arithmetic, R-262, R-310, is own code,
+`crates/frontend/src/exact.rs`: schoolbook big integers up to 65,536 bits, rationals and correctly rounded `f32` and
+`f64` conversion, since the values are small, compile time only and their rounding rules nya's to state; `num-bigint`
+0.4.8 and `num-rational` 0.4.2 are dev-dependencies only, the oracle of its property tests. `gix` fetches and runs the
+user's credential helpers; it has a checkout but no submodule editing, so `nya` writes the tree, `.gitmodules` and the
+gitlink itself, R-292. Fetches name a full commit id, since git fetches nothing by a prefix.
 
 Not dependencies: `proptest` and `loom`, since properties draw from the seeded generators and concurrency runs under
 `shuttle`; `boxcar`, since the interners' chunks are written here; `smallvec` and `arrayvec`, Data-oriented layout;
@@ -2580,7 +2580,8 @@ const main := fn() {
 Option and result are ordinary unions in `std/core`, `Option(T)` and `Result(T, E)`, in every file without an import.
 `std/core` declares the `?T` shorthand and the postfix `!` and `?` over them as operators, R-236, R-192, and `if`,
 `while`, `for` and `unroll for` as operators whose patterns take blocks, templates over the core `switch`, `loop` and
-labelled `block`, R-267, R-275.
+labelled `block`, R-267, R-275. The snippet is the target form: the clause on what follows `else` stands in the file
+once the parser takes it.
 
 ```nya
 //! lib/std/core.nl
@@ -2596,7 +2597,7 @@ pub const type.(?_) := fn(T: type) -> type {
 };
 
 pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code
-requires otherwise.kind == .block or otherwise.word == "if"
+requires (otherwise.kind == .block or otherwise.word == "if")
 {
     return quote { switch $condition { case true { $then } case false { $otherwise } } };
 };
