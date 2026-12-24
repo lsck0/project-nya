@@ -352,7 +352,7 @@ fn held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> 
         NodeKind::Paren => Some(view.slot(written, 0).into_iter().collect()),
         NodeKind::Union => {
             let members = view.slot(written, 2).map(|list| view.children(list)).unwrap_or_default();
-            Some(members.into_iter().filter_map(|member| view.slot(member_without_marks(view, member), 1)).collect())
+            Some(members.into_iter().filter_map(|member| view.slot(view.unmarked(member)?, 1)).collect())
         }
         NodeKind::Index => {
             // `T[]` is a dynamic array, whose elements stand behind a pointer, R-277.
@@ -384,14 +384,6 @@ fn generic_held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, instance: NodeI
         }
     }
     Some(parts)
-}
-
-/// A member without its marks, `x: T` of `@implicit x: T`.
-fn member_without_marks(view: &View<'_>, member: NodeIndex) -> NodeIndex {
-    match view.kind(member) {
-        NodeKind::Annotated => view.slot(member, 1).unwrap_or(member),
-        _ => member,
-    }
 }
 
 /// The compile time parameters whose types a value of the generic holds by value, by index.
@@ -462,7 +454,7 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         }
         DeclarationKind::Type => {
             let members = value.and_then(|value| view.slot(value, 2)).map(|list| view.children(list));
-            let fields = members.unwrap_or_default().into_iter().map(|member| member_without_marks(&view, member));
+            let fields = members.unwrap_or_default().into_iter().filter_map(|member| view.unmarked(member));
             let fields = fields.filter(|&member| view.kind(member) == NodeKind::Field);
             let mut held: Vec<NodeIndex> = fields.filter_map(|field| view.slot(field, 1)).collect();
             held.reverse();
