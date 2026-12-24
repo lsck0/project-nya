@@ -31,7 +31,7 @@ use serde_json::Value;
 const NYANGINE_REPOSITORY: &str = "/home/luca/projects/nyangine";
 const PINS_PATH: &str = "tests/oracle/pins.nc";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
-/// The probes ported so far: P1b's generator core and P3's arena and pool, R-190's table.
+/// The probes ported so far, R-190's table: P5's generator core and P3's arena and pool.
 const PROBE_FILES: &[&str] = &["src/nyangine-std/math/math_random.c", "src/nyangine-std/base/memory/memory_arena.c"];
 /// P3's probe, a data-heavy file: nyangine's arena and the pool beside it.
 const ARENA_FILE: &str = "src/nyangine-std/base/memory/memory_arena.c";

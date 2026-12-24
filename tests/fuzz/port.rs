@@ -1,4 +1,4 @@
-//! The first port probe, R-191: `std/random`'s `random.Nyangine`, the generator core of nyangine's
+//! P5's port probe, R-191: `std/random`'s `random.Nyangine`, the generator core of nyangine's
 //! `math/math_random.c` ported by R-190's table, its state step and integer draws, against its C twin for 100 seeds.
 //! Each side fills bytes with its generator's `gen_bytes`, `nya_rng_gen_bytes` in C, eight at a time as one draw and
 //! then in runs of 1, 3, 13 and 1000 bytes that leave the buffer's cursor off an eight-byte boundary and cross a
