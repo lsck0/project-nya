@@ -65,22 +65,22 @@ const main := fn() -> Result(process.Exit, error.Error) {
 };
 
 /// Turns the `false` of a call of SDL that failed into an error with SDL's reason.
-const check := fn(succeeded: b8) -> Result(void, error.Error) {
+const check := fn(succeeded: b8, site: meta.Location = meta.caller()) -> Result(void, error.Error) {
     if not succeeded {
-        return .error(sdl_error());
+        return .error(sdl_error(site));
     }
 };
 
 /// The value a call of SDL gave, or an error with SDL's reason where it gave none.
-const found := fn(option: ?$T) -> Result(T, error.Error) {
-    let .some(value) := option else { return .error(sdl_error()); };
+const found := fn(option: ?$T, site: meta.Location = meta.caller()) -> Result(T, error.Error) {
+    let .some(value) := option else { return .error(sdl_error(site)); };
     return value;
 };
 
-/// Why the last call of SDL failed.
-const sdl_error := fn() -> error.Error {
-    let .some(message) := sdl.SDL_GetError() else { return error.create(.sdl_failed, "SDL gave no reason"); };
-    return error.create(.sdl_failed, text.from_c(message).or("SDL gave a reason that is not UTF-8"));
+/// Why the last call of SDL failed. The error names `site` as the place it comes from.
+const sdl_error := fn(site: meta.Location = meta.caller()) -> error.Error {
+    let .some(message) := sdl.SDL_GetError() else { return error.create(.sdl_failed, "SDL gave no reason", site); };
+    return error.create(.sdl_failed, text.from_c(message).or("SDL gave a reason that is not UTF-8"), site);
 };
 
 /// Gives the window the embedded icon. Without one the program goes on: a picture that does not load is reported, and a
