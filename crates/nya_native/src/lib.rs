@@ -872,6 +872,12 @@ mod llvm {
         table.get(index as usize).copied().ok_or_else(|| NativeError::new(unknown))
     }
 
+    /// Adds `entry` to a writer's table and gives the index its handle holds.
+    fn entry_push<Entry>(table: &mut Vec<Entry>, entry: Entry) -> u32 {
+        table.push(entry);
+        (table.len() - 1) as u32
+    }
+
     /// The function a body is being written into.
     struct Current<'context> {
         function: FunctionValue<'context>,
@@ -1006,8 +1012,7 @@ mod llvm {
         }
 
         fn value_push(&mut self, value: BasicValueEnum<'context>) -> ValueId {
-            self.values.push(value);
-            ValueId((self.values.len() - 1) as u32)
+            ValueId(entry_push(&mut self.values, value))
         }
 
         /// Takes the member at `index` out of a struct that an instruction gave.
@@ -1062,10 +1067,8 @@ mod llvm {
             for parameter in prototype.declared() {
                 parameters.push(self.array_or_value_type(parameter.value_type, parameter.count)?.into());
             }
-            let mut results: Vec<BasicTypeEnum<'context>> = Vec::new();
-            for result in &prototype.results {
-                results.push(self.basic_type(*result)?);
-            }
+            let results = prototype.results.iter().map(|result| self.basic_type(*result));
+            let results: Vec<BasicTypeEnum<'context>> = results.collect::<Result<_, _>>()?;
             let is_variadic = prototype.fixed.is_some();
             Ok(match results.as_slice() {
                 [] => self.context.void_type().fn_type(&parameters, is_variadic),
@@ -1117,8 +1120,7 @@ mod llvm {
                 function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute("no-builtins", ""));
                 function
             });
-            self.functions.push(function);
-            FunctionId((self.functions.len() - 1) as u32)
+            FunctionId(entry_push(&mut self.functions, function))
         }
 
         /// Keeps a function about to be defined to this module, so every module may hold its own copy.
@@ -1191,7 +1193,7 @@ mod llvm {
             // The global stands before its value, which may hold its own address.
             let global =
                 self.module.add_global(self.context.struct_type(&types, true), Some(AddressSpace::default()), "");
-            self.globals.push(global);
+            let made = GlobalId(entry_push(&mut self.globals, global));
             let part_value = |part: &ConstantPart<'_>| -> Result<BasicValueEnum<'context>, NativeError> {
                 match part {
                     ConstantPart::Bytes(run) => Ok(self.context.const_string(run, false).into()),
@@ -1204,7 +1206,7 @@ mod llvm {
             global.set_linkage(self.constant_linkage);
             global.set_unnamed_address(UnnamedAddress::Global);
             global.set_alignment(align);
-            Ok(GlobalId((self.globals.len() - 1) as u32))
+            Ok(made)
         }
 
         /// Makes a constant global one the linker keeps a single copy of among the objects that hold it, `name` telling
@@ -1247,8 +1249,7 @@ mod llvm {
             let global = self.module.add_global(self.context.i8_type(), None, name);
             global.set_linkage(Linkage::ExternalWeak);
             global.set_visibility(if is_hidden { GlobalVisibility::Hidden } else { GlobalVisibility::Default });
-            self.globals.push(global);
-            GlobalId((self.globals.len() - 1) as u32)
+            GlobalId(entry_push(&mut self.globals, global))
         }
 
         /// A global of `size` bytes, zero when the program starts, that the module's code alone reads and writes.
@@ -1258,8 +1259,7 @@ mod llvm {
             global.set_initializer(&bytes.const_zero());
             global.set_linkage(Linkage::Private);
             global.set_alignment(align);
-            self.globals.push(global);
-            GlobalId((self.globals.len() - 1) as u32)
+            GlobalId(entry_push(&mut self.globals, global))
         }
 
         /// The address of the pointer each thread has under `name`, null at its start, one for the whole program.
@@ -1309,8 +1309,7 @@ mod llvm {
         /// A new block after the body's others; instructions still go where they went.
         pub fn block_create(&mut self) -> Result<BlockId, NativeError> {
             let block = self.context.append_basic_block(self.current()?.function, "block");
-            self.blocks.push(block);
-            Ok(BlockId((self.blocks.len() - 1) as u32))
+            Ok(BlockId(entry_push(&mut self.blocks, block)))
         }
 
         /// The address of a block of the body being written, for data of the module to name. LLVM inlines no function a
@@ -1323,8 +1322,8 @@ mod llvm {
             // which at `-O0` writes the address of the block's label; `trap_records_have_one_format_at_every_level` and
             // each test that runs a trap hold it to that.
             let address = unsafe { block.get_address() };
-            self.block_addresses.push(address.ok_or_else(|| NativeError::new("the address of an entry block"))?);
-            Ok(BlockAddressId((self.block_addresses.len() - 1) as u32))
+            let address = address.ok_or_else(|| NativeError::new("the address of an entry block"))?;
+            Ok(BlockAddressId(entry_push(&mut self.block_addresses, address)))
         }
 
         /// Puts the instructions written next at the end of `block`.
@@ -1345,9 +1344,8 @@ mod llvm {
             let value_type = self.basic_type(value_type)?;
             self.slot_builder.position_at_end(block);
             let argument = self.slot_builder.build_phi(value_type, "").map_err(builder_error)?;
-            self.arguments.push(argument);
             let value = self.value_push(argument.as_basic_value());
-            Ok((ArgumentId((self.arguments.len() - 1) as u32), value))
+            Ok((ArgumentId(entry_push(&mut self.arguments, argument)), value))
         }
 
         /// Gives `argument` its value on the edge from the block being written, once per edge entering the argument's
