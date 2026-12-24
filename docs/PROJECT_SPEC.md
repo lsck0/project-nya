@@ -9816,6 +9816,14 @@ Requirement ids point to where the rule lives now.
   other's name each step, R-198. The bytes of `file.embed` and `gpu.spirv` are a row of their own, `Expression::Bytes`,
   lowered to a block of data in a constant and in a function alike, since a string literal's text is UTF-8, R-106.
   Rejected: the bytes made by the lowering, since a constant's count may be a type's.
+- 2026-12-24, what a declaration of `std/core` costs a program that does not use it, decided by the agent under the
+  principles of R-016 and R-381: its bytes in the outline and nothing else, 18.5 instructions a byte of a whole check
+  where it was 24.5, of which the outline is 13. A thousand bytes more in the prelude cost the check of hello 0.3%, and
+  its budgets stay. The pass now finds one class of bytes where it found three, those that bracket, quote or end
+  something, and hashes each name once. The language server lists the names of a file of `std/` a program does not
+  import by its outline too, and those of a project's file by its tree, since a file being written may lack a `;`. An
+  edit invalidates what it did. Rejected: an outline kept on disk or built into the compiler, as in the entry on `std/`
+  read declaration by declaration, and vector instructions, which take `unsafe`. COMPILER_SPEC, Salsa.
 - 2026-12-25, the compiler's memory and threads, twelve answers for the refactor of R-378, decided by the designer over
   the design the agent wrote and the eleven recommendations in it: "Yes, I approve all of that. No, go land the branches
   and start with that." COMPILER_SPEC holds the design: The memory system, What the queries keep, Parallelism, One
