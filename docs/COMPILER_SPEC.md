@@ -29,9 +29,9 @@ later phase is a reported error, Failure modes.
 | part | stands today | what is missing, and its phase |
 | :--- | :----------- | :----------------------------- |
 | simulation driver | `cli::run` over the simulated platform, in the tests | the `nya-sim` binary and the `simulation` feature, P0, before its gate run; until then `cargo xtask ci full` skips that step, and a failure replays through `NYA_SEED` or `-compiler_seed` |
-| injected faults | slow, failing and short reads, missing files, failed output writes, and a panic at a named probe | each other row of the fault table, with its mechanism: the agent loss and the corrupt cache file P4, the git remote's and the macro host death P5; Phases names no phase for the others yet |
+| injected faults | slow, failing and short reads, missing files, failed output writes, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P1a for the linker, P4 for the executor and P8 for a runner; a cancelled request P2; out of memory P3; an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
-| live invariants | the properties the seeded suites check | the `invariant!` macro, for which Phases names no phase yet |
+| live invariants | the properties the seeded suites check | the `invariant!` macro, P2, and the reorder buffer's invariant, P5 |
 | parallel stages | parsing and code generation run in jobs | checking, hashing, lowering and constants, still on one thread, though R-015 asks for body checks in parallel from P2 |
 | `nya doc` | the command's row | `crates/documentation`, P2 |
 | caches on disk | none, objects written under `out/cache/` for the link alone | the machine code cache of R-017, mapped by `memmap2`, P4 |
