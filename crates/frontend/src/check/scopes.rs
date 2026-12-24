@@ -475,6 +475,37 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     uses
 }
 
+/// Every declaration of the program that a declaration names in its signature or a constant's value, each once: all its
+/// signature may read, and some it does not, as a type behind a pointer.
+fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
+    let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
+    let Some(syntax) = syntax else { return Vec::new() };
+    let view = View::new(&syntax);
+    let Some(node) = view.declaration() else { return Vec::new() };
+    let scope = Scope::of(db, declaration);
+    let mut named: Vec<Use> = Vec::new();
+    let mut open: Vec<NodeIndex> = [view.slot(node, 2), view.slot(node, 1)].into_iter().flatten().collect();
+    while let Some(node) = open.pop() {
+        let Some(path) = path_names(&view, node) else {
+            let parts = match view.kind(node) {
+                NodeKind::Literal => literal_parts(&view, node),
+                _ => view.children(node),
+            };
+            open.extend(parts.into_iter().rev());
+            continue;
+        };
+        let texts: Vec<&str> = path.iter().map(|(text, _)| *text).collect();
+        for (step, (_, span)) in path_walk(db, scope, &texts).steps.into_iter().zip(path) {
+            // No declaration of `std` needs one of the program.
+            let Some(step) = step.filter(|step| !queries::is_outlined(db, step.file(db))) else { continue };
+            if named.iter().all(|&(known, _)| known != step) {
+                named.push((step, Span { file: declaration_file_id(declaration), ..span }));
+            }
+        }
+    }
+    named
+}
+
 /// The paths of a constant's value that its signature reads, in source order. Without a declared type its type is its
 /// value's, so those are every path in it. With one they are the names operators may fold over, R-261; what the rest of
 /// the value needs is found when it is evaluated, R-070.
@@ -548,6 +579,8 @@ pub(crate) enum Needs {
     All,
     /// An alias's `first_names`, which `alias_target` may read, since finding them follows no alias.
     FirstNames,
+    /// `declaration_names`', which explain a cycle that was met and foresee none.
+    Named,
 }
 const _: () = assert!(size_of::<Needs>() == 1);
 
@@ -563,6 +596,7 @@ fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Arc<Vec<Decla
             Arc::new(first_names(db, declaration))
         }
         Needs::FirstNames => Arc::default(),
+        Needs::Named => Arc::new(declaration_names(db, declaration).into_iter().map(|(step, _)| step).collect()),
     }
 }
 
@@ -639,7 +673,7 @@ pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Dia
         false => queries::cycles(db),
     };
     let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
-    let mut diagnostics: Vec<Diagnostic> = own.iter().map(|steps| cycle_diagnostic(db, steps)).collect();
+    let mut diagnostics: Vec<Diagnostic> = own.iter().map(|steps| cycle_diagnostic(db, steps, Needs::All)).collect();
     let is_first = !queries::declaration_needs(db, declaration).iter().any(|&step| queries::needs_too_long(db, step));
     if is_first && let Some(span) = declaration_name_span(db, declaration) {
         let name = declaration_name(db, declaration);
@@ -658,6 +692,40 @@ type Step = (Declaration, u32);
 
 /// The cycles by the declaration each starts at, its index the key.
 pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
+
+/// The error of a cycle that the reading of a signature met and `needs_too_long` did not foresee, since it leads
+/// through a type: a count of a constant's type, a field's type, a function's result. The declaration with the smallest
+/// stable key of those on it reports it, by the shortest way of names back to itself, whatever query met it first;
+/// where the names do not lead back, each reports itself.
+pub(super) fn signature_cycle_diagnostic(db: Db<'_>, declaration: Declaration) -> Option<Diagnostic> {
+    let graph = NeedsGraph::build(db, vec![declaration], Needs::Named);
+    let knots = graph.knots(&(0..graph.declarations.len() as u32).collect::<Vec<u32>>());
+    let Some(knot) = knots.into_iter().find(|knot| knot.contains(&0)) else {
+        let name = declaration_name(db, declaration);
+        let span = declaration_name_span(db, declaration)?;
+        let message = format!("`{name}` needs itself to be computed");
+        let error = Diagnostic::error(Code::NeedsItself, message);
+        return Some(error.with_primary(Span { file: FileId(0), ..span }, "its type needs its own value"));
+    };
+    let is_met = |member: &u32| {
+        let member = graph.declarations[*member as usize];
+        queries::declaration_signature(db, member).is_cyclic && !queries::needs_too_long(db, member)
+    };
+    let first =
+        knot.iter().copied().filter(is_met).min_by_key(|&member| stable_key(db, graph.declarations[member as usize]));
+    if first != Some(0) {
+        return None;
+    }
+    let way = graph.ways_back(0, &knot).into_iter().min_by_key(Vec::len)?;
+    let steps: Vec<Step> = way.into_iter().map(|(index, place)| (graph.declarations[index as usize], place)).collect();
+    Some(cycle_diagnostic(db, &steps, Needs::Named))
+}
+
+/// What orders declarations the same way whatever query asks.
+fn stable_key(db: Db<'_>, declaration: Declaration) -> (&Path, &str, u128, u32) {
+    let name = declaration_name(db, declaration);
+    (declaration.file(db).path(db), name, declaration.signature(db), declaration.ordinal(db))
+}
 
 /// Constants, aliases and types with their needs as indices into the list, the aliases alone with `Needs::FirstNames`.
 struct NeedsGraph {
@@ -818,11 +886,7 @@ pub(crate) fn outlined_cycles_build(db: Db<'_>, declaration: Declaration) -> Cyc
 }
 
 fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
-    let key = |index: &u32| {
-        let declaration = graph.declarations[*index as usize];
-        let name = declaration_name(db, declaration);
-        (declaration.file(db).path(db), name, declaration.signature(db), declaration.ordinal(db))
-    };
+    let key = |index: &u32| stable_key(db, graph.declarations[*index as usize]);
     let mut cycles = Cycles::new();
     let mut knots = graph.knots(&(0..graph.declarations.len() as u32).collect::<Vec<u32>>());
     while let Some(mut knot) = knots.pop() {
@@ -838,7 +902,11 @@ fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
 
 /// A cycle's error, reported for its first step: the primary span is the use through which that one needs the next,
 /// each other step's use a secondary one.
-fn cycle_diagnostic(db: Db<'_>, steps: &[Step]) -> Diagnostic {
+fn cycle_diagnostic(db: Db<'_>, steps: &[Step], needs_followed: Needs) -> Diagnostic {
+    let uses_of = |step: Declaration| match needs_followed {
+        Needs::Named => declaration_names(db, step),
+        Needs::All | Needs::FirstNames => declaration_uses(db, step),
+    };
     let name = |step: usize| declaration_name(db, steps[step % steps.len()].0);
     let needs: Vec<String> =
         (0..steps.len()).map(|step| format!("`{}` needs `{}`", name(step), name(step + 1))).collect();
@@ -847,14 +915,14 @@ fn cycle_diagnostic(db: Db<'_>, steps: &[Step]) -> Diagnostic {
         format!("`{}` needs itself to be computed: {}", name(0), needs.join(", ")),
     );
     for (index, (&(step, place), need)) in steps.iter().zip(&needs).enumerate() {
-        let Some(&(_, span)) = declaration_uses(db, step).get(place as usize) else { continue };
+        let Some(&(_, span)) = uses_of(step).get(place as usize) else { continue };
         // The first step's use stands in the copy the diagnostic is reported for.
         error = match index {
             0 => error.with_primary(Span { file: FileId(0), ..span }, format!("{need} here")),
             _ => error.with_secondary(span, format!("{need} here")),
         };
     }
-    if declaration_kind(db, steps[0].0) == Some(DeclarationKind::Type) {
+    if steps.iter().all(|&(step, _)| declaration_kind(db, step) == Some(DeclarationKind::Type)) {
         return error.with_note("a field holds its type's bytes; a pointer to the type, `*T`, needs none of them");
     }
     error

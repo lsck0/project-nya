@@ -171,6 +171,8 @@ pub struct Signature {
     pub requirements: Vec<Requirement>,
     pub item: Option<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Whether reading it asked for itself, R-198: its kind is the error's, and its `body_check` says so.
+    pub is_cyclic: bool,
 }
 
 impl Signature {
@@ -181,6 +183,7 @@ impl Signature {
             requirements: Vec::new(),
             item: None,
             diagnostics: Vec::new(),
+            is_cyclic: false,
         }
     }
 
@@ -1700,6 +1703,7 @@ pub(super) fn signature_copy_read<'read>(
         requirements: reader.requirements,
         item,
         diagnostics: reader.diagnostics,
+        is_cyclic: false,
     }
 }
 

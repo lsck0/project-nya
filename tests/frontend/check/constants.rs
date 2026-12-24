@@ -1,10 +1,13 @@
 //! Constants whose value a body gives, R-070: of struct, array, vector and slice type and of what a call returns, the
 //! names that read them, and what a constant's value may not hold.
 
-use frontend::diagnostic::Code;
-use harness::sim::Seed;
+use std::path::{Path, PathBuf};
 
-use std::path::Path;
+use frontend::database::SourceText;
+use frontend::diagnostic::Code;
+use frontend::loader::{Layout, Loaded, load};
+use harness::jobs::SimulatedExecutor;
+use harness::sim::Seed;
 
 use super::super::check::{STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
 
@@ -110,6 +113,11 @@ fn constants_without_a_type_that_need_each_others_are_one_cycle() {
         ("const A := Point.{ x = B.x };\nconst B := Point.{ x = A.x };", "`A` needs `B`, `B` needs `A`"),
         ("const A := Point.{ x = A.x };", "`A` needs `A`"),
         ("const A := B.x;\nconst B := Point.{ x = A };", "`A` needs `B`, `B` needs `A`"),
+        // A pattern matches a number constant of its name, and whether `B` is one its value decides.
+        (
+            "const A := switch Point.{ x = 1 } { case B { B.x } };\nconst B := Point.{ x = A };",
+            "`A` needs `B`, `B` needs `A`",
+        ),
     ] {
         let (code, diagnostics) = rest_run(rest);
         assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(Code::NeedsItself.to_string(), 19)]), "{rest}");
@@ -118,15 +126,97 @@ fn constants_without_a_type_that_need_each_others_are_one_cycle() {
     }
 }
 
-/// A field a literal names and what a pattern binds are no constants of the file, whatever their names.
+/// A constant whose value decides the type of what the value reads needs itself, through a count, a field's type and a
+/// pointer alike.
 #[test]
-fn a_field_and_a_pattern_need_no_constant_of_their_name() {
+fn a_count_that_reads_what_it_counts_is_one_cycle() {
+    for (rest, needs) in [
+        ("const N := LIST.count;\nconst LIST: u8[N] = .{ 1, 2 };", &["`N` needs `LIST`", "`LIST` needs `N`"][..]),
+        ("const N := LIST[0].count;\nconst LIST: u8[2][N] = .{};", &["`N` needs `LIST`", "`LIST` needs `N`"][..]),
+        (
+            "const N := PLACE.count;\nconst PLACE: *u8[N] = &LIST;\nconst LIST: u8[2] = .{ 1, 2 };",
+            &["`N` needs `PLACE`", "`PLACE` needs `N`"][..],
+        ),
+        (
+            "const N := HELD.k;\nconst S := struct { a: u8[N]; k: u64; };\nconst HELD: S = .{ a = .{ 1, 2 }, k = 2 };",
+            &["`N` needs `HELD`", "`HELD` needs `S`", "`S` needs `N`"][..],
+        ),
+        (
+            "const N := HELD.k;\nconst S := struct { a: u8[N]; k: u64; };\nconst HELD := S.{ a = .{ 1, 2 }, k = 2 };",
+            &["`N` needs `HELD`", "`HELD` needs `S`", "`S` needs `N`"][..],
+        ),
+        (
+            "const S := struct { a: u8[N]; k: u64; };\nconst make := fn() -> S {\n    \
+             return .{ a = .{ 1, 2 }, k = 2 };\n};\nconst N := make().k;",
+            &["`N` needs `make`", "`make` needs `S`", "`S` needs `N`"][..],
+        ),
+        (
+            "const taken := fn(list: *u8[N]) -> u64 {\n    return 2;\n};\nconst LIST: u8[2] = .{ 1, 2 };\n\
+             const N := taken(&LIST);",
+            &["`N` needs `taken`", "`taken` needs `N`"][..],
+        ),
+    ] {
+        let (code, diagnostics) = rest_run(rest);
+        let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        assert_eq!((code, codes), (1, vec![Code::NeedsItself.to_string()]), "{rest}: {diagnostics:?}");
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(needs.iter().all(|need| message.contains(need)), "{rest}: {message}");
+    }
+}
+
+/// What a constant names without needing it closes no cycle, R-198: a type behind a pointer, a field that a parameter's
+/// default writes.
+#[test]
+fn a_name_that_is_not_needed_closes_no_cycle() {
+    for rest in [
+        "const N: u64 = 2;\nconst LIST: u8[N] = .{ 1, 2 };\nconst COUNT := LIST.count;",
+        "const S := struct { data: u8[N]; };\nconst Holder := struct(P: type) { target: ?P; size: u64; };\n\
+         const T: Holder(*S) = .{ target = .none, size = 4 };\nconst N := T.size;",
+    ] {
+        let (code, diagnostics) = rest_run(rest);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{rest}: {diagnostics:?}");
+    }
+    // A parameter's default waits for its phase, and the program for that alone.
+    let waiting = "const Box := struct { wide: u32; };\nconst read := fn(box: Box = .{ wide = 1 }) -> u32 {\n    \
+                   return box.wide;\n};\nconst wide := read();";
+    let (code, diagnostics) = rest_run(waiting);
+    assert_eq!((code, diagnostics.len()), (2, 0), "{diagnostics:?}");
+}
+
+/// Neither the order of the declarations nor what an edit left in the memos decides anything about a cycle's one error.
+#[test]
+fn a_cycle_through_a_type_reports_the_same_after_each_edit() {
+    let cyclic = "scope main;\n\nconst N := LIST.count;\nconst LIST: u8[N] = .{ 1, 2 };\n";
+    let turned = "scope main;\n\nconst LIST: u8[N] = .{ 1, 2 };\nconst N := LIST.count;\n";
+    let sound = "scope main;\n\nconst N := 2;\nconst LIST: u8[N] = .{ 1, 2 };\n";
+    let main = PathBuf::from("/project/main.nl");
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(&main, cyclic.as_bytes()).expect("a write");
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let mut loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main);
+    let messages = |loaded: &Loaded| {
+        let file = loaded.database.file(&main).expect("main.nl is loaded");
+        let (diagnostics, _) = loaded.file_check(file);
+        diagnostics.iter().map(|error| format!("{:?} {}", error.code, error.message)).collect::<Vec<String>>()
+    };
+    let first = messages(&loaded);
+    assert_eq!(first.len(), 1, "{first:?}");
+    for text in [sound, cyclic, turned, sound, turned, cyclic] {
+        let edited = SourceText::read(text.as_bytes().to_vec());
+        loaded.database.apply_edit(std::slice::from_ref(&main), vec![edited]);
+        let expected = if text == sound { Vec::new() } else { first.clone() };
+        assert_eq!(messages(&loaded), expected, "{text}");
+    }
+}
+
+/// A field a literal names is no constant of the file, whatever its name.
+#[test]
+fn a_field_needs_no_constant_of_its_name() {
     for rest in [
         "const from: Line = .{ from = .{ x = 1 }, to = .{ x = 2 } };",
         "const from := Line.{ from = .{ x = 1 }, to = .{ x = 2 } };",
         "const LINE: Line = .{ from = .{ x = 1 }, to = .{ x = 2 } };\nconst from: Point = LINE.from;",
         "const LINE := Line.{ from = .{ x = 1 }, to = .{ x = 2 } };\nconst from := LINE.from;",
-        "const A := switch Point.{ x = 1 } { case B { B.x } };\nconst B := Point.{ x = A };",
     ] {
         let (code, diagnostics) = rest_run(rest);
         assert_eq!((code, diagnostics.len()), (0, 0), "{rest}: {diagnostics:?}");

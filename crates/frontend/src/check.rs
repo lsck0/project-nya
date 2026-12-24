@@ -1055,8 +1055,8 @@ pub(crate) fn constant_or_type_diagnostics(db: Db<'_>, declaration: Declaration)
     checked.map_or_else(Vec::new, |checked| checked.diagnostics)
 }
 
-/// The check of a declared type, or of a constant or an alias that needs too much, itself among it, R-198; `None` for
-/// any other declaration.
+/// The check of a declared type, of a constant or an alias that needs too much, itself among it, R-198, or of any
+/// declaration whose signature needs itself; `None` for any other declaration.
 fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature) -> Option<CheckedBody> {
     let declaration = instance.declaration(db);
     if slices::is_list_constant(db, declaration) {
@@ -1067,10 +1067,13 @@ fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature)
     }
     let is_computed = signature.function().is_none()
         && matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
-    if !is_computed || !queries::needs_too_long(db, declaration) {
+    let diagnostics = if is_computed && queries::needs_too_long(db, declaration) {
+        scopes::needs_diagnostics(db, declaration)
+    } else if signature.is_cyclic {
+        scopes::signature_cycle_diagnostic(db, declaration).into_iter().collect()
+    } else {
         return None;
-    }
-    let diagnostics = scopes::needs_diagnostics(db, declaration);
+    };
     Some(if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) })
 }
 

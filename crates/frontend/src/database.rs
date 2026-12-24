@@ -918,7 +918,7 @@ fn declaration_signature_cyclic(
     _id: salsa::Id,
     _declaration: Declaration,
 ) -> Result<Arc<Signature>, &'static str> {
-    Ok(Arc::new(Signature::error()))
+    Ok(Arc::new(Signature { is_cyclic: true, ..Signature::error() }))
 }
 
 /// The compile time parameters of a struct or union and what they require, R-051, from its syntax alone, so a type may
