@@ -29,9 +29,9 @@ later phase is a reported error, Failure modes.
 | part | stands today | what is missing, and its phase |
 | :--- | :----------- | :----------------------------- |
 | simulation driver | `cli::run` over the simulated platform, in the tests | the `nya-sim` binary and the `simulation` feature, P0, before its gate run; until then `cargo xtask ci full` skips that step, and a failure replays through `NYA_SEED` or `-compiler_seed` |
-| injected faults | slow, failing and short reads, missing files, failed output writes, and a panic at a named probe | each other row of the fault table, with its mechanism |
+| injected faults | slow, failing and short reads, missing files, failed output writes, and a panic at a named probe | each other row of the fault table, with its mechanism: the agent loss and the corrupt cache file P4, the git remote's and the macro host death P5; Phases names no phase for the others yet |
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
-| live invariants | the properties the seeded suites check | the `invariant!` macro |
+| live invariants | the properties the seeded suites check | the `invariant!` macro, for which Phases names no phase yet |
 | parallel stages | parsing and code generation run in jobs | checking, hashing, lowering and constants, still on one thread, though R-015 asks for body checks in parallel from P2 |
 | `nya doc` | the command's row | `crates/documentation`, P2 |
 | caches on disk | none, objects written under `out/cache/` for the link alone | the machine code cache of R-017, mapped by `memmap2`, P4 |
@@ -308,8 +308,8 @@ the hygiene fuzz target compares the resolver with a reference scope-set resolve
 | `TypeId`        | u32   | hash-consed pool in `crates/harness/src/intern.rs`, the interner of `NameId`, interned lock-free, never behind a mutex | canonical type key |
 | `InstanceId`    | u32   | salsa, the immortal adapter below   | symbol plus canonical arguments  |
 | `AllocationId`  | u32   | per evaluation                      | creation step in that evaluation |
-| `TemplateCopyId` | u32  | salsa, the immortal adapter below   | template plus operand shape      |
-| `Invocation`    | u32   | salsa, the immortal adapter below   | instance plus arguments          |
+| `TemplateCopyIndex` | u32 | salsa, the immortal adapter below   | template plus operand shape      |
+| `InvocationId`  | u32   | salsa, the immortal adapter below   | instance plus arguments          |
 | `ExpansionId`, P5 | u32 | salsa, the immortal adapter below   | macro code key plus input hash   |
 | `ScopeSetId`, P5 | u32  | interned per expansion step         | creation order in its expansion, never its value |
 
@@ -781,12 +781,11 @@ macros too. A vendored package's macros run in the interpreter unless the root g
       one. A fault the handler cannot classify reruns that call in the interpreter, after a restart of the macro host
       under `nya lsp`, never of the server, and reports the native fault as a compiler bug. Where native and interpreted
       results differ, the interpreter's is used, the difference goes through the crash funnel as a compiler bug, and the
-      native entry is evicted. Every expansion is an interned salsa entry, R-003, keyed by the input's hash and the
-      macro's code key, a template's by its definition's hash, so an edit of the macro or of a helper it reaches expands
-      its uses again, and any other edit expands again only its own uses. The interpreter opens the trace span
-      `interpret.tier_up` where a function passes the tier-up threshold, once per function tiered up, its argument the
-      ORC optimization level, 0 for `-O0`, and counts each call entered in tiered-up code in the trace counter
-      `interpret.native_calls`.
+      native entry is evicted. Every expansion of a macro is an interned salsa entry, R-003, keyed by the input's hash
+      and the macro's code key, so an edit of the macro or of a helper it reaches expands its uses again, and any other
+      edit expands again only its own uses. The interpreter opens the trace span `interpret.tier_up` where a function
+      passes the tier-up threshold, once per function tiered up, its argument the ORC optimization level, 0 for `-O0`,
+      and counts each call entered in tiered-up code in the trace counter `interpret.native_calls`.
 
 ### nya IR
 

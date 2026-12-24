@@ -4125,10 +4125,10 @@ const Bullets := meta.soa(Bullet);
       `meta.struct_make` in that body, is keyed by that expression's stable key plus the canonical encoding, R-289, of
       the compile time values it captures, never by the call that produced it, as Zig's since 0.12, so such an
       expression that captures nothing gives one type whatever the function's arguments. A function argument's identity
-      is its stable symbol, R-025, and a function literal's its source location plus the canonical encoding of its
-      captures. Memoization is an optimization the language never observes: memo on, off or evicted, a program gets the
-      same types, constants and diagnostics. A type constructor's parameters take only keyable values, and instantiation
-      nests to a bound, R-311.
+      is its stable symbol, R-025, and a function literal's the call and the constant that hold it, R-065, plus the
+      canonical encoding of its captures. Memoization is an optimization the language never observes: memo on, off or
+      evicted, a program gets the same types, constants and diagnostics. A type constructor's parameters take only
+      keyable values, and instantiation nests to a bound, R-311.
 - [ ] **R-074** A compile time function derives values, types, generic instances and constructed scopes, R-243. It never
       inserts source text, never adds a declaration to a scope, never rewrites a declaration someone wrote, and never
       changes the meaning of one: whatever it returns, its caller binds with `const`.
@@ -5294,11 +5294,12 @@ const main := fn() {
       and `fuzz -entry` do not exist. Flags the table joins with `|` are one choice, `-only` and `-match`, `fuzz`'s
       `-duration` and `-runs`, `explain`'s code and `+list`, and giving two of one choice is a usage error, exit 2,
       R-337. `nya update` takes a package path, never a file.
-- [ ] **R-002** `nya run <path>` builds the program and runs it: on the host in `debug` or `dev` it generates each
-      function lazily through LLVM's ORC JIT, R-014, and for any other target or mode it builds the executable ahead of
-      time through LLVM, R-069, and runs that, on another target through its runner, R-287 (glyphs prototype, which
-      compiled through Cranelift: `src/main.rs#command_run`, `src/codegen.rs#program_emit`). Until P4 brings ORC,
-      `nya run` builds ahead of time in every mode and runs the executable, R-069's per-file modules.
+- [ ] **R-002** `nya run <path>` builds the program and runs it: on the host in `debug` or `dev` it generates code
+      lazily through LLVM's ORC JIT, a file's uncompiled functions at the first call into it, R-014, and for any other
+      target or mode it builds the executable ahead of time through LLVM, R-069, and runs that, on another target
+      through its runner, R-287 (glyphs prototype, which compiled through Cranelift: `src/main.rs#command_run`,
+      `src/codegen.rs#program_emit`). Until P4 brings ORC, `nya run` builds ahead of time in every mode and runs the
+      executable, R-069's per-file modules.
 - R-003, the compiler as one salsa database, is in `COMPILER_SPEC.md`.
 - [ ] **R-004** `nya format` formats source in one fixed style with no options, the way rustfmt formats Rust: four
       spaces, 120 columns, a list broken one item per line with a trailing comma once it does not fit, a signature at
@@ -5450,7 +5451,7 @@ const main := fn(builder: *mut build.Builder) {
 A directory without a `build.nl` is built by the one `std` ships, R-440:
 
 ```nya
-//! std/build/default.nl
+//! lib/std/build/default.nl
 scope default;
 
 const build := scope "std/build";
@@ -5468,7 +5469,7 @@ pub const main := fn(builder: *mut build.Builder) {
       states, R-181, R-288. `nya check` of a file never requires `main`, since a library file has none: a missing `main`
       is an error of `build` and `run`, so an empty file checks to `N0001` alone, at `1:1`, R-145.
 - [ ] **R-440** `nya build`, `nya run`, `nya watch` and `nya debug` of a directory without a `build.nl` run the `main`
-      of `std/build/default.nl`, an ordinary `build.nl` that ships in `std`. It adds one executable with the root
+      of `lib/std/build/default.nl`, an ordinary `build.nl` that ships in `std`. It adds one executable with the root
       `src/main.nl`, named `builder.project`, the last segment of the project directory's absolute path, so `nya build
       .` has a name, and `build.grant_all(builder)` grants the project's own modules, every one outside `vendor/`, what
       a single-file program is granted, R-132; a vendored package is granted nothing by it. A directory with neither a
@@ -5851,8 +5852,9 @@ mechanism names its column.
 | none    | no          | exception vectors  | no                  | no             | yes                 | no         | no                | no          |
 | web     | no          | no                 | in a host engine    | no             | `debug` shadow only | no         | no                | web workers |
 
-- [ ] **R-308** A library, `std/platform`, not the language: it declares the run time capabilities of each target as a
-      constant table, and the table above is generated from it and checked against it in CI. Simulation, fuzzing and
+- [ ] **R-308** A library, `std/capability`, not the language: it declares the run time capabilities of each target as a
+      constant table, a scope of its own outside `std/platform`, without effects, so any module reads it without a
+      grant, R-130, and the table above is generated from it and checked against it in CI. Simulation, fuzzing and
       record and replay run on host targets, `linux` and `windows`; code for `android`, `none` and `wasm64-web` is
       tested by running the same `std` tests through the runners of R-287, a headless browser for `wasm64-web` and
       `qemu-system` for `none`. A test that needs a capability its target lacks is skipped only where the table says so,
@@ -5889,7 +5891,7 @@ help: a function with a similar name exists
       diagnostic names a requirement id. `source` says who wrote the message: `compiler`, `std`, `project` or the
       package path of the compile time code that emitted it, R-175, R-246; a diagnostic from a vendored package renders
       with that path in front, `[github.com/someone/engine] ...`, and its message is capped at 1 KiB, so a reader,
-      person or agent, sees whose text it is. `nya explain N0142` prints the long explanation as Markdown with an
+      person or agent, sees whose text it is. `nya explain N0008` prints the long explanation as Markdown with an
       example, and `nya explain +list` every code with its one-line summary. Lines and columns count from 1, columns in
       bytes. An overload candidate is listed as `<scope path>.<name>: fn(<parameter>: <type>, ...) -> <result>`,
       `main.origin: fn() -> main.Transform`, a core scalar bare, in the message, a note or a label.
@@ -6017,7 +6019,8 @@ The frontend is held to a million lines per second per core, a cold debug build 
 warm build has a budget that only a dated decision raises; every other row is a target, measured at the phase it
 names or else at P4. Files, bodies and functions are independent work, so they run in
 parallel, and only a few steps wait on the whole program. Debug builds generate code through LLVM, per file ahead of
-time and per function lazily under `nya run`, and cache it; release builds go through LLVM in parallel units.
+time and, under `nya run`, per file at the first call into it, and cache it; release builds go through LLVM in parallel
+units.
 
 | what                                              | budget              | measured by                    |
 | :------------------------------------------------ | :------------------ | :----------------------------- |
@@ -6043,15 +6046,15 @@ time and per function lazily under `nya run`, and cache it; release builds go th
       templates expanded, is held under 0.7 s at 1M lines on one core from P2, its gate, and with their compile time
       code has a target of its own, set at P4, the table above. Under `nya run` and `nya watch` on
       the host, and under `nya watch` on every other target that patches, R-287, code generation is lazy: a debug or dev
-      build generates a function on its first call through the table of R-019, through LLVM's ORC JIT, R-069, so a cold
-      start compiles only what runs, and the compiler stays beside the program. Every other build, a cross-target one
-      and `nya build` included, generates every function ahead of time and writes the executable. A cold debug build of
-      one million lines on 8 cores targets 3 s and must finish under 6 s, the hard gate from P4, from LLVM at `-O0` with
-      fast instruction selection, one module per file of at most 100 function instances, parallel jobs and the cache
-      of R-017. A warm build, every
-      function's machine code and every compile time result cached, R-017, finishes under 1 s. A miss of the cold gate
-      first moves `debug` to TPDE, R-294; the gate and the warm budget are raised only by a dated decision. The stage
-      and memory budgets under Compiler architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from P4.
+      build generates a file's uncompiled functions at the first call into it through the table of R-019, through LLVM's
+      ORC JIT, R-069, so a cold start compiles only the files it runs, and the compiler stays beside the program. Every
+      other build, a cross-target one and `nya build` included, generates every function ahead of time and writes the
+      executable. A cold debug build of one million lines on 8 cores targets 3 s and must finish under 6 s, the hard
+      gate from P4, from LLVM at `-O0` with fast instruction selection, one module per file of at most 100 function
+      instances, parallel jobs and the cache of R-017. A warm build, every function's machine code and every compile
+      time result cached, R-017, finishes under 1 s. A miss of the cold gate first moves `debug` to TPDE, R-294; the
+      gate and the warm budget are raised only by a dated decision. The stage and memory budgets under Compiler
+      architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from P4.
 - R-015, parallel parsing, checking and code generation, is in `COMPILER_SPEC.md`.
 - R-017, the machine code and compile time cache under `out/cache/`, is in `COMPILER_SPEC.md`.
 - R-069, LLVM as the one CPU backend and its pinning, is in `COMPILER_SPEC.md`.
@@ -6121,13 +6124,14 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
       registered callback and every function value stored in data, a comparator or a struct field, goes through a slot
       of a table indexed by stable symbol, R-025, never a raw address; only `nya watch` patches, R-018. Patching a
       function updates every caller and every stored value at once, at a
-      safe point, the call `hot.safe_point()` that the program's loop makes between frames and every worker of a
-      `thread.group` or a pool makes between jobs, never in the middle of one: a patch applies once every running thread
-      has reached one, the main thread, those of `thread.start` and `thread.group` and the workers of a pool alike; a
-      thread that never reaches one holds the patch pending, and `nya watch` names it after one second. Code a frame
-      still runs stays mapped until that frame returns. Every ahead of time build calls directly. A function value in a
-      constant is stored as its stable symbol and lowered to the slot index here and to an address in an ahead of time
-      build, R-290, and a `c_fn` is a fixed trampoline through its slot, R-201.
+      safe point, the call `hot.safe_point()` that the program's loop makes between frames, every worker of a
+      `thread.group` or a pool between jobs and a thread of `thread.start` in its own loop, never in the middle of one:
+      a patch applies once every running thread has reached one, the main thread, those of `thread.start` and
+      `thread.group` and the workers of a pool alike; a thread that never reaches one holds the patch pending, and `nya
+      watch` names it after one second. Code a frame still runs stays mapped until that frame returns. Every ahead of
+      time build calls directly. A function value in a constant is stored as its stable symbol and lowered to the slot
+      index here and to an address in an ahead of time build, R-290, and a `c_fn` is a fixed trampoline through its
+      slot, R-201.
 - [ ] **R-029** Under `nya watch`, a change no patch can carry, a changed layout of a type live data uses, a changed
       signature while a thread still runs a caller's old code, R-018, or a changed `main`, reruns `main` in the same
       process at the next safe point, R-019, with the context kept: its allocator, arenas, platform handles, window and
@@ -6197,9 +6201,10 @@ it. The port writes each engine module anew in nya in this repository, by a tabl
 a C form without a row is a missing language feature. The table grows as the port meets forms it does not hold yet, and
 a row added is a language decision. The C nyangine stays in its own repository, built by its own `./build`: a reference
 to read and an oracle to run, whose tests and headless gnyame give the per-seed outputs the port must equal. No C of the
-engine is imported, linked or built here. The port does not wait for the compiler to finish: from P3 on, the gates of
-P3, P5, P6 and P9 each port one real nyangine file by this table and match its C twin, so a form the table lacks shows
-up in the phase that needs it, not at P11.
+engine is imported, linked or built here. The port does not wait for the compiler to finish: from P3 on, every phase
+gate ports one real nyangine file by this table and matches its C twin: P3 an arena and a pool, P5 a pure leaf, P6
+tagged unions, P9 the job system, the phases between them a file of what they add. So a form the table lacks shows up in
+the phase that needs it, not at P11.
 
 | nyangine C                                       | nya                                                             |
 | :----------------------------------------------- | :-------------------------------------------------------------- |
@@ -6271,8 +6276,9 @@ const effect_apply := fn(name: String, entity: *mut Entity) {
       so ports run in parallel, each file against its C twin. `std`'s generator is ChaCha8Rand and its maps iterate in
       insertion order, R-226, while the C nyangine has its own generator and map order, so an oracle run draws from
       `random.Nyangine`, a nyangine-compatible generator `std/random` keeps for this alone, set with `with
-      context.random`, and compares maps as sets of entries. The gates of P3, P5, P6 and P9 each port one real nyangine
-      file as a probe and compare it with its C twin for 100 seeds, Plan.
+      context.random`, and compares maps as sets of entries. From P3 on, every phase gate ports one real nyangine file
+      as a probe and compares it with its C twin for 100 seeds, Plan: P3 an arena and a pool, P5 a pure leaf, P6 tagged
+      unions, P9 the job system, the phases between them a file of what they add.
 - [ ] **R-196** The port has no preprocessor and no build script beside `build.nl`. The ported engine builds through its
       metaprogram `build.nl`, run by `nya build`, R-008; nyangine's `./build` and `nyangine-build` stay with the C
       nyangine in its own repository. Every job of nyangine's `pp` and of its build's code generators becomes compile
@@ -6322,31 +6328,34 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       reaches it through `std/io` and is granted it, `std/jit`, R-182, `std/mmio`, R-181, and `std/web`, the DOM and
       page storage on `wasm64-web`, R-285. The engine, which ships beside `std`, adds `engine/window`, `engine/audio`
       and `engine/gpu` (`context.gpu`) to the list in P12, each with every scope under its path, a grant naming them so,
-      `"engine/window"`, R-021; `std/gpu`, the shader compiler of R-090 to R-096, has no effect and needs no grant.
-      `std/os/*` is reachable only from them. A grant names only these and C libraries, each as `"c/<library>"`,
-      `build.grant(builder, "src/db", .{ "c/sqlcipher" })`, the effect of a program's own `@c_import`s of that library,
-      R-057, and of its calls into a shipped one, R-403, `"c/sdl"` for `scope "sdl"`. The platform modules are the only
-      `std` modules that reach `@c_import`, `asm` or an intrinsic with an effect, R-247, but for four, whose full list
-      `std/check` holds by name: `std/crypto`, which reaches `monocypher` and `tomcrypt`, and `std/cpu`, which asks the
-      C library and the system about the processor, need no grant and ask none of their callers; `std/db`, which reaches
-      `sqlite`, needs the grant of `std/file`, and `std/http`, which reaches `curl`, that of `std/net`, as the modules
-      that import them do. The shipped bindings are no `std` modules. A grant covers the modules under its path, the
-      longest path winning. A pure module, one granted no platform module, that calls an effect table of the context,
-      R-224, or reaches a platform module through its imports, R-248, is a compile error. So is a module that reaches an
-      `@c_import` of a library its grant does not name as `"c/<library>"`, R-057, a pure module among them, and a module
-      that calls the effect table of a platform module its grant does not name, `context.clock.now()` in a module
-      granted only `std/file`: each table belongs to the platform module this list pairs it with, `context.files` to
-      `std/file`, `context.network` to `std/net`, `context.clock` to `std/clock`, `context.entropy` to `std/entropy`,
-      `context.threads` to `std/thread`, `context.processes` to `std/process`, `context.platform` to `std/platform`,
-      `context.gpu` to `engine/gpu`, and `context.input` and `context.output` to `std/terminal`, and to `engine/window`
-      and `engine/audio` beside it. "The core never touches the disk" is an import rule. That it needs nothing more is
-      the acceptance test of R-246, R-247 and R-248. A module granted nothing, `build.grant(builder, "src/simulation",
-      .{})`, is pure, and so is a module no grant covers: least authority by default, with a warning naming the closest
-      grant. A grant error's primary span is the offending expression from its first byte: an import a grant does not
-      allow, `std/os/*` from a module that is not a platform module among them, at its `scope` word; a call of an effect
-      table, `context.clock.now()`, at the call; a grant naming what no grant may name at its string literal; and a call
-      of an `@c_import` function whose library the module's grant lacks at that call, the `build.nl` grant a secondary
-      span, with a certain fix adding the library to it, R-057, R-141.
+      `"engine/window"`, R-021; `std/gpu`, the shader compiler of R-090 to R-096, has no effect and needs no grant, nor
+      does `std/capability`, the constant table of R-308, which crosses no effect table. `std/os/*` is reachable only
+      from them. A grant names only these and C libraries, each as `"c/<library>"`, `build.grant(builder, "src/db", .{
+      "c/sqlcipher" })`, the effect of a program's own `@c_import`s of that library, R-057, and of its calls into a
+      shipped one, R-403, `"c/sdl"` for `scope "sdl"`. The platform modules are the only `std` modules that reach
+      `@c_import`, `asm` or an intrinsic with an effect, R-247, but for five, whose full list `std/check` holds by name:
+      `std/crypto`, which reaches `monocypher` and `tomcrypt`, `std/cpu`, which asks the C library, the system and, by
+      `asm`, the processor what the processor is, and `std/profile`, which reads the processor's time counter by `asm`,
+      need no grant and ask none of their callers; `std/db`, which reaches `sqlite`, needs the grant of `std/file`, and
+      `std/http`, which reaches `curl`, that of `std/net`, as the modules that import them do. Until P7 `std/io` calls
+      the C library itself too, a row of PROJECT_SPEC's temporaries. The shipped bindings are no `std` modules. A grant
+      covers the modules under its path, the longest path winning. A pure module, one granted no platform module, that
+      calls an effect table of the context, R-224, or reaches a platform module through its imports, R-248, is a compile
+      error. So is a module that reaches an `@c_import` of a library its grant does not name as `"c/<library>"`, R-057,
+      a pure module among them, and a module that calls the effect table of a platform module its grant does not name,
+      `context.clock.now()` in a module granted only `std/file`: each table belongs to the platform module this list
+      pairs it with, `context.files` to `std/file`, `context.network` to `std/net`, `context.clock` to `std/clock`,
+      `context.entropy` to `std/entropy`, `context.threads` to `std/thread`, `context.processes` to `std/process`,
+      `context.platform` to `std/platform`, `context.gpu` to `engine/gpu`, and `context.input` and `context.output` to
+      `std/terminal`, and to `engine/window` and `engine/audio` beside it. "The core never touches the disk" is an
+      import rule. That it needs nothing more is the acceptance test of R-246, R-247 and R-248. A module granted
+      nothing, `build.grant(builder, "src/simulation", .{})`, is pure, and so is a module no grant covers: least
+      authority by default, with a warning naming the closest grant. A grant error's primary span is the offending
+      expression from its first byte: an import a grant does not allow, `std/os/*` from a module that is not a platform
+      module among them, at its `scope` word; a call of an effect table, `context.clock.now()`, at the call; a grant
+      naming what no grant may name at its string literal; and a call of an `@c_import` function whose library the
+      module's grant lacks at that call, the `build.nl` grant a secondary span, with a certain fix adding the library to
+      it, R-057, R-141.
 
 - [ ] ~~**R-131** `build.nl` substitutes one module for another with the same exports.~~ Replaced by R-224: the real and
       the simulated platform are two effect tables in the context, swapped by `with`.
