@@ -3308,7 +3308,7 @@ fn r351_attached_check_reports_a_body_edit_under_200_ms_on_the_corpus() {
 #[test]
 fn a_value_of_a_later_phase_is_one_error_at_its_declaration() {
     let clean = "scope main;\n\nconst g := fn() { };\n";
-    for value in ["1 + 2", "1e-9 + 2.0"] {
+    for value in ["g", ">7"] {
         let source = format!("scope main;\n\nconst g := fn() {{ }};\nconst f := fn() {{\n    let x := {value};\n}};\n");
         let platform = platform_with_std(Seed(0));
         let mut session = session_on(&source);
