@@ -692,6 +692,21 @@ fn check_target_takes_a_type_too_large() {
     assert_eq!(fuzz::targets::check_reach_from(source.as_bytes(), Database::function_input).lowered, 0);
 }
 
+/// A declaration on a cycle that another one reports, R-198, has no error of its own and no input.
+#[test]
+fn check_target_takes_a_cycle_that_another_declaration_reports() {
+    // The function without a body has a refused one, since its signature needs itself.
+    fuzz::targets::check(
+        b"scope main;\n@c_import const a_read: fn(list: *u8[size]) -> u64;\nconst LIST: u8[2] = .{ 1, 2 };\n\
+          const size := a_read(&LIST);\n",
+    );
+    // `f` and `h` are both on the cycle and one of them reports it.
+    fuzz::targets::check(
+        b"scope main;\nconst h := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\n\
+          const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return h();\n};\nconst N: u64 = f();\n",
+    );
+}
+
 /// A function that checked and has no input to lower is a finding, and one that calls a function in error is none.
 #[test]
 fn check_target_finds_a_planted_missing_input() {

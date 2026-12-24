@@ -827,7 +827,9 @@ fn loaded_check(
         if placed.is_bodiless
             && let Some(body) = supported_run(|| database.body_check(declaration))
         {
-            assert_eq!(*body, CheckedBody::default(), "a function marked as one without a body checks as one");
+            // One whose signature needs itself is refused as any other declaration is.
+            let is_empty = *body == CheckedBody::default();
+            assert!(is_empty || body.is_cyclic, "a function marked as one without a body checks as one: {body:?}");
         }
     }
     // What uses a function, a type or an import in error has no input, so where one stands, none is due; a type's own
@@ -848,6 +850,8 @@ fn loaded_check(
     let mut inputs = Vec::new();
     for &declaration in &declarations {
         let waits = supported_run(|| database.body_check(declaration).waits_for.is_some()).unwrap_or(true);
+        // One of a cycle's declarations reports it, R-198, and none of them lowers.
+        let is_cyclic = supported_run(|| database.body_check(declaration).is_cyclic).unwrap_or(false);
         let judged = supported_run(|| {
             let mut diagnostics = database.declaration_diagnostics(declaration);
             diagnostics.extend(database.duplicate_diagnostic(declaration));
@@ -866,6 +870,7 @@ fn loaded_check(
                 && diagnostics.is_empty()
                 && chains_fold(&database.expression_fold(declaration))
                 && !waits
+                && !is_cyclic
                 && declaration.owner(database).is_none()
                 && database.declaration_key(declaration).name != "_";
             assert!(input.is_some() || !is_due, "a function that checked has no input to lower");

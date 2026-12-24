@@ -747,9 +747,10 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 /// 1. `around` is what the names lead to from the instance and back. In it a declaration met a cycle when its
 ///    signature, its body or its value did. Where the names lead back through such declarations alone, the smallest of
 ///    them by its stable key whose signature or body is cyclic reports the shortest way.
-/// 2. Any other leaves it to the cyclic ones its names lead to. Where they lead only back to it, through names that met
-///    no cycle, the smallest reports it.
-/// 3. Where no name leads back, as through an operator, it says that it needs itself.
+/// 2. Any other leaves it to such a cycle in `around`. Where there is none, a name on the way met no cycle, as a
+///    function that only passes a call on, and the smallest cyclic one of `around` reports the shortest way.
+/// 3. Where no name leads back, as through an operator, it leaves the report to a cyclic one its names lead to, and
+///    says that it needs itself where there is none.
 ///
 /// The way starts at its step with the smallest key, R-198, which may be another than who reports it. A cycle through
 /// values alone is `constants_failed`'s.
@@ -766,11 +767,12 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
     let named: Vec<u32> = (0..graph.declarations.len() as u32).collect();
     let is_reporting = |&member: &u32| member == 0 || is_body_cyclic(Instance::of(db, declared(member)));
     let reporting: Vec<u32> = named.iter().copied().filter(is_reporting).collect();
+    let around = graph.knots(&named).into_iter().find(|knot| knot.contains(&0)).unwrap_or_else(|| vec![0]);
+    let is_another_around = reporting.iter().any(|member| *member != 0 && around.contains(member));
     // No other declaration knows of an instance with arguments.
-    if !instance.arguments(db).is_empty() && reporting.len() > 1 {
+    if !instance.arguments(db).is_empty() && is_another_around {
         return None;
     }
-    let around = graph.knots(&named).into_iter().find(|knot| knot.contains(&0)).unwrap_or_else(|| vec![0]);
     let is_met = |member: &u32| reporting.contains(member) || is_value_cyclic(db, declared(*member));
     let met: Vec<u32> = around.iter().copied().filter(is_met).collect();
     let is_smallest_of = |members: &[u32]| {
@@ -789,12 +791,15 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
     if let Some(knot) = knots.iter().find(|knot| knot.contains(&0)) {
         return if is_smallest_of(knot) { cycle_through(knot) } else { None };
     }
-    let leads_to_another = !knots.is_empty() || reporting.iter().any(|member| !around.contains(member));
-    if leads_to_another || !is_smallest_of(&around) {
+    if !knots.is_empty() || !is_smallest_of(&around) {
         return None;
     }
     if let Some(cycle) = cycle_through(&around) {
         return Some(cycle);
+    }
+    let leads_to_another = reporting.iter().any(|member| !around.contains(member));
+    if leads_to_another {
+        return None;
     }
     let name = declaration_name(db, declaration);
     let span = declaration_name_span(db, declaration)?;

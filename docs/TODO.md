@@ -251,6 +251,9 @@ waits for that.
 - A cycle through a type or a body, R-198, is reported by the shortest way of names back: where two functions on one
   cycle also call each other, its steps may name those calls and not the constant between them. An edge for what the
   check of a body asked, in place of every name that its text holds, would tell the two apart.
+- The language server shows an error whose place is in another file, as a cycle's or a failed constant's may be, at that
+  file's lines under the address of the open document: `Report::diagnostic` in `crates/lsp/src/language_server.rs` takes
+  the range of the primary label alone. It wants a place in the open document, the rest as related information.
 - A file with a generic function reads the failed constants of the whole program, since any file may reach one of its
   instances, so an edit anywhere verifies its constants again and R-016 is not reached for it: `constant_diagnostics` in
   `crates/frontend/src/database.rs`. The instances of the file's own functions alone would do. A file's own constant

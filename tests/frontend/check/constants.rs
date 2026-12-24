@@ -227,6 +227,13 @@ fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
              const g := fn() -> u64 {\n    let list: u8[M] = .{ 1, 2 };\n    return f();\n};\nconst M: u64 = g();",
             2,
         ),
+        // The function between `M` and `g` meets no cycle itself.
+        (
+            "const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\nconst N: u64 = f();\n\
+             const g := fn() -> u64 {\n    let list: u8[M] = .{ 1, 2 };\n    return f();\n};\n\
+             const pass := fn() -> u64 {\n    return g();\n};\nconst M: u64 = pass();",
+            2,
+        ),
         (
             "const taken := fn(list: *u8[N]) -> u64 {\n    return 1;\n};\nconst taken := fn(value: u64) -> u64 {\n    \
              return value;\n};\nconst N: u64 = taken(2);",
