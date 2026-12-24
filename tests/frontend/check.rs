@@ -9123,6 +9123,37 @@ const main := fn() {
     }
 }
 
+/// What a build does not generate it checks all the same: an error in a function, a constant or a type nothing uses, in
+/// the root file or in another, fails `nya build` and `nya run` as it fails `nya check`.
+#[test]
+fn r197_an_error_in_what_the_program_never_reaches_fails_the_build() {
+    let root = "scope main;\n\nconst shapes := scope \"shapes\";\n\nconst main := fn() {\n    shapes.draw();\n};\n";
+    let shapes = "scope shapes;\n\npub const draw := fn() {};\n";
+    let wrong = [
+        ("a function's body", "const unused := fn() -> u32 {\n    return true;\n};\n"),
+        ("a name that is not there", "const unused := fn() {\n    gone();\n};\n"),
+        ("a constant", "const UNUSED: u32 = true;\n"),
+        ("a type", "const Unused := struct {\n    value: Gone;\n};\n"),
+    ];
+    let platform = harness::sim::Platform::real();
+    for (what, declaration) in wrong {
+        let added = |file: &str| format!("{file}\n{declaration}");
+        for (place, main, other) in
+            [("main.nl", added(root), shapes.to_owned()), ("shapes.nl", root.to_owned(), added(shapes))]
+        {
+            let files = [("main.nl", main.as_bytes()), ("shapes.nl", other.as_bytes())];
+            let directory = crate::case_write(&platform, "r197_never_reached", &files);
+            let path = directory.join("main.nl");
+            for command in ["check", "build", "run"] {
+                let outcome = crate::nya(&platform, &[command, crate::word(&path)]);
+                assert_eq!(outcome.code, 1, "nya {command} with {what} wrong in {place}: {:?}", outcome.errors());
+                assert_eq!(outcome.errors().len(), 1, "{what} in {place}: {:?}", outcome.errors());
+            }
+            assert!(!platform.files.exists(&directory.join("out/bin/main")), "{what} in {place} gives no executable");
+        }
+    }
+}
+
 const TAGGED_SETTINGS: &str = "const Bounds := struct {
     minimum: u32;
     maximum: u32;

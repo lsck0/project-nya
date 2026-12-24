@@ -876,9 +876,9 @@ under the version rule. Cross builds start with the Linux pairs under `qemu-user
 joins, and `out/bin/` takes each target's form, R-288: the `NativeActivity` `.apk`, R-300, the manifested Windows
 executable, R-301, and the `none` image with its builtins, R-305. `nya bind` writes its `.ni` per target, R-304, and
 every `vendor/` set gains its `SOURCE`, R-302. The binder itself and `lib/bindings/sdl.ni` land ahead of P8, Decisions,
-2026-12-23, for the end goal of one `.nl` file showing one image through SDL's GPU API; P8 brings the other targets'
-C headers and the other libraries. The archives of SDL, raylib, SQLite, LibTomCrypt and LibTomMath for `x86_64` Linux
-with glibc, raylib's binding, `cargo xtask archives` and the link of a shipped library through `system_cc_link` are done
+2026-12-23, for the end goal of one `.nl` file showing one image through SDL's GPU API; P8 brings the other targets' C
+headers and the other libraries. The archives of SDL, raylib, SQLite, LibTomCrypt and LibTomMath for `x86_64` Linux with
+glibc, raylib's binding, `cargo xtask archives` and the link of a shipped library through `system_cc_link` are done
 ahead too. Linking C libraries on `x86_64` Linux comes first in the next run, ahead of the rest of P8, with the bindings
 of SDL's image, mixer and ttf libraries, SQLite and Lua, Decisions, 2026-12-24; every other target's linking stays here.
 P8's work may run beside P5 to P7 once P3 is done, on a separate worker, but its gate waits for P5: C sources, a `none`
@@ -5869,34 +5869,35 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   would declare silent, its read being the one diagnostic. The checker skips a file that did not read or parse, so a
   failed read stays one diagnostic. Types are values of `check.rs`'s `Type`, a base and pointer levels, until P1a's type
   pool, the entry of 2026-12-23. The checker's codes are `N0008` to `N0020`, from an unknown name to an unknown field.
-  An integer constant without a declared type is untyped wherever it is named, `N` or `scope.N`: it takes its
-  place's type, chooses an overload and joins an operator as a literal does, R-261, its range checked at the use,
-  R-310; one with a declared type holds a value of it, its range checked at the declaration.
-  A chain mixing operators is P1b's precedence pass and reports `not supported yet: P1b`; assignment reports P1a and
-  floats P3; a function returning `String`, as R-106's literal test does, lowers through codegen's result address, since
-  the lowering takes what week 4 checks. The lowering reads one `FunctionInput` per checked function, its callees and
-  struct layouts beside it, and `function_code` hashes it through an installed hasher, so the frontend never depends on
-  the backend. Names resolve through `scope_declarations(file)`, a file's scope being its `DeclarationTable` of R-026,
-  the summary without positions, so an inserted line executes no signature or body check, R-381; operators and
-  conversions through one index of `operators`, keyed by symbol and operand types. A conversion `T.(_)` is declared by
-  the scope of `T` or of its source, the scalars counting as `std/core`'s, R-044, and an intrinsic `T.(_)` widens,
-  R-031, while a binary operator declared outside `std/core` reports P2, which brings user operators and their
-  visibility, R-192, R-222. `@intrinsic` outside `std`, a `@c_import` library other than `c` in a single file, R-057,
-  and either mark beside a body are errors at the mark; a constant's value other than an integer, a type or a function
-  is P3's compile time evaluation, R-070. `T.(x)` over a value already of type `T` calls a declared `T.(_)` like any
-  other, and `std/core` declares none. `nya build` writes objects to `out/cache` and the executable to `out/bin` beside
-  the root file; `nya run` builds, then runs it, each stream's bytes an `output` event, the program's exit code its own.
-  The linker writes `out/cache/<16 hex digits>.link`, its digits from the platform's `Entropy`, and a link
-  that succeeds renames it onto `out/bin/<stem>` through `FileSystem::rename`, one step on the real and the simulated
-  file system, so a reader or a start of the executable meets the old one or the new one whole while another build
-  links; a failed link removes its own file and the executable. A process's builds hold one lock only while they link,
-  since the objects in `out/cache` are shared by name; the run holds none, and two processes building one project are
-  not ordered. A root file without `main := fn()` is one error, `N0021`, at the root file's start, counted in the
-  summary. Rejected: a checker that reports into a broken file (a second diagnostic for one failed read), and one lock
-  over each link and run (a reader outside the call, a test reading the executable after `cli::run` returns, still
-  met a half-written file while another thread linked). `nya check` lowers every function of a program that checked
-  through `function_code`, as the Plan orders, counted as `check.functions_lowered`, and generates no code;
-  `-compiler_dump codegen` prints the lowered modules' instructions.
+  An integer constant without a declared type is untyped wherever it is named, `N` or `scope.N`: it takes its place's
+  type, chooses an overload and joins an operator as a literal does, R-261, its range checked at the use, R-310; one
+  with a declared type holds a value of it, its range checked at the declaration. A chain mixing operators is P1b's
+  precedence pass and reports `not supported yet: P1b`; assignment reports P1a and floats P3; a function returning
+  `String`, as R-106's literal test does, lowers through codegen's result address, since the lowering takes what week 4
+  checks. The lowering reads one `FunctionInput` per checked function, its callees and struct layouts beside it, and
+  `function_code` hashes it through an installed hasher, so the frontend never depends on the backend. Names resolve
+  through `scope_declarations(file)`, a file's scope being its `DeclarationTable` of R-026, the summary without
+  positions, so an inserted line executes no signature or body check, R-381; operators and conversions through one index
+  of `operators`, keyed by symbol and operand types. A conversion `T.(_)` is declared by the scope of `T` or of its
+  source, the scalars counting as `std/core`'s, R-044, and an intrinsic `T.(_)` widens, R-031, while a binary operator
+  declared outside `std/core` reports P2, which brings user operators and their visibility, R-192, R-222. `@intrinsic`
+  outside `std`, a `@c_import` library other than `c` in a single file, R-057, and either mark beside a body are errors
+  at the mark; a constant's value other than an integer, a type or a function is P3's compile time evaluation, R-070.
+  `T.(x)` over a value already of type `T` calls a declared `T.(_)` like any other, and `std/core` declares none. `nya
+  build` writes objects to `out/cache` and the executable to `out/bin` beside the root file; `nya run` builds, then runs
+  it, each stream's bytes an `output` event, the program's exit code its own. The linker writes `out/cache/<16 hex
+  digits>.link`, its digits from the platform's `Entropy`, and a link that succeeds renames it onto `out/bin/<stem>`
+  through `FileSystem::rename`, one step on the real and the simulated file system, so a reader or a start of the
+  executable meets the old one or the new one whole while another build links; a failed link removes its own file and
+  the executable. A process's builds hold one lock only while they link, since the objects in `out/cache` are shared by
+  name; the run holds none, and two processes building one project are not ordered. A root file without `main := fn()`
+  is one error, `N0021`, at the root file's start, counted in the summary. Rejected: a checker that reports into a
+  broken file (a second diagnostic for one failed read), and one lock over each link and run (a reader outside the call,
+  a test reading the executable after `cli::run` returns, still met a half-written file while another thread linked).
+  `nya check` lowers every function of a program that checked through `function_code`, as the Plan orders, counted as
+  `check.functions_lowered`, and generates no code; `-compiler_dump codegen` prints the lowered modules' instructions.
+  Since 2026-12-24: under `nya build` and `nya run` those the program reaches alone, a build generates only the
+  functions the program reaches.
 - 2026-12-23, week 4's chains, choices and lowering input, decided by the agent under the principles of R-269, R-031,
   R-186, R-337 and R-378: a chain of one operator repeated folds as the symbol's precedence group associates, read
   from the `precedence` item's literal by `operators`, the group's `associativity` alone, the graph staying P1b's fold;
@@ -9653,26 +9654,38 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   is a second name of the value and an error in a `case` in both spellings, `.UP` and `Direction.UP`, whose edit writes
   the value's own name; a free constant, which says what the program means by the value, is not. Rejected: waiting with
   every constant until the body runs, where coverage could no longer count it.
-- 2026-12-24, an executable is lowered from its entry, decided by the agent, under the principles of R-197 and R-403.
-  `nya build` lowered every function of the program and left the unreached ones to the linker. In a debug build a
-  module's functions share one section, so none was dropped, and an unreached function that calls a shipped library
-  linked it. `nya build` now lowers what the program's entry reaches, `executable_lower`, and the link takes the
-  libraries of those functions alone; `nya check` lowers every function as before. Rejected: a section for each
-  function (the records of a trap are bound to the one section of their module's functions, COMPILER_SPEC, and every
-  object would grow by a section header for each function).
+- 2026-12-24, a build generates only the functions the program reaches, decided by the designer, asked in chat, "Only
+  reachable ones", and again by voice: building always checks every function and everything declared, and what is not
+  needed is neither generated nor linked, so that nobody finds out only on first use that code does not compile. R-197
+  says what is reached and from which roots, and R-014, R-002, R-017 and R-069 follow it, for `nya build` in every mode
+  and for every target and for `nya run`. The reason to change it: in a debug build a module's functions share one
+  section, so the linker dropped none of them, and an unreached function that calls a shipped library linked it. What it
+  costs, told to the designer: a call to a C symbol nothing defines, in a function `main` does not reach, no longer
+  fails the link of a debug build. An edit that makes `main` reach a function of another file regenerates that file's
+  module too. Replaces the clause of R-014 by which every build but the lazy one generates every function ahead of time,
+  and that of R-197 by which the linker drops the unreached. Four gate tests change with it, hashed again, each only in
+  what the decision changes: `r014_run_in_debug_and_dev_generates_only_the_functions_that_run` and
+  `r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches` now ask that an ahead of time build leaves out the
+  functions nothing calls; `r069_run_first_call_compiles_the_called_files_functions_in_one_module` has its spare
+  functions called on a branch no run takes, and asks that those `main` does not reach are never generated; and in
+  `r069_debug_and_dev_cache_each_files_module_and_regenerate_only_an_edited_file` `main` calls the function the edit
+  adds, after a build before that call regenerates nothing. The corpus of a million lines has to be written so that its
+  `main` reaches every function, COMPILER_SPEC, Benchmarks and budgets, before P4's speed gates mean anything. Rejected:
+  a section for each function (the records of a trap are bound to the one section of their module's functions,
+  COMPILER_SPEC, and every object would grow by a section header for each function).
 - 2026-12-24, raylib's archive and binding ahead of P8, decided by the agent, under the principles of R-403 and R-404.
-  `vendor/raylib/` holds upstream's `src/` whole at 6.2, GLFW in it, built as raylib's desktop platform over OpenGL
-  3.3, for X11 and Wayland both, where upstream's `make` takes X11 alone. The 13 file formats upstream leaves off are
-  on, since the link drops what no call reaches. Images of the clipboard are off on Linux, the one place that calls
-  libX11 itself. GLFW gives each Wayland interface a name of its own but `wp_fractional_scale_manager_v1_interface`,
-  which SDL defines too; the `SOURCE` renames it, and raylib and SDL then share no symbol. raylib 6.2 has no window
-  without a display in a desktop build: GLFW's null platform is compiled out, and its memory platform is another build.
-  So `tests/shipped/raylib.nl` calls what needs no window, and
-  `r404_the_notices_of_what_a_program_links_stand_beside_it` names raylib's notices beside the others. The binding is
-  what `nya bind` writes from `raylib.h`, its layouts and calls held against clang as SDL's are. It lacks what the
-  binder cannot write yet: `SetTraceLogCallback`, over C's `va_list`, and the colours, `RAYWHITE` and its kin, macros
-  over a compound literal. Rejected: the memory platform beside the desktop one (a second archive for a test alone),
-  and the colours written by hand (a binding is what `nya bind` writes, R-403).
+  `vendor/raylib/` holds upstream's `src/` whole at 6.2, GLFW in it, built as raylib's desktop platform over OpenGL 3.3,
+  for X11 and Wayland both, where upstream's `make` takes X11 alone. The 13 file formats upstream leaves off are on,
+  since the link drops what no call reaches. Images of the clipboard are off on Linux, the one place that calls libX11
+  itself. GLFW gives each Wayland interface a name of its own but `wp_fractional_scale_manager_v1_interface`, which SDL
+  defines too; the `SOURCE` renames it, and raylib and SDL then share no symbol. raylib 6.2 has no window without a
+  display in a desktop build: GLFW's null platform is compiled out, and its memory platform is another build. So
+  `tests/shipped/raylib.nl` calls what needs no window, and `r404_the_notices_of_what_a_program_links_stand_beside_it`
+  names raylib's notices beside the others. The binding is what `nya bind` writes from `raylib.h`, its layouts and calls
+  held against clang as SDL's are. It lacks what the binder cannot write yet: `SetTraceLogCallback`, over C's `va_list`,
+  and the colours, `RAYWHITE` and its kin, macros over a compound literal. Rejected: the memory platform beside the
+  desktop one (a second archive for a test alone), and the colours written by hand (a binding is what `nya bind` writes,
+  R-403).
 - 2026-12-24, what a toolchain ships and what a program holds, decided by the designer: "Vendor SDL, vendor Raylib.",
   "when it comes to distribution, we ship the standard library, which of course also includes some assets, which also
   includes the engine. We ship the compiler, obviously, and we ship pre-compiled binaries for SDL, Raylib, this sort of

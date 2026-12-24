@@ -28,20 +28,27 @@ fn is_entry(database: &Database, declaration: Declaration) -> bool {
         })
 }
 
-/// Whether the root file declares the program's entry.
-pub fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
+/// The root file's declaration the program enters.
+fn entry_declaration(loaded: &Loaded, root: &Path) -> Option<Declaration> {
     let database = &loaded.database;
     let file = database.file(root).expect("the root file that checked is loaded");
-    database.file_summary(file).declarations.iter().any(|&declaration| is_entry(database, declaration))
+    let declarations = &database.file_summary(file).declarations;
+    declarations.iter().copied().find(|&declaration| is_entry(database, declaration))
 }
 
-/// The modules of every function of the program, called or not, `modules_lower`: what `nya check` lowers.
+/// Whether the root file declares the program's entry.
+pub fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
+    entry_declaration(loaded, root).is_some()
+}
+
+/// The modules of every function of the program, called or not, `modules_lower`: what `nya check -compiler_dump codegen`
+/// shows and the differential runs compare.
 pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
     let reached = instances_reach(&loaded.database, functions_declared(&loaded.database));
     modules_lower(loaded, root, &reached, path_shown)
 }
 
-/// The modules of what the program's entry reaches, `modules_lower`: what an executable is made of, R-197. No object
+/// The modules of what the program's entry reaches, `modules_lower`: what an executable is made of, R-014. No object
 /// then names a C function that never runs, whose library is no part of the link, R-403.
 pub fn executable_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
     modules_lower(loaded, root, &entry_reach(loaded, root), path_shown)
@@ -58,6 +65,7 @@ fn modules_lower(
     path_shown: impl Fn(&Path) -> String,
 ) -> Vec<Arc<Module>> {
     let database = &loaded.database;
+    let entry_declaration = entry_declaration(loaded, root);
     let mut lines: BTreeMap<&Path, LineIndex> = BTreeMap::new();
     let mut modules = Vec::new();
     for loaded_file in &loaded.files {
@@ -72,7 +80,7 @@ fn modules_lower(
             }
             let Some(input) = database.instance_input(instance) else { continue };
             let declaration = instance.declaration(database);
-            if database.path(file) == root && entry.is_none() && is_entry(database, declaration) {
+            if entry_declaration == Some(declaration) {
                 entry = Some(inputs.len() as u32);
             }
             inputs.push(input);
@@ -127,10 +135,8 @@ fn functions_declared(database: &Database) -> Vec<Instance> {
 /// What the program's entry reaches; nothing where the root file declares none.
 fn entry_reach(loaded: &Loaded, root: &Path) -> InstancesReached {
     let database = &loaded.database;
-    let file = database.file(root).expect("the root file that checked is loaded");
-    let summary = database.file_summary(file);
-    let entry = summary.declarations.iter().find(|&&declaration| is_entry(database, declaration));
-    instances_reach(database, entry.map(|&entry| Instance::of(database, entry)).into_iter().collect())
+    let entry = entry_declaration(loaded, root).map(|entry| Instance::of(database, entry));
+    instances_reach(database, entry.into_iter().collect())
 }
 
 /// Follows the bodies that run from the functions `waiting`. A constant is followed where a body names it, since its

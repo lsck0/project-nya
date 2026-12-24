@@ -800,7 +800,13 @@ fn check(
             harness::not_supported(phase);
         }
         if dump == Some("codegen") {
-            for module in lower::program_lower(&loaded, root, |path| target.path_shown(path)) {
+            // `nya check` has no executable, so it shows every function; a build shows what its executable holds, R-014.
+            let path_shown = |path: &Path| target.path_shown(path);
+            let modules = match name {
+                "check" => lower::program_lower(&loaded, root, path_shown),
+                _ => lower::executable_lower(&loaded, root, path_shown),
+            };
+            for module in modules {
                 for item in module.items() {
                     output.event(&dump_event("codegen", item.fields(), &item.line()));
                 }

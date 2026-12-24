@@ -113,11 +113,16 @@ fn r404_the_notices_of_what_a_program_links_stand_beside_it() {
     });
 }
 
+/// Whether the executable holds these bytes anywhere, the names of its symbols among them.
+fn executable_holds(platform: &Platform, executable: &Path, searched: &[u8]) -> bool {
+    let program = platform.files.read(executable).expect("the executable reads");
+    program.windows(searched.len()).any(|window| window == searched)
+}
+
 /// Whether the executable holds the asset's bytes, as `file.embed` puts them there.
 fn asset_is_inside(platform: &Platform, executable: &Path, asset: &str) -> bool {
     let asset = platform.files.read(Path::new(asset)).expect("the asset reads");
-    let program = platform.files.read(executable).expect("the executable reads");
-    program.windows(asset.len()).any(|bytes| bytes == asset)
+    executable_holds(platform, executable, &asset)
 }
 
 fn environment_of(variables: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -174,12 +179,6 @@ fn r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit() {
     assert!(!failed.stderr.is_empty(), "and says why");
 }
 
-/// Whether the executable holds `text` anywhere, the names of its symbols among it.
-fn executable_holds(platform: &Platform, executable: &Path, text: &str) -> bool {
-    let bytes = platform.files.read(executable).expect("the executable reads");
-    bytes.windows(text.len()).any(|window| window == text.as_bytes())
-}
-
 #[test]
 fn r403_a_library_only_a_function_main_never_reaches_calls_costs_nothing() {
     let platform = Platform::real();
@@ -194,7 +193,7 @@ fn r403_a_library_only_a_function_main_never_reaches_calls_costs_nothing() {
         let directory = Path::new("target/shipped/r403_unreached").join(name);
         let executable = program_build(&platform, name, &directory, source(call).as_bytes());
         assert_eq!(run(&platform, executable.clone(), &[]).code, Some(0), "{name} runs");
-        assert_eq!(executable_holds(&platform, &executable, "SDL_GetVersion"), is_linked, "{name}");
+        assert_eq!(executable_holds(&platform, &executable, b"SDL_GetVersion"), is_linked, "{name}");
         let notices = executable.with_file_name("main.licenses.txt");
         assert_eq!(platform.files.exists(&notices), is_linked, "{name}: the notices");
     }

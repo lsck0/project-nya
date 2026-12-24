@@ -8,8 +8,8 @@
 //! in `debug` and `dev` compiles through ORC only the files its calls reach, a file whole at its first call, ahead of
 //! time builds regenerate only an edited file's module, and ORC runs a module inside the compiler's own process, R-002,
 //! R-069; `nya run` and `nya watch` in `debug` and `dev` generate only what runs, every other build, a cross-target one
-//! included, every function, R-014. P6's gate: a `for` compiles to the same code as its `while let` over `next`, R-194,
-//! and a capturing `std/iter` pipeline to its hand-written loop, R-217; through the same dump at every mode and level:
+//! included, what `main` reaches, R-014. P6's gate: a `for` compiles to the same code as its `while let` over `next`,
+//! R-194, and a capturing `std/iter` pipeline to its hand-written loop, R-217; through the same dump at every mode and level:
 //! what every build hands LLVM before any pass, R-348; one call's overlapping writable arguments, their alias scopes
 //! and no unaliased-pointer attribute, R-087; and the kinds `checks = .off` removes, never as an assumption, R-121.
 
@@ -1744,13 +1744,13 @@ fn lazy_runs_generate_only_what_runs(runs: &[LazyRun; 3], what: &str) {
     );
 }
 
-/// Ahead of time builds: each function nothing calls and the function only an untaken branch calls is generated.
-fn ahead_of_time_generates_every_function(runs: &[LazyRun; 3], what: &str) {
+/// Ahead of time builds: no function nothing calls is generated, and the function only an untaken branch calls is.
+fn ahead_of_time_generates_what_main_reaches(runs: &[LazyRun; 3], what: &str) {
     let [base, unused, guarded] = runs;
     assert_eq!(
         (unused.functions_generated, guarded.functions_generated),
-        (base.functions_generated + LAZY_UNUSED_COUNT, base.functions_generated + 1),
-        "{what} left a function ungenerated"
+        (base.functions_generated, base.functions_generated + 1),
+        "{what} generated a function `main` never reaches or left out one it reaches"
     );
 }
 
@@ -1776,10 +1776,11 @@ fn cross_build_reached_the_link(runs: &[LazyRun; 3], what: &str) {
 
 /// Under `nya run` on the host in `debug` and `dev`, code generation is lazy: a function is generated at its first
 /// call, while the program runs, so the compiler is beside it, and a cold start generates only what runs: functions
-/// nothing calls and a function only an untaken branch calls add nothing. Every other build generates every function
-/// ahead of time: `nya build` in `debug` and `dev`, `nya run` in `release`, and a cross-target `nya build`, to a 64-bit
-/// Linux of the other architecture, in every mode, generate each of them, the control that shows each program has the
-/// functions the lazy runs leave out. The lazy half comes first, so the test passes only once `nya run` is lazy.
+/// nothing calls and a function only an untaken branch calls add nothing. Every other build generates ahead of time what
+/// `main` reaches: `nya build` in `debug` and `dev`, `nya run` in `release`, and a cross-target `nya build`, to a 64-bit
+/// Linux of the other architecture, in every mode, leave out the functions nothing calls and generate the one an untaken
+/// branch calls, the control that shows its program has the function the lazy runs leave out. The lazy half comes first,
+/// so the test passes only once `nya run` is lazy.
 #[test]
 fn r014_run_in_debug_and_dev_generates_only_the_functions_that_run() {
     for mode in ["debug", "dev"] {
@@ -1789,14 +1790,14 @@ fn r014_run_in_debug_and_dev_generates_only_the_functions_that_run() {
     let ahead_of_time = [("build", "debug", ""), ("build", "dev", ""), ("run", "release", LAZY_OUTPUT)];
     for (command, mode, output) in ahead_of_time {
         let runs = lazy_runs(command, mode, None, Some(output));
-        ahead_of_time_generates_every_function(&runs, &format!("nya {command} -mode {mode}"));
+        ahead_of_time_generates_what_main_reaches(&runs, &format!("nya {command} -mode {mode}"));
     }
     let target = if std::env::consts::ARCH == "aarch64" { "x86_64-linux" } else { "aarch64-linux" };
     for mode in ["debug", "dev", "release"] {
         let what = format!("nya build -mode {mode} -target {target}");
         let runs = lazy_runs("build", mode, Some(target), None);
         cross_build_reached_the_link(&runs, &what);
-        ahead_of_time_generates_every_function(&runs, &what);
+        ahead_of_time_generates_what_main_reaches(&runs, &what);
     }
 }
 
@@ -1822,6 +1823,8 @@ const ORC_DIRECTORY: &str = "target/backend_tests/orc";
 const PROGRAM_EXIT_CODE: u8 = 42;
 /// The functions the large variants of `helper.nl` and `cold.nl` add.
 const SPARE_FUNCTION_COUNT: u64 = 3;
+/// The functions of `main.nl`'s module ahead of time: `main` and the C entry that calls it.
+const MAIN_MODULE_FUNCTION_COUNT: u64 = 2;
 const MODES_ORC: &[&str] = &["debug", "dev"];
 /// A mode `nya run` builds ahead of time on the host, R-002; `release` is `-O2` over per-file modules from P3.
 const MODES_AHEAD_OF_TIME: &[&str] = &["release"];
@@ -1851,6 +1854,14 @@ const main := fn() {
     exit(helper.value());
 };
 ";
+
+/// `MAIN_SOURCE`, its branch no run takes calling the functions of `SPARE_FUNCTIONS` in `file` too.
+fn main_source_reaching(file: &str) -> String {
+    let calls: String = (0..SPARE_FUNCTION_COUNT)
+        .map(|spare| format!("\n        let spare_{spare} := {file}.spare_{spare}();"))
+        .collect();
+    MAIN_SOURCE.replace("cold.report();", &format!("cold.report();{calls}"))
+}
 
 /// `MAIN_SOURCE` with a fourth file, `extra.nl`, called on the branch no run takes.
 const MAIN_SOURCE_FOUR_FILES: &str = "scope main;
@@ -2051,10 +2062,10 @@ fn r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches() {
             assert!(platform.files.exists(&executable_path(main)), "nya build -mode {mode} writes the executable");
         }
         assert_eq!(
-            build_large,
-            Generated { modules: build_small.modules, functions: build_small.functions + SPARE_FUNCTION_COUNT },
-            "nya build -mode {mode} generates every function ahead of time, `cold.nl`'s included"
+            build_large, build_small,
+            "nya build -mode {mode} generated functions of `cold.nl` that `main` never reaches"
         );
+        assert_ne!(build_small.functions, 0, "nya build -mode {mode} generated what `main` reaches");
     }
     for mode in MODES_AHEAD_OF_TIME {
         let small = project_write(&platform, "r002_cold_small", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
@@ -2070,10 +2081,10 @@ fn r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches() {
             );
         }
         assert_eq!(
-            run_large,
-            Generated { modules: run_small.modules, functions: run_small.functions + SPARE_FUNCTION_COUNT },
-            "nya run -mode {mode} generates every function ahead of time, `cold.nl`'s included"
+            run_large, run_small,
+            "nya run -mode {mode} generated functions of `cold.nl` that `main` never reaches"
         );
+        assert_ne!(run_small.functions, 0, "nya run -mode {mode} generated what `main` reaches");
     }
 }
 
@@ -2083,10 +2094,13 @@ fn r069_run_first_call_compiles_the_called_files_functions_in_one_module() {
     let helper_large = format!("{HELPER_SOURCE}{SPARE_FUNCTIONS}");
     let cold_large = format!("{COLD_SOURCE}{SPARE_FUNCTIONS}");
     for mode in MODES_ORC {
+        let (main_helper, main_cold) = (main_source_reaching("helper"), main_source_reaching("cold"));
         let called =
-            project_write(&platform, "r069_helper_large", &three_files(MAIN_SOURCE, &helper_large, COLD_SOURCE));
+            project_write(&platform, "r069_helper_large", &three_files(&main_helper, &helper_large, COLD_SOURCE));
         let uncalled =
-            project_write(&platform, "r069_cold_large", &three_files(MAIN_SOURCE, HELPER_SOURCE, &cold_large));
+            project_write(&platform, "r069_cold_large", &three_files(&main_cold, HELPER_SOURCE, &cold_large));
+        let unreached =
+            project_write(&platform, "r069_helper_unreached", &three_files(MAIN_SOURCE, &helper_large, COLD_SOURCE));
         let (code, run_called) = command_generated(&platform, "run", &called, mode);
         assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
         let (code, run_uncalled) = command_generated(&platform, "run", &uncalled, mode);
@@ -2100,8 +2114,15 @@ fn r069_run_first_call_compiles_the_called_files_functions_in_one_module() {
         assert_eq!(
             run_called,
             Generated { modules: run_uncalled.modules, functions: run_uncalled.functions + SPARE_FUNCTION_COUNT },
-            "the first call into `helper.nl` under nya run -mode {mode} compiles all its functions, the uncalled spares \
-             included, in its one module, while the spares of `cold.nl`, which no call reaches, are never generated"
+            "the first call into `helper.nl` under nya run -mode {mode} compiles all its functions that `main` reaches, \
+             the uncalled spares included, in its one module, while the spares of `cold.nl`, which no call reaches, are \
+             never generated"
+        );
+        let (code, run_unreached) = command_generated(&platform, "run", &unreached, mode);
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        assert_eq!(
+            run_unreached, run_uncalled,
+            "the first call into `helper.nl` under nya run -mode {mode} generated spares `main` never reaches"
         );
     }
 }
@@ -2141,13 +2162,22 @@ fn r069_debug_and_dev_cache_each_files_module_and_regenerate_only_an_edited_file
         assert_eq!(executable_exit_code(&platform, &main), Some(i32::from(PROGRAM_EXIT_CODE)));
         let extra = main.with_file_name("extra.nl");
         platform.files.write(&extra, EXTRA_SOURCE_EDITED.as_bytes()).expect("the edit is written");
-        let (code, edited) = command_generated(&platform, "build", &main, mode);
+        let (code, unreached) = command_generated(&platform, "build", &main, mode);
         assert_eq!(code, 0, "nya build -mode {mode} after an edit to `extra.nl`");
         assert_eq!(
+            unreached,
+            Generated { modules: 0, functions: 0 },
+            "a function `main` does not reach regenerates nothing under nya build -mode {mode}"
+        );
+        let main_edited = MAIN_SOURCE_FOUR_FILES.replace("extra.touch();", "extra.touch();\n        extra.touched();");
+        platform.files.write(&main, main_edited.as_bytes()).expect("the edit is written");
+        let (code, edited) = command_generated(&platform, "build", &main, mode);
+        assert_eq!(code, 0, "nya build -mode {mode} after `main` calls `extra.touched`");
+        assert_eq!(
             edited,
-            Generated { modules: 1, functions: 2 },
-            "nya build -mode {mode} regenerates only `extra.nl`'s module, both its functions, and takes the other \
-             files' objects from `out/cache/`"
+            Generated { modules: 2, functions: 2 + MAIN_MODULE_FUNCTION_COUNT },
+            "nya build -mode {mode} regenerates only `main.nl`'s module and `extra.nl`'s, both its functions, and takes \
+             the other files' objects from `out/cache/`"
         );
         assert_eq!(executable_exit_code(&platform, &main), Some(i32::from(PROGRAM_EXIT_CODE)));
     }

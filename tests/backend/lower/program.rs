@@ -126,6 +126,43 @@ fn r197_an_executable_s_modules_hold_what_main_reaches_and_a_check_s_every_funct
     assert_eq!(own(&program_lower(&loaded, Path::new(ROOT_PATH), shown)).len(), 4);
 }
 
+/// Each way a body that runs holds a function, R-197: `held` is lowered with it, and alone nothing lowers it.
+#[test]
+fn r197_a_function_is_reached_by_a_call_a_defer_and_a_value() {
+    let program = "scope main;\n\nconst held := fn(value: s32) -> s32 {\n    return value;\n};\n\n\
+        const TABLE: (fn(value: s32) -> s32)[1] = .{ held };\n\n\
+        const run := fn(step: fn(value: s32) -> s32) -> s32 {\n    return step(1);\n};\n\n\
+        const Holder := struct {\n    step: fn(value: s32) -> s32;\n};\n\n\
+        const HOLDER: Holder = .{ step = held };\n\nconst main := fn() {\n    BODY\n};\n";
+    let holds = |body: &str| {
+        let loaded = program_load(&[(ROOT_PATH, &program.replace("BODY", body))]);
+        for &file in loaded.database.files() {
+            let (diagnostics, form) = loaded.file_check(file);
+            assert!(diagnostics.is_empty() && form.is_none(), "{body}: {diagnostics:?} {form:?}");
+        }
+        let modules =
+            executable_lower(&loaded, Path::new(ROOT_PATH), |path: &Path| path.to_string_lossy().into_owned());
+        let mut functions = modules
+            .iter()
+            .flat_map(|module| module.functions.iter().map(|function| module.symbols.text(function.symbol)));
+        functions.any(|symbol| symbol.starts_with("main.held("))
+    };
+    for body in [
+        "let called := held(1);",
+        "let passed := run(held);",
+        "defer {\n        let called := held(1);\n    }",
+        "let step := held;",
+        "let step := TABLE[0];",
+        "let holder := HOLDER;",
+        "let called := run(fn(value: s32) -> s32 { return held(value); });",
+    ] {
+        assert!(holds(body), "{body}");
+    }
+    for body in ["", "if false {\n        let called := held(1);\n    }"] {
+        assert!(!holds(body), "{body}");
+    }
+}
+
 /// A function that a body declares is lowered where a body that runs reaches it, a literal and a named one alike.
 #[test]
 fn a_function_declared_on_a_side_that_never_runs_is_not_lowered() {

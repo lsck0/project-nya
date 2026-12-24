@@ -587,12 +587,12 @@ repo: `experiments/bench-io/REPORT.md` 2).
 - [ ] **R-017** Generated machine code is cached under `out/cache/`, keyed per function by the hash of its nya IR, which
       reads no id value, nya IR, and holds the bodies it inlines, the target, its target features, R-232, the mode with
       its optimization level and instrumentation, R-134, and the compiler version, and a file's module is regenerated
-      only when one of its functions' hashes changed, so a fresh process skips every unchanged function. Compile time
-      results are cached beside it: each constant's value is keyed by its instance's stable key, its arguments'
-      canonical encoding, R-289, and the hashes of the inputs it read, so a fresh process runs no unchanged compile time
-      code; each entry keeps the steps and bytes it charged, R-080. A file `file.embed` reads is hashed once at its
-      first read in a build, and the build uses those bytes; a different hash at the end of the build is a warning that
-      the result is stale.
+      only when one of its functions' hashes or the set of them that the program reaches changed, so a fresh process
+      skips every unchanged function. Compile time results are cached beside it: each constant's value is keyed by its
+      instance's stable key, its arguments' canonical encoding, R-289, and the hashes of the inputs it read, so a fresh
+      process runs no unchanged compile time code; each entry keeps the steps and bytes it charged, R-080. A file
+      `file.embed` reads is hashed once at its first read in a build, and the build uses those bytes; a different hash
+      at the end of the build is a warning that the result is stale.
 
 ### Salsa, with a fence around it
 
@@ -678,7 +678,7 @@ byte-identical executables over 1, 2 and 8 threads and four simulated orders on 
 | codegen             | one per file module, at most 100 functions each | its functions' IR hashes, the C signatures |
 | tagged sets, checks | one per check and per tag, consuming the canonical stream | every declaration, R-015 |
 | build loop          | one dedicated thread                 | the messages it consumes, R-260  |
-| link                | one                                  | every function                   |
+| link                | one                                  | every function the program reaches |
 
 Six steps wait on the whole program, R-015: a constant whose value reads `meta.tagged`, the `@check` functions of
 R-246, the build loop's `.checked`, R-260, clang's classification of the C signatures, R-303, what the modules of a
@@ -1222,7 +1222,7 @@ under 100 schedule seeds.
 
 | backend           | builds                                         | grain                   | output                               |
 | :---------------- | :--------------------------------------------- | :---------------------- | :----------------------------------- |
-| LLVM, per file    | `debug`, `dev` ahead of time; `release` until P10 | one file's functions and instances per module | objects, cached per function hash |
+| LLVM, per file    | `debug`, `dev` ahead of time; `release` until P10 | the functions and instances of one file that the program reaches per module | objects, cached per function hash |
 | TPDE, per file    | `debug` ahead of time on Linux, once its trial passes, R-294 | as LLVM, per file | objects, cached per function hash |
 | LLVM, ORC         | `debug`, `dev` under `nya run` and `nya watch` | a file's uncompiled functions per first call, a revision's patches per module | ORC-linked code in the program |
 | LLVM, units       | `release`, `bench`, `profile`                  | codegen units, 2 per core | objects, ThinLTO summaries |
@@ -1235,33 +1235,33 @@ build, lists.
 - [ ] **R-069** The typed program has one lowering for the CPU, to LLVM IR, in every mode. LLVM compiles it, but for
       `debug` on Linux once TPDE's trial passes, R-294, and is linked into `nya` as a library together with lld, so
       `nya` stays one executable that needs nothing installed. `debug` and `dev`, at `-O0` with fast instruction
-      selection and at `-O1`, generate one LLVM module per file ahead of time and cache the object code, R-017; under
-      `nya run` on the host a first call compiles every not yet compiled function of the called function's file in one
-      module, each hot reload revision's patches are one module, usually one function, and both go through LLVM's ORC
-      JIT, R-014, R-018. Every other mode runs its pipeline over parallel code generation units, R-134: `release`,
-      `bench` and `profile` join them by ThinLTO, so the whole program is optimized without one serial module, and
-      `test`, `fuzz` and `coverage` link them without it, with per-function target features for R-232 in every mode.
-      Units come at P10; before it every mode is a module per file, and `release` exists from P3 as `-O2` over those
-      modules. The interpreter and every mode lower the same layouts, calls and traps, and the differential tests under
-      Fuzzing, in Compiler architecture, hold them to the same output. `benches/runtime_release` measures the release
-      result against the same programs written in C and built with `clang -O2`, and reports the ratio per program, which
-      may not pass 1.5, R-014, and beside it what frame pointers cost the C twin. `nya` pins one exact LLVM point
-      release, LLVM 23.1.7, through `inkwell` 0.11.0 with its `llvm23-1` features, Dependencies, over `llvm-sys`
-      231.0.6, and upgrades it at most once a year on a dated decision, never to follow LLVM's cadence. LLVM, clang and
-      lld are built once per host triple in a separate pinned job, cached by version and patch hash, with only the LLVM
-      targets R-012 needs, X86, AArch64, RISCV and WebAssembly, and `nya` links that archive, so nobody rebuilds LLVM to
-      build `nya`; the `nya` binary's size has a budget in `benches/budgets.toml`, first 200 MB, set from the first
-      build. `crates/backend` calls LLVM and clang only through the safe facade of `crates/nya_native`, whose header is
-      the one file an upgrade edits, which wraps `inkwell`'s `unsafe` calls, `llvm_sys::orc2` for the LLJIT, and C++
-      shims for what neither offers: ORC's out-of-process executor control, the `SimpleRemoteEPC` session,
-      `MemoryAccess` writes and calls into the executor, and `lldMain`; inkwell's DIBuilder and `llvm_sys::orc2`'s
-      objects, resource trackers, lookups and absolute symbols cover the rest. LLVM IR stays the one lowering for the
-      CPU through v1, and SPIR-V is the shader backend, R-090. ORC runs with one `TargetMachine` per worker thread, the
-      small PIC code model, so FastISel never falls back for the code model, and a reserved address range for JIT code
-      and the call table; LLJIT is built with no compile threads of its own, so every thread the compiler runs is the
-      `Executor`'s. ThinLTO on ELF and COFF goes through `fatlto-pre-link<O2;thinlto;emit-summary>` and lld's
-      `--fat-lto-objects`, C API only; `wasm64` release links its units without ThinLTO until a measured need, since the
-      embedded-bitcode pass refuses wasm.
+      selection and at `-O1`, generate one LLVM module per file ahead of time, of the functions the program reaches,
+      R-197, and cache the object code, R-017; under `nya run` on the host a first call compiles every not yet compiled
+      function of the called function's file that the program reaches in one module, each hot reload revision's patches
+      are one module, usually one function, and both go through LLVM's ORC JIT, R-014, R-018. Every other mode runs its
+      pipeline over parallel code generation units, R-134: `release`, `bench` and `profile` join them by ThinLTO, so the
+      whole program is optimized without one serial module, and `test`, `fuzz` and `coverage` link them without it, with
+      per-function target features for R-232 in every mode. Units come at P10; before it every mode is a module per
+      file, and `release` exists from P3 as `-O2` over those modules. The interpreter and every mode lower the same
+      layouts, calls and traps, and the differential tests under Fuzzing, in Compiler architecture, hold them to the
+      same output. `benches/runtime_release` measures the release result against the same programs written in C and
+      built with `clang -O2`, and reports the ratio per program, which may not pass 1.5, R-014, and beside it what frame
+      pointers cost the C twin. `nya` pins one exact LLVM point release, LLVM 23.1.7, through `inkwell` 0.11.0 with its
+      `llvm23-1` features, Dependencies, over `llvm-sys` 231.0.6, and upgrades it at most once a year on a dated
+      decision, never to follow LLVM's cadence. LLVM, clang and lld are built once per host triple in a separate pinned
+      job, cached by version and patch hash, with only the LLVM targets R-012 needs, X86, AArch64, RISCV and
+      WebAssembly, and `nya` links that archive, so nobody rebuilds LLVM to build `nya`; the `nya` binary's size has a
+      budget in `benches/budgets.toml`, first 200 MB, set from the first build. `crates/backend` calls LLVM and clang
+      only through the safe facade of `crates/nya_native`, whose header is the one file an upgrade edits, which wraps
+      `inkwell`'s `unsafe` calls, `llvm_sys::orc2` for the LLJIT, and C++ shims for what neither offers: ORC's
+      out-of-process executor control, the `SimpleRemoteEPC` session, `MemoryAccess` writes and calls into the executor,
+      and `lldMain`; inkwell's DIBuilder and `llvm_sys::orc2`'s objects, resource trackers, lookups and absolute symbols
+      cover the rest. LLVM IR stays the one lowering for the CPU through v1, and SPIR-V is the shader backend, R-090.
+      ORC runs with one `TargetMachine` per worker thread, the small PIC code model, so FastISel never falls back for
+      the code model, and a reserved address range for JIT code and the call table; LLJIT is built with no compile
+      threads of its own, so every thread the compiler runs is the `Executor`'s. ThinLTO on ELF and COFF goes through
+      `fatlto-pre-link<O2;thinlto;emit-summary>` and lld's `--fat-lto-objects`, C API only; `wasm64` release links its
+      units without ThinLTO until a measured need, since the embedded-bitcode pass refuses wasm.
 
 LLVM is linked statically into the shipped binary, `inkwell`'s `llvm23-1-force-static` over the pinned archive;
 development against a shared LLVM uses `llvm23-1-prefer-dynamic`. The archive's 709 static constructors run at every
@@ -1282,15 +1282,16 @@ or `wasm64-unknown-unknown`, its object format and lld driver, the directory of 
 on Linux and the pair's name elsewhere, how a system library is written on the command line and the flags that collect
 unreached sections. A build for a row other than the host's writes its objects to `out/cache/<target>/`.
 
-Ahead of time, a debug or dev job lowers one file's function instances into one LLVM module and runs `-O0` with fast
-instruction selection, or `-O1`, and in `debug` on Linux TPDE once its trial passes, R-294. LLVM selects by FastISel on
-`x86_64`, `aarch64` and `wasm64`, by SelectionDAG on `riscv64` and by GlobalISel nowhere, over IR shaped for FastISel
-with its fallbacks counted, R-294, below. The object is rebuilt only when a function's IR hash changed, R-017, so a
-million lines make about as many objects and DWARF units as files, not functions. A file over 100 function instances
-splits into modules of at most 100, in symbol order, so one huge file cannot cost hundreds of ms per edit. An instance
-of a generic declaration is emitted in the module of the file whose function first instantiates it, in path order; an
-instance under 64 IR instructions of a `std` declaration is emitted `linkonce_odr` into every module that calls it, so
-the std forms inline before ThinLTO exists. Measured 2026-12-22 over 2M uses each at `-O2` (design repo:
+Ahead of time, a debug or dev job lowers the function instances of one file that the program reaches, R-197, into one
+LLVM module, which `nya build -compiler_dump codegen` prints, where `nya check` prints every function, and runs `-O0`
+with fast instruction selection, or `-O1`, and in `debug` on Linux TPDE once its trial passes, R-294. LLVM selects by
+FastISel on `x86_64`, `aarch64` and `wasm64`, by SelectionDAG on `riscv64` and by GlobalISel nowhere, over IR shaped for
+FastISel with its fallbacks counted, R-294, below. The object is rebuilt only when a function's IR hash changed, R-017,
+so a million lines make about as many objects and DWARF units as files, not functions. A file over 100 function
+instances splits into modules of at most 100, in symbol order, so one huge file cannot cost hundreds of ms per edit. An
+instance of a generic declaration is emitted in the module of the file whose function first instantiates it, in path
+order; an instance under 64 IR instructions of a `std` declaration is emitted `linkonce_odr` into every module that
+calls it, so the std forms inline before ThinLTO exists. Measured 2026-12-22 over 2M uses each at `-O2` (design repo:
 `experiments/mini-d/`): with every `std/core` instance in `std/core`'s own module, std `?` cost 5.7 ns against 1.3 ns
 for its hand-written `switch`, `!` 9.9 against 5.3 ns and `for` 0.9 ns over `loop`, since no module could inline
 `Option._?`, and in the interpreter 19.2, 19.7 and 35 steps more per use; the instances are small, `Range.next` 50 IR
@@ -1534,8 +1535,8 @@ The shipped archives lie in `archives/<directory>/<name>/` of the toolchain, the
 <name>` for each of what follows it on the link line, in order; and `licences.txt`. The directory is the one
 `NYA_ARCHIVES` names, else `../archives` beside the `nya` executable, else the checkout's `target/archives`, which
 `cargo xtask archives` writes. The driver installs the names it finds there in the database, since a query reads no
-file, and the checker refuses an `@c_import` of any other name but `c`. A link takes the libraries the entry reaches and no
-others, after the objects, each before what it needs, with unreached sections collected. Until lld arrives the same
+file, and the checker refuses an `@c_import` of any other name but `c`. A link takes the libraries the entry reaches and
+no others, after the objects, each before what it needs, with unreached sections collected. Until lld arrives the same
 archives go to `system_cc_link`.
 
 ### The SPIR-V backend
@@ -2051,33 +2052,34 @@ replaying under the seed. The crash file decodes both through the name table.
 Stage timings come from the trace spans, summed per stage over the generated corpus at 100 000 lines, one million and
 ten million. The corpus is generated by `nya` from `crates/fuzz/src/generate.rs` through a hidden `nya develop corpus
 -lines N -seed S`, its statement mix fitted to the ported files from P3, and committed as a generator, never as output.
-`cargo bench` runs `divan` micro benchmarks per stage; CI gates on instruction counts from `gungraun`, formerly
-`iai-callgrind`, because they do not drift with machine load. Each needs its own `main`, so a stage's benches sit in two
-files, `benches/<name>.rs` with `divan`, reporting time and lines per second, and `benches/<name>_ir.rs` with
-`gungraun`, the instruction-count gate; a `[stage]` row's `bench` names the function of `benches/inputs.rs` that both
-call, `compile_frontend::lex` naming `inputs::lex`, and the checklist calls it once with tracing on; a row added in
-weeks 1 to 4 names `compile_frontend::<row>`, its input `inputs::<row>`, hello's sources for `load`, `check` and
-`codegen`. A `[bench]` row is a bench beside the stages, `benches/hot_reload` from P4: its `bench` `<file>::<input>`
-names `benches/<file>.rs`, whose `-wall` prints `wall <input> <ns>`, with the bytes read behind it for a row budgeted
-per byte, and `benches/<file>_ir.rs`, whose library benchmark
-`input` in the group `<file>` counts the bench id `<input>`, as `compile_frontend::lex` names both files of the stages.
-`cargo xtask bench --check` walks every `[stage]` and `[bench]` row, counts each row's bench under gungraun, reading the
-`Ir` of its JSON summary, and fails a row above its `budgets.toml` `instructions` by more than 10%; `--callgrind-limits`
-is not the gate. A row with a budget that gives no count fails too, whatever keeps its bench from one; only a row never
-counted, its budget 0, is open while its input reaches a form of a later phase. The benches of a run are counted side by
-side, as many as cargo runs jobs, since a count does not depend on load; wall times are taken one after the other. A
-count is kept in `target/bench_counts.json` under the hash of the bench's executable, its id, valgrind's version and
-install path, the runner, xtask's executable, `lib/std/`, which a bench may read while it runs, and any `GUNGRAUN_*`
-variable; a run, with `--check` or without, takes a kept count only when that hash is the same, printing `ci: bench <n>
-of <m> counts reused`. Every gungraun gate runs its stage on a one-thread `ThreadExecutor`; speedup at 8 threads is a
-wall-time clause of `cargo xtask ci full` on the reference machine, never a per-change gate: `--check` times a row
-holding `speedup_8` through its bench's `-speedup`, fails a ratio under it, and skips the clause off the reference
-machine and against `--budgets`. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds
-it from the lock file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs
-it. Wall time is measured on the reference machine of Development and reported beside the counts, never gated per
-change. Measured 2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up
-to 145% (design repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark
-reports interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
+Its `main` reaches every function of every unit, since a build generates nothing else, R-197, and the speed gates of P4,
+R-014, would else measure the generation of a part. `cargo bench` runs `divan` micro benchmarks per stage; CI gates on
+instruction counts from `gungraun`, formerly `iai-callgrind`, because they do not drift with machine load. Each needs
+its own `main`, so a stage's benches sit in two files, `benches/<name>.rs` with `divan`, reporting time and lines per
+second, and `benches/<name>_ir.rs` with `gungraun`, the instruction-count gate; a `[stage]` row's `bench` names the
+function of `benches/inputs.rs` that both call, `compile_frontend::lex` naming `inputs::lex`, and the checklist calls it
+once with tracing on; a row added in weeks 1 to 4 names `compile_frontend::<row>`, its input `inputs::<row>`, hello's
+sources for `load`, `check` and `codegen`. A `[bench]` row is a bench beside the stages, `benches/hot_reload` from P4:
+its `bench` `<file>::<input>` names `benches/<file>.rs`, whose `-wall` prints `wall <input> <ns>`, with the bytes read
+behind it for a row budgeted per byte, and `benches/<file>_ir.rs`, whose library benchmark `input` in the group `<file>`
+counts the bench id `<input>`, as `compile_frontend::lex` names both files of the stages. `cargo xtask bench --check`
+walks every `[stage]` and `[bench]` row, counts each row's bench under gungraun, reading the `Ir` of its JSON summary,
+and fails a row above its `budgets.toml` `instructions` by more than 10%; `--callgrind-limits` is not the gate. A row
+with a budget that gives no count fails too, whatever keeps its bench from one; only a row never counted, its budget 0,
+is open while its input reaches a form of a later phase. The benches of a run are counted side by side, as many as cargo
+runs jobs, since a count does not depend on load; wall times are taken one after the other. A count is kept in
+`target/bench_counts.json` under the hash of the bench's executable, its id, valgrind's version and install path, the
+runner, xtask's executable, `lib/std/`, which a bench may read while it runs, and any `GUNGRAUN_*` variable; a run, with
+`--check` or without, takes a kept count only when that hash is the same, printing `ci: bench <n> of <m> counts reused`.
+Every gungraun gate runs its stage on a one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of
+`cargo xtask ci full` on the reference machine, never a per-change gate: `--check` times a row holding `speedup_8`
+through its bench's `-speedup`, fails a ratio under it, and skips the clause off the reference machine and against
+`--budgets`. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds it from the lock
+file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs it. Wall time is
+measured on the reference machine of Development and reported beside the counts, never gated per change. Measured
+2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up to 145% (design
+repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark reports
+interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
 regression past 10 percent fails the change.
 
 A row's budget is 0 until its first count writes it. A count more than 10% below its budget lowers the budget to the

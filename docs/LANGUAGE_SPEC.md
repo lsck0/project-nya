@@ -5293,10 +5293,10 @@ const main := fn() {
       and `+list`, and giving two of one choice is a usage error, exit 2, R-337. `nya update` takes a package path,
       never a file.
 - [ ] **R-002** `nya run <path>` builds the program and runs it: on the host in `debug` or `dev` it generates code
-      lazily through LLVM's ORC JIT, a file's uncompiled functions at the first call into it, R-014, and for any other
-      target or mode it builds the executable ahead of time through LLVM, R-069, and runs that, on another target
-      through its runner, R-287. Until P4 brings ORC, `nya run` builds ahead of time in every mode and runs the
-      executable, R-069's per-file modules.
+      lazily through LLVM's ORC JIT, at the first call into a file its uncompiled functions that `main` reaches, R-014,
+      and for any other target or mode it builds the executable ahead of time through LLVM, R-069, and runs that, on
+      another target through its runner, R-287. Until P4 brings ORC, `nya run` builds ahead of time in every mode and
+      runs the executable, R-069's per-file modules.
 - R-003, the compiler as one salsa database, is in `COMPILER_SPEC.md`.
 - [ ] **R-004** `nya format` formats source in one fixed style with no options, the way rustfmt formats Rust: four
       spaces, 120 columns, a list broken one item per line with a trailing comma once it does not fit, a signature at
@@ -6052,21 +6052,21 @@ IR once its trial passes, R-294; release builds go through LLVM in parallel unit
       runs above one million lines per second per core over the whole program, a fixed budget. Checking bodies,
       templates expanded, is held under 0.7 s at 1M lines on one core from P2, its gate, and with their compile time
       code has a target of its own, set at P4, the table above. Under `nya run` and `nya watch` on the host, and under
-      `nya watch` on every other target that patches, R-287, code generation is lazy: a debug or dev build generates a
-      file's uncompiled functions at the first call into it through the table of R-019, through LLVM's ORC JIT, R-069,
-      so a cold start compiles only the files it runs, and the compiler stays beside the program. Every other build, a
-      cross-target one and `nya build` included, generates every function ahead of time and writes the executable. A
-      cold debug build of one million lines on 8 cores targets 3 s and must finish under 6 s, the hard gate from P4,
-      from LLVM at `-O0` with fast instruction selection, or on Linux from TPDE once its trial passes, R-294, one module
-      per file of at most 100 function instances, parallel jobs and the cache of R-017. A warm build, every function's
-      machine code and every compile time result cached, R-017, finishes under 1 s. The gate and the warm budget are
-      raised only by a dated decision. The goal beyond these budgets is one million lines per second for a whole debug
-      build. Three ceilings hold beside it, and a ceiling is no target, since nya aims to be well under each: a
-      `release` program takes at most 1.5 times the run time of the same program in C under `clang -O2`, the price of
-      its safety checks; a `debug` program at most twice that of a C debug build; and a build at most 1.5 times what
-      `clang` takes for the C twin in the same mode. They are gates from P4, on wall time on the reference machine. The
-      stage and memory budgets under Compiler architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from
-      P4.
+      `nya watch` on every other target that patches, R-287, code generation is lazy: a debug or dev build generates the
+      uncompiled functions of a file that the program reaches at the first call into it through the table of R-019,
+      through LLVM's ORC JIT, R-069, so a cold start compiles only the files it runs, and the compiler stays beside the
+      program. Every other build, `nya build`, `nya run` in `release` and a cross-target one in every mode, generates
+      ahead of time the functions the program reaches and no other, R-197, and writes the executable. A cold debug build
+      of one million lines on 8 cores targets 3 s and must finish under 6 s, the hard gate from P4, from LLVM at `-O0`
+      with fast instruction selection, or on Linux from TPDE once its trial passes, R-294, one module per file of at
+      most 100 function instances, parallel jobs and the cache of R-017. A warm build, every function's machine code and
+      every compile time result cached, R-017, finishes under 1 s. The gate and the warm budget are raised only by a
+      dated decision. The goal beyond these budgets is one million lines per second for a whole debug build. Three
+      ceilings hold beside it, and a ceiling is no target, since nya aims to be well under each: a `release` program
+      takes at most 1.5 times the run time of the same program in C under `clang -O2`, the price of its safety checks; a
+      `debug` program at most twice that of a C debug build; and a build at most 1.5 times what `clang` takes for the C
+      twin in the same mode. They are gates from P4, on wall time on the reference machine. The stage and memory budgets
+      under Compiler architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from P4.
 - R-015, parallel parsing, checking and code generation, is in `COMPILER_SPEC.md`.
 - R-017, the machine code and compile time cache under `out/cache/`, is in `COMPILER_SPEC.md`.
 - R-069, LLVM IR as the one lowering for the CPU and LLVM's pinning, is in `COMPILER_SPEC.md`.
@@ -6185,13 +6185,20 @@ const console_attach := fn() { ... };
       and nothing runs, except the arm R-075 drops unchecked, an `if let` over a compile time `.none` in an `unroll for`
       copy: no constant evaluated only for that side, no `requires` over values, no instance created or its body
       checked, no macro expanded, so `size_of(c_long)` there is checked as a type and never evaluated, and a
-      Windows-only `requires` passes on Linux. Code generation drops the side that cannot run, and the linker drops
-      every function the exact call graph never reaches, R-053, so a subsystem a program does not use costs nothing in
-      its executable. An `asm` block for another architecture than the target's is checked by that architecture's LLVM
-      assembler, every one of which `nya` links, R-241. Inside `build.nl`, `build.mode` and `build.target` are those of
-      the metaprogram's own run, and `builder.mode` and `builder.target` those of the program being built; compile time
-      caches key on the target, so a constant that both `build.nl` and the program use is evaluated once for each and
-      may differ.
+      Windows-only `requires` passes on Linux. Code generation drops the side that cannot run, and every function the
+      program does not reach, in every mode and for every target, so a subsystem a program does not use costs nothing in
+      its executable and links no library. Both are checked all the same, so an error in a function nothing calls fails
+      `nya build` as it fails `nya check`, and no function is found broken only once it is first used. The program
+      reaches what the exact call graph, R-053, reaches from its roots: from a reached body, every function it calls,
+      those its operators, its forms, its `defer` blocks and its releases call among them, and every function it holds
+      as a value, itself or in a constant it names. The roots are the root function of the build mode, R-248, which
+      calls `main` or runs the tests, and what is entered from outside: each `@c_export` function, R-201, and the
+      `@crash_handler`, R-121. A callback handed to C is a value where it is handed over. `build.nl` is a program of its
+      own with roots of its own. An `asm` block for another architecture than the target's is checked by that
+      architecture's LLVM assembler, every one of which `nya` links, R-241. Inside `build.nl`, `build.mode` and
+      `build.target` are those of the metaprogram's own run, and `builder.mode` and `builder.target` those of the
+      program being built; compile time caches key on the target, so a constant that both `build.nl` and the program use
+      is evaluated once for each and may differ.
 - [ ] **R-198** Declarations have no order. A name is resolved when something needs it, wherever and however it is
       declared, so a constant, a type or compile time code may use what is declared below it, in another module, or
       constructed by another compile time function, R-170. Imports may form cycles, R-024: two files may import and call

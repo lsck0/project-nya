@@ -120,7 +120,8 @@ under `out/corpus/`, exactly N lines, the root `main.nl` importing and calling e
 `fuzz::generate::Corpus`. `benches/compile_frontend.rs`'s `parse_corpus` parses the 100 000-line one through `jobs::map`
 at 1 and 8 threads, and `cargo xtask bench --check` gates the ratio as `[stage.parse]`'s `speedup_8`, still 0: the first
 `cargo xtask ci full` on the idle reference machine writes it, and that change is committed. The memory breakdown on the
-corpus waits for the question on where its table is printed, Questions.
+corpus waits for the question on where its table is printed, Questions. Open, before P4's speed gates: the root calls
+each unit's `main`, and a unit's `main` does not call every function of its unit, which a build then leaves out, R-197.
 
 P1a's parser half landed on 2026-12-23 from `wip/p1a-syntax-core`: malformed numbers with their fixes, R-262, and
 reserved words refused as names, R-122. It passes `r262_malformed_number_is_an_error_at_its_first_wrong_byte` and
@@ -2155,13 +2156,12 @@ Open, whether the file, `std` or the compiler is to change:
 ## Last stop
 
 2026-12-24, on `wip/starter-examples`: `assets/`, and `examples/hello_cli/`, `hello_raylib/` and `hello_sdl/` in their
-final forms, each waiting. `hello_cli` waits for `std/cli`, P5 and P7; `hello_raylib` for `wip/raylib`, the `c_int` of
-`wip/sdl-scope` and `std/process`, P7; `hello_sdl` for `wip/triangle-frontend`, `wip/sdl-scope`, the enums of
-`wip/enums`, `io.eprintln`, P8, and a `main` that returns a `process.Exit`, P10. It takes the place of
-`examples/triangle` when all of these are there: its tests in `tests/shipped/main.rs` and `tests/backend/triangle.rs`
-then read `examples/hello_sdl/main.nl`, and the one over SDL declared by hand goes. All three wait for `build.nl`, P5:
-their gate tests build each in a project of its own, and the root's `build.nl`, Open work, lets them run from the
-checkout.
+final forms, each waiting. `hello_cli` waits for `std/cli`, P5 and P7; `hello_raylib` for the `c_int` of `wip/sdl-scope`
+and `std/process`, P7; `hello_sdl` for `wip/triangle-frontend`, `wip/sdl-scope`, the enums of `wip/enums`,
+`io.eprintln`, P8, and a `main` that returns a `process.Exit`, P10. It takes the place of `examples/triangle` when all
+of these are there: its tests in `tests/shipped/main.rs` and `tests/backend/triangle.rs` then read
+`examples/hello_sdl/main.nl`, and the one over SDL declared by hand goes. All three wait for `build.nl`, P5: their gate
+tests build each in a project of its own, and the root's `build.nl`, Open work, lets them run from the checkout.
 `file.embed` through the checkout's own `std/file` works on `wip/triangle-frontend`, which reads `std/` by need;
 `r105_a_program_embeds_an_asset_through_the_checkouts_std_file` passes once that lands.
 
@@ -2225,9 +2225,9 @@ Steam's SDK, one for `-record` in a built program and one for a storage texture'
 an unreached function calls is no longer linked. `scope "raylib"` was tried over `wip/sdl-scope`: a program drew a
 rectangle into an image and read it back, and another drew text in a hidden window under Xvfb. Once that branch is on
 `master`, `tests/shipped/raylib.nl` is written over the binding in place of its own `@c_import`s. Open: `nya bind` skips
-a macro over a compound literal without a word, raylib's 26 colours among them, so a program writes
-`raylib.Color.{ r = 245, g = 245, b = 245, a = 255 }`; `SetTraceLogCallback` needs C's `va_list`; and the archives of
-SDL and raylib name glibc 2.38's `__isoc23_strtol`, so the default floor of R-011 is no older, or their headers are.
+a macro over a compound literal without a word, raylib's 26 colours among them, so a program writes `raylib.Color.{ r =
+245, g = 245, b = 245, a = 255 }`; `SetTraceLogCallback` needs C's `va_list`; and the archives of SDL and raylib name
+glibc 2.38's `__isoc23_strtol`, so the default floor of R-011 is no older, or their headers are.
 
 2026-12-23: SQLite, LibTomCrypt and LibTomMath ahead of P8 on `wip/p8-archives`: `vendor/sqlcipher/`, `sqlean/` and
 `sqlite_vec/` make one archive, `cargo xtask archives <name>` builds the ones named and those they link, and an archive
@@ -2242,8 +2242,9 @@ target's own loader path end that.
 `system_cc_link`, with the licence notices beside the executable. `tests/shipped/sdl.nl` prints 3005000. Open: the glibc
 floor of R-011, since a program that opens a window now needs glibc 2.43; the musl archive; the named error for two
 libraries that share a symbol; `lib/bindings/sdl.inline.c`, which SDL's archive has to compile, R-304, and does not yet;
-and R-021's refusal of a project's own `sdl.nl` beside the binding, which comes only where the project imports `sdl`. `r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects`
-and `r404_the_notices_of_what_a_program_links_stand_beside_it` wait first for a build to read only what it reaches of
+and R-021's refusal of a project's own `sdl.nl` beside the binding, which comes only where the project imports `sdl`.
+`r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects` and
+`r404_the_notices_of_what_a_program_links_stand_beside_it` wait first for a build to read only what it reaches of
 `std/`, R-258, since `lib/std/core.nl` does not parse whole and no program builds before that, and then for `if` and
 `while` as templates, R-275. `scope "sdl"` waits for `c_int` and its kin, `@opaque` and `@c_union`, R-304, and for the
 types of C function pointers, R-201.
