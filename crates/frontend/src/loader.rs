@@ -766,6 +766,8 @@ struct EmbeddingFile {
     paths: Vec<String>,
 }
 
+const _: () = assert!(size_of::<EmbeddingFile>() == 32);
+
 /// Who owns a file that may be embedded, R-105.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Repository {

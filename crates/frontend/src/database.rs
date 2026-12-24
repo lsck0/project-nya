@@ -136,6 +136,7 @@ pub enum ScopeTarget {
 }
 
 const _: () = assert!(size_of::<SourceDirectory>() == 8);
+const _: () = assert!(size_of::<EmbeddedFile>() == 8);
 const _: () = assert!(size_of::<ScopeTarget>() == 12);
 
 /// The program's file set and the directories its imports read, each sorted by path, the one input whole-program
