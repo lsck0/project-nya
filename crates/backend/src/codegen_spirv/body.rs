@@ -1630,8 +1630,10 @@ impl<'shader> Emitter<'shader> {
             let variable = match self.constants.get(&key) {
                 Some(found) => *found,
                 None => {
-                    let initial = self.constant_of(shape, &key.1)?;
                     let type_id = self.words.shape_type(shape, false)?;
+                    // A zero is one word however large its type, where a composite names every part.
+                    let is_zero = key.1.iter().all(|&byte| byte == 0);
+                    let initial = if is_zero { self.words.null(type_id) } else { self.constant_of(shape, &key.1)? };
                     let variable = self.words.variable(StorageClass::Private, type_id, Some(initial), "");
                     self.constants.insert(key, variable);
                     variable

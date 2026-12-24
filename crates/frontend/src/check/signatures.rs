@@ -1855,13 +1855,13 @@ impl SignatureReader<'_> {
         };
         let SignatureKind::Function(function) = kind else {
             if *kind != SignatureKind::Error {
-                let message = "`@shader` marks a function of a file scope, R-090".to_owned();
+                let message = "`@shader` marks a function of a file scope".to_owned();
                 self.error(Code::MarkInvalid, message, span, "on none");
             }
             return None;
         };
         if function.implementation != Implementation::Body {
-            let message = "`@shader` marks a function with a body, R-090".to_owned();
+            let message = "`@shader` marks a function with a body".to_owned();
             self.error(Code::MarkInvalid, message, span, "on one without");
             return None;
         }

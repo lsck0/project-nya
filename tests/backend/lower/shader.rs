@@ -205,6 +205,25 @@ fn every_form_of_control_flow_gives_a_module_the_readers_take() {
     }
 }
 
+/// A zero past what the lowering writes as a constant for the host, and an array of copies of a declared default:
+/// neither counts by a `u64`, which no shader holds, R-091.
+#[test]
+fn a_large_zero_and_a_filled_array_give_a_module_the_readers_take() {
+    let head = "const gpu := scope \"std/gpu\";";
+    let types = "const meta := scope \"std/meta\";
+
+const Bones := struct { root: f32x4x4; hip: f32x4x4; knee: f32x4x4; foot: f32x4x4; toe: f32x4x4; };
+const Cell := struct { weight: u32 = 7; };";
+    for (name, body) in [
+        ("large_zero", "    let bones := meta.zero(Bones);\n    return if bones.toe[0].x > 0 { value } else { 1 };\n"),
+        ("filled_array", "    let mut cells := meta.default(Cell[3]);\n    return value;\n"),
+    ] {
+        let program = helper_program(body).replacen(head, &format!("{head}\n{types}"), 1);
+        let shader = entry_lower(&program, "entry");
+        readers_take(name, &shader).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
 /// What the lowering is not given: an entry whose marks have an error, one that reaches what no shader may, R-091, and
 /// a function that is no entry.
 #[test]

@@ -31,6 +31,8 @@ fn errors_of(platform: &Platform, program: &str) -> Vec<String> {
     let source = format!("{HEAD}{program}");
     let (_, _, diagnostics) = check_run(platform, source.as_bytes());
     let line_of = |diagnostic: &serde_json::Value| {
+        assert!(!diagnostic.to_string().contains("R-0"), "no text names a requirement, R-140: {diagnostic}");
+        assert!(!diagnostic.to_string().contains("R-4"), "no text names a requirement, R-140: {diagnostic}");
         let spans = diagnostic["spans"].as_array().expect("spans");
         let texts: Vec<&str> = spans.iter().filter_map(|span| span["text"].as_str()).collect();
         format!("{} {} at {}", diagnostic["code"], diagnostic["message"], texts.join(" | "))
@@ -148,6 +150,51 @@ fn each_rule_of_the_marks_is_one_error() {
     }
 }
 
+#[test]
+fn a_shader_mark_on_what_has_no_body_is_one_error() {
+    let programs = [
+        ("@shader(.vertex)\nconst entry: u32 = 1;", "`@shader` marks a function of a file scope"),
+        ("@shader(.vertex)\n@c_import const entry: fn() -> f32x4;", "`@shader` marks a function with a body"),
+    ];
+    let platform = platform_with_gpu();
+    for (program, error) in programs {
+        let errors = errors_of(&platform, program);
+        assert_eq!(errors.len(), 1, "{program}\n{errors:#?}");
+        assert!(errors[0].contains(error), "{program}\n{errors:#?}");
+    }
+}
+
+/// A mark before a member hides neither its type from the needs of its own, R-198, nor its default, R-049.
+#[test]
+fn a_type_that_holds_itself_by_a_marked_member_needs_itself() {
+    let platform = platform_with_gpu();
+    for declaration in
+        ["const Loop := struct { @gpu.position inner: Loop; };", "const Loop := union { none; @implicit some: Loop; };"]
+    {
+        let errors = errors_of(&platform, declaration);
+        assert_eq!(errors.len(), 1, "{declaration}\n{errors:#?}");
+        assert!(errors[0].contains("`Loop` needs itself to be computed"), "{declaration}\n{errors:#?}");
+    }
+}
+
+#[test]
+fn a_marked_field_left_out_of_a_literal_takes_its_default() {
+    let program = |default: &str| {
+        format!(
+            "const Placed := struct {{ @gpu.position position: f32x4 = {default}; uv: f32x2; }};
+
+@shader(.vertex)
+const entry := fn(corner: Corner) -> Placed {{
+    return .{{ uv = corner.position }};
+}};"
+        )
+    };
+    let platform = platform_with_gpu();
+    assert_eq!(errors_of(&platform, &program(AT_ORIGIN)), [""; 0]);
+    let errors = errors_of(&platform, &program("true"));
+    assert_eq!(errors.len(), 1, "a default that is wrong is said: {errors:#?}");
+}
+
 /// What no shader may hold, in a function two calls below the entry, and the end of the error's note.
 const VIOLATIONS: &[(&str, &str, &str)] = &[
     ("recursion", "const inner := fn(value: u32) -> u32 { return inner(value); };", "`entry` reaches recursion"),
@@ -205,6 +252,26 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{
     }
 }
 
+#[test]
+fn each_violation_of_one_function_is_an_error() {
+    let program = "const inner := fn(value: u32) -> u32 {
+    let wide: u64 = 1;
+    let real: f64 = 1;
+    let copy := value;
+    let pointer := &copy;
+    return value;
+};
+@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
+    return if inner(vertex) > 0 { .{ 0, 0, 0, 1 } } else { .{ 1, 0, 0, 1 } };
+};";
+    let errors = errors_of(&platform_with_gpu(), program);
+    assert_eq!(errors.len(), 3, "{errors:#?}");
+    for violation in ["`u64`", "`f64`", "a pointer to what no slot binds"] {
+        assert_eq!(errors.iter().filter(|error| error.contains(violation)).count(), 1, "{violation}: {errors:#?}");
+    }
+}
+
 /// The same of what an entry binds, by a field of the bound struct and the entry's first statements.
 const BOUND_VIOLATIONS: &[(&str, &str, &str)] = &[
     ("scale: f32;", "    let copy := camera;\n    let pointer := &copy;\n", "a pointer to what no slot binds"),
@@ -242,14 +309,18 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
     assert!(errors[0].contains("a constant is computed at compile time, and `vertex` is a local"), "{errors:#?}");
 }
 
-/// An array's index is a `u32` in a shader, R-091, which nothing lowers yet: said once, and no error of the program's.
+/// An array's index is a `u32` in a shader, R-091, and its `b1`s are packed into words of 64 bits, R-277. Nothing
+/// lowers either yet: said once, and no error of the program's.
 #[test]
-fn an_array_index_in_a_shader_waits_for_its_phase() {
+fn what_nothing_lowers_for_a_shader_waits_for_its_phase() {
     let platform = platform_with_gpu();
-    let program = format!(
-        "{HEAD}const inner := fn(value: u32) -> u32 {{
-    let list: u32[4] = .{{ 1, 2, 3, 4 }};
-    return list[value % 4];
+    for statements in [
+        "let list: u32[4] = .{ 1, 2, 3, 4 };\n    return list[value % 4];",
+        "let flags: b1[4] = .{ true, false, true, false };\n    return value;",
+    ] {
+        let program = format!(
+            "{HEAD}const inner := fn(value: u32) -> u32 {{
+    {statements}
 }};
 
 @shader(.vertex)
@@ -257,7 +328,8 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{
     return if inner(vertex) > 2 {{ .{{ 0, 0, 0, 1 }} }} else {{ .{{ 1, 0, 0, 1 }} }};
 }};
 "
-    );
-    let (code, errors) = check_error_text(&platform, program.as_bytes());
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P10\n"));
+        );
+        let (code, errors) = check_error_text(&platform, program.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P10\n"), "{statements}");
+    }
 }

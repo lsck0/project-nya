@@ -767,6 +767,7 @@ pub(super) fn default_check(
     let wanted = name_text(db, field.name);
     let node = fields
         .into_iter()
+        .filter_map(|member| view.unmarked(member))
         .find(|&member| view.slot(member, 0).is_some_and(|name| view.token_text(name) == wanted))
         .and_then(|member| view.slot(member, 2));
     let Some(node) = node else {

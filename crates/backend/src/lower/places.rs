@@ -4,7 +4,7 @@
 use frontend::check::{Place, Shape};
 use frontend::lang::Scalar;
 
-use super::{Lowerer, Storage, class_of, ir_type};
+use super::{Arithmetic, Lowerer, Storage, class_of, ir_type};
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, Type, Value};
 
@@ -279,7 +279,8 @@ impl Lowerer<'_, '_> {
         Some(slot.map_or(Value::NONE, |slot| self.builder.load(ir_type(shape), slot)))
     }
 
-    /// `meta.zero`, R-117: a constant of zero bytes, or past `ZERO_CONSTANT_BYTES_MAX` a slot filled word by word.
+    /// `meta.zero`, R-117: a constant of zero bytes, or past `ZERO_CONSTANT_BYTES_MAX` a slot filled word by
+    /// word where that is no shader's.
     pub(super) fn zero(&mut self, shape: Shape) -> Value {
         let (size, align) = match shape {
             Shape::Void | Shape::Never => return Value::NONE,
@@ -291,7 +292,8 @@ impl Lowerer<'_, '_> {
                 (layout.size, layout.align)
             }
         };
-        if size <= ZERO_CONSTANT_BYTES_MAX {
+        // A shader reaches a struct's bytes by its fields alone, so none of its slots is filled by words.
+        if size <= ZERO_CONSTANT_BYTES_MAX || self.arithmetic == Arithmetic::Wrapping {
             return self.builder.constant(ir_type(shape), &vec![0; size as usize], &[]);
         }
         let word = match align {
@@ -320,13 +322,18 @@ impl Lowerer<'_, '_> {
 
     /// Stores `value` at each of the `count` elements from `start` on, at least one.
     fn fill(&mut self, element: Shape, start: Value, count: u64, value: Value) {
-        let word = Type::class(Class::U64);
-        let (first, count) = (self.builder.integer(Class::U64, 0), self.builder.integer(Class::U64, u128::from(count)));
+        let class = self.count_class();
+        let first = self.builder.integer(class, 0);
+        let count = self.builder.integer(class, u128::from(count));
         let index = self.count_begin(first);
-        let address = self.builder.element(ir_type(element), start, index.value);
+        let offset = match class {
+            Class::U64 => index.value,
+            _ => self.builder.unary(Opcode::Convert, Type::class(Class::U64), index.value),
+        };
+        let address = self.builder.element(ir_type(element), start, offset);
         self.value_store(element, address, value);
-        let one = self.builder.integer(Class::U64, 1);
-        let next = self.builder.binary(Opcode::AddWrap, word, index.value, one);
+        let one = self.builder.integer(class, 1);
+        let next = self.builder.binary(Opcode::AddWrap, Type::class(class), index.value, one);
         let more = self.builder.compare(Opcode::CompareLess, next, count);
         self.count_end(index, more, next);
     }

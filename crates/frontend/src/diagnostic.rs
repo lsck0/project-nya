@@ -275,7 +275,8 @@ pub enum Code {
     /// A constant whose evaluation gives no value: it traps, R-121, passes a budget, R-080, reaches what cannot run
     /// while compiling, R-077, or gives a pointer it may not, R-290.
     EvaluationFailed = 48,
-    /// Code a `@shader` entry reaches that no shader may hold, once per construct and call path, R-091.
+    /// Code a `@shader` entry reaches that no shader may hold, once for an entry and a construct, by the path to the
+    /// first function that holds it, R-091.
     ShaderInvalid = 49,
 }
 

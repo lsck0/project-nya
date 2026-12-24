@@ -233,11 +233,11 @@ impl Lowerer<'_, '_> {
         Entry { label: self.builder.label(), entered: false, cleanups: self.cleanups.len() }
     }
 
-    /// Begins a block that repeats over a number, `first` the first time.
+    /// Begins a block that repeats over a number of `count_class`, `first` the first time.
     pub(super) fn count_begin(&mut self, first: Value) -> Counted {
         let entry = self.entry();
         self.builder.jump(entry.label.block(), &[first]);
-        self.entry_begin(entry, &[Type::class(Class::U64)]);
+        self.entry_begin(entry, &[Type::class(self.count_class())]);
         let region = self.region_open(RegionKind::Loop);
         Counted { entry, region, value: self.builder.argument(0) }
     }
@@ -317,7 +317,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The class of a count: a shader's sizes have 32 bits, R-091.
-    fn count_class(&self) -> Class {
+    pub(super) fn count_class(&self) -> Class {
         match self.arithmetic {
             Arithmetic::Checked => Class::U64,
             Arithmetic::Wrapping => Class::U32,

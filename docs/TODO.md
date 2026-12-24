@@ -374,7 +374,11 @@ waits for that.
   - With those three the image program's fragment entry, `picture.sample(input.uv)`, and its drawing on lavapipe with
     both entries in nya.
   - The index of an array in a shader, a `u32` by R-091. `std/core.nl` indexes through a pointer to the elements and a
-    `u64`, so an entry that reaches an index says P10 once; the lowering needs an access by a `u32` in its place.
+    `u64`, so an entry that reaches an index says P10 once; the lowering needs an access by a `u32` in its place. So
+    does one that holds an array of `b1`, whose bits R-277 packs into words of 64.
+  - A bench that checks and lowers a `@shader` entry, R-378. No bench input reaches the probes `shader_diagnostics` and
+    `lower.shader`, and `tests/checklist.rs` refuses a probe in a stage row that its bench input does not reach, so
+    `benches/budgets.toml` can name them only with that bench and its measured budget.
   - Compute entries with `@gpu.storage`, `@gpu.texture`, `@gpu.invocation`, `@gpu.workgroup` and `@gpu.layout`, which
     need slices, R-277.
   - `gpu.spirv(entry)`, which needs constants of slice type, and `gpu.shader_info(entry)`, constants of struct type.

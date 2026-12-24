@@ -10,8 +10,8 @@
 //! Its diagnostics, `shader_diagnostics_build`, over checked functions:
 //!
 //! 1. `EntryCallGraph::collect` lists the functions the entry reaches.
-//! 2. `forbidden_calls_find`, `recursion_find`, `forbidden_expression_find` and `wide_value_find` look in each for what
-//!    no shader may hold.
+//! 2. `forbidden_calls_find`, `recursion_find`, `forbidden_expressions_find` and, over `types_held`,
+//!    `wide_scalars_find` look in each for what no shader may hold.
 //! 3. `violation_diagnostic` writes the error at the entry, with the calls that lead there.
 
 use std::collections::BTreeSet;
@@ -35,7 +35,7 @@ const GPU_FILE: &str = "gpu.nl";
 /// The slots of one kind SDL binds in a stage, R-406.
 const UNIFORM_SLOTS: u32 = 4;
 const SAMPLER_SLOTS: u32 = 16;
-/// How many types `wide_scalar_of` looks at for one function: a type whose pointers lead to ever new instances ends.
+/// How many types `types_held` lists for one function: a type whose pointers lead to ever new instances ends.
 const TYPES_HELD_MAX: usize = 4096;
 
 #[repr(u8)]
@@ -359,7 +359,7 @@ impl SignatureReader<'_> {
         let expected = match mark {
             ShaderMark::VertexIndex | ShaderMark::InstanceIndex => {
                 if stage != ShaderStage::Vertex {
-                    let message = format!("`{mark}` stands in a vertex entry, not in a {stage} one, R-090");
+                    let message = format!("`{mark}` stands in a vertex entry, not in a {stage} one");
                     return self.mark_error(message, placed.span, "another stage");
                 }
                 (written != Type::scalar(Scalar::U32)).then_some("a `u32`")
@@ -411,12 +411,12 @@ impl SignatureReader<'_> {
         for PlacedSlot { slot, span } in slots {
             let mark = format!("`@gpu.{kind}({slot})`");
             if slot >= slot_count_max {
-                let message = format!("{mark} is past the {slot_count_max} slots SDL binds in a stage, R-406");
+                let message = format!("{mark} is past the {slot_count_max} slots SDL binds in a stage");
                 self.mark_error(message, span, "one too many");
             } else if slot < next {
                 self.mark_error(format!("{mark} is taken twice in this entry"), span, "again");
             } else if slot > next {
-                let message = format!("{mark} leaves a gap: no parameter is bound to slot {next}, R-092");
+                let message = format!("{mark} leaves a gap: no parameter is bound to slot {next}");
                 self.mark_error(message, span, "after a gap");
             }
             next = next.max(slot.saturating_add(1));
@@ -628,6 +628,10 @@ pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Di
     if bodies.iter().any(|body| body.expressions.iter().any(is_array_index)) {
         harness::not_supported("P10");
     }
+    let held: Vec<Vec<Type>> = bodies.iter().map(|body| types_held(db, body)).collect();
+    if held.iter().flatten().any(|&held| is_packed_storage(db, held)) {
+        harness::not_supported("P10");
+    }
     let mut reported: Vec<Violation> = Vec::new();
     let mut diagnostics = Vec::new();
     for (index, body) in bodies.iter().enumerate() {
@@ -637,7 +641,8 @@ pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Di
         }
         let mut violations = graph.forbidden_calls_find(body);
         violations.extend(graph.recursion_find(index));
-        violations.extend(forbidden_expression_find(body).or_else(|| wide_value_find(db, body)));
+        violations.extend(forbidden_expressions_find(body));
+        violations.extend(wide_scalars_find(db, &held[index]));
         for violation in violations {
             if !reported.contains(&violation) {
                 diagnostics.push(graph.violation_diagnostic(index, &violation));
@@ -750,7 +755,7 @@ impl<'graph> EntryCallGraph<'graph> {
         }
         path.reverse();
         let entry_name = declaration_name(self.db, self.entry);
-        let message = format!("the shader `{entry_name}` reaches {}, which no shader may use, R-091", violation.rule);
+        let message = format!("the shader `{entry_name}` reaches {}, which no shader may use", violation.rule);
         let mut diagnostic = Diagnostic::error(Code::ShaderInvalid, message);
         if let Some(span) = declaration_name_span(self.db, self.entry) {
             diagnostic = diagnostic.with_primary(span, "this entry");
@@ -771,9 +776,9 @@ fn is_array_index(expression: &Expression) -> bool {
     matches!(expression, Expression::Element { .. } | Expression::Bit { .. } | Expression::BitSet { .. })
 }
 
-/// The first expression of a function that no shader may hold, whatever its type.
-fn forbidden_expression_find(body: &CheckedBody) -> Option<Violation> {
-    body.expressions.iter().find_map(|expression| match *expression {
+/// The expressions of a function that no shader may hold, whatever their types.
+fn forbidden_expressions_find(body: &CheckedBody) -> Vec<Violation> {
+    let forbidden = |expression: &Expression| match *expression {
         Expression::CallValue { .. } | Expression::Function(_) => {
             Some(Violation::new("a registry callback", "a function value"))
         }
@@ -782,31 +787,56 @@ fn forbidden_expression_find(body: &CheckedBody) -> Option<Violation> {
         }
         Expression::Dangling => Some(Violation::new("a pointer to what no slot binds", "a dangling pointer")),
         _ => None,
-    })
+    };
+    body.expressions.iter().filter_map(forbidden).collect()
 }
 
-/// The first scalar past 32 bits that a function holds: in a local or a parameter, or in a value before or after its
-/// place converts it.
-fn wide_value_find(db: Db<'_>, body: &CheckedBody) -> Option<Violation> {
+/// The scalars past 32 bits among the types a function holds.
+fn wide_scalars_find(db: Db<'_>, held: &[Type]) -> Vec<Violation> {
+    let scalars = held.iter().filter_map(|held| held.as_scalar().or_else(|| held.as_lanes(db).map(|lanes| lanes.lane)));
+    let wide = scalars.filter(|scalar| scalar.bits() > 32).map(|scalar| format!("`{scalar}`"));
+    wide.map(|scalar| Violation::new(&scalar, &scalar)).collect()
+}
+
+/// Whether a type is an array's storage of `b1`, which packs them into words of 64 bits, R-277. The words are none of
+/// the program's, and nothing lowers them for a shader yet.
+fn is_packed_storage(db: Db<'_>, held: Type) -> bool {
+    matches!(*held.key(db), TypeKey::Storage { element, .. } if element == Type::scalar(Scalar::B1))
+}
+
+/// The types a function holds, each once: of its locals and parameters and of its values before and after their places
+/// convert them, then what those point to or are made of, however deep.
+fn types_held(db: Db<'_>, body: &CheckedBody) -> Vec<Type> {
     // The checker counts lanes and iterations by a `u64` that is no value of the program's; the lowering narrows it.
     let limits = body.targets.iter().filter_map(limit_of);
     let counts: BTreeSet<usize> = body.places.iter().filter_map(lane_index_of).chain(limits).collect();
-    let locals = body.locals.iter().map(|local| local.local_type);
-    let values = body.expressions.iter().enumerate().flat_map(|(row, expression)| {
-        let (own, converted) = (body.types[row], body.converted[row]);
-        if !counts.contains(&row) {
-            [Some(own), Some(converted)]
-        } else if fits_32_bits(body, expression) {
-            [None, None]
-        } else {
-            [Some(own), None]
+    let mut held: Vec<Type> = Vec::new();
+    let mut hold = |written: Type| {
+        if !held.contains(&written) {
+            held.push(written);
         }
-    });
-    let mut looked_at: Vec<Type> = Vec::new();
-    locals.chain(values.flatten()).find_map(|written| wide_scalar_of(db, written, &mut looked_at)).map(|scalar| {
-        let scalar = format!("`{scalar}`");
-        Violation::new(&scalar, &scalar)
-    })
+    };
+    body.locals.iter().for_each(|local| hold(local.local_type));
+    for (row, expression) in body.expressions.iter().enumerate() {
+        let is_count = counts.contains(&row);
+        if is_count && fits_32_bits(body, expression) {
+            continue;
+        }
+        hold(body.types[row]);
+        if !is_count {
+            hold(body.converted[row]);
+        }
+    }
+    let mut next = 0;
+    while let Some(&outer) = held.get(next) {
+        for part in parts_held(db, outer) {
+            if held.len() < TYPES_HELD_MAX && !held.contains(&part) {
+                held.push(part);
+            }
+        }
+        next += 1;
+    }
+    held
 }
 
 fn lane_index_of(place: &Place) -> Option<usize> {
@@ -826,28 +856,6 @@ fn fits_32_bits(body: &CheckedBody, expression: &Expression) -> bool {
         Expression::LaneIndex { .. } => true,
         _ => false,
     }
-}
-
-/// The first scalar past 32 bits in a type: the type itself, its lanes, or what it points to or is made of, however
-/// deep. The types in `looked_at` hold none, and the ones looked at now join them.
-fn wide_scalar_of(db: Db<'_>, written: Type, looked_at: &mut Vec<Type>) -> Option<Scalar> {
-    let mut next = looked_at.len();
-    if !looked_at.contains(&written) {
-        looked_at.push(written);
-    }
-    while let Some(&held) = looked_at.get(next) {
-        let scalar = held.as_scalar().or_else(|| held.as_lanes(db).map(|lanes| lanes.lane));
-        if let Some(wide) = scalar.filter(|scalar| scalar.bits() > 32) {
-            return Some(wide);
-        }
-        for part in parts_held(db, held) {
-            if looked_at.len() < TYPES_HELD_MAX && !looked_at.contains(&part) {
-                looked_at.push(part);
-            }
-        }
-        next += 1;
-    }
-    None
 }
 
 /// The types a type is directly made of. A bound texture is none of its fields, R-092.
