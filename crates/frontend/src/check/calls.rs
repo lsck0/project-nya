@@ -6,8 +6,8 @@ use std::sync::Arc;
 use harness::intern::NameId;
 
 use super::clauses::{Missed, open_requirement_missed, requirement_missed};
-use super::generics::{Members, function_substitute, instance_function, members_of, pattern_name};
-use super::names::{Found, name_find, path_names};
+use super::generics::{Members, function_substitute, instance_function, is_parameter_around, members_of, pattern_name};
+use super::names::{Found, name_find, path_names, path_texts, path_walk};
 use super::operators::attached_find;
 use super::places::is_malformed_number;
 use super::union_conversions::wrap_plans_find;
@@ -603,6 +603,7 @@ impl BodyChecker<'_> {
         }
         for &position in &types {
             let Some(node) = self.node_named(arguments[position]) else { harness::not_supported("P5") };
+            self.type_argument_wait(node);
             read.types.push(self.type_read(node));
         }
         for &position in types.iter().rev() {
@@ -613,6 +614,26 @@ impl BodyChecker<'_> {
             return None;
         }
         Some(read)
+    }
+
+    /// Stops at a type argument only a later phase knows: a compile time parameter around the constant that holds the
+    /// call, or a constant that waits itself, whose signature says for which phase.
+    fn type_argument_wait(&self, node: NodeIndex) {
+        let Some(names) = path_names(&self.view, node) else { return };
+        let first = names[0].text;
+        if self.parameters.iter().any(|parameter| queries::name_text(self.db, parameter.name) == first) {
+            return;
+        }
+        if is_parameter_around(self.db, self.holder.declaration(self.db), first) {
+            harness::not_supported("P3");
+        }
+        let walk = path_walk(self.db, self.scope, &path_texts(&names));
+        let constant = walk.found.declaration().filter(|_| walk.steps.len() == names.len());
+        if let Some(constant) = constant
+            && declaration_kind(self.db, constant) == Some(DeclarationKind::Constant)
+        {
+            queries::declaration_signature(self.db, constant);
+        }
     }
 
     /// A call of the one candidate that takes the arguments, generic ones instantiated, R-051, R-186. Every value is

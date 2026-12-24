@@ -61,3 +61,25 @@ const main := fn() {
         [(Code::NameUnknown, 3), (Code::NameUnknown, 3), (Code::TypeMismatch, 8), (Code::ArgumentsInvalid, 10)];
     assert_eq!((code, places), (1, expected.map(|(code, line)| (code.to_string(), line)).to_vec()), "{diagnostics:?}");
 }
+
+/// A type a call gives waits where only a later phase tells which one it is: a compile time parameter around the
+/// constant that holds the call, or a constant whose value is a computed type. A number stays no type.
+#[test]
+fn a_type_argument_known_only_later_waits() {
+    const CALLED: &str = "const other := fn(T: type) -> u64 {\n    return 3;\n};\n\n\
+                          const kind := fn(T: type) -> type {\n    return u8;\n};\n\n";
+    for declared in [
+        "const f := fn(value: $T) {\n    const C := other(T);\n};",
+        "const E := kind(u8);\nconst f := fn(value: $T) {\n    const C := other(E);\n};",
+        "const f := fn(value: $T) {\n    const E := kind(T);\n    const C := other(E);\n};",
+    ] {
+        let source = format!(
+            "scope main;\n\n{CALLED}{declared}\n\nconst main := fn() {{\n    let value: u8 = 1;\n    f(value);\n}};\n"
+        );
+        let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{declared}");
+    }
+    let source = format!("scope main;\n\n{CALLED}const E := 3;\nconst f := fn() {{\n    other(E);\n}};\n");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0017".to_owned(), 13)]), "{diagnostics:?}");
+}
