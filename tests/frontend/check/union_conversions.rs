@@ -282,6 +282,7 @@ fn an_overload_that_takes_its_argument_by_a_wrap_waits_for_the_parameter_choice(
 fn a_constants_value_wraps_into_the_type_it_declares() {
     for constant in [
         "const X: ?u32 = 3;",
+        "const X: ?s32 = -5;",
         "const X: ?String = \"a\";",
         "const X: ?b8 = true;",
         "const X: Result(String, union { a; }) = \"a\";",
