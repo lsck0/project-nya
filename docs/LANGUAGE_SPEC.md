@@ -4191,9 +4191,9 @@ requires T: Ordered
       generic `print`, never per instance to a concrete `print(u8)` when `T` is `u8`. Only the copies of an `unroll for`
       body and the arms of a compile time branch over `T` resolve per instance. A body whose parameters carry no shapes
       is checked per instance, `body_check(instance)`, and once at the definition for what needs no `T`: names, arity,
-      literal types. With shapes the definition check is the whole check, but for those copies and arms, and instances
-      only lay out. `type` grants copying, `size_of` and passing on, for every type but a `@link_sized` one, which has
-      no size, R-041.
+      literal types; parameters whose only shape tests stand under `not` or `or` carry none in this sense. With shapes
+      the definition check is the whole check, but for those copies and arms, and instances only lay out. `type` grants
+      copying, `size_of` and passing on, for every type but a `@link_sized` one, which has no size, R-041.
 - [ ] **R-085** A generic function is instantiated once per distinct layout, not per distinct type: instances whose
       compile time arguments differ only in phantom parameters, R-048, or in types of the same layout share one body,
       but only when they also agree in every attached function, operator and default the checked body resolved through

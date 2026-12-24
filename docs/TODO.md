@@ -191,7 +191,9 @@ nothing the grammar already colours.
 - Alternatives with a membership test, R-084, R-240: `requires (T: Numeric or T == b8)`. The parser reads no `T: Shape`
   inside parentheses, and without them it takes `Numeric or T == b8` as the shape, where R-240 has an error. The case is
   `Render.induced` in `std/html.nl`, `requires T: Numeric or T == b8 or T == char`, which needs the parentheses too.
-  Once it reads one, `not T: Shape` expands as any other `not`, R-268; until then the core forms keep it as written.
+  Once it reads one, `not T: Shape` expands as any other `not`, R-268; until then the core forms keep it as written. The
+  unit test `a_requires_clause_keeps_its_own_conjunction` of `crates/frontend/src/expand.rs` still expects `T: Numeric
+  or dead` to read as one shape and changes with the parser.
 - The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
   the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
   can read `std/` as documents once a session need not load `std/` anew.
