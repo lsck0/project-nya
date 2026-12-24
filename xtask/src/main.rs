@@ -517,7 +517,7 @@ fn bench_options(arguments: &[String]) -> Result<BenchOptions, Failures> {
 /// executable nor anything else its count depends on changed, and print how many they took. A row's `speedup_8` is
 /// gated by `cargo xtask ci full` on the reference machine alone, and never against `--budgets`, whose callers run
 /// beside other tests; elsewhere it prints `ci: skip`. A row whose input reaches `harness::not_supported` prints
-/// `ci: open bench` until that phase has passed, as a listed gate test does.
+/// `ci: open bench` until that phase has passed, as a listed gate test does, but fails once it has a budget.
 fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let options = bench_options(arguments)?;
     let budgets_path = options.budgets_path.as_deref().unwrap_or(BUDGETS_PATH);
@@ -650,7 +650,7 @@ impl<'a> BenchRun<'a> {
                     continue;
                 };
                 let runs = runs_by_file.entry(bench.file.clone()).or_insert_with(|| wall_runs(&bench.file));
-                if let Some(run) = self.row_run(name, &bench, runs) {
+                if let Some(run) = self.row_run(name, entry, &bench, runs) {
                     timed.push(TimedRow { table, name, entry, bench, run });
                 }
             }
@@ -663,6 +663,7 @@ impl<'a> BenchRun<'a> {
     fn row_run(
         &mut self,
         row: &str,
+        entry: &toml::Value,
         bench: &RowBench,
         runs: &Result<BTreeMap<String, WallRun>, String>,
     ) -> Option<TimedRun> {
@@ -675,7 +676,7 @@ impl<'a> BenchRun<'a> {
         };
         match runs.get(&bench.input) {
             Some(WallRun::Timed(run)) => return Some(*run),
-            Some(WallRun::NotSupported(phase)) => self.row_not_supported(row, phase),
+            Some(WallRun::NotSupported(phase)) => self.row_not_supported(row, entry, phase),
             None => {
                 let message = format!("its input {} is not timed by {}", bench.input, bench.wall_path());
                 self.failures.push("bench", row, message);
@@ -684,7 +685,12 @@ impl<'a> BenchRun<'a> {
         None
     }
 
-    fn row_not_supported(&mut self, row: &str, phase: &str) {
+    /// A row whose input reaches a form of `phase`: open while that phase has not passed and the row has never been
+    /// counted. One with a budget was counted before, so without a count its gate is gone.
+    fn row_not_supported(&mut self, row: &str, entry: &toml::Value, phase: &str) {
+        if budget_is_set(entry) {
+            return self.failures.push("bench", row, format!("gave no count, not supported yet: {phase}"));
+        }
         let is_open =
             phase_index(phase).is_some_and(|index| self.current_index.is_some_and(|current| index >= current));
         if is_open {
@@ -808,6 +814,12 @@ const INSTRUCTIONS_PER_BYTE_KEY: &str = "instructions_per_byte";
 struct RowBudget {
     key: &'static str,
     value: i64,
+}
+
+/// Whether the row has a budget to hold a count to: 0 stands for none until its first count.
+fn budget_is_set(entry: &toml::Value) -> bool {
+    let is_set = |key: &&str| entry.get(*key).and_then(toml::Value::as_integer).is_some_and(|budget| budget != 0);
+    [INSTRUCTIONS_KEY, INSTRUCTIONS_PER_BYTE_KEY].iter().any(is_set)
 }
 
 /// A row's one budget; a row without one as an integer is never gated, so it fails, and so does one with both.
@@ -1425,6 +1437,37 @@ mod tests {
                 "{broken:?}"
             );
         }
+    }
+
+    /// A row whose input reaches a form of a later phase is open only while it has never been counted.
+    #[test]
+    fn a_row_with_a_budget_that_gives_no_count_fails() {
+        let rows: toml::Table = "[total]\ninstructions = 5\n[rate]\ninstructions_per_byte = 6\n\
+                                 [uncounted]\ninstructions = 0\n"
+            .parse()
+            .expect("the rows parse");
+        let bench = RowBench::parse("compile_frontend::query").expect("a file and an input");
+        let runs = Ok(BTreeMap::from([("query".to_owned(), WallRun::NotSupported("P3".to_owned()))]));
+        let mut run = BenchRun {
+            check: true,
+            budgets_are_the_projects: true,
+            current_index: phase_index("P0"),
+            platform: Platform::simulated(Seed(0), Faults::NONE),
+            report: String::new(),
+            budgets_next: Vec::new(),
+            failures: Failures::default(),
+        };
+        for (row, entry) in &rows {
+            assert_eq!(run.row_run(row, entry, &bench, &runs), None, "{row}");
+        }
+        assert_eq!(run.report, "ci: open bench uncounted not supported yet: P3\n");
+        assert_eq!(
+            run.failures.lines,
+            [
+                "ci: FAIL bench rate gave no count, not supported yet: P3",
+                "ci: FAIL bench total gave no count, not supported yet: P3"
+            ]
+        );
     }
 
     #[test]

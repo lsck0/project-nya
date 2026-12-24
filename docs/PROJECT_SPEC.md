@@ -8984,3 +8984,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   bytes are a struct's, and its literal is the struct's row. `let mut` over a tuple with an untyped part states its
   type, as over an untyped value, and R-210 names it. A `let` whose pattern refuses a value is an error whose help is
   `let ... else`.
+- 2026-12-24, a bench row with a budget that gives no count, decided by the agent under the principles of COMPILER_SPEC,
+  Benchmarks and budgets, and of Development: `cargo xtask bench` prints `ci: FAIL bench <row> gave no count, not
+  supported yet: P<n>` for it. The entry of 2026-12-22 on the bench gate's edges had every row whose input reaches
+  `harness::not_supported` print `ci: open bench` until that phase has passed. A row that once was counted could so lose
+  its count, and with it its gate, and the step still passed: a change to the constants made the `query` row's input
+  reach a form of P3. Open is now only a row never counted, whose budget is 0. Rejected: failing every row without a
+  count (`hot_reload` waits for `nya watch`).
