@@ -208,7 +208,7 @@ fn run_time_names<'syntax>(view: &View<'syntax>) -> Vec<&'syntax str> {
     let Some(holder) = clause_holder(view) else { return Vec::new() };
     let named = |list: Option<NodeIndex>| {
         let items = list.map(|list| view.children(list)).unwrap_or_default();
-        let items = items.into_iter().map(|item| view.without_tags(item));
+        let items = items.into_iter().filter_map(|item| view.unmarked(item));
         // A `T: type` is known at compile time.
         let at_run_time = items.filter(|&item| view.slot(item, 1).is_none_or(|kind| view.text(kind) != "type"));
         let names = at_run_time.filter_map(|item| view.slot(item, 0));
