@@ -8870,7 +8870,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   a cycle's length is a depth of the thread's stack: the constants are ordered by the names their bodies hold, each
   after those it may read, and where those names lead around in a circle an evaluation that reads a constant without a
   value yet is suspended on the heap until that one ended, and a read of a suspended one is the cycle. Before any
-  evaluation the check finds the constants without a type that need each other's types, by the names of their values; a
+  evaluation the check finds the constants that need each other's types, by the names of their values and of their types,
+  a count behind a pointer among them, and by the counts that the types and the functions they name have in their own; a
   field a literal names, a local and a constant of a block of the value are none of those names. A compile time
   evaluation the checker itself asks for, as a named count will, still nests by the depth of its types. The interning
   walk is the one place that writes a NaN as the canonical one, beside the operators that make one, so bytes written

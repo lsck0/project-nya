@@ -1203,16 +1203,26 @@ fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<A
 
 /// The body of a constant whose value is no number, boolean, string or name, R-070. A constant without a type takes it
 /// from here, so one whose value needs its own type is on a cycle, R-198, which its `body_check` reports.
-#[salsa::tracked(returns(clone), cycle_result = constant_body_cyclic)]
 pub(crate) fn constant_body(db: &dyn salsa::Database, constant: Declaration) -> Arc<CheckedBody> {
-    let _span = harness::probe!("constant_body");
-    let body = check::constant_body_build(db, constant, Seen::NOTHING);
-    harness::counter!("check.constants", 1);
-    Arc::new(body)
+    answer_or_raise(constant_body_or_phase(db, constant))
 }
 
-fn constant_body_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _constant: Declaration) -> Arc<CheckedBody> {
-    Arc::new(CheckedBody::refused(Vec::new()))
+#[salsa::tracked(returns(clone), cycle_result = constant_body_cyclic)]
+fn constant_body_or_phase(db: &dyn salsa::Database, constant: Declaration) -> Result<Arc<CheckedBody>, &'static str> {
+    let _span = harness::probe!("constant_body");
+    cyclic_answer_or_phase(db, || {
+        let body = check::constant_body_build(db, constant, Seen::NOTHING);
+        harness::counter!("check.constants", 1);
+        Arc::new(body)
+    })
+}
+
+fn constant_body_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _constant: Declaration,
+) -> Result<Arc<CheckedBody>, &'static str> {
+    Ok(Arc::new(CheckedBody::refused(Vec::new())))
 }
 
 /// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a
@@ -1296,19 +1306,30 @@ pub(crate) fn evaluation(db: &dyn salsa::Database, invocation: Invocation) -> Ar
 /// value and is charged its bytes alone. A read of a constant nobody asked for yet asks from inside the evaluation, so
 /// `constants_failed` asks for the program's in an order that nests none; a cycle, which it never asks for, gives none
 /// a value wherever it is entered, R-198.
-#[salsa::tracked(returns(clone), cycle_result = constant_value_cyclic)]
 pub(crate) fn constant_value(db: &dyn salsa::Database, instance: Instance) -> Arc<Evaluation> {
-    let _span = harness::probe!("constant_value");
-    harness::counter!("interpret.constants", 1);
-    let functions = FunctionsForConstant { db };
-    let interpret::Progress::Ended(evaluation) = constant_run(db, &functions, instance, Limits::BUILD).advance() else {
-        panic!("each constant's query gives its value or that it has none");
-    };
-    Arc::new(evaluation)
+    answer_or_raise(constant_value_or_phase(db, instance))
 }
 
-fn constant_value_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Arc<Evaluation> {
-    Arc::new(constant_order::evaluation_cyclic())
+#[salsa::tracked(returns(clone), cycle_result = constant_value_cyclic)]
+fn constant_value_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<Arc<Evaluation>, &'static str> {
+    let _span = harness::probe!("constant_value");
+    cyclic_answer_or_phase(db, || {
+        harness::counter!("interpret.constants", 1);
+        let functions = FunctionsForConstant { db };
+        let progress = constant_run(db, &functions, instance, Limits::BUILD).advance();
+        let interpret::Progress::Ended(evaluation) = progress else {
+            panic!("each constant's query gives its value or that it has none");
+        };
+        Arc::new(evaluation)
+    })
+}
+
+fn constant_value_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _instance: Instance,
+) -> Result<Arc<Evaluation>, &'static str> {
+    Ok(Arc::new(constant_order::evaluation_cyclic()))
 }
 
 /// A constant's value as the read-only data a function that reads it lowers to, R-070; `None` for one without a value.
@@ -1336,18 +1357,25 @@ pub(crate) fn constant_run<'run>(
 }
 
 /// The program's constants without a value, once every constant was asked for.
-#[salsa::tracked(returns(clone))]
 pub(crate) fn constants_failed(db: &dyn salsa::Database) -> Arc<ConstantFailures> {
+    answer_or_raise(constants_failed_or_phase(db))
+}
+
+#[salsa::tracked(returns(clone))]
+fn constants_failed_or_phase(db: &dyn salsa::Database) -> Result<Arc<ConstantFailures>, &'static str> {
     let _span = harness::probe!("constants_failed");
-    Arc::new(constant_order::program_constants_evaluate(db))
+    answer_or_phase(db, || Arc::new(constant_order::program_constants_evaluate(db)))
 }
 
 /// `constants_failed` among the constants that stand in one file and those they reach, so that an edit asks nothing of
 /// a file its constants do not reach, R-016.
 #[salsa::tracked(returns(clone))]
-pub(crate) fn file_constants_failed(db: &dyn salsa::Database, file: SourceFile) -> Arc<ConstantFailures> {
+fn file_constants_failed_or_phase(
+    db: &dyn salsa::Database,
+    file: SourceFile,
+) -> Result<Arc<ConstantFailures>, &'static str> {
     let _span = harness::probe!("file_constants_failed");
-    Arc::new(constant_order::file_constants_evaluate(db, file))
+    answer_or_phase(db, || Arc::new(constant_order::file_constants_evaluate(db, file)))
 }
 
 /// The program's functions and constants, each through its query, for the evaluation of a constant.
@@ -2358,10 +2386,13 @@ impl Database {
     fn constant_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         // A constant of a generic function, or of an outlined file, is reached from any file of the program.
         let is_reached_from_outside = is_outlined(self, file) || self.has_generic_function(file);
-        let failures = self.asked(|database| match is_reached_from_outside {
-            true => constants_failed(database),
-            false => file_constants_failed(database, file),
+        let failures = self.answer_ask(|| {
+            self.asked(|database| match is_reached_from_outside {
+                true => constants_failed_or_phase(database),
+                false => file_constants_failed_or_phase(database, file),
+            })
         });
+        let Some(failures) = failures else { return Vec::new() };
         let is_own = |constant: Instance| constant.declaration(self).file(self) == file;
         let mut found = Vec::new();
         for failed in failures.failed.iter().filter(|failed| is_own(failed.constant)) {
