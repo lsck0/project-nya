@@ -67,6 +67,8 @@ impl ValueFormatter<'_> {
             LayoutKind::Pointer | LayoutKind::Function => self.pointer_format(written, address),
             LayoutKind::Struct { offsets } => self.struct_format(written, offsets, address),
             LayoutKind::Union { tag, payload_offset } => self.union_format(written, *tag, *payload_offset, address),
+            // Nothing says which member it holds.
+            LayoutKind::Overlaid => format!("{}.{{ ... }}", type_name(self.db, written)),
             LayoutKind::Storage => self.storage_format(written, address),
             LayoutKind::Empty | LayoutKind::Never | LayoutKind::Cyclic | LayoutKind::TooLarge => {
                 format!("{}.{{}}", type_name(self.db, written))

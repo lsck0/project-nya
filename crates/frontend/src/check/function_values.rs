@@ -98,6 +98,9 @@ impl BodyChecker<'_> {
         if candidates.iter().any(|candidate| candidate.signature.function().is_none()) {
             return self.error_expression();
         }
+        if candidates.iter().any(Candidate::is_variadic) {
+            return self.variadic_value_report(node);
+        }
         if let [only] = candidates.as_slice()
             && only.signature.parameters.is_empty()
             && let Some(function) = only.signature.function()
@@ -260,6 +263,14 @@ impl BodyChecker<'_> {
         Some(Instance::new(self.db, candidate.declaration, arguments))
     }
 
+    /// Reports a variadic C function where a value is wanted, R-057: no function type says that it takes more.
+    fn variadic_value_report(&mut self, node: NodeIndex) -> u32 {
+        let (name, span) = self.member_name(node);
+        let message = format!("`{name}` is a variadic C function, which is only called by its name");
+        self.error(Code::KindWrong, message, span, "used as a value");
+        self.error_expression()
+    }
+
     /// Reports a name of several functions, or of a generic one, where a value of another type is wanted.
     fn function_not_wanted_report(&mut self, node: NodeIndex, wanted: Type) -> u32 {
         // A value wraps itself into an optional, R-120.
@@ -320,10 +331,14 @@ impl BodyChecker<'_> {
         call: NodeIndex,
     ) -> u32 {
         let function_type = self.type_of(function_value);
-        let Some((parameters, result)) = function_type.as_function(self.db) else {
+        let called_type = function_type.as_c_function(self.db).unwrap_or(function_type);
+        let Some((parameters, result)) = called_type.as_function(self.db) else {
             return self.arguments_alone(arguments, false);
         };
         let parameters = parameters.to_vec(self.db);
+        if function_type != called_type && self.c_function_refused(&parameters, result, callee) {
+            return self.arguments_alone(arguments, false);
+        }
         let Some(checked) = self.value_call_arguments(function_type, &parameters, callee, arguments) else {
             return self.error_expression();
         };
@@ -437,6 +452,9 @@ impl BodyChecker<'_> {
         for candidate in self.candidates_of(functions.unwrap_or_default().into_iter()) {
             if candidate.is_compile_time() {
                 harness::not_supported("P5");
+            }
+            if candidate.is_variadic() {
+                continue;
             }
             let mut bound_with_it = bound.clone();
             if let Some(known) = self.named_candidate_bind(taken.wanted, &candidate, &mut bound_with_it) {

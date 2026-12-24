@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use super::c_interop::c_number;
 use super::function_values::is_adapter_instance;
 use super::generics::{Members, environment_parameter, instance_function, members_of};
 use super::signatures::{name_written, prelude_operator_read};
@@ -42,7 +43,8 @@ const _: () = assert!(size_of::<Shape>() == 8);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AggregateLayout {
     pub align: u32,
-    /// What a `meta.storage` repeats from its start, an index of `FunctionInput::parts`; `ELEMENT_NONE` for another.
+    /// What a `meta.storage` repeats from its start, an index of `FunctionInput::parts`; `ELEMENT_SHARED` for a C union
+    /// and `ELEMENT_NONE` for another.
     pub element: u32,
     pub parts: [u32; 2],
     pub size: u64,
@@ -51,16 +53,36 @@ const _: () = assert!(size_of::<AggregateLayout>() == 24);
 
 /// The element of an aggregate that is no storage.
 pub const ELEMENT_NONE: u32 = u32::MAX;
+/// That of a C union, R-227, whose parts, its members, share their bytes from its start.
+pub const ELEMENT_SHARED: u32 = u32::MAX - 1;
 
-/// A function a body names: its symbol, a range of `FunctionInput::text`, whether it is a C function, and the shape
+impl AggregateLayout {
+    pub fn is_c_union(&self) -> bool {
+        self.element == ELEMENT_SHARED
+    }
+}
+
+/// A function a body names: its symbol, a range of `FunctionInput::text`, how it is called, and the shape
 /// of its result.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CalleeInput {
     pub symbol: [u32; 2],
-    pub c: bool,
+    pub convention: Convention,
     pub result: Shape,
 }
-const _: () = assert!(size_of::<CalleeInput>() == 20);
+const _: () = assert!(size_of::<CalleeInput>() == 24);
+
+/// How a callee is called.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Convention {
+    Nya,
+    /// By the C calling convention, R-057.
+    C,
+    /// A variadic C function, whose own parameters take the first `parameters` arguments.
+    CVariadic {
+        parameters: u32,
+    },
+}
 
 /// What code turns an expression's value into the one its place wants, `CheckedBody::converted`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -474,6 +496,16 @@ fn symbols_name(db: Db<'_>, instance: Instance, input: &mut FunctionInput) {
     harness::log!(Level::Debug, "check.input", text = &input.symbol);
 }
 
+fn convention_of(function: &FunctionSignature) -> Convention {
+    match function.implementation {
+        Implementation::CImport { is_variadic: false, .. } => Convention::C,
+        Implementation::CImport { is_variadic: true, .. } => {
+            Convention::CVariadic { parameters: function.parameters.len() as u32 }
+        }
+        _ => Convention::Nya,
+    }
+}
+
 /// The input without its symbols, over `shapes`, whose layouts move to it.
 fn function_shape(
     db: Db<'_>,
@@ -507,7 +539,7 @@ fn function_shape(
         }
         callees.push(CalleeInput {
             symbol: [0; 2],
-            c: matches!(callee_function.implementation, Implementation::CImport { .. }),
+            convention: convention_of(&callee_function),
             result: shapes.shape(callee_function.result),
         });
     }
@@ -798,7 +830,10 @@ impl<'shapes> Shapes<'shapes> {
     fn aggregates_unknown(&self, written: Type) -> Vec<Type> {
         let is_unknown = |found: Type| {
             !self.known.contains_key(&found.index())
-                && matches!(type_layout(self.db, found).kind, LayoutKind::Struct { .. } | LayoutKind::Union { .. })
+                && matches!(
+                    type_layout(self.db, found).kind,
+                    LayoutKind::Struct { .. } | LayoutKind::Union { .. } | LayoutKind::Overlaid
+                )
         };
         if !is_unknown(written) {
             return Vec::new();
@@ -819,7 +854,7 @@ impl<'shapes> Shapes<'shapes> {
             return shape;
         }
         match *written.key(self.db) {
-            TypeKey::Pointer { .. } => {
+            TypeKey::Pointer { .. } | TypeKey::CFunction(_) => {
                 self.known.insert(written.index(), Shape::Pointer);
                 return Shape::Pointer;
             }
@@ -850,6 +885,10 @@ impl<'shapes> Shapes<'shapes> {
             LayoutKind::Lanes(lanes) => {
                 let columns = 0..u64::from(lanes.columns);
                 columns.map(|column| (column * u64::from(lanes.bytes()), Shape::Vector(lanes.column()))).collect()
+            }
+            LayoutKind::Overlaid => {
+                let Members::Overlaid(members) = members_of(self.db, written) else { return Shape::Void };
+                members.iter().map(|member| (0, self.shape_with_parts(member.field_type))).collect()
             }
             // Its elements are reached by `meta.element`, never as parts.
             LayoutKind::Storage => {
@@ -884,13 +923,13 @@ impl<'shapes> Shapes<'shapes> {
         if let Some(shape) = element_shape {
             self.parts.push((0, shape));
         }
+        let element = match layout.kind {
+            LayoutKind::Storage => end,
+            LayoutKind::Overlaid => ELEMENT_SHARED,
+            _ => ELEMENT_NONE,
+        };
         let index = self.aggregates.len() as u32;
-        self.aggregates.push(AggregateLayout {
-            align: layout.align,
-            element: if element_shape.is_some() { end } else { ELEMENT_NONE },
-            parts: [start, end],
-            size: layout.size,
-        });
+        self.aggregates.push(AggregateLayout { align: layout.align, element, parts: [start, end], size: layout.size });
         self.known.insert(written.index(), Shape::Aggregate(index));
         self.structs.push((written, index));
         Shape::Aggregate(index)
@@ -920,6 +959,10 @@ impl<'shapes> Shapes<'shapes> {
     }
 
     fn conversion(&mut self, from: Type, to: Type) -> Conversion {
+        // A `distinct` and its base are the same bytes, R-033.
+        if from.distinct_base(self.db) == Some(to) {
+            return Conversion::Same;
+        }
         match (to.as_scalar(), from.pointee(self.db)) {
             (Some(scalar), None) if from != to => Conversion::Widen(scalar),
             (_, Some((pointee, _))) if pointee == to => Conversion::Pointee(self.shape(pointee)),
@@ -949,8 +992,8 @@ pub(crate) fn c_imports_clashing(db: Db<'_>, instances: &[Instance]) -> Vec<(Dec
         .map(|callee| queries::declaration_index(callee.declaration(db)))
         .collect();
     let register = |written: &Type| {
-        let address = written.is_pointer(db) || written.is_optional_pointer(db) || written.as_function(db).is_some();
-        (address, written.as_scalar().map(|scalar| (scalar.is_float(), scalar.bits())))
+        let address = written.is_address(db) || written.is_optional_pointer(db) || written.as_function(db).is_some();
+        (address, c_number(db, *written).map(|scalar| (scalar.is_float(), scalar.bits())))
     };
     let mut first_of = BTreeMap::new();
     let mut clashing = Vec::new();

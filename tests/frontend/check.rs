@@ -13,6 +13,7 @@
 //! helpers the other parts share, `nya run`'s among them.
 
 mod allocations;
+mod c_interop;
 mod calls;
 mod captures;
 mod clauses;

@@ -267,7 +267,7 @@ impl BodyChecker<'_> {
                     Members::Variants(variants) => Matched::Union(variants.into()),
                     Members::Values(signature) => Matched::Enum(MatchedEnum::new(signature)),
                     Members::Error => Matched::Unknown,
-                    Members::Fields(_) | Members::None => Matched::Opaque,
+                    Members::Fields(_) | Members::Overlaid(_) | Members::None => Matched::Opaque,
                 },
             },
         };

@@ -20,6 +20,19 @@ pub const String := struct {
     count: u64;
 };
 
+/// C's `int`, R-304. The four C types here are as wide and signed as C has them on x86_64 Linux, the one target built.
+pub const c_int := distinct s32;
+/// C's `long`, R-304.
+pub const c_long := distinct s64;
+/// C's `unsigned long`, R-304.
+pub const c_ulong := distinct u64;
+/// C's `char`, R-304.
+pub const c_char := distinct s8;
+
+/// The address of a C function of a function type, `c_fn(fn(value: c_int) -> c_int)`, which only C calls or gives, R-201.
+/// One that may be null is optional, `?c_fn(...)`.
+@intrinsic("meta.c_fn") pub const c_fn: fn(F: type) -> type;
+
 /// The groups the operators join, tightest first, R-269. The syntax pass reads this literal as data, and nothing
 /// evaluates it.
 @lang(.precedence)

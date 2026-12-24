@@ -178,12 +178,17 @@ fn every_example_prints_its_expected_output() {
         listed_phase_read(example.gate_test);
     }
 
-    let mut run_elsewhere: Vec<&str> = [WAITING, OPENING_A_WINDOW].concat().iter().map(|example| example.name).collect();
+    let mut run_elsewhere: Vec<&str> =
+        [WAITING, OPENING_A_WINDOW].concat().iter().map(|example| example.name).collect();
     run_elsewhere.push(DRAWING_EXAMPLE);
     let is_run_elsewhere = |root: &PathBuf| run_elsewhere.contains(&example_name(root));
     let (skipped, roots): (Vec<PathBuf>, Vec<PathBuf>) = example_roots().into_iter().partition(is_run_elsewhere);
     assert!(!roots.is_empty(), "examples/ holds an example");
-    assert_eq!(skipped.len(), run_elsewhere.len(), "each example run elsewhere is in examples/, one row each: {skipped:?}");
+    assert_eq!(
+        skipped.len(),
+        run_elsewhere.len(),
+        "each example run elsewhere is in examples/, one row each: {skipped:?}"
+    );
     for root in roots {
         let expected_path = root.with_file_name(EXPECTED_FILE);
         let expected = RealFileSystem::new().read(&expected_path).expect("each example has its main.expected");

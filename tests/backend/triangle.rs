@@ -1,11 +1,12 @@
 //! `examples/triangle/main.nl`: its two shaders draw the triangle on a device without a window, and what it declares of
 //! SDL is what SDL's headers say. `tests/shipped/` builds and runs the program itself.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use frontend::check::{SignatureKind, Type};
-use frontend::database::{declaration_name, name_text};
+use frontend::check::{FieldSignature, SignatureKind, Type};
+use frontend::database::{Database, Declaration, declaration_name, name_text, supported};
 use frontend::lang::Scalar;
 use frontend::layout::LayoutKind;
 use frontend::loader::Loaded;
@@ -16,6 +17,9 @@ use crate::codegen_spirv::body::{draw_run, readers_take};
 use crate::lower::shader::{declaration_lower, program_load};
 
 const EXAMPLE_PATH: &str = "examples/triangle/main.nl";
+const HEADERS: &str = "#include <SDL3/SDL.h>\n#include <stddef.h>\n";
+/// How many declarations of SDL's binding name no enum in their signature.
+const DECLARATIONS_WITHOUT_ENUM: usize = 2624;
 const SDL_INCLUDE: &str = "vendor/sdl/include";
 
 fn example_load() -> Loaded {
@@ -100,12 +104,11 @@ fn assertions_write(program: &Loaded, name: &str, kind: &SignatureKind, written:
 
 #[test]
 fn the_triangle_declares_sdls_structs_and_constants_as_its_headers_do() {
-    let platform = Platform::real();
     let program = example_load();
     let database = &program.database;
     let mut files = database.files().iter().copied();
     let root = files.find(|&file| database.path(file).ends_with("main.nl")).expect("the program has its root file");
-    let mut assertions = "#include <SDL3/SDL.h>\n#include <stddef.h>\n".to_owned();
+    let mut assertions = String::new();
     for declaration in database.declarations(root) {
         let name = declaration_name(database, declaration);
         if name.starts_with("SDL_") {
@@ -116,8 +119,14 @@ fn the_triangle_declares_sdls_structs_and_constants_as_its_headers_do() {
     }
     let count = assertions.matches("_Static_assert").count();
     assert!(count > 100, "every constant, struct and field is asserted, not {count}:\n{assertions}");
-    let path = Path::new(BUILD_DIRECTORY).join("triangle_layout.c");
-    platform.files.write(&path, assertions.as_bytes()).expect("the C file writes");
+    clang_agrees("triangle_layout", &assertions);
+}
+
+/// Has clang check what `assertions` says of SDL's headers.
+fn clang_agrees(name: &str, assertions: &str) {
+    let platform = Platform::real();
+    let path = Path::new(BUILD_DIRECTORY).join(format!("{name}.c"));
+    platform.files.write(&path, format!("{HEADERS}{assertions}").as_bytes()).expect("the C file writes");
     let arguments = ["-std=c23", "-fsyntax-only", "-I", SDL_INCLUDE, path.to_str().expect("the path is UTF-8")];
     let command = ProcessCommand {
         program: PathBuf::from("clang"),
@@ -127,4 +136,116 @@ fn the_triangle_declares_sdls_structs_and_constants_as_its_headers_do() {
     };
     let checked = platform.processes.run(&command).expect("clang runs");
     assert_eq!(checked.code, Some(0), "{}", String::from_utf8_lossy(&checked.stderr));
+}
+
+/// The size, alignment and offsets the compiler gives the records of `lib/bindings/sdl.ni` are C's, R-058, R-227.
+#[test]
+fn the_records_of_sdls_binding_lie_as_clang_lays_them() {
+    let program = program_load("scope main;\n\nconst sdl := scope \"sdl\";\n\nconst main := fn() { };\n");
+    let database = &program.database;
+    let mut files = database.files().iter().copied();
+    let binding = files.find(|&file| database.path(file).ends_with("sdl.ni")).expect("the program imports it");
+    let mut waiting: Vec<&str> = Vec::new();
+    let mut records: Vec<CRecord> = Vec::new();
+    for declaration in database.declarations(binding) {
+        match supported(|| record_read(database, declaration)) {
+            Ok(record) => records.extend(record),
+            Err(_) => waiting.push(declaration_name(database, declaration)),
+        }
+    }
+    let mut assertions = String::new();
+    let named: Vec<&str> = records.iter().map(|record| record.name.as_str()).chain(waiting.iter().copied()).collect();
+    for record in records.iter().filter(|record| !is_anonymous(&record.name, &named)) {
+        record.assertions_write(&mut assertions);
+    }
+    let asserted = assertions.matches("sizeof(SDL_").count();
+    assert!(asserted >= 57, "the binding's records are asserted, not {asserted}");
+    clang_agrees("sdl_layout", &assertions);
+}
+
+/// Every declaration of SDL's binding checks without an error, but for those that name an enum, P6's: the constants, the
+/// types and the functions with every type that crosses to C, R-303.
+#[test]
+fn sdls_binding_checks_but_for_its_enums() {
+    let mut program = program_load("scope main;\n\nconst sdl := scope \"sdl\";\n\nconst main := fn() { };\n");
+    program.database.libraries_install(BTreeSet::from(["sdl".to_owned()]));
+    let database = &program.database;
+    let mut files = database.files().iter().copied();
+    let binding = files.find(|&file| database.path(file).ends_with("sdl.ni")).expect("the program imports it");
+    let mut waiting: Vec<&str> = Vec::new();
+    let mut checked = 0;
+    for declaration in database.declarations(binding) {
+        let name = declaration_name(database, declaration);
+        let Ok(signature) = supported(|| database.declaration_signature(declaration)) else {
+            waiting.push(name);
+            continue;
+        };
+        let messages: Vec<&str> = signature.diagnostics.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(messages, Vec::<&str>::new(), "{name}");
+        checked += 1;
+    }
+    assert!(checked >= DECLARATIONS_WITHOUT_ENUM, "only {checked} check, and these wait: {waiting:?}");
+}
+
+/// A field of a record, its name as C has it.
+struct CField {
+    name: String,
+    offset: u64,
+    size: u64,
+}
+
+/// A struct or a union of a binding as the compiler lays it out.
+struct CRecord {
+    name: String,
+    size: u64,
+    align: u32,
+    fields: Vec<CField>,
+}
+
+/// The record a declaration of a binding is, `None` for a type without fields and for what is no type.
+fn record_read(database: &Database, declaration: Declaration) -> Option<CRecord> {
+    let signature = database.declaration_signature(declaration);
+    let (SignatureKind::Struct(fields) | SignatureKind::CUnion(fields)) = &signature.kind else { return None };
+    if fields.is_empty() || fields.iter().any(|field| field.field_type.is_error()) {
+        return None;
+    }
+    let layout = database.type_layout(Type::named(database, declaration));
+    let offset_of = |index: usize| match &layout.kind {
+        LayoutKind::Struct { offsets } => offsets[index],
+        LayoutKind::Overlaid => 0,
+        other => panic!("a record has no layout: {other:?}"),
+    };
+    let field_read = |(index, field): (usize, &FieldSignature)| CField {
+        // A word of nya's got a `_` behind it, R-304.
+        name: name_text(database, field.name).trim_end_matches('_').to_owned(),
+        offset: offset_of(index),
+        size: database.type_layout(field.field_type).size,
+    };
+    Some(CRecord {
+        name: declaration_name(database, declaration).to_owned(),
+        size: layout.size,
+        align: layout.align,
+        fields: fields.iter().enumerate().map(field_read).collect(),
+    })
+}
+
+/// Whether the binder named a record after the one that holds it, since C gives it no name.
+fn is_anonymous(record: &str, named: &[&str]) -> bool {
+    named.iter().any(|holder| record.strip_prefix(holder).is_some_and(|rest| rest.starts_with('_')))
+}
+
+impl CRecord {
+    fn assertions_write(&self, assertions: &mut String) {
+        let Self { name, size, align, fields } = self;
+        writeln!(assertions, "_Static_assert(sizeof({name}) == {size} && _Alignof({name}) == {align}, \"{name}\");")
+            .expect("a string takes it");
+        for CField { name: field, offset, size } in fields {
+            writeln!(
+                assertions,
+                "_Static_assert(offsetof({name}, {field}) == {offset} && \
+                 sizeof((({name} *)0)->{field}) == {size}, \"{name}.{field}\");"
+            )
+            .expect("a string takes it");
+        }
+    }
 }

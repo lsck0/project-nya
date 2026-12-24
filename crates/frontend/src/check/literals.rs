@@ -339,9 +339,14 @@ impl BodyChecker<'_> {
             }
         }
         let fields = match members_of(self.db, written) {
+            Members::Fields(_) if self.is_layout_hidden(written) => {
+                let message = self.layout_hidden_text(written);
+                self.error(Code::FieldUnknown, message, self.view.span(node), "built here");
+                None
+            }
             Members::Fields(fields) => Some(fields),
             Members::Error => None,
-            Members::Variants(_) | Members::Values(_) | Members::None => {
+            Members::Variants(_) | Members::Overlaid(_) | Members::Values(_) | Members::None => {
                 let message = format!("expected `{}`, found a `.{{ ... }}` literal", self.name(written));
                 self.error(Code::TypeMismatch, message, self.view.span(node), "builds a struct");
                 None
@@ -586,7 +591,7 @@ impl BodyChecker<'_> {
                 index.map(|index| (index as u32, variants[index].payload))
             }
             Members::Error => None,
-            Members::Fields(_) | Members::Values(_) | Members::None => {
+            Members::Fields(_) | Members::Overlaid(_) | Members::Values(_) | Members::None => {
                 let message = format!("expected `{}`, found the variant `.{name}`", self.name(written));
                 self.error(Code::TypeMismatch, message, span, "a union's variant");
                 None
@@ -673,7 +678,11 @@ impl BodyChecker<'_> {
         span: Span,
     ) -> u32 {
         let takes = match primitive {
-            Primitive::Element | Primitive::StorageLiteral | Primitive::Trap | Primitive::TagFind => 2,
+            Primitive::Element
+            | Primitive::StorageLiteral
+            | Primitive::Trap
+            | Primitive::TagFind
+            | Primitive::CUnionRead => 2,
             Primitive::StorageBit => 2,
             Primitive::StorageBitSet => 3,
             Primitive::Require => {
@@ -694,7 +703,9 @@ impl BodyChecker<'_> {
             | Primitive::EnumValue
             | Primitive::Values => 1,
             // Types and what reads them are values of the interpreter.
-            Primitive::Storage | Primitive::Kind | Primitive::Handle => harness::not_supported("P5"),
+            Primitive::Storage | Primitive::CFunction | Primitive::Kind | Primitive::Handle => {
+                harness::not_supported("P5")
+            }
         };
         if arguments.len() != takes {
             let message = format!("this function takes {takes} arguments, given {}", arguments.len());
@@ -789,6 +800,7 @@ impl BodyChecker<'_> {
             (Primitive::TagFind, [target, tag]) => self.tag_find_call_check(*target, *tag),
             (Primitive::Embed, [path]) => self.embed_check(node, *path),
             (Primitive::Spirv, [entry]) => self.spirv_check(*entry),
+            (Primitive::CUnionRead, [written, value]) => self.c_union_read_check(*written, *value),
             (Primitive::Trap, [kind, message]) => self.trap_check(*kind, *message, node),
             _ => panic!("a primitive's arguments are counted above"),
         }

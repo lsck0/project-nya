@@ -447,7 +447,9 @@ fn held_parameters(db: Db<'_>, generic: Declaration) -> Vec<u32> {
             TypeKey::Parameter(index) => held.push(index),
             TypeKey::Storage { element, .. } => open.push(element),
             _ => match members_of(db, written) {
-                Members::Fields(fields) => open.extend(fields.iter().map(|field| field.field_type)),
+                Members::Fields(fields) | Members::Overlaid(fields) => {
+                    open.extend(fields.iter().map(|field| field.field_type))
+                }
                 Members::Variants(variants) => open.extend(variants.iter().filter_map(|variant| variant.payload)),
                 Members::Values(_) | Members::Error | Members::None => {}
             },

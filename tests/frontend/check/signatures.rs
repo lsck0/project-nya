@@ -109,11 +109,15 @@ fn c_import_takes_the_c_library_alone_and_no_body() {
 }
 
 #[test]
-fn a_c_import_of_an_aggregate_waits_for_the_c_classification() {
+fn a_c_import_takes_a_struct_of_cs_layout_alone() {
     let platform = platform_with_std(Seed(0));
     let source = b"scope main;\n\nconst Pair := struct {\n    left: u32;\n    right: u32;\n};\n\n@c_import(.{ library = \"c\" })\nconst take: fn(pair: Pair);\n";
-    let (code, errors) = check_error_text(&platform, source);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "R-303's classification is P3's");
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 9)], "C does not know where nya puts its fields");
+    let marked = [b"scope main;\n\n@c_layout", source.strip_prefix(b"scope main;\n").expect("it opens so")].concat();
+    let (_, code, diagnostics) = check_run(&platform, &marked);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
 }
 
 #[test]
@@ -304,7 +308,7 @@ fn a_shipped_library_is_imported_by_its_name() {
 fn what_a_later_phase_brings_is_named_with_it() {
     let platform = platform_with_std(Seed(0));
     for (declaration, phase) in [
-        ("@c_layout const Point := struct { x: u32; };", "P8"),
+        ("@c_export const next := fn() -> u32 { return 1; };", "P8"),
         ("@align(64) const Point := struct { x: u32; };", "P3"),
         ("const Point := struct { @align(64) x: u32; };", "P3"),
         ("@synchronizes const Flag := struct { word: u32; };", "P9"),

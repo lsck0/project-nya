@@ -6,8 +6,8 @@ use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
 use super::names::{Found, type_constant_seen};
 use super::operators::operators_find;
-use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type};
-use crate::database::name_text;
+use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
+use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::precedence::{FoldNode, FoldRef, Folded};
@@ -136,6 +136,7 @@ impl BodyChecker<'_> {
         }
         let message = match members_of(self.db, object_type) {
             Members::Error => return self.error_place(),
+            Members::Fields(_) if self.is_layout_hidden(object_type) => self.layout_hidden_text(object_type),
             Members::Fields(fields) => {
                 if let Some(place) = self.field_place(node, object, &fields) {
                     return place;
@@ -145,6 +146,10 @@ impl BodyChecker<'_> {
             _ if two_pointers => {
                 format!("`.` reads through one pointer, and `{}` has two", self.name(written))
             }
+            Members::Overlaid(_) => format!(
+                "the members of `{}` share their bytes, and `meta.c_union_read(T, value)` reads one by its type",
+                self.name(object_type)
+            ),
             Members::Variants(_) | Members::Values(_) | Members::None => {
                 format!("`{}` has no fields", self.name(object_type))
             }
@@ -184,6 +189,22 @@ impl BodyChecker<'_> {
         written.pointee(self.db).map_or(written, |(pointee, _)| pointee)
     }
 
+    /// Whether a struct is `@opaque` and the body stands outside its scope and those nested in it, R-133.
+    pub(super) fn is_layout_hidden(&self, written: Type) -> bool {
+        let Some((declaration, _)) = written.as_declared(self.db) else { return false };
+        if !queries::declaration_signature(self.db, declaration).is_opaque {
+            return false;
+        }
+        let own = scope_path(self.db, self.scope.file);
+        let declaring = scope_path(self.db, declaration.file(self.db));
+        let nested = own.strip_prefix(&declaring);
+        !nested.is_some_and(|below| below.is_empty() || below.starts_with('.'))
+    }
+
+    pub(super) fn layout_hidden_text(&self, written: Type) -> String {
+        format!("`{}` is `@opaque`, so no other scope sees its fields", self.name(written))
+    }
+
     /// The field that a member names of the struct a place holds or points to, `None` when it has none.
     fn field_place(&mut self, member: NodeIndex, object: u32, fields: &[FieldSignature]) -> Option<u32> {
         let (name, span) = self.member_name(member);
@@ -198,7 +219,11 @@ impl BodyChecker<'_> {
     /// The value of the field that a member names of what a place holds or points to, for a call through it, R-263: a
     /// type has no field and attached function of one name, R-185.
     pub(super) fn field_value(&mut self, member: NodeIndex, object: u32) -> Option<u32> {
-        let Members::Fields(fields) = members_of(self.db, self.member_base(object)) else { return None };
+        let base = self.member_base(object);
+        let Members::Fields(fields) = members_of(self.db, base) else { return None };
+        if self.is_layout_hidden(base) {
+            return None;
+        }
         let field = self.field_place(member, object, &fields)?;
         Some(self.place_value(field))
     }
@@ -548,6 +573,11 @@ impl BodyChecker<'_> {
             let span = self.view.token_span(operator);
             self.seen_at(operator).uses(span, Target::Declaration(declaration));
             return self.operator_call(declaration, &[checked], span, self.view.start(operator));
+        }
+        if let Some(base) = written.distinct_base(self.db)
+            && let Some(declaration) = operators_find(self.db, &name, base, base).0.only()
+        {
+            return self.inherited_operator_call(declaration, vec![checked], written, operator);
         }
         // The other prefix operators of R-116 and a type's own are P2's.
         self.value_waits("P2")

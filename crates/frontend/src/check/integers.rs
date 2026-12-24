@@ -6,8 +6,8 @@ use super::folding::NotFolded;
 use super::names::Found;
 use super::operators::operators_find;
 use super::shifts::is_shift;
-use super::{BodyChecker, Expression, SignatureKind, Type, View, prelude_broken};
-use crate::database as queries;
+use super::{BodyChecker, Expression, Place, SignatureKind, Type, View, prelude_broken};
+use crate::database::{self as queries, Declaration};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{EXPONENT_MAX, FoldValue, Form, INTEGER_BITS_MAX, Number, NumberFault};
 use crate::lang::{self, Integer, Scalar, StringProblem};
@@ -372,7 +372,7 @@ impl<'checker> BodyChecker<'checker> {
         if let Some(bits) = target.as_scalar().and_then(|scalar| lang::integer_as_float(scalar, value)) {
             return self.literal_push(u128::from(bits), target);
         }
-        match target.as_scalar().filter(|scalar| scalar.is_integer()) {
+        match target.as_number(self.db).filter(|scalar| scalar.is_integer()) {
             Some(scalar) => match lang::integer_literal(scalar, value) {
                 Ok(bits) => self.literal_push(bits, target),
                 Err(_) => self.number_into(&value.to_string(), at, expected),
@@ -394,7 +394,7 @@ impl<'checker> BodyChecker<'checker> {
 
     /// An integer in the range of the integer type `target`.
     pub(super) fn integer_push(&mut self, value: Integer, target: Type) -> u32 {
-        match target.as_scalar().map(|scalar| lang::integer_literal(scalar, value)) {
+        match target.as_number(self.db).map(|scalar| lang::integer_literal(scalar, value)) {
             Some(Ok(bits)) => self.literal_push(bits, target),
             _ => panic!("`{value}` left the range of the type it was read in"),
         }
@@ -404,7 +404,8 @@ impl<'checker> BodyChecker<'checker> {
     pub(super) fn literal_push(&mut self, bits: u128, target: Type) -> u32 {
         self.body.integers.push(bits);
         let index = (self.body.integers.len() - 1) as u32;
-        let expression = if target.is_float() { Expression::Float(index) } else { Expression::Integer(index) };
+        let is_float = target.as_number(self.db).is_some_and(Scalar::is_float);
+        let expression = if is_float { Expression::Float(index) } else { Expression::Integer(index) };
         self.push(expression, target)
     }
 
@@ -425,7 +426,7 @@ impl<'checker> BodyChecker<'checker> {
     pub(super) fn literal_fits(&self, at: impl Into<FoldRef>, parameter: Type) -> bool {
         let at = at.into();
         let is = |kind: NodeKind| matches!(at.get(), Folded::Syntax(node) if self.view.kind(node) == kind);
-        if parameter.is_float() && !is(NodeKind::String) && !is(NodeKind::Paren) {
+        if parameter.as_number(self.db).is_some_and(Scalar::is_float) && !is(NodeKind::String) && !is(NodeKind::Paren) {
             harness::not_supported("P3");
         }
         if let Folded::Syntax(node) = at.get() {
@@ -441,7 +442,7 @@ impl<'checker> BodyChecker<'checker> {
                 _ => {}
             }
         }
-        let Some(scalar) = parameter.as_scalar().filter(|scalar| scalar.is_integer()) else { return false };
+        let Some(scalar) = parameter.as_number(self.db).filter(|scalar| scalar.is_integer()) else { return false };
         if let Some(value) = self.integer_written(at) {
             return lang::integer_literal(scalar, value).is_ok();
         }
@@ -474,6 +475,9 @@ impl<'checker> BodyChecker<'checker> {
         let source = self.type_of(checked);
         if target.is_error() || source.is_error() {
             return self.error_expression();
+        }
+        if target.distinct_base(self.db) == Some(source) || source.distinct_base(self.db) == Some(target) {
+            return self.distinct_convert(node, checked, target);
         }
         let (mut found, lost) = operators_find(self.db, "", target, source);
         if found.count == 0
@@ -524,6 +528,47 @@ impl<'checker> BodyChecker<'checker> {
                 self.error_expression()
             }
         }
+    }
+
+    /// A value between a distinct type and its base, R-044, whose bytes are the same. Into the distinct type it converts
+    /// only in the module that declares it.
+    fn distinct_convert(&mut self, node: NodeIndex, value: u32, target: Type) -> u32 {
+        let declaring = target.as_named(self.db).map(|declaration| declaration.file(self.db));
+        if declaring.is_some_and(|file| file != self.scope.file) {
+            let message = format!(
+                "a run time value converts into `{}` only in the module that declares it, which gives a function for it",
+                self.name(target)
+            );
+            self.error(Code::ConversionInvalid, message, self.view.token_span(node), "converted here");
+            return self.error_expression();
+        }
+        self.same_bytes_push(value, target)
+    }
+
+    /// `value` as a value of `target`, a distinct type for its base or the other way, whose bytes are the same, R-033.
+    pub(super) fn same_bytes_push(&mut self, value: u32, target: Type) -> u32 {
+        self.body.converted[value as usize] = target;
+        let place = self.place_push(Place::Value(value), target);
+        self.push(Expression::Read(place), target)
+    }
+
+    /// A call of the operator that a distinct type inherits from its base, R-033: its operands stand as the base, and
+    /// a result of the base's type is one of the distinct type.
+    pub(super) fn inherited_operator_call(
+        &mut self,
+        declaration: Declaration,
+        operands: Vec<u32>,
+        distinct: Type,
+        operator: NodeIndex,
+    ) -> u32 {
+        let base = distinct.distinct_base(self.db);
+        for &operand in &operands {
+            self.body.converted[operand as usize] = base.unwrap_or(distinct);
+        }
+        self.seen_at(operator).uses(self.view.token_span(operator), Target::Declaration(declaration));
+        let result =
+            self.operator_call(declaration, operands, self.view.token_span(operator), self.view.start(operator));
+        if Some(self.type_of(result)) == base { self.same_bytes_push(result, distinct) } else { result }
     }
 
     /// An operator chain, R-269, by the tree the precedence stage folded it into. One that did not fold has its error
@@ -841,6 +886,9 @@ impl<'checker> BodyChecker<'checker> {
             return self.error_expression();
         }
         if is_shift(symbol) {
+            if left_type.distinct_base(self.db).or(right_type.distinct_base(self.db)).is_some() {
+                harness::not_supported("P2");
+            }
             return self.shift_check([left, right], symbol, operator);
         }
         if let Some(checked) = self.lanes_operator(symbol, [left, right], operator) {
@@ -852,6 +900,11 @@ impl<'checker> BodyChecker<'checker> {
             && let Some(checked) = self.enum_comparison_check(symbol, [left, right], self.view.start(operator))
         {
             return checked;
+        }
+        if let Some(base) = left_type.distinct_base(self.db).filter(|_| found.count == 0 && left_type == right_type)
+            && let Some(declaration) = operators_find(self.db, symbol, base, base).0.only()
+        {
+            return self.inherited_operator_call(declaration, vec![left, right], left_type, operator);
         }
         let reads = match found.count {
             0 if !lost => self.operands_read(symbol, left_type, right_type),
@@ -984,7 +1037,7 @@ impl<'checker> BodyChecker<'checker> {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
                 let read = lanes_type.or(read);
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
-                let is_number = |read: &Type| read.as_scalar().is_some_and(|scalar| scalar != Scalar::B8);
+                let is_number = |read: &Type| read.as_number(self.db).is_some_and(|scalar| scalar != Scalar::B8);
                 let into = read.filter(|read| read.is_error() || is_number(read));
                 match operand {
                     Operand::Negated { operator, number } => self.negated_check(operator, number, into),

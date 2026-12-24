@@ -1388,6 +1388,11 @@ impl Compiler<'_> {
                     self.deliver(shape, window, destination);
                 }
             }
+            // A `c_fn` is the address of a C function, R-201, which C alone gives, so no evaluation holds one to call.
+            Expression::CallValue { callee, .. } if self.input.shapes[callee as usize] == Shape::Pointer => {
+                self.drop_value(callee);
+                self.trap(TrapKind::Unreachable);
+            }
             Expression::CallValue { callee, arguments } => {
                 let arguments = self.body.list(arguments);
                 let FunctionWords { code, environment } = self.function_words(callee);

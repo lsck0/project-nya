@@ -969,7 +969,9 @@ fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> 
                 if walked.insert(written.index()) =>
             {
                 match members_of(db, written) {
-                    Members::Fields(fields) => stack.extend(fields.iter().map(|field| field.field_type)),
+                    Members::Fields(fields) | Members::Overlaid(fields) => {
+                        stack.extend(fields.iter().map(|field| field.field_type))
+                    }
                     Members::Variants(variants) => {
                         stack.extend(variants.iter().filter_map(|variant| variant.payload));
                     }

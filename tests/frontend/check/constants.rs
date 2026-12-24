@@ -495,14 +495,17 @@ fn a_constant_waits_for_the_operators_of_its_type() {
 /// A type is no value of the interpreter yet, R-074, so a constant that is one, or that is computed from a compile time
 /// parameter, waits and is not refused; a type where a number goes stays an error.
 #[test]
-fn a_constant_that_is_a_type_waits_for_its_phase() {
+fn a_constant_that_is_a_type_names_it_or_waits_for_its_phase() {
     let platform = platform_with_std(Seed(0));
+    for rest in
+        ["const BYTES := *u8;", "const MAYBE := ?*mut Point;", "const ROWS := u64[4][4];", "const WORDS := Slice(*u8);"]
+    {
+        let (code, diagnostics) = rest_run(rest);
+        assert_eq!((code, codes_and_lines(&diagnostics)), (0, vec![]), "{rest}");
+    }
     for (rest, phase) in [
-        ("const BYTES := *u8;", "P3"),
-        ("const MAYBE := ?*mut Point;", "P3"),
-        ("const ROWS := u64[4][4];", "P3"),
-        ("const WORDS := Slice(*u8);", "P3"),
-        ("const Box := struct(K: type) {\n    held: K;\n};\nconst Box.Item := *K;\nconst Box.Part := K;", "P3"),
+        // A type of the parameters around it is another in each instance.
+        ("const Box := struct(K: type) {\n    held: K;\n};\nconst Box.Item := *K;\nconst Box.Part := K;", "P5"),
         // It also waits for the instance of the function around it, R-210.
         (
             "const f := fn(value: $T) -> u64 {\n    const SIZE := size(T);\n    return SIZE;\n};\n\

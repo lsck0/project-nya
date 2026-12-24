@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use super::generics::{Members, members_of};
-use super::{BodyChecker, Db, Expression, Type, TypeKey};
+use super::{BodyChecker, Db, Expression, Type, TypeKey, type_name};
 use crate::database as queries;
 use crate::diagnostic::Code;
 use crate::lang::{Lanes, Scalar};
@@ -12,7 +12,7 @@ use crate::layout::{LayoutKind, type_layout};
 use crate::syntax::NodeIndex;
 
 /// Why a type is refused.
-struct Refusal {
+pub(super) struct Refusal {
     /// The type in it that is the cause, or the type itself.
     cause: Type,
     /// What is wrong with that one.
@@ -20,8 +20,17 @@ struct Refusal {
 }
 
 impl Refusal {
-    fn new(cause: Type, reason: impl Into<Cow<'static, str>>) -> Self {
+    pub(super) fn new(cause: Type, reason: impl Into<Cow<'static, str>>) -> Self {
         Self { cause, reason: reason.into() }
+    }
+
+    /// The error that `written` `lacks` something, over the type in it that is the cause.
+    pub(super) fn message(&self, db: Db<'_>, written: Type, lacks: &str) -> String {
+        let (written_name, reason) = (type_name(db, written), &self.reason);
+        if written == self.cause {
+            return format!("`{written_name}` {lacks}: it {reason}");
+        }
+        format!("`{written_name}` {lacks}: `{}` in it {reason}", type_name(db, self.cause))
     }
 }
 
@@ -37,11 +46,15 @@ fn zero_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
         return Some(Refusal::new(written, "is a shape, which has no values"));
     }
     match *written.key(db) {
-        TypeKey::Pointer { .. } | TypeKey::Function { .. } => Some(Refusal::new(written, "is never null")),
+        TypeKey::Pointer { .. } | TypeKey::Function { .. } | TypeKey::CFunction(_) => {
+            Some(Refusal::new(written, "is never null"))
+        }
         TypeKey::Storage { element, .. } => zero_refusal(db, element),
         TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_) => {
             match members_of(db, written) {
                 Members::Fields(fields) => fields.iter().find_map(|field| zero_refusal(db, field.field_type)),
+                // Any member may be the one that is read.
+                Members::Overlaid(members) => members.iter().find_map(|member| zero_refusal(db, member.field_type)),
                 Members::Variants(_) if written.is_optional_pointer(db) => None,
                 Members::Variants(_) => {
                     Some(Refusal::new(written, "is a union, whose absence or variant is always written"))
@@ -63,7 +76,9 @@ fn plain_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
         TypeKey::Scalar(scalar) | TypeKey::Lanes(Lanes { lane: scalar, .. }) if scalar.is_boolean() => {
             Some(Refusal::new(written, "takes only the patterns of `false` and `true`"))
         }
-        TypeKey::Pointer { .. } | TypeKey::Function { .. } => Some(Refusal::new(written, "holds an address")),
+        TypeKey::Pointer { .. } | TypeKey::Function { .. } | TypeKey::CFunction(_) => {
+            Some(Refusal::new(written, "holds an address"))
+        }
         TypeKey::Storage { element, .. } => plain_refusal(db, element),
         TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_) => {
             match members_of(db, written) {
@@ -82,6 +97,9 @@ fn plain_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
                 // An open enum takes every pattern of its integer.
                 Members::Values(signature) => (!signature.open)
                     .then(|| Refusal::new(written, "is a closed enum, which takes only the integers of its values")),
+                Members::Overlaid(_) => {
+                    Some(Refusal::new(written, "is a `@c_union`, which does not say which member it holds"))
+                }
                 Members::Error | Members::None => None,
             }
         }
@@ -92,13 +110,7 @@ fn plain_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
 impl BodyChecker<'_> {
     /// The error of a type that a primitive refuses, at `node`.
     fn refuse(&mut self, node: NodeIndex, written: Type, lacks: &str, refusal: Refusal) -> u32 {
-        let Refusal { cause, reason } = refusal;
-        let (written_name, cause_name) = (self.name(written), self.name(cause));
-        let message = if written == cause {
-            format!("`{written_name}` {lacks}: it {reason}")
-        } else {
-            format!("`{written_name}` {lacks}: `{cause_name}` in it {reason}")
-        };
+        let message = refusal.message(self.db, written, lacks);
         self.error(Code::TypeMismatch, message, self.view.span(node), "this type");
         self.error_expression()
     }

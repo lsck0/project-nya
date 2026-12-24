@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use frontend::check::{Conversion, Expression, FunctionInput, Shape, Statement};
+use frontend::check::{Convention, Conversion, Expression, FunctionInput, Shape, Statement};
 use frontend::layout::{FUNCTION_BYTES, FUNCTION_CODE_OFFSET};
 
 use super::{InlinedCall, Lowerer, Storage, layouts_find};
@@ -33,21 +33,22 @@ impl<'input> Lowerer<'input, '_> {
         let callee = input.callees[callee as usize];
         let result = self.ir_type(callee.result);
         let callee_symbol = input.callee_symbol(&callee).as_bytes();
-        Some(if callee.c {
-            let symbol = self.table.add(SymbolKind::CFunction, callee_symbol);
-            let address = self.builder.address(symbol);
-            self.builder.call_c(address, result, &values)
-        } else {
+        if callee.convention == Convention::Nya {
             let symbol = self.table.add(SymbolKind::Function, callee_symbol);
-            self.builder.call(symbol, result, &values)
+            return Some(self.builder.call(symbol, result, &values));
+        }
+        let symbol = self.table.add(SymbolKind::CFunction, callee_symbol);
+        let address = self.builder.address(symbol);
+        Some(match callee.convention {
+            Convention::CVariadic { parameters } => self.builder.call_c_variadic(address, result, parameters, &values),
+            _ => self.builder.call_c(address, result, &values),
         })
     }
 
     /// Lowers the callee's body here, its parameters the call's arguments and its sites the call's, R-121.
     fn call_inlined(&mut self, callee: &'input FunctionInput, arguments: &[Value], site: u32) -> Option<Value> {
         let builder = &mut *self.builder;
-        let layouts =
-            layouts_find(callee, self.layouts_known, |(size, align, parts)| builder.layout_add(*size, *align, parts));
+        let layouts = layouts_find(callee, self.layouts_known, |layout| layout.add_to(builder));
         let call = InlinedCall { site, returned: None, join: None, cleanup_scope: self.cleanup_innermost() };
         let mut lowerer = Lowerer {
             input: callee,
@@ -90,8 +91,14 @@ impl<'input> Lowerer<'input, '_> {
         self.join_close(join)
     }
 
-    /// A call through a function value, whose code and environment are read before the arguments are evaluated, R-326.
+    /// A call through a function value, whose code and environment are read before the arguments are evaluated, R-326,
+    /// or through a `c_fn`, the address of a C function, R-201.
     pub(super) fn call_value(&mut self, result: Shape, callee: u32, arguments: [u32; 2]) -> Option<Value> {
+        if self.wanted_shape(callee) == Shape::Pointer {
+            let address = self.expression(callee)?;
+            let values = self.list(arguments)?;
+            return Some(self.builder.call_c(address, self.ir_type(result), &values));
+        }
         let FunctionWords { code, environment } = self.function_words(callee)?;
         let mut values = self.list(arguments)?;
         values.retain(|&value| value != Value::NONE);

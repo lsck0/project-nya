@@ -145,6 +145,8 @@ pub(crate) enum Members {
     Variants(Vec<VariantSignature>),
     /// An enum's named values, R-037.
     Values(EnumSignature),
+    /// The members of a C union, which all lie at its start, R-227.
+    Overlaid(Vec<FieldSignature>),
     /// A declaration in error.
     Error,
     /// A type without members: a scalar, a pointer, a storage.
@@ -196,13 +198,16 @@ pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
         _ => return Members::None,
     };
     let arguments = &arguments.to_vec(db);
+    let substituted = |fields: &[FieldSignature]| -> Vec<FieldSignature> {
+        let substituted = |field: &FieldSignature| FieldSignature {
+            field_type: field.field_type.substitute(db, arguments),
+            ..*field
+        };
+        fields.iter().map(substituted).collect()
+    };
     match &queries::declaration_signature(db, declaration).kind {
-        SignatureKind::Struct(fields) => Members::Fields(
-            fields
-                .iter()
-                .map(|field| FieldSignature { field_type: field.field_type.substitute(db, arguments), ..*field })
-                .collect(),
-        ),
+        SignatureKind::Struct(fields) => Members::Fields(substituted(fields)),
+        SignatureKind::CUnion(members) => Members::Overlaid(substituted(members)),
         SignatureKind::Union(variants) => Members::Variants(
             variants
                 .iter()
@@ -213,6 +218,7 @@ pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
                 .collect(),
         ),
         SignatureKind::Enum(signature) => Members::Values(signature.clone()),
+        SignatureKind::Distinct(_) => Members::None,
         _ => Members::Error,
     }
 }

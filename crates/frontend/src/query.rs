@@ -413,7 +413,13 @@ fn name_type(database: &Database, name: &Name) -> NameType {
         {
             NameType::Known { written, overload: None }
         }
-        SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Enum(_) if name.declares => {
+        SignatureKind::Struct(_)
+        | SignatureKind::Union(_)
+        | SignatureKind::Enum(_)
+        | SignatureKind::CUnion(_)
+        | SignatureKind::Distinct(_)
+            if name.declares =>
+        {
             NameType::Known { written: Type::named(database, named), overload: None }
         }
         _ => NameType::Recorded { overload: None },
@@ -747,7 +753,7 @@ pub fn symbol_find(database: &Database, symbol: &str) -> Vec<Target> {
                 }
             };
             if let Some((_, name)) = field.filter(|(owner, _)| own == *owner)
-                && let SignatureKind::Struct(fields) = &signature.kind
+                && let SignatureKind::Struct(fields) | SignatureKind::CUnion(fields) = &signature.kind
                 && let Some(index) = fields.iter().position(|field| name_text(database, field.name) == name)
             {
                 found.push(Target::Field { owner: declaration, index: index as u32 });
@@ -785,7 +791,7 @@ pub fn target_symbol(database: &Database, target: Target) -> Option<String> {
 pub fn target_name(database: &Database, target: Target) -> String {
     match target {
         Target::Field { owner, index } => match &database.declaration_signature(owner).kind {
-            SignatureKind::Struct(fields) => {
+            SignatureKind::Struct(fields) | SignatureKind::CUnion(fields) => {
                 fields.get(index as usize).map_or(String::new(), |field| name_text(database, field.name).to_owned())
             }
             _ => String::new(),

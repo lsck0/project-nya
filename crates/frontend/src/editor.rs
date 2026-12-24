@@ -82,7 +82,11 @@ fn describe_declaration(database: &Database, declaration: Declaration, location:
         SignatureKind::Integer { value, .. } => facts.push(format!("value {value}")),
         SignatureKind::Float { literal, .. } => facts.push(format!("value {}", name_text(database, *literal))),
         // A generic type has no size: its instances have.
-        SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Enum(_)
+        SignatureKind::Struct(_)
+        | SignatureKind::Union(_)
+        | SignatureKind::Enum(_)
+        | SignatureKind::CUnion(_)
+        | SignatureKind::Distinct(_)
             if signature.parameters.is_empty() =>
         {
             let layout = database.type_layout(Type::named(database, declaration));

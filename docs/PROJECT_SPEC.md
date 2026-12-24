@@ -162,7 +162,8 @@ crates/
     loader.rs               reading files, the import graph, fetching git imports, R-021, R-024, R-286, R-291
     checkout.rs             [P5] writing a fetched tree, `.gitmodules` and the gitlink, refusing unsafe paths, R-292
     syntax.rs               tokens and the flat lossless tree, R-004, R-007
-    outline.rs              the declarations of a file of `lib/std/` by name, kind and place, without a tree
+    outline.rs              the declarations of a file of `lib/std/` or a binding by name, kind and place, without a
+                            tree
     precedence.rs           the group table read from literals, the fold of flat chains, shape families, R-269, R-270
     expand.rs               templates and macro expansion, hygiene, origins, interned expansions, R-268, R-271 to R-274
     summary.rs              a file's declarations and signatures, and a declaration's own copy of its syntax
@@ -192,6 +193,8 @@ crates/
     check/tuples.rs         tuples, R-213: the literal, `let` patterns and conversions part by part, R-279
     check/embed.rs          `file.embed`: the bytes the loader read as a slice, and what is refused, R-105
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
+    check/c_interop.rs      what crosses to C: the marks of its types, the types a signature takes, a `c_fn`, a C union's
+                            members and a variadic call's arguments, R-057, R-058, R-201, R-227, R-303
     check/vectors.rs        vectors and matrices: their literals, lanes, swizzles and operators, R-045
     check/shaders.rs        `@shader` entries, the `@gpu` marks and what the code an entry reaches may hold, R-091;
                             `gpu.spirv`, R-093
@@ -361,6 +364,8 @@ vendor/                     the headers, stubs and libraries nya ships to every 
   ufbx/ lua/ luajit/ monocypher/ lz4/   [P8] and these
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
+  backend/triangle.rs       the shaders of examples/triangle drawn on lavapipe, and its SDL declarations and those of
+                            SDL's binding against the headers, by clang
   backend/ir/rows.rs        every row that computes a value, run natively and compared with the exact result
   backend/ir/stream.rs      the bytes the IR hash reads, decoded back into their one function, and the dump's text
   backend/lower/constants.rs  constants in read-only data and what they point into, natively, R-070, R-113
@@ -403,6 +408,7 @@ tests/
   shipped/                  programs over the shipped C libraries, <name>.nl and what it prints, <name>.expected, built
                             and run through NYA_BIN, one per shipped library and target, R-403, R-404, and the
                             examples that open a window, the full tier
+    window/                 one over SDL's binding that opens a window on the offscreen driver, main.nl, main.expected
   simulation/               seeded whole-compiler scenarios: edits racing builds, cancelled requests, faults
     main.rs eio.rs          the target with each stage's schedule test, and failing reads, R-380
     session.rs              simulated editor sessions against a fresh database and `nya check`, R-081, R-381
@@ -10212,3 +10218,24 @@ Requirement ids point to where the rule lives now.
   so the object of a member read, nearly always a local, no longer costs a lookup among the file's and the prelude's
   names. No frozen hash changes. Rejected: the attached function where the prelude's type has one and the local's member
   otherwise (what `Range.walk` means would change with each function the prelude gains).
+
+- 2026-12-24, what a binding declares of C is checked and laid out, and a program pays for what it names of one,
+  decided by the agent, under the principles of R-057, R-304 and of the outline of `std/`. A file of `bindings/` is read
+  by its outline, so the thousands of functions of SDL that a program does not call are neither parsed nor checked.
+  `@c_layout` and `@c_union` give the layout clang gives, which a test compares over SDL's binding. A `@c_union` is read
+  by `meta.c_union_read(T, value)` alone, where `T` is the type of one of its members: another type is an error, since
+  nothing in C says that such bytes are one. Its zero is all zero bytes, where each member has a zero. `distinct T`,
+  R-033, stands for a number type `T` alone until P2: the operators of the base are inherited, its other functions, a
+  `pub distinct`, parameters and clauses wait. `c_int`, `c_long`, `c_ulong` and `c_char` are such types with the widths
+  of x86_64 Linux, the one target built; another target brings its own widths with its phase. Rejected: `c_int` as
+  another name of `s32`, which would let a `c_long` of Linux pass where Windows has another width.
+- 2026-12-24, which types cross to C by value, and how a C function pointer is held and called, decided by the agent,
+  under the principles of R-303, R-201 and R-057, that nya passes to C what C has and as clang passes it. An enum
+  crosses as its integer; a closed one that comes from C by value waits for the check of R-329, P3. R-303 names the
+  types now; another is an error, `N0013`, at the parameter or the result that has it, or at the call of a `c_fn` of it,
+  and crosses behind a pointer. A `c_fn` is not refused where its type is written, since a struct of C's holds callbacks
+  that take the struct itself. Rejected: every struct crosses, whose layout nya may reorder and C cannot know. A `c_fn`
+  is one pointer and never null, `?c_fn(...)` its null niche, R-254. A variadic C function is an error as a value,
+  `N0017`, since no type says that it takes more. A constant whose value is written as a type, `const Row := u64[4];` or
+  a binding's `?c_fn(...)`, names that type, R-071, as a constant over a function type did; one that names a type
+  parameter around it waits for P5.

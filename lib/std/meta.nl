@@ -43,5 +43,7 @@ pub const storage_bit_set: fn(storage: *mut storage(b1, $count), index: u64, val
 @intrinsic("meta.tag_find") pub const tag_find: fn(T: type, Tag: type) -> Option(Tag);
 /// An entry of a `requires` that holds when `condition` does, whose failure prints `help`, R-082.
 @intrinsic("meta.require") pub const require: fn(condition: b8, help: String) -> b8;
+/// The bytes of a `@c_union` read as its member of type `T`, unchecked: C says beside it which member it holds, R-227.
+@intrinsic("meta.c_union_read") pub const c_union_read: fn(T: type, value: $U) -> T;
 /// Ends the thread's run with a kind of R-121 and a message.
 @intrinsic("meta.trap", .{ effect = true }) pub const trap: fn(kind: TrapKind, message: String) -> noreturn;

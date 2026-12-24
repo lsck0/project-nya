@@ -262,6 +262,8 @@ fn std_core_declares_scalar_operators_and_widening_conversions_exactly() {
             "@ intrinsic ( \"{source}.convert_wrap.u64\" ) const {name} : fn ( value : {source} ) -> u64"
         ));
     }
+    // The type of a C function's address, R-201.
+    expected.push("@ intrinsic ( \"meta.c_fn\" ) pub const c_fn : fn ( F : type ) -> type".to_owned());
     let mut declared: Vec<String> = declarations(&std_source("core"))
         .into_iter()
         .filter(|text| text.starts_with("@ precedence") || text.starts_with("@ intrinsic"))

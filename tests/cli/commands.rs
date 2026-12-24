@@ -1250,11 +1250,18 @@ fn two_signatures_of_one_c_function_are_one_error_on_wasm64_alone() {
     }
 }
 
-/// A pointer that may be absent is one pointer to C as well: beside a plain pointer it is the same signature, beside no
-/// result another one, R-057, R-254.
+/// Two imports of one C function agree where C sees one signature, R-057: a pointer that may be absent is a pointer,
+/// R-254, and an enum its integer, R-037.
 #[test]
-fn an_optional_pointer_is_a_pointer_among_the_signatures_of_one_c_function() {
-    let cases = [(" -> *u8", " -> ?*u8", false), (" -> ?*u8", "", true), ("", " -> ?*u8", true)];
+fn an_optional_pointer_and_an_enum_are_what_c_sees_among_the_signatures_of_one_c_function() {
+    let cases = [
+        (" -> *u8", " -> ?*u8", false),
+        (" -> ?*u8", "", true),
+        ("", " -> ?*u8", true),
+        (" -> Level", " -> u32", false),
+        (" -> Level", " -> u8", true),
+        (" -> u64", " -> Level", true),
+    ];
     for (first, second, is_clashing) in cases {
         let import = |name: &str, result: &str| {
             format!("@c_import(.{{ symbol = \"find\" }}) const {name}: fn(key: s32){result};\n")
@@ -1264,7 +1271,7 @@ fn an_optional_pointer_is_a_pointer_among_the_signatures_of_one_c_function() {
             format!("    {binding}{name}(1);\n")
         };
         let source = format!(
-            "scope main;\n\n{}{}\nconst main := fn() {{\n{}{}}};\n",
+            "scope main;\n\nconst Level := enum open u32 {{ low; }};\n{}{}\nconst main := fn() {{\n{}{}}};\n",
             import("find", first),
             import("find_again", second),
             call("find", first),

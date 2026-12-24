@@ -36,6 +36,7 @@ use crate::precedence::{self, FoldedChains};
 use crate::query::{LocalInScope, Seen};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
+mod c_interop;
 mod calls;
 mod captures;
 mod clauses;
@@ -81,9 +82,9 @@ pub(crate) use generics::{
     program_instances_build, type_parameters_build,
 };
 pub use input::{
-    AggregateLayout, CalleeInput, Conversion, FunctionInput, InputMissing, ParameterRole, ShaderFunction, ShaderInput,
-    ShaderParameter, Shape, StructNames, declaration_path, declaration_path_within, function_input_of, function_symbol,
-    instance_symbol,
+    AggregateLayout, CalleeInput, Convention, Conversion, FunctionInput, InputMissing, ParameterRole, ShaderFunction,
+    ShaderInput, ShaderParameter, Shape, StructNames, declaration_path, declaration_path_within, function_input_of,
+    function_symbol, instance_symbol,
 };
 pub(crate) use input::{
     c_imports_clashing, error_origin, function_input_build, function_input_lowered, index_input_build,
@@ -1097,7 +1098,9 @@ fn type_body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
             too_large(db, declaration, declaration_name(db, declaration)).into_iter().collect(),
         );
     }
-    literals::defaults_check(db, declaration)
+    let mut found = literals::defaults_check(db, declaration);
+    found.diagnostics.extend(c_interop::c_layout_sizes_check(db, declaration));
+    found
 }
 
 /// A constant that no node of its holder's copy stands for alone. Its body is positioned in that copy.
@@ -1212,7 +1215,14 @@ pub(crate) fn constant_or_type_diagnostics(
 /// declaration whose signature needs itself; `None` for any other declaration.
 fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature) -> Option<CheckedBody> {
     let declaration = instance.declaration(db);
-    if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Enum(_)) {
+    if matches!(
+        signature.kind,
+        SignatureKind::Struct(_)
+            | SignatureKind::Union(_)
+            | SignatureKind::Enum(_)
+            | SignatureKind::CUnion(_)
+            | SignatureKind::Distinct(_)
+    ) {
         return Some(type_body_build(db, instance));
     }
     let is_computed = signature.function().is_none()

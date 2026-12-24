@@ -46,6 +46,8 @@ pub enum TypeKey {
         parameters: TypeList,
         result: Type,
     },
+    /// `c_fn(fn(parameters) -> result)`, the address of a C function of that function type, R-201.
+    CFunction(Type),
     /// `union { ... }` written in place, R-213: its variants in the order of their names, so no spelling differs.
     Union(TypeList),
     /// A variant of such a union with its payload.
@@ -155,6 +157,11 @@ impl Type {
         Self::of(db, TypeKey::Function { parameters: TypeList::of(db, parameters), result })
     }
 
+    /// `c_fn(function)`, the address of a C function of the function type `function`, R-201.
+    pub fn c_function(db: Db<'_>, function: Type) -> Self {
+        Self::of(db, TypeKey::CFunction(function))
+    }
+
     /// A declared type: a generic one over its arguments, any other without.
     pub fn declared(db: Db<'_>, declaration: Declaration, arguments: &[Type]) -> Self {
         match arguments {
@@ -237,6 +244,19 @@ impl Type {
         Scalar::ALL.get((self.0.0 as usize).checked_sub(1)?).copied()
     }
 
+    /// The scalar that a value of this type is: its own, or the base of a `distinct` number type, R-033.
+    pub fn as_number(self, db: Db<'_>) -> Option<Scalar> {
+        self.as_scalar().or_else(|| self.distinct_base(db)?.as_scalar())
+    }
+
+    /// The base of a `distinct` type, R-033.
+    pub fn distinct_base(self, db: Db<'_>) -> Option<Type> {
+        match declaration_signature(db, self.as_named(db)?).kind {
+            SignatureKind::Distinct(base) => Some(base),
+            _ => None,
+        }
+    }
+
     pub fn as_lanes(self, db: Db<'_>) -> Option<Lanes> {
         match *self.key(db) {
             TypeKey::Lanes(lanes) => Some(lanes),
@@ -311,6 +331,7 @@ impl Type {
             TypeKey::Variant { payload, .. } => (TypeList::EMPTY, [Some(payload), None]),
             TypeKey::Pointer { pointee, .. } => (TypeList::EMPTY, [Some(pointee), None]),
             TypeKey::Function { parameters, result } => (parameters, [Some(result), None]),
+            TypeKey::CFunction(function) => (TypeList::EMPTY, [Some(function), None]),
             TypeKey::Instance { arguments: parts, .. } | TypeKey::Tuple(parts) => (parts, [None; 2]),
             TypeKey::KnownFunction(function) => (TypeList::of(db, function.arguments(db)), [None; 2]),
             TypeKey::Storage { element, count } => (TypeList::EMPTY, [Some(element), Some(count)]),
@@ -381,6 +402,7 @@ impl Type {
             TypeKey::Parameter(index) => arguments.get(index as usize).copied().unwrap_or(self),
             TypeKey::Pointer { pointee, mutable } => of(pointee).pointer_to(db, mutable),
             TypeKey::Function { parameters, result } => Self::function(db, &list(parameters), of(result)),
+            TypeKey::CFunction(function) => Self::c_function(db, of(function)),
             TypeKey::Tuple(parts) => Self::tuple(db, &list(parts)),
             TypeKey::Instance { declaration, arguments } => Self::declared(db, declaration, &list(arguments)),
             TypeKey::Storage { element, count } => Self::storage(db, of(element), of(count)),
@@ -426,6 +448,7 @@ impl Type {
             }
             (TypeKey::Tuple(left), TypeKey::Tuple(right)) => left.types(db).count() == right.types(db).count(),
             (TypeKey::Storage { .. }, TypeKey::Storage { .. }) => true,
+            (TypeKey::CFunction(_), TypeKey::CFunction(_)) => true,
             (TypeKey::Union(left), TypeKey::Union(right)) => left.types(db).count() == right.types(db).count(),
             (TypeKey::Variant { name: left, .. }, TypeKey::Variant { name: right, .. }) => left == right,
             _ => false,
@@ -459,6 +482,14 @@ impl Type {
         }
     }
 
+    /// The function type of the C function whose address a `c_fn` is, R-201.
+    pub fn as_c_function(self, db: Db<'_>) -> Option<Type> {
+        match *self.key(db) {
+            TypeKey::CFunction(function) => Some(function),
+            _ => None,
+        }
+    }
+
     /// The function a `$` parameter has as its argument.
     pub fn as_known_function(self, db: Db<'_>) -> Option<Instance> {
         match *self.key(db) {
@@ -482,10 +513,15 @@ impl Type {
         self.as_scalar().is_some_and(Scalar::is_float)
     }
 
-    /// Whether the type is the `option` item over a pointer, whose `.none` is the null address, R-254. Over a
-    /// function value it carries a tag, as every other optional does.
+    /// Whether the type is the `option` item over a pointer or a `c_fn`, whose `.none` is the null address, R-254. Over
+    /// a function value it carries a tag, as every other optional does.
     pub fn is_optional_pointer(self, db: Db<'_>) -> bool {
-        self.optional_payload(db).is_some_and(|payload| payload.is_pointer(db))
+        self.optional_payload(db).is_some_and(|payload| payload.is_address(db))
+    }
+
+    /// Whether a value of the type is one address, that of a value or of a C function, and never the null one.
+    pub fn is_address(self, db: Db<'_>) -> bool {
+        matches!(self.key(db), TypeKey::Pointer { .. } | TypeKey::CFunction(_))
     }
 
     /// The `T` of a `?T`, the `option` item over it, R-120; `None` for any other type.
@@ -637,6 +673,10 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, names: &NameW
                 text.push_str("fn(");
                 parts.extend([TypePart::Type(*result, depth), TypePart::Text(") -> ")]);
                 type_list_push(&mut parts, &parameters.to_vec(db), depth);
+            }
+            TypeKey::CFunction(function) => {
+                text.push_str("c_fn(");
+                parts.extend([TypePart::Text(")"), TypePart::Type(*function, depth)]);
             }
             TypeKey::Instance { declaration, arguments } => {
                 text.push_str(&(names.declared)(*declaration));

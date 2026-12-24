@@ -10,7 +10,7 @@ use super::generics::{CompileTimeKind, Members, function_substitute, is_paramete
 use super::names::{Found, name_find, path_names, path_texts, path_walk, type_member};
 use super::operators::attached_find;
 use super::places::is_malformed_number;
-use super::signatures::{constant_named_type, names_function_type};
+use super::signatures::{constant_named_type, is_type_declaration, names_function_type};
 use super::union_conversions::wrap_plans_find;
 use super::values::is_cyclic;
 use super::{
@@ -86,6 +86,12 @@ impl Candidate {
     pub(super) fn is_compile_time(&self) -> bool {
         matches!(self.signature.kind, SignatureKind::Primitive(_) | SignatureKind::TypeFunction)
     }
+
+    /// Whether it is a C function that takes further arguments behind its parameters, R-057.
+    pub(super) fn is_variadic(&self) -> bool {
+        let Some(function) = self.signature.function() else { return false };
+        matches!(function.implementation, Implementation::CImport { is_variadic: true, .. })
+    }
 }
 
 /// Whether two signatures are functions that no call tells apart.
@@ -156,7 +162,7 @@ impl BodyChecker<'_> {
     /// A checked value as a callee, an error unless its type is a function's.
     fn callee_with_value(&mut self, checked: u32, callee: NodeIndex) -> Callees {
         let found = self.type_of(checked);
-        if found.as_function(self.db).is_some() {
+        if found.as_function(self.db).is_some() || found.as_c_function(self.db).is_some() {
             return Callees::Value(checked);
         }
         if !found.is_error() && !found.is_never(self.db) {
@@ -1199,12 +1205,18 @@ impl BodyChecker<'_> {
                 self.wanted_record(argument, Some(parameter));
             }
         }
-        if function.parameters.len() != arguments.len() {
+        let is_variadic = matches!(function.implementation, Implementation::CImport { is_variadic: true, .. });
+        let has_further = is_variadic && arguments.len() > function.parameters.len();
+        if function.parameters.len() != arguments.len() && !has_further {
             if self.overload_lost(site.named, declaration) {
                 return self.arguments_alone(arguments, true);
             }
-            let message =
-                format!("this function takes {} arguments, given {}", function.parameters.len(), arguments.len());
+            let least = if is_variadic { " at least" } else { "" };
+            let message = format!(
+                "this function takes{least} {} arguments, given {}",
+                function.parameters.len(),
+                arguments.len()
+            );
             self.error(Code::ArgumentsInvalid, message, site.span, "called here");
             return self.arguments_alone(arguments, false);
         }
@@ -1227,6 +1239,9 @@ impl BodyChecker<'_> {
                 self.parameter_label(mismatch, declaration, index);
             }
             checked.push(value);
+        }
+        for &argument in &arguments[function.parameters.len()..] {
+            checked.push(self.variadic_argument_check(argument));
         }
         let instance = Instance::of(self.db, declaration);
         if let Some(missed) = self.clause_missed(instance, &candidate.signature) {
@@ -1383,11 +1398,7 @@ impl BodyChecker<'_> {
                 }
                 match name_find(self.db, self.scope_at(node), self.view.token_text(node)) {
                     Found::Scalar(_) | Found::Lanes(_) => true,
-                    Found::Declarations(named) => {
-                        let declaration = named.first();
-                        declaration_kind(self.db, declaration) == Some(DeclarationKind::Type)
-                            || constant_named_type(self.db, declaration).is_some_and(|written| !written.is_error())
-                    }
+                    Found::Declarations(named) => is_type_declaration(self.db, named.first()),
                     Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Nothing { .. } => false,
                 }
             }

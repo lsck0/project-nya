@@ -50,6 +50,8 @@ pub enum LayoutKind {
     },
     /// A vector, or a matrix as its columns one after another, R-045.
     Lanes(Lanes),
+    /// A C union, R-227, whose members all lie at offset 0.
+    Overlaid,
     /// `meta.storage`, its elements one after another from offset 0, R-277.
     Storage,
     /// A type that holds itself by value, R-198, which has no size.
@@ -122,6 +124,16 @@ pub fn union_place(payloads: &[(u64, u32)]) -> TypeLayout {
     }
 }
 
+/// A C union of `members`, each a size and an alignment: as large as the largest at the largest alignment, C's rule.
+fn overlaid_place(members: &[(u64, u32)]) -> TypeLayout {
+    let largest = members.iter().map(|member| member.0).max().unwrap_or(0);
+    let align = members.iter().map(|member| member.1).max().unwrap_or(1);
+    match largest.checked_next_multiple_of(u64::from(align)).filter(|&size| size <= SIZE_MAX) {
+        Some(size) => TypeLayout::of(size, align, LayoutKind::Overlaid),
+        None => TypeLayout::too_large(),
+    }
+}
+
 /// The layout of a type: a declared type's from its query, any other's here, since it follows from the key alone.
 pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
     match written.key(db) {
@@ -162,7 +174,7 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
             let size = u64::from(lanes.bytes()) * u64::from(lanes.columns);
             Arc::new(TypeLayout::of(size, lanes.bytes(), LayoutKind::Lanes(*lanes)))
         }
-        TypeKey::Pointer { .. } => Arc::new(pointer_layout()),
+        TypeKey::Pointer { .. } | TypeKey::CFunction(_) => Arc::new(pointer_layout()),
         TypeKey::Function { .. } => {
             Arc::new(TypeLayout::of(FUNCTION_BYTES as u64, POINTER_BYTES, LayoutKind::Function))
         }
@@ -176,7 +188,9 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
 /// The types a declared struct or union holds by value, `None` for a variant that carries nothing.
 fn parts_of(members: &Members) -> Vec<Option<Type>> {
     match members {
-        Members::Fields(fields) => fields.iter().map(|field| Some(field.field_type)).collect(),
+        Members::Fields(fields) | Members::Overlaid(fields) => {
+            fields.iter().map(|field| Some(field.field_type)).collect()
+        }
         Members::Variants(variants) => variants.iter().map(|variant| variant.payload).collect(),
         Members::Values(_) | Members::Error | Members::None => Vec::new(),
     }
@@ -280,6 +294,9 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     if around == NESTED_BUILDS_MAX {
         layouts_held_build(db, instance);
     }
+    if let Some(base) = Type::declared(db, instance.declaration(db), instance.arguments(db)).distinct_base(db) {
+        return TypeLayout::clone(&type_layout(db, base));
+    }
     let members = instance_members(db, instance);
     if matches!(members, Members::Fields(_) | Members::Variants(_)) && needs_too_long(db, instance.declaration(db)) {
         return TypeLayout::cyclic();
@@ -311,7 +328,7 @@ fn members_layout(db: Db<'_>, members: &Members) -> TypeLayout {
     let is_never =
         |part: &Option<Arc<TypeLayout>>| part.as_ref().is_some_and(|layout| matches!(layout.kind, LayoutKind::Never));
     let without_value = match members {
-        Members::Fields(_) => layouts.iter().any(is_never),
+        Members::Fields(_) | Members::Overlaid(_) => layouts.iter().any(is_never),
         Members::Variants(_) => layouts.iter().all(is_never),
         _ => false,
     };
@@ -334,6 +351,7 @@ fn members_layout(db: Db<'_>, members: &Members) -> TypeLayout {
         Members::Values(EnumSignature { backing, .. }) => {
             TypeLayout::of(u64::from(backing.bytes()), backing.bytes(), LayoutKind::Scalar(*backing))
         }
+        Members::Overlaid(_) => overlaid_place(&parts),
         Members::Error | Members::None => TypeLayout::of(0, 1, LayoutKind::Empty),
     }
 }

@@ -52,6 +52,11 @@ impl OperatorMatches {
         self.count += 1;
         self.first = self.first.or(Some((declaration, result)));
     }
+
+    /// The operator found, where it is one.
+    pub(super) fn only(&self) -> Option<Declaration> {
+        self.first.filter(|_| self.count == 1).map(|(declaration, _)| declaration)
+    }
 }
 
 /// The operators `symbol` over `left` and `right`, with an empty symbol the conversions into `left` from `right`, or

@@ -10,6 +10,7 @@ use harness::sim::{Platform, ProcessCommand, ProcessOutput};
 
 const PROGRAMS_DIRECTORY: &str = "tests/shipped";
 const TRIANGLE_PATH: &str = "examples/triangle/main.nl";
+const WINDOW_DIRECTORY: &str = "tests/shipped/window";
 
 /// How long `hello_sdl` and the triangle draw until they are told to quit.
 const DRAWING_SECONDS: &str = "2";
@@ -144,6 +145,21 @@ fn r403_hello_raylib_holds_its_font_and_ends_with_an_error_without_a_display() {
     let said = String::from_utf8_lossy(&ran.stdout);
     assert_eq!(ran.code, Some(1), "it ends by itself, with an error: {said}");
     assert!(said.contains("Failed to initialize platform"), "raylib says why: {said}");
+}
+
+/// A program over `scope "sdl"` declares nothing of C itself: the binding's types and functions reach SDL as they stand.
+#[test]
+fn a_window_opens_through_the_binding_of_sdl() {
+    let platform = Platform::real();
+    let path = Path::new(WINDOW_DIRECTORY).join("main.nl");
+    let source = platform.files.read(&path).expect("the program reads");
+    let executable = program_build(&platform, "window", Path::new("target/shipped/window"), &source);
+    let expected = platform.files.read(&path.with_extension("expected")).expect("the program has its output");
+    let offscreen = environment_of(&[("SDL_VIDEO_DRIVER", "offscreen")]);
+    let ran = run_with(&platform, executable, &[], offscreen);
+    let printed = String::from_utf8_lossy(&ran.stdout);
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!((ran.code, printed), (Some(0), String::from_utf8_lossy(&expected)), "{said}");
 }
 
 /// The window of `examples/hello_sdl` on SDL's offscreen driver and Mesa's software device, under Vulkan's validation

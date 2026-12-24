@@ -245,10 +245,10 @@ fn only_a_function_is_called() {
 }
 
 #[test]
-fn a_c_import_of_128_bits_waits_for_the_c_abi() {
+fn a_c_import_takes_128_bits() {
     let source = b"scope main;\n\n@c_import const f: fn(value: u128) -> s32;\n";
     let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "R-303 classifies it");
+    assert_eq!((code, errors.as_str()), (0, ""), "R-303 classifies it");
 }
 
 #[test]

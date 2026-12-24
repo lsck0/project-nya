@@ -931,7 +931,7 @@ fn parts_held(db: Db<'_>, written: Type) -> Vec<Type> {
         _ => {}
     }
     match members_of(db, written) {
-        Members::Fields(fields) => fields.iter().map(|field| field.field_type).collect(),
+        Members::Fields(fields) | Members::Overlaid(fields) => fields.iter().map(|field| field.field_type).collect(),
         Members::Variants(variants) => variants.iter().filter_map(|variant| variant.payload).collect(),
         Members::Values(_) | Members::Error | Members::None => Vec::new(),
     }

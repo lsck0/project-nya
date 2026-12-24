@@ -7,9 +7,11 @@ use std::sync::Arc;
 use backend::c_import::{CSignatureTable, CSignatureView, ModuleSignatures};
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 use backend::ir::{Class, Field, FunctionBuilder, Module, SymbolKind, Symbols, Type};
+use frontend::loader::LIBRARY_VARIABLE;
+use fuzz::checkout::std_write;
 use fuzz::differential::{clang_link, object_build, process_run};
 use harness::jobs::ThreadExecutor;
-use harness::sim::{Platform, Random, Seed};
+use harness::sim::{Platform, Random, Seed, SimulatedEnvironment};
 use nya_native::NativeError;
 use nya_native::c_abi::Passing;
 
@@ -86,6 +88,35 @@ const main := fn() {{
     assert_eq!(output, expected, "every C result equals the one computed here, seed {C_CALLS_SEED:?}");
 }
 
+/// What the program `source` prints, linked with the C file `callee` clang builds.
+fn program_with_c_run(name: &str, source: &[u8], callee: &[u8]) -> String {
+    platform_with_c_run(&Platform::real(), name, source, callee)
+}
+
+/// What `program_with_c_run` gives, of a program that imports the scope `callee`, a binding of the text `binding` in a
+/// toolchain's library of the test's own.
+fn program_with_binding_run(name: &str, source: &[u8], binding: &[u8], callee: &[u8]) -> String {
+    let platform = Platform::real();
+    let library = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_import").join(name).join("lib");
+    std_write(platform.files.as_ref(), &library.join("std"));
+    platform.files.write(&library.join("bindings/callee.ni"), binding).expect("the binding writes");
+    let named = (LIBRARY_VARIABLE.to_owned(), library.to_string_lossy().into_owned());
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![named], 1);
+    platform_with_c_run(&Platform { environment: Arc::new(environment), ..platform }, name, source, callee)
+}
+
+fn platform_with_c_run(platform: &Platform, name: &str, source: &[u8], callee: &[u8]) -> String {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_import").join(name);
+    let path = |name: &str| directory.join(name);
+    platform.files.write(&path("main.nl"), source).expect("the source writes");
+    platform.files.write(&path("callee.c"), callee).expect("the callee writes");
+    object_build(platform, &path("main.nl"), None, &path("main.o")).expect("the program builds to an object");
+    clang_link(platform, &[&path("callee.c"), &path("main.o")], &path("caller"), &directory).expect("the objects link");
+    let output = process_run(platform, &path("caller"), &[], &directory).expect("the caller runs");
+    let printed = output.succeeded(&path("caller")).expect("the caller exits 0");
+    String::from_utf8_lossy(&printed).into_owned()
+}
+
 /// Narrow scalars either side of zero reach clang-built C as they are, the last of twelve on the stack, and
 /// each result comes back at its width and passes on into C, R-057, R-315.
 #[test]
@@ -117,18 +148,231 @@ int8_t mixed(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, uint32_t f, 
 }
 void show(int8_t a, uint16_t b, bool c) { printf(\"%d %d %d\\n\", a, b, c); }
 ";
-    let platform = Platform::real();
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_import").join("scalars");
-    let path = |name: &str| directory.join(name);
-    platform.files.write(&path("main.nl"), source).expect("the source writes");
-    platform.files.write(&path("callee.c"), callee).expect("the callee writes");
-    object_build(&platform, &path("main.nl"), None, &path("main.o")).expect("the program builds to an object");
-    clang_link(&platform, &[&path("callee.c"), &path("main.o")], &path("caller"), &directory)
-        .expect("the objects link");
-    let output = process_run(&platform, &path("caller"), &[], &directory).expect("the caller runs");
-    let printed = output.succeeded(&path("caller")).expect("the caller exits 0");
+    let printed = program_with_c_run("scalars", source, callee);
     let expected = "-128 255 32767 65535 2147483647 4294967295 5 6 -128 254 7 1\n-3 65535 1\n";
-    assert_eq!(String::from_utf8_lossy(&printed), expected);
+    assert_eq!(printed, expected);
+}
+
+/// Values of C's types cross both ways as clang-built C passes them, R-303: structs in registers and in memory, with an
+/// array, a struct and a callback in them, a `u128`, a vector, the number types whose width is the target's, R-304,
+/// and what a variadic function's own parameters leave open, promoted, R-057. A `c_fn` C gave is called, R-201.
+#[test]
+fn structs_unions_and_callbacks_cross_to_clang_built_c_and_back() {
+    let source = b"scope main;
+
+const meta := scope \"std/meta\";
+
+@c_layout const Point := struct { column: f32 = 0; row: f32 = 0; };
+@c_layout const Span := struct { start: c_int = 0; is_open: b8 = false; end: f64 = 0; };
+@c_layout const Identifier := struct { bytes: u8[16] = u8[16].{}; };
+@c_layout const Box := struct { least: Point = .{}; most: Point = .{}; tag: s8 = 0; count: c_long = 0; };
+const Change := ?c_fn(fn(point: Point, by: c_int) -> Point);
+@c_layout const Brush := struct { change: Change = .none; width: u16 = 0; };
+
+@c_import const point_swap: fn(point: Point) -> Point;
+@c_import const span_grow: fn(before: c_int, span: Span, by: f64) -> Span;
+@c_import const identifier_make: fn(start: u8) -> Identifier;
+@c_import const identifier_sum: fn(identifier: Identifier) -> u32;
+@c_import const box_grow: fn(box: Box, by: Point) -> Box;
+@c_import const change_find: fn(is_found: b8) -> Change;
+@c_import const brush_use: fn(brush: Brush) -> Point;
+@c_import const wide_add: fn(before: u8, left: u128, right: u128) -> u128;
+@c_import const lanes_scale: fn(lanes: f32x4, by: f32) -> f32x4;
+@c_import(.{ variadic = true }) const line_print: fn(format: *u8) -> c_int;
+
+const main := fn() {
+    let point := point_swap(.{ column = 1.5, row = 2.5 });
+    line_print(\"%g %g\", point.column, point.row);
+    let span := span_grow(3, .{ start = -4, is_open = true, end = 0.5 }, 0.25);
+    line_print(\"%d %d %g\", span.start, span.is_open, span.end);
+    let identifier := identifier_make(10);
+    line_print(\"%d %u\", identifier.bytes[15], identifier_sum(identifier));
+    let box := box_grow(.{ least = .{ column = 1, row = 2 }, tag = -7, count = -5000000000 }, .{ column = 8, row = 9 });
+    line_print(\"%g %g %d %ld\", box.least.row, box.most.column, box.tag, box.count);
+    let change := change_find(true);
+    if let .some(called) := change {
+        let changed := called(point, 3);
+        line_print(\"%g %g\", changed.column, changed.row);
+    }
+    if let .some(called) := change_find(false) {
+        line_print(\"found\");
+    }
+    let used := brush_use(.{ change = change, width = 7 });
+    line_print(\"%g %g\", used.column, used.row);
+    if wide_add(1, 340282366920938463463374607431768211450, 5) == 0 { line_print(\"wide\"); }
+    let lanes := lanes_scale(f32x4.{1, 2, 3, 4}, 0.5);
+    line_print(\"%g %g\", lanes[0], lanes[3]);
+    let small: s8 = -9;
+    let narrow: u16 = 65535;
+    let long: c_long = -6000000000;
+    let text: *u8 = \"text\";
+    line_print(\"%d %d %ld %s\", small, narrow, long, text);
+};
+";
+    let callee = b"#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef struct { float column, row; } Point;
+typedef struct { int start; bool is_open; double end; } Span;
+typedef struct { uint8_t bytes[16]; } Identifier;
+typedef struct { Point least, most; signed char tag; long count; } Box;
+typedef Point (*Change)(Point point, int by);
+typedef struct { Change change; uint16_t width; } Brush;
+Point point_swap(Point point) { return (Point){ point.row, point.column }; }
+Span span_grow(int before, Span span, double by) {
+    return (Span){ span.start - before, !span.is_open, span.end + by };
+}
+Identifier identifier_make(uint8_t start) {
+    Identifier made;
+    for (int index = 0; index < 16; index++) made.bytes[index] = (uint8_t)(start + index);
+    return made;
+}
+uint32_t identifier_sum(Identifier identifier) {
+    uint32_t sum = 0;
+    for (int index = 0; index < 16; index++) sum += identifier.bytes[index];
+    return sum;
+}
+Box box_grow(Box box, Point by) {
+    box.most = by;
+    box.least.row += by.row;
+    box.count -= box.tag;
+    return box;
+}
+static Point point_scale(Point point, int by) { return (Point){ point.column * by, point.row * by }; }
+Change change_find(bool is_found) { return is_found ? point_scale : NULL; }
+Point brush_use(Brush brush) { return brush.change((Point){ 1, 2 }, brush.width); }
+unsigned __int128 wide_add(uint8_t before, unsigned __int128 left, unsigned __int128 right) {
+    return before + left + right;
+}
+typedef float Lanes __attribute__((vector_size(16)));
+Lanes lanes_scale(Lanes lanes, float by) { return lanes * by; }
+int line_print(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int printed = vprintf(format, arguments);
+    va_end(arguments);
+    putchar('\\n');
+    return printed;
+}
+";
+    let printed = program_with_c_run("aggregates", source, callee);
+    let expected =
+        "2.5 1.5\n-7 0 0.75\n25 280\n11 8 -7 -4999999993\n7.5 4.5\n7 14\nwide\n0.5 2\n-9 65535 -6000000000 text\n";
+    assert_eq!(printed, expected);
+}
+
+/// An enum crosses as its integer, R-037: alone, in a struct, from C where it is open, and promoted behind the
+/// parameters of a variadic function.
+#[test]
+fn enums_cross_to_clang_built_c_and_back() {
+    let binding = b"scope callee;
+
+pub const Side := enum open u32 { left = 0; right = 7; };
+pub const Step := enum open s8 { back = -2; ahead = 3; };
+@c_layout pub const Move := struct { step: Step; side: Side; };
+@c_import pub const side_other: fn(side: Side) -> Side;
+@c_import pub const move_turn: fn(move: Move) -> Move;
+@c_import(.{ variadic = true }) pub const line_print: fn(format: *u8) -> c_int;
+";
+    let source = b"scope main;
+
+const c := scope \"callee\";
+const meta := scope \"std/meta\";
+
+const Closed := enum u16 { most = 65535; };
+
+const main := fn() {
+    let side := c.side_other(.left);
+    if side == .right { c.line_print(\"right %u\", side); }
+    let turned := c.move_turn(.{ step = .back, side = side });
+    if turned.step == .ahead { c.line_print(\"%d %u %d\", turned.step, meta.enum_value(turned.side), Closed.most); }
+    c.line_print(\"%d\", c.move_turn(turned).step);
+};
+";
+    let callee = b"#include <stdarg.h>
+#include <stdio.h>
+typedef enum { LEFT = 0, RIGHT = 7 } Side;
+typedef struct { signed char step; Side side; } Move;
+Side side_other(Side side) { return side == LEFT ? RIGHT : LEFT; }
+Move move_turn(Move move) { return (Move){ move.step == -2 ? 3 : -100, side_other(move.side) }; }
+int line_print(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int printed = vprintf(format, arguments);
+    va_end(arguments);
+    putchar('\\n');
+    return printed;
+}
+";
+    let printed = program_with_binding_run("enums", source, binding, callee);
+    assert_eq!(printed, "right 7\n3 0 65535\n-100\n");
+}
+
+/// A `@c_union` crosses by value and behind a pointer as the bytes C reads and wrote, whatever its members are, R-227.
+#[test]
+fn c_unions_cross_to_clang_built_c_and_back() {
+    let binding = b"scope callee;
+
+@c_union pub const Number := union { whole: u32; real: f32; };
+@c_layout pub const Press := struct { kind: u32; column: f32; row: f32; };
+@c_union pub const Event := union { kind: u32; press: Press; padding: u8[64]; };
+@c_union pub const Mixed := union { whole: s64; pair: f64x2; };
+@c_layout pub const Held := struct { number: Number; label: u16; };
+@c_import pub const number_real: fn(value: f32) -> Number;
+@c_import pub const number_print: fn(number: Number, held: Held) -> void;
+@c_import pub const event_press: fn(column: f32) -> Event;
+@c_import pub const event_print: fn(event: Event) -> void;
+@c_import pub const event_fill: fn(event: *mut Event) -> b8;
+@c_import pub const mixed_double: fn(mixed: Mixed) -> Mixed;
+";
+    let source = b"scope main;
+
+const c := scope \"callee\";
+const meta := scope \"std/meta\";
+
+const main := fn() {
+    let number := c.number_real(1.5);
+    let bits: u32 = meta.c_union_read(u32, number);
+    c.number_print(number, .{ number = number, label = 7 });
+    let real: f32 = meta.c_union_read(f32, number);
+    if bits == 1069547520 and real == 1.5 {
+        c.number_print(number, .{ number = c.number_real(2.5), label = 65535 });
+    }
+    let mut event := c.event_press(3.25);
+    c.event_print(event);
+    if c.event_fill(&mut event) {
+        let press := meta.c_union_read(c.Press, event);
+        c.number_print(c.number_real(press.row), .{ number = number, label = 1 });
+        c.event_print(event);
+    }
+    let mixed := c.mixed_double(meta.zero(c.Mixed));
+    let whole: s64 = meta.c_union_read(s64, c.mixed_double(mixed));
+    if whole == 4613937818241073152 { c.event_print(event); }
+};
+";
+    let callee = b"#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef union { uint32_t whole; float real; } Number;
+typedef struct { uint32_t kind; float column, row; } Press;
+typedef union { uint32_t kind; Press press; uint8_t padding[64]; } Event;
+typedef double Pair __attribute__((vector_size(16)));
+typedef union { int64_t whole; Pair pair; } Mixed;
+typedef struct { Number number; uint16_t label; } Held;
+Number number_real(float value) { return (Number){ .real = value }; }
+void number_print(Number number, Held held) { printf(\"%g %g %d\\n\", number.real, held.number.real, held.label); }
+Event event_press(float column) { return (Event){ .press = { 9, column, 0.5f } }; }
+void event_print(Event event) { printf(\"%u %g %g\\n\", event.kind, event.press.column, event.press.row); }
+bool event_fill(Event *event) { event->press.row = 6; event->kind++; return true; }
+Mixed mixed_double(Mixed mixed) {
+    mixed.pair[0] = mixed.pair[0] * 2 + 1;
+    mixed.pair[1] = -1;
+    return mixed;
+}
+";
+    let printed = program_with_binding_run("unions", source, binding, callee);
+    assert_eq!(printed, "1.5 1.5 7\n1.5 2.5 65535\n9 3.25 0.5\n6 1.5 1\n10 3.25 6\n10 3.25 6\n");
 }
 
 /// A function calling a C function with the value at an address, of the type `argument` adds, `fixed` parameters of a

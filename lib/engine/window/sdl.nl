@@ -50,7 +50,8 @@ pub const display := fn() -> window.Display {
 };
 
 const sdl_reason := fn() -> String {
-    return text.from_c(sdl.SDL_GetError()).or("SDL gave a reason that is not UTF-8");
+    let .some(words) := sdl.SDL_GetError() else { return "SDL gave no reason"; };
+    return text.from_c(words).or("SDL gave a reason that is not UTF-8");
 };
 
 const refused := fn(operation: String) -> Error {
@@ -747,11 +748,17 @@ const axis_of := fn(axis: sdl.SDL_GamepadAxis) -> ?input.Axis {
 
 // Events.
 
+/// SDL declares the type of an event as an integer, which every event starts with.
+const event_type_of := fn(happened: *sdl.SDL_Event) -> ?sdl.SDL_EventType {
+    return sdl.SDL_EventType.from_value(meta.c_union_read(sdl.Uint32, *happened));
+};
+
 /// Runs inside SDL, whatever the loop is doing. A window being dragged by its edge holds the loop on some systems, so a
 /// frame is drawn from here, and a platform about to stop the program gives it no later chance to save.
 @c_export("nya_event_watch")
 const event_watch := fn(_: ?*mut u8, happened: *mut sdl.SDL_Event) -> b8 {
-    switch meta.c_union_read(sdl.SDL_EventType, *happened) {
+    let .some(kind) := event_type_of(happened) else { return true; };
+    switch kind {
         case .SDL_EVENT_WINDOW_EXPOSED {
             // 1 is SDL's own word for one sent while the window is dragged.
             if meta.c_union_read(sdl.SDL_WindowEvent, *happened).data1 == 1 {
@@ -855,7 +862,7 @@ const modifiers_of := fn(held: sdl.SDL_Keymod) -> input.Modifiers {
 
 /// `.none` for what the engine has no word for: a joystick's own, a sensor's, a camera's.
 const event_translate := fn(table: *mut window.Display, happened: *sdl.SDL_Event) -> ?event.Event {
-    let kind := meta.c_union_read(sdl.SDL_EventType, *happened);
+    let .some(kind) := event_type_of(happened) else { return .none; };
     return switch kind {
         case .SDL_EVENT_QUIT { .some(.{ kind = .quit_requested }) }
         case .SDL_EVENT_LOW_MEMORY { .some(.{ kind = .memory_low }) }

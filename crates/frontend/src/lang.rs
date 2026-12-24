@@ -887,13 +887,10 @@ const MARKS_LATER: &[(&str, &str)] = &[
     ("not", "P6"),
     ("crash_handler", "P7"),
     ("deprecated", "P7"),
-    ("opaque", "P7"),
     ("serialized", "P7"),
     ("trace", "P7"),
     ("c_export", "P8"),
-    ("c_layout", "P8"),
     ("c_promoted", "P8"),
-    ("c_union", "P8"),
     ("interrupt", "P8"),
     ("naked", "P8"),
     ("section", "P8"),
@@ -990,6 +987,10 @@ pub enum Primitive {
     Require,
     /// `meta.trap(kind, message)`, R-121.
     Trap,
+    /// `meta.c_union_read(T, value)`, R-227.
+    CUnionRead,
+    /// `c_fn(fn(...) -> R)`, the address of a C function, a type, which `std/core` declares, R-201.
+    CFunction,
     /// `file.embed(path)`, R-105, the one that `std/file` declares.
     Embed,
     /// `gpu.spirv(entry)`, R-093, the one that `std/gpu` declares.
@@ -1019,6 +1020,8 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("tag_find", Primitive::TagFind),
     ("require", Primitive::Require),
     ("trap", Primitive::Trap),
+    ("c_union_read", Primitive::CUnionRead),
+    ("c_fn", Primitive::CFunction),
     ("Literal", Primitive::Handle),
     ("Code", Primitive::Handle),
 ];
@@ -1268,7 +1271,7 @@ mod tests {
 
     #[test]
     fn a_mark_of_a_later_phase_is_named_with_it() {
-        assert_eq!((later_mark_phase("align"), later_mark_phase("c_layout")), (Some("P3"), Some("P8")));
+        assert_eq!((later_mark_phase("align"), later_mark_phase("c_export")), (Some("P3"), Some("P8")));
         for other in ["c_import", "precedence", "c_layuot", "secret"] {
             assert_eq!(later_mark_phase(other), None, "{other}");
         }

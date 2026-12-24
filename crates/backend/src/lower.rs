@@ -21,8 +21,8 @@ use harness::log::Level;
 use crate::codegen_spirv::{BLOCK_NONE, Region, RegionKind};
 use crate::ir::opcode::TrapKind;
 use crate::ir::{
-    Class, CleanupScope, DataRelocation, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type,
-    Value,
+    Class, CleanupScope, DataRelocation, Field, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols,
+    Type, Value,
 };
 
 mod calls;
@@ -175,7 +175,7 @@ fn function_lower_with_regions(
         Type::layout(layouts_own.len() as u32 - 1)
     };
     let layouts = if input.inlined.is_empty() {
-        layouts_each(input, arithmetic, layout_add)
+        layouts_each(input, layout_add)
     } else {
         layouts_find(input, &mut layouts_known, layout_add)
     };
@@ -186,8 +186,8 @@ fn function_lower_with_regions(
     if input.takes_environment {
         builder.environment_take();
     }
-    for (size, align, parts) in &layouts_own {
-        builder.layout_add(*size, *align, parts);
+    for layout in &layouts_own {
+        layout.add_to(&mut builder);
     }
     let mut lowerer = Lowerer {
         input,
@@ -220,22 +220,46 @@ fn function_lower_with_regions(
     LoweredFunction { function: builder.finish(), regions }
 }
 
-/// An aggregate's size, its alignment and its parts, each its offset and type.
-type LayoutParts = (u64, u32, Vec<(u64, Type)>);
+/// An aggregate as the IR lays it out: its parts each at its offset, those of a C union all at 0.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct LayoutParts {
+    size: u64,
+    align: u32,
+    is_c_union: bool,
+    parts: Vec<(u64, Type)>,
+}
+
+const _: () = assert!(size_of::<LayoutParts>() == 40);
+
+impl LayoutParts {
+    fn add_to(&self, builder: &mut FunctionBuilder) -> Type {
+        if !self.is_c_union {
+            return builder.layout_add(self.size, self.align, &self.parts);
+        }
+        // Each member is aligned as its type is.
+        let member = |&(offset, field_type): &(u64, Type)| Field { offset, field_type, align: 0 };
+        let members: Vec<Field> = self.parts.iter().map(member).collect();
+        builder.layout_add_c(self.size, self.align, true, &members)
+    }
+}
 
 /// The type `add` gives each of an input's aggregates, in their order. An aggregate stands after those it holds.
-fn layouts_each(input: &FunctionInput, arithmetic: Arithmetic, mut add: impl FnMut(&LayoutParts) -> Type) -> Vec<Type> {
+fn layouts_each(input: &FunctionInput, mut add: impl FnMut(&LayoutParts) -> Type) -> Vec<Type> {
     let mut layouts = Vec::with_capacity(input.aggregates.len());
     for layout in &input.aggregates {
         let parts = input.aggregate_parts(layout).iter();
         let mut parts: Vec<(u64, Type)> = parts.map(|&(offset, part)| (offset, ir_type(part, &layouts))).collect();
-        // A shader has no plain bytes: a storage there says what it repeats, as `Words::shape_of` reads it.
-        if arithmetic == Arithmetic::Wrapping
-            && let Some(element) = input.storage_element(layout)
-        {
+        // A storage says what it repeats: a shader has no plain bytes, `Words::shape_of`, and C passes an array in a
+        // struct by what its elements are, R-303.
+        if let Some(element) = input.storage_element(layout) {
             parts.push((0, ir_type(element, &layouts)));
         }
-        layouts.push(add(&(layout.size, layout.align, parts)));
+        layouts.push(add(&LayoutParts {
+            size: layout.size,
+            align: layout.align,
+            is_c_union: layout.is_c_union(),
+            parts,
+        }));
     }
     layouts
 }
@@ -247,7 +271,7 @@ fn layouts_find(
     known: &mut BTreeMap<LayoutParts, Type>,
     mut add: impl FnMut(&LayoutParts) -> Type,
 ) -> Vec<Type> {
-    layouts_each(input, Arithmetic::Checked, |layout| *known.entry(layout.clone()).or_insert_with(|| add(layout)))
+    layouts_each(input, |layout| *known.entry(layout.clone()).or_insert_with(|| add(layout)))
 }
 
 /// The kind `meta.trap` names, of those that a program raises before its handler can report the others.

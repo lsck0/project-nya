@@ -380,7 +380,7 @@ impl BodyChecker<'_> {
         if target.is_error() {
             return self.error_expression();
         }
-        let Some(scalar) = target.as_scalar().filter(|scalar| *scalar != Scalar::B8) else {
+        let Some(scalar) = target.as_number(self.db).filter(|scalar| *scalar != Scalar::B8) else {
             let (noun, label) = literal_noun(number);
             let message = format!("expected `{}`, found {noun}", self.name(target));
             self.error(Code::TypeMismatch, message, span, label);

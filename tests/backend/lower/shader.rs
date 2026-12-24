@@ -18,10 +18,12 @@ use crate::codegen_spirv::body::{picture_assert_drawn, readers_take};
 
 const ROOT_PATH: &str = "/project/main.nl";
 
-/// A program over the checkout's `std/`.
+/// A program over the checkout's `std/` and its binding of SDL.
 pub fn program_load(source: &str) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     std_write(platform.files.as_ref(), Path::new("/toolchain/std"));
+    let binding = Platform::real().files.read(Path::new("lib/bindings/sdl.ni")).expect("the binding reads");
+    platform.files.write(Path::new("/toolchain/bindings/sdl.ni"), &binding).expect("the simulated file system writes");
     platform.files.write(Path::new(ROOT_PATH), source.as_bytes()).expect("the simulated file system writes");
     let layout = Layout { library: Library::of_scopes("/toolchain", &["std"]), project: PathBuf::from("/project") };
     let mut loaded =

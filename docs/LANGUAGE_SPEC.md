@@ -3973,31 +3973,33 @@ pub const version_get := fn() -> Version {
       under the toolchain's `lib/bindings/`, R-403, and `build.c_header(executable, path)` writes the C header of every
       `@c_export` function and its types. A `.ni` may declare `@c_union` untagged unions and `bits(n)` bit fields, and
       only there: a program reads a union through `meta.c_union_read(T, value)`, so `SDL_Event` is read without a cast,
-      and a bit field by its name, and the binder writes no accessors for either. `@c_promoted` before a field,
-      `@c_promoted anonymous_0: ufbx_vec3_anonymous_0;`, makes the members of the type it holds usable as the struct's
-      own, as C does with an anonymous union, so `value.x` is `value.anonymous_0.x`: the same place, for reading,
-      writing and `&`, and through a `@c_union` as unchecked as `meta.c_union_read`. The binder writes it on each
-      anonymous union and struct of C. It stands only in a `.ni`, on a field of a `@c_layout` struct or a `@c_union`
-      whose type is, by value, one of the two, and is an error at the mark elsewhere. A name is looked up among the
-      struct's own fields first, the marked one among them, then among the members of its marked ones, through any
-      depth; two promoted members of one name, or one named as another field, are an error at the later mark. A struct
-      literal and `meta.fields` know the marked field alone. A C callback binds its context where it is registered:
-      `c.callback(function, context)` makes a `c_fn` trampoline that installs that context, from a slot the trampoline
-      owns or C's user data pointer, before the nya body runs, so an audio callback registered inside a simulated block
-      stays simulated. It runs with that context as it is only on the thread that owns it, and nothing is copied there,
-      so what it draws, logs or changes stays. On any other thread, one that C started or another one of the program's,
-      each call gets a fresh context, built from the registered one as `context.for_thread` builds it, R-200, with the
-      same effect tables and registries, and with a `temporary`, an `allocator`, random numbers and log lines of its
-      own, whose memory ends with the call; the thread keeps only the emptied arenas for its next call, so a call every
-      few milliseconds asks the system for nothing. So C may run one callback on several threads at once.
-      `meta.callback` does so at each entry: it compares `context.thread` of the registered context with that of the
-      context in the calling thread's slot, R-315, which is empty on a thread C started, installs that context or a
-      fresh one, and on every way out puts back what the thread's slot, R-315, held before. A `@c_export` function
-      called on a thread that has a context, R-315, runs with it. On a thread with none, one C started, it gets the
-      program's foreign-thread template, which `main` or a `#program.Startup` function sets and a simulation replaces,
-      carrying the effect tables, the `hash_key`, R-226, and `live`, R-432, of the context that set it and no other
-      `with` replacement, R-200; the context is built once per thread, with the guard page and signal stack of R-316,
-      and destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
+      and a bit field by its name, and the binder writes no accessors for either. `T` is the type of one of the union's
+      members, and any other an error at it: which member C wrote is unchecked, and a member read converts as any value
+      does, an integer to its enum by `E.from_value`, R-037. `@c_promoted` before a field, `@c_promoted anonymous_0:
+      ufbx_vec3_anonymous_0;`, makes the members of the type it holds usable as the struct's own, as C does with an
+      anonymous union, so `value.x` is `value.anonymous_0.x`: the same place, for reading, writing and `&`, and through
+      a `@c_union` as unchecked as `meta.c_union_read`. The binder writes it on each anonymous union and struct of C. It
+      stands only in a `.ni`, on a field of a `@c_layout` struct or a `@c_union` whose type is, by value, one of the
+      two, and is an error at the mark elsewhere. A name is looked up among the struct's own fields first, the marked
+      one among them, then among the members of its marked ones, through any depth; two promoted members of one name, or
+      one named as another field, are an error at the later mark. A struct literal and `meta.fields` know the marked
+      field alone. A C callback binds its context where it is registered: `c.callback(function, context)` makes a `c_fn`
+      trampoline that installs that context, from a slot the trampoline owns or C's user data pointer, before the nya
+      body runs, so an audio callback registered inside a simulated block stays simulated. It runs with that context as
+      it is only on the thread that owns it, and nothing is copied there, so what it draws, logs or changes stays. On
+      any other thread, one that C started or another one of the program's, each call gets a fresh context, built from
+      the registered one as `context.for_thread` builds it, R-200, with the same effect tables and registries, and with
+      a `temporary`, an `allocator`, random numbers and log lines of its own, whose memory ends with the call; the
+      thread keeps only the emptied arenas for its next call, so a call every few milliseconds asks the system for
+      nothing. So C may run one callback on several threads at once. `meta.callback` does so at each entry: it compares
+      `context.thread` of the registered context with that of the context in the calling thread's slot, R-315, which is
+      empty on a thread C started, installs that context or a fresh one, and on every way out puts back what the
+      thread's slot, R-315, held before. A `@c_export` function called on a thread that has a context, R-315, runs with
+      it. On a thread with none, one C started, it gets the program's foreign-thread template, which `main` or a
+      `#program.Startup` function sets and a simulation replaces, carrying the effect tables, the `hash_key`, R-226, and
+      `live`, R-432, of the context that set it and no other `with` replacement, R-200; the context is built once per
+      thread, with the guard page and signal stack of R-316, and destroyed by a thread-exit destructor. C's calls are
+      roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the build describes the program's C signatures and asks once, before code generation,
       for clang's function info for each C type, R-227, through `clang/CodeGen/CodeGenABITypes.h`, and copies each
@@ -4010,8 +4012,13 @@ pub const version_get := fn() -> Version {
       `f32x4` crosses as clang lowers `float __attribute__((vector_size(16)))`; `f16` crosses as `_Float16` only on
       targets where clang defines it, and elsewhere is an error, R-199; a struct aligned over 16 bytes passed by value
       is an error, since Win64 and SysV both pass it by reference but differ in who copies; a `@c_export` function may
-      return a struct, declared in the header of R-227. A `u128` parameter is ABI-safe only with clang-built C, since
-      gcc passes `__int128` on the stack differently, and the `.ni` says so.
+      return a struct, declared in the header of R-227. By value cross the types C has: a number, a `b8`, an enum as its
+      integer, a pointer, `?*T`, a `c_fn` and `?c_fn(...)`, a vector of numbers, a `distinct` type over one of them, and
+      a `@c_layout` struct or a `@c_union` of such types and arrays of them. Any other type, a struct without
+      `@c_layout`, a `String`, an array by itself, a `b1`, a tuple, a union or a function of nya, is an error at the
+      parameter or result of the signature, or at the call through a `c_fn` of it, and passes behind a pointer. A `u128`
+      parameter is ABI-safe only with clang-built C, since gcc passes `__int128` on the stack differently, and the `.ni`
+      says so.
 - [ ] **R-304** `nya bind` runs clang's preprocessor and record layout once per target of R-012 and writes one `.ni`
       when every target agrees, or `<stem>.ni` holding the binding most targets share and one `<stem>.<arch>-<os>.ni`
       for each target that differs, `sdl.x86_64-windows.ni` beside `sdl.ni`, the import `scope "sdl"` resolving to the

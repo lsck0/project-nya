@@ -204,7 +204,10 @@ pub const Table := struct {
 
 /// What SDL said last on this thread, for whoever calls SDL itself.
 pub const refused := fn(operation: Operation) -> Refused {
-    let reason := switch text.from_c(sdl.SDL_GetError()) {
+    let .some(said) := sdl.SDL_GetError() else {
+        return .{ operation, reason = "SDL gave no reason", is_lost = false };
+    };
+    let reason := switch text.from_c(said) {
         case .value(words) { words.copy(context.temporary).or("no memory for SDL's reason") }
         case .error(_) { "SDL's reason is not UTF-8" }
     };
