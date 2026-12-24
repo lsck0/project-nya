@@ -281,7 +281,9 @@ pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<Fun
 /// The input of a function that code is generated for, with the values of the constants it names; `None` also for a
 /// constant, whose own body only the interpreter runs, and when one it names has no value, which is reported there.
 pub(crate) fn function_input_lowered(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
-    if is_constant(db, instance.declaration(db)) {
+    let declaration = instance.declaration(db);
+    // The signature of a declaration that did not parse is not asked for: a recovery may have guessed it.
+    if file_broken(db, declaration.file(db)) || is_constant(db, declaration) {
         return None;
     }
     let mut input = function_input_build(db, instance)?;

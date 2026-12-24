@@ -866,7 +866,7 @@ pub(crate) fn constants_within(tree: &SyntaxTree, node: NodeIndex) -> bool {
 }
 
 /// The constants of a function's body or a constant's value from its copy, their declarations not yet interned. A
-/// function written inside the body keeps its own.
+/// function written inside the body keeps its own, and those of a scope literal are its members.
 pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let (tree, source) = (&syntax.tree, syntax.source.as_slice());
     let mut summary = BodySummary::default();
@@ -875,7 +875,8 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let mut constants: Vec<(NodeIndex, u32)> = Vec::new();
     let mut stack: Vec<(NodeIndex, u32)> = body.map(|body| (body, BLOCK_NONE)).into_iter().collect();
     while let Some((node, around)) = stack.pop() {
-        if tree.kind(node) == NodeKind::Function || !constants_within(tree, node) {
+        let keeps_its_own = matches!(tree.kind(node), NodeKind::Function | NodeKind::ScopeBlock);
+        if keeps_its_own || !constants_within(tree, node) {
             continue;
         }
         let mut block = around;

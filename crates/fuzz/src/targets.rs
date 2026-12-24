@@ -868,6 +868,8 @@ fn loaded_check(
                 !is_defined || is_template || database.body_constants_have_values(&database.body_check(declaration));
             let is_said = has_values || reported || database.phase_awaited().is_some();
             assert!(is_said, "a function reads a constant without a value and nothing says so");
+            // Nor does what counts by such a constant, `u8[N]`, whose body is in error for it.
+            let is_silent = reported && !database.body_check(declaration).is_clean();
             // Nothing names a function within a `const _`, and a body in error says what of its constants is. A chain
             // that does not fold is the file's error and none of the declaration's; the marks above hold it reported.
             let is_due = is_defined
@@ -878,6 +880,7 @@ fn loaded_check(
                 && !waits
                 && !is_cyclic
                 && has_values
+                && !is_silent
                 && declaration.owner(database).is_none()
                 && database.declaration_key(declaration).name != "_";
             assert!(input.is_some() || !is_due, "a function that checked has no input to lower");
