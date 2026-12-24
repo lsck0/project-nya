@@ -2499,13 +2499,16 @@ impl Database {
         };
         if outline.is_some() {
             step_run(0, &mut |database| database.outline_diagnostics(file).into_iter().collect())?;
-            let mut instances: Vec<Instance> = Vec::new();
+            // Each reached function with the start of its declaration, where a form that stops its check is reported.
+            let mut functions: Vec<(Instance, u32)> = Vec::new();
             step_run(0, &mut |database| {
-                instances = database.outlined_functions(file);
+                let start_of = |instance: Instance| database.declaration_start(instance.declaration(database));
+                let reached = database.outlined_functions(file).into_iter();
+                functions = reached.map(|instance| (instance, start_of(instance).unwrap_or(0))).collect();
                 StepFound::default()
             })?;
-            for instance in instances {
-                step_run(0, &mut |database| {
+            for (instance, start) in functions {
+                step_run(start, &mut |database| {
                     let body = database.instance_check(instance);
                     let found = database.body_diagnostics(instance, &body);
                     let found = database.diagnostics_move(instance.declaration(database), found.iter());
@@ -3428,6 +3431,34 @@ mod tests {
         assert_eq!(bodies, 1, "the body of the edit alone: {ran:?}");
         let names = ran.iter().filter(|key| key.starts_with("declaration_names_or_phase(")).count();
         assert_eq!(names, 0, "the names of no declaration beside it: {ran:?}");
+    }
+
+    /// A body of an outlined file that waits for a later phase is named where its function starts, as one of a file read
+    /// whole is, and not at the start of the file.
+    #[test]
+    fn a_waiting_body_of_an_outlined_file_is_named_at_its_function() {
+        let core = OPERATORS_CORE.to_owned() + WAITS + &WAITS.replace("waits", "waits_too");
+        let main = "scope main;\n\nconst main := fn() {\n    waits(1);\n    waits_too(1);\n};\n";
+        let starts = ["pub const waits :=", "pub const waits_too :="].map(|declared| core.find(declared));
+        for roots in [&[][..], &["/std/core.nl"]] {
+            let mut database = database();
+            database.roots_set(roots.iter().map(PathBuf::from).collect());
+            database.apply_edit(&[MAIN, "/std/core.nl"].map(PathBuf::from), vec![read(main), read(&core)]);
+            let file = database.file(Path::new("/std/core.nl")).expect("the program holds the prelude");
+            assert_eq!(database.is_outlined(file), roots.is_empty(), "a file the command names is read whole");
+            let mut waiting = Vec::new();
+            let checked = database.file_check_by(file, &mut |at, step| {
+                let found = supported(|| step(&database));
+                if found.as_ref().map_or(true, |found| found.waits_for.is_some()) {
+                    waiting.push(Some(at as usize));
+                }
+                Ok::<_, NotSupported>(found.ok())
+            });
+            assert!(checked.is_ok());
+            waiting.sort_unstable();
+            waiting.dedup();
+            assert_eq!(waiting, starts, "{roots:?}");
+        }
     }
 
     /// An edit that takes a form of a later phase away, or brings one, changes the answer of all that read it: in the body
