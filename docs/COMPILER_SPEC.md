@@ -1534,9 +1534,9 @@ The shipped archives lie in `archives/<directory>/<name>/` of the toolchain, the
 <name>` for each of what follows it on the link line, in order; and `licences.txt`. The directory is the one
 `NYA_ARCHIVES` names, else `../archives` beside the `nya` executable, else the checkout's `target/archives`, which
 `cargo xtask archives` writes. The driver installs the names it finds there in the database, since a query reads no
-file, and the checker refuses an `@c_import` of any other name but `c`. A link takes the libraries the lowered functions
-call into and no others, after the objects, each before what it needs, with unreached sections collected. Until lld
-arrives the same archives go to `system_cc_link`.
+file, and the checker refuses an `@c_import` of any other name but `c`. A link takes the libraries the entry reaches and no
+others, after the objects, each before what it needs, with unreached sections collected. Until lld arrives the same
+archives go to `system_cc_link`.
 
 ### The SPIR-V backend
 

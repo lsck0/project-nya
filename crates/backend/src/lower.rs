@@ -34,7 +34,7 @@ mod scalars;
 mod shader;
 mod vectors;
 
-pub use program::{entry_declared, module_name, program_libraries, program_lower};
+pub use program::{entry_declared, executable_lower, module_name, program_libraries, program_lower};
 pub use scalars::opcode_of;
 pub use shader::shader_lower;
 

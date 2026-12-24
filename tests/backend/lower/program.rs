@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use backend::ir::module_verify;
 use backend::ir::opcode::Opcode;
-use backend::lower::{function_hash, module_lower, program_libraries, program_lower};
+use backend::ir::{Module, module_verify};
+use backend::lower::{executable_lower, function_hash, module_lower, program_libraries, program_lower};
 use frontend::check::FunctionInput;
 use frontend::loader::{self, Layout, Library, Loaded};
 use fuzz::checkout::std_write;
@@ -59,7 +59,7 @@ fn libraries_linked(main: &str) -> Vec<String> {
         let (diagnostics, form) = loaded.file_check(file);
         assert!(diagnostics.is_empty() && form.is_none(), "{main}: {diagnostics:?} {form:?}");
     }
-    program_libraries(&loaded).into_iter().collect()
+    program_libraries(&loaded, Path::new(ROOT_PATH)).into_iter().collect()
 }
 
 #[test]
@@ -86,6 +86,44 @@ fn a_library_only_a_side_that_never_runs_calls_is_not_linked() {
         const main := fn() {\n    if IS_THERE {\n        let held := abs(3);\n    }\n};\n";
     assert_eq!(libraries_linked(&program.replace("VALUE", "true")), ["c"]);
     assert_eq!(libraries_linked(&program.replace("VALUE", "false")), Vec::<String>::new(), "R-197");
+}
+
+#[test]
+fn r403_a_library_only_a_function_main_never_reaches_calls_is_not_linked() {
+    let program = "scope main;\n\n@c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n\n\
+        const inner := fn() -> s32 {\n    return abs(3);\n};\n\nconst outer := fn() -> s32 {\n    return inner();\n};\n\n\
+        const main := fn() {\n    CALL\n};\n";
+    assert_eq!(libraries_linked(&program.replace("CALL", "let held := outer();")), ["c"], "through another function");
+    assert_eq!(libraries_linked(&program.replace("CALL", "")), Vec::<String>::new());
+}
+
+#[test]
+fn r403_a_library_only_a_function_of_another_file_calls_is_linked_where_main_reaches_it() {
+    let shapes = "scope shapes;\n\n@c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n\n\
+        pub const side := fn() -> s32 {\n    return abs(3);\n};\n\nconst main := fn() {\n    let held := side();\n};\n";
+    let root = "scope main;\n\nconst shapes := scope \"shapes\";\n\nconst main := fn() {\n    CALL\n};\n";
+    for (call, linked) in [("let held := shapes.side();", vec!["c".to_owned()]), ("", Vec::new())] {
+        let loaded = program_load(&[(ROOT_PATH, &root.replace("CALL", call)), ("/project/shapes.nl", shapes)]);
+        let libraries: Vec<String> = program_libraries(&loaded, Path::new(ROOT_PATH)).into_iter().collect();
+        assert_eq!(libraries, linked, "the `main` of another file is no entry");
+    }
+}
+
+#[test]
+fn r197_an_executable_s_modules_hold_what_main_reaches_and_a_check_s_every_function() {
+    let shapes = "scope shapes;\n\npub const side := fn() -> s32 {\n    return 3;\n};\n";
+    let root = "scope main;\n\nconst shapes := scope \"shapes\";\n\nconst unused := fn() -> s32 {\n    \
+        return shapes.side();\n};\n\nconst used := fn() -> s32 {\n    return 1;\n};\n\n\
+        const main := fn() {\n    let held := used();\n};\n";
+    let loaded = program_load(&[(ROOT_PATH, root), ("/project/shapes.nl", shapes)]);
+    let own = |modules: &[Arc<Module>]| -> Vec<String> {
+        let own = modules.iter().filter(|module| ["main", "shapes"].contains(&module.name.as_str()));
+        own.flat_map(|module| module.functions.iter().map(|function| module.symbols.text(function.symbol))).collect()
+    };
+    let shown = |path: &Path| path.to_string_lossy().into_owned();
+    let executable = executable_lower(&loaded, Path::new(ROOT_PATH), shown);
+    assert_eq!(own(&executable), ["main.used() -> s32", "main.main() -> void"]);
+    assert_eq!(own(&program_lower(&loaded, Path::new(ROOT_PATH), shown)).len(), 4);
 }
 
 /// A function that a body declares is lowered where a body that runs reaches it, a literal and a named one alike.

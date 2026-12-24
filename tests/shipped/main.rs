@@ -52,21 +52,27 @@ fn example_build(platform: &Platform, name: &str, asset: &str) -> PathBuf {
     project.join("out/bin").join(name)
 }
 
+/// Builds `source` as `directory/main.nl` and returns its executable.
+fn program_build(platform: &Platform, name: &str, directory: &Path, source: &[u8]) -> PathBuf {
+    let nya = platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya executable cargo xtask ci builds");
+    let path = directory.join("main.nl");
+    platform.files.write(&path, source).expect("the program writes");
+    let built = run(platform, PathBuf::from(&nya), &["build", &path.to_string_lossy()]);
+    assert_eq!(built.code, Some(0), "nya build {name}: {}", String::from_utf8_lossy(&built.stderr));
+    directory.join("out/bin/main")
+}
+
 /// Builds every program into `target/shipped/<test>/<name>/` and hands `check` its name and its executable.
 fn programs_each(test: &str, check: impl Fn(&Platform, &str, &Path)) {
     let platform = Platform::real();
-    let nya = platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya executable cargo xtask ci builds");
     let mut paths = platform.files.read_dir(Path::new(PROGRAMS_DIRECTORY)).expect("the programs are listed");
     paths.retain(|path| path.extension().is_some_and(|extension| extension == "nl"));
     assert!(!paths.is_empty(), "{PROGRAMS_DIRECTORY} holds programs");
     for path in paths {
         let name = path.file_stem().and_then(|name| name.to_str()).expect("a program's name is UTF-8");
         let directory = Path::new("target/shipped").join(test).join(name);
-        let copy = directory.join("main.nl");
-        platform.files.write(&copy, &platform.files.read(&path).expect("the program reads")).expect("it is copied");
-        let built = run(&platform, PathBuf::from(&nya), &["build", &copy.to_string_lossy()]);
-        assert_eq!(built.code, Some(0), "nya build {name}: {}", String::from_utf8_lossy(&built.stderr));
-        check(&platform, name, &directory.join("out/bin/main"));
+        let source = platform.files.read(&path).expect("the program reads");
+        check(&platform, name, &program_build(&platform, name, &directory, &source));
     }
 }
 
@@ -159,4 +165,30 @@ fn r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit() {
     let failed = run_with(&platform, executable, &[], environment);
     assert_eq!(failed.code, Some(1), "without a video driver it ends with an error");
     assert!(!failed.stderr.is_empty(), "and says why");
+}
+
+/// Whether the executable holds `text` anywhere, the names of its symbols among it.
+fn executable_holds(platform: &Platform, executable: &Path, text: &str) -> bool {
+    let bytes = platform.files.read(executable).expect("the executable reads");
+    bytes.windows(text.len()).any(|window| window == text.as_bytes())
+}
+
+#[test]
+fn r403_a_library_only_a_function_main_never_reaches_calls_costs_nothing() {
+    let platform = Platform::real();
+    let source = |call: &str| {
+        format!(
+            "scope main;\n\n@c_import(.{{ library = \"sdl\" }})\nconst SDL_GetVersion: fn() -> s32;\n\n\
+             const version := fn() -> s32 {{\n    return SDL_GetVersion();\n}};\n\n\
+             const main := fn() {{\n    {call}\n}};\n"
+        )
+    };
+    for (name, call, is_linked) in [("reached", "let held := version();", true), ("unreached", "", false)] {
+        let directory = Path::new("target/shipped/r403_unreached").join(name);
+        let executable = program_build(&platform, name, &directory, source(call).as_bytes());
+        assert_eq!(run(&platform, executable.clone(), &[]).code, Some(0), "{name} runs");
+        assert_eq!(executable_holds(&platform, &executable, "SDL_GetVersion"), is_linked, "{name}");
+        let notices = executable.with_file_name("main.licenses.txt");
+        assert_eq!(platform.files.exists(&notices), is_linked, "{name}: the notices");
+    }
 }

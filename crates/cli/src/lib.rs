@@ -901,7 +901,7 @@ fn build(
             return clashing.iter().map(report).fold(exit_code, u8::max);
         }
     }
-    let modules = lower::program_lower(&loaded, &root, |path| target.path_shown(path));
+    let modules = lower::executable_lower(&loaded, &root, |path| target.path_shown(path));
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let llvm_stage = invocation.text("compiler_dump").filter(|stage| matches!(*stage, "llvm" | "llvm_passes"));
     let mode = match invocation.text("mode") {
@@ -927,7 +927,7 @@ fn build(
     }
     let stem = root.file_stem().map_or("main".into(), |stem| stem.to_string_lossy().into_owned());
     let executable = project.join(EXECUTABLE_DIRECTORY).join(stem);
-    let names = lower::program_libraries(&loaded);
+    let names = lower::program_libraries(&loaded, &root);
     let libraries = link::libraries_read(platform, row, &archives_directory(platform), &names);
     let linked = libraries.and_then(|libraries| {
         let _out = OUT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);

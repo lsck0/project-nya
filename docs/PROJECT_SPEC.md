@@ -9653,3 +9653,10 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   is a second name of the value and an error in a `case` in both spellings, `.UP` and `Direction.UP`, whose edit writes
   the value's own name; a free constant, which says what the program means by the value, is not. Rejected: waiting with
   every constant until the body runs, where coverage could no longer count it.
+- 2026-12-24, an executable is lowered from its entry, decided by the agent, under the principles of R-197 and R-403.
+  `nya build` lowered every function of the program and left the unreached ones to the linker. In a debug build a
+  module's functions share one section, so none was dropped, and an unreached function that calls a shipped library
+  linked it. `nya build` now lowers what the program's entry reaches, `executable_lower`, and the link takes the
+  libraries of those functions alone; `nya check` lowers every function as before. Rejected: a section for each
+  function (the records of a trap are bound to the one section of their module's functions, COMPILER_SPEC, and every
+  object would grow by a section header for each function).

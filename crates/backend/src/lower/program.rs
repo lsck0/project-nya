@@ -35,13 +35,29 @@ pub fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
     database.file_summary(file).declarations.iter().any(|&declaration| is_entry(database, declaration))
 }
 
+/// The modules of every function of the program, called or not, `modules_lower`: what `nya check` lowers.
+pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
+    let reached = instances_reach(&loaded.database, functions_declared(&loaded.database));
+    modules_lower(loaded, root, &reached, path_shown)
+}
+
+/// The modules of what the program's entry reaches, `modules_lower`: what an executable is made of, R-197. No object
+/// then names a C function that never runs, whose library is no part of the link, R-403.
+pub fn executable_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
+    modules_lower(loaded, root, &entry_reach(loaded, root), path_shown)
+}
+
 /// One module per file that declares a function to lower, in load order, its functions in source order and after them
 /// the generic instances it reaches first; the root file's module carries the entry, its `main`. Each function's
 /// `function_code` is asked first, so the trace counts the query the build loop keys on, COMPILER_SPEC, Salsa. A trap
 /// names its file by what `path_shown` gives its path.
-pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
+fn modules_lower(
+    loaded: &Loaded,
+    root: &Path,
+    reached: &InstancesReached,
+    path_shown: impl Fn(&Path) -> String,
+) -> Vec<Arc<Module>> {
     let database = &loaded.database;
-    let reached = instances_reach(database);
     let mut lines: BTreeMap<&Path, LineIndex> = BTreeMap::new();
     let mut modules = Vec::new();
     for loaded_file in &loaded.files {
@@ -49,7 +65,7 @@ pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) ->
         let mut inputs = Vec::new();
         let mut origins: Vec<(&Path, u32)> = Vec::new();
         let mut entry = None;
-        for instance in file_instances(database, file, &reached) {
+        for instance in file_instances(database, file, reached) {
             if database.instance_code(instance).is_none() {
                 instance_assert_checked(database, instance);
                 continue;
@@ -84,7 +100,7 @@ pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) ->
 struct InstancesReached {
     /// `Database::program_instances`, each with the file that reaches it first, those on a dead side among them.
     instances: Arc<Vec<(SourceFile, Instance)>>,
-    /// Every instance a body that runs names and the functions of the files' scopes, by `instance_index`.
+    /// Every instance a body that runs names and the functions it started from, by `instance_index`.
     reached: BTreeSet<u32>,
 }
 
@@ -94,19 +110,32 @@ impl InstancesReached {
     }
 }
 
-/// Follows the bodies that run from the functions of the files' scopes. A constant is followed where a body names it,
-/// since its value may hold a function.
-fn instances_reach(database: &Database) -> InstancesReached {
-    let mut waiting: Vec<Instance> = Vec::new();
+/// The functions of the files' scopes, called or not.
+fn functions_declared(database: &Database) -> Vec<Instance> {
+    let mut functions = Vec::new();
     for &file in database.files().iter().filter(|&&file| !database.is_outlined(file)) {
         let summary = database.file_summary(file);
         for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
             if entry.kind == DeclarationKind::Function {
-                waiting.push(Instance::of(database, declaration));
+                functions.push(Instance::of(database, declaration));
             }
         }
     }
+    functions
+}
 
+/// What the program's entry reaches; nothing where the root file declares none.
+fn entry_reach(loaded: &Loaded, root: &Path) -> InstancesReached {
+    let database = &loaded.database;
+    let file = database.file(root).expect("the root file that checked is loaded");
+    let summary = database.file_summary(file);
+    let entry = summary.declarations.iter().find(|&&declaration| is_entry(database, declaration));
+    instances_reach(database, entry.map(|&entry| Instance::of(database, entry)).into_iter().collect())
+}
+
+/// Follows the bodies that run from the functions `waiting`. A constant is followed where a body names it, since its
+/// value may hold a function.
+fn instances_reach(database: &Database, mut waiting: Vec<Instance>) -> InstancesReached {
     let mut reached: BTreeSet<u32> = waiting.iter().map(|&instance| instance_index(instance)).collect();
     while let Some(instance) = waiting.pop() {
         for &callee in &database.instance_live(instance).callees {
@@ -128,12 +157,12 @@ fn file_instances(database: &Database, file: SourceFile, reached: &InstancesReac
     own.chain(instances).filter(|&instance| reached.holds(instance)).collect()
 }
 
-/// The C libraries the lowered functions call into, R-057, by the name their `@c_import` states: what the link takes,
-/// R-403, since an object names the C symbols of every function in it. A call on a side that never runs is not lowered,
-/// R-197, so its library is none of them.
-pub fn program_libraries(loaded: &Loaded) -> BTreeSet<String> {
+/// The C libraries the program's entry reaches a function of, R-057, by the name their `@c_import` states: what the link
+/// of `executable_lower`'s modules takes, R-403. A call on a side that never runs, R-197, or in a function the entry
+/// never reaches adds none.
+pub fn program_libraries(loaded: &Loaded, root: &Path) -> BTreeSet<String> {
     let database = &loaded.database;
-    let reached = instances_reach(database);
+    let reached = entry_reach(loaded, root);
     let mut libraries = BTreeSet::new();
     for instance in loaded.files.iter().flat_map(|loaded_file| file_instances(database, loaded_file.file, &reached)) {
         if database.instance_code(instance).is_none() {
