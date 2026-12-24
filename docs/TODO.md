@@ -997,22 +997,28 @@ named here and on one named here that checks clean:
 Three of them are right and wait for what the compiler or `std` lacks: `@opaque`, R-133, in `crypto/ecdsa.nl`,
 `u32.maximum` in `geometry/spatial/search.nl` and `meta.values` in `sim/fault.nl`.
 
-Some files are right where the checker answers with a mistake in place of the phase it waits for. These forms do so, each
-to be refused as "not supported yet" or built:
+In the places below the checker answers falsely: the file is right, and the checker reports a mistake where it should
+build the form or refuse it as "not supported yet". Each false answer is older than the clauses of `requires`. One place
+of each form:
 
-- The parameters of `distinct(M: type)`, `orm.Id(Self)` in `accounts/model.nl`: "takes 0 arguments".
-- A compile time function parameter called in the body, `$height: fn(...)` in `geometry/height.nl` and `$held` in
-  `http/share.nl`: "no function named".
-- A path from a compile time parameter in a constant of the body, `T.bits`, and `$P` in a body's `@c_import`,
-  `os/raw.nl`: "nothing named".
-- The arguments of a scope read in its declarations, `landing` in `http/auth/mail_routes.nl`, `providers` in
-  `http/auth/provider_routes.nl`: "no value named".
-- A constant whose type is `type` and whose value is a function type, `console/name.nl`: "a function value takes a body".
-- An attached function called through its type's instance, `list.DynamicArray(u64).create(...)`, `orm/checker.nl`: "is no
+- `accounts/model.nl:32`, the parameter of a distinct type, `distinct(M: type)`: "takes 0 arguments, given 1".
+- `geometry/height.nl:16`, a compile time parameter called in the body, `$height: fn(...)`: "no function named".
+- `convert.nl:321`, a path from a compile time parameter in a constant of the body, `I.bits`: "no declaration named".
+- `os/raw.nl:112`, a compile time parameter in the type of a body's `@c_import`, `$P`: "no type named".
+- `http/auth/mail_routes.nl:36`, an argument of the scope read in its declarations: "no value named".
+- `console/name.nl:36`, a constant of type `type` whose value is a function type: "a function value takes a body".
+- `orm/checker.nl:272`, an attached function called through an instance, `list.DynamicArray(u64).create`: "is no
   function".
-- The marks `@opaque`, `@synchronizes` and `@not`: "no mark is named".
-- `context` without an import, R-200, `process.nl`: "no scope or value named".
-- An `@implicit` conversion function, `Slice(*u8)` into `Sensitive` in `crypto/signature.nl`, R-279: "expected".
+- `clock.nl:21`, the mark `@synchronizes`, as `@opaque` and `@not` elsewhere: "no mark is named".
+- `process.nl:205`, `context` without an import, R-200: "no scope or value named".
+- `crypto/signature.nl:65`, an `@implicit` conversion function, `Slice(*u8)` into `Sensitive`, R-279: "expected
+  `Sensitive`".
+
+Open, whether the file, `std` or the compiler is to change:
+
+- `serde/json.nl:481`: a `String` is sliced by a range, and `String` has no `(_[_])`.
+- `sim/disk.nl:404`: `!` on a result whose error is `s32`, where `Result.(_!)` requires a union.
+- `os/windows/random.nl:11`: the C library `bcrypt`, which is neither the platform's `c` nor one built here.
 
 ## Questions
 
