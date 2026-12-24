@@ -205,10 +205,6 @@ waits for that.
 
 ## Next
 
-- The dump of a constant of `?*T`, once the requires clauses bring `crates/frontend/src/check/show.rs`: until the commit
-  `284ebd5da` of `wip/p3-optional-dump` lands on top of them, the `check` dump prints a present one as `&...`, without
-  `.some` and without what it points to, which is wrong; an absent one prints as `.none`, which is right. No constant is
-  printed before the clauses.
 - A gap of the simulation, for the audit, COMPILER_SPEC, Deterministic simulation with seeds and faults: the
   `SimulatedExecutor` runs each job to its end on one OS thread, so no seed shows one query waiting for another thread's
   run of it, nor what the waiting thread is told when that run panics. A fault of this kind lost errors of `std/` in

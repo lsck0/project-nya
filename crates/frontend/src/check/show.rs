@@ -56,6 +56,9 @@ impl ValueFormatter<'_> {
         match &layout.kind {
             LayoutKind::Scalar(scalar) => self.scalar_format(*scalar, address),
             LayoutKind::Lanes(lanes) => self.lanes_format(*lanes, address),
+            LayoutKind::Pointer if written.is_optional_pointer(self.db) => {
+                self.optional_pointer_format(written, address)
+            }
             LayoutKind::Pointer => self.pointer_format(written, address),
             LayoutKind::Struct { offsets } => self.struct_format(written, offsets, address),
             LayoutKind::Union { tag, payload_offset } => self.union_format(written, *tag, *payload_offset, address),
@@ -122,6 +125,16 @@ impl ValueFormatter<'_> {
                 format!("&{}", self.value_format(pointee, target))
             }
             _ => "&...".to_owned(),
+        }
+    }
+
+    /// A `?*T` by its variant, which the address tells without a tag, R-254.
+    fn optional_pointer_format(&self, written: Type, address: ValueAddress) -> String {
+        let Members::Variants(variants) = members_of(self.db, written) else { return type_name(self.db, written) };
+        let payload = variants.iter().find_map(|variant| variant.payload);
+        match payload.filter(|_| self.pointer_read(address).is_some()) {
+            Some(payload) => format!(".some({})", self.pointer_format(payload, address)),
+            None => ".none".to_owned(),
         }
     }
 

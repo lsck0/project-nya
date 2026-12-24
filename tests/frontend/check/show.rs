@@ -53,3 +53,20 @@ fn a_value_is_shown_by_its_type() {
         assert_eq!(event.expect("`VALUE` has its event")["value"], shown, "{written} {value}");
     }
 }
+
+/// The value of a `?*T` is shown by its variant, though its layout has no tag, R-254.
+#[test]
+fn the_dump_shows_the_variant_of_an_optional_pointer() {
+    let source = "scope main;\n\nconst NINE: u32 = 9;\nconst PRESENT: ?*u32 = &NINE;\nconst ABSENT: ?*mut u32 = .none;\n\
+                  const NESTED: ??*u32 = .some(.none);\nconst Held := struct { count: u8; found: ?*u32; };\n\
+                  const HELD: Held = .{ count = 1, found = &NINE };\n";
+    let platform = platform_with_std(Seed(0));
+    let (_, code, events) = check_events(&platform, source.as_bytes(), &["-compiler_dump", "check"]);
+    assert_eq!(code, 0, "{events:?}");
+    let shown = |name: &str| {
+        let event = events.iter().find(|event| event["path"] == SOURCE_PATH && event["name"] == name);
+        event.unwrap_or_else(|| panic!("`{name}` has its event"))["value"].as_str().unwrap_or_default().to_owned()
+    };
+    assert_eq!([shown("PRESENT"), shown("ABSENT"), shown("NESTED")], [".some(&9)", ".none", ".some(.none)"]);
+    assert!(shown("HELD").contains("found = .some(&9)"), "{}", shown("HELD"));
+}
