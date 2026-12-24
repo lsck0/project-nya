@@ -779,17 +779,21 @@ pub(crate) fn prelude(db: &dyn salsa::Database) -> Option<SourceFile> {
 }
 
 /// The language items of `std`'s `@lang` marks, from syntax alone, R-401.
-#[salsa::tracked(returns(clone))]
 pub(crate) fn language_items(db: &dyn salsa::Database) -> Arc<LanguageItems> {
+    answer_or_raise(language_items_or_phase(db))
+}
+
+#[salsa::tracked(returns(clone))]
+fn language_items_or_phase(db: &dyn salsa::Database) -> Result<Arc<LanguageItems>, &'static str> {
     let _span = harness::probe!("language_items");
-    Arc::new(check::language_items_build(db))
+    answer_or_phase(db, || Arc::new(check::language_items_build(db)))
 }
 
 /// Reads the declaration's `signature_syntax`, the `scope_declarations` of the scopes its names reach, the language
 /// items and the signatures of the imports and constants it names, nothing positioned, R-381. A constant on a cycle
 /// has the error's signature, wherever the cycle was entered, and its `body_check` says so, R-198.
 pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
-    declaration_signature_or_phase(db, declaration).unwrap_or_else(|phase| harness::not_supported(phase))
+    answer_or_raise(declaration_signature_or_phase(db, declaration))
 }
 
 #[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
@@ -801,8 +805,14 @@ fn declaration_signature_or_phase(
     answer_or_phase(db, || declaration_signature_build(db, declaration))
 }
 
-/// Runs the body of a query that recovers from cycles; its answer is the phase of the form of a later phase that stopped
-/// it. If such a query panicked, salsa would tell each later asker of the revision that it did and not with what.
+/// The answer of a query that keeps the phase which stopped it, or that phase raised again.
+fn answer_or_raise<Answer>(answer: Result<Answer, &'static str>) -> Answer {
+    answer.unwrap_or_else(|phase| harness::not_supported(phase))
+}
+
+/// Runs the body of a query; its answer is the phase of the form of a later phase that stopped it. A query that panicked
+/// leaves no memo, so every asker would run it again, and of one that recovers from cycles salsa would tell each later
+/// asker of the revision that it panicked and not with what.
 fn answer_or_phase<Answer>(db: &dyn salsa::Database, build: impl FnMut() -> Answer) -> Result<Answer, &'static str> {
     supported_or_form(build).map_err(|NotSupported(phase)| {
         // Salsa holds no dependency on a query that panicked, so an edit there would not run this one again.
@@ -835,10 +845,17 @@ fn declaration_signature_cyclic(
 
 /// The compile time parameters of a struct or union and what they require, R-051, from its syntax alone, so a type may
 /// name itself over its own parameters.
-#[salsa::tracked(returns(clone))]
 pub(crate) fn type_parameters(db: &dyn salsa::Database, declaration: Declaration) -> Arc<TypeParameters> {
+    answer_or_raise(type_parameters_or_phase(db, declaration))
+}
+
+#[salsa::tracked(returns(clone))]
+fn type_parameters_or_phase(
+    db: &dyn salsa::Database,
+    declaration: Declaration,
+) -> Result<Arc<TypeParameters>, &'static str> {
     let _span = harness::probe!("type_parameters");
-    Arc::new(check::type_parameters_build(db, declaration))
+    answer_or_phase(db, || Arc::new(check::type_parameters_build(db, declaration)))
 }
 
 /// The attached functions and free operators of one file read whole by their names, from syntax alone, R-185; the edit
@@ -867,7 +884,7 @@ pub(crate) fn shape_functions(db: &dyn salsa::Database, shape: Declaration) -> A
 /// The layout of a declared type, R-330, the memo of `layout::type_layout`, whose other types need none. A type that
 /// holds itself by value has `LayoutKind::Cyclic`, wherever the cycle was entered, R-198.
 pub(crate) fn declaration_layout(db: &dyn salsa::Database, instance: Instance) -> Arc<TypeLayout> {
-    declaration_layout_or_phase(db, instance).unwrap_or_else(|phase| harness::not_supported(phase))
+    answer_or_raise(declaration_layout_or_phase(db, instance))
 }
 
 #[salsa::tracked(returns(clone), cycle_result = declaration_layout_cyclic)]
@@ -978,10 +995,14 @@ pub(crate) fn prelude_templates(db: &dyn salsa::Database) -> Arc<TemplateTable> 
 }
 
 /// The free operators a file sees, R-192.
-#[salsa::tracked(returns(clone))]
 pub(crate) fn template_table(db: &dyn salsa::Database, file: SourceFile) -> Arc<TemplateTable> {
+    answer_or_raise(template_table_or_phase(db, file))
+}
+
+#[salsa::tracked(returns(clone))]
+fn template_table_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Result<Arc<TemplateTable>, &'static str> {
     let _span = harness::probe!("template_table");
-    expand::template_table_build(db, file)
+    answer_or_phase(db, || expand::template_table_build(db, file))
 }
 
 pub(crate) fn template_copy_id(db: &dyn salsa::Database, template: Declaration, shape: u32) -> TemplateCopyId {
@@ -1009,20 +1030,29 @@ pub(crate) fn template_copy(db: &dyn salsa::Database, copy: TemplateCopyId) -> A
 
 /// The uses of templates in a declaration and their diagnostics, COMPILER_SPEC, Expansion: what an expansion keeps,
 /// the core tree being written again for each reader by `expand::expanded_build`.
-#[salsa::tracked(returns(clone))]
 pub(crate) fn expansion(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<Expansion>> {
+    answer_or_raise(expansion_or_phase(db, declaration))
+}
+
+#[salsa::tracked(returns(clone))]
+fn expansion_or_phase(
+    db: &dyn salsa::Database,
+    declaration: Declaration,
+) -> Result<Option<Arc<Expansion>>, &'static str> {
     let _span = harness::probe!("expansion");
-    let built = expand::expansion_build(db, declaration)?;
-    let before = COPIES_MADE.with(Cell::get);
-    for found in &built.uses {
-        template_copy(db, found.copy);
-    }
-    let copies = COPIES_MADE.with(Cell::get) - before;
-    let uses = built.uses.len() as u64;
-    harness::counter!("expand.expansions", uses);
-    harness::counter!("expand.copies", copies);
-    harness::counter!("expand.copy_hits", uses - copies);
-    Some(Arc::new(built))
+    answer_or_phase(db, || {
+        let built = expand::expansion_build(db, declaration)?;
+        let before = COPIES_MADE.with(Cell::get);
+        for found in &built.uses {
+            template_copy(db, found.copy);
+        }
+        let copies = COPIES_MADE.with(Cell::get) - before;
+        let uses = built.uses.len() as u64;
+        harness::counter!("expand.expansions", uses);
+        harness::counter!("expand.copies", copies);
+        harness::counter!("expand.copy_hits", uses - copies);
+        Some(Arc::new(built))
+    })
 }
 
 /// The operator declarations of one file and their index: a use reads those of `std/core` and of the scopes declaring
@@ -1057,17 +1087,23 @@ pub(crate) fn expression_fold(db: &dyn salsa::Database, declaration: Declaration
     Arc::new(precedence::chains_fold(&syntax, &precedence_table(db)))
 }
 
-#[salsa::tracked(returns(clone))]
 pub(crate) fn body_check(db: &dyn salsa::Database, instance: Instance) -> Arc<CheckedBody> {
+    answer_or_raise(body_check_or_phase(db, instance))
+}
+
+#[salsa::tracked(returns(clone))]
+fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<Arc<CheckedBody>, &'static str> {
     let _span = harness::probe!("body_check");
-    let body = check::body_build(db, instance);
-    harness::counter!("check.expressions", body.expressions.len() as u64);
-    harness::counter!("check.blocks", body.blocks.len() as u64);
-    harness::counter!("check.arms", body.arms.len() as u64);
-    harness::counter!("check.patterns", body.patterns.len() as u64);
-    harness::counter!("check.guards", body.guards.len() as u64);
-    harness::counter!("check.targets", body.targets.len() as u64);
-    Arc::new(body)
+    answer_or_phase(db, || {
+        let body = check::body_build(db, instance);
+        harness::counter!("check.expressions", body.expressions.len() as u64);
+        harness::counter!("check.blocks", body.blocks.len() as u64);
+        harness::counter!("check.arms", body.arms.len() as u64);
+        harness::counter!("check.patterns", body.patterns.len() as u64);
+        harness::counter!("check.guards", body.guards.len() as u64);
+        harness::counter!("check.targets", body.targets.len() as u64);
+        Arc::new(body)
+    })
 }
 
 /// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a
@@ -1257,37 +1293,49 @@ pub(crate) fn declarations(db: &dyn salsa::Database, file: SourceFile) -> Vec<De
 }
 
 /// Asks all a check of the program reads: the files read whole, what the language items name and the functions reached.
-#[salsa::tracked]
 fn program_read(db: &dyn salsa::Database, program: Program) {
-    precedence_table(db);
-    for &file in program.files(db) {
-        if let Some(outline) = file_outline(db, file) {
-            for &index in &outline.marked {
-                outline_named(db, file, outline.entries[index as usize].key);
+    answer_or_raise(program_read_or_phase(db, program))
+}
+
+#[salsa::tracked(returns(copy))]
+fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Result<(), &'static str> {
+    answer_or_phase(db, || {
+        precedence_table(db);
+        for &file in program.files(db) {
+            if let Some(outline) = file_outline(db, file) {
+                for &index in &outline.marked {
+                    outline_named(db, file, outline.entries[index as usize].key);
+                }
+                continue;
             }
-            continue;
-        }
-        scope_diagnostics(db, file);
-        for placed in declarations_placed(db, file) {
-            declaration_signature(db, placed.declaration);
-            if !placed.is_bodiless {
-                body_check(db, Instance::of(db, placed.declaration));
+            scope_diagnostics(db, file);
+            for placed in declarations_placed(db, file) {
+                declaration_signature(db, placed.declaration);
+                if !placed.is_bodiless {
+                    body_check(db, Instance::of(db, placed.declaration));
+                }
             }
         }
-    }
-    for &(_, instance) in program_instances(db).iter() {
-        body_check(db, instance);
-    }
+        for &(_, instance) in program_instances(db).iter() {
+            body_check(db, instance);
+        }
+    })
 }
 
 /// The instances with arguments that the program's functions reach, each with the file of the function that reaches it
 /// first, in path and source order, COMPILER_SPEC, Code generation.
-#[salsa::tracked(returns(clone))]
 pub(crate) fn program_instances(db: &dyn salsa::Database) -> Arc<Vec<(SourceFile, Instance)>> {
+    answer_or_raise(program_instances_or_phase(db))
+}
+
+#[salsa::tracked(returns(clone))]
+fn program_instances_or_phase(db: &dyn salsa::Database) -> Result<Arc<Vec<(SourceFile, Instance)>>, &'static str> {
     let _span = harness::probe!("program_instances");
-    let found = check::program_instances_build(db, |instance, depth| Some(reached_body(db, instance, depth)));
-    harness::counter!("check.instances", found.len() as u64);
-    Arc::new(found)
+    answer_or_phase(db, || {
+        let found = check::program_instances_build(db, |instance, depth| Some(reached_body(db, instance, depth)));
+        harness::counter!("check.instances", found.len() as u64);
+        Arc::new(found)
+    })
 }
 
 /// The body of an instance the program reaches `depth` calls deep; one past the depth is R-311's error.
@@ -2876,6 +2924,28 @@ mod tests {
         assert_eq!(database.file_check_diagnostics(file), [], "{path} checks clean");
     }
 
+    /// A form of a later phase keeps each query that meets it from an answer and not from its memo: however many ask, it
+    /// runs once. The tag stops the language items, which every signature and body reads, and `waits` its callers' walk.
+    #[test]
+    fn a_form_of_a_later_phase_runs_no_query_twice_for_one_input() {
+        let core = OPERATORS_CORE.to_owned() + "\n#(1) pub const tagged := struct {};\n";
+        let waits = "\nconst waits := fn(value: $T) {\n    let (low, high) := value;\n};\n\nconst main := fn() {\n    waits(true);\n};\n";
+        let main = USER.to_owned() + waits;
+        for (core, roots) in [(core.as_str(), &["/std/core.nl"][..]), (OPERATORS_CORE, &[])] {
+            let ask = |database: &Database| {
+                database.files().iter().for_each(|&file| {
+                    database.file_check(file);
+                });
+                assert!(database.form_reached().is_some(), "the program holds a form of a later phase");
+            };
+            let visited = memos_visited(&[(MAIN, &main), ("/std/core.nl", core)], roots, &main, |_| {}, ask);
+            let mut runs: BTreeMap<&String, usize> = BTreeMap::new();
+            visited.iter().for_each(|key| *runs.entry(key).or_default() += 1);
+            runs.retain(|_, count| *count > 1);
+            assert!(runs.is_empty(), "{roots:?}: {runs:?}");
+        }
+    }
+
     const USER: &str = "scope main;\n\nconst tripled := fn(value: u8) -> u8 {\n    return twice(value) + value;\n};\n";
 
     #[test]
@@ -2889,7 +2959,7 @@ mod tests {
         let visited = memos_visited(&files, &["/std/core.nl"], &edited, ask, ask);
         let count = |query: &str| visited.iter().filter(|key| key.starts_with(&format!("{query}("))).count();
         assert_eq!(count("file_parse"), 0, "apply_edit parsed main.nl, and nothing reads a std tree: {visited:?}");
-        assert_eq!(count("language_items"), 1, "verified once, by itself: {visited:?}");
+        assert_eq!(count("language_items_or_phase"), 1, "verified once, by itself: {visited:?}");
         assert_eq!(count("prelude"), 1, "verified once, by itself: {visited:?}");
         // A std signature or body verified by its inputs visits its syntax: main.nl's one signature is alone here.
         assert_eq!(count("signature_syntax"), 1, "no std signature's input is visited: {visited:?}");
