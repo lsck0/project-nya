@@ -780,6 +780,11 @@ mod llvm {
             slot_builder: context.create_builder(),
             module,
             architecture,
+            constant_linkage: if target.is_windows() && architecture == Architecture::Aarch64 {
+                Linkage::Internal
+            } else {
+                Linkage::Private
+            },
             tail_calls: 0,
             intrinsics: Vec::new(),
             functions: Vec::new(),
@@ -880,6 +885,10 @@ mod llvm {
         slot_builder: Builder<'context>,
         module: Module<'context>,
         architecture: Architecture,
+        /// Of every constant: private, but internal on AArch64 Windows. COFF reaches a private symbol as an offset into
+        /// its section, and AArch64's call has no place for one, so a call through a constant's address would have no
+        /// object there.
+        constant_linkage: Linkage,
         /// The tail calls written so far.
         tail_calls: u32,
         /// The intrinsics declared so far, each with the type it is overloaded on: LLVM finds one by its name's text and
@@ -1124,7 +1133,7 @@ mod llvm {
         }
 
         /// A read-only global holding `bytes`, a pointer to `target` written over the eight bytes at each relocation's
-        /// offset; private, its address insignificant, so equal data may share one copy.
+        /// offset; seen by its module alone, its address insignificant, so equal data may share one copy.
         pub fn constant_global(
             &mut self,
             bytes: &[u8],
@@ -1150,7 +1159,7 @@ mod llvm {
             let global = self.module.add_global(value.get_type(), Some(AddressSpace::default()), "");
             global.set_initializer(&value);
             global.set_constant(true);
-            global.set_linkage(Linkage::Private);
+            global.set_linkage(self.constant_linkage);
             global.set_unnamed_address(UnnamedAddress::Global);
             global.set_alignment(align);
             self.globals.push(global);
@@ -2040,6 +2049,28 @@ mod llvm {
             let text = emitted.text.expect("text was asked");
             assert!(text.contains("c\"hi\\00\""), "{text}");
             assert!(text.contains("<{ ptr, [8 x i8] }>"), "{text}");
+        }
+
+        /// A call through a constant's address, which the IR may hold, needs a symbol that the call reaches without an
+        /// offset where a relocation carries none, AArch64's on Windows.
+        #[test]
+        fn a_call_through_a_constants_address_has_an_object_on_every_target() {
+            for triple in ["x86_64-w64-windows-gnu", "aarch64-unknown-linux-gnu", "aarch64-w64-windows-gnu"] {
+                for optimization in [Optimization::None, Optimization::Default] {
+                    let options = EmitOptions { verify: true, optimization, ..EmitOptions::default() };
+                    let target = TargetOptions { triple: triple.to_owned() };
+                    let emitted = object_emit("facade_test", &target, options, |writer| {
+                        let caller = writer.function_declare("caller", &[], None)?;
+                        writer.constant_global(b"before\0\0", &[], 8)?;
+                        let text = writer.constant_global(b"text\0", &[], 1)?;
+                        writer.body_begin(caller)?;
+                        let callee = writer.address(Address::Global(text))?;
+                        writer.call_value(callee, &[], None, &[])?;
+                        writer.return_value(None)
+                    });
+                    assert_eq!(emitted.err(), None, "{triple} at {optimization:?}");
+                }
+            }
         }
 
         #[test]

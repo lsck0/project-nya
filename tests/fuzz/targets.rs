@@ -176,9 +176,17 @@ fn incremental_target_holds_over_mutated_edits() {
     assert!(messages.is_empty(), "the incremental_edit target panicked: {messages:?}");
 }
 
-/// Seeds at the edges: none, the zero seed with every function count, the all-ones seed, and one byte short of a seed.
-const CODEGEN_INPUTS: &[&[u8]] =
-    &[b"", &[0; 9], &[0, 0, 0, 0, 0, 0, 0, 0, 7], &[0xff; 9], &[0xff; 16], &[1, 2, 3, 4, 5, 6, 7]];
+/// Seeds at the edges: none, the zero seed with every function count, the all-ones seed, and one byte short of a seed;
+/// last one the fuzzer found, whose module calls through a text's address for `aarch64-windows`.
+const CODEGEN_INPUTS: &[&[u8]] = &[
+    b"",
+    &[0; 9],
+    &[0, 0, 0, 0, 0, 0, 0, 0, 7],
+    &[0xff; 9],
+    &[0xff; 16],
+    &[1, 2, 3, 4, 5, 6, 7],
+    &[0x13, 0x0a, 0, 0, 0, 0, 0, 0, 0x87, 0xb2, 0x6b],
+];
 
 #[test]
 fn codegen_target_holds_on_edge_inputs() {
