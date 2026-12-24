@@ -96,6 +96,35 @@ fn an_operator_over_two_untyped_literals_waits_for_folding() {
     assert_eq!(check_error_text(&platform, typed), (0, String::new()));
 }
 
+/// R-261: an operator over untyped operands folds exactly, so until it does none is computed in a type of its own,
+/// whatever float, vector or conversion takes it.
+#[test]
+fn an_untyped_operator_waits_for_its_fold_beside_floats_and_vectors() {
+    let platform = platform_with_std(Seed(0));
+    for statement in [
+        "let sum: f64 = 0.1 + 0.2;",
+        "let sum := 0.1 + 0.2;",
+        "let third: f32 = 1.0 / 3.0;",
+        "let half: f64 = 7 / 2.0;",
+        "let large: s64 = 100000 * 100000;",
+        "let scaled := k * (1 + 2);",
+        "let scaled := v * (1 + 2);",
+        "let built: f32x2 = .{ 1 + 1, 2 };",
+        "let negative: f32 = -(-1.5);",
+        "let converted := s64.(1 + 2);",
+        "let lane := v[1 + 1];",
+        "let sum := 1 + 2 * 3;",
+        "let never := v + fail();",
+    ] {
+        let source = format!(
+            "scope main;\n\nconst fail := fn() -> noreturn {{\n    loop {{}}\n}};\n\n\
+             const f := fn(v: f32x4, k: f32) {{\n    {statement}\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (2, 0), "{statement}: {diagnostics:?}");
+    }
+}
+
 /// R-115: a constant of `true` or `false` is a `b8`, and a type that is no boolean takes neither.
 #[test]
 fn a_boolean_constant_checks_and_is_used_by_name() {
