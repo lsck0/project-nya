@@ -628,6 +628,10 @@ pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Di
     if bodies.iter().any(|body| body.expressions.iter().any(is_array_index)) {
         harness::not_supported("P10");
     }
+    // The data of a constant is a symbol of the host's program, which no shader reads.
+    if bodies.iter().any(|body| body.places.iter().any(|place| matches!(place, Place::Named(_)))) {
+        harness::not_supported("P10");
+    }
     let held: Vec<Vec<Type>> = bodies.iter().map(|body| types_held(db, body)).collect();
     if held.iter().flatten().any(|&held| is_packed_storage(db, held)) {
         harness::not_supported("P10");
@@ -884,7 +888,7 @@ fn is_bound(body: &CheckedBody, mut place: u32) -> bool {
             | Place::Lane { place: outer, .. }
             | Place::Swizzle { place: outer, .. } => place = outer,
             Place::Pointee(_) => return true,
-            Place::Local(_) | Place::Value(_) | Place::Constant(_) => return false,
+            Place::Local(_) | Place::Value(_) | Place::Constant(_) | Place::Named(_) => return false,
         }
     }
 }

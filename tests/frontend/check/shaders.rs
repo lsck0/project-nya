@@ -312,13 +312,14 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
 }
 
 /// An array's index is a `u32` in a shader, R-091, and its `b1`s are packed into words of 64 bits, R-277. Nothing
-/// lowers either yet: said once, and no error of the program's.
+/// lowers either yet, nor a constant whose value is read-only data, R-113: said once, and no error of the program's.
 #[test]
 fn what_nothing_lowers_for_a_shader_waits_for_its_phase() {
     let platform = platform_with_gpu();
     for statements in [
         "let list: u32[4] = .{ 1, 2, 3, 4 };\n    return list[value % 4];",
         "let flags: b1[4] = .{ true, false, true, false };\n    return value;",
+        "const PAIR: u32x2 = .{ 1, 2 };\n    return value + PAIR.y;",
     ] {
         let program = format!(
             "{HEAD}const inner := fn(value: u32) -> u32 {{

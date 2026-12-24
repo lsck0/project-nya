@@ -376,6 +376,8 @@ waits for that.
   - The index of an array in a shader, a `u32` by R-091. `std/core.nl` indexes through a pointer to the elements and a
     `u64`, so an entry that reaches an index says P10 once; the lowering needs an access by a `u32` in its place. So
     does one that holds an array of `b1`, whose bits R-277 packs into words of 64.
+  - A constant of a vector, struct or array read in a shader, R-070: its value is a data symbol of the host's program,
+    `Place::Named`, so an entry that reaches one says P10; the lowering has to write its bytes as a constant instead.
   - A bench that checks and lowers a `@shader` entry, R-378. No bench input reaches the probes `shader_diagnostics` and
     `lower.shader`, and `tests/checklist.rs` refuses a probe in a stage row that its bench input does not reach, so
     `benches/budgets.toml` can name them only with that bench and its measured budget.
