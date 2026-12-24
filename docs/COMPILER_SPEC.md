@@ -1822,8 +1822,8 @@ Hints, R-437, are read from `declaration_names` of the declarations the asked ra
 check a copy of the function around the cursor with the name being written replaced, which writes no revision. The index
 of public names, R-438, holds one entry per file of the project and of each folder of the toolchain's `lib/`, made from
 the file's summary alone by a job at priority one and again for a file that changed; no file is checked for it. A
-request reads the project's files still missing first, then those of `std/` and `bindings/` before the other folders,
-up to 256 KiB, or one larger file alone, and offers at most 100 of what it finds, 20 scopes among them.
+request reads the project's files still missing first, then those of `lib/std/` and `lib/bindings/` before the other
+folders, up to 256 KiB, or one larger file alone, and offers at most 100 of what it finds, 20 scopes among them.
 
 The formatter and the server read the tree as written, never an expansion, R-004, R-272; a hover shows the expansion
 of the form under the cursor, and `nya query expand -at <file:line:column>` prints it. Completion inside a macro
@@ -2017,7 +2017,7 @@ is not the gate. A row with a budget that gives no count fails too, whatever kee
 counted, its budget 0, is open while its input reaches a form of a later phase. The benches of a run are counted side by
 side, as many as cargo runs jobs, since a count does not depend on load; wall times are taken one after the other. A
 count is kept in `target/bench_counts.json` under the hash of the bench's executable, its id, valgrind's version and
-install path, the runner, xtask's executable, `std/`, which a bench may read while it runs, and any `GUNGRAUN_*`
+install path, the runner, xtask's executable, `lib/std/`, which a bench may read while it runs, and any `GUNGRAUN_*`
 variable; a run, with `--check` or without, takes a kept count only when that hash is the same, printing `ci: bench <n>
 of <m> counts reused`. Every gungraun gate runs its stage on a one-thread `ThreadExecutor`; speedup at 8 threads is a
 wall-time clause of `cargo xtask ci full` on the reference machine, never a per-change gate: `--check` times a row
@@ -2036,13 +2036,13 @@ repo: `experiments/mini-d/`). A count more than 10% below its budget lowers the 
 same change, a ratchet that needs no decision, and only a rise needs one.
 
 Three rows, `query`, `outline` and `check_grown_std`, have `instructions_per_byte` in place of `instructions`. The bench
-of `query` asks the names and types of every declaration of `std/`, that of `outline` reads the outline of `std/core`,
-and that of `check_grown_std` checks a program over a `std/core` of ten times the size, so their counts grow with
-`std/`, and their budgets are so many instructions for each byte of `std/` they read, `check_grown_std`'s for each of
-the `std/core` it grows from. The bench prints those bytes, the margin of 10% and the ratchet are those of a total, and
-a row whose bench prints no bytes, or 0, fails. No program pays for `query`. Every program pays for the outline, once
-per load, and `check`, `names` and `load`, which say what a program pays, keep totals. A comment is as good a byte as
-any other, so long comments in `std/` buy the three rows some room.
+of `query` asks the names and types of every declaration of `lib/std/`, that of `outline` reads the outline of
+`std/core`, and that of `check_grown_std` checks a program over a `std/core` of ten times the size, so their counts grow
+with `lib/std/`, and their budgets are so many instructions for each byte of `lib/std/` they read, `check_grown_std`'s
+for each of the `std/core` it grows from. The bench prints those bytes, the margin of 10% and the ratchet are those of a
+total, and a row whose bench prints no bytes, or 0, fails. No program pays for `query`. Every program pays for the
+outline, once per load, and `check`, `names` and `load`, which say what a program pays, keep totals. A comment is as
+good a byte as any other, so long comments in `lib/std/` buy the three rows some room.
 
 | gate             | instructions | per line |
 | :--------------- | -----------: | -------: |

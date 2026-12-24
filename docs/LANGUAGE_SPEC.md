@@ -235,12 +235,12 @@ pub const physics_step: fn(body: ?*mut Body, seconds: f32);
       and a file names its own scope with `meta.module()`, R-160. A stated name differing from the file's name is an
       error of the `std/check` check of R-246, not a warning, with a fix writing the file's name, so a search for the
       name finds the file.
-- [ ] **R-026** A file is a scope, R-238, and a path names it without the extension: `scope "std/io"` reads `std/io.nl`.
-      A module is a scope that is a file; the word means nothing else in the language. A package is a directory of
-      files, a git repository under `vendor/`, R-286.
+- [ ] **R-026** A file is a scope, R-238, and a path names it without the extension: `scope "std/io"` reads
+      `lib/std/io.nl`. A module is a scope that is a file; the word means nothing else in the language. A package is a
+      directory of files, a git repository under `vendor/`, R-286.
 - [ ] **R-306** The name of every `.nl`, `.ni`, `.nc` and `.ns` file and of every directory holding one, in a project,
-      its `vendor/` and the toolchain's `std/` and `bindings/`, is lowercase ASCII of `a-z`, `0-9`, `_`, `.` and `-`,
-      the name of an `.nl` or `.ni` file before its extension and of a directory holding one being identifier-shaped,
+      its `vendor/` and the toolchain's `lib/`, is lowercase ASCII of `a-z`, `0-9`, `_`, `.` and `-`, the name of an
+      `.nl` or `.ni` file before its extension and of a directory holding one being identifier-shaped,
       `[a-z_][a-z0-9_]*`, since it is the scope's stated name, R-238, while `.` and `-` stay for `.nc` and `.ns` files
       and C sources, with no scope line, and its path from the project root is at most 200 bytes. No file of the project
       or of a cloned dependency, R-286, C sources included, is one of Windows' reserved names, `con`, `prn`, `aux`,
@@ -2655,7 +2655,7 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       path is confined to the repository the calling file lives in, the project root or that package's directory under
       `vendor/`, after symlinks resolve: an escape through `..` or a symlink, and an embed of a file another package
       owns, are compile errors naming the path, so a dependency cannot bake a secret of the machine into what it builds.
-      The toolchain's `std` embeds only from `std`, and its `engine` only from `engine`.
+      Each folder of the toolchain's `lib/`, `std` and `engine` among them, embeds only from itself.
 - [ ] **R-195** `name"text"` is a compile time literal. Its text is raw, with `\"` the only escape, and the compiler
       passes it whole. A `name"text"` whose `name` has more than one declaration is an error at the literal's name,
       naming every declaration, R-186, R-255. `name` is any compile time function in scope of its `$text`, which returns
@@ -3923,7 +3923,7 @@ pub const version_get := fn() -> Version {
       R-130.
 - [ ] **R-227** `nya bind header.h` writes the `.ni` interface of a C header to `vendor/<header stem>.ni`, `nya bind
       physics.h` writing `vendor/physics.ni`, checked in and reviewed like code, those of the shipped libraries standing
-      under the toolchain's `bindings/`, R-403, and `build.c_header(executable, path)` writes the C header of every
+      under the toolchain's `lib/bindings/`, R-403, and `build.c_header(executable, path)` writes the C header of every
       `@c_export` function and its types. A `.ni` may declare `@c_union` untagged unions and `bits(n)` bit fields, and
       only there: a program reads them through `meta.c_union_read(T, value)` and through accessors the binder generates,
       so `SDL_Event` binds without a cast. `@c_promoted` before a field, `@c_promoted anonymous_0:
@@ -4848,12 +4848,12 @@ const layering_check := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
       `.{ name = "game", root = "src/main.nl", round_limit = 4 }`, and a round past it, or a second round without it,
       is an error naming the scopes that round added; a round that only delivers pending files counts as any other. A
       path is added once: a second `build.add_scope` with the same path is an error naming both messages. A path that
-      names a file or directory of the project, its `vendor/`, `std/` or `engine/`, or a binding of the toolchain's
-      `bindings/`, R-403, is an error at the `build.add_scope` call, naming that file, since its scope is one someone
-      wrote, R-074, R-021. A file importing a generated path is pending, Jai's placeholder rule made deterministic: the
-      import names the path, so the dependency is syntactic, the file is left out of the round's walk, and its `.file`
-      and `.declaration` messages arrive in the round after the one whose handler added the scope, so no check ever
-      waits on a message and the loop cannot deadlock. A generated
+      names a file or directory of the project, its `vendor/` included, or whose first segment names a folder of the
+      toolchain's `lib/` or a binding of `lib/bindings/`, R-021, R-403, is an error at the `build.add_scope` call,
+      naming that file, since its scope is one someone wrote, R-074, R-021. A file importing a generated path is
+      pending, Jai's placeholder rule made deterministic: the import names the path, so the dependency is syntactic, the
+      file is left out of the round's walk, and its `.file` and `.declaration` messages arrive in the round after the
+      one whose handler added the scope, so no check ever waits on a message and the loop cannot deadlock. A generated
       scope may import another, and the rule applies transitively; a pending import no handler has added by the last
       round, a cycle of pending imports included, is the missing-import error. A scope added in round `n` may not hold a
       declaration tagged with a type whose `meta.tagged` set was read in a round before `n`, R-175: that is an error at
