@@ -223,8 +223,7 @@ fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<(PathBuf, Ve
 fn files_report(loaded: &Loaded, output: &Output<'_>) -> u8 {
     let read = |file| {
         let mut diagnostics = query::unanswered(&loaded.database, file).to_vec();
-        let imports = loaded.import_diagnostics.iter().filter(|(importer, _)| *importer == file);
-        diagnostics.extend(imports.map(|(_, diagnostic)| diagnostic.clone()));
+        diagnostics.extend(loaded.imports_unresolved(file));
         diagnostics.extend(query::import_errors(&loaded.database, file));
         diagnostics
     };

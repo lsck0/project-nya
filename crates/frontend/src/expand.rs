@@ -780,7 +780,10 @@ fn form_lost(db: Db<'_>, file: SourceFile) -> bool {
         return true;
     }
     let imported = check::imported_files(db, file);
-    imported.incomplete || imported.files.iter().any(|&target| check::name_lost(db, target, "_"))
+    // An import in error of an outlined file is reported where the program reads its name, so nothing else would say
+    // why the form is not found.
+    (imported.incomplete && !queries::is_outlined(db, file))
+        || imported.files.iter().any(|&target| check::name_lost(db, target, "_"))
 }
 
 /// What a template's own quote uses, R-198, and what is wrong with it.

@@ -497,15 +497,21 @@ impl Loaded {
         Self { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: roots.to_vec() }
     }
 
+    /// The diagnostics of a file's imports that name no file; of an import in a file of `std/` that is read by name,
+    /// where the program reads the declaration it stands in.
+    pub fn imports_unresolved(&self, file: SourceFile) -> Vec<Diagnostic> {
+        let of_file = self.import_diagnostics.iter().filter(|(importer, _)| *importer == file);
+        let is_read = |diagnostic: &&Diagnostic| {
+            let start = diagnostic.primary().map_or(0, |label| label.span.start);
+            self.database.is_read_at(file, start)
+        };
+        of_file.map(|(_, diagnostic)| diagnostic).filter(is_read).cloned().collect()
+    }
+
     /// A file's diagnostics, its own and its imports', in position order.
     pub fn diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let mut diagnostics: Vec<Diagnostic> = self.database.file_diagnostics(file).as_ref().clone();
-        diagnostics.extend(
-            self.import_diagnostics
-                .iter()
-                .filter(|(importer, _)| *importer == file)
-                .map(|(_, diagnostic)| diagnostic.clone()),
-        );
+        diagnostics.extend(self.imports_unresolved(file));
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         diagnostics
     }

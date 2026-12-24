@@ -27,10 +27,11 @@ use crate::check::{self, SignatureKind, Type};
 use crate::database::{
     Database, Declaration, DeclarationKind, EditedDeclaration, FileSummary, PlacedDeclaration, ScopeTarget, SourceFile,
     alias_target, body_summary, declaration_edited, declaration_name, declarations_placed, is_template, name_text,
-    supported,
+    outline_declaration, supported,
 };
 use crate::diagnostic::{Diagnostic, FileId, LineIndex, SourceView, Span, span_json};
 use crate::loader::{Loaded, SOURCE_EXTENSION};
+use crate::outline::OutlineEntry;
 use crate::syntax::{TokenIndex, TokenKind, tokens_scan};
 
 /// What a name, an operator or an import's path means.
@@ -315,12 +316,15 @@ impl Holder {
         let mut found = match database.file_outline(file) {
             Some(outline) => {
                 let after = outline.entries.partition_point(|entry| entry.span[0] <= offset);
-                PlacedDeclaration::outlined(
-                    database,
-                    file,
-                    file.text(database).text(),
-                    &outline.entries[after.checked_sub(1)?],
-                )
+                let last = &outline.entries[after.checked_sub(1)?];
+                let first = outline.entries.partition_point(|entry| entry.span[0] < last.span[0]);
+                let shared = outline.entries[first..after].iter().filter(|_| last.in_pattern);
+                let names_offset = |entry: &&OutlineEntry| {
+                    let names = database.declaration_names(outline_declaration(database, file, entry));
+                    names.name_at(offset - entry.span[0]).is_some()
+                };
+                let named = shared.into_iter().find(names_offset).unwrap_or(last);
+                PlacedDeclaration::outlined(database, file, file.text(database).text(), named)
             }
             None => placed_before(database, &database.file_summary(file), 0, offset)?,
         };

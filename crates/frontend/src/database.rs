@@ -657,13 +657,16 @@ fn outline_named_or_phase(db: &dyn salsa::Database, file: SourceFile, key: u64) 
         for entry in outline.named(key) {
             let declaration = outline_declaration(db, file, entry);
             let name = text_push(&mut table.text, declaration_name(db, declaration));
-            // The paths of aliases are read with their declarations.
+            // The paths of aliases are read with their declarations, that of a scope pattern's name at its own place.
             let alias = || {
                 let syntax = declaration_syntax(db, declaration)?;
                 let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
-                aliases_of(&syntax.tree, &syntax.source, node).into_iter().next()
+                let aliases = aliases_of(&syntax.tree, &syntax.source, node).into_iter().enumerate();
+                let place = entry.name[0] - entry.span[0];
+                aliases.filter(|(_, alias)| !entry.in_pattern || alias.start(&syntax.tree) == place).next()
             };
-            let target = if entry.kind == DeclarationKind::Alias { alias() } else { None };
+            let alias = if entry.kind == DeclarationKind::Alias { alias() } else { None };
+            let (binding, target) = alias.map_or((0, String::new()), |(binding, alias)| (binding as u32, alias.target));
             let expands = || {
                 let syntax = declaration_syntax(db, declaration)?;
                 let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
@@ -677,8 +680,8 @@ fn outline_named_or_phase(db: &dyn salsa::Database, file: SourceFile, key: u64) 
             table.entries.push(NameEntry {
                 declaration,
                 name,
-                target: text_push(&mut table.text, &target.map_or(String::new(), |alias| alias.target)),
-                binding: 0,
+                target: text_push(&mut table.text, &target),
+                binding,
                 kind: entry.kind,
                 public: entry.public,
                 // One that does not parse is reported where the program reads it.
@@ -720,19 +723,33 @@ pub(crate) fn names_of(db: &dyn salsa::Database, file: SourceFile, name: &str) -
     }
 }
 
-/// The declarations of a file that import a scope under a name, in source order.
-pub(crate) fn import_declarations(db: &dyn salsa::Database, file: SourceFile) -> Vec<Declaration> {
-    match file_outline(db, file) {
-        Some(outline) => {
-            let imports = outline.entries.iter().filter(|entry| entry.kind == DeclarationKind::Import);
-            imports.map(|entry| outline_declaration(db, file, entry)).collect()
-        }
-        None => {
-            let names = scope_declarations(db, file);
-            let imports = names.entries.iter().filter(|entry| entry.kind == DeclarationKind::Import);
-            imports.map(|entry| entry.declaration).collect()
+/// A declaration of an outlined file that may import a scope.
+pub(crate) enum OutlinedImport {
+    /// `const io := scope "std/io";`.
+    Named(Declaration),
+    /// The paths that the names of a scope pattern stand for, as `NameEntry::target` writes them; `None` for one that
+    /// does not parse.
+    Pattern(Option<Vec<String>>),
+}
+
+/// What an outlined file imports, in source order; none of it is noted as read, `name_note`.
+pub(crate) fn outlined_imports(db: &dyn salsa::Database, file: SourceFile, outline: &Outline) -> Vec<OutlinedImport> {
+    let mut imports = Vec::new();
+    // The names of one scope pattern share its bytes, so the first stands for all.
+    for statement in outline.entries.chunk_by(|left, right| left.span == right.span) {
+        let first = &statement[0];
+        if first.kind == DeclarationKind::Import {
+            imports.push(OutlinedImport::Named(outline_declaration(db, file, first)));
+        } else if first.in_pattern {
+            let targets = declaration_syntax(db, outline_declaration(db, file, first)).and_then(|syntax| {
+                let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
+                let aliases = aliases_of(&syntax.tree, &syntax.source, node);
+                Some(aliases.into_iter().map(|alias| alias.target).collect())
+            });
+            imports.push(OutlinedImport::Pattern(targets));
         }
     }
+    imports
 }
 
 /// A top level declaration by what its file's text says of it, its copy not read.
@@ -1007,7 +1024,15 @@ fn language_item_or_phase(
     name: &'static str,
 ) -> Kept<Option<Declaration>> {
     let _span = harness::probe!("language_item");
-    answer_or_phase(|| language_items(db).first(name))
+    answer_or_phase(|| {
+        let item = language_items(db).first(name)?;
+        // One of the prelude is every program's; one of another file is read by the program whose check asks for it.
+        let file = item.file(db);
+        if prelude(db) != Some(file) && is_outlined(db, file) {
+            name_note(db, file, item.signature(db) as u64);
+        }
+        Some(item)
+    })
 }
 
 /// `language_item_or_phase` as other code asks it.
@@ -1580,7 +1605,8 @@ pub struct PlacedDeclaration {
     /// Where it ends in an outlined file, whose text alone says so; 0 for any other.
     pub end: u32,
     pub kind: DeclarationKind,
-    /// Whether it is an alias whose path starts from an import, `scope "std".io`.
+    /// Whether it is an alias whose path starts from an import, `scope "std".io`; true for every name of an outlined
+    /// file's scope pattern, whose path is not read.
     pub imports: bool,
     /// `DeclarationEntry::is_bodiless`, false for a function of an outlined file.
     pub is_bodiless: bool,
@@ -1619,7 +1645,7 @@ impl PlacedDeclaration {
             start,
             end,
             kind: entry.kind,
-            imports: entry.kind == DeclarationKind::Import,
+            imports: entry.kind == DeclarationKind::Import || entry.in_pattern,
             is_bodiless: false,
             holds_declarations: outlined_declares(entry.kind, behind_name) || written.contains('#'),
             has_chains: true,
@@ -1685,6 +1711,15 @@ pub(crate) fn declarations(db: &dyn salsa::Database, file: SourceFile) -> Vec<De
     declarations_placed(db, file).into_iter().map(|placed| placed.declaration).collect()
 }
 
+/// Notes the language items of the prelude as read, which every program's are.
+fn items_read(db: &dyn salsa::Database, file: SourceFile, outline: &Outline) {
+    if prelude(db) == Some(file) {
+        for &index in &outline.marked {
+            outline_named(db, file, outline.entries[index as usize].key);
+        }
+    }
+}
+
 /// Asks all a check of the program reads: the files read whole, what the language items name and the functions reached.
 #[salsa::tracked(returns(copy))]
 fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()> {
@@ -1692,9 +1727,7 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()>
         precedence_table(db);
         for &file in program.files(db) {
             if let Some(outline) = file_outline(db, file) {
-                for &index in &outline.marked {
-                    outline_named(db, file, outline.entries[index as usize].key);
-                }
+                items_read(db, file, &outline);
                 continue;
             }
             scope_diagnostics(db, file);
@@ -2046,7 +2079,10 @@ impl Database {
         }
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         for problem in self.precedence_table().problems() {
-            if problem.place.declaration.file(self) == file {
+            let declaration = problem.place.declaration;
+            // Of a file read by its outline alone, one of an operator or a group that the program reads.
+            let is_read = || self.is_read_at(file, self.declaration_start(declaration).unwrap_or(0));
+            if declaration.file(self) == file && is_read() {
                 diagnostics.push(self.precedence_diagnostic(problem));
             }
         }
@@ -2232,9 +2268,7 @@ impl Database {
         }
         for &file in self.files() {
             if let Some(outline) = self.file_outline(file) {
-                for &index in &outline.marked {
-                    outline_named(self, file, outline.entries[index as usize].key);
-                }
+                items_read(self, file, &outline);
                 continue;
             }
             self.part_ask(|| scope_diagnostics(self, file).len());
@@ -2314,6 +2348,15 @@ impl Database {
 
     fn names_held(&self) -> Arc<NamesFound> {
         self.outlined_held(|reads| &mut reads.names, || self.names_find())
+    }
+
+    /// Whether the program reads what stands at `offset` of the file: a declaration of an outlined file whose name it
+    /// looked up, and anything of another file.
+    pub(crate) fn is_read_at(&self, file: SourceFile, offset: u32) -> bool {
+        let Some(outline) = self.file_outline(file) else { return true };
+        let found = self.names_found(file);
+        let around = outline.entries.iter().filter(|entry| (entry.span[0]..entry.span[1]).contains(&offset));
+        around.into_iter().any(|entry| found.contains(&entry.key))
     }
 
     /// The keys of the names found in an outlined file.

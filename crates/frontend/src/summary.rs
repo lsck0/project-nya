@@ -693,6 +693,13 @@ pub(crate) struct AliasName {
 
 const _: () = assert!(size_of::<AliasName>() == 32);
 
+impl AliasName {
+    /// Where the name starts in the tree's source.
+    pub(crate) fn start(&self, tree: &SyntaxTree) -> u32 {
+        tree.byte_range(self.name).start
+    }
+}
+
 /// The aliases a declaration states: its one name over a path, or every name of its scope pattern over a path or an
 /// import, R-021; none for a declaration with a type or a value of its own.
 pub(crate) fn aliases_of(tree: &SyntaxTree, source: &[u8], declaration: NodeIndex) -> Vec<AliasName> {

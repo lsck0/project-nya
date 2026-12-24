@@ -25,7 +25,7 @@ use super::{
 };
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable,
-    Instance, LITERAL_NAME, NameEntry, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault,
+    Instance, LITERAL_NAME, NameEntry, OutlinedImport, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault,
     declaration_file_id, declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
@@ -79,22 +79,28 @@ pub(crate) fn imported_files(db: Db<'_>, file: SourceFile) -> ImportedFiles {
 
 /// What each import of a file names, `None` for one that names no scope of the program.
 fn import_targets(db: Db<'_>, file: SourceFile) -> Vec<Option<ScopeTarget>> {
-    // An outlined file is not read whole for its imports; none of `std/` writes a pattern or a path over one.
-    if queries::is_outlined(db, file) {
-        let imports = queries::import_declarations(db, file).into_iter();
-        let target = |import| match queries::declaration_signature(db, import).kind {
-            SignatureKind::Import(target) => target,
-            _ => None,
-        };
-        return imports.map(target).collect();
+    let pattern_target = |target: &str| import_split(target).map(|(path, bound)| pattern_scope(db, path, bound));
+    // An outlined file is not read whole for its imports.
+    if let Some(outline) = queries::file_outline(db, file) {
+        let mut targets = Vec::new();
+        for import in queries::outlined_imports(db, file, &outline) {
+            match import {
+                OutlinedImport::Named(import) => targets.push(match queries::declaration_signature(db, import).kind {
+                    SignatureKind::Import(target) => target,
+                    _ => None,
+                }),
+                OutlinedImport::Pattern(Some(bound)) => {
+                    targets.extend(bound.iter().filter_map(|target| pattern_target(target)));
+                }
+                OutlinedImport::Pattern(None) => targets.push(None),
+            }
+        }
+        return targets;
     }
     let names = queries::scope_declarations(db, file);
     let targets = names.entries.iter().filter_map(|entry| match entry.kind {
         DeclarationKind::Import => Some(scope_bound(db, entry).flatten()),
-        DeclarationKind::Alias => {
-            let (path, bound) = import_split(names.text_of(entry.target))?;
-            Some(pattern_scope(db, path, bound))
-        }
+        DeclarationKind::Alias => pattern_target(names.text_of(entry.target)),
         _ => None,
     });
     targets.collect()

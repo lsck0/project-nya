@@ -151,6 +151,8 @@ pub struct FilePrecedence {
     /// `NamesLost::precedence`; it declares nothing here and what it would declare is not missed aloud, R-380. A
     /// mistake inside one body leaves the file whole here, whatever the body declares.
     broken: bool,
+    /// Whether it is read by its outline, whose imports in error the program may never read.
+    outlined: bool,
     /// The keys of an outlined file's declarations that did not parse. Every chain folds by what is declared there, so
     /// the table notes them as read, whether the program uses them or not.
     unparsed: Vec<u64>,
@@ -527,6 +529,7 @@ pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecede
         return read;
     }
     if let Some(outline) = queries::file_outline(db, file) {
+        read.outlined = true;
         read.outline_read(db, file, &outline);
         return read;
     }
@@ -626,8 +629,14 @@ impl FilePrecedence {
     /// What an outlined file declares: its imports, one head for each symbol under one mark, since a head says nothing
     /// of its owner, and its groups.
     fn outline_read(&mut self, db: Db<'_>, file: SourceFile, outline: &Outline) {
-        for import in queries::import_declarations(db, file) {
-            self.import_read(db, import, queries::declaration_name(db, import));
+        for entry in &outline.entries {
+            let declaration = || queries::outline_declaration(db, file, entry);
+            if entry.in_pattern {
+                let name = text_push(&mut self.text, queries::outline_text(db, file, entry.name));
+                self.pattern_names.push(name);
+            } else if entry.kind == DeclarationKind::Import {
+                self.import_read(db, declaration(), queries::declaration_name(db, declaration()));
+            }
         }
         let entry = |&index: &u32| &outline.entries[index as usize];
         for head in outline.heads.iter().map(entry) {
@@ -1462,7 +1471,8 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
         partial.push(read.partial || literal_import_fails);
         imported.push(targets);
     }
-    let has_failed_import = imported.iter().flatten().any(Option::is_none);
+    let whole = files.iter().zip(&imported).filter(|(read, _)| !read.outlined);
+    let has_failed_import = whole.flat_map(|(_, targets)| targets).any(Option::is_none);
     let mut builder = TableBuilder {
         files: &files,
         has_prelude: prelude.is_some(),

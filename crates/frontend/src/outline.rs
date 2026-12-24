@@ -37,6 +37,8 @@ pub struct OutlineEntry {
     pub public: bool,
     /// Whether it declares an operator, attached or free.
     pub operator: bool,
+    /// Whether a scope pattern binds it, `const .{ area } := scope "geometry";`, whose span each of its names has.
+    pub in_pattern: bool,
 }
 const _: () = assert!(size_of::<OutlineEntry>() == 40);
 
@@ -197,15 +199,21 @@ struct Head {
     public: bool,
     /// Whether it has a `@lang` mark.
     marked: bool,
+    /// Whether a mark says what runs in a function's place, so that it is one without a body.
+    implemented: bool,
     /// The argument of its `@precedence`, empty without one.
     group: [usize; 2],
+    /// The names its scope pattern binds, in source order, each a declaration of its own; empty for one with a name.
+    pattern_names: Vec<[usize; 2]>,
 }
 
-/// The `}` of a declaration's value that stand outside brackets: where the last one ends and how many there are.
+/// The braces of a declaration's value that stand outside brackets: where the last one ends, how many there are and how
+/// many of them hold the members of a type written in place, `fn() -> struct { line: u64; } { ... }`.
 #[derive(Clone, Copy)]
 struct Closed {
     end: usize,
     count: u32,
+    type_count: u32,
 }
 
 /// Whether the last word of `text` is `word`, with nothing after it.
@@ -215,7 +223,8 @@ fn ends_with_word(text: &[u8], word: &[u8]) -> bool {
 }
 
 /// The outline of a file, `None` for one the pass does not know, which its tree then says all about: a text that is not
-/// UTF-8, a file without a scope line, a top level item that is no `const`, a pattern, a bracket too many or too few.
+/// UTF-8, a file without a scope line, a top level item that is no `const`, a pattern over a value, a bracket too many or
+/// too few.
 pub fn outline_read(source: &[u8]) -> Option<Outline> {
     if source.len() > SOURCE_LENGTH_MAX || std::str::from_utf8(source).is_err() {
         return None;
@@ -304,7 +313,7 @@ impl<'source> Pass<'source> {
         found
     }
 
-    /// `scope name;`, one without parameters.
+    /// `scope name;`, or with parameters and their `requires`, which only what reads one of them looks at.
     fn scope_line(&mut self) -> Option<()> {
         self.trivia_skip();
         if self.word() != b"scope" {
@@ -317,6 +326,20 @@ impl<'source> Pass<'source> {
         }
         self.outline.scope_name = [start as u32, self.position as u32];
         self.trivia_skip();
+        if self.peek() == Some(b'(') {
+            self.brackets_skip()?;
+            self.trivia_skip();
+            if self.word_at(self.position) == b"requires" {
+                let mut depth = 0;
+                loop {
+                    let (byte, after) = self.structural_step(depth)?;
+                    depth = after;
+                    if byte == b';' && depth == 0 {
+                        return Some(());
+                    }
+                }
+            }
+        }
         self.eat(b';').then_some(())
     }
 
@@ -430,18 +453,19 @@ impl<'source> Pass<'source> {
         self.trivia_skip();
         let first = self.position;
         let mut value = (!typed).then_some(first);
-        let (mut depth, mut closed) = (0, Closed { end: first, count: 0 });
+        let (mut depth, mut closed) = (0, Closed { end: first, count: 0, type_count: 0 });
         loop {
             let (byte, after) = self.structural_step(depth)?;
             depth = after;
             match byte {
                 b';' if depth == 0 => break,
-                b'}' if depth == 0 => closed = Closed { end: self.position, count: closed.count + 1 },
+                b'{' if depth == 1 => closed.type_count += u32::from(self.opens_type(self.position - 1)),
+                b'}' if depth == 0 => closed = Closed { end: self.position, count: closed.count + 1, ..closed },
                 // The first `=` outside brackets that is no comparison of a `requires` starts the value.
                 b'=' if depth == 0 && value.is_none() && !self.is_comparison()? => {
                     self.trivia_skip();
                     value = Some(self.position);
-                    closed.count = 0;
+                    (closed.count, closed.type_count) = (0, 0);
                 }
                 _ => {}
             }
@@ -452,8 +476,84 @@ impl<'source> Pass<'source> {
             None if self.word_at(first) == b"fn" => DeclarationKind::Function,
             None => DeclarationKind::Constant,
         };
-        self.entry_push([start, end], &head, kind);
+        if head.pattern_names.is_empty() {
+            self.entry_push([start, end], &head, kind, false);
+            return Some(());
+        }
+        // A pattern over a value binds its parts, R-212, which only a tree tells apart.
+        if typed || !matches!(kind, DeclarationKind::Alias | DeclarationKind::Import) {
+            return None;
+        }
+        let is_plain = kind == DeclarationKind::Alias || self.source[end - 2] == b'"';
+        // A name of a scope with arguments waits for the phase of its import, as the import does.
+        let kind = if is_plain { DeclarationKind::Alias } else { DeclarationKind::Import };
+        for &name in &head.pattern_names {
+            let bound = Head { name, owner_end: name[0], marked: head.marked, public: head.public, ..Head::default() };
+            self.entry_push([start, end], &bound, kind, true);
+        }
         Some(())
+    }
+
+    /// The names that the scope pattern here binds, `.{ area, volume as size, solid = .{ cube } }`, R-021, the position
+    /// left behind it; `None` for any other shape.
+    fn pattern_names(&mut self) -> Option<Vec<[usize; 2]>> {
+        let mut names = Vec::new();
+        let mut depth = 0;
+        loop {
+            // An item, or the pattern itself: names in braces, or one name.
+            if self.eat(b'.') {
+                if !self.eat(b'{') {
+                    return None;
+                }
+                depth += 1;
+            } else {
+                let mut bound = self.position;
+                if self.name().is_empty() {
+                    return None;
+                }
+                let mut end = self.position;
+                self.trivia_skip();
+                if self.eat(b'=') {
+                    self.trivia_skip();
+                    if self.peek() == Some(b'.') {
+                        continue;
+                    }
+                    bound = self.position;
+                } else if self.word_at(self.position) == b"as" {
+                    self.word();
+                    self.trivia_skip();
+                    bound = self.position;
+                }
+                if bound == self.position {
+                    if self.name().is_empty() {
+                        return None;
+                    }
+                    end = self.position;
+                }
+                names.push([bound, end]);
+                self.trivia_skip();
+                if !self.eat(b',') && self.peek() != Some(b'}') {
+                    return None;
+                }
+            }
+            self.trivia_skip();
+            while self.eat(b'}') {
+                depth -= 1;
+                if depth == 0 {
+                    return (!names.is_empty()).then_some(names);
+                }
+                self.trivia_skip();
+                self.eat(b',');
+                self.trivia_skip();
+            }
+        }
+    }
+
+    /// Whether the `{` at `at` opens the members of a type written in place.
+    fn opens_type(&self, at: usize) -> bool {
+        let before = self.source[..at].trim_ascii_end();
+        let words: [&[u8]; 3] = [b"struct", b"union", b"enum"];
+        before.len() > self.comment_end && words.iter().any(|word| ends_with_word(before, word))
     }
 
     /// Whether the `=` just passed is of a `==`, `!=`, `<=` or `>=`, itself passed whole; `None` for one of another
@@ -470,10 +570,38 @@ impl<'source> Pass<'source> {
         }
     }
 
-    /// The marks, `pub`, `const` and the name.
+    /// Skips a tag behind its `#`, `path.Name.{ field = value }`, R-073, which its declaration's copy holds.
+    fn tag_skip(&mut self) -> Option<()> {
+        if self.name().is_empty() {
+            return None;
+        }
+        loop {
+            let is_member = self.eat(b'.');
+            match self.peek() {
+                Some(b'(' | b'[') if !is_member => self.brackets_skip()?,
+                Some(b'{') if is_member => self.brackets_skip()?,
+                Some(byte) if is_member && is_identifier_start(byte) => {
+                    self.word();
+                }
+                _ => return (!is_member).then_some(()),
+            }
+        }
+    }
+
+    /// The marks and tags, `pub`, `const` and the name.
     fn head(&mut self) -> Option<Head> {
         let mut head = Head::default();
-        while self.eat(b'@') {
+        let mut is_tagged = false;
+        loop {
+            if self.eat(b'#') {
+                is_tagged = true;
+                self.tag_skip()?;
+                self.trivia_skip();
+                continue;
+            }
+            if !self.eat(b'@') {
+                break;
+            }
             let mark = self.word();
             let arguments = self.position;
             if self.peek() == Some(b'(') {
@@ -483,6 +611,7 @@ impl<'source> Pass<'source> {
                 // A mark of the scope line, or none.
                 b"single" | b"override_syntax" | b"" => return None,
                 b"lang" => head.marked = true,
+                b"intrinsic" | b"c_import" => head.implemented = true,
                 b"precedence" => head.group = [arguments, self.position],
                 _ => {}
             }
@@ -500,21 +629,32 @@ impl<'source> Pass<'source> {
         self.trivia_skip();
         let start = self.position;
         head.owner_end = start;
+        // The first name of a pattern alone holds its tags, which only a tree tells.
+        if self.peek() == Some(b'.') && !is_tagged {
+            head.pattern_names = self.pattern_names()?;
+            head.name = [start, self.position];
+            self.trivia_skip();
+            return Some(head);
+        }
         if self.peek() != Some(b'(') {
             // `type.(?_)` is the one name whose owner is a reserved word.
             if self.word().is_empty() {
                 return None;
             }
-            if self.peek() == Some(b'.') {
-                head.owner_end = self.position;
-                self.position += 1;
+            // The owner may be a path of its own, `time.Instant.to_sql`.
+            while self.eat(b'.') {
+                head.owner_end = self.position - 1;
+                if self.peek() == Some(b'(') {
+                    break;
+                }
+                if self.word().is_empty() {
+                    return None;
+                }
             }
         }
         head.operator = self.peek() == Some(b'(');
         if head.operator {
             self.brackets_skip()?;
-        } else if head.owner_end > start && self.word().is_empty() {
-            return None;
         }
         head.name = [start, self.position];
         // `(_ // _)` is a comment, which the pass took for a part of the name.
@@ -534,16 +674,22 @@ impl<'source> Pass<'source> {
         typed: bool,
     ) -> Option<DeclarationKind> {
         // `fn() { ... }()`, `struct { ... }.name` and `struct { ... }.{ ... }` are values, no functions and types.
-        let closed = || {
-            let rest = self.text([closed.end, end - 1]).trim_ascii();
-            closed.count == 1 && (rest.is_empty() || rest.starts_with(b"requires"))
-        };
+        let rest = self.text([closed.end, end - 1]).trim_ascii();
+        let is_whole = rest.is_empty() || rest.starts_with(b"requires");
         // An attached name or an operator over a path is a constant of its own.
         let names = !(typed || head.operator || head.owner_end > head.name[0]);
         let kind = match TokenKind::keyword(self.word_at(start)) {
-            Some(TokenKind::Fn) => return closed().then_some(DeclarationKind::Function),
+            Some(TokenKind::Fn) if closed.count == closed.type_count => {
+                self.function_type_check([start, end])?;
+                // Without a body it names a type, R-071, unless a mark says what runs in its place.
+                if head.implemented { DeclarationKind::Function } else { DeclarationKind::Constant }
+            }
+            Some(TokenKind::Fn) => {
+                let has_body = is_whole && closed.count == closed.type_count + 1;
+                return has_body.then_some(DeclarationKind::Function);
+            }
             Some(TokenKind::Struct | TokenKind::Union | TokenKind::Enum) => {
-                return closed().then_some(DeclarationKind::Type);
+                return (is_whole && closed.count == 1).then_some(DeclarationKind::Type);
             }
             Some(TokenKind::Distinct) => DeclarationKind::Type,
             Some(TokenKind::Pub) => {
@@ -553,9 +699,12 @@ impl<'source> Pass<'source> {
                 self.position = end;
                 return (kind == Some(TokenKind::Distinct)).then_some(DeclarationKind::Type);
             }
+            // A scope written in place, `scope { ... }`, is a value of a later phase.
+            Some(TokenKind::Scope) if closed.count > 0 => {
+                (is_whole && closed.count == 1).then_some(DeclarationKind::Constant)?
+            }
             Some(TokenKind::Scope) => {
-                // `scope "path"` and no more; a member of it is another name.
-                self.outline.imports.last().filter(|import| import[1] as usize == end - 1)?;
+                self.import_check([start, end])?;
                 DeclarationKind::Import
             }
             Some(_) => DeclarationKind::Constant,
@@ -563,6 +712,46 @@ impl<'source> Pass<'source> {
             None => DeclarationKind::Constant,
         };
         Some(kind)
+    }
+
+    /// `Some` where the value from `start` to its `;` before `end` is `scope "path"`, or that with arguments, R-218, and
+    /// no more; a member of either is another name. The position is left at `end`.
+    fn import_check(&mut self, [start, end]: [usize; 2]) -> Option<()> {
+        // The first import behind `start`; its arguments may hold others.
+        let path = *self.outline.imports.iter().rev().take_while(|import| import[0] as usize > start).last()?;
+        self.position = path[1] as usize;
+        let is_direct = self.text([start, path[0] as usize]).trim_ascii() == b"scope";
+        self.trivia_skip();
+        if self.peek() == Some(b'(') {
+            self.brackets_repeat()?;
+            self.trivia_skip();
+        }
+        let is_all = self.position == end - 1;
+        self.position = end;
+        (is_direct && is_all).then_some(())
+    }
+
+    /// `Some` where the function from `start` to its `;` before `end` has no body: behind its parameters stands nothing
+    /// or what only a block may follow. The position is left at `end`.
+    fn function_type_check(&mut self, [start, end]: [usize; 2]) -> Option<()> {
+        self.position = start + b"fn".len();
+        while matches!(self.peek(), Some(b'[' | b'(')) {
+            self.brackets_repeat()?;
+        }
+        self.trivia_skip();
+        let rest = self.text([self.position.min(end - 1), end - 1]);
+        let is_bodiless = [b"->".as_slice(), b"requires", b"limit"].iter().any(|start| rest.starts_with(start));
+        self.position = end;
+        (rest.is_empty() || is_bodiless).then_some(())
+    }
+
+    /// `brackets_skip` over text the pass has read before, whose imports and embeds it has.
+    fn brackets_repeat(&mut self) -> Option<()> {
+        let known = [self.outline.imports.len(), self.outline.embeds.len()];
+        self.brackets_skip()?;
+        self.outline.imports.truncate(known[0]);
+        self.outline.embeds.truncate(known[1]);
+        Some(())
     }
 
     /// The word at a position, empty for anything else.
@@ -598,7 +787,7 @@ impl<'source> Pass<'source> {
         is_path
     }
 
-    fn entry_push(&mut self, span: [usize; 2], head: &Head, kind: DeclarationKind) {
+    fn entry_push(&mut self, span: [usize; 2], head: &Head, kind: DeclarationKind, in_pattern: bool) {
         let index = self.outline.entries.len() as u32;
         if head.marked {
             self.outline.marked.push(index);
@@ -622,6 +811,7 @@ impl<'source> Pass<'source> {
             kind,
             public: head.public,
             operator: head.operator,
+            in_pattern,
         });
     }
 }
