@@ -2156,11 +2156,11 @@ const Socket.close := fn(socket: *mut Socket) {
       each statement evaluated when the block exits, not when it is written. A `return` builds its value, and the
       `from_residual` of a `!` or `?` with it, before the defers run, so `defer(.error)` tests that value and nothing
       replaces it; a `defer` in a loop body runs at each iteration's exit, `break` and `continue` included. Inside a
-      deferred statement `return`, `!`, `?` and a `break` or `continue` that would leave it are compile errors, one of a
-      loop inside it, as a `for` expands to, being none, and a failure there is handled or dropped with `_ =`, R-064,
-      `defer _ = log_file.flush();`. A trap runs no defer, and a deferred statement that traps leaves the block's later
-      defers unrun. `with` is a `defer`, R-200, so its restore takes its place in this order. `defer(.error)` runs it
-      only when the block exits by returning a value whose type meets `std/core`'s shape `Fallible`, `is_failure:
+      deferred statement `return`, `!`, `?` and a `break` or `continue` that would leave it, with a label or without,
+      are compile errors, while one of a loop inside it is legal, and a failure there is handled or dropped with `_ =`,
+      R-064, `defer _ = log_file.flush();`. A trap runs no defer, and a deferred statement that traps leaves the block's
+      later defers unrun. `with` is a `defer`, R-200, so its restore takes its place in this order. `defer(.error)` runs
+      it only when the block exits by returning a value whose type meets `std/core`'s shape `Fallible`, `is_failure:
       fn(value: *Self) -> b8`, and for which it returns `true`, the cleanup of a half-built value. `std/core` attaches
       it to `Result` (`.error`, R-035), `Option` (`.none`) and `Branch` (`.stop`). `defer(.success)` runs it only when
       the block exits any other way, a commit only a clean exit makes. A `defer(.error)` or `defer(.success)` in a

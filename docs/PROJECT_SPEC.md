@@ -8675,14 +8675,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   replacement turns the slots into registers. A swizzle of a swizzle names lanes of the first vector, so `v.wzyx.xy =
   pair` writes. Rejected: an operator declaration per vector type, a generic one over the lane and the count (new syntax
   for `std/core` alone), lane rows in nya IR (a second way to do what `element` does).
-- 2026-12-23, `defer` in the checker and the lowering, decided by the agent under the principles of R-056 and R-221. A
-  deferred statement is refused a `return` and any `break` or `continue` that would leave it; one of a loop inside it is
-  legal, since the `for` and `while` a deferred block may hold expand to a `loop` with a `break`. Each exit lowers the
-  deferred block once more, so no path carries a flag of which exit it takes. Whether a returned value is a failure is
-  asked once, after the value is built and before any deferred statement runs, and only where a live `defer(.error)` or
-  `defer(.success)` needs it, so no deferred statement can change the answer. The function asked is the return type's
-  own `is_failure`, by the name of the `fallible` language item, whose shape `std/core` declares and `Option` meets.
-  Rejected: a runtime list of deferred blocks (memory and an indirect call on every exit).
+- 2026-12-23, `defer` in the checker and the lowering, decided by the agent under the principles of R-056 and R-221. The
+  jumps a deferred statement may hold are the designer's, 2026-12-24. Each exit lowers the deferred block once more, so
+  no path carries a flag of which exit it takes. Whether a returned value is a failure is asked once, after the value is
+  built and before any deferred statement runs, and only where a live `defer(.error)` or `defer(.success)` needs it, so
+  no deferred statement can change the answer. The function asked is the return type's own `is_failure`, by the name of
+  the `fallible` language item, whose shape `std/core` declares and `Option` meets. Rejected: a runtime list of deferred
+  blocks (memory and an indirect call on every exit).
 - 2026-12-23, zeros, defaults and bytes in the checker and the lowering, decided by the agent under the principles of
   R-117, R-331 and R-142 (one cause, one error). A type `meta.zero`, `meta.default` or `meta.bytes` refuses is one error
   that names the part of it that is the cause and why, not only the type written. An array's repeated default is
@@ -8786,3 +8785,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   written. Whether a program may write it is a question to the designer in `docs/TODO.md`. Found by the `expand` fuzz
   target on `std/console/call.nl` and `std/html.nl`; the unit test `a_requires_clause_keeps_its_own_conjunction` holds
   each.
+- 2026-12-24, jumps inside a deferred statement, R-056, by the designer: "Yes." to "Should `break` and `continue` be
+  allowed inside a `defer` when their loop is inside it too?" One is legal where the loop it belongs to stands inside
+  the same deferred statement, also when the program writes it; one that would leave the statement for a loop around it
+  is an error, with a label too. This supersedes R-056's refusal of every `break` and `continue` there, which refused a
+  `for` and a `while` as well, since both expand to a `loop` with a `break`.

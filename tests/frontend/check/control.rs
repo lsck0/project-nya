@@ -318,6 +318,8 @@ fn a_defer_takes_an_exit_and_a_statement_that_stays_in_it() {
     }
     for (body, what) in [
         ("defer { return value; }", "a `return` never leaves a deferred statement"),
+        ("loop { defer { break; } }", "a `break` never leaves a deferred statement"),
+        ("loop { defer { continue; } }", "a `continue` never leaves a deferred statement"),
         ("loop:around { defer { break around; } }", "a `break` never leaves a deferred statement"),
         ("loop:around { defer { loop { continue around; } } }", "a `continue` never leaves a deferred statement"),
         ("defer(.failure) *other = 1;", "`defer` takes `.error`, `.success` or no parentheses"),
