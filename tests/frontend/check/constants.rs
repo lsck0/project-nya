@@ -440,6 +440,16 @@ fn a_constant_that_is_a_type_waits_for_its_phase() {
     }
 }
 
+/// The value of a constant is no tuple yet, R-213, whether its type is written or not, nor is it a tuple type.
+#[test]
+fn a_constant_that_is_a_tuple_waits_for_its_phase() {
+    let platform = platform_with_std(Seed(0));
+    for rest in ["const PAIR := (1, 2);", "const PAIR: (u32, u64) = (1, 2);", "const PAIR := (*u8, u32);"] {
+        let (code, errors) = check_error_text(&platform, format!("{TYPES}{rest}\n").as_bytes());
+        assert_eq!((code, errors), (2, "nya check: not supported yet: P6\n".to_owned()), "{rest}");
+    }
+}
+
 /// A constant within one without a type asks the outer one for no signature, which would need the inner one's.
 #[test]
 fn a_constant_within_a_constant_is_no_cycle() {
