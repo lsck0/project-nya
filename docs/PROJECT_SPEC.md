@@ -8351,9 +8351,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   - The trap. Each check branches to a block of its own that is one instruction, `ud2` on `x86_64` and `unimp` on
     `riscv64`, which `llvm.trap` is there, and `udf #0` on `aarch64`, where `llvm.trap` is `brk` and raises `SIGTRAP`.
     No call and no argument stands in it, so a check costs its function one branch and no register.
-    On the codegen corpus of 476 traps this costs 11.5 million instructions: 178,673,621 without it and 190,198,338 with
-    it, under a gate of 202,316,950. Of those the handler's object is 3.1 million, once an output, and the rest about 18
-    thousand a trap; a module without a check gets neither record nor handler.
+    On the codegen corpus of 476 traps the report costs 13.3 million instructions: 178,698,127 on 4ea47ff19 without it
+    and 192,018,064 on 7f2bd75ea with it, under a gate of 202,316,950. 7f2bd75ea also holds the shipped archives and one
+    loader test, which were not counted apart. A module without a check gets neither record nor handler.
   - The record. Beside the trap stand the address of its instruction, the length of the line `trap: <kind> at
     path:line:column` and the line, already written out, padded to eight bytes. The linker gathers the records of every
     module in one section, `nya_traps`, whose start and end it names, and on Windows `.nyatr$m` between `.nyatr$a` and
