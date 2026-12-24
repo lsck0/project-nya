@@ -205,18 +205,29 @@ fn every_form_of_control_flow_gives_a_module_the_readers_take() {
     }
 }
 
-/// A zero past what the lowering writes as a constant for the host, a lane by a literal and by a variable index, and an
-/// array of copies of a declared default: none counts by a `u64`, which no shader holds, R-091.
+/// A zero past what the lowering writes as a constant for the host, a lane by a literal and by a variable index, a
+/// matrix's column by a constant of a declared type, and an array of copies of a declared default: none counts by a
+/// `u64`, which no shader holds, R-091.
 #[test]
 fn a_large_zero_indexed_lanes_and_a_filled_array_give_a_module_the_readers_take() {
     let head = "const gpu := scope \"std/gpu\";";
     let types = "const meta := scope \"std/meta\";
 
 const Bones := struct { root: f32x4x4; hip: f32x4x4; knee: f32x4x4; foot: f32x4x4; toe: f32x4x4; };
-const Cell := struct { weight: u32 = 7; };";
+const Cell := struct { weight: u32 = 7; };
+const COLUMN: u32 = 1;
+const COLUMN_SIGNED: s32 = 1;";
+    let column_read = |index: &str| {
+        format!(
+            "    let square: f32x2x2 = .{{ 1, 2, 3, 4 }};\n    return if square[{index}].x > 1 {{ value }} else {{ 1 }};\n"
+        )
+    };
+    let (column, column_signed) = (column_read("COLUMN"), column_read("COLUMN_SIGNED"));
     for (name, body) in [
         ("large_zero", "    let bones := meta.zero(Bones);\n    return if bones.toe[0].x > 0 { value } else { 1 };\n"),
         ("indexed_lanes", "    let lanes: u32x4 = .{ value, 1, 2, 3 };\n    return lanes[0] + lanes[value % 4];\n"),
+        ("column_by_a_u32_constant", &column),
+        ("column_by_an_s32_constant", &column_signed),
         ("filled_array", "    let mut cells := meta.default(Cell[3]);\n    return value;\n"),
     ] {
         let program = helper_program(body).replacen(head, &format!("{head}\n{types}"), 1);

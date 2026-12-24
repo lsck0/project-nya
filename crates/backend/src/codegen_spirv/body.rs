@@ -1542,10 +1542,14 @@ impl<'shader> Emitter<'shader> {
         Ok(Place::Memory(memory))
     }
 
-    /// The number an index is, `None` for one computed as the shader runs.
+    /// The number an index is, `None` for one computed as the shader runs. The lowering turns an index of any integer
+    /// type into a `u64`, so the number may stand under conversions, which keep it: a negative one is past every count.
     fn constant_index(&self, index: Value) -> Option<u32> {
         let function = self.body.function;
-        let instruction = function.instruction(index.as_instruction()?)?;
+        let mut instruction = function.instruction(index.as_instruction()?)?;
+        while matches!(instruction.opcode, Opcode::Bitcast | Opcode::Convert | Opcode::ConvertWrap) {
+            instruction = function.instruction(Value(instruction.operands[0]).as_instruction()?)?;
+        }
         if instruction.opcode != Opcode::Const {
             return None;
         }
