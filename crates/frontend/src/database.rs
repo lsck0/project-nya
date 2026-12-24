@@ -1767,16 +1767,6 @@ impl Database {
         found.range((file, 0)..=(file, u64::MAX)).map(|&(_, key)| key).collect()
     }
 
-    /// The check of a constant or a type of an outlined file, which finds a cycle, R-198, and a field's wrong default,
-    /// R-049; `None` for a function, whose body is checked where the program reaches it, `outlined_functions`.
-    fn constant_or_type_check(&self, declaration: Declaration) -> Option<Arc<CheckedBody>> {
-        let signature = self.part_ask(|| self.declaration_signature(declaration))?;
-        if signature.function().is_some() {
-            return None;
-        }
-        self.part_ask(|| self.body_check(declaration))
-    }
-
     /// The names a database of the same files finds in an outlined file when nothing else was asked of it.
     fn names_read(&self, file: SourceFile) -> BTreeSet<u64> {
         let read = self.outlined_held(
@@ -1804,8 +1794,9 @@ impl Database {
                 let named: SourceFile = salsa::plumbing::FromId::from_id(salsa::Id::from_index(id));
                 let outline = self.file_outline(named);
                 for entry in outline.iter().flat_map(|outline| outline.named(key)) {
-                    // It reads the signature of each, and by the check alone what a field's default names.
-                    self.constant_or_type_check(outline_declaration(self, named, entry));
+                    let declaration = outline_declaration(self, named, entry);
+                    // It reads the signature of each, and it alone what a field's default names.
+                    self.part_ask(|| check::constant_or_type_diagnostics(self, declaration));
                 }
             }
             known = found;
@@ -1871,8 +1862,9 @@ impl Database {
                 if let Some(signature) = self.part_ask(|| self.declaration_signature(declaration)) {
                     diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
                 }
-                if let Some(body) = self.constant_or_type_check(declaration) {
-                    diagnostics.extend(self.diagnostics_move(declaration, body.diagnostics.iter()));
+                // A cycle, R-198, and a field's wrong default, R-049; a function's body is `outlined_functions`' part.
+                if let Some(own) = self.part_ask(|| check::constant_or_type_diagnostics(self, declaration)) {
+                    diagnostics.extend(self.diagnostics_move(declaration, own.iter()));
                 }
                 if !entry.operator {
                     diagnostics.extend(self.part_ask(|| self.duplicate_diagnostic(declaration)).flatten());

@@ -886,17 +886,35 @@ pub(crate) fn declaration_read(db: Db<'_>, declaration: Declaration, seen: Seen<
     body_read(db, Instance::of(db, declaration), &signature, seen).waits_for
 }
 
-fn body_read<'read>(db: Db<'read>, instance: Instance, signature: &Signature, seen: Seen<'read>) -> CheckedBody {
+/// The mistakes a declaration of an outlined file has beside its signature's: a constant's, an alias's or a type's own,
+/// and none for a function, whose body is checked where the program reaches it. No `body_check`, which counts those.
+pub(crate) fn constant_or_type_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
+    let signature = queries::declaration_signature(db, declaration);
+    let checked = constant_or_type_check(db, Instance::of(db, declaration), &signature);
+    checked.map_or_else(Vec::new, |checked| checked.diagnostics)
+}
+
+/// The check of a declared type, or of a constant or an alias that needs too much, itself among it, R-198; `None` for
+/// any other declaration.
+fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature) -> Option<CheckedBody> {
     let declaration = instance.declaration(db);
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
-        return type_body_build(db, instance);
+        return Some(type_body_build(db, instance));
     }
     let is_computed = signature.function().is_none()
         && matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
-    if is_computed && queries::needs_too_long(db, declaration) {
-        let diagnostics = scopes::needs_diagnostics(db, declaration);
-        return if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) };
+    if !is_computed || !queries::needs_too_long(db, declaration) {
+        return None;
     }
+    let diagnostics = scopes::needs_diagnostics(db, declaration);
+    Some(if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) })
+}
+
+fn body_read<'read>(db: Db<'read>, instance: Instance, signature: &Signature, seen: Seen<'read>) -> CheckedBody {
+    if let Some(checked) = constant_or_type_check(db, instance, signature) {
+        return checked;
+    }
+    let declaration = instance.declaration(db);
     if signature.parameters.len() != instance.arguments(db).len() {
         return CheckedBody::default();
     }
