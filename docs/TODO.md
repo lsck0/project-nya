@@ -378,6 +378,8 @@ waits for that.
     does one that holds an array of `b1`, whose bits R-277 packs into words of 64.
   - A matrix's column by a variable index, `matrix[column]`, in a shader: the lowering lays a matrix out as a struct of
     its columns, of which SPIR-V takes a constant index alone, so an entry that reaches one says P10. A constant works.
+  - A shader's `switch` of many arms with several patterns each, `case 0, 1 { .. }`: each such arm nests one region
+    deeper, so past about 200 of them the shader ends in "regions nest deeper than 200", `REGION_DEPTH_MAX`.
   - A constant of a vector, struct or array read in a shader, R-070: its value is a data symbol of the host's program,
     `Place::Named`, so an entry that reaches one says P10; the lowering has to write its bytes as a constant instead.
   - A bench that checks and lowers a `@shader` entry, R-378. No bench input reaches the probes `shader_diagnostics` and
