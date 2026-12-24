@@ -1,0 +1,55 @@
+//! The value of a constant in `-compiler_dump check`, as the literal that would give it.
+
+use harness::sim::Seed;
+
+use super::super::check::{SOURCE_PATH, check_events, platform_with_std};
+
+const DECLARED: &str = "scope main;
+
+const Empty := struct {};
+const Numbers := struct { low: s8; wide: u64; flag: b8; single: f32; double: f64; };
+const Pair := struct { left: s8; right: u32x2; };
+const Choice := union { first; second: Pair; };
+const Texts := struct { empty: String; escaped: String; long: String; };
+const Named := struct { name: String; pair: *Pair; };
+
+const PAIR: Pair = .{ left = -3, right = .{ 4, 5 } };
+
+";
+
+/// Each constant's type and value beside what the dump shows of it. A number or a text alone is folded into the
+/// signature.
+#[test]
+fn a_value_is_shown_by_its_type() {
+    let long = "x".repeat(33);
+    let cases = [
+        (
+            "Numbers",
+            ".{ low = -128, wide = 18446744073709551615, flag = true, single = 0.5, double = -2.25 }".to_owned(),
+            "Numbers.{ low = -128, wide = 18446744073709551615, flag = true, single = 0.5, double = -2.25 }".to_owned(),
+        ),
+        ("u32x2", ".{ 4, 5 }".to_owned(), ".{ 4, 5 }".to_owned()),
+        ("Empty", ".{}".to_owned(), "Empty.{}".to_owned()),
+        ("Pair", ".{ left = -3, right = .{ 4, 5 } }".to_owned(), "Pair.{ left = -3, right = .{ 4, 5 } }".to_owned()),
+        ("Choice", ".first".to_owned(), ".first".to_owned()),
+        ("Choice", ".second(PAIR)".to_owned(), ".second(Pair.{ left = -3, right = .{ 4, 5 } })".to_owned()),
+        (
+            "Texts",
+            format!(".{{ empty = \"\", escaped = \"a\\nb\", long = \"{long}\" }}"),
+            format!("Texts.{{ empty = \"\", escaped = \"a\\nb\", long = \"{}\"... 33 }}", &long[..32]),
+        ),
+        (
+            "Named",
+            ".{ name = \"it\", pair = &PAIR }".to_owned(),
+            "Named.{ name = \"it\", pair = &Pair.{ left = -3, right = .{ 4, 5 } } }".to_owned(),
+        ),
+    ];
+    for (written, value, shown) in cases {
+        let source = format!("{DECLARED}const VALUE: {written} = {value};\n");
+        let flags = ["-compiler_dump", "check"];
+        let (_, code, events) = check_events(&platform_with_std(Seed(0)), source.as_bytes(), &flags);
+        assert_eq!(code, 0, "{written} {value}: {events:?}");
+        let event = events.iter().find(|event| event["path"] == SOURCE_PATH && event["name"] == "VALUE");
+        assert_eq!(event.expect("`VALUE` has its event")["value"], shown, "{written} {value}");
+    }
+}
