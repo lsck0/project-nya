@@ -197,6 +197,9 @@ const scale_of := fn(container: *$T) -> T.Item requires T: Container and T.Item:
 const is_filled := fn(container: *$T, item: T.Item) -> b8 {
     return true;
 };
+const may_fill := fn(container: *$T, item: ?T.Item) -> b8 {
+    return true;
+};
 
 const Countdown := struct { start: u32; };
 const Countdown.Item := u32;
@@ -255,6 +258,7 @@ fn a_type_a_member_does_not_attach_is_one_error() {
         ("first_of(wrong)", "`Wrong` does not meet `Container`: missing `first`"),
         ("scale_of(countdown)", "requires `T.Item: Scaled`; `u32` does not meet `Scaled`: missing `scale`"),
         ("is_filled(bare, 1)", "`is_filled` needs a type `Item` that `Bare` does not attach"),
+        ("may_fill(bare, true)", "`may_fill` needs a type `Item` that `Bare` does not attach"),
     ];
     for (call, wanted) in refused {
         let found = scope_check(&format!(

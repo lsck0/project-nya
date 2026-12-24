@@ -406,6 +406,10 @@ impl BodyChecker<'_> {
         let is_member = |part: &Type| matches!(part.key(self.db), TypeKey::Member { .. });
         if parameter.all_parts(self.db).iter().any(is_member) {
             let known = parameter.substitute_bound(self.db, bound);
+            // The clauses say which type lacks the `Item`.
+            if known.holds_error(self.db) {
+                return Some(false);
+            }
             if !known.is_generic(self.db) {
                 return self.conversions.converts(self.db, given, known).then_some(false);
             }
