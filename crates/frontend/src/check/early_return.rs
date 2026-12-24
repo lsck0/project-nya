@@ -204,13 +204,16 @@ impl BodyChecker<'_> {
         unlisted
     }
 
+    /// Whether the function returns a type with an `@implicit` variant over `void`, as `Result(void, E)`.
+    pub(super) fn success_is_void(&self) -> bool {
+        let Some(void) = self.void() else { return false };
+        implicit_variants(self.db, self.result).iter().any(|variant| variant.payload == void)
+    }
+
     /// Ends a function whose body reaches its end with the return of its `@implicit` variant over `void`, the success
     /// of a `Result(void, E)`; `false` when its return type has none. `end` is where the body ends.
     pub(super) fn success_return_at_end(&mut self, function_block: u32, end: Span) -> bool {
-        let Some(void) = self.void() else { return false };
-        if !implicit_variants(self.db, self.result).iter().any(|variant| variant.payload == void) {
-            return false;
-        }
+        let Some(void) = self.void().filter(|_| self.success_is_void()) else { return false };
         let success = self.struct_push(Vec::new(), void);
         self.coerce_at(success, end, self.result);
         let block = &mut self.body.blocks[function_block as usize];

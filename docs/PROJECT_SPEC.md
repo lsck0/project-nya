@@ -9391,3 +9391,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   otherwise take the system's own `/usr/lib`. A `lib/` that does not list for another reason than its absence is an
   error at each import but `std`'s, naming the folder that failed and its OS error, since what a name means is then not
   known. The language server lists it again at its next update.
+- 2026-12-24, the last line of a body without its `;`, decided by the agent under the principles of R-050, R-064, R-141
+  and R-142. It is `N0003` with the `;` as its edit, as where the parser finds one missing, in a function that returns
+  nothing, after an expression of `noreturn`, and after one of `void` in a function whose end is its success, R-035.
+  Any other value a body ends in stays `N0040` and misses `return`, a `Result(void, E)` in a function that returns one
+  among them, since a `;` would drop its failure. The `;` is certain, but suggested in an instance with compile time
+  arguments, a literal's captures among them, of a function that does not declare `void`, since another instance may miss
+  `return`. Both edits stand at the ends of the statement as written, whatever a template made of it. This narrows
+  `N0040` in "control flow in P1a". Rejected: the `;` by the function's return type alone.

@@ -1310,7 +1310,7 @@ fn body_copy_read<'read>(
             checker.name_bind(name, Binding::Local(local));
         }
     }
-    checker.function_block_check(block);
+    checker.function_block_check(block, syntax);
     if cfg!(debug_assertions) && checker.body.is_clean() {
         checker.rows_complete_assert(block);
     }

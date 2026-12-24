@@ -6,8 +6,8 @@ use super::{
     Block, BodyChecker, CheckedBody, DeferWhen, Expression, Failure, Guard, Place, Statement, Target, Type, View,
     prelude_broken,
 };
-use crate::database as queries;
-use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::database::{self as queries, DeclarationSyntax};
+use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::syntax::{NodeIndex, NodeKind, TokenKind};
 
@@ -51,18 +51,27 @@ pub(super) struct OpenScope {
     outer: usize,
 }
 
+/// Where the last statement of the function in `copy` stands as the user wrote it: in core forms a template may have
+/// written its ends or moved an operand to them.
+fn last_statement_written(copy: &DeclarationSyntax) -> Span {
+    let view = View::new(copy);
+    let literal = view.declaration().and_then(|node| view.slot(node, 2));
+    let block = literal.and_then(|literal| view.slot(literal, 5));
+    let last = block.and_then(|block| view.tree.child_last(block));
+    view.span(last.expect("the copy's function ends in a value, so it has a last statement"))
+}
+
 impl BodyChecker<'_> {
     /// The function's block, the last of the body's, which ends in `return` or an expression of `noreturn` unless the
-    /// function returns `void`, and never in a value, R-050.
-    pub(super) fn function_block_check(&mut self, block: NodeIndex) {
+    /// function returns `void`, and never in a value, R-050. `copy` is what the core forms were made of.
+    pub(super) fn function_block_check(&mut self, block: NodeIndex, copy: &DeclarationSyntax) {
         let join = self.join_open(Wanted::Nothing);
         // The parameters are names of the function's own block, R-210.
         let own = self.block_statements(block, join);
         let end = self.joins.pop().filter(|join| join.reached);
         let reaches_end = end.is_some_and(|join| !join.reported);
-        if let Some(value) = self.block_value(block).filter(|&value| !self.view.tree.ends_in_block(value)) {
-            let message = "a function's body returns only through `return`, so it ends in no value".to_owned();
-            self.error(Code::BlockValueInvalid, message, self.view.span(value), "a value");
+        if self.block_value(block).is_some_and(|value| !self.view.tree.ends_in_block(value)) {
+            self.last_value_report(own, last_statement_written(copy));
         } else if end.is_some() && self.success_return_at_end(own, self.view.last_token_span(block)) {
             // The end of a `Result(void, E)` function is its success.
         } else if reaches_end && Some(self.result) != self.void() && !self.result.is_error() {
@@ -71,6 +80,52 @@ impl BodyChecker<'_> {
             let span = self.view.last_token_span(block);
             self.error(Code::ReturnInvalid, message, span, "ends without returning");
         }
+    }
+
+    /// Reports the expression without `;` that a function's body ends in, R-050: it misses the `;`, R-141, or the
+    /// function its `return`. `span` is where the expression stands as written.
+    fn last_value_report(&mut self, function_block: u32, span: Span) {
+        let after = Span::new(span.file, span.end, span.end);
+        let error = if self.last_value_misses_semicolon(function_block) {
+            Diagnostic::error(Code::UnexpectedToken, "expected `;`, found `}`")
+                .with_primary(after, "expected `;`")
+                .with_help("insert the missing `;`")
+                .with_edit(self.last_semicolon_applicability(), after, ";")
+        } else {
+            let before = Span::new(span.file, span.start, span.start);
+            Diagnostic::error(Code::BlockValueInvalid, "a function gives its value only through `return`")
+                .with_primary(span, "a value without `return`")
+                .with_help("write `return` before it and `;` after it")
+                .with_edit(Applicability::Suggested, before, "return ")
+                .with_edit(Applicability::Suggested, after, ";")
+        };
+        self.body.diagnostics.push(error);
+    }
+
+    /// Whether the last expression of a function's body needs no more than its `;`: the function returns nothing, or
+    /// the expression never returns, or it gives nothing where the end of the body is the function's success, R-035.
+    /// Any other value of a `Result(void, E)` function may be the failure that a `;` would drop, R-064.
+    fn last_value_misses_semicolon(&self, function_block: u32) -> bool {
+        let statements = self.body.blocks[function_block as usize].statements;
+        let last = self.body.statements[statements[0] as usize..statements[1] as usize].last();
+        let given = match last {
+            Some(&Statement::Expression(expression)) => Some(self.type_of(expression)),
+            _ => None,
+        };
+        let never_returns = given.is_some() && given == self.noreturn();
+        let gives_nothing = given.is_some() && given == self.void();
+        Some(self.result) == self.void() || never_returns || gives_nothing && self.success_is_void()
+    }
+
+    /// `Certain` unless the types that call for the `;` may be those of one instance alone, another of which misses
+    /// `return`.
+    fn last_semicolon_applicability(&self) -> Applicability {
+        if self.arguments.is_empty() {
+            return Applicability::Certain;
+        }
+        let declared = queries::declaration_signature(self.db, self.holder.declaration(self.db));
+        let returns_nothing = declared.function().is_some_and(|function| Some(function.result) == self.void());
+        if returns_nothing { Applicability::Certain } else { Applicability::Suggested }
     }
 
     /// A block, labelled block, capture block, `loop` or `switch`, by what its place takes of it.

@@ -553,6 +553,15 @@ fn r439_the_names_in_scope_come_with_the_wanted_type_first() {
     }
 }
 
+/// The name the cursor stands for is then the body's last statement, which the document does not hold.
+#[test]
+fn an_empty_body_offers_the_names_in_scope() {
+    for marked in ["|", "return second;\n};\n\nconst quiet := fn() {\n    |"] {
+        let (_, items) = completed(marked);
+        assert!(labels(&items).contains(&"LIMIT"), "`{marked}`: {:?}", labels(&items));
+    }
+}
+
 #[test]
 fn r439_the_preludes_forms_are_offered() {
     let (_, items) = completed("|");

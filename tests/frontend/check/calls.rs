@@ -3,7 +3,9 @@
 use frontend::diagnostic::Code;
 use harness::sim::Seed;
 
-use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    assert_one_edit, check_error_text, check_run, codes_and_lines, edits_apply, platform_with_std, primary_positions,
+};
 
 #[test]
 fn string_literal_chooses_the_string_or_byte_pointer_overload_alone() {
@@ -113,12 +115,110 @@ fn a_type_of_a_body_is_a_type_of_its_functions() {
     assert_eq!(checked(source), [("N0020".to_owned(), 12), ("N0008".to_owned(), 16)]);
 }
 
+/// The errors of `f`, whose body ends in `value` at line 5 without a `;`.
+fn last_value_checked(result: &str, value: &str) -> Vec<serde_json::Value> {
+    let source =
+        format!("scope main;\n\nconst f := fn(value: u8){result} {{\n    let one := value;\n    {value}\n}};\n");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!(code, 1, "{source}");
+    diagnostics
+}
+
 #[test]
 fn a_body_ending_in_a_value_is_one_error_at_it() {
-    for (result, value) in [(" -> u8", "2"), (" -> u8", "value"), (" -> u8", "f(value)"), ("", "f(value)")] {
-        let source =
-            format!("scope main;\n\nconst f := fn(value: u8){result} {{\n    let one := value;\n    {value}\n}};\n");
-        assert_eq!(checked(&source), [("N0040".to_owned(), 5)], "R-050: `{value}`");
+    for value in ["2", "value", "f(value)"] {
+        let diagnostics = last_value_checked(" -> u8", value);
+        assert_eq!(codes_and_lines(&diagnostics), [("N0040".to_owned(), 5)], "R-050: `{value}`");
+        let edits = diagnostics[0]["edits"].as_array().expect("its edits");
+        let texts: Vec<_> = edits.iter().map(|edit| (edit["applicability"].as_str(), edit["text"].as_str())).collect();
+        assert_eq!(texts, [(Some("suggested"), Some("return ")), (Some("suggested"), Some(";"))], "`{value}`");
+    }
+}
+
+#[test]
+fn a_function_without_a_value_misses_the_semicolon_of_its_last_line() {
+    let diagnostics = last_value_checked("", "f(value)");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0003".to_owned(), 5)], "R-141");
+    assert_eq!(primary_positions(&diagnostics), [(5, 13)], "the byte after the statement's last token");
+    assert_eq!(diagnostics[0]["message"].as_str(), Some("expected `;`, found `}`"));
+    assert_eq!(assert_one_edit(&diagnostics[0], "", ";"), "certain");
+}
+
+/// The one error of a program whose last body ends in a value without a `;`.
+fn last_value_error(declarations: &str) -> serde_json::Value {
+    let source = format!("scope main;\n\nconst meta := scope \"std/meta\";\n\n{declarations}\n");
+    let (_, code, mut diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "{source}: {diagnostics:?}");
+    diagnostics.remove(0)
+}
+
+#[test]
+fn a_last_value_misses_only_its_semicolon_where_the_end_of_the_body_is_right() {
+    let declared = "const Failure := union { empty; };\n\
+                    const nothing := fn() {};\n\
+                    const failing := fn() -> Result(void, Failure) { return .error(.empty); };\n\
+                    const leave := fn() -> noreturn { loop {} };\n";
+    for (result, value) in [
+        ("Result(void, Failure)", "nothing()"),
+        ("Result(void, Failure)", "failing()!"),
+        ("Result(void, Failure)", "leave()"),
+        ("u32", "leave()"),
+    ] {
+        let error = last_value_error(&format!("{declared}const f := fn() -> {result} {{ {value} }};"));
+        assert_eq!(error["code"], "N0003", "`{value}` in a `{result}`: {error}");
+        assert_eq!(assert_one_edit(&error, "", ";"), "certain", "`{value}` in a `{result}`");
+    }
+    // A `;` would drop the failure, so the edits write `return`.
+    let error = last_value_error(&format!("{declared}const f := fn() -> Result(void, Failure) {{ failing() }};"));
+    assert_eq!(error["code"], "N0040", "R-064: {error}");
+    let edits = error["edits"].as_array().expect("its edits");
+    assert!(edits.len() == 2 && edits.iter().all(|edit| edit["applicability"] == "suggested"), "{error}");
+}
+
+#[test]
+fn a_missing_semicolon_is_certain_in_a_generic_function_only_where_no_instance_misses_return() {
+    for (body, applicability) in [
+        ("const f := fn(value: $T) { f(value) };\nconst g := fn() { f(u8.(1)); };", "certain"),
+        ("const f := fn(value: $T) -> T { f(value) };\nconst g := fn(value: void) { f(value); };", "suggested"),
+    ] {
+        let error = last_value_error(body);
+        assert_eq!(error["code"], "N0003", "{body}: {error}");
+        assert_eq!(assert_one_edit(&error, "", ";"), applicability, "{body}");
+    }
+}
+
+/// A template that writes an end of the expression, or moves an operand to it, does not move the edits.
+#[test]
+fn the_edits_of_a_last_value_stand_around_it_as_written() {
+    let templates = "const Pair := struct { first: s32; };\n\
+                     const sum := fn(left: s32, right: s32) -> meta.Code { return quote { $left + $right }; };\n\
+                     const first_of := fn($pair: meta.Code) -> meta.Code { return quote { $pair.first }; };\n\
+                     const (double _ now) := fn($v: meta.Code) -> meta.Code { return quote { $v + $v }; };\n";
+    for value in ["base + sum(base, base)", "first_of(pair) + 1", "base + (double base now)"] {
+        let source = |result: &str, last: &str| {
+            format!(
+                "scope main;\n\nconst meta := scope \"std/meta\";\n\n{templates}\
+                 const f := fn(base: s32, pair: Pair){result} {{ {last} }};\n"
+            )
+        };
+        for (result, last) in [("", format!("{value};")), (" -> s32", format!("return {value};"))] {
+            let written = source(result, value);
+            let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), written.as_bytes());
+            assert_eq!((code, diagnostics.len()), (1, 1), "{written}: {diagnostics:?}");
+            let fixed = edits_apply(written.as_bytes(), &diagnostics[0]);
+            assert_eq!(String::from_utf8_lossy(&fixed), source(result, &last));
+        }
+    }
+}
+
+#[test]
+fn the_last_value_of_a_function_inside_a_body_is_found_in_it() {
+    for (body, code) in [
+        ("const inner := fn() -> u8 { 2 };\n    g(inner());", "N0040"),
+        ("const inner := fn() { g(2) };\n    inner();", "N0003"),
+    ] {
+        let error = last_value_error(&format!("const g := fn(value: u8) {{}};\nconst f := fn() {{\n    {body}\n}};"));
+        assert_eq!((error["code"].as_str(), error["edits"][0]["span"]["line"].as_u64()), (Some(code), Some(7)));
     }
 }
 

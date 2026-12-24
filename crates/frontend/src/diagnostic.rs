@@ -256,7 +256,7 @@ pub enum Code {
     /// A `limit` clause its loop does not take, R-067.
     LimitInvalid = 39,
     /// A block used as a value that control leaves at its end without one, R-061, or a value where a function's body
-    /// ends, R-050.
+    /// ends, R-050, that misses its `return`; one that misses its `;` alone is `UnexpectedToken`.
     BlockValueInvalid = 40,
     /// A constant, type, alias or template whose computation needs itself, once per cycle, R-198.
     NeedsItself = 41,
