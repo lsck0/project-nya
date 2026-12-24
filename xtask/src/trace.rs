@@ -688,7 +688,13 @@ mod tests {
 
     fn listed(id: &str, phase: &str) -> ListedTest {
         let (path, function) = id.split_once("::").expect("a test id has a path");
-        ListedTest { id: id.to_owned(), path: path.to_owned(), function: function.to_owned(), phase: phase.to_owned() }
+        ListedTest {
+            id: id.to_owned(),
+            path: path.to_owned(),
+            function: function.to_owned(),
+            phase: phase.to_owned(),
+            slow_while_open: false,
+        }
     }
 
     fn targets() -> Vec<TestTarget> {

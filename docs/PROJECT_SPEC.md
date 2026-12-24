@@ -1545,6 +1545,15 @@ tests = [
 ]
 ```
 
+A test entry may hold `slow_while_open = true`, for an open test that runs for minutes before it fails. While its phase
+has not passed, `cargo xtask ci fast` runs it in a process of its own, kills that process and its children after 60 s
+and prints `ci: open <test>, stopped after 60 s`: whether it passes is then unknown, so for a tick it counts as failed.
+No other test is stopped at this limit, and `cargo xtask ci full` stops none at it, a gate's run among them. The mark
+goes with the test's first pass: one within the 60 s fails `cargo xtask ci fast`, and one that takes longer is found by
+`cargo xtask ci full`, which prints `ci: slow <test> passes, ...`. Red on the parent takes a marked test that failed or
+was stopped under `cargo xtask ci fast` as red there when the parent's own list marks it, `ci: skip parent <test>`, and
+else runs it there to its end, so a mark cannot hide a test that passed.
+
 `[tools]` grows with the phase whose harness column first runs a tool, and that tool joins `devenv.nix` in the phase
 before: `spirv-val`, lavapipe, Chromium and Firefox before P3, the runners of R-287 before P8; `neovim` 0.13.0 is in
 `[tools]` and the devenv from P0, R-402, by the designer's decision. Coverage uses the devenv's `llvm-tools` component
@@ -9068,3 +9077,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   its count, and with it its gate, and the step still passed: a change to the constants made the `query` row's input
   reach a form of P3. Open is now only a row never counted, whose budget is 0. Rejected: failing every row without a
   count (`hot_reload` waits for `nya watch`).
+- 2026-12-24, a limit for an open test that runs for minutes, decided by the agent under the principles of Development:
+  `cargo xtask ci fast` stops a listed test marked `slow_while_open = true` after 60 s and counts it open. The occasion
+  is `r080_memo_hit_charges_the_steps_of_its_first_evaluation`, which takes over 7 minutes once constants are evaluated,
+  up to R-080's 10^9 steps, and which every run before a commit would wait for. The mark stands in
+  `tests/requirements.toml`, since nothing else there tells an open test from one of the current phase that passes and
+  takes minutes, as `r378_bench_check_fails_planted_regression` does. What it costs: a marked test that passes only past
+  the limit, and is broken later, is found by `cargo xtask ci full` and not before each commit. Rejected: the limit for
+  every test whose phase has not passed (it would stop tests that pass today), and stopping the test inside the process
+  it shares with others (their results would be lost with it).

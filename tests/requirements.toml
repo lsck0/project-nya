@@ -6,6 +6,10 @@
 #     { test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0" },
 #     { test = "tests/diagnostics.rs::r145_every_code_has_golden", phase = "P2" },
 # ]
+#
+# `slow_while_open = true` beside the phase lets `cargo xtask ci fast` stop the test after 60 s and count it open while
+# its phase has not passed; it goes with the test's first pass. The stop reaches the test's process group, so a marked
+# test starts no process in a group of its own.
 
 [R-001]
 tests = [
@@ -556,7 +560,7 @@ tests = [
 tests = [
     { test = "tests/frontend/interpret.rs::r080_compile_time_layout_and_floats_agree_with_the_executable", phase = "P3" },
     { test = "tests/frontend/interpret.rs::r080_step_budget_overrun_is_error_with_call_stack", phase = "P3" },
-    { test = "tests/frontend/interpret.rs::r080_memo_hit_charges_the_steps_of_its_first_evaluation", phase = "P3" },
+    { test = "tests/frontend/interpret.rs::r080_memo_hit_charges_the_steps_of_its_first_evaluation", phase = "P3", slow_while_open = true },
     { test = "tests/frontend/interpret.rs::r080_compile_time_sizes_are_the_targets", phase = "P8" },
     { test = "tests/fuzz/executors.rs::r080_interpreter_budgets_stop_a_call_that_the_compiled_build_finishes", phase = "P3" },
     { test = "tests/lsp/language_server.rs::r080_budget_error_is_the_same_cold_warm_and_in_the_server", phase = "P5" },

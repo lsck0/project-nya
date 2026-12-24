@@ -9,7 +9,8 @@
 //! 3. `worktree_prepare` checks the parent out under `target/`, and `parent_nya_build` builds its `nya` where a test
 //!    runs it. Both trees build into one target directory, so dependencies are not built again.
 //! 4. `regressions_find` runs the failed tests on the parent. One that passes there is a regression, of whatever phase,
-//!    unless a dated Decisions entry the change adds names it.
+//!    unless a dated Decisions entry the change adds names it. After `cargo xtask ci fast` a test that the parent's
+//!    list marks `slow_while_open` too is left out: it was red there or stopped, and it may run for minutes.
 //! 5. `vacuous_tests_find` lays the change's `tests/` over the parent with `change_tests_overlay` and runs the added
 //!    tests. One that passes there is vacuous: a failure when the change also touches a source outside `tests/`, a fix
 //!    or feature whose test never failed, and else only the line `ci: vacuous <test>`.
@@ -35,7 +36,10 @@ use crate::trace::{
     Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names, rust_files,
     target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
 };
-use crate::{Failures, ListedTest, file_read, requirements_listed_tests, target_directory, toml_parse};
+use crate::{
+    Failures, ListedTest, REQUIREMENTS_PATH, file_read, listed_tests_parse, requirements_listed_tests,
+    target_directory, toml_parse,
+};
 
 const WORKTREE_PATH: &str = "target/parent";
 const PARENT_BIN_PATH: &str = "target/parent-bin/nya";
@@ -134,6 +138,8 @@ struct Candidates {
     shuttle: BTreeSet<TestFunction>,
     /// How many another command checks.
     left_out: usize,
+    /// The failed tests that the parent's list marks `slow_while_open` too, by id, which do not run there.
+    slow_on_parent: Vec<String>,
 }
 
 impl ParentComparison<'_> {
@@ -162,6 +168,9 @@ impl ParentComparison<'_> {
             };
             lines.push(format!("ci: skip parent {} {left}", candidates.left_out));
         }
+        lines.extend(
+            candidates.slow_on_parent.iter().map(|id| format!("ci: skip parent {id} is slow_while_open there")),
+        );
         let Candidates { regressions, added, .. } = &candidates;
         if regressions.is_empty() && added.is_empty() {
             return Ok(lines);
@@ -224,7 +233,13 @@ impl ParentComparison<'_> {
             added.retain(|function| !shuttle.contains(function));
         }
         let left_out = found - regressions.len() - added.len();
-        Ok(Candidates { regressions, added, shuttle, left_out })
+        let mut slow_on_parent = Vec::new();
+        if tests == Tests::Of(Mode::Fast) {
+            let marked = parent_slow_tests(root, parent)?;
+            regressions.retain(|test| !marked.contains(&test.id));
+            slow_on_parent.extend(marked.into_iter().filter(|id| failing.contains(id)));
+        }
+        Ok(Candidates { regressions, added, shuttle, left_out, slow_on_parent })
     }
 
     /// Runs the failing tests on the parent's own tree.
@@ -281,6 +296,13 @@ fn parent_tests(root: &Path, parent: &str) -> Result<BTreeMap<TestFunction, Stri
     let paths = listed_paths(&listing);
     let text_of = |path: &str| git("parent", &["show", &format!("{parent}:{path}")], root).ok();
     Ok(tests_found(&targets, &rust_files(&paths, text_of)))
+}
+
+/// The tests the parent's own list marks `slow_while_open`, by id.
+fn parent_slow_tests(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
+    let Some(text) = file_in_commit("parent", root, parent, REQUIREMENTS_PATH)? else { return Ok(Vec::new()) };
+    let marked = listed_tests_parse(&text)?.into_iter().filter(|test| test.slow_while_open);
+    Ok(marked.map(|test| test.id).collect())
 }
 
 /// The listed tests that failed in the run, the candidates for a regression; one the parent lacks is red there, and
@@ -693,7 +715,13 @@ mod tests {
 
     fn listed(id: &str, phase: &str) -> ListedTest {
         let (path, name) = id.split_once("::").expect("a test id has a path");
-        ListedTest { id: id.to_owned(), path: path.to_owned(), function: name.to_owned(), phase: phase.to_owned() }
+        ListedTest {
+            id: id.to_owned(),
+            path: path.to_owned(),
+            function: name.to_owned(),
+            phase: phase.to_owned(),
+            slow_while_open: false,
+        }
     }
 
     fn found(tests: &[(&str, &str, &str)]) -> BTreeMap<TestFunction, String> {
@@ -886,6 +914,22 @@ mod tests {
         let failed = ["r1_later", "r5_moved", "r6_shuttle"].map(|name| broke(&parent, name));
         assert_eq!(failures, [&[no_result.to_owned()], failed.as_slice()].concat());
         assert_eq!(lines, [format!("ci: decided tests/cli.rs::r4_decided {}", how(&parent))]);
+
+        // `fast` takes the parent's word for a test it marks slow and `full` runs it. A mark the change adds counts for
+        // nothing: the test must still be red there.
+        let marked =
+            "[R-1]\ntests = [{ test = \"tests/cli.rs::r1_later\", phase = \"P1a\", slow_while_open = true }]\n";
+        let fast = ParentComparison { tests: Tests::Of(Mode::Fast), ..judged };
+        write(root, REQUIREMENTS_PATH, marked);
+        assert!(against(&fast, &parent).1.contains(&broke(&parent, "r1_later")));
+        write(root, "lib.rs", "pub fn holds() -> bool { true }\n");
+        let marks = scratch.commit("marks");
+        write(root, "lib.rs", "pub fn holds() -> bool { false }\n");
+        let (lines, failures) = against(&fast, &marks);
+        assert!(lines.contains(&"ci: skip parent tests/cli.rs::r1_later is slow_while_open there".to_owned()));
+        assert!(!failures.contains(&broke(&marks, "r1_later")), "{failures:?}");
+        assert!(failures.contains(&broke(&marks, "r5_moved")), "{failures:?}");
+        assert!(against(&judged, &marks).1.contains(&broke(&marks, "r1_later")));
 
         // No verdict is no red one: a run that ran out of time fails, and each other test is still asked.
         let (_, failures) = against(&ParentComparison { limits: ["0.01s"; 2], ..judged }, &parent);
