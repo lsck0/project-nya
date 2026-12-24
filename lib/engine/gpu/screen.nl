@@ -459,9 +459,7 @@ const Screen.textures_fit := fn(screen: *mut Screen, size: u32x2, needs_scene: b
         texture_drop(device, &mut screen.depth);
     }
     let before := device.purpose_set(Label.of("screen"));
-    defer {
-        _ = device.purpose_set(before);
-    }
+    defer _ = device.purpose_set(before);
     if samples > 1 and screen.multisampled is .none {
         screen.multisampled = .some(
             device.texture_create(

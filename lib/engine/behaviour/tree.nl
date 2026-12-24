@@ -652,9 +652,7 @@ const Crowd.reload := fn(crowd: *mut Crowd($A)) -> Result(CrowdChange, arena.Out
     // Even when there is no memory for the report the minds may not run on in a tree of another shape.
     crowd.names = .{};
     let active := crowd.active_count;
-    defer {
-        _ = crowd.restart();
-    }
+    defer _ = crowd.restart();
     let names := names_of(crowd.memory, crowd.tree)!;
     crowd.names = names;
     let restored := crowd.change_report(before, names, crowd.minds)!;

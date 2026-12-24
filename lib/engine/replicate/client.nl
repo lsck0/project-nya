@@ -594,7 +594,7 @@ const Client.reconcile := fn(
             let command := &played.command;
             if command.tick > applied and kept.contains(entity) {
                 let before := app.running_again_set(.some(played.step));
-                defer { _ = app.running_again_set(before); }
+                defer _ = app.running_again_set(before);
                 move(kept, entity, &command.input, client.step_seconds());
                 client.trail.capture(kept, command.tick, slice.of_one(&entity));
                 run_again += 1;

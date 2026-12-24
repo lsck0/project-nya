@@ -1181,9 +1181,7 @@ const place_find := fn(device: *mut gpu.Device, copy: *mut ?gpu.Copy, size: u32x
 
 const page_create := fn(device: *mut gpu.Device) -> Result(gpu.Texture, gpu.Error) {
     let before := device.purpose_set(gpu.Label.of("text"));
-    defer {
-        _ = device.purpose_set(before);
-    }
+    defer _ = device.purpose_set(before);
     let texture := device.texture_create(
         .{ name = "letters", width = PAGE_SIDE, height = PAGE_SIDE, format = sdl.SDL_GPU_TEXTUREFORMAT_R8_UNORM },
     )!;

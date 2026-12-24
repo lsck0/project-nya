@@ -45,28 +45,28 @@ const main := fn() -> Result(process.Exit, error.Error) {
     if not sdl.SDL_Init(sdl.SDL_INIT_VIDEO) {
         return failed();
     }
-    defer { sdl.SDL_Quit(); }
+    defer sdl.SDL_Quit();
 
     let .some(device) := sdl.SDL_CreateGPUDevice(sdl.SDL_GPU_SHADERFORMAT_SPIRV, false, .none) else {
         return failed();
     };
-    defer { sdl.SDL_DestroyGPUDevice(device); }
+    defer sdl.SDL_DestroyGPUDevice(device);
 
     let .some(window) := sdl.SDL_CreateWindow("hello from nya", 800, 600, sdl.SDL_WINDOW_RESIZABLE) else {
         return failed();
     };
-    defer { sdl.SDL_DestroyWindow(window); }
+    defer sdl.SDL_DestroyWindow(window);
     icon_set(window);
 
     if not sdl.SDL_ClaimWindowForGPUDevice(device, window) {
         return failed();
     }
-    defer { sdl.SDL_ReleaseWindowFromGPUDevice(device, window); }
+    defer sdl.SDL_ReleaseWindowFromGPUDevice(device, window);
 
     let .some(pipeline) := pipeline_create(device, window) else {
         return failed();
     };
-    defer { sdl.SDL_ReleaseGPUGraphicsPipeline(device, pipeline); }
+    defer sdl.SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
 
     while events_handle() limit none {
         if not frame_draw(device, window, pipeline) {
@@ -101,7 +101,7 @@ const icon_set := fn(window: *mut sdl.SDL_Window) {
         return;
     };
     // The window keeps a copy.
-    defer { sdl.SDL_DestroySurface(icon); }
+    defer sdl.SDL_DestroySurface(icon);
     sdl.SDL_SetWindowIcon(window, icon);
 };
 
@@ -152,14 +152,14 @@ const pipeline_create := fn(
         "triangle_vertex",
         .SDL_GPU_SHADERSTAGE_VERTEX,
     ) else { return .none; };
-    defer { sdl.SDL_ReleaseGPUShader(device, vertex); }
+    defer sdl.SDL_ReleaseGPUShader(device, vertex);
     let .some(fragment) := shader_create(
         device,
         gpu.spirv(triangle_fragment),
         "triangle_fragment",
         .SDL_GPU_SHADERSTAGE_FRAGMENT,
     ) else { return .none; };
-    defer { sdl.SDL_ReleaseGPUShader(device, fragment); }
+    defer sdl.SDL_ReleaseGPUShader(device, fragment);
 
     let target := sdl.SDL_GPUColorTargetDescription.{ format = sdl.SDL_GetGPUSwapchainTextureFormat(device, window) };
     let info := sdl.SDL_GPUGraphicsPipelineCreateInfo.{

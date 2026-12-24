@@ -388,9 +388,7 @@ const canvas_open := fn(device: *mut gpu.Device, view: *mut window.Window) -> Re
     defer(.error) memory.destroy();
     let canvas := memory.push_uninitialized(Canvas, 1)!.start;
     let before := device.purpose_set(gpu.Label.of("canvas"));
-    defer {
-        _ = device.purpose_set(before);
-    }
+    defer _ = device.purpose_set(before);
     let vertex_bytes := convert.exact(u32, meta.type_info(Vertex).size) * VERTICES_MAX;
     let vertex_buffer := device.buffer_create(.{ name = "canvas vertices", size = vertex_bytes })!;
     defer(.error) device.buffer_release(vertex_buffer);

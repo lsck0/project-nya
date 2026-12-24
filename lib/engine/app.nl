@@ -496,7 +496,7 @@ pub const is_running_again := fn() -> b8 {
 ///
 /// ```nya
 /// let before := app.running_again_set(.some(number));
-/// defer { _ = app.running_again_set(before); }
+/// defer _ = app.running_again_set(before);
 /// step(kept, rest, number, &input);
 /// ```
 pub const running_again_set := fn(number: ?u64) -> ?u64 {

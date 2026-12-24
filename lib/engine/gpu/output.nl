@@ -209,9 +209,7 @@ pub const Image.write := fn(image: *Image, path: String) -> Result(void, tables.
     let .some(stream) := sdl.SDL_IOFromDynamicMem() else {
         return .error(tables.refused(.image_write));
     };
-    defer {
-        _ = sdl.SDL_CloseIO(stream);
-    }
+    defer _ = sdl.SDL_CloseIO(stream);
     if not sdl.SDL_SavePNG_IO(picture, stream, false) {
         return .error(tables.refused(.image_write));
     }

@@ -23,7 +23,7 @@ const main := fn() {
         // loads together with the window.
         process.exit(1);
     }
-    defer { raylib.CloseWindow(); }
+    defer raylib.CloseWindow();
     raylib.SetTargetFPS(60);
 
     // The file type tells raylib how to read the bytes. No list of characters means those of ASCII.
@@ -35,7 +35,7 @@ const main := fn() {
         .none,
         0,
     );
-    defer { raylib.UnloadFont(font); }
+    defer raylib.UnloadFont(font);
 
     while not raylib.WindowShouldClose() limit none {
         frame_draw(font);
@@ -48,7 +48,7 @@ const frame_draw := fn(font: raylib.Font) {
     const SPACING: f32 = 0.0;
 
     raylib.BeginDrawing();
-    defer { raylib.EndDrawing(); }
+    defer raylib.EndDrawing();
     raylib.ClearBackground(BACKGROUND);
 
     let size := raylib.MeasureTextEx(font, MESSAGE, HEIGHT, SPACING);

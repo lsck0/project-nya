@@ -474,7 +474,7 @@ const step_again := fn(
     $step: fn(kept: *mut world.World(E), rest: *mut Rest, tick: u64, input: *Input),
 ) {
     let before := app.running_again_set(.some(record.step));
-    defer { _ = app.running_again_set(before); }
+    defer _ = app.running_again_set(before);
     step(kept, rest, record.tick, &record.input);
 };
 
