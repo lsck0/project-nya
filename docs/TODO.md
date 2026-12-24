@@ -230,6 +230,12 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
 
 ### Open work
 
+- The first new work once the open branches are on `master`, before any feature, ordered by the designer on 2026-12-24:
+  no allocation per item, batches over flat arrays, and checking and lowering in parallel, R-378, R-015, PROJECT_SPEC,
+  Decisions. The design goes to the designer before the code. Its gate tests are not written yet: twice the input makes
+  the same number of allocator calls, an `allocations` budget for each stage, and the ceilings of R-014 against C and
+  `clang`. The speed before and after is measured on a quiet machine and reported, memory and parallel checks apart.
+  After it comes the trial of TPDE for `debug` on Linux, R-294.
 - Move the language's own part out of `lib/std` into `lib/language`, ordered by the designer on 2026-12-24, so that
   `lib/` holds `language`, `std`, `engine` and `bindings`. It takes what extends the language itself: the prelude and the
   core templates and shapes (`std/core`), and what else the compiler knows by name. Open: which files exactly,

@@ -12,12 +12,10 @@ name is unique across the three. The conventions every change follows are How to
 
 # Compiler architecture
 
-The compiler is written anew in Rust in a repository made from the starter bundle; the glyphs prototype, in the design
-repository, is history only, Plan, Starting point: one crate of about 2200 lines, `src/syntax.rs` building a pointer
-tree of boxed nodes, `src/database.rs` with two salsa queries, `file_parse` and one monolithic `program_check`, and
-`src/codegen.rs` writing one Cranelift object that the system `cc` links. Every part of that changes below. The rule
-throughout: the compiler is built the way a nya program is. It is fast, simulated with seeds and faults, traced,
-benchmarked against budgets and fuzzed from its first query on, and its data is laid out as arrays, not graphs.
+The compiler is written in Rust over LLVM, and it is built the way a nya program is. It is fast, simulated with seeds
+and faults, traced, benchmarked against budgets and fuzzed from its first query on. Its data is laid out as arrays, not
+graphs; its memory is reserved up front and never asked for per item, R-378; and its work runs in batches over every
+core, R-015. The goal is one million lines per second for a whole debug build, R-014.
 
 ## Which parts stand
 
@@ -33,6 +31,8 @@ later phase is a reported error, Failure modes.
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
 | live invariants | the properties the seeded suites check | the `invariant!` macro, P2, and the reorder buffer's invariant, P5 |
 | parallel stages | parsing and code generation run in jobs | checking, hashing, lowering and constants, still on one thread, though R-015 asks for body checks in parallel from P2 |
+| memory | `mimalloc`, a vector for each list | the reserved block and the workers' arenas of R-378, with the `allocations` budgets, P2; until then a debug build of 84 100 lines makes about 4.6 million allocations |
+| TPDE | none, `debug` through LLVM `-O0` everywhere | `debug` on Linux through TPDE, R-294, after its trial, ahead of P4 |
 | `nya doc` | the command's row | `crates/documentation`, P2 |
 | caches on disk | none, objects written under `out/cache/` for the link alone | the machine code cache of R-017, mapped by `memmap2`, P4 |
 | ORC and hot reload | none, `nya run` building ahead of time | ORC under `nya run`, tier-up, the watcher, the agent `std/hot` and `nya watch`, P4 |
@@ -53,8 +53,8 @@ later phase is a reported error, Failure modes.
 | checked program         | per-instance `CheckedBody` of parallel arrays, types as interned `TypeId`             | decided         |
 | internal IR             | one typed SSA CFG per function instance, nya IR, for LLVM; SPIR-V from regions, R-090 | decided         |
 | compile time execution  | a register bytecode compiled from the checked bodies, frames and registers in a heap arena; hot functions tier up to ORC `-O0`, R-345 | decided |
-| backend                 | LLVM the only CPU backend, in every mode, R-069; SPIR-V the shader backend, R-090     | decided         |
-| debug and hot reload    | LLVM `-O0`/`-O1` per file, ahead of time and through ORC, agent `std/hot`, R-069, R-019 | decided         |
+| backend                 | LLVM the one lowering for the CPU, R-069; on Linux `debug` compiles that LLVM IR with TPDE once its trial passes, R-294; SPIR-V the shader backend, R-090 | decided |
+| debug and hot reload    | LLVM `-O0`/`-O1` per file, ahead of time and through ORC, TPDE for `debug` ahead of time on Linux once its trial passes, R-294, agent `std/hot`, R-069, R-019 | decided         |
 | release                 | LLVM `-O2`, parallel codegen units and ThinLTO, R-069, in `bench` and `profile` too   | decided         |
 | linking                 | lld linked into `nya`, R-011                                                          | decided         |
 | build metaprogram       | a message loop in `build.nl`, R-260, delivered in canonical order and journaled       | decided         |
@@ -72,7 +72,7 @@ later phase is a reported error, Failure modes.
 | IR semantics            | one opcode table, an IR verifier in the compiler's debug and fuzz builds, R-347       | decided         |
 | interning               | our own sharded interners, lock-free reads for names and lock-free interning for the `TypeId` pool, salsa's for keys | decided |
 | on-disk cache           | raw arrays in `out/cache/`, mapped and cast in place, xxh3-checked; no serde          | decided         |
-| allocator               | `mimalloc` in the `nya` binary, system malloc in tests                                | decided         |
+| memory                  | one block of address space reserved at the start, arenas for each worker, no allocation per item, R-378; `mimalloc` in the `nya` binary for what is left, salsa's own among it, system malloc in tests | decided |
 | diagnostics rendering   | the compiler's own renderer over a per-file line index, R-140                         | decided         |
 
 ## The model
@@ -133,7 +133,7 @@ nya <command>
        body_check per instance, compile time interpreter called from checking            R-077 to R-081
        templates copied once per operand shape, macro code native, cached               R-268 R-345
   -> @check functions and the build's message loop over the typed program                R-246 R-260
-  -> CPU backend, LLVM: nya IR hashed per function instance, machine code per file      R-002 R-014 R-069
+  -> CPU backend, LLVM IR: nya IR hashed per function instance, machine code per file      R-002 R-014 R-069
        a module per file at -O0 or -O1 in debug and dev, through ORC on first call under `nya run`; ThinLTO units else
   -> GPU backend: shader entries -> SPIR-V, at compile time on request                   R-090 to R-094
   -> linker: machine code, data, relocations, C archives -> one executable               R-011 R-012 R-013
@@ -221,14 +221,14 @@ and the named items, the last two only where there are any, and nothing per node
 thread, not a bump arena, which measured no faster: two vectors, the indices of the significant tokens and the one stack
 lists build on. Doc comments attach to the declaration that follows them through the token stream.
 
-The flat tree replaces the prototype's pointer tree outright, and `CheckedBody` below holds parallel arrays; rowan's
-green trees are not used. The parser, the formatter, the documentation writer and the language server read one
-structure. A pass that only folds bottom-up, the fold, constant evaluation or a `CheckedBody` build, may emit post-order
-arrays of its own; they are never stored, since per-declaration queries and editing need random access to a subtree and
-in-place replacement. Measured 2026-12-22 on 315k generated lines (design repo: `notes/2026-12-22-spikes/frontend.md`)
-against the layouts of Villegas's "Data-Oriented Design for Mortals": the flat arrays cost 5 bytes per token, 13 per
-node and about 5 per node in `extra`, about 190 bytes per source line, and scan their tags at 1 byte per node; a pointer
-tree, as rowan's, costs 32 bytes per node, more to build than lexing and parsing together and 20 times slower to scan; a
+The tree is flat, with no pointer tree beside it, and `CheckedBody` below holds parallel arrays; rowan's green trees are
+not used. The parser, the formatter, the documentation writer and the language server read one structure. A pass that
+only folds bottom-up, the fold, constant evaluation or a `CheckedBody` build, may emit post-order arrays of its own;
+they are never stored, since per-declaration queries and editing need random access to a subtree and in-place
+replacement. Measured 2026-12-22 on 315k generated lines (design repo: `notes/2026-12-22-spikes/frontend.md`) against
+the layouts of Villegas's "Data-Oriented Design for Mortals": the flat arrays cost 5 bytes per token, 13 per node and
+about 5 per node in `extra`, about 190 bytes per source line, and scan their tags at 1 byte per node; a pointer tree, as
+rowan's, costs 32 bytes per node, more to build than lexing and parsing together and 20 times slower to scan; a
 post-order array costs 9 bytes per node and folds bottom-up 2 times faster.
 
 The parser needs no types and no operator table. It keeps each operator chain flat, a list of operands and operators,
@@ -600,12 +600,12 @@ Salsa gives the build and the language server one database, cancellation, durabi
 and R-081. Rewriting that is months of work that buys nothing the spec asks for.
 
 - [ ] **R-003** The compiler is a salsa database. Source files are inputs, parsing and checking are tracked queries, and
-      the language server and the batch commands share the same queries (glyphs prototype: `src/database.rs`). The type
-      pool and every interned kind that compile time memory can hold are immortal for the session, their count and
-      bytes reported in the memory budget table: every salsa-interned kind is declared `revisions = usize::MAX`, since
-      salsa's default of 3 collects and reuses slots. No query result is LRU-bounded on the hot path; LRU eviction
-      applies only to derived data that holds no handles and whose readers re-execute only after it changed,
-      `file_parse` the one such query, Incremental model and queries.
+      the language server and the batch commands share the same queries. The type pool and every interned kind that
+      compile time memory can hold are immortal for the session, their count and bytes reported in the memory budget
+      table: every salsa-interned kind is declared `revisions = usize::MAX`, since salsa's default of 3 collects and
+      reuses slots. No query result is LRU-bounded on the hot path; LRU eviction applies only to derived data that holds
+      no handles and whose readers re-execute only after it changed, `file_parse` the one such query, Incremental model
+      and queries.
 
 Determinism. Salsa results are pure functions of inputs. Its nondeterminism is in id allocation order and in which
 thread computes a shared query first. The id rule removes the first. The second changes timing only, never results,
@@ -699,11 +699,12 @@ dependency rather than run in one pass, and independent constants run in paralle
       P5.
 
 Each stage is parallel from the phase it lands in, never added later: files parse and functions generate code in
-parallel from P1a, bodies check in parallel from P2, Plan. Checking and lowering an instance in one job keeps its data
-in one core's cache. Measured 2026-12-22, parallel file jobs add 0.3% instructions at 8 threads (design repo:
-`experiments/bench-pipeline/REPORT.md` 1); wall-time scaling past 4 threads was not measured on an idle machine. The
-output is byte-identical across thread counts: functions are laid out by symbol, data deduplicated by content hash, and
-the build timestamp comes from `SOURCE_DATE_EPOCH`, R-079.
+parallel from P1a, bodies check in parallel from P2, Plan. A stage that lands on one thread is a defect, not a later
+phase's work. Checking and lowering an instance in one job keeps its data in one core's cache. Measured 2026-12-22,
+parallel file jobs add 0.3% instructions at 8 threads (design repo: `experiments/bench-pipeline/REPORT.md` 1); wall-time
+scaling past 4 threads was not measured on an idle machine. The output is byte-identical across thread counts: functions
+are laid out by symbol, data deduplicated by content hash, and the build timestamp comes from `SOURCE_DATE_EPOCH`,
+R-079.
 
 The project-owned `Executor` with `crossbeam-deque` is used, not rayon. Rayon's global pool cannot be swapped for a
 seeded one, and the simulation needs every spawn to go through one trait.
@@ -1222,6 +1223,7 @@ under 100 schedule seeds.
 | backend           | builds                                         | grain                   | output                               |
 | :---------------- | :--------------------------------------------- | :---------------------- | :----------------------------------- |
 | LLVM, per file    | `debug`, `dev` ahead of time; `release` until P10 | one file's functions and instances per module | objects, cached per function hash |
+| TPDE, per file    | `debug` ahead of time on Linux, once its trial passes, R-294 | as LLVM, per file | objects, cached per function hash |
 | LLVM, ORC         | `debug`, `dev` under `nya run` and `nya watch` | a file's uncompiled functions per first call, a revision's patches per module | ORC-linked code in the program |
 | LLVM, units       | `release`, `bench`, `profile`                  | codegen units, 2 per core | objects, ThinLTO summaries |
 | LLVM, units       | `test`, `fuzz` at `-O1`, `coverage` at `-O0`   | codegen units, 2 per core | objects, no ThinLTO        |
@@ -1230,19 +1232,20 @@ under 100 schedule seeds.
 Each build mode fixes its backend and optimization, R-134, R-069, as the table under Build modes, in Toolchain and
 build, lists.
 
-- [ ] **R-069** One CPU backend, LLVM, lowers the typed program in every mode, linked into `nya` as a library together
-      with lld, so `nya` stays one executable that needs nothing installed. `debug` and `dev`, at `-O0` with fast
-      instruction selection and at `-O1`, generate one LLVM module per file ahead of time and cache the object code,
-      R-017; under `nya run` on the host a first call compiles every not yet compiled function of the called function's
-      file in one module, each hot reload revision's patches are one module, usually one function, and both go through
-      LLVM's ORC JIT, R-014, R-018. Every other mode runs its pipeline over parallel code generation units, R-134:
-      `release`, `bench` and `profile` join them by ThinLTO, so the whole program is optimized without one serial
-      module, and `test`, `fuzz` and `coverage` link them without it, with per-function target features for R-232 in
-      every mode. Units come at P10; before it every mode is a module per file, and `release` exists from P3 as `-O2`
-      over those modules. The interpreter and every mode lower the same layouts, calls and traps, and the differential
-      tests under Fuzzing, in Compiler architecture, hold them to the same output. `benches/runtime_release` measures
-      the release result against the same programs written in C and built with `clang -O2`, and reports the ratio per
-      program, with no fixed budget, and beside it what frame pointers cost the C twin. `nya` pins one exact LLVM point
+- [ ] **R-069** The typed program has one lowering for the CPU, to LLVM IR, in every mode. LLVM compiles it, but for
+      `debug` on Linux once TPDE's trial passes, R-294, and is linked into `nya` as a library together with lld, so
+      `nya` stays one executable that needs nothing installed. `debug` and `dev`, at `-O0` with fast instruction
+      selection and at `-O1`, generate one LLVM module per file ahead of time and cache the object code, R-017; under
+      `nya run` on the host a first call compiles every not yet compiled function of the called function's file in one
+      module, each hot reload revision's patches are one module, usually one function, and both go through LLVM's ORC
+      JIT, R-014, R-018. Every other mode runs its pipeline over parallel code generation units, R-134: `release`,
+      `bench` and `profile` join them by ThinLTO, so the whole program is optimized without one serial module, and
+      `test`, `fuzz` and `coverage` link them without it, with per-function target features for R-232 in every mode.
+      Units come at P10; before it every mode is a module per file, and `release` exists from P3 as `-O2` over those
+      modules. The interpreter and every mode lower the same layouts, calls and traps, and the differential tests under
+      Fuzzing, in Compiler architecture, hold them to the same output. `benches/runtime_release` measures the release
+      result against the same programs written in C and built with `clang -O2`, and reports the ratio per program, which
+      may not pass 1.5, R-014, and beside it what frame pointers cost the C twin. `nya` pins one exact LLVM point
       release, LLVM 23.1.7, through `inkwell` 0.11.0 with its `llvm23-1` features, Dependencies, over `llvm-sys`
       231.0.6, and upgrades it at most once a year on a dated decision, never to follow LLVM's cadence. LLVM, clang and
       lld are built once per host triple in a separate pinned job, cached by version and patch hash, with only the LLVM
@@ -1252,13 +1255,13 @@ build, lists.
       the one file an upgrade edits, which wraps `inkwell`'s `unsafe` calls, `llvm_sys::orc2` for the LLJIT, and C++
       shims for what neither offers: ORC's out-of-process executor control, the `SimpleRemoteEPC` session,
       `MemoryAccess` writes and calls into the executor, and `lldMain`; inkwell's DIBuilder and `llvm_sys::orc2`'s
-      objects, resource trackers, lookups and absolute symbols cover the rest. LLVM stays the only CPU backend through
-      v1, and SPIR-V is the shader backend, R-090; if the debug gate of R-014 is missed, `debug` moves to TPDE over the
-      same LLVM IR, R-294. ORC runs with one `TargetMachine` per worker thread, the small PIC code model, so FastISel
-      never falls back for the code model, and a reserved address range for JIT code and the call table; LLJIT is built
-      with no compile threads of its own, so every thread the compiler runs is the `Executor`'s. ThinLTO on ELF and COFF
-      goes through `fatlto-pre-link<O2;thinlto;emit-summary>` and lld's `--fat-lto-objects`, C API only; `wasm64`
-      release links its units without ThinLTO until a measured need, since the embedded-bitcode pass refuses wasm.
+      objects, resource trackers, lookups and absolute symbols cover the rest. LLVM IR stays the one lowering for the
+      CPU through v1, and SPIR-V is the shader backend, R-090. ORC runs with one `TargetMachine` per worker thread, the
+      small PIC code model, so FastISel never falls back for the code model, and a reserved address range for JIT code
+      and the call table; LLJIT is built with no compile threads of its own, so every thread the compiler runs is the
+      `Executor`'s. ThinLTO on ELF and COFF goes through `fatlto-pre-link<O2;thinlto;emit-summary>` and lld's
+      `--fat-lto-objects`, C API only; `wasm64` release links its units without ThinLTO until a measured need, since the
+      embedded-bitcode pass refuses wasm.
 
 LLVM is linked statically into the shipped binary, `inkwell`'s `llvm23-1-force-static` over the pinned archive;
 development against a shared LLVM uses `llvm23-1-prefer-dynamic`. The archive's 709 static constructors run at every
@@ -1280,25 +1283,24 @@ on Linux and the pair's name elsewhere, how a system library is written on the c
 unreached sections. A build for a row other than the host's writes its objects to `out/cache/<target>/`.
 
 Ahead of time, a debug or dev job lowers one file's function instances into one LLVM module and runs `-O0` with fast
-instruction selection, or `-O1`: FastISel on `x86_64`, `aarch64` and `wasm64`, SelectionDAG on `riscv64`, GlobalISel
-nowhere, over IR shaped for FastISel with its fallbacks counted, R-294, below. The object is rebuilt only when a
-function's IR hash changed, R-017, so a million lines make about as many objects and DWARF units as files, not
-functions. A file over 100 function instances splits into modules of at most 100, in symbol order, so one huge file
-cannot cost hundreds of ms per edit. An instance of a generic declaration is emitted in the module of the file whose
-function first instantiates it, in path order; an instance under 64 IR instructions of a `std` declaration is emitted
-`linkonce_odr` into every module that calls it, so the std forms inline before ThinLTO exists. Measured 2026-12-22
-over 2M uses each at `-O2` (design repo: `experiments/mini-d/`): with every `std/core` instance in `std/core`'s own
-module, std `?` cost 5.7 ns against 1.3 ns for its hand-written `switch`, `!` 9.9 against 5.3 ns and `for` 0.9 ns
-over `loop`, since no module could inline `Option._?`, and in the interpreter 19.2, 19.7 and 35 steps more per use;
-the instances are small, `Range.next` 50 IR instructions,
-`Result._!` 43, `Option._?` 37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per use, std `?`
-lowers to 16 fewer IR instructions and checks 0.8 µs faster than the hand-written switch, std `for` 5 more and 1.6 µs
-slower than `loop`, and an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR, never as
-bitcode. Ahead of time
-builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's ORC JIT, whose executor runs in
-the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's `OrcTargetProcess` mapping and relocating
-until P10, so the code runs in the program, not in the compiler. Each function carries its debug info from
-`DIBuilder`.
+instruction selection, or `-O1`, and in `debug` on Linux TPDE once its trial passes, R-294. LLVM selects by FastISel on
+`x86_64`, `aarch64` and `wasm64`, by SelectionDAG on `riscv64` and by GlobalISel nowhere, over IR shaped for FastISel
+with its fallbacks counted, R-294, below. The object is rebuilt only when a function's IR hash changed, R-017, so a
+million lines make about as many objects and DWARF units as files, not functions. A file over 100 function instances
+splits into modules of at most 100, in symbol order, so one huge file cannot cost hundreds of ms per edit. An instance
+of a generic declaration is emitted in the module of the file whose function first instantiates it, in path order; an
+instance under 64 IR instructions of a `std` declaration is emitted `linkonce_odr` into every module that calls it, so
+the std forms inline before ThinLTO exists. Measured 2026-12-22 over 2M uses each at `-O2` (design repo:
+`experiments/mini-d/`): with every `std/core` instance in `std/core`'s own module, std `?` cost 5.7 ns against 1.3 ns
+for its hand-written `switch`, `!` 9.9 against 5.3 ns and `for` 0.9 ns over `loop`, since no module could inline
+`Option._?`, and in the interpreter 19.2, 19.7 and 35 steps more per use; the instances are small, `Range.next` 50 IR
+instructions, `Result._!` 43, `Option._?` 37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per
+use, std `?` lowers to 16 fewer IR instructions and checks 0.8 µs faster than the hand-written switch, std `for` 5 more
+and 1.6 µs slower than `loop`, and an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR,
+never as bitcode. Ahead of time builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's
+ORC JIT, whose executor runs in the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's
+`OrcTargetProcess` mapping and relocating until P10, so the code runs in the program, not in the compiler. Each function
+carries its debug info from `DIBuilder`.
 
 Measured 2026-12-22 on 6 000 generated functions, 98 929 lines at 4.9 LLVM instructions per line, with DWARF (design
 repo: `experiments/bench-pipeline/REPORT.md` 1 and 4, `notes/2026-12-22-spikes/llvm.md`): LLVM, emission and `-O0`
@@ -1347,12 +1349,13 @@ each program's C twin a second time with both flags and reports the ratio of the
       since release LLVM has no statistics, and a nonzero count in `debug` is a performance bug with a test. The facade
       sets FastISel on and GlobalISel off on each `-O0` TargetMachine, since AArch64 defaults to GlobalISel at `-O0`.
       x86_64 FastISel lowers only SysV arguments, so on `x86_64-windows` every function's argument lowering falls back;
-      that count is reported apart and is not a bug. Every module
-      runs with LLVM's library function recognition off, nya never emits a transcendental intrinsic, and `std/math`'s
-      functions keep stable symbols that collide with no `libm` name, so LLVM never folds a float call with the build
-      host's `libm`, R-042. If `benches/compile_cold` misses R-014's gate at P4 anyway, TPDE's LLVM-IR backend replaces
-      LLVM `-O0` for `debug` on `x86_64` and `aarch64` behind the same `function_code` query, consuming the same IR, so
-      one lowering stays.
+      that count is reported apart and is not a bug. Every module runs with LLVM's library function recognition off, nya
+      never emits a transcendental intrinsic, and `std/math`'s functions keep stable symbols that collide with no `libm`
+      name, so LLVM never folds a float call with the build host's `libm`, R-042. On Linux, `x86_64` and `aarch64`,
+      TPDE's LLVM-IR backend compiles `debug` ahead of time behind the same `function_code` query, consuming the same
+      IR, so one lowering stays, and LLVM `-O0` takes each module TPDE refuses. It becomes the default once its trial
+      shows that it builds against the pinned LLVM, gives lines and variables to a debugger, and compiles faster; until
+      then LLVM `-O0` compiles every `debug` build.
 
 A `b1` value is an `i8` holding 0 or 1, and an `i1` lives only between a compare or an overflow flag and its branch or
 its byte, combined with others on the way by `and`, `or`, `xor` and `select` where a conversion or a range has two ends;
@@ -1484,11 +1487,16 @@ each call through a function value, whose environment is a `nest` argument, R-05
 apart, as Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC
 and in the interpreter.
 
-LLVM is the only CPU backend through v1, with no gate for a second one; SPIR-V is the shader backend. The fallback if
-`benches/compile_cold` misses the 6 s gate of R-014 at P4 is decided now: TPDE's LLVM-IR backend compiles `debug` on
-`x86_64` and `aarch64` behind the same `function_code` query, reading the same LLVM IR, so the lowering stays one and
-no `Backend` trait is kept for a Cranelift or hand-written debug backend, R-294. `benches/compile_cold` runs from week
-5, P1a's first week, so the trend is visible long before P4.
+The CPU has one lowering through v1, to LLVM IR; SPIR-V is the shader backend. LLVM compiles that IR in every mode and
+on every target, but for `debug` on Linux, which TPDE compiles once its trial passes, R-294. TPDE reads the same LLVM
+IR, so no `Backend` trait is kept for a Cranelift or hand-written debug backend. Its trial, which comes after the memory
+of R-378 and the parallel checks of R-015 and before P4, settles five things: whether it builds against LLVM 23.1.7;
+whether it writes debug information; how a module is told apart that holds what it refuses, block addresses, which the
+trap records use, inline assembly, `musttail`, calling conventions other than C, `half` and vector intrinsics among it;
+whether ORC can load what it writes, since `nya run` compiles `debug` through LLVM's ORC JIT until then; and its speed,
+in lines per second and in the run time of `debug` programs, at most twice that of a C debug build, R-014. It is
+Apache-2.0 with the LLVM exception, and joins Dependencies, pinned by commit and hash, with the trial.
+`benches/compile_cold` runs from week 5, P1a's first week, so the trend is visible long before P4.
 
 lld is linked in through the facade's C++ shim in `crates/nya_native`, built by `build.rs` with the `cc` crate, calling
 `lld::lldMain` for ELF, COFF and, through lld's wasm linker, WebAssembly, R-011, R-285. For `none`, the memory layout
@@ -2015,22 +2023,28 @@ arguments; text beyond that, a path or an OS error, goes to a per-thread byte ri
 replaying under the seed. The crash file decodes both through the name table.
 
 - [ ] **R-378** From the first commit, every stage and crate ships with all of these, and a checklist test over
-      `crates/` fails CI for a stage lacking one: its data-oriented layout, flat arrays, `u32` ids and no per-node
-      heap box, its structures' sizes held by `const` asserts; a `divan` bench and a `gungraun` instruction-count gate
-      with its budget in `benches/budgets.toml`; unit, property and simulation tests (a simulation test runs the stage
-      over the simulated `FileSystem` and `SimulatedExecutor` and asserts one output under seeded schedules and faults)
-      and a fuzz target; trace spans at its entry points through the harness probe macro; its log events through the
-      harness logger; its counters; and a view of its data through `-compiler_dump <stage>` from week 1, in the forms
-      of R-336, one `dump` event per item under `-format json`, and `nya query` from P2. A stage is a `[stage.<name>]`
-      row of `benches/budgets.toml` naming its source files, bench, gate, tests, fuzz target, probes, log events,
-      counters and dump, and the checklist test checks that each named item exists, runs the row's bench input once
-      with tracing on, finds every named probe, log event and counter in the trace and the dump's output non-empty, and
-      finds a `const` size assert in each source file that declares a stored array element type. A row may be
-      `infrastructure = true`, naming its sources, a bench and its tests; the harness, the driver and the generator are
-      such rows. Every source file under `crates/` belongs to at least one row, `syntax.rs` to `lex` and `parse`, or the
-      checklist fails; a crate root holding no item but `//!` and module lines belongs to no row, and a crate with no
-      row holds no code. P0: the checklist test passes over every crate, the harness, the driver and the generator as
-      infrastructure rows and each stage hello reaches as a stage row.
+      `crates/` fails CI for a stage lacking one: its data-oriented layout, flat arrays, `u32` ids and no per-node heap
+      box, its structures' sizes held by `const` asserts; memory reserved up front, so that the number of its allocator
+      calls does not grow with its input, held by an `allocations` budget in `benches/budgets.toml` and by a test that
+      gives it twice the input and counts the same calls, salsa's own calls counted apart and outside the budget, and
+      LLVM's served by the arena of its job; work in batches over a file's arrays and on every core, no loop over bodies
+      on one thread; hot and cold fields in arrays of their own, element sizes chosen for the 64 byte cache line, and
+      SIMD wherever a loop allows it, both of these and the batches read by the reviewer where no test can hold them; a
+      `divan` bench and a `gungraun` instruction-count gate with its budget in `benches/budgets.toml`; unit, property
+      and simulation tests (a simulation test runs the stage over the simulated `FileSystem` and `SimulatedExecutor` and
+      asserts one output under seeded schedules and faults) and a fuzz target; trace spans at its entry points through
+      the harness probe macro; its log events through the harness logger; its counters; and a view of its data through
+      `-compiler_dump <stage>` from week 1, in the forms of R-336, one `dump` event per item under `-format json`, and
+      `nya query` from P2. A stage is a `[stage.<name>]` row of `benches/budgets.toml` naming its source files, bench,
+      gate, tests, fuzz target, probes, log events, counters and dump, and the checklist test checks that each named
+      item exists, runs the row's bench input once with tracing on, finds every named probe, log event and counter in
+      the trace and the dump's output non-empty, and finds a `const` size assert in each source file that declares a
+      stored array element type. A row may be `infrastructure = true`, naming its sources, a bench and its tests; the
+      harness, the driver and the generator are such rows. Every source file under `crates/` belongs to at least one
+      row, `syntax.rs` to `lex` and `parse`, or the checklist fails; a crate root holding no item but `//!` and module
+      lines belongs to no row, and a crate with no row holds no code. P0: the checklist test passes over every crate,
+      the harness, the driver and the generator as infrastructure rows and each stage hello reaches as a stage row. P2:
+      the clauses on memory and batches, for every stage that stands.
 
 ### Benchmarks and budgets
 
@@ -2204,26 +2218,42 @@ report that takes 30 seconds, one waiting on a lock the stopped thread holds, is
   lists reuse one per-thread `Vec`. There is no `smallvec` or `arrayvec` dependency. Measured 2026-12-22 over 1M nodes:
   4 times fewer instructions and a quarter of the memory of `Vec<Vec<u32>>`, 30% fewer instructions than
   `SmallVec<[u32; 4]>`, which is 24 bytes even empty (design repo: `experiments/bench-data/REPORT.md` 6).
-- Scratch memory is a per-thread stack of bump arenas, one per query nesting depth, Interned ids and arenas; nothing
-  frees per node.
+- Scratch memory is the stage's own vectors, kept per thread and reused, Interned ids and arenas, until the workers'
+  arenas below replace them; nothing frees per node.
+- No stage allocates per item, R-378: not per token, node, name, type, function or instruction. At its start the
+  compiler reserves one block of 1 GB of address space, whose pages the system backs on first use, so a small program, a
+  test run of many compilers and the language server hold only what they touch. The workers' arenas are parts of it. It
+  is no limit: a further block follows when it is full, reserved through the harness, so that the simulation can fail
+  it. LLVM's allocations go to an arena of their codegen job, reset when the job ends, and nothing LLVM keeps beyond a
+  job may lie there; a part of LLVM that turns out not to allow it goes to the designer. The parser's scratch, Interned
+  ids and arenas and Overload resolution still describe vectors kept per thread, owned names, results in vectors of
+  their own and an `Arc` for each overload set: that is what stands today, and the refactor that brings this rule
+  changes those texts with the code. salsa stays unpatched.
 - One instance's check and lowering run in one job, so its arrays stay in that core's cache.
+- Work goes in batches, a file's worth at a time where nothing in the work itself forbids it, and equal lookups are done
+  once. How the checker and the lowering batch is designed, and shown to the designer, before it is written.
 - Cached results below the file are position-free, so caches survive inserted lines, R-381.
 - Memory budgets per structure are asserted in benchmarks and in the simulated session suite, below.
+- Hot and cold fields lie in arrays of their own, element sizes are chosen for the 64 byte cache line, and a loop over a
+  flat array uses SIMD wherever it can.
 
 ## Speed and memory budgets
 
 The spec budgets are the table under Compile speed, in Toolchain and build. Its frontend and warm rows are fixed budgets
-and its cold debug row a 3 s target with a 6 s gate, R-014; the rest are targets. The stage and memory budgets below are
-targets from P0 and gates from P4, where the speed phase's measurements on the corpus confirm or raise them by dated
-decisions. R-085's instance counts are reported from that phase on. Measured 2026-12-22 on a generated corpus with
-generics (design repo: `experiments/mini-d/`): 100k lines made 6 535 instances, 444 of generic declarations, and
-instantiated `std/core` 9 times in all, since instances intern by declaration and arguments; 830 122 IR instructions,
-765 041 bytecode operations, 7.6 MB of `-O0` objects and a 5.9 MB executable. 1M lines made 65 620 instances, 8.2 M IR
-instructions, 76 MB of objects and a 59 MB executable.
+and its cold debug row a 3 s target with a 6 s gate, R-014. The ceilings of R-014 against C and `clang` are gates from
+P4; the rest are targets. The stage and memory budgets below are targets from P0 and gates from P4, where the speed
+phase's measurements on the corpus confirm or raise them by dated decisions. R-085's instance counts are reported from
+that phase on. Measured 2026-12-22 on a generated corpus with generics (design repo: `experiments/mini-d/`): 100k lines
+made 6 535 instances, 444 of generic declarations, and instantiated `std/core` 9 times in all, since instances intern by
+declaration and arguments; 830 122 IR instructions, 765 041 bytecode operations, 7.6 MB of `-O0` objects and a 5.9 MB
+executable. 1M lines made 65 620 instances, 8.2 M IR instructions, 76 MB of objects and a 59 MB executable.
 
-Stage budgets, from which the cold debug build lands between 3 and 6 s for a million lines on 8 cores, R-014's 3 s
-target as the best case and inside its 6 s gate, the price of LLVM as the only CPU backend. Comparable compilers spend
-90 to 98 percent of a debug build in LLVM and the link, so the codegen and link rows decide it:
+Stage budgets, from which the cold debug build lands between 3 and 6 s for a million lines on 8 cores under LLVM `-O0`,
+R-014's 3 s target as the best case and inside its 6 s gate. The goal of one million lines per second lies past them,
+and TPDE, R-294, the memory of R-378 and parallel checks, R-015, are the way there. Measured 2026-12-24 on the reference
+machine, under load, with checking and lowering on one thread: a debug build of 843k generated lines took 2.71 s, 311k
+lines per second, with a peak of 1.18 GB. Comparable compilers spend 90 to 98 percent of a debug build in LLVM and the
+link, so the codegen and link rows decide it:
 
 | stage                         | per core               | 100k lines, 1 core | 100k lines, 8 cores | grounding                                        |
 | :---------------------------- | :--------------------- | :----------------- | :------------------ | :----------------------------------------------- |

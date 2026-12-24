@@ -297,31 +297,30 @@ const main := fn() {
 - [ ] **R-021** `scope "std/io"` names a file's scope: a path whose first segment is a folder of the toolchain's `lib/`,
       `scope "engine/window"` for `lib/engine/window.nl`, a binding of `lib/bindings/` by its name alone, `scope "sdl"`,
       R-403, a path whose first segment holds a dot under the project's `vendor/`, or outside a git repository in the
-      per-user cache of R-286, any other path from the project root (in the glyphs prototype,
-      `src/database.rs#import_resolve`). A path may name a directory, `scope "std"`: its scope is its `index.nl` where
-      it has one, and otherwise a scope holding the scope of each of its files under the name its first line states,
-      R-238, two files stating one name being a compile error spanned at both stated names; where one of the two states
-      a name other than its file's name, the duplicate and `std/check`'s mismatch error of R-238 are one cause, R-142,
-      reported once, at that file's stated name. A subdirectory stands in its directory's scope under its directory's
-      name, and a file and a subdirectory under one name are the same error as two files. So are two scopes a path's
-      first segment could name: each folder of the toolchain's `lib/` but `bindings/` and each binding in that one stand
-      beside the files and directories of the project's root as in one directory, so a project with its own `sdl.nl` or
-      `engine.nl`, or an `sdl/` or `engine/` holding nya files, at its root does not compile, the error naming both
-      places, whether or not anything imports either; one directory seen as both, as in a project whose root is `lib/`
-      itself, is one scope. The compiler holds no list of these folders: it lists `lib/` once at its start and reads a
-      file there only when a program imports it, so a new folder is a scope with no change to the compiler, and the
-      language server completes, imports and finds its names as it does `std`'s. An import added later so never changes
-      what a name means. A file further down, `src/sdl.nl` or `src/engine/world.nl`, has another path, and a git
-      package's first segment holds a dot, R-286. The path in `scope "..."` is a string literal, so the import graph is
-      read from syntax alone, R-024, except the edges into a generated scope, R-260, which resolve after the handler
-      that adds it runs. A constant binds it, `const io := scope "std/io";`, so the name in the importing file is that
-      file's choice like any other constant's, R-238. `const .{ io, math, meta } := scope "std";` binds several of a
-      scope's declarations at once, a directory's modules or a file's symbols, each under its own name or, with `as`, a
-      new one, `const .{ println as say } := scope "std/io";`, and nested, `const .{ io = .{ println } } := scope
-      "std";`, with the scope pattern of R-212, so a file's imports are one line. Each scope a name of such a pattern
-      reaches through directories alone is imported as its own path would import it, `scope "std/io"` in the last one,
-      with its operators and attachments, R-192, R-222; a scope that a file on the way binds is that file's import and
-      no other's. A pattern or a path over a name, `const .{ io } := std;`, binds names and imports nothing.
+      per-user cache of R-286, any other path from the project root. A path may name a directory, `scope "std"`: its
+      scope is its `index.nl` where it has one, and otherwise a scope holding the scope of each of its files under the
+      name its first line states, R-238, two files stating one name being a compile error spanned at both stated names;
+      where one of the two states a name other than its file's name, the duplicate and `std/check`'s mismatch error of
+      R-238 are one cause, R-142, reported once, at that file's stated name. A subdirectory stands in its directory's
+      scope under its directory's name, and a file and a subdirectory under one name are the same error as two files. So
+      are two scopes a path's first segment could name: each folder of the toolchain's `lib/` but `bindings/` and each
+      binding in that one stand beside the files and directories of the project's root as in one directory, so a project
+      with its own `sdl.nl` or `engine.nl`, or an `sdl/` or `engine/` holding nya files, at its root does not compile,
+      the error naming both places, whether or not anything imports either; one directory seen as both, as in a project
+      whose root is `lib/` itself, is one scope. The compiler holds no list of these folders: it lists `lib/` once at
+      its start and reads a file there only when a program imports it, so a new folder is a scope with no change to the
+      compiler, and the language server completes, imports and finds its names as it does `std`'s. An import added later
+      so never changes what a name means. A file further down, `src/sdl.nl` or `src/engine/world.nl`, has another path,
+      and a git package's first segment holds a dot, R-286. The path in `scope "..."` is a string literal, so the import
+      graph is read from syntax alone, R-024, except the edges into a generated scope, R-260, which resolve after the
+      handler that adds it runs. A constant binds it, `const io := scope "std/io";`, so the name in the importing file
+      is that file's choice like any other constant's, R-238. `const .{ io, math, meta } := scope "std";` binds several
+      of a scope's declarations at once, a directory's modules or a file's symbols, each under its own name or, with
+      `as`, a new one, `const .{ println as say } := scope "std/io";`, and nested, `const .{ io = .{ println } } :=
+      scope "std";`, with the scope pattern of R-212, so a file's imports are one line. Each scope a name of such a
+      pattern reaches through directories alone is imported as its own path would import it, `scope "std/io"` in the
+      last one, with its operators and attachments, R-192, R-222; a scope that a file on the way binds is that file's
+      import and no other's. A pattern or a path over a name, `const .{ io } := std;`, binds names and imports nothing.
 - [ ] **R-286** A path whose first segment holds a dot names a git repository on any host git clones from over HTTPS:
       GitHub, GitLab with its subgroups, Codeberg, a self-hosted forge. The repository is everything before an `@` that
       names a tag or commit, `scope "gitlab.com/group/sub/engine@v2.1.0"`, and without one the shortest prefix of the
@@ -444,8 +443,7 @@ pub const Item.fits := fn(item: *Item) -> b8 {
 };
 ```
 
-- [ ] **R-022** A top level declaration stays inside its module unless marked `pub`, which exports it
-      (glyphs prototype: `src/check.rs#Checker::callee_resolve`).
+- [ ] **R-022** A top level declaration stays inside its module unless marked `pub`, which exports it.
 - [x] **R-028** Struct and union fields have no visibility. Every field of every struct is readable wherever the
       struct's layout is visible, all of it but an `@opaque` struct outside its declaring scope, R-133, and writable
       there wherever the struct is reached through something `mut`, R-047. A visibility word before a field or a
@@ -480,14 +478,13 @@ const STACK_EMPTY := Stack(u32, 8).{};
 
 - [ ] **R-025** Every function has a stable symbol, identical across builds, so a reloaded image resolves the same
       names: `<scope path>.<name>(<parameter types>) -> <return type>`, with `/` turned into `.`, the parameter types
-      separated by `, `, `-> void` written out for a function returning nothing, and each type written as its own
-      stable symbol, an anonymous struct, R-213, by its key of R-311 and never by its place (glyphs prototype:
-      `src/check.rs#symbol_name`, without the signature). The path of a file under `vendor/` is written `vendor:` and
-      what follows `vendor/`, without an `@` part, `vendor:github.com.x.y.f() -> void`, so it never meets the symbol of
-      a project's own `github/com/x/y`. Every function carries its signature, overloaded or not, R-186, so adding an
-      overload renames nothing, and a changed signature is a changed symbol to hot reload, R-016.
-      `meta.declaration(name)` returns every overload of the name, R-175. A generic instance's symbol writes its compile
-      time arguments by their canonical encoding, R-289, as a hash when the encoding passes 64 bytes.
+      separated by `, `, `-> void` written out for a function returning nothing, and each type written as its own stable
+      symbol, an anonymous struct, R-213, by its key of R-311 and never by its place. The path of a file under `vendor/`
+      is written `vendor:` and what follows `vendor/`, without an `@` part, `vendor:github.com.x.y.f() -> void`, so it
+      never meets the symbol of a project's own `github/com/x/y`. Every function carries its signature, overloaded or
+      not, R-186, so adding an overload renames nothing, and a changed signature is a changed symbol to hot reload,
+      R-016. `meta.declaration(name)` returns every overload of the name, R-175. A generic instance's symbol writes its
+      compile time arguments by their canonical encoding, R-289, as a hash when the encoding passes 64 bytes.
 - [ ] **R-065** A generic instance's symbol appends its compile time arguments, and a function literal is named after
       the constant or the call that holds it, so both stay stable across builds too. A constant of a function's body has
       that function's symbol as its scope path, `main.outer(u32) -> u32.inner() -> u32`; of several with one
@@ -597,7 +594,7 @@ const solid_count := fn(walls: bits.BitSlice(*u64)) -> u64 {
       `b8`, which is no integer: it has `==`, `!=`, `and`, `or` and `not`, no arithmetic, no order and no bitwise
       operators, `Equatable` and `Hashable` by value, as `b1` is, and its vectors `b8x2` to `b8x64` exist only as
       results of lane-wise comparisons, R-045, with `math.all` and `math.any` reading them. There is no `int` and no
-      implicit conversion from an integer to `b8` (glyphs prototype: `src/check.rs#Type`).
+      implicit conversion from an integer to `b8`.
 - [ ] **R-043** `f32` and `f64` exist with the rules of R-030 and R-031.
 - [ ] **R-031** Widening, a numeric conversion that keeps every value, is implicit, one case of `types.converts` that
       the prelude's `widen` applies, R-279: an integer to a float included where every value converts exactly, 8 and 16
@@ -1870,20 +1867,19 @@ const InputAction.display_name := fn(action: InputAction) -> String {
 ```
 
 - [ ] **R-050** A function is a value, `fn(parameters) -> Return { body }`, R-053, and a named function is a constant
-      holding one, `[pub] const name := fn(parameters) -> Return { body };`, at file scope or in a body alike (glyphs
-      prototype: `src/syntax.rs#Parser::function_parse`). A body returns only through `return`: its last expression is
-      never its value, so every function that returns a value ends in `return`, `return switch x { ... };` included,
-      except that a body whose end a `noreturn` expression ends, R-060, needs no `return`: a call returning `noreturn`,
-      a `loop` no `break` leaves, R-284, and `return`, `break` and `continue`, so an event loop needs no dead code after
-      it, and a function whose return type
-      `void`'s `.{}` wraps into by R-120, `Result(void, E)` among them, may reach its end and returns that wrap, R-035.
-      One rule covers every block: a block used as a value ends in a bare value, and a function body never does. The
-      branches of an `if` or `switch` used as a value, R-061, and a capture block, R-066, are blocks used as values; the
-      one-expression function literal of R-219 has no block, its expression being the value. A constant declared with a
-      type and no value is a requirement of a shape when R-223 says so,
-      `const Writer.write: fn(writer: *mut Self, data: Slice(*u8)) -> s64;`, an `@c_import`, R-057, and otherwise a
-      forward declaration, R-256. A function type may leave out its parameter names, `fn(Hero) -> Result(void, E)`. The
-      return may carry a name for the clause, `-> root: u64`, R-319, which the body never sees.
+      holding one, `[pub] const name := fn(parameters) -> Return { body };`, at file scope or in a body alike. A body
+      returns only through `return`: its last expression is never its value, so every function that returns a value ends
+      in `return`, `return switch x { ... };` included, except that a body whose end a `noreturn` expression ends,
+      R-060, needs no `return`: a call returning `noreturn`, a `loop` no `break` leaves, R-284, and `return`, `break`
+      and `continue`, so an event loop needs no dead code after it, and a function whose return type `void`'s `.{}`
+      wraps into by R-120, `Result(void, E)` among them, may reach its end and returns that wrap, R-035. One rule covers
+      every block: a block used as a value ends in a bare value, and a function body never does. The branches of an `if`
+      or `switch` used as a value, R-061, and a capture block, R-066, are blocks used as values; the one-expression
+      function literal of R-219 has no block, its expression being the value. A constant declared with a type and no
+      value is a requirement of a shape when R-223 says so, `const Writer.write: fn(writer: *mut Self, data: Slice(*u8))
+      -> s64;`, an `@c_import`, R-057, and otherwise a forward declaration, R-256. A function type may leave out its
+      parameter names, `fn(Hero) -> Result(void, E)`. The return may carry a name for the clause, `-> root: u64`, R-319,
+      which the body never sees.
 - [ ] **R-061** `if` and `switch` are expressions. `switch` is core and `if` a prelude template over it, R-275, under
       the same rule: used as a value, every branch ends in an expression without `;`, and a missing `else` or case is a
       compile error, one that names the `if` as written, R-272. A function still returns such a value with `return`,
@@ -3916,22 +3912,22 @@ pub const version_get := fn() -> Version {
       printable ASCII, starts with `.`, the assembler's labels and sections, or with `llvm.`, or is `main`, the C `main`
       around the program's own, is an error at the symbol, or at the mark that states none. The library is one
       `build.nl` links, R-013, one `nya` ships, R-403, or the platform's C library in a single file. A call uses the C
-      calling convention (glyphs prototype: `src/codegen.rs#program_emit`). A C function that takes further arguments
-      states `variadic = true`, `@c_import(.{ library = "sdl", variadic = true }) const SDL_Log: fn(format: *u8);`, its
-      type holding the fixed parameters alone. A call then takes any number of arguments behind them, each of a type C
-      can pass, promoted as R-303 says, an untyped literal taking R-261's default. Such a function is only called by its
-      name: as a value, or in a `c_fn`, it is an error, since that type could not say it. On `wasm64-web`, R-285, an
-      object types each function it imports, so there two declarations of one C function whose parameters or results
-      differ in width, in being a float or in being a pointer are an error once a program calls both. A C pointer that
-      may be null is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. One C symbol may be imported
-      under two nya types when both have the same C ABI, as `write` over a `*u8` and over a `*Header`; two that C would
-      pass differently are an error naming both imports. Every `@c_import` is an effect a grant names, those of the
-      `std` modules R-130 lists excepted: a module that reaches one is granted its library as `"c/<library>"`, so a
-      simulation lists every C call and swaps or fixes it. An `@c_import` is a constant like any other, so `const
-      world_step := box2d.b2World_Step;` names the same function, its call the same direct call with the same effect. A
-      symbol a library exports and no header declares is declared by hand where it is used, its types the binding's,
-      `@c_import(.{ library = "box3d" }) const b3GetWorldFromId: fn(id: box3d.b3WorldId) -> ?*mut b3World;`, a type no
-      header declares `@opaque`; nothing checks such a signature, R-325.
+      calling convention. A C function that takes further arguments states `variadic = true`, `@c_import(.{ library =
+      "sdl", variadic = true }) const SDL_Log: fn(format: *u8);`, its type holding the fixed parameters alone. A call
+      then takes any number of arguments behind them, each of a type C can pass, promoted as R-303 says, an untyped
+      literal taking R-261's default. Such a function is only called by its name: as a value, or in a `c_fn`, it is an
+      error, since that type could not say it. On `wasm64-web`, R-285, an object types each function it imports, so
+      there two declarations of one C function whose parameters or results differ in width, in being a float or in being
+      a pointer are an error once a program calls both. A C pointer that may be null is `?*T`, R-254, and a string
+      literal passes as `*u8` as it is, R-106. One C symbol may be imported under two nya types when both have the same
+      C ABI, as `write` over a `*u8` and over a `*Header`; two that C would pass differently are an error naming both
+      imports. Every `@c_import` is an effect a grant names, those of the `std` modules R-130 lists excepted: a module
+      that reaches one is granted its library as `"c/<library>"`, so a simulation lists every C call and swaps or fixes
+      it. An `@c_import` is a constant like any other, so `const world_step := box2d.b2World_Step;` names the same
+      function, its call the same direct call with the same effect. A symbol a library exports and no header declares is
+      declared by hand where it is used, its types the binding's, `@c_import(.{ library = "box3d" }) const
+      b3GetWorldFromId: fn(id: box3d.b3WorldId) -> ?*mut b3World;`, a type no header declares `@opaque`; nothing checks
+      such a signature, R-325.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
       field is an error, since C bit-fields exist only in a `.ni` as `bits(n)`, R-227, R-239, and so is one with no
@@ -5287,18 +5283,17 @@ const main := fn() {
 - [ ] **R-001** One executable `nya` carries every tool as a subcommand: `build`, `run`, `watch`, `check`, `format`,
       `doc`, `lsp`, `version`, `version +skill`, R-324, and from their phases `test`, `fuzz`, `bench`, `explain`, `fix`,
       `query`, `eval` and `mcp`, R-340, `update`, R-286, and `bind`, `debug`, R-163, R-165, `crash`, R-208, and the
-      hidden `develop` that writes the benchmark corpus (glyphs prototype: `src/main.rs#Command`). The table above is
-      the whole surface, declared once in the CLI's own table, from which `-help`, the MCP tools and the skill's command
-      table are generated. Selection is one form on every command that runs tests or benchmarks: `-only <symbol>` names
-      one stable symbol, R-025, and, where several may run, `-match <text>` takes a substring; a positional test name
-      and `fuzz -entry` do not exist. Flags the table joins with `|` are one choice, `-only` and `-match`, `fuzz`'s
-      `-duration` and `-runs`, `explain`'s code and `+list`, and giving two of one choice is a usage error, exit 2,
-      R-337. `nya update` takes a package path, never a file.
+      hidden `develop` that writes the benchmark corpus. The table above is the whole surface, declared once in the
+      CLI's own table, from which `-help`, the MCP tools and the skill's command table are generated. Selection is one
+      form on every command that runs tests or benchmarks: `-only <symbol>` names one stable symbol, R-025, and, where
+      several may run, `-match <text>` takes a substring; a positional test name and `fuzz -entry` do not exist. Flags
+      the table joins with `|` are one choice, `-only` and `-match`, `fuzz`'s `-duration` and `-runs`, `explain`'s code
+      and `+list`, and giving two of one choice is a usage error, exit 2, R-337. `nya update` takes a package path,
+      never a file.
 - [ ] **R-002** `nya run <path>` builds the program and runs it: on the host in `debug` or `dev` it generates code
       lazily through LLVM's ORC JIT, a file's uncompiled functions at the first call into it, R-014, and for any other
       target or mode it builds the executable ahead of time through LLVM, R-069, and runs that, on another target
-      through its runner, R-287 (glyphs prototype, which compiled through Cranelift: `src/main.rs#command_run`,
-      `src/codegen.rs#program_emit`). Until P4 brings ORC, `nya run` builds ahead of time in every mode and runs the
+      through its runner, R-287. Until P4 brings ORC, `nya run` builds ahead of time in every mode and runs the
       executable, R-069's per-file modules.
 - R-003, the compiler as one salsa database, is in `COMPILER_SPEC.md`.
 - [ ] **R-004** `nya format` formats source in one fixed style with no options, the way rustfmt formats Rust: four
@@ -5307,15 +5302,13 @@ const main := fn() {
       R-257, a function's `requires` and `limit` on their own lines between the signature and the body, and every other
       clause after what it constrains, R-240, R-067. It formats the tree as written, never an expansion, R-272, and
       reads operator chains with the precedence table of the syntax pass alone, R-269, so it runs on a file whose
-      imports do not check. It refuses to write a file whose comments it would lose (glyphs prototype:
-      `src/format.rs#file_format`). Blank lines, comment placement and anything else these rules do not fix are kept as
-      written, so formatting is idempotent.
+      imports do not check. It refuses to write a file whose comments it would lose. Blank lines, comment placement and
+      anything else these rules do not fix are kept as written, so formatting is idempotent.
 - [ ] **R-005** `nya lsp` serves the language server protocol over stdio with diagnostics on open and change,
       formatting, document symbols, hover, completion, go to definition, references, rename and semantic tokens, the
-      last for user operators, R-007 (glyphs prototype: `src/language_server.rs`).
-- [ ] **R-006** `nya doc <symbol>` prints a declaration's signature, `///` comment and examples as text, and
-      `nya doc +html` writes one HTML page per module from the `///` comments on exported declarations (glyphs
-      prototype: `src/documentation.rs`).
+      last for user operators, R-007.
+- [ ] **R-006** `nya doc <symbol>` prints a declaration's signature, `///` comment and examples as text, and `nya doc
+      +html` writes one HTML page per module from the `///` comments on exported declarations.
 - [ ] **R-007** A tree-sitter grammar, whose queries are R-402's, parses every file under `lib/std/` and `examples/`
       without an error node. It knows no precedence groups: an operator chain stays one flat node, as the parser keeps
       it before the fold, R-269, and a form with words and blocks parses by the leading-word rule of R-270 as a generic
@@ -5323,8 +5316,7 @@ const main := fn() {
       parses into text and hole nodes by R-195's rule for `{expr}`, `{{` and `}}`, so injections reach the holes. User
       operators are highlighted by the language server's semantic tokens, never by the grammar. It also parses every
       `.nc` file, whose top level takes a `let` beside `const`, R-410, and the text form of `.ns`, its first line one
-      token and then one literal, in which the bare word `<redacted>` may stand for a value, R-408 (glyphs prototype:
-      `tree-sitter-nya/grammar.js`).
+      token and then one literal, in which the bare word `<redacted>` may stand for a value, R-408.
 - [ ] **R-402** Neovim gets all of nya's language support from one plugin kept in the toolchain repository,
       `editors/nvim/`, with no other plugin required, on Neovim 0.13, the version PROJECT_SPEC's `[tools]` pins: the
       `nya` filetype for `.nl`, `.ni`, `.nc` and `.ns`, a binary `.ns` left without one, overriding Neovim's own mapping
@@ -5543,7 +5535,7 @@ R-197; only what the compiler adds around it changes.
 
 | mode       | backend and optimization | spans | instrumentation                                                     |
 | :--------- | :----------------------- | :---- | :------------------------------------------------------------------ |
-| `debug`    | LLVM `-O0`, per file     | yes   | measuring, hot reload, AddressSanitizer                             |
+| `debug`    | LLVM `-O0`, per file; TPDE on Linux once its trial passes, R-294 | yes   | measuring, hot reload, AddressSanitizer                             |
 | `dev`      | LLVM `-O1`, per file     | yes   | measuring, hot reload                                               |
 | `release`  | LLVM `-O2`, ThinLTO, on `wasm64-web` without it, R-069 | no | names, line tables and frame pointers for stack traces |
 | `bench`    | LLVM `-O2`, ThinLTO      | no    | as `release`                                                        |
@@ -5552,8 +5544,8 @@ R-197; only what the compiler adds around it changes.
 | `fuzz`     | LLVM `-O1`               | no    | edge counters, comparison operands, race detector, AddressSanitizer |
 | `coverage` | LLVM `-O0`               | no    | line counters                                                       |
 
-`debug` selects instructions fast: FastISel on `x86_64`, `aarch64` and `wasm64`, SelectionDAG on `riscv64`, and
-GlobalISel nowhere, R-294. Under `nya run` on the host, `debug` and `dev` generate through ORC instead, a file's
+Under LLVM `debug` selects instructions fast: FastISel on `x86_64`, `aarch64` and `wasm64`, SelectionDAG on `riscv64`,
+and GlobalISel nowhere, R-294. Under `nya run` on the host, `debug` and `dev` generate through ORC instead, a file's
 uncompiled functions at the first call into it, R-014. Every mode but `release` and `bench` keeps the locals of R-162 in
 the executable, as DWARF in the ELF on `none` and in wasm custom sections on `wasm64-web`; those two write them to the
 separate debug file of R-208.
@@ -5587,12 +5579,13 @@ const distance_total := fn(positions: Slice(*f32x2)) -> f32 {
       builds in `debug` for `build`, `run`, `watch` and `debug`, the lazy ORC path of R-002 and R-014 under `nya run`,
       and in its own mode for `test`, `fuzz` and `bench`. `fuzz` adds edge counters and comparison operands, `coverage`
       line counters. Function names, line tables and frame pointers stay in release builds for the stack traces of
-      R-242. Each mode fixes its backend and optimization, R-069. Every mode's CPU code is LLVM, and shaders are SPIR-V
-      in every mode, R-090. `debug` is `-O0` with fast instruction selection and `dev` `-O1`, both one module per file
-      ahead of time and, under `nya run`, one per file at its first call through ORC, R-069. `release` is `-O2` with
-      ThinLTO, `bench` the same, and `profile` the same with spans. `test` and `fuzz` are `-O1`, `fuzz` with its
-      counters, and `coverage` `-O0` with line counters, all three over codegen units with no ThinLTO. The measuring
-      builds of R-259, which hand every allocation its call site, are `debug`, `dev`, `test` and `profile`.
+      R-242. Each mode fixes its backend and optimization, R-069. Every mode's CPU code goes through LLVM IR, and
+      shaders are SPIR-V in every mode, R-090. `debug` is LLVM's `-O0` with fast instruction selection, or TPDE on Linux
+      once its trial passes, R-294, and `dev` `-O1`, both one module per file ahead of time and, under `nya run`, one
+      per file at its first call through ORC, R-069. `release` is `-O2` with ThinLTO, `bench` the same, and `profile`
+      the same with spans. `test` and `fuzz` are `-O1`, `fuzz` with its counters, and `coverage` `-O0` with line
+      counters, all three over codegen units with no ThinLTO. The measuring builds of R-259, which hand every allocation
+      its call site, are `debug`, `dev`, `test` and `profile`.
 
 ### Targets and linking
 
@@ -6016,11 +6009,12 @@ help: a function with a similar name exists
 ### Compile speed
 
 The frontend is held to a million lines per second per core, a cold debug build has a target and a hard gate, and the
-warm build has a budget that only a dated decision raises; every other row is a target, measured at the phase it
-names or else at P4. Files, bodies and functions are independent work, so they run in
-parallel, and only a few steps wait on the whole program. Debug builds generate code through LLVM, per file ahead of
-time and, under `nya run`, per file at the first call into it, and cache it; release builds go through LLVM in parallel
-units.
+warm build has a budget that only a dated decision raises. The three ceilings against C and `clang` are requirements
+too, gates from P4. The whole debug build's million lines per second is the goal, and every other row is a target,
+measured at the phase it names or else at P4. Files, bodies and functions are independent work, so they run in parallel,
+and only a few steps wait on the whole program. Debug builds generate code through LLVM, per file ahead of time and,
+under `nya run`, per file at the first call into it, and cache it; ahead of time on Linux, TPDE compiles the same LLVM
+IR once its trial passes, R-294; release builds go through LLVM in parallel units.
 
 | what                                              | budget              | measured by                    |
 | :------------------------------------------------ | :------------------ | :----------------------------- |
@@ -6039,26 +6033,34 @@ units.
 | constant edit, per regenerated function           | target set at P4    | `benches/hot_reload`             |
 | compile time code against the debug executable    | about 1/100, measured at P3 | `benches/compile_time_execution` |
 | nyangine compile time corpus, per item            | a budget per item, set at P3 | `benches/compile_time_execution` |
-| release executable against `clang -O2` C          | reported, no fixed budget | `benches/runtime_release` |
+| whole debug build                                 | goal 1M lines/s     | `benches/compile_cold`           |
+| build against `clang` on the C twin, same mode    | ceiling 1.5 times   | `benches/compile_twins`, wall time |
+| release executable against `clang -O2` C          | ceiling 1.5 times, each program | `benches/runtime_release`, wall time |
+| debug executable against a C debug build          | ceiling 2 times, each program | `benches/runtime_release`, wall time |
 
 - [ ] **R-014** The frontend, parsing, the syntax-only fold of operator chains, R-269, name resolution and signatures,
       runs above one million lines per second per core over the whole program, a fixed budget. Checking bodies,
       templates expanded, is held under 0.7 s at 1M lines on one core from P2, its gate, and with their compile time
-      code has a target of its own, set at P4, the table above. Under `nya run` and `nya watch` on
-      the host, and under `nya watch` on every other target that patches, R-287, code generation is lazy: a debug or dev
-      build generates a file's uncompiled functions at the first call into it through the table of R-019, through LLVM's
-      ORC JIT, R-069, so a cold start compiles only the files it runs, and the compiler stays beside the program. Every
-      other build, a cross-target one and `nya build` included, generates every function ahead of time and writes the
-      executable. A cold debug build of one million lines on 8 cores targets 3 s and must finish under 6 s, the hard
-      gate from P4, from LLVM at `-O0` with fast instruction selection, one module per file of at most 100 function
-      instances, parallel jobs and the cache of R-017. A warm build, every function's machine code and every compile
-      time result cached, R-017, finishes under 1 s. A miss of the cold gate first moves `debug` to TPDE, R-294; the
-      gate and the warm budget are raised only by a dated decision. The stage and memory budgets under Compiler
-      architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from P4.
+      code has a target of its own, set at P4, the table above. Under `nya run` and `nya watch` on the host, and under
+      `nya watch` on every other target that patches, R-287, code generation is lazy: a debug or dev build generates a
+      file's uncompiled functions at the first call into it through the table of R-019, through LLVM's ORC JIT, R-069,
+      so a cold start compiles only the files it runs, and the compiler stays beside the program. Every other build, a
+      cross-target one and `nya build` included, generates every function ahead of time and writes the executable. A
+      cold debug build of one million lines on 8 cores targets 3 s and must finish under 6 s, the hard gate from P4,
+      from LLVM at `-O0` with fast instruction selection, or on Linux from TPDE once its trial passes, R-294, one module
+      per file of at most 100 function instances, parallel jobs and the cache of R-017. A warm build, every function's
+      machine code and every compile time result cached, R-017, finishes under 1 s. The gate and the warm budget are
+      raised only by a dated decision. The goal beyond these budgets is one million lines per second for a whole debug
+      build. Three ceilings hold beside it, and a ceiling is no target, since nya aims to be well under each: a
+      `release` program takes at most 1.5 times the run time of the same program in C under `clang -O2`, the price of
+      its safety checks; a `debug` program at most twice that of a C debug build; and a build at most 1.5 times what
+      `clang` takes for the C twin in the same mode. They are gates from P4, on wall time on the reference machine. The
+      stage and memory budgets under Compiler architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from
+      P4.
 - R-015, parallel parsing, checking and code generation, is in `COMPILER_SPEC.md`.
 - R-017, the machine code and compile time cache under `out/cache/`, is in `COMPILER_SPEC.md`.
-- R-069, LLVM as the one CPU backend and its pinning, is in `COMPILER_SPEC.md`.
-- R-294, the lowering fast instruction selection handles, and TPDE as the fallback, is in `COMPILER_SPEC.md`.
+- R-069, LLVM IR as the one lowering for the CPU and LLVM's pinning, is in `COMPILER_SPEC.md`.
+- R-294, the lowering fast instruction selection handles, and TPDE for `debug` on Linux, is in `COMPILER_SPEC.md`.
 
 ### Hot reload
 
