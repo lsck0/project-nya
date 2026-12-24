@@ -1690,8 +1690,12 @@ target's own loader path end that.
 floor of R-011, since a program that opens a window now needs glibc 2.43; the musl archive; the named error for two
 libraries that share a symbol; `bindings/sdl.inline.c`, which SDL's archive has to compile, R-304, and does not yet; and
 R-403's exact call graph: a function that `main` never reaches still links the library it calls, with its notices, since
-the link reads the lowered functions. The two programs of `tests/shipped/` wait for P1b's `if` and `while` and P2's
-comparisons, and `scope "sdl"` for `c_int` and its kin, `@opaque`, `@c_union` and the types of C function pointers.
+the link reads the lowered functions; and R-021's refusal of a project's own `sdl.nl` beside the binding, which comes
+only where the project imports `sdl`. `r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects` and
+`r404_the_notices_of_what_a_program_links_stand_beside_it` wait first for a build to read only what it reaches of `std/`,
+R-258, since `std/core.nl` does not parse whole and no program builds before that, and then for `if` and `while` as
+templates, R-275. `scope "sdl"` waits for `c_int` and its kin, `@opaque` and `@c_union`, R-304, and for the types of C
+function pointers, R-201.
 
 2026-12-23: fixed the review's eleven findings on the lexer, the parser, the formatter and the renderer: `not` before
 any operand, the clauses and the block after a returned function type, a `;` after a block, `N0001`'s two fixes, a `:`

@@ -106,7 +106,7 @@ devenv.lock                 the locked inputs of devenv.yaml
 .gitleaksignore             findings of gitleaks in `vendor/` that are no secrets, each with its reason
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
 xtask/                      every project command, cargo xtask <command>, outside the line budget: ci, the gate, what it
-                            calls, bench, budgets, fuzz-smoke, lines, hash, trace, parent, structure and, from P8,
+                            calls, bench, budgets, fuzz-smoke, lines, hash, trace, parent, structure and
                             archives; fuzz, commands and coverage; bench builds gungraun-runner into target/
   src/ci.rs                 the gate, Development: `cargo xtask ci fast` before every commit, `cargo xtask ci full` at a
                             finished feature and each gate
@@ -119,6 +119,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
   src/fuzz_smoke.rs         cargo xtask fuzz, one wrapper by hand, and fuzz-smoke, every fuzz/fuzz_targets/ wrapper at
                             once, on the pinned nightly, each target with a body wrapped with the features it reaches
+  archives.toml             the hash of every prebuilt archive per target, R-404; the archives are built, not checked in
   clippy.toml               the disallowed lists left out, Deterministic simulation with seeds and faults
 fuzz/                       the cargo-fuzz package nya-fuzz, outside the workspace: each fuzz_targets/<target>.rs
                             calls fuzz::targets::<target> through a path dependency on crates/fuzz, and a target
@@ -277,7 +278,6 @@ vendor/                     the headers, stubs and libraries nya ships to every 
   box2d/ box3d/ curl/ mbedtls/ sdl/ sdl_image/ sdl_mixer/ sdl_ttf/ sqlcipher/ sqlean/ sqlite_vec/ ufbx/ lua/ luajit/
   raylib/ monocypher/ libtomcrypt/ libtommath/ lz4/   the shipped C libraries' pinned sources, with what their own
                             build would generate, R-403, R-404
-  archives.toml             the hash of every prebuilt archive per target, R-404; the archives are built, not checked in
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
   backend/ir/rows.rs        every row that computes a value, run natively and compared with the exact result
@@ -6898,7 +6898,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   Built with clang 23.1.7 at `-O2` for `x86_64` Linux the archive is 307,084 bytes, 66,920 of them code; with it the
   ES256 example of RFC 7515, A.3, verifies, a changed one is refused, and an RS256 signature made by OpenSSL is
   accepted. Taken with it by the agent, under R-403, which ships such a library where another needs it: no binding. No
-  golden case and no frozen hash changes; `vendor/archives.toml` gains its hashes. Rejected: TomsFastMath (its largest
+  golden case and no frozen hash changes; `xtask/archives.toml` gains its hashes. Rejected: TomsFastMath (its largest
   number is fixed when it is built), GMP (LGPL, copyleft), and no big numbers (no RSA or ECDSA signature could be
   checked).
 - 2026-12-23, the end of a walk, and a free under one, decided by the designer: a walk may define `end`, which `for`
