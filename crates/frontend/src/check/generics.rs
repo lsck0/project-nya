@@ -6,15 +6,16 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::names::{Scope, path_names, path_walk};
+use super::names::{Scope, name_declared, path_names, path_walk};
 use super::operators::{attached_in, operator_name_key, operators_find, type_operators};
 use super::signatures::SignatureReader;
 use super::{
     CheckedBody, Db, FieldSignature, FunctionSignature, Implementation, Owner, SignatureKind, Type, TypeKey,
-    VariantSignature, View, file_broken, prelude, program_files, type_name,
+    VariantSignature, View, declaration_kind, file_broken, prelude, program_files, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, Instance, SourceFile, instance_index, name_intern, name_text,
+    self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_name, instance_index, name_intern,
+    name_text,
 };
 use crate::lang::Scalar;
 use crate::query::Seen;
@@ -416,6 +417,21 @@ pub(crate) fn program_instances_build(
         }
     }
     found
+}
+
+/// Whether a constant stands within a function with a compile time parameter of that name, or is attached to a type
+/// constructor with one, `const Mapped.Item := B;`, R-223.
+pub(super) fn is_parameter_around(db: Db<'_>, constant: Declaration, name: &str) -> bool {
+    let is_named =
+        |parameters: &[CompileTimeParameter]| parameters.iter().any(|parameter| name_text(db, parameter.name) == name);
+    let mut around = std::iter::successors(constant.owner(db), |inner| inner.owner(db));
+    if around.any(|outer| is_named(&queries::declaration_signature(db, outer).parameters)) {
+        return true;
+    }
+    let Some((owner, _)) = declaration_name(db, constant).split_once('.') else { return false };
+    let owner = name_declared(db, Scope::of(db, constant), owner).declaration();
+    let constructor = owner.filter(|&owner| declaration_kind(db, owner) == Some(DeclarationKind::Type));
+    constructor.is_some_and(|constructor| is_named(&queries::type_parameters(db, constructor).parameters))
 }
 
 /// The name an attached function or free operator is found by, with its owner's spelling, `""` for a free operator.

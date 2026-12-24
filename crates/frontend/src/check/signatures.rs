@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use super::folding::{FoldError, NamedNumber, NotFolded, UntypedFolder};
 use super::generics::{
-    CompileTimeParameter, Requirement, SIZES_MAX, attached_name, requirement_missed, requirements_read, type_operator,
+    CompileTimeParameter, Requirement, SIZES_MAX, attached_name, is_parameter_around, requirement_missed,
+    requirements_read, type_operator,
 };
 use super::integers::{
     LiteralError, LiteralValue, literal_noun, literal_parse, literal_value, number_literal, string_problem_text,
@@ -1045,6 +1046,48 @@ impl SignatureReader<'_> {
         target
     }
 
+    /// Whether a constant's value is written as a type is: `*u8`, `u64[4]`, `Slice(*T)` or a name that finds one.
+    fn is_type_written(&self, constant: Declaration, value: NodeIndex) -> bool {
+        let view = &self.view;
+        let mut written = value;
+        loop {
+            let part = match view.kind(written) {
+                NodeKind::Identifier | NodeKind::Member => return self.is_type_named(constant, written),
+                NodeKind::Paren | NodeKind::Index | NodeKind::Call | NodeKind::Mut => view.slot(written, 0),
+                NodeKind::Chain => {
+                    let children = view.children(written);
+                    let Some((&operand, operators)) = children.split_last() else { return false };
+                    let is_prefix = |&operator: &NodeIndex| {
+                        view.kind(operator) == NodeKind::Operator
+                            && view.token_text(operator).bytes().all(|symbol| matches!(symbol, b'*' | b'?'))
+                    };
+                    operators.iter().all(is_prefix).then_some(operand)
+                }
+                _ => None,
+            };
+            let Some(part) = part else { return false };
+            written = part;
+        }
+    }
+
+    /// Whether a path in a constant's value finds a type or a compile time parameter around the constant.
+    fn is_type_named(&self, constant: Declaration, path: NodeIndex) -> bool {
+        let Some(names) = path_names(&self.view, path) else { return false };
+        let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
+        if texts.len() == 1 && is_parameter_around(self.db, constant, texts[0]) {
+            return true;
+        }
+        let walk = path_walk(self.db, self.scope, &texts);
+        match walk.found {
+            Found::Scalar(_) | Found::Lanes(_) => walk.steps.len() == names.len(),
+            Found::Declarations(named) => {
+                walk.steps.len() == names.len()
+                    && declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type)
+            }
+            _ => false,
+        }
+    }
+
     /// A constant without a type whose value has one of its own, R-070: its type is its value's, and what is wrong with
     /// a value that has none is said here.
     fn constant_untyped_read(&mut self, declaration: Declaration) -> SignatureKind {
@@ -1666,6 +1709,10 @@ pub(super) fn signature_copy_read<'read>(
         (_, Some(_)) => match declared_type.map(|node| reader.type_read(node)) {
             Some(declared) if declared.is_error() => SignatureKind::Error,
             Some(declared) => SignatureKind::Constant(declared),
+            // The interpreter gives values, and a type is none of its yet, R-074.
+            None if value.is_some_and(|value| reader.is_type_written(declaration, value)) => {
+                harness::not_supported("P3")
+            }
             None => reader.constant_untyped_read(declaration),
         },
         (_, None) => {

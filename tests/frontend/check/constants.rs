@@ -412,6 +412,32 @@ fn a_constant_waits_for_the_operators_of_its_type() {
     }
 }
 
+/// A type is no value of the interpreter yet, R-074, so a constant that is one, or that is computed from a compile time
+/// parameter, waits and is not refused; a type where a number goes stays an error.
+#[test]
+fn a_constant_that_is_a_type_waits_for_its_phase() {
+    let platform = platform_with_std(Seed(0));
+    for rest in [
+        "const BYTES := *u8;",
+        "const MAYBE := ?*mut Point;",
+        "const ROWS := u64[4][4];",
+        "const WORDS := Slice(*u8);",
+        "const Point.Item := u32;",
+        "const Point.Whole := Line;",
+        "const Box := struct(K: type) {\n    held: K;\n};\nconst Box.Item := *K;\nconst Box.Part := K;",
+        "const f := fn(value: $T) -> u64 {\n    const SIZE := size(T);\n    return SIZE;\n};\n\
+         const size := fn(count: u64) -> u64 {\n    return count;\n};",
+        "const TYPES: Slice(*type) = .{};",
+    ] {
+        let (code, errors) = check_error_text(&platform, format!("{TYPES}{rest}\n").as_bytes());
+        assert_eq!((code, errors), (2, "nya check: not supported yet: P3\n".to_owned()), "{rest}");
+    }
+    for rest in ["const N: u64 = u64;", "const N := 1 + u64;", "const N := point_make(u32);"] {
+        let (code, diagnostics) = rest_run(rest);
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(Code::KindWrong.to_string(), 19)]), "{rest}");
+    }
+}
+
 /// The constants of a scalar type stand in the prelude, whose file declares what no file declares the type of.
 #[test]
 fn a_scalar_type_has_the_constants_of_the_prelude() {

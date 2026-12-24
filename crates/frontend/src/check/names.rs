@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::generics;
 use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scopes::{self, signature_told};
@@ -263,7 +264,7 @@ pub(super) fn name_find(db: Db<'_>, scope: Scope, name: &str) -> Found {
 /// `name_find` before an alias it finds is followed. `_` declares no name, R-064, and a name that shadows the prelude's
 /// or the language's own has its error where it is declared, R-210, and no other where it is used; so has a local's name
 /// in a constant, in the check of the body that holds both.
-fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
+pub(super) fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
     if name == "_" {
         return Found::Nothing { silent: false };
     }
@@ -1277,6 +1278,9 @@ impl<'checker> BodyChecker<'checker> {
             Found::Scope(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is a scope, used as a value"), span, "a value goes here");
                 return self.error_expression();
+            }
+            Found::Nothing { .. } if generics::is_parameter_around(self.db, self.holder.declaration(self.db), name) => {
+                return self.value_waits("P3");
             }
             missing @ (Found::Private(_) | Found::Nothing { .. }) => {
                 self.body.diagnostics.extend(missing.missing(self.db, "value", name, span));

@@ -755,7 +755,7 @@ fn later_scalar_phase(name: &str) -> Option<&'static str> {
 }
 
 /// The phase that brings a type the language names in lowercase, R-210, and the checker does not hold yet: `f16` and
-/// its vectors, R-199, or `char`, R-108. `None` for any other name.
+/// its vectors, R-199, `char`, R-108, or `type` itself, R-074. `None` for any other name.
 pub fn later_type_phase(name: &str) -> Option<&'static str> {
     if let Some(phase) = later_scalar_phase(name) {
         return Some(phase);
@@ -765,7 +765,7 @@ pub fn later_type_phase(name: &str) -> Option<&'static str> {
         let phase = later_scalar_phase(lane)?;
         Lanes::from_name(&format!("u16x{count}")).map(|_| phase)
     });
-    vector_phase.or((name == "char").then_some("P3"))
+    vector_phase.or(matches!(name, "char" | "type").then_some("P3"))
 }
 
 /// The intrinsic an `@intrinsic("name")` names, R-247.
