@@ -69,7 +69,8 @@ fn an_import_goes_by_path_among_the_others_or_under_the_scope_line() {
     for (source, expected) in [(MAIN_SOURCE.to_owned(), first), (last_source, last), (alone_source, alone)] {
         let loaded = loaded(&source);
         let main = file(&loaded, MAIN);
-        let edit = import_edit(&loaded.database, main, Path::new(SHAPES), "shapes").expect("the scope has a path");
+        let edit =
+            import_edit(&loaded.database, main, Path::new(SHAPES), "shapes", None).expect("the scope has a path");
         assert_eq!(edit.name, "shapes");
         assert_eq!(inserted(&source, &edit), expected);
     }
@@ -115,7 +116,8 @@ fn an_import_leaves_each_comment_with_what_it_stands_at() {
     ] {
         let loaded = loaded(source);
         let main = file(&loaded, MAIN);
-        let edit = import_edit(&loaded.database, main, Path::new(SHAPES), "shapes").expect("the scope has a path");
+        let edit =
+            import_edit(&loaded.database, main, Path::new(SHAPES), "shapes", None).expect("the scope has a path");
         assert_eq!(inserted(source, &edit), expected);
     }
 }
@@ -125,7 +127,7 @@ fn an_import_takes_the_name_its_scope_states_and_only_one_the_file_can_declare()
     let named = |main: &str, path: &str, stated: &str| {
         let loaded = loaded(main);
         let main = file(&loaded, MAIN);
-        import_edit(&loaded.database, main, Path::new(path), stated).map(|edit| (edit.name, edit.text))
+        import_edit(&loaded.database, main, Path::new(path), stated, None).map(|edit| (edit.name, edit.text))
     };
     let import = |name: &str, path: &str| Some((name.to_owned(), format!("\n\nconst {name} := scope \"{path}\";")));
     let free = "scope main;\n";

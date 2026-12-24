@@ -1,9 +1,9 @@
-//! The index of public names, R-438: what the files of a project and of `std` offer to a file that does not import them
-//! yet, by file, so that a completion parses next to nothing.
+//! The index of public names, R-438: what the files of a project and of the toolchain offer to a file that does not
+//! import them yet, by file, so that a completion parses next to nothing.
 //!
-//! 1. `PublicNames::directory_list` lists a directory's files once, all of them unread.
-//! 2. `PublicNames::files_read` reads unread files, as many as a request has time for; `Filling` reads the rest in the
-//!    background.
+//! 1. `PublicNames::directories_list` lists the files of a request's directories once, all of them unread.
+//! 2. `PublicNames::files_read` reads unread files, as many as a request has time for, those of the last request's
+//!    directories first; `Filling` reads the rest in the background.
 //! 3. `PublicNames::paths` gives every file listed and `PublicNames::scopes` the names read so far.
 //! 4. `PublicNames::files_changed` marks files whose text changed as unread; their old names stand until then.
 
@@ -17,7 +17,8 @@ use frontend::loader;
 use harness::jobs::Spawner;
 use harness::sim::FileSystem;
 
-/// The source a request reads itself before it answers: a small project's whole, some milliseconds of a large one's.
+/// The source a request reads itself before it answers: a small project's whole, some milliseconds of a large one's. A
+/// larger file is read by a request that reads nothing else.
 pub const REQUEST_BYTES_MAX: usize = 256 * 1024;
 
 /// The source one background job reads before it lets another run.
@@ -25,60 +26,80 @@ const FILLING_BYTES_MAX: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub struct PublicNames {
-    directories: Mutex<BTreeMap<PathBuf, Directory>>,
+    files: Mutex<IndexedFiles>,
     /// Whether a background job is reading.
     is_filling: AtomicBool,
     is_closed: AtomicBool,
 }
 
-/// The files of one directory and those below it.
+/// The files of every directory listed, each once however many of them hold it: this repository, opened as a project,
+/// holds the toolchain's directories.
 #[derive(Default)]
-struct Directory {
+struct IndexedFiles {
+    listed: BTreeSet<PathBuf>,
+    /// The directories of the last request, whose files are read first and in this order.
+    asked: Vec<PathBuf>,
     scopes: BTreeMap<PathBuf, Arc<OutsideScope>>,
     /// The files whose names are not read yet, or not since they changed, each with the change that made it so.
     unread: BTreeMap<PathBuf, u64>,
     changes: u64,
 }
 
-impl Directory {
+impl IndexedFiles {
     fn unread_add(&mut self, path: PathBuf) {
         self.changes += 1;
         self.unread.insert(path, self.changes);
     }
+
+    /// Where the file at `path` stands in the order of reading: by the last directory asked for that holds it, since a
+    /// project may hold the toolchain, and after them all where none does.
+    fn reading_place(&self, path: &Path) -> usize {
+        let holding = self.asked.iter().rposition(|directory| loader::is_scope_file_of(directory, path));
+        holding.unwrap_or(self.asked.len())
+    }
+}
+
+/// Whether one of `directories` lists the file at `path`.
+fn is_listed(directories: &[&Path], path: &Path) -> bool {
+    directories.iter().any(|directory| loader::is_scope_file_of(directory, path))
 }
 
 /// An unread file taken for reading.
 struct Unread {
-    directory: PathBuf,
     path: PathBuf,
     change: u64,
 }
 
 impl PublicNames {
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Directory>> {
-        self.directories.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, IndexedFiles> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Lists the files of `directory` unless they are listed. One that does not list has no names.
-    pub fn directory_list(&self, files: &dyn FileSystem, directory: &Path) {
-        if self.lock().contains_key(directory) {
-            return;
-        }
-        let paths = loader::source_files(files, directory).unwrap_or_default();
-        let mut directories = self.lock();
-        let listed = directories.entry(directory.to_path_buf()).or_default();
-        for path in paths {
-            if !listed.scopes.contains_key(&path) {
-                listed.unread_add(path);
+    /// Lists the files of `directories` unless they are listed, and has them read before any other's. A directory that
+    /// does not list has no names.
+    pub fn directories_list(&self, files: &dyn FileSystem, directories: &[&Path]) {
+        for &directory in directories {
+            if self.lock().listed.contains(directory) {
+                continue;
+            }
+            let paths = loader::scope_files(files, directory).unwrap_or_default();
+            let mut indexed = self.lock();
+            indexed.listed.insert(directory.to_path_buf());
+            for path in paths {
+                if !indexed.scopes.contains_key(&path) && !indexed.unread.contains_key(&path) {
+                    indexed.unread_add(path);
+                }
             }
         }
+        self.lock().asked = directories.iter().map(|directory| directory.to_path_buf()).collect();
     }
 
-    /// Marks files as unread, a new one among them. One that `directory_list` would not list, as in `out/`, stays out.
+    /// Marks files as unread, a new one among them. One that no directory would list, as in `out/`, stays out.
     pub fn files_changed(&self, paths: &BTreeSet<PathBuf>) {
-        for (root, directory) in self.lock().iter_mut() {
-            for path in paths.iter().filter(|path| loader::is_source_file_of(root, path)) {
-                directory.unread_add(path.clone());
+        let mut indexed = self.lock();
+        for path in paths {
+            if indexed.listed.iter().any(|directory| loader::is_scope_file_of(directory, path)) {
+                indexed.unread_add(path.clone());
             }
         }
     }
@@ -96,53 +117,51 @@ impl PublicNames {
             if bytes_read >= bytes_max || self.is_closed.load(Ordering::Acquire) {
                 return false;
             }
-            let scope = files.read(&unread.path).ok().map(|text| {
-                bytes_read += text.len();
-                scope_read(&unread.path, text)
-            });
+            let text = files.read(&unread.path).ok();
+            let bytes = text.as_ref().map_or(0, Vec::len);
+            if bytes_read > 0 && bytes_read + bytes > bytes_max {
+                return false;
+            }
+            bytes_read += bytes;
+            let scope = text.map(|text| scope_read(&unread.path, text));
             self.scope_set(&unread, scope);
         }
         true
     }
 
+    /// The unread files in the order of reading.
     fn unread_files(&self) -> Vec<Unread> {
-        let mut found = Vec::new();
-        for (root, directory) in self.lock().iter() {
-            for (path, &change) in &directory.unread {
-                found.push(Unread { directory: root.clone(), path: path.clone(), change });
-            }
-        }
+        let indexed = self.lock();
+        let unread = indexed.unread.iter();
+        let mut found: Vec<Unread> = unread.map(|(path, &change)| Unread { path: path.clone(), change }).collect();
+        found.sort_by_cached_key(|unread| indexed.reading_place(&unread.path));
         found
     }
 
     /// Takes the names read of a file, which stays unread when it changed meanwhile.
     fn scope_set(&self, read: &Unread, scope: Option<OutsideScope>) {
-        let mut directories = self.lock();
-        let Some(directory) = directories.get_mut(&read.directory) else { return };
-        if directory.unread.get(&read.path) == Some(&read.change) {
-            directory.unread.remove(&read.path);
+        let mut indexed = self.lock();
+        if indexed.unread.get(&read.path) == Some(&read.change) {
+            indexed.unread.remove(&read.path);
         }
         match scope {
-            Some(scope) => directory.scopes.insert(read.path.clone(), Arc::new(scope)),
-            None => directory.scopes.remove(&read.path),
+            Some(scope) => indexed.scopes.insert(read.path.clone(), Arc::new(scope)),
+            None => indexed.scopes.remove(&read.path),
         };
     }
 
     /// The files in `directories`, read or not.
     pub fn paths(&self, directories: &[&Path]) -> Vec<PathBuf> {
-        let held = self.lock();
-        let mut paths = BTreeSet::new();
-        for directory in directories.iter().filter_map(|&directory| held.get(directory)) {
-            paths.extend(directory.scopes.keys().chain(directory.unread.keys()).cloned());
-        }
-        paths.into_iter().collect()
+        let indexed = self.lock();
+        let held: BTreeSet<&PathBuf> = indexed.scopes.keys().chain(indexed.unread.keys()).collect();
+        held.into_iter().filter(|path| is_listed(directories, path)).cloned().collect()
     }
 
     /// The names read of the files in `directories`.
     pub fn scopes(&self, directories: &[&Path]) -> Vec<Arc<OutsideScope>> {
-        let held = self.lock();
-        let listed = directories.iter().filter_map(|&directory| held.get(directory));
-        listed.flat_map(|directory| directory.scopes.values().cloned()).collect()
+        let indexed = self.lock();
+        let held = indexed.scopes.iter().filter(|(path, _)| is_listed(directories, path));
+        held.map(|(_, scope)| scope.clone()).collect()
     }
 
     /// Ends the background reading, before the server waits for its jobs.

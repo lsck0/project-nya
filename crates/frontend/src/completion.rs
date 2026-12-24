@@ -6,7 +6,8 @@
 //! 2. `Completing::items_collect` adds the items of that kind: a scope's public names, a value's fields, types, or
 //!    everything a value may start with.
 //! 3. For a value, `query::placeholder_check` asks the checker which type the place wants and which locals it sees.
-//! 4. `Completing::outside_names_add` adds public names of scopes the file does not import, each with its import.
+//! 4. `Completing::outside_names_add` adds the scopes the file does not import and their public names, each with its
+//!    import: `public_names_find` finds them and `outside_names_choose` takes the best.
 //! 5. `Completing::items_sort` puts the likeliest first and drops a name offered twice.
 //!
 //! `call_help` turns a file and a byte into the overloads of the call around it:
@@ -17,7 +18,7 @@
 //!
 //! `name_fixes` gives an unknown name's scopes for a code action.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ use crate::database::{
 };
 use crate::editor::{ImportEdit, documentation_above, import_edit, import_of, token_at, type_spelled};
 use crate::lang::Scalar;
-use crate::loader::import_text;
+use crate::loader::{INTERFACE_EXTENSION, import_text};
 use crate::query::{self, NameGap};
 use crate::syntax::{TokenIndex, TokenKind, Tokens};
 
@@ -145,6 +146,7 @@ pub fn complete(database: &Database, file: SourceFile, offset: u32, outside: Out
         database,
         file,
         offset,
+        name_start,
         prefix: String::from_utf8_lossy(&source[name_start as usize..offset as usize]).into_owned(),
         outside,
         items: Vec::new(),
@@ -312,6 +314,8 @@ struct Completing<'database> {
     database: &'database Database,
     file: SourceFile,
     offset: u32,
+    /// Where the name being written starts.
+    name_start: u32,
     /// The name as far as it is written.
     prefix: String,
     outside: Outside<'database>,
@@ -476,27 +480,35 @@ impl Completing<'_> {
         names
     }
 
-    /// The public names of other scopes that start as the name being written, R-438. Without a first letter there are
-    /// too many to help.
+    /// The scopes the file does not import and their public names that start as the name being written, R-438. Without
+    /// a first letter there are too many to help.
     fn outside_names_add(&mut self, is_kind_wanted: impl Fn(DeclarationKind) -> bool) {
         self.incomplete = true;
         if self.prefix.is_empty() {
             return;
         }
-        let is_offered = |name: &str, kind| is_kind_wanted(kind) && starts_as(name, &self.prefix);
+        let is_offered = |name: &str| starts_as(name, &self.prefix);
         let outside = (self.outside.scopes_read)();
-        for scope in public_names_find(self.database, self.file, &outside, is_offered, OUTSIDE_NAMES_MAX) {
-            if let Some(access) = ScopeAccess::find(self.database, self.file, &scope) {
-                self.items.extend(scope.names.iter().map(|named| access.item(named)));
-            }
+        let scopes = public_names_find(self.database, self.file, &outside, is_offered, is_kind_wanted);
+        let mut accesses: BTreeMap<usize, Option<ScopeAccess>> = BTreeMap::new();
+        for chosen in outside_names_choose(&scopes, &self.prefix) {
+            let scope = &scopes[chosen.scope];
+            let access = accesses
+                .entry(chosen.scope)
+                .or_insert_with(|| ScopeAccess::find(self.database, self.file, scope, Some(self.name_start)));
+            let Some(access) = access else { continue };
+            self.items.extend(match chosen.name {
+                Some(name) => Some(access.name_item(name)),
+                None => access.scope_item(&scope.stated),
+            });
         }
     }
 
-    /// The likeliest first, and each label once from each scope that gives it, since a name may have overloads.
+    /// The likeliest first, and each once from each scope that gives it, since a name may have overloads.
     fn items_sort(&mut self) {
         self.items.sort_by_key(|item| item.rank);
         let mut seen = BTreeSet::new();
-        self.items.retain(|item| seen.insert((item.scope.clone(), item.label.clone())));
+        self.items.retain(|item| seen.insert((item.scope.clone(), item.text.clone())));
     }
 }
 
@@ -622,53 +634,98 @@ fn starts_as(name: &str, prefix: &str) -> bool {
 
 // ----------------------------------------------------------------------------------------------------- other scopes
 
-/// The scopes other than the file's own and the prelude with the public names `is_wanted` accepts, by path, until
-/// `names_max` are found.
+/// The scopes other than the file's own and the prelude, by path, each with the public names that `is_name_wanted` and
+/// `is_kind_wanted` accept. One without any stands there where its own name is wanted and it has a public name.
 fn public_names_find(
     database: &Database,
     file: SourceFile,
     outside: &[Arc<OutsideScope>],
-    is_wanted: impl Fn(&str, DeclarationKind) -> bool,
-    names_max: usize,
+    is_name_wanted: impl Fn(&str) -> bool,
+    is_kind_wanted: impl Fn(DeclarationKind) -> bool,
 ) -> Vec<OutsideScope> {
     let prelude = check::prelude(database);
     let mut scopes: Vec<OutsideScope> = Vec::new();
-    let mut names_found = 0;
     for &held in database.files() {
-        if names_found >= names_max {
-            break;
-        }
         if held == file || Some(held) == prelude {
             continue;
         }
         let mut names = Vec::new();
+        let mut is_empty = true;
         for entry in scope_entries(database, held) {
             if !entry.is_public || !is_name_of_scope(entry.name, entry.kind) {
                 continue;
             }
+            is_empty = false;
+            if !is_name_wanted(entry.name) {
+                continue;
+            }
             let meant = declarations_meant(database, entry.declaration, entry.kind);
-            let wanted = meant.iter().find(|meant| is_wanted(entry.name, meant.kind));
+            let wanted = meant.iter().find(|meant| is_kind_wanted(meant.kind));
             names.extend(wanted.map(|meant| OutsideName { name: entry.name.to_owned(), kind: meant.kind }));
         }
-        if !names.is_empty() {
-            names_found += names.len();
-            let stated = database.file_head(held).scope_name;
+        let stated = database.file_head(held).scope_name;
+        if !names.is_empty() || (!is_empty && is_name_wanted(&stated)) {
             scopes.push(OutsideScope { path: database.path(held).to_path_buf(), stated, names });
         }
     }
     for scope in outside {
-        if names_found >= names_max {
-            break;
-        }
-        let names = scope.names.iter().filter(|named| is_wanted(&named.name, named.kind));
+        let names = scope.names.iter().filter(|named| is_name_wanted(&named.name) && is_kind_wanted(named.kind));
         let names: Vec<OutsideName> = names.cloned().collect();
-        if !names.is_empty() && database.file(&scope.path).is_none() {
-            names_found += names.len();
+        let is_wanted = !names.is_empty() || (!scope.names.is_empty() && is_name_wanted(&scope.stated));
+        if is_wanted && database.file(&scope.path).is_none() {
             scopes.push(OutsideScope { path: scope.path.clone(), stated: scope.stated.clone(), names });
         }
     }
     scopes.sort_by(|left, right| left.path.cmp(&right.path));
     scopes
+}
+
+/// A scope by its place among those found, or one of its names.
+struct OutsideChoice<'scopes> {
+    scope: usize,
+    /// `None` for the scope itself.
+    name: Option<&'scopes OutsideName>,
+}
+
+const _: () = assert!(size_of::<OutsideChoice<'_>>() == 16);
+
+/// How well a name that starts as `prefix` matches it, the best first: in the case it was written in, then the shorter
+/// name, which `prefix` says more of.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct MatchQuality<'name> {
+    differs_in_case: bool,
+    length: usize,
+    name: &'name str,
+}
+
+impl<'name> MatchQuality<'name> {
+    fn of_name(name: &'name str, prefix: &str) -> Self {
+        Self { differs_in_case: !name.starts_with(prefix), length: name.len(), name }
+    }
+}
+
+/// The names one answer offers for `prefix`, the best match first. The scopes themselves are taken first and the names
+/// of a C library's binding last, whose thousands would leave no room for the others.
+fn outside_names_choose<'scopes>(scopes: &'scopes [OutsideScope], prefix: &str) -> Vec<OutsideChoice<'scopes>> {
+    let quality = |choice: &OutsideChoice<'scopes>| {
+        let name = choice.name.map_or(scopes[choice.scope].stated.as_str(), |named| named.name.as_str());
+        MatchQuality::of_name(name, prefix)
+    };
+    let mut choices = Vec::new();
+    for (position, scope) in scopes.iter().enumerate() {
+        if starts_as(&scope.stated, prefix) {
+            choices.push(OutsideChoice { scope: position, name: None });
+        }
+        choices.extend(scope.names.iter().map(|name| OutsideChoice { scope: position, name: Some(name) }));
+    }
+    let is_binding = |scope: usize| scopes[scope].path.extension().is_some_and(|kind| kind == INTERFACE_EXTENSION);
+    let is_binding_name = |choice: &OutsideChoice<'_>| choice.name.is_some() && is_binding(choice.scope);
+    choices.sort_by_cached_key(|choice| (choice.name.is_some(), is_binding_name(choice), quality(choice)));
+    // A function's overloads are one name.
+    choices.dedup_by_key(|choice| (choice.scope, choice.name.map(|named| &named.name)));
+    choices.truncate(OUTSIDE_NAMES_MAX);
+    choices.sort_by_cached_key(quality);
+    choices
 }
 
 /// How a file writes the names of another scope.
@@ -682,17 +739,32 @@ struct ScopeAccess {
 }
 
 impl ScopeAccess {
-    fn find(database: &Database, file: SourceFile, scope: &OutsideScope) -> Option<Self> {
+    /// Of `scope` for a word of `file`, which starts at `replaced` where it may be the scope's own name.
+    fn find(database: &Database, file: SourceFile, scope: &OutsideScope, replaced: Option<u32>) -> Option<Self> {
         let path = import_text(database.layout(), &scope.path)?;
         let imported = database.file(&scope.path).and_then(|scope| import_of(database, file, scope));
         if let Some(name) = imported {
             return Some(Self { path, name, import: None });
         }
-        let import = import_edit(database, file, &scope.path, &scope.stated)?;
+        let import = import_edit(database, file, &scope.path, &scope.stated, replaced)?;
         Some(Self { path, name: import.name.clone(), import: Some(import) })
     }
 
-    fn item(&self, named: &OutsideName) -> Item {
+    /// The scope itself; `None` where the file has it by a name of its own.
+    fn scope_item(&self, stated: &str) -> Option<Item> {
+        let import = self.import.clone()?;
+        Some(Item {
+            label: stated.to_owned(),
+            kind: ItemKind::Scope,
+            rank: Rank::OutsideScope,
+            detail: DeclarationKind::Import.name().to_owned(),
+            scope: Some(self.path.clone()),
+            text: self.name.clone(),
+            import: Some(import),
+        })
+    }
+
+    fn name_item(&self, named: &OutsideName) -> Item {
         Item {
             label: named.name.clone(),
             kind: item_kind(named.kind),
@@ -719,10 +791,10 @@ const _: () = assert!(size_of::<NameFix>() == 104);
 
 /// One edit for each scope that has the unknown `name`, by path.
 pub fn name_fixes(database: &Database, file: SourceFile, name: &str, outside: &[Arc<OutsideScope>]) -> Vec<NameFix> {
-    let scopes = public_names_find(database, file, outside, |other, _| other == name, usize::MAX);
+    let scopes = public_names_find(database, file, outside, |other| other == name, |_| true);
     let mut fixes = Vec::new();
-    for scope in scopes {
-        if let Some(access) = ScopeAccess::find(database, file, &scope) {
+    for scope in scopes.iter().filter(|scope| !scope.names.is_empty()) {
+        if let Some(access) = ScopeAccess::find(database, file, scope, None) {
             let text = format!("{}.{name}", access.name);
             fixes.push(NameFix { path: access.path, import: access.import, text });
         }

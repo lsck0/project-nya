@@ -5908,12 +5908,17 @@ help: a function with a similar name exists
       import, each naming its scope beside its label, and accepting one writes `scope.name` and adds the scope's import;
       the prelude's names, which every file sees, R-258, are offered as they are and never with an import. The same is a
       code action on a name nothing declares, one action per scope that has it. The scopes are the project's files and
-      `std`'s; a name that is not `pub` is never offered, nor a scope the file imports already, whose names are written
-      through that import. The import, `const list := scope "std/list";`, takes its place by path among the imports at
-      the top of the file, or stands under the scope line; its name is the one the scope states, R-238, with its
-      directory's before it where the file has that name or cannot declare it, a directory left out whose name makes no
-      identifier. While the index of these names is still being filled, a completion says that it is incomplete, and a
-      client asks again as the name grows.
+      the toolchain's: `std`'s, the engine's, `scope "engine/window"`, and the bindings of the shipped C libraries,
+      `sdl.SDL_Init` with `const sdl := scope "sdl";`, R-021, R-403, each once where the project holds the toolchain's
+      directories, and none that the project's root has a scope of its own for, whose import would be R-021's error. A
+      scope the file does not import is offered by its own name too, `sdl`, and accepting it adds the import alone. A
+      name that is not `pub` is never offered, nor a scope the file imports already, whose names are written through
+      that import. One answer holds a part of what there is, the best match first, and a binding's names, thousands of
+      them, never take the place of the others'. The import, `const list := scope "std/list";`, takes its place by path
+      among the imports at the top of the file, or stands under the scope line; its name is the one the scope states,
+      R-238, with its directory's before it where the file has that name or cannot declare it, a directory left out
+      whose name makes no identifier. While the index of these names is still being filled, a completion says that it is
+      incomplete, and a client asks again as the name grows.
 - [ ] **R-439** What the server says of a place. Hover shows a declaration as it is written, without a function's body,
       its `///` text, a constant's value, a type's size and alignment, and where it is declared; of any other expression
       its type. Completion offers, where a value goes, the names in scope, the keywords and the prelude's forms; after

@@ -296,12 +296,40 @@ pub fn import_files(files: &dyn FileSystem, path: ImportPath) -> Vec<PathBuf> {
     directory_list(files, &path.directory).map(|listed| listed.files).unwrap_or_default()
 }
 
+/// The name of the scope a file of the toolchain's `bindings/` is, R-403; `None` for one of a single platform,
+/// `sdl.x86_64-windows.ni`, which is part of the scope `sdl`, and for any other file.
+fn binding_name(path: &Path) -> Option<&str> {
+    let is_interface = path.extension()? == INTERFACE_EXTENSION;
+    path.file_stem()?.to_str().filter(|name| is_interface && !name.contains('.'))
+}
+
+/// The files and directories that the toolchain's `engine/` and `bindings/` and the project's root have under one name:
+/// an import of either is an error, R-021.
+pub fn scopes_clashing(files: &dyn FileSystem, layout: &Layout) -> Vec<PathBuf> {
+    let bindings = files.read_dir(&layout.bindings()).unwrap_or_default();
+    let mut names: Vec<&str> = bindings.iter().filter_map(|path| binding_name(path)).collect();
+    names.push(ENGINE_DIRECTORY);
+    let mut clashing = Vec::new();
+    for name in names {
+        let Ok(path) = import_resolve(layout, name) else { continue };
+        let checked = engine_check(files, &path).and_then(|()| binding_find(files, &path));
+        if let Err(ImportProblem::Twice(shipped, own)) = checked {
+            clashing.extend([shipped, own]);
+        }
+    }
+    clashing
+}
+
 /// The path an import names the file at `path` by, `import_resolve`'s inverse; `None` for a file no import reaches: one
 /// outside the project, `std/` and `engine/`, one of the project's own under such a name, which the toolchain's takes, or
 /// one below a directory whose name is no segment. An `index.nl` goes by its directory's
-/// path, which names nothing else, since a file beside the directory under its name is R-021's error; the project
+/// path, which names nothing else, since a file beside the directory under its name is R-021's error; a shipped
+/// library's binding goes by its name alone; the project
 /// root's own directory has no path, so its `index.nl` goes by its own.
 pub fn import_text(layout: &Layout, path: &Path) -> Option<String> {
+    if path.parent()? == layout.bindings() {
+        return binding_name(path).map(str::to_owned);
+    }
     if path.extension()? != SOURCE_EXTENSION {
         return None;
     }
@@ -671,14 +699,26 @@ fn walk_enters(name: &OsStr) -> bool {
     !text.starts_with('.') && !DIRECTORIES_SKIPPED.contains(&text.as_ref())
 }
 
-/// Whether `source_files` of `directory` lists the file at `path` once it is there, symbolic links aside.
-pub fn is_source_file_of(directory: &Path, path: &Path) -> bool {
+/// Whether `scope_files` of `directory` lists the file at `path` once it is there, symbolic links aside.
+pub fn is_scope_file_of(directory: &Path, path: &Path) -> bool {
     let relative = path.strip_prefix(directory);
-    relative.is_ok_and(|relative| relative.iter().all(walk_enters)) && matches!(file_kind(path), FileKind::Source)
+    let is_source = matches!(file_kind(path), FileKind::Source);
+    let is_below = relative.is_ok_and(|relative| relative.iter().all(walk_enters));
+    (is_source && is_below) || (path.parent() == Some(directory) && binding_name(path).is_some())
+}
+
+/// Every file in `directory` that an import may name a scope by, in path order: its source files and those below it,
+/// and, as in the toolchain's `bindings/`, the interface files in it.
+pub fn scope_files(files: &dyn FileSystem, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+    let mut found = source_files(files, directory)?;
+    let entries = files.read_dir(directory).map_err(|error| (directory.to_path_buf(), error))?;
+    found.extend(entries.into_iter().filter(|path| binding_name(path).is_some()));
+    found.sort();
+    Ok(found)
 }
 
 /// Every source file in `directory` and below it, in path order, whatever phase builds them.
-pub fn source_files(files: &dyn FileSystem, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+fn source_files(files: &dyn FileSystem, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
     let mut sources = Sources::new();
     sources_walk(files, directory, Path::new(""), &mut sources, &mut Vec::new())?;
     Ok(sources.into_keys().collect())

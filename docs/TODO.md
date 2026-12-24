@@ -161,8 +161,12 @@ The server alone could do, after this landed and in this order:
   `r439_variants_arguments_and_fields_stand_where_they_go` waits for it.
 - Locals and the wanted type inside a function declared in another function's body: `declaration_edited` checks a copy
   of the outer one alone.
-- The first completions before `std` is read: its 309 files, 6.3 MB, are more than the 256 KiB a request reads, so the
-  first requests miss names until the background reading is done.
+- The first completions before the toolchain is read: the 309 files of `std/`, the bindings and the 239 files of
+  `engine/`, some 11 MB, are more than the 256 KiB a request reads, so the first requests miss names until the
+  background reading is done.
+- An alias in a binding or another file the program does not hold, `SDL_InitFlags := Uint32`, is offered as a value and
+  not where a type goes until the file imports its scope: the index reads one file at a time and does not know what an
+  alias means.
 - A file changed on disk by another program, for a client that registers no watcher, Neovim on Linux among them: a save
   looks again at the files some program holds, `files_on_disk`, but the index of public names, R-438, lists a directory
   once, so a file no program holds keeps its old names, and a new one has none, until the server starts again. Reading

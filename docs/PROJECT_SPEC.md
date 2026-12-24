@@ -8842,3 +8842,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   an `engine` of its own at its root is `N0030`, naming both places, as for a binding, and where both are one directory,
   as in this repository, they are one scope; `nya fix` leaves the engine's files alone as it does `std`'s. P8 keeps the
   check of a project that imports neither.
+- 2026-12-24, completion over the whole toolchain, R-438, reported by the designer: in a file that imports `std/io`
+  alone, `SDL` offered nothing of SDL, "not everything is being shown", and completion "should also look in engine btw".
+  The scopes of `bindings/` and `engine/` are offered as the project's and `std`'s are, in completion, in the code
+  action and as the path of an import, and a scope the file does not import by its own name too. Decided by the agent
+  under the principles of R-438 and R-021: a binding's file for one platform is no scope of its own; a file that the
+  project and the toolchain both hold, as in this repository, is read and offered once; a scope whose import would be
+  R-021's error, since the project's root has the name too, is not offered, nor is one without a public name. SDL alone
+  has 2,797 names, so of the 100 names of other scopes in one answer a binding's take only the places the others leave,
+  and the best match stands first: in the case as written, then the shorter. A request reads a file larger than its 256
+  KiB, `sdl.ni` with its 334 KB, only when it read no other. Rejected: a bound per scope, which hides names of a scope
+  while places are free, and a larger bound, which every keystroke would send.

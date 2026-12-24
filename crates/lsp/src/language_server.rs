@@ -967,7 +967,7 @@ impl LanguageServer {
         let wanted = params.context.only.is_none_or(|kinds| {
             kinds.iter().any(|kind| [CodeActionKind::EMPTY, CodeActionKind::QUICKFIX].contains(kind))
         });
-        Ok(self.request_job(id, reader, move |shared, reader| {
+        let answer = self.request_job(id, reader, move |shared, reader| {
             if !wanted {
                 return Ok(json!([]));
             }
@@ -987,7 +987,8 @@ impl LanguageServer {
                 })?);
             }
             Ok(json!(actions))
-        }))
+        });
+        Ok(self.names_filled_after(answer))
     }
 
     /// The job that answers a request about an open document from its program, `null` for a program that did not load
@@ -1124,28 +1125,36 @@ struct NamesReading {
 }
 
 impl NamesReading {
-    /// Every file of the project and of `std`.
+    /// Every file of the project and of the toolchain that an import may name.
     fn paths(&self, database: &Database) -> Vec<PathBuf> {
-        self.shared.public_names.paths(&self.directories_listed(database))
+        let layout = database.layout();
+        let mut paths = self.directories_listed(layout, |directories| self.shared.public_names.paths(directories));
+        let clashing = loader::scopes_clashing(self.files.as_ref(), layout);
+        paths.retain(|path| !clashing.iter().any(|place| path.starts_with(place)));
+        paths
     }
 
     /// The names of those files that are read, after reading as many of the others as a request has time for.
     fn scopes(&self, database: &Database) -> Vec<Arc<OutsideScope>> {
-        let directories = self.directories_listed(database);
+        let layout = database.layout();
         let names = &self.shared.public_names;
-        let scope_read = |path: &Path, text| self.shared.scope_read(path, text);
-        names.files_read(self.files.as_ref(), scope_read, public_names::REQUEST_BYTES_MAX);
-        names.scopes(&directories)
+        let mut scopes = self.directories_listed(layout, |directories| {
+            let scope_read = |path: &Path, text| self.shared.scope_read(path, text);
+            names.files_read(self.files.as_ref(), scope_read, public_names::REQUEST_BYTES_MAX);
+            names.scopes(directories)
+        });
+        let clashing = loader::scopes_clashing(self.files.as_ref(), layout);
+        scopes.retain(|scope| !clashing.iter().any(|place| scope.path.starts_with(place)));
+        scopes
     }
 
-    /// The project's directory and `std`'s, their files listed.
-    fn directories_listed<'database>(&self, database: &'database Database) -> [&'database Path; 2] {
-        let layout = database.layout();
-        let directories = [layout.project.as_path(), layout.std.as_path()];
-        for directory in directories {
-            self.shared.public_names.directory_list(self.files.as_ref(), directory);
-        }
-        directories
+    /// What `read` gives of the directories whose files are offered, listed, in the order their names are read: the
+    /// project's, then the toolchain's `std/`, `bindings/` and `engine/`.
+    fn directories_listed<Answer>(&self, layout: &Layout, read: impl FnOnce(&[&Path]) -> Answer) -> Answer {
+        let (bindings, engine) = (layout.bindings(), layout.engine());
+        let directories = [layout.project.as_path(), layout.std.as_path(), &bindings, &engine];
+        self.shared.public_names.directories_list(self.files.as_ref(), &directories);
+        read(&directories)
     }
 }
 

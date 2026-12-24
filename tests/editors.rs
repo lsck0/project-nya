@@ -393,6 +393,37 @@ probe.run(function()
 end)
 "##;
 
+/// The item `NYA_TEST_NAME` of the scope `NYA_TEST_SCOPE` behind `NYA_TEST_WRITTEN`, accepted, and the buffer after it.
+/// Asked again while the server still fills its index, as a completing editor does with each letter.
+const COMPLETION_BODY: &str = r##"
+probe.run(function()
+  vim.cmd.edit(probe.case .. '/main.nl')
+  local buffer = vim.api.nvim_get_current_buf()
+  local client = probe.client(buffer)
+  local written = vim.env.NYA_TEST_WRITTEN
+  local row = vim.fn.search(written) - 1
+  local column = vim.fn.getline(row + 1):find(written, 1, true) - 1 + #written
+  local item
+  probe.wait(60000, function()
+    local answer = client:request_sync('textDocument/completion', {
+      textDocument = vim.lsp.util.make_text_document_params(buffer),
+      position = { line = row, character = column },
+    }, 10000, buffer)
+    for _, offered in ipairs(answer and answer.result and answer.result.items or {}) do
+      local scope = offered.labelDetails and offered.labelDetails.description
+      if offered.label == vim.env.NYA_TEST_NAME and scope == vim.env.NYA_TEST_SCOPE then
+        item = offered
+        return true
+      end
+    end
+    return false
+  end, vim.env.NYA_TEST_NAME .. ' among the completions')
+  local edits = vim.list_extend({ item.textEdit }, item.additionalTextEdits or {})
+  vim.lsp.util.apply_text_edits(edits, buffer, client.offset_encoding)
+  return { text = table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, true), '\n') .. '\n' }
+end)
+"##;
+
 const FORMAT_BODY: &str = r##"
 probe.run(function()
   vim.cmd.edit(probe.case .. '/main.nl')
@@ -966,6 +997,30 @@ fn r402_inlay_hints_are_on_and_switched_off_by_the_one_setting() {
     let types_alone = hints(r#"{ "arguments": false }"#);
     assert_eq!(types_alone["enabled"], true);
     assert_eq!(types_alone["told"]["nya"]["hints"]["arguments"], false, "the server gives types alone");
+}
+
+/// The case the designer reported, with the shipped `bindings/` and `engine/` and the built server.
+#[test]
+fn completion_offers_the_bindings_and_the_engine_and_imports_them() {
+    parser_built();
+    let platform = Platform::real();
+    let source = "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    WRITTEN\n};\n";
+    for (written, name, scope, accepted, import) in [
+        ("SDL_In", "SDL_Init", "sdl", "sdl.SDL_Init", "const sdl := scope \"sdl\";"),
+        // `std/process` has a `StartOptions` too.
+        ("StartOp", "StartOptions", "engine/window", "window.StartOptions", "const window := scope \"engine/window\";"),
+    ] {
+        let text = source.replace("WRITTEN", written);
+        file_write(&platform, &case_directory(&platform, "completion").join("main.nl"), &text);
+        let variables = [
+            ("NYA_TEST_WRITTEN", written.to_owned()),
+            ("NYA_TEST_NAME", name.to_owned()),
+            ("NYA_TEST_SCOPE", scope.to_owned()),
+        ];
+        let result = neovim_run(&platform, "completion", COMPLETION_BODY, &variables);
+        let expected = text.replace(written, accepted).replace("const io :=", &format!("{import}\nconst io :="));
+        assert_eq!(result["text"], expected.as_str());
+    }
 }
 
 #[test]

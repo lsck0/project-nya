@@ -1,11 +1,12 @@
 //! Completion through the scripted client: the names in scope and what a place wants, R-439, and the names of scopes
-//! not imported yet with the import they add, R-438, there and as code actions on an unknown name.
+//! not imported yet with the import they add, R-438, there and as code actions on an unknown name. Those of the
+//! toolchain's `bindings/` and `engine/` are the checkout's own files.
 
 use std::path::Path;
 
 use fuzz::checkout::std_write;
 use fuzz::session::{SESSION_STD_PATH, Script, edits_apply, position};
-use harness::sim::Seed;
+use harness::sim::{FileSystem, Platform, RealFileSystem, Seed};
 use serde_json::{Value, json};
 
 use crate::script_platform;
@@ -187,6 +188,176 @@ fn a_client_that_asks_again_is_offered_all_of_std() {
     };
     assert!(offers(asked[REQUESTS - 1]), "`std/io` has the name");
     assert!(asked.iter().all(|&asked| transcript.result(asked)["isIncomplete"] == true), "each says so");
+}
+
+/// `script_platform` with files of the checkout's `bindings/` and `engine/` beside its `std/`.
+fn toolchain_platform(shipped: &[&str], files: &[(&str, &str)]) -> Platform {
+    let platform = script_platform(files);
+    for path in shipped {
+        let bytes = RealFileSystem::new().read(Path::new(path)).expect("a file of the checkout reads");
+        let place = Path::new(SESSION_STD_PATH).with_file_name("").join(path);
+        platform.files.write(&place, &bytes).expect("the simulated file system writes");
+    }
+    platform
+}
+
+const SHIPPED: &[&str] = &["bindings/sdl.ni", "engine/window.nl", "engine/ui/index.nl"];
+const ALONE: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const main := fn() {
+    WRITTEN
+};
+";
+
+/// The document with `written` in `main` and, in the order an editor shows them, the items behind it once the client
+/// asked a second time, as it does while the name grows.
+fn completed_with(platform: &Platform, written: &str) -> (String, Vec<Value>) {
+    let text = ALONE.replace("WRITTEN", written);
+    platform.files.write(Path::new("/project/main.nl"), text.as_bytes()).expect("the document is saved");
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &text);
+    let at = text.find(written).expect("it stands") + written.len();
+    let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(&text, at) });
+    script.request("textDocument/completion", place.clone());
+    let asked = script.request("textDocument/completion", place);
+    let transcript = script.run(platform, Seed(0));
+    transcript.crash_free();
+    let mut items = transcript.result(asked)["items"].as_array().expect("a completion list").clone();
+    items.sort_by_key(|item| item["sortText"].as_str().unwrap_or_default().to_owned());
+    (text, items)
+}
+
+fn from<'items>(items: &'items [Value], label: &str, path: &str) -> &'items Value {
+    let found = items.iter().find(|item| is_from(item, label, path));
+    found.unwrap_or_else(|| panic!("`{label}` of `{path}` is offered: {:?}", labels(items)))
+}
+
+/// The case the designer reported: a file that imports `std/io` alone, and `SDL` typed in it.
+#[test]
+fn the_names_of_a_shipped_binding_are_offered_with_its_import() {
+    let platform = toolchain_platform(SHIPPED, &[]);
+    for written in ["SDL_In", "sdl_in"] {
+        let (text, items) = completed_with(&platform, written);
+        let expected = text
+            .replace("    sdl_in", "    sdl.SDL_Init")
+            .replace("    SDL_In", "    sdl.SDL_Init")
+            .replace("const io :=", "const sdl := scope \"sdl\";\nconst io :=");
+        assert_eq!(accepted(&text, from(&items, "SDL_Init", "sdl")), expected, "{written}");
+    }
+    let (_, items) = completed_with(&platform, "SDL_Init");
+    let outside: Vec<&str> = labels(&items).into_iter().filter(|label| label.starts_with("SDL_Init")).collect();
+    assert_eq!(outside[0], "SDL_Init", "the name as written stands before the longer ones: {outside:?}");
+}
+
+#[test]
+fn the_names_of_the_engine_are_offered_with_their_import() {
+    let platform = toolchain_platform(SHIPPED, &[]);
+    let (text, items) = completed_with(&platform, "StartOp");
+    let described = from(&items, "StartOptions", "engine/window");
+    let expected = text
+        .replace("    StartOp", "    window.StartOptions")
+        .replace("const io :=", "const window := scope \"engine/window\";\nconst io :=");
+    assert_eq!(accepted(&text, described), expected);
+}
+
+#[test]
+fn a_scope_not_imported_is_offered_by_its_own_name() {
+    let platform = toolchain_platform(SHIPPED, &[("shapes.nl", OTHER), ("empty.nl", "scope empty;\n")]);
+    let import = |text: &str, written: &str, name: &str, path: &str| {
+        text.replace(&format!("    {written}\n"), &format!("    {name}\n"))
+            .replace("const io :=", &format!("const {name} := scope \"{path}\";\nconst io :="))
+    };
+    for (written, name, path) in [
+        ("sd", "sdl", "sdl"),
+        ("wind", "window", "engine/window"),
+        ("shap", "shapes", "shapes"),
+        // The word being written is no use of the name that the import would clash with.
+        ("sdl", "sdl", "sdl"),
+        ("window", "window", "engine/window"),
+    ] {
+        let (text, items) = completed_with(&platform, written);
+        let scope = from(&items, name, path);
+        assert_eq!(scope["kind"], 9, "a module: {scope}");
+        let expected = import(&text, written, name, path);
+        let written = accepted(&text, scope);
+        // `std/io` stands before `shapes` only in the order of the paths.
+        assert!(written.contains(&format!("    {name}\n")), "{written}");
+        assert!(written.contains(&format!("const {name} := scope \"{path}\";\n")), "{written}");
+        assert_eq!(written.len(), expected.len(), "{written}");
+    }
+    let (_, items) = completed_with(&platform, "io");
+    assert!(!items.iter().any(|item| is_from(item, "io", "std/io")), "the file imports it: {:?}", labels(&items));
+    let (_, items) = completed_with(&platform, "empt");
+    assert!(!labels(&items).contains(&"empty"), "a scope without a public name gives nothing");
+}
+
+/// SDL has 2,797 public names, more than one answer offers.
+#[test]
+fn a_bindings_names_never_hide_those_of_std_and_the_project() {
+    let own = "scope signals;\n\npub const SDL_SIGNAL_OF_THE_PROJECT_LONGER_THAN_MOST := 1;\n";
+    let platform = toolchain_platform(SHIPPED, &[("signals.nl", own)]);
+    let (_, items) = completed_with(&platform, "SDL_");
+    from(&items, "SDL_SIGNAL_OF_THE_PROJECT_LONGER_THAN_MOST", "signals");
+    assert!(items.len() < 400, "an answer has a bound: {}", items.len());
+}
+
+#[test]
+fn an_imports_path_offers_the_bindings_and_the_engine() {
+    let platform = toolchain_platform(SHIPPED, &[]);
+    // A platform's own file of a binding is no scope by itself.
+    let variant = Path::new(SESSION_STD_PATH).with_file_name("bindings").join("sdl.x86_64-windows.ni");
+    platform.files.write(&variant, b"scope sdl;\n").expect("the simulated file system writes");
+    let offered = |path: &str| {
+        let text = ALONE.replace("scope \"std/io\"", &format!("scope \"{path}\""));
+        let mut script = Script::new();
+        script.open(MAIN_URI, 1, &text);
+        let at = text.find(&format!("scope \"{path}")).expect("it stands") + "scope \"".len() + path.len();
+        let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(&text, at) });
+        let asked = script.request("textDocument/completion", place);
+        let transcript = script.run(&platform, Seed(0));
+        transcript.crash_free();
+        let items = transcript.result(asked)["items"].as_array().expect("a completion list").clone();
+        labels(&items).into_iter().map(str::to_owned).collect::<Vec<String>>()
+    };
+    assert_eq!(offered("s"), ["sdl", "std/"]);
+    assert_eq!(offered("en"), ["engine/"]);
+    assert_eq!(offered("engine/"), ["ui", "window"]);
+}
+
+/// Such an import is an error, R-021, so nothing offers it.
+#[test]
+fn a_scope_the_projects_root_has_too_is_not_offered() {
+    let own = [
+        ("sdl.nl", "scope sdl;\n\npub const SDL_Init := 1;\n"),
+        ("engine/own.nl", "scope own;\n\npub const StartOptions := 1;\n"),
+    ];
+    let platform = toolchain_platform(SHIPPED, &own);
+    for (written, name) in [("SDL_In", "SDL_Init"), ("StartOp", "StartOptions")] {
+        let (_, items) = completed_with(&platform, written);
+        assert!(!labels(&items).iter().any(|label| label.starts_with(name)), "{:?}", labels(&items));
+    }
+}
+
+#[test]
+fn an_unknown_name_of_a_binding_and_of_the_engine_is_imported_by_a_code_action() {
+    let platform = toolchain_platform(SHIPPED, &[]);
+    for (written, title) in [
+        ("let begun := SDL_Init(32);", "import `sdl` and write `sdl.SDL_Init`"),
+        ("let shown: StartOptions = 1;", "import `engine/window` and write `window.StartOptions`"),
+    ] {
+        let text = ALONE.replace("WRITTEN", written);
+        let mut script = Script::new();
+        script.open(MAIN_URI, 1, &text);
+        let first = script.actions(MAIN_URI);
+        let asked = script.actions(MAIN_URI);
+        let transcript = script.run(&platform, Seed(0));
+        transcript.crash_free();
+        assert!(transcript.result(first).is_array());
+        let actions = transcript.result(asked).as_array().expect("actions are an array");
+        assert!(actions.iter().any(|action| action["title"] == title), "{written}: {actions:?}");
+    }
 }
 
 #[test]

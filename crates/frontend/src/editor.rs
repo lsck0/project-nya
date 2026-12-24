@@ -197,7 +197,7 @@ pub fn declaration_written(database: &Database, file: SourceFile, declaration: D
     if let Some(import) = import_of(database, file, scope) {
         return Written::Here(format!("{import}.{name}"));
     }
-    match import_edit(database, file, database.path(scope), &database.file_head(scope).scope_name) {
+    match import_edit(database, file, database.path(scope), &database.file_head(scope).scope_name, None) {
         Some(import) => {
             let written = format!("{}.{name}", import.name);
             Written::Through(import, written)
@@ -238,12 +238,19 @@ const _: () = assert!(size_of::<ImportEdit>() == 56);
 
 /// The import of the scope at `path`, whose scope line states `stated`, for `file`: by path among the imports at the
 /// file's top or under its scope line. `None` for a path no import names and for a scope each of whose names the file
-/// uses already.
-pub fn import_edit(database: &Database, file: SourceFile, path: &Path, stated: &str) -> Option<ImportEdit> {
+/// uses already; the word that starts at `replaced`, which the edit goes with, is no such use.
+pub fn import_edit(
+    database: &Database,
+    file: SourceFile,
+    path: &Path,
+    stated: &str,
+    replaced: Option<u32>,
+) -> Option<ImportEdit> {
     let import = import_text(database.layout(), path)?;
     let source = database.text(file).bytes();
     database.syntax_tree(file, |tree| {
-        let is_taken = |name: &str| name_used(tree, source, name) || check::is_name_of_every_file(database, file, name);
+        let is_taken =
+            |name: &str| name_used(tree, source, name, replaced) || check::is_name_of_every_file(database, file, name);
         let name = import_name(&import, stated, is_taken)?;
         let line = format!("const {name} := scope \"{import}\";");
         let imports = imports_at_top(tree, source);
@@ -346,15 +353,17 @@ fn import_name(import: &str, stated: &str, is_taken: impl Fn(&str) -> bool) -> O
     (is_identifier && !is_taken(&name)).then_some(name)
 }
 
-/// Whether the file writes `name` other than after a `.`: a constant of that name would clash with it or change it.
-fn name_used(tree: &SyntaxTree, source: &[u8], name: &str) -> bool {
+/// Whether the file writes `name` other than after a `.` and at `replaced`: a constant of that name would clash with it
+/// or change it.
+fn name_used(tree: &SyntaxTree, source: &[u8], name: &str, replaced: Option<u32>) -> bool {
     let mut after_dot = false;
     for index in (0..tree.tokens.count()).map(TokenIndex) {
         let kind = tree.tokens.kind(index);
         if kind.is_trivia() {
             continue;
         }
-        if kind == TokenKind::Identifier && !after_dot && tree.tokens.text(index, source) == name.as_bytes() {
+        let is_name = kind == TokenKind::Identifier && tree.tokens.text(index, source) == name.as_bytes();
+        if is_name && !after_dot && replaced != Some(tree.tokens.range(index).start) {
             return true;
         }
         after_dot = kind == TokenKind::Dot;

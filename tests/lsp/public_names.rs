@@ -37,7 +37,7 @@ fn names(index: &PublicNames) -> Vec<String> {
 fn a_request_reads_until_its_bytes_are_spent_and_the_next_one_goes_on() {
     let platform = platform_with(&[("a.nl", "first"), ("b.nl", "second"), ("inner/c.nl", "third")]);
     let index = PublicNames::default();
-    index.directory_list(platform.files.as_ref(), Path::new(PROJECT));
+    index.directories_list(platform.files.as_ref(), &[Path::new(PROJECT)]);
     assert!(!index.files_read(platform.files.as_ref(), OutsideScope::read, 1), "one file is more than a byte");
     assert_eq!(names(&index), ["first"], "a private name is in no index");
     assert!(index.files_read(platform.files.as_ref(), OutsideScope::read, usize::MAX));
@@ -49,7 +49,7 @@ fn a_changed_file_keeps_its_names_until_it_is_read_and_a_removed_one_goes() {
     let platform = platform_with(&[("a.nl", "first"), ("b.nl", "second")]);
     let files = platform.files.as_ref();
     let index = PublicNames::default();
-    index.directory_list(files, Path::new(PROJECT));
+    index.directories_list(files, &[Path::new(PROJECT)]);
     index.files_read(files, OutsideScope::read, usize::MAX);
     files.write(&path("a.nl"), file("renamed").as_bytes()).expect("the file writes");
     files.write(&path("c.nl"), file("added").as_bytes()).expect("the file writes");
@@ -72,7 +72,7 @@ fn a_change_where_no_listing_goes_adds_no_file() {
     let platform = platform_with(&[("a.nl", "first")]);
     let files = platform.files.as_ref();
     let index = PublicNames::default();
-    index.directory_list(files, Path::new(PROJECT));
+    index.directories_list(files, &[Path::new(PROJECT)]);
     let changed = ["out/b.nl", "vendor/c.nl", ".hidden/d.nl", "e.txt", "inner/f.nl"];
     for name in changed {
         files.write(&path(name), file("added").as_bytes()).expect("the file writes");
@@ -86,7 +86,7 @@ fn a_file_that_changes_while_it_is_read_is_read_again() {
     let platform = platform_with(&[("a.nl", "first")]);
     let files = platform.files.as_ref();
     let index = PublicNames::default();
-    index.directory_list(files, Path::new(PROJECT));
+    index.directories_list(files, &[Path::new(PROJECT)]);
     let change_during = |path: &Path, text: Vec<u8>| {
         files.write(path, file("later").as_bytes()).expect("the file writes");
         index.files_changed(&BTreeSet::from([path.to_path_buf()]));
@@ -102,8 +102,53 @@ fn a_file_that_changes_while_it_is_read_is_read_again() {
 fn a_closed_index_reads_no_more() {
     let platform = platform_with(&[("a.nl", "first")]);
     let index = PublicNames::default();
-    index.directory_list(platform.files.as_ref(), Path::new(PROJECT));
+    index.directories_list(platform.files.as_ref(), &[Path::new(PROJECT)]);
     index.close();
     assert!(!index.files_read(platform.files.as_ref(), OutsideScope::read, usize::MAX));
     assert!(names(&index).is_empty());
+}
+
+/// This repository, opened as a project, holds the toolchain's `std/`: its files stand in the index once, and are read
+/// after the project's own.
+#[test]
+fn a_file_of_two_directories_is_read_once_and_with_the_later() {
+    let platform = platform_with(&[("std/a.nl", "shipped"), ("z.nl", "own")]);
+    let index = PublicNames::default();
+    let directories = [Path::new(PROJECT), &path("std")];
+    index.directories_list(platform.files.as_ref(), &directories);
+    let read = RefCell::new(Vec::new());
+    let scope_read = |path: &Path, text: Vec<u8>| {
+        read.borrow_mut().push(path.to_path_buf());
+        OutsideScope::read(path, text)
+    };
+    assert!(index.files_read(platform.files.as_ref(), scope_read, usize::MAX));
+    assert_eq!(read.into_inner(), [path("z.nl"), path("std/a.nl")]);
+    assert_eq!(index.scopes(&directories).len(), 2);
+}
+
+/// A file as large as a binding's, whose names take their time to read, is no addition to what a request read already.
+#[test]
+fn a_file_past_a_requests_bytes_waits_for_the_next() {
+    let platform = platform_with(&[("a.nl", "first"), ("b.nl", "second")]);
+    let large = format!("{}{}", file("second"), "// more\n".repeat(100));
+    platform.files.write(&path("b.nl"), large.as_bytes()).expect("the file writes");
+    let index = PublicNames::default();
+    index.directories_list(platform.files.as_ref(), &[Path::new(PROJECT)]);
+    assert!(!index.files_read(platform.files.as_ref(), OutsideScope::read, 100));
+    assert_eq!(names(&index), ["first"]);
+    assert!(index.files_read(platform.files.as_ref(), OutsideScope::read, 100), "alone it is read whatever its size");
+    assert_eq!(names(&index), ["first", "second"]);
+}
+
+/// A binding's file of one platform is part of the binding's scope, R-403, and its C no file of nya's.
+#[test]
+fn a_binding_stands_in_the_index_once() {
+    let platform = platform_with(&[]);
+    let bindings = Path::new("/toolchain/bindings");
+    for name in ["sdl.ni", "sdl.x86_64-windows.ni", "sdl.inline.c"] {
+        platform.files.write(&bindings.join(name), file("begin").as_bytes()).expect("the file writes");
+    }
+    let index = PublicNames::default();
+    index.directories_list(platform.files.as_ref(), &[bindings]);
+    assert_eq!(index.paths(&[bindings]), [bindings.join("sdl.ni")]);
 }
