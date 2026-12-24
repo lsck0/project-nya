@@ -357,7 +357,7 @@ instructions = 285883
 # The `check` row's program over a `std/core` of ten times the size, so what a declaration no program names costs.
 [bench.check_grown_std]
 bench = "compile_frontend::check_grown_std"
-instructions = 15369515
+instructions_per_byte = 350
 
 [bench.shader]
 bench = "compile_frontend::shader"

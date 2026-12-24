@@ -2034,13 +2034,14 @@ times its gate input's lines, plus 10%, measured 2026-12-22 by `gungraun` 0.20.1
 repo: `experiments/mini-d/`). A count more than 10% below its budget lowers the budget to the count plus 10% in the
 same change, a ratchet that needs no decision, and only a rise needs one.
 
-Two rows, `query` and `outline`, have `instructions_per_byte` in place of `instructions`. The bench of `query` asks the
-names and types of every declaration of `std/`, that of `outline` reads the outline of `std/core`, so their counts grow
-with `std/`, and their budgets are so many instructions for each byte of `std/` they read. The bench prints those bytes,
-the margin of 10% and the ratchet are those of a total, and a row whose bench prints no bytes, or 0, fails. No program
-pays for `query`. Every program pays for the outline, once per load, and `check`, `check_grown_std`, `names` and `load`,
-which say what a program pays, keep totals. A comment is as good a byte as any other, so long comments in `std/` buy the
-two rows some room.
+Three rows, `query`, `outline` and `check_grown_std`, have `instructions_per_byte` in place of `instructions`. The bench
+of `query` asks the names and types of every declaration of `std/`, that of `outline` reads the outline of `std/core`,
+and that of `check_grown_std` checks a program over a `std/core` of ten times the size, so their counts grow with
+`std/`, and their budgets are so many instructions for each byte of `std/` they read, `check_grown_std`'s for each of
+the `std/core` it grows from. The bench prints those bytes, the margin of 10% and the ratchet are those of a total, and
+a row whose bench prints no bytes, or 0, fails. No program pays for `query`. Every program pays for the outline, once
+per load, and `check`, `names` and `load`, which say what a program pays, keep totals. A comment is as good a byte as
+any other, so long comments in `std/` buy the three rows some room.
 
 | gate             | instructions | per line |
 | :--------------- | -----------: | -------: |

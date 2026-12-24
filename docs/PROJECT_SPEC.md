@@ -6216,6 +6216,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   where the total was 18.7 for each byte before. Accepted with it: long comments in `std/core` buy room, as in
   `[stage.query]`. `query` and `outline` alone are budgeted per byte, every other row keeps its total. COMPILER_SPEC,
   Benchmarks and budgets.
+- 2026-12-24, the budget of `[bench.check_grown_std]` is 350 instructions per byte of `std/core`, decided by the
+  designer, in place of a total of 15,369,515, with the margin of 10% every row has. The bench checks a program over a
+  `std/core` of ten times the size, so its count grows with the file. 350 is the total over the 43,969 bytes `std/core`
+  had at fd6332033, 349.6, rounded up. `check` and `editor` keep their totals. With it, `query`, `outline` and
+  `check_grown_std` are budgeted per byte, every other row keeps its total. COMPILER_SPEC, Benchmarks and budgets.
 - 2026-12-24, the budget of `[stage.query]` is 653 instructions per byte of `std/`, decided by the designer, in place of
   a total of 18,414,664. The bench asks the names and types of every declaration of `std/`, so it grows with `std/`, and
   no program pays for it. Counted on 2026-12-24: 17,814,955 on master, 18,642,686 for the code that reads `std/`
