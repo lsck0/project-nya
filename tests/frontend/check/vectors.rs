@@ -7,7 +7,7 @@ use super::super::check::{check_run, codes_and_lines, platform_with_std};
 /// The code, exit code and diagnostics of a function holding `statement` over vectors, a matrix and scalars.
 fn statement_run(statement: &str) -> (u8, Vec<serde_json::Value>) {
     let source = format!(
-        "scope main;\n\nconst fail := fn() -> noreturn {{\n    loop {{}}\n}};\n\nconst f := fn(v: f32x4, pair: f32x2, s: s32x4, m: f32x3x3, k: f32, wide: f64, at: u8) {{\n    \
+        "scope main;\n\nconst f := fn(v: f32x4, pair: f32x2, s: s32x4, m: f32x3x3, k: f32, wide: f64, at: u8) {{\n    \
          let mut moved := v;\n    {statement}\n}};\n"
     );
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
@@ -69,7 +69,7 @@ fn what_a_vector_refuses_is_one_error_that_says_why() {
         let (exit, diagnostics) = statement_run(statement);
         assert_eq!((exit, diagnostics.len()), (1, 1), "{statement}: {diagnostics:?}");
         let (found, line) = &codes_and_lines(&diagnostics)[0];
-        assert_eq!(*line, 9, "{statement}");
+        assert_eq!(*line, 5, "{statement}");
         assert_eq!(found, code, "{statement}");
         let message = diagnostics[0]["message"].as_str().unwrap_or_default();
         assert!(message.contains(what), "{statement}: {message}");
