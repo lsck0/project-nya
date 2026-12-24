@@ -11,7 +11,9 @@ use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, Seed};
 
 use super::build_loop::primary_place;
-use super::check::{STD_PATH, check_events, check_existing, check_run, codes_and_lines, platform_with_std};
+use super::check::{
+    STD_PATH, check_error_text, check_events, check_existing, check_run, codes_and_lines, platform_with_std,
+};
 use super::lines::line_of;
 
 pub(super) const MAIN_PATH: &str = "/project/main.nl";
@@ -276,4 +278,25 @@ fn a_form_of_a_later_phase_is_named_by_its_file_whichever_is_checked_first() {
         let form = forms.iter().find(|(file, _)| *file == main).and_then(|(_, form)| form.as_ref());
         assert_eq!(form.map(|form| form.0), Some("P6"), "std/ checked first: {std_first}");
     }
+}
+
+/// A form of a later phase in what a function of `std/` names is met while the names the program reads are found, and
+/// the file that holds it still names it, so no command goes on to lower the program.
+#[test]
+fn a_form_of_a_later_phase_behind_a_function_of_std_is_refused_with_its_phase() {
+    let waits =
+        "\nconst Kind := enum { first; };\npub const waits := fn(text: String) {\n    let kind: Kind = .first;\n};\n";
+    let main = program_calling("waits");
+    for std_first in [false, true] {
+        let (platform, _) = platform_with_io(waits);
+        platform.files.write(Path::new(MAIN_PATH), main.as_bytes()).expect("the simulated file system writes");
+        let loaded = program_load(&platform);
+        let mut files = loaded.database.files().to_vec();
+        files.sort_by_key(|&file| loaded.database.path(file).starts_with(STD_PATH) != std_first);
+        let forms: Vec<_> = files.iter().filter_map(|&file| loaded.file_check(file).1).map(|form| form.0).collect();
+        assert_eq!(forms.first(), Some(&"P6"), "std/ checked first: {std_first}");
+    }
+    let (platform, _) = platform_with_io(waits);
+    let answer = check_error_text(&platform, main.as_bytes());
+    assert_eq!(answer, (2, "nya check: not supported yet: P6\n".to_owned()));
 }

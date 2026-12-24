@@ -442,10 +442,8 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
         for &need in graph.needs_of(user) {
             // One that needs nothing itself ends the run.
             runs[user as usize] = 1;
-            if need != NeedsGraph::NONE {
-                waiting[user as usize] += 1;
-                users.push((need, user));
-            }
+            waiting[user as usize] += 1;
+            users.push((need, user));
         }
     }
     users.sort_unstable();
@@ -525,14 +523,12 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 /// Constants, aliases and types with their needs as indices into the list, the aliases alone with `Needs::FirstNames`.
 struct NeedsGraph {
     declarations: Vec<Declaration>,
-    /// The needs of declaration `i` are `needs[starts[i]..starts[i + 1]]`; `NONE` is one that needs nothing itself.
+    /// The needs of declaration `i` are `needs[starts[i]..starts[i + 1]]`.
     needs: Vec<u32>,
     starts: Vec<u32>,
 }
 
 impl NeedsGraph {
-    const NONE: u32 = u32::MAX;
-
     /// The graph of what the files read whole declare and all it leads to; aliases alone with `Needs::FirstNames`.
     fn of_whole_files(db: Db<'_>, program: Program, needs: Needs) -> Self {
         let whole = program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file));

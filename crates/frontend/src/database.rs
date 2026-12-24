@@ -1358,6 +1358,10 @@ struct OutlinedReads {
     /// longer reads.
     names_read: Option<Arc<BTreeMap<PathBuf, BTreeSet<u64>>>>,
     instances: Option<Arc<Vec<(SourceFile, Instance)>>>,
+    /// The first form of a later phase met while the rest was found, which no later asker is told again.
+    form_dropped: Option<Arc<NotSupported>>,
+    /// The form that the check of an outlined file has only an echo of.
+    form_echoed: Option<Arc<Option<NotSupported>>>,
 }
 
 #[salsa::db]
@@ -1664,12 +1668,12 @@ impl Database {
     /// Asks all a check of the program reads. A form of a later phase stops the one query that asks it all, and each
     /// part is then asked alone, so that such a form in one body hides no mistake of `std/` that another reads.
     fn program_ask(&self) {
-        let whole = supported(|| {
+        let whole = self.part_ask(|| {
             self.asked(|database| {
                 program_read(database, Program::get(database));
             });
         });
-        if whole.is_ok() {
+        if whole.is_some() {
             return;
         }
         for &file in self.files() {
@@ -1679,14 +1683,27 @@ impl Database {
                 }
                 continue;
             }
-            // The part's own check reports the form it stops at.
-            let _ = supported(|| scope_diagnostics(self, file).len());
+            self.part_ask(|| scope_diagnostics(self, file).len());
             for declaration in self.declarations(file) {
-                let _ = supported(|| self.declaration_signature(declaration));
-                let _ = supported(|| self.body_check(declaration));
+                self.part_ask(|| self.declaration_signature(declaration));
+                self.part_ask(|| self.body_check(declaration));
             }
         }
         self.instances_found();
+    }
+
+    /// Asks one part of what the program reads; `None` where a form of a later phase stops it. The first form is held for
+    /// `form_echoed`, since a query that met one gives every later asker an echo alone.
+    fn part_ask<Part>(&self, ask: impl FnOnce() -> Part) -> Option<Part> {
+        match supported(ask) {
+            Ok(part) => Some(part),
+            Err(form) => {
+                if let Some(form) = form {
+                    self.outlined_held(|reads| &mut reads.form_dropped, || form);
+                }
+                None
+            }
+        }
     }
 
     /// One part of what the program reads of its outlined files, held for the revision once `find` found it. Two threads
@@ -1718,11 +1735,11 @@ impl Database {
 
     /// `program_instances`, past the bodies that hold a form of a later phase and past the depth.
     fn instances_found(&self) -> Arc<Vec<(SourceFile, Instance)>> {
-        supported(|| self.program_instances()).unwrap_or_else(|_| {
+        self.part_ask(|| self.program_instances()).unwrap_or_else(|| {
             self.outlined_held(
                 |reads| &mut reads.instances,
                 || {
-                    let body_of = |instance, depth| supported(|| reached_body(self, instance, depth)).ok();
+                    let body_of = |instance, depth| self.part_ask(|| reached_body(self, instance, depth));
                     check::program_instances_build(self, body_of)
                 },
             )
@@ -1763,8 +1780,7 @@ impl Database {
                 let named: SourceFile = salsa::plumbing::FromId::from_id(salsa::Id::from_index(id));
                 let outline = self.file_outline(named);
                 for entry in outline.iter().flat_map(|outline| outline.named(key)) {
-                    // Its own file reports the form it stops at.
-                    let _ = supported(|| self.declaration_signature(outline_declaration(self, named, entry)));
+                    self.part_ask(|| self.declaration_signature(outline_declaration(self, named, entry)));
                 }
             }
             known = found;
@@ -2001,8 +2017,22 @@ impl Database {
     /// `file_check_diagnostics` past the forms a later phase brings: a signature or body holding one gives no
     /// diagnostics, every other one gives its own, and the first form met comes beside them. A form that the check of
     /// another file met first gives this one an echo alone, `panic_is_echo`, and is then read from a database of the
-    /// same files that nothing else asked. One that a file of `std/` holds is told by the file that reached it.
+    /// same files that nothing else asked.
     pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
+        let (diagnostics, form) = self.file_check_echoing(file);
+        let form = form.unwrap_or_else(|| match is_outlined(self, file) {
+            true => self.form_echoed(),
+            false => {
+                let rebuilt = self.rebuilt();
+                let form = rebuilt.file(file.path(self)).and_then(|file| rebuilt.file_check_echoing(file).1);
+                form.unwrap_or_else(|| rebuilt.form_dropped())
+            }
+        });
+        (diagnostics, form)
+    }
+
+    /// `file_check` as this database answers it, the form `None` where every one met is an echo.
+    fn file_check_echoing(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<Option<NotSupported>>) {
         let mut unsupported = None;
         let mut is_echoed = false;
         let Ok(diagnostics) = self.file_check_by(file, &mut |_, step| match supported(|| step(self)) {
@@ -2013,11 +2043,24 @@ impl Database {
                 Ok(None)
             }
         });
-        if is_echoed && unsupported.is_none() && !is_outlined(self, file) {
+        let form = if is_echoed && unsupported.is_none() { None } else { Some(unsupported) };
+        (diagnostics, form)
+    }
+
+    /// The first form of a later phase that the program reaches in its outlined files, one for them all, read from a
+    /// database of the same files that nothing else asked, so that the order of the checks chooses none.
+    fn form_echoed(&self) -> Option<NotSupported> {
+        let find = || {
             let rebuilt = self.rebuilt();
-            unsupported = rebuilt.file(file.path(self)).and_then(|file| rebuilt.file_check(file).1);
-        }
-        (diagnostics, unsupported)
+            rebuilt.names_find();
+            rebuilt.form_dropped()
+        };
+        *self.outlined_held(|reads| &mut reads.form_echoed, find)
+    }
+
+    fn form_dropped(&self) -> Option<NotSupported> {
+        let outlined = self.outlined.lock().unwrap_or_else(PoisonError::into_inner);
+        outlined.as_ref().and_then(|(_, reads)| reads.form_dropped.as_deref().copied())
     }
 
     /// `file_check` in steps, for a caller that goes on past one that fails: `run` gets the byte a step's failure
