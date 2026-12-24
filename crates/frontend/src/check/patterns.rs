@@ -1,6 +1,6 @@
 //! `switch`, R-046, with its patterns, R-212, and guards, R-276. `switch_check` takes the syntax and gives the row:
 //!
-//! 1. `scrutinee_matched` says what the scrutinee's type offers its patterns: variants, numbers or booleans.
+//! 1. `scrutinee_matched` says what the scrutinee's type offers its patterns: variants, parts, numbers or booleans.
 //! 2. `case_check` checks each `case`.
 //!    1. `pattern_read` turns each pattern into a row, the ones nested in it into rows of their own, and gathers the
 //!       names it binds.
@@ -35,6 +35,8 @@ pub(super) enum Matched {
     Float,
     /// A union's variants, their payloads of the scrutinee's own arguments.
     Union(Arc<[VariantSignature]>),
+    /// A tuple, told by its parts alone.
+    Tuple(Arc<[Type]>),
     /// Any other type, whose values only `_` and a name take until its patterns arrive.
     Opaque,
 }
@@ -45,6 +47,7 @@ impl Matched {
         match self {
             Self::Boolean => 2,
             Self::Union(variants) => variants.len() as u128,
+            Self::Tuple(_) => 1,
             Self::Integer(_) | Self::Float | Self::Unknown | Self::Opaque => 0,
         }
     }
@@ -105,6 +108,13 @@ const VALUE_TEXT_MAX: usize = 400;
 pub(super) fn value_first_write(db: Db<'_>, written: Type, text: &mut String) {
     if text.len() > VALUE_TEXT_MAX {
         return text.push('_');
+    }
+    if let Some(parts) = written.as_tuple(db) {
+        for (index, part) in parts.into_iter().enumerate() {
+            text.push_str(if index == 0 { "(" } else { ", " });
+            value_first_write(db, part, text);
+        }
+        return text.push(')');
     }
     match written.as_scalar() {
         Some(scalar) if scalar.is_boolean() => return text.push_str("false"),
@@ -192,10 +202,13 @@ impl BodyChecker<'_> {
             Some(scalar) if scalar.is_boolean() => Matched::Boolean,
             Some(scalar) if scalar.is_integer() => Matched::Integer(scalar),
             Some(_) => Matched::Float,
-            None => match members_of(self.db, written) {
-                Members::Variants(variants) => Matched::Union(variants.into()),
-                Members::Error => Matched::Unknown,
-                Members::Fields(_) | Members::None => Matched::Opaque,
+            None => match written.as_tuple(self.db) {
+                Some(parts) => Matched::Tuple(parts.into()),
+                None => match members_of(self.db, written) {
+                    Members::Variants(variants) => Matched::Union(variants.into()),
+                    Members::Error => Matched::Unknown,
+                    Members::Fields(_) | Members::None => Matched::Opaque,
+                },
             },
         };
         self.matched.insert(written.index(), matched.clone());
@@ -552,6 +565,7 @@ impl BodyChecker<'_> {
                     self.name_read(node, Type::ERROR, names, Pattern::Bind);
                 }
             }
+            NodeKind::Tuple => self.refused_names_bind_all(&self.view.children(node), names),
             NodeKind::Call => {
                 let callee = self.view.slot(node, 0).map(|callee| self.view.kind(callee));
                 if let (Some(NodeKind::EnumLiteral), Some(arguments)) = (callee, self.view.slot(node, 1)) {
@@ -611,9 +625,10 @@ impl BodyChecker<'_> {
         (!written.is_error()).then(|| row(local))
     }
 
-    /// A pattern over a value of type `written`, R-212: `_`, a name that binds the value, a variant or a constant.
-    /// `pointed` is the mutability of the pointer a pattern around it looked through, where a name binds a pointer to
-    /// its value, or the value itself when that is a pointer. `None` for one a diagnostic refused.
+    /// A pattern over a value of type `written`, R-212: `_`, a name that binds the value, a variant, a tuple of
+    /// patterns or a constant. `pointed` is the mutability of the pointer a pattern around it looked through, where a
+    /// name binds a pointer to its value, or the value itself when that is a pointer. `None` for one a diagnostic
+    /// refused.
     pub(super) fn pattern_read(
         &mut self,
         node: NodeIndex,
@@ -638,6 +653,7 @@ impl BodyChecker<'_> {
         match kind {
             NodeKind::EnumLiteral => self.variant_pattern(node, None, written, pointed, names),
             NodeKind::Call => self.call_pattern(node, written, pointed, names),
+            NodeKind::Tuple => self.tuple_pattern(node, written, pointed, names),
             NodeKind::Number | NodeKind::Boolean | NodeKind::Identifier | NodeKind::Member | NodeKind::Paren => {
                 self.constant_read(node, written, names)
             }
@@ -703,6 +719,41 @@ impl BodyChecker<'_> {
             return None;
         };
         self.variant_pattern(variant, self.view.slot(node, 1), written, pointed, names)
+    }
+
+    /// `(pattern, pattern)` over a tuple of as many parts, R-212.
+    fn tuple_pattern(
+        &mut self,
+        node: NodeIndex,
+        written: Type,
+        pointed: Option<bool>,
+        names: &mut Names,
+    ) -> Option<Pattern> {
+        let nodes = self.view.children(node);
+        let Matched::Tuple(types) = self.matched(written) else {
+            let message = format!("`{}` is no tuple, which `(pattern, pattern)` takes apart", self.name(written));
+            self.pattern_error(node, message, self.view.span(node), "a tuple's pattern", names);
+            return None;
+        };
+        if types.len() != nodes.len() {
+            let (held, given) = (types.len(), nodes.len());
+            let message = format!("`{}` has {held} parts, and this pattern {given}", self.name(written));
+            self.pattern_error(node, message, self.view.span(node), "a tuple's pattern", names);
+            return None;
+        }
+        let mut rows = Vec::with_capacity(nodes.len());
+        for (part, &part_type) in nodes.iter().zip(types.iter()) {
+            // Each part is read, so that a refused one leaves the names of the others.
+            if let Some(pattern) = self.pattern_read(*part, part_type, pointed, names) {
+                rows.push(self.nested_pattern_push(pattern, part_type));
+            }
+        }
+        if rows.len() < nodes.len() {
+            return None;
+        }
+        let start = self.body.arguments.len() as u32;
+        self.body.arguments.extend(rows);
+        Some(Pattern::Parts([start, self.body.arguments.len() as u32]))
     }
 
     /// Whether a name is a number's constant, which a pattern matches by value, R-212, instead of binding the name.

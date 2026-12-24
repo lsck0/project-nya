@@ -191,6 +191,33 @@ impl Lowerer<'_, '_> {
         Some(self.builder.load(ir_type(shape), slot))
     }
 
+    /// A tuple of shape `from` as the aggregate `to`, each part converted to the one at its place, R-279: a number
+    /// widened, a tuple in it part by part, and anything else as it is.
+    pub(super) fn parts_convert(&mut self, from: Shape, value: Value, to: u32) -> Value {
+        let input = self.input;
+        let Shape::Aggregate(index) = from else { panic!("a tuple with parts to convert has bytes") };
+        let (held, wanted) = (input.aggregates[index as usize], input.aggregates[to as usize]);
+        let written = ir_type(Shape::Aggregate(to));
+        let slot = self.builder.local(written);
+        let parts = input.aggregate_parts(&held).iter().zip(input.aggregate_parts(&wanted));
+        for (part, (&(_, from_part), &(_, to_part))) in parts.enumerate() {
+            if is_empty(from_part) {
+                continue;
+            }
+            let place = self.builder.field(ir_type(from), value, part as u32);
+            let read = self.builder.load(ir_type(from_part), place);
+            let converted = match (from_part, to_part) {
+                (Shape::Scalar(_), Shape::Scalar(scalar)) if from_part != to_part => self.widen(read, scalar),
+                (Shape::Aggregate(_), Shape::Aggregate(inner)) if from_part != to_part => {
+                    self.parts_convert(from_part, read, inner)
+                }
+                _ => read,
+            };
+            self.part_store(to, slot, part as u32, converted);
+        }
+        self.builder.load(written, slot)
+    }
+
     /// A union's variant: its tag, the first part of the layout, and its payload, the part after its index. The
     /// payload is evaluated before anything is written.
     pub(super) fn variant_make(&mut self, shape: Shape, variant: u32, payload: Option<u32>) -> Option<Value> {

@@ -22,8 +22,8 @@ pub struct Type(TypeId);
 pub struct TypeList(TypeId);
 
 /// What a type is, its canonical key. A declared type is its declaration, R-030; a pointer and a function type are
-/// structural, equal when their parts are, and so is a union written in place, R-253. `ListEnd`, `List`, `Variant` and
-/// `VariantBare` are parts of a type, no types; every key is its node's bytes alone.
+/// structural, equal when their parts are, and so are a tuple and a union written in place, R-253. `ListEnd`, `List`,
+/// `Variant` and `VariantBare` are parts of a type, no types; every key is its node's bytes alone.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TypeKey {
     /// The type of what a diagnostic already reported; every operation over it is silent.
@@ -55,6 +55,8 @@ pub enum TypeKey {
         first: Type,
         rest: TypeList,
     },
+    /// `(A, B)`, a product without names, R-213, of two parts or more.
+    Tuple(TypeList),
     /// A generic struct or union over its arguments, one for each of its parameters, R-051.
     Instance {
         declaration: Declaration,
@@ -145,6 +147,10 @@ impl Type {
         }
     }
 
+    pub fn tuple(db: Db<'_>, parts: &[Type]) -> Self {
+        Self::of(db, TypeKey::Tuple(TypeList::of(db, parts)))
+    }
+
     pub fn parameter(db: Db<'_>, index: u32) -> Self {
         Self::of(db, TypeKey::Parameter(index))
     }
@@ -209,6 +215,14 @@ impl Type {
         }
     }
 
+    /// The parts of a tuple.
+    pub fn as_tuple(self, db: Db<'_>) -> Option<Vec<Type>> {
+        match *self.key(db) {
+            TypeKey::Tuple(parts) => Some(parts.to_vec(db)),
+            _ => None,
+        }
+    }
+
     /// The type a pointer points to and whether the pointer is `*mut`.
     pub fn pointee(self, db: Db<'_>) -> Option<(Type, bool)> {
         match *self.key(db) {
@@ -269,7 +283,7 @@ impl Type {
             TypeKey::Variant { payload, .. } => (TypeList::EMPTY, [Some(payload), None]),
             TypeKey::Pointer { pointee, .. } => (TypeList::EMPTY, [Some(pointee), None]),
             TypeKey::Function { parameters, result } => (parameters, [Some(result), None]),
-            TypeKey::Instance { arguments, .. } => (arguments, [None; 2]),
+            TypeKey::Instance { arguments: parts, .. } | TypeKey::Tuple(parts) => (parts, [None; 2]),
             TypeKey::Storage { element, count } => (TypeList::EMPTY, [Some(element), Some(count)]),
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
         };
@@ -334,6 +348,7 @@ impl Type {
             TypeKey::Parameter(index) => arguments.get(index as usize).copied().unwrap_or(self),
             TypeKey::Pointer { pointee, mutable } => of(pointee).pointer_to(db, mutable),
             TypeKey::Function { parameters, result } => Self::function(db, &list(parameters), of(result)),
+            TypeKey::Tuple(parts) => Self::tuple(db, &list(parts)),
             TypeKey::Instance { declaration, arguments } => Self::declared(db, declaration, &list(arguments)),
             TypeKey::Storage { element, count } => Self::storage(db, of(element), of(count)),
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
@@ -360,6 +375,7 @@ impl Type {
             (TypeKey::Instance { declaration: left, .. }, TypeKey::Instance { declaration: right, .. }) => {
                 left == right
             }
+            (TypeKey::Tuple(left), TypeKey::Tuple(right)) => left.types(db).count() == right.types(db).count(),
             (TypeKey::Storage { .. }, TypeKey::Storage { .. }) => true,
             (TypeKey::Union(left), TypeKey::Union(right)) => left.types(db).count() == right.types(db).count(),
             (TypeKey::Variant { name: left, .. }, TypeKey::Variant { name: right, .. }) => left == right,
@@ -432,19 +448,28 @@ impl Type {
         self.as_scalar().zip(to.as_scalar()).is_some_and(|(from, to)| from.widens_to(to))
     }
 
+    /// Whether a value of this type passes as `to` without a call or a read, R-279: the same type, one it narrows to,
+    /// one it widens to, or a tuple of as many parts, each of which does.
+    pub fn converts_to(self, db: Db<'_>, to: Type) -> bool {
+        if self == to || self.widens_to(to) || self.narrows_to(db, to) {
+            return true;
+        }
+        let (TypeKey::Tuple(from), TypeKey::Tuple(to)) = (self.key(db), to.key(db)) else { return false };
+        from.types(db).count() == to.types(db).count()
+            && from.types(db).zip(to.types(db)).all(|(from, to)| from.converts_to(db, to))
+    }
+
     /// Whether this is a pointer and `to` what reading it gives, R-283: the `T` it points to.
     pub fn reads_as(self, db: Db<'_>, to: Type) -> bool {
         self.pointee(db).is_some_and(|(pointee, _)| pointee == to)
     }
 
     /// Whether a value of this type stands where a `to` is wanted by any implicit conversion of a call's argument,
-    /// R-282: none, `*mut T` as `*T`, a pointer read, a number widened, a pointer's pointee too, or `noreturn` as any
-    /// type.
+    /// R-282: none, `*mut T` as `*T`, a pointer read, a number widened, a tuple part by part, a pointer's pointee too,
+    /// or `noreturn` as any type.
     pub fn passes_as(self, db: Db<'_>, to: Type) -> bool {
-        let widens = |from: Type| from == to || from.widens_to(to);
-        widens(self)
-            || self.narrows_to(db, to)
-            || self.pointee(db).is_some_and(|(pointee, _)| widens(pointee))
+        self.converts_to(db, to)
+            || self.pointee(db).is_some_and(|(pointee, _)| pointee == to || pointee.widens_to(to))
             || self.is_never(db)
     }
 
@@ -543,6 +568,11 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
             TypeKey::VariantBare(name) => {
                 text.push_str(name_text(db, *name));
                 text.push(';');
+            }
+            TypeKey::Tuple(tuple_parts) => {
+                text.push('(');
+                parts.push(TypePart::Text(")"));
+                type_list_push(&mut parts, &tuple_parts.to_vec(db), depth);
             }
             TypeKey::Parameter(index) => text.push_str(&format!("${index}")),
             TypeKey::Value(_) => text.push_str(&written.as_value(db).unwrap_or_default().to_string()),

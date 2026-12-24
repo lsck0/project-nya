@@ -28,6 +28,7 @@ mod patterns;
 mod places;
 mod scopes;
 mod signatures;
+mod tuples;
 mod types;
 mod union_conversions;
 mod values;

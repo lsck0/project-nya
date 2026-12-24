@@ -62,6 +62,8 @@ pub enum Conversion {
     Pointee(Shape),
     /// A number widened to this scalar, R-031.
     Widen(Scalar),
+    /// A tuple whose parts convert one by one, each from its shape to the one at its place in this aggregate, R-279.
+    Parts(u32),
 }
 
 /// What the lowering reads for one function, position-free: its stable symbol, the shapes of its result and of each
@@ -323,12 +325,13 @@ struct Shapes<'shapes> {
 impl Shapes<'_> {
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
     fn shape(&mut self, written: Type) -> Shape {
-        let has_parts = written.as_declared(self.db).is_some() || matches!(written.key(self.db), TypeKey::Union(_));
+        let is_in_place = matches!(written.key(self.db), TypeKey::Tuple(_) | TypeKey::Union(_));
+        let has_parts = is_in_place || written.as_declared(self.db).is_some();
         if !has_parts || self.known.contains_key(&written.index()) {
             return self.shape_with_parts(written);
         }
         // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes: at
-        // first the type itself, or what the payloads of a union written in place are.
+        // first the type itself, or what the parts of a tuple or the payloads of a union written in place are.
         let mut open = self.types_of(part_instances(self.db, written));
         open.reverse();
         while let Some(&next) = open.last() {
@@ -438,10 +441,28 @@ impl Shapes<'_> {
         Shape::Aggregate(index)
     }
 
+    /// Whether converting a tuple's parts only narrows pointers, which emits no code.
+    fn is_same_bytes(&self, from: Type, to: Type) -> bool {
+        match (from.as_tuple(self.db), to.as_tuple(self.db)) {
+            (Some(from), Some(to)) => from.iter().zip(&to).all(|(&from, &to)| self.is_same_bytes(from, to)),
+            _ => !from.widens_to(to),
+        }
+    }
+
     fn conversion(&mut self, from: Type, to: Type) -> Conversion {
         match (to.as_scalar(), from.pointee(self.db)) {
             (Some(scalar), None) if from != to => Conversion::Widen(scalar),
             (_, Some((pointee, _))) if pointee == to => Conversion::Pointee(self.shape(pointee)),
+            // A tuple whose conversion changes no byte is the one it converts to.
+            _ if from != to && from.as_tuple(self.db).is_some() && !self.is_same_bytes(from, to) => {
+                match self.shape(to) {
+                    Shape::Aggregate(index) => {
+                        self.shape(from);
+                        Conversion::Parts(index)
+                    }
+                    _ => Conversion::Same,
+                }
+            }
             _ => Conversion::Same,
         }
     }

@@ -1,8 +1,8 @@
 //! `type_layout`, R-330: a type's size, alignment and the places of its parts, one answer for the lowering, the
-//! interpreter and `meta.type_info`. A plain struct lies in declaration order at natural alignment with C's padding; a
-//! union is its tag, the smallest integer that numbers its variants, then one payload area at the largest alignment of
-//! its payloads. Every target of R-002 has 8-byte pointers and these scalar alignments, so the layout names no target
-//! until one differs.
+//! interpreter and `meta.type_info`. A plain struct or a tuple lies in declaration order at natural alignment with C's
+//! padding; a union is its tag, the smallest integer that numbers its variants, then one payload area at the largest
+//! alignment of its payloads. Every target of R-002 has 8-byte pointers and these scalar alignments, so the layout
+//! names no target until one differs.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -140,6 +140,7 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
                 (_, Some(size)) => TypeLayout::of(size, element.align, LayoutKind::Storage),
             })
         }
+        TypeKey::Tuple(_) => Arc::new(members_layout(db, &members_of(db, written))),
         // A generic declaration's own types have no layout: its instances' have.
         TypeKey::Error | TypeKey::Parameter(_) | TypeKey::Value(_) => Arc::new(TypeLayout::of(0, 1, LayoutKind::Empty)),
         TypeKey::Scalar(scalar) => {
@@ -197,20 +198,25 @@ impl Drop for NestedBuild {
     }
 }
 
-/// The declared types whose layouts a part's own needs: the part, what an array holds and what the variants of a union
-/// written in place carry; none for an instance nested past `INSTANCE_DEPTH_MAX`, which `type_layout` refuses.
+/// The declared types whose layouts a part's own needs, in order: the part, what an array holds, the parts of a tuple and
+/// what the variants of a union written in place carry. An instance nested past `INSTANCE_DEPTH_MAX`, which
+/// `type_layout` refuses, is left out.
 pub(crate) fn part_instances(db: Db<'_>, part: Type) -> Vec<Instance> {
     let mut instances = Vec::new();
     let mut open = vec![part];
     while let Some(part) = open.pop() {
-        if let TypeKey::Storage { element, .. } = part.key(db) {
-            open.push(*element);
-        } else if let Some((declaration, arguments)) = part.as_declared(db) {
-            if !part.nests_past(db, INSTANCE_DEPTH_MAX) {
-                instances.push(Instance::new(db, declaration, arguments.to_vec(db)));
+        match part.key(db) {
+            TypeKey::Storage { element, .. } => open.push(*element),
+            TypeKey::Tuple(_) | TypeKey::Union(_) => {
+                open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten());
             }
-        } else if let TypeKey::Union(_) = part.key(db) {
-            open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten());
+            _ => {
+                if let Some((declaration, arguments)) = part.as_declared(db)
+                    && !part.nests_past(db, INSTANCE_DEPTH_MAX)
+                {
+                    instances.push(Instance::new(db, declaration, arguments.to_vec(db)));
+                }
+            }
         }
     }
     instances
@@ -245,8 +251,7 @@ fn instance_members(db: Db<'_>, instance: Instance) -> Members {
     members_of(db, Type::declared(db, instance.declaration(db), instance.arguments(db)))
 }
 
-/// `declaration_layout`'s body. A part without a size leaves the whole without one, a cycle's before a size's, so the
-/// answer does not depend on the order of the parts.
+/// `declaration_layout`'s body.
 pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLayout {
     let (_nested, around) = NestedBuild::enter();
     if around == NESTED_BUILDS_MAX {
@@ -259,7 +264,8 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     members_layout(db, &members)
 }
 
-/// The layout of the members of a struct or a union.
+/// The layout of a struct, a union or a tuple, which lies as a struct does. A part without a size leaves the whole
+/// without one, a cycle's before a size's, so the answer does not depend on the order of the parts.
 fn members_layout(db: Db<'_>, members: &Members) -> TypeLayout {
     // `b1` fields pack into the bits of one integer, R-239.
     if parts_of(members).into_iter().flatten().any(|part| part.as_scalar() == Some(Scalar::B1)) {
@@ -308,14 +314,14 @@ pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> boo
             .all(|part| type_layout(db, part).kind != LayoutKind::TooLarge || type_passes_size_max(db, part))
 }
 
-/// Whether a type passes `SIZE_MAX` and no declaration reports it: an instance or a storage, which whatever names it
-/// first reports.
+/// Whether a type passes `SIZE_MAX` and no declaration reports it: an instance, a tuple, a union written in place or a
+/// storage, which whatever names it first reports.
 pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
     match written.key(db) {
         TypeKey::Instance { declaration, arguments } => {
             declaration_passes_size_max(db, Instance::new(db, *declaration, arguments.to_vec(db)))
         }
-        TypeKey::Union(_) => {
+        TypeKey::Tuple(_) | TypeKey::Union(_) => {
             let parts = parts_of(&members_of(db, written));
             let passes = |part: Type| type_layout(db, part).kind == LayoutKind::TooLarge;
             type_layout(db, written).kind == LayoutKind::TooLarge

@@ -50,6 +50,7 @@ mod patterns;
 mod places;
 mod scopes;
 mod signatures;
+mod tuples;
 mod types;
 mod union_conversions;
 mod values;
@@ -725,6 +726,8 @@ pub enum Pattern {
         index: u32,
         payload: Option<u32>,
     },
+    /// A tuple's parts, each by the pattern at its place in this list.
+    Parts([u32; 2]),
     /// A pointer, by a pattern of what it points to.
     Pointee(u32),
 }
@@ -823,10 +826,10 @@ impl CheckedBody {
     }
 
     /// What a value that a pattern matches is told by itself, its bits, its truth or its variant's index; `None` for a
-    /// pattern that takes every value or that of what a pointer points to.
+    /// pattern that takes every value or tells them by their parts.
     pub fn pattern_value(&self, pattern: Pattern) -> Option<u128> {
         match pattern {
-            Pattern::Any | Pattern::Bind(_) | Pattern::Point(_) | Pattern::Pointee(_) => None,
+            Pattern::Any | Pattern::Bind(_) | Pattern::Point(_) | Pattern::Parts(_) | Pattern::Pointee(_) => None,
             Pattern::Integer(index) => Some(self.integers[index as usize]),
             Pattern::Boolean(value) => Some(u128::from(value)),
             Pattern::Variant { index, .. } => Some(u128::from(index)),
@@ -1347,7 +1350,9 @@ impl BodyChecker<'_> {
         if found == expected || found.is_error() || expected.is_error() {
             return;
         }
-        if found.narrows_to(self.db, expected) {
+        // `*mut T` passes as `*T`, a number widens into the place that wants a wider one, R-031, and a tuple converts
+        // part by part, R-279.
+        if found.converts_to(self.db, expected) {
             self.body.converted[checked as usize] = expected;
             return;
         }
@@ -1368,14 +1373,12 @@ impl BodyChecker<'_> {
         if self.rows_unwritten(|checker| checker.union_convert(checked, span, expected)) {
             return;
         }
-        // A number widens into the place that wants a wider one, R-031.
-        if found.widens_to(expected) {
-            self.body.converted[checked as usize] = expected;
-            return;
-        }
         // A value widening into its place read through a pointer, or a view of one, is P2's.
         if found.passes_as(self.db, expected) {
             harness::not_supported("P2");
+        }
+        if let Some(phase) = self.tuple_conversion_phase(found, expected) {
+            harness::not_supported(phase);
         }
         let mut message = format!("expected `{}`, found `{}`", self.name(expected), self.name(found));
         let string = queries::language_items(self.db).string;
@@ -1423,8 +1426,9 @@ impl BodyChecker<'_> {
             | NodeKind::ScopeBlock
             | NodeKind::ScopeImport
             | NodeKind::CaptureBlock => harness::not_supported("P5"),
+            NodeKind::Tuple => self.tuple_check(node, expected),
             NodeKind::Postfix => self.postfix_expression_check(node),
-            NodeKind::Tuple | NodeKind::PrefixedString | NodeKind::Enum => harness::not_supported("P6"),
+            NodeKind::PrefixedString | NodeKind::Enum => harness::not_supported("P6"),
             // `@trace("name") { ... }`, R-134.
             NodeKind::Annotated => harness::not_supported("P7"),
             NodeKind::Asm => harness::not_supported("P8"),

@@ -617,6 +617,7 @@ impl Compiler<'_> {
             Conversion::Same => self.input.shapes[expression as usize],
             Conversion::Pointee(shape) => shape,
             Conversion::Widen(scalar) => Shape::Scalar(scalar),
+            Conversion::Parts(to) => Shape::Aggregate(to),
         }
     }
 
@@ -1034,6 +1035,7 @@ impl Compiler<'_> {
                 self.bytecode.instructions[at as usize].target = target;
                 self.deliver(Shape::Scalar(target), register, destination);
             }
+            Conversion::Parts(_) => harness::not_supported("P6"),
         }
         self.site = outer;
         self.depth -= 1;

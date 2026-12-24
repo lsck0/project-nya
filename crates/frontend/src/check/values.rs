@@ -35,14 +35,16 @@ fn zero_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
     match *written.key(db) {
         TypeKey::Pointer { .. } | TypeKey::Function { .. } => Some(Refusal::new(written, "is never null")),
         TypeKey::Storage { element, .. } => zero_refusal(db, element),
-        TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Union(_) => match members_of(db, written) {
-            Members::Fields(fields) => fields.iter().find_map(|field| zero_refusal(db, field.field_type)),
-            Members::Variants(_) if written.is_optional_pointer(db) => None,
-            Members::Variants(_) => {
-                Some(Refusal::new(written, "is a union, whose absence or variant is always written"))
+        TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_) => {
+            match members_of(db, written) {
+                Members::Fields(fields) => fields.iter().find_map(|field| zero_refusal(db, field.field_type)),
+                Members::Variants(_) if written.is_optional_pointer(db) => None,
+                Members::Variants(_) => {
+                    Some(Refusal::new(written, "is a union, whose absence or variant is always written"))
+                }
+                Members::Error | Members::None => None,
             }
-            Members::Error | Members::None => None,
-        },
+        }
         _ => None,
     }
 }
@@ -55,21 +57,23 @@ fn plain_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
         }
         TypeKey::Pointer { .. } | TypeKey::Function { .. } => Some(Refusal::new(written, "holds an address")),
         TypeKey::Storage { element, .. } => plain_refusal(db, element),
-        TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Union(_) => match members_of(db, written) {
-            Members::Fields(fields) => {
-                if let Some(refusal) = fields.iter().find_map(|field| plain_refusal(db, field.field_type)) {
-                    return Some(refusal);
+        TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_) => {
+            match members_of(db, written) {
+                Members::Fields(fields) => {
+                    if let Some(refusal) = fields.iter().find_map(|field| plain_refusal(db, field.field_type)) {
+                        return Some(refusal);
+                    }
+                    let held: u64 = fields.iter().map(|field| type_layout(db, field.field_type).size).sum();
+                    let padding = type_layout(db, written).size.saturating_sub(held);
+                    (padding > 0)
+                        .then(|| Refusal::new(written, format!("has {padding} bytes of padding, which have no value")))
                 }
-                let held: u64 = fields.iter().map(|field| type_layout(db, field.field_type).size).sum();
-                let padding = type_layout(db, written).size.saturating_sub(held);
-                (padding > 0)
-                    .then(|| Refusal::new(written, format!("has {padding} bytes of padding, which have no value")))
+                Members::Variants(_) => {
+                    Some(Refusal::new(written, "is a union, whose tag takes only its variants' numbers"))
+                }
+                Members::Error | Members::None => None,
             }
-            Members::Variants(_) => {
-                Some(Refusal::new(written, "is a union, whose tag takes only its variants' numbers"))
-            }
-            Members::Error | Members::None => None,
-        },
+        }
         _ => None,
     }
 }
@@ -138,6 +142,19 @@ impl BodyChecker<'_> {
             let filled = self.push(Expression::Fill { value, count }, storage);
             return self.struct_push(vec![0, filled], written);
         }
+        if let Some(parts) = written.as_tuple(self.db)
+            && self.is_default_declared(written)
+        {
+            let mut pairs = Vec::with_capacity(2 * parts.len());
+            for (index, part) in parts.into_iter().enumerate() {
+                let value = self.default_value(node, part);
+                if self.type_of(value).is_error() {
+                    return value;
+                }
+                pairs.extend([index as u32, value]);
+            }
+            return self.struct_push(pairs, written);
+        }
         if let Members::Fields(fields) = members_of(self.db, written)
             && !fields.is_empty()
             && fields.iter().all(|field| field.has_default)
@@ -165,6 +182,10 @@ impl BodyChecker<'_> {
         if let Some(storage) = self.list_storage(written) {
             let TypeKey::Storage { element, .. } = *storage.key(self.db) else { panic!("a list fills a storage") };
             return self.is_default_declared(element);
+        }
+        // A tuple's default is its parts', one by one, R-117.
+        if let Some(parts) = written.as_tuple(self.db) {
+            return parts.into_iter().any(|part| self.is_default_declared(part));
         }
         match members_of(self.db, written) {
             Members::Fields(fields) => !fields.is_empty() && fields.iter().all(|field| field.has_default),

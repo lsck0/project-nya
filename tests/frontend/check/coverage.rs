@@ -116,6 +116,9 @@ fn behind_a_pointer_the_arm_of_an_empty_payload_may_stand_and_is_never_asked_for
         ("Holder", "case .outcome(.done(_)), .at(.done(_)) {} case .free {}", None),
         ("Holder", "case .outcome(_), .at(.done(_)) {} case .at(.never(_)) {} case .free {}", None),
         ("Holder", "case .outcome(.done(_)), .at(_), .free {} case .outcome(.never(_)) {}", Some("N0036")),
+        ("*(Outcome, b8)", "case (.done(_), _) {}", None),
+        ("*(Outcome, b8)", "case (.done(_), _) {} case (.never(_), true) {}", None),
+        ("*(Outcome, b8)", "case (.done(_), true) {} case (.never(_), _) {}", Some("N0035")),
         ("*Nothing", "case .absent(_) {}", None),
         ("*Nothing", "", None),
     ] {

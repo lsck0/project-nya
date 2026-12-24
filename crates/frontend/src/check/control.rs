@@ -235,8 +235,12 @@ impl BodyChecker<'_> {
         let mut statements: Vec<Statement> = Vec::with_capacity(nodes.len());
         let mut last = None;
         for node in nodes {
-            if let Some(statement) = self.statement_check(node) {
-                statements.push(statement);
+            let checked_before = statements.len();
+            match self.let_pattern(node) {
+                Some(pattern) => statements.extend(self.let_pattern_check(node, pattern)),
+                None => statements.extend(self.statement_check(node)),
+            }
+            if let Some(&statement) = statements[checked_before..].last() {
                 last = Some((node, statement));
             }
         }
@@ -821,7 +825,7 @@ impl View<'_> {
     }
 
     /// Whether a statement declares a constant, which its own queries check and nothing runs where it stands.
-    fn is_constant(&self, statement: NodeIndex) -> bool {
+    pub(super) fn is_constant(&self, statement: NodeIndex) -> bool {
         let item = match self.kind(statement) {
             NodeKind::Annotated => self.slot(statement, 1),
             _ => Some(statement),

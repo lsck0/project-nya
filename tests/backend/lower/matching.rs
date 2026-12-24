@@ -1,5 +1,6 @@
-//! Patterns nested through payloads and pointers, R-212, natively: arms that cover together, and generated `switch`es
-//! whose arms a model written apart from the compiler takes over every value of their types.
+//! Tuples, R-213, R-279, and patterns nested through them, payloads and pointers, R-212, natively: a program of each
+//! form, and generated `switch`es whose arms a model written apart from the compiler takes over every value of their
+//! types.
 
 use std::fmt::Write as _;
 
@@ -8,6 +9,122 @@ use harness::sim::{Random, SeededTest, seeded_run};
 
 use super::{database_with, exiting, program_module, source_run};
 use crate::module_run_with;
+
+const TUPLES: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const show := fn(holds: b8, name: String) {
+    if not holds { io.println("WRONG"); }
+    io.println(name);
+};
+
+const Shape := union {
+    circle: u32;
+    pair: (u32, u8);
+    maybe: ?u32;
+    none;
+};
+
+const bounds := fn() -> (u32, u32) {
+    return (2, 7);
+};
+
+const width := fn(span: (u32, u32)) -> u32 {
+    return span.1 - span.0;
+};
+
+const first_wide := fn(value: (u64, (u16, u32))) -> u64 {
+    return value.0;
+};
+
+const nested := fn(small: u8, large: u32) -> (u32, (u8, u32)) {
+    return (large, (small, large));
+};
+
+const swapped := fn(value: (u32, u32)) -> ?(u32, u32) {
+    let (left, right) := value;
+    return .some((right, left));
+};
+
+const matched := fn(left: u32, right: u32) -> u32 {
+    if let (4, other) := (left, right) { return other; }
+    if let (other, 5) := (left, right) { return other + 100; }
+    return 0;
+};
+
+const measure := fn(shape: Shape) -> u32 {
+    return switch shape {
+        case .circle(radius) { radius }
+        case .pair((large, _)) { large }
+        case .maybe(_) { 3 }
+        case .none { 0 }
+    };
+};
+
+const reads := fn(pair: (*u32, u32)) -> u32 {
+    return *pair.0 + pair.1;
+};
+
+const main := fn() {
+    let (low, high) := bounds();
+    show(low == 2 and high == 7, "taken apart");
+    let pair := (4, 1);
+    show(pair.0 == 4 and pair.1 == 1, "read by position");
+    show(width(bounds()) == 5, "passed and returned");
+    let (whole, (small, large)) := nested(3, 9);
+    show(whole == 9 and small == 3 and large == 9, "in one another");
+    let narrow: (u8, (u16, u8)) = (1, (2, 3));
+    let wide: (u64, (u16, u32)) = narrow;
+    show(wide.0 == 1 and wide.1.0 == 2 and wide.1.1 == 3 and first_wide(narrow) == 1, "converted part by part");
+    show(matched(4, 8) == 8 and matched(3, 5) == 103 and matched(1, 2) == 0, "matched");
+    show(measure(.pair((5, 6))) == 5 and measure(.maybe(.none)) == 3 and measure(.circle(1)) == 1, "a payload");
+    if let .some((left, right)) := swapped((1, 2)) {
+        show(left == 2 and right == 1, "an optional");
+    }
+    let mut (first, second) := bounds();
+    first = first + 1;
+    second += first;
+    show(first == 3 and second == 10, "every name mutable");
+    let mut held := bounds();
+    held.0 = 40;
+    let (start, end) := &mut held;
+    *end = 41;
+    show(*start == 40 and held.1 == 41, "through a pointer");
+    show(reads((&mut held.0, 2)) == 42, "a writing pointer read");
+    let writers: (*mut u32, u32) = (&mut held.1, 1);
+    show(reads(writers) == 42, "a writing pointer in a part");
+    let rows: (u32, u32)[3] = .{ (1, 1), (2, 3), (4, 4) };
+    let mut total: u32 = 0;
+    for (left, right) in rows[..] {
+        if left == right { continue; }
+        total = total + right;
+    }
+    show(total == 3, "walked");
+};
+"#;
+
+#[test]
+fn tuples_are_built_read_taken_apart_and_converted() {
+    let run = source_run("tuples", TUPLES.as_bytes());
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    let expected = [
+        "taken apart",
+        "read by position",
+        "passed and returned",
+        "in one another",
+        "converted part by part",
+        "matched",
+        "a payload",
+        "an optional",
+        "every name mutable",
+        "through a pointer",
+        "a writing pointer read",
+        "a writing pointer in a part",
+        "walked",
+    ];
+    assert_eq!((run.code, lines), (0, expected.to_vec()), "{}", run.stderr);
+}
 
 // ------------------------------------------------------------------------------------------------ generated switches
 
@@ -23,6 +140,7 @@ const MODULUS: u64 = 1_000_003;
 enum Kind {
     Truth,
     Byte,
+    Tuple(Vec<Kind>),
     /// A union by its index among the program's.
     Union(usize),
 }
@@ -31,6 +149,7 @@ enum Kind {
 enum Datum {
     Truth(bool),
     Byte(u8),
+    Tuple(Vec<Datum>),
     Variant(usize, Option<Box<Datum>>),
 }
 
@@ -40,6 +159,7 @@ enum Shape {
     Name(usize),
     Truth(bool),
     Byte(u8),
+    Tuple(Vec<Shape>),
     /// `None` for a payload the pattern leaves out.
     Variant(usize, Option<Box<Shape>>),
 }
@@ -77,8 +197,11 @@ impl Program<'_> {
         match self.draw(if depth == 0 { 2 } else { 6 }) {
             0 => Kind::Truth,
             1 => Kind::Byte,
-            _ if self.unions.is_empty() => Kind::Truth,
-            _ => Kind::Union(self.draw(self.unions.len())),
+            2 | 3 if !self.unions.is_empty() => Kind::Union(self.draw(self.unions.len())),
+            _ => {
+                let count = 2 + self.draw(2);
+                Kind::Tuple((0..count).map(|_| self.kind(depth - 1)).collect())
+            }
         }
     }
 
@@ -86,6 +209,10 @@ impl Program<'_> {
         match kind {
             Kind::Truth => "b8".to_owned(),
             Kind::Byte => "u8".to_owned(),
+            Kind::Tuple(parts) => {
+                let parts: Vec<String> = parts.iter().map(|part| self.kind_text(part)).collect();
+                format!("({})", parts.join(", "))
+            }
             Kind::Union(index) => format!("Union{index}"),
         }
     }
@@ -95,6 +222,7 @@ impl Program<'_> {
         match kind {
             Kind::Truth => 2,
             Kind::Byte => BYTES.len(),
+            Kind::Tuple(parts) => parts.iter().map(|part| self.data_count(part)).fold(1, usize::saturating_mul),
             Kind::Union(index) => {
                 let payloads = self.unions[*index].iter().map(|payload| payload.as_ref());
                 payloads.map(|payload| payload.map_or(1, |kind| self.data_count(kind))).fold(0, usize::saturating_add)
@@ -106,6 +234,14 @@ impl Program<'_> {
         match kind {
             Kind::Truth => vec![Datum::Truth(false), Datum::Truth(true)],
             Kind::Byte => BYTES.map(Datum::Byte).to_vec(),
+            Kind::Tuple(parts) => parts.iter().fold(vec![Datum::Tuple(Vec::new())], |wholes, part| {
+                let data = self.data(part);
+                let extended = wholes.iter().flat_map(|whole| {
+                    let Datum::Tuple(held) = whole else { panic!("a tuple's data are tuples") };
+                    data.iter().map(|datum| Datum::Tuple([held.as_slice(), std::slice::from_ref(datum)].concat()))
+                });
+                extended.collect()
+            }),
             Kind::Union(index) => {
                 let variants = self.unions[*index].iter().enumerate();
                 let data = variants.flat_map(|(index, payload)| match payload {
@@ -136,6 +272,7 @@ impl Program<'_> {
             _ if depth == 0 => Shape::Any,
             Kind::Truth => Shape::Truth(self.draw(2) == 1),
             Kind::Byte => Shape::Byte(BYTES[self.draw(BYTES.len() - 1)]),
+            Kind::Tuple(parts) => Shape::Tuple(parts.iter().map(|part| self.shape(part, depth - 1, names)).collect()),
             Kind::Union(index) => {
                 let variants = self.unions[*index].clone();
                 let variant = self.draw(variants.len());
@@ -161,7 +298,7 @@ impl Program<'_> {
         self.unions.push(variants);
     }
 
-    /// A union of few enough values.
+    /// A tuple or a union of few enough values.
     fn switched_kind(&mut self) -> Kind {
         loop {
             let kind = self.kind(3);
@@ -249,6 +386,14 @@ impl Program<'_> {
         functions.push((kind.clone(), String::new()));
         let mut body = String::new();
         match kind {
+            Kind::Tuple(parts) => {
+                let mut sum = "7".to_owned();
+                for (position, part) in parts.iter().enumerate() {
+                    let digest = self.digest_text(part, &format!("value.{position}"), functions);
+                    sum = sum_text(&sum, &digest);
+                }
+                writeln!(body, "    return {sum};").expect("a string is written");
+            }
             Kind::Union(union) => {
                 body.push_str("    return switch value {\n");
                 for (variant, payload) in self.unions[*union].clone().iter().enumerate() {
@@ -285,6 +430,7 @@ fn shape_text(shape: &Shape) -> String {
         Shape::Name(index) => format!("name{index}"),
         Shape::Truth(value) => value.to_string(),
         Shape::Byte(value) => value.to_string(),
+        Shape::Tuple(parts) => format!("({})", parts.iter().map(shape_text).collect::<Vec<_>>().join(", ")),
         Shape::Variant(variant, None) => format!(".v{variant}"),
         Shape::Variant(variant, Some(payload)) => format!(".v{variant}({})", shape_text(payload)),
     }
@@ -294,6 +440,7 @@ fn datum_text(datum: &Datum) -> String {
     match datum {
         Datum::Truth(value) => value.to_string(),
         Datum::Byte(value) => value.to_string(),
+        Datum::Tuple(parts) => format!("({})", parts.iter().map(datum_text).collect::<Vec<_>>().join(", ")),
         Datum::Variant(variant, None) => format!(".v{variant}"),
         Datum::Variant(variant, Some(payload)) => format!(".v{variant}({})", datum_text(payload)),
     }
@@ -309,6 +456,9 @@ fn holds<'datum>(shape: &Shape, datum: &'datum Datum, names: &mut [Option<&'datu
         }
         (Shape::Truth(wanted), Datum::Truth(value)) => wanted == value,
         (Shape::Byte(wanted), Datum::Byte(value)) => wanted == value,
+        (Shape::Tuple(shapes), Datum::Tuple(parts)) => {
+            shapes.iter().zip(parts).all(|(shape, part)| holds(shape, part, names))
+        }
         (Shape::Variant(wanted, shape), Datum::Variant(variant, payload)) => {
             wanted == variant
                 && match (shape, payload) {
@@ -324,6 +474,7 @@ fn digest(datum: &Datum) -> u64 {
     match datum {
         Datum::Truth(value) => u64::from(*value) + 3,
         Datum::Byte(value) => u64::from(*value) + 5,
+        Datum::Tuple(parts) => parts.iter().fold(7, |sum, part| (sum * 31 + digest(part)) % MODULUS),
         Datum::Variant(variant, None) => *variant as u64 + 11,
         Datum::Variant(variant, Some(payload)) => ((*variant as u64 + 11) * 31 + digest(payload)) % MODULUS,
     }
@@ -491,32 +642,69 @@ const main := fn() {
     assert!(run.stderr.starts_with("trap: tag at "), "{}", run.stderr);
 }
 
-/// Memory from C may hold a variant no value of the program has, R-046: an arm written for it runs, and one left out
-/// traps `tag`. It holds in `debug` and in `release`.
+/// Memory from C may hold a variant no value of the program has, R-046: an arm written for it runs, one left out traps
+/// `tag`, and so does a pattern that reads the payload, which has no bytes, in a `case` or in a guard. The trap stands
+/// at the `switch`. It holds in `debug` and in `release`.
 #[test]
 fn a_variant_without_a_value_from_c_takes_its_arm_or_traps() {
-    let options = [CodegenOptions::host(), CodegenOptions::release()];
-    for (mode, options) in ["debug", "release"].into_iter().zip(&options) {
-        let source = exiting(
-            "@c_import(.{ symbol = \"calloc\" })\n\
-             const outcome_zeroed: fn(count: u64, size: u64) -> *mut Outcome;\n\n\
-             const Outcome := union { stuck: noreturn; done: u32; };\n\n\
-             const written := fn(outcome: *Outcome) -> s32 {\n    \
-             return switch outcome { case .done(_) { 1 } case .stuck(_) { 2 } };\n};\n\n\
-             const named := fn(outcome: *Outcome) -> s32 {\n    \
-             return switch outcome { case .done(_) { 1 } case .stuck(reason) { 20 } };\n};\n\n\
-             const wildcard := fn(outcome: *Outcome) -> s32 {\n    \
-             return switch outcome { case .done(_) { 1 } case _ { 200 } };\n};\n\n\
-             const left_out := fn(outcome: *Outcome) -> s32 {\n    \
-             return switch outcome { case .done(_) { 1 } };\n};\n",
-            "    let outcome := outcome_zeroed(1, 8);\n    \
-             if written(outcome) + named(outcome) + wildcard(outcome) != 222 {\n        exit(1);\n    }\n    \
-             exit(left_out(outcome));\n",
-        );
-        let module = program_module(&database_with(source.as_bytes()), &format!("without_value_{mode}"));
-        let run = module_run_with(module, options);
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(run.code, Some(101), "{mode}: {stderr}");
-        assert!(stderr.starts_with("trap: tag at "), "{mode}: {stderr}");
+    for mode in ["debug", "release"] {
+        let calls = [
+            "left_out(outcome_zeroed(1, 8))",
+            "looks_inside(pair_zeroed(1, 8))",
+            "guard_looks_inside(pair_zeroed(1, 8))",
+        ];
+        for last in calls {
+            let source = exiting(
+                "@c_import(.{ symbol = \"calloc\" })\n\
+                 const outcome_zeroed: fn(count: u64, size: u64) -> *mut Outcome;\n\n\
+                 @c_import(.{ symbol = \"calloc\" }) const pair_zeroed: fn(count: u64, size: u64) -> *mut Paired;\n\n\
+                 const Outcome := union { stuck: noreturn; done: u32; };\n\n\
+                 const Paired := union { pair: (u32, noreturn); done: u32; };\n\n\
+                 const written := fn(outcome: *Outcome) -> s32 {\n    \
+                 return switch outcome { case .done(_) { 1 } case .stuck(_) { 2 } };\n};\n\n\
+                 const named := fn(outcome: *Outcome) -> s32 {\n    \
+                 return switch outcome { case .done(_) { 1 } case .stuck(reason) { 20 } };\n};\n\n\
+                 const wildcard := fn(outcome: *Outcome) -> s32 {\n    \
+                 return switch outcome { case .done(_) { 1 } case _ { 200 } };\n};\n\n\
+                 const whole := fn(paired: *Paired) -> s32 {\n    \
+                 return switch paired { case .done(_) { 1 } case .pair(_) { 2000 } };\n};\n\n\
+                 const left_out := fn(outcome: *Outcome) -> s32 {\n    \
+                 return switch outcome { case .done(_) { 1 } };\n};\n\n\
+                 const looks_inside := fn(paired: *Paired) -> s32 {\n    \
+                 return switch paired { case .done(_) { 1 } case .pair((0, _)) { 2 } case .pair(_) { 3 } };\n};\n\n\
+                 const guard_looks_inside := fn(paired: *Paired) -> s32 {\n    \
+                 return switch paired { case _ if let .pair((0, _)) := paired { 2 } case _ { 3 } };\n};\n",
+                &format!(
+                    "    let outcome := outcome_zeroed(1, 8);\n    \
+                     let sum := written(outcome) + named(outcome) + wildcard(outcome) + whole(pair_zeroed(1, 8));\n    \
+                     if sum != 2222 {{\n        exit(1);\n    }}\n    \
+                     exit({last});\n"
+                ),
+            );
+            let called = last.split('(').next().expect("a call names its function");
+            let name = format!("without_value_{mode}_{called}");
+            if mode == "debug" {
+                let run = source_run(&name, source.as_bytes());
+                assert_eq!(run.code, 101, "{last}: {}", run.stderr);
+                let site = switch_site(&source, called);
+                let expected = format!("trap: tag at {}{site}\n", run.path);
+                assert_eq!(run.stderr, expected, "{last}");
+                continue;
+            }
+            // The driver runs no release build yet, and a module lowered alone has no places in its file.
+            let module = program_module(&database_with(source.as_bytes()), &name);
+            let run = module_run_with(module, &CodegenOptions::release());
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.code, Some(101), "{last}: {stderr}");
+            assert!(stderr.starts_with("trap: tag at "), "{last}: {stderr}");
+        }
     }
+}
+
+/// Where the `switch` of the function `name` stands in `source`, as a trap's report ends: `:line:column`.
+fn switch_site(source: &str, name: &str) -> String {
+    let function = source.find(&format!("const {name} := ")).expect("the program declares it");
+    let before = &source[..function + source[function..].find("switch").expect("it holds a `switch`")];
+    let line_start = before.rfind('\n').map_or(0, |line_end| line_end + 1);
+    format!(":{}:{}", before.matches('\n').count() + 1, before.len() - line_start + 1)
 }

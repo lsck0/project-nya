@@ -939,20 +939,7 @@ impl<'checker> BodyChecker<'checker> {
         }
         let mutable = self.view.follows_mut(name);
         let declared = self.view.slot(statement, 1).map(|node| self.type_read(node));
-        let checked = match self.view.slot(statement, 2) {
-            Some(value) => {
-                if mutable && declared.is_none() && self.is_untyped(value) {
-                    self.untyped_mut_check(name, value)
-                } else {
-                    self.expression_check(value, declared)
-                }
-            }
-            None => {
-                let message = format!("`let {text}` takes a value, `let {text} := ...`");
-                self.error(Code::BodyMissing, message, self.view.token_span(name), "no value");
-                self.error_expression()
-            }
-        };
+        let checked = self.let_value_check(statement, name, declared);
         let is_operand =
             self.view.expanded.is_some_and(|expanded| expanded.temporaries.binary_search(&statement).is_ok());
         if is_operand {
@@ -963,6 +950,25 @@ impl<'checker> BodyChecker<'checker> {
         self.seen_at(name).local(self.view.token_span(name), local, local_type, true);
         self.name_bind(name, Binding::Local(local));
         Some(Statement::Let { local, value: checked })
+    }
+
+    /// The value of a `let` that binds `target`, a name or a pattern, of the type `declared` where one is stated.
+    pub(super) fn let_value_check(&mut self, statement: NodeIndex, target: NodeIndex, declared: Option<Type>) -> u32 {
+        let Some(value) = self.view.slot(statement, 2) else {
+            let text = self.view.text(target);
+            let message = format!("`let {text}` takes a value, `let {text} := ...`");
+            self.error(Code::BodyMissing, message, self.view.token_span(target), "no value");
+            return self.error_expression();
+        };
+        if self.view.follows_mut(target) && declared.is_none() {
+            if self.is_untyped(value) && self.view.kind(target) == NodeKind::Identifier {
+                return self.untyped_mut_check(target, value);
+            }
+            if self.is_tuple_with_untyped_part(value) {
+                self.untyped_tuple_error(target);
+            }
+        }
+        self.expression_check(value, declared)
     }
 
     /// The error of a `let mut` from an untyped value that states no type, R-210, its help naming the first type the

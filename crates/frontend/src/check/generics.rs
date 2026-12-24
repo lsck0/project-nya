@@ -266,7 +266,8 @@ pub(super) fn instance_function(db: Db<'_>, instance: Instance) -> Option<Functi
     signature.function().map(|function| function_substitute(db, function, instance.arguments(db)))
 }
 
-/// What a declared type holds, its parameters replaced by its arguments.
+/// What a type holds: a declared one its fields or variants, its parameters replaced by its arguments, and a tuple its
+/// parts, each named by its position, R-213.
 pub(crate) enum Members {
     Fields(Vec<FieldSignature>),
     Variants(Vec<VariantSignature>),
@@ -279,6 +280,14 @@ pub(crate) enum Members {
 pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
     if let Some(variants) = written.union_variants(db) {
         return Members::Variants(variants);
+    }
+    if let TypeKey::Tuple(parts) = *written.key(db) {
+        let part = |(index, field_type): (usize, Type)| FieldSignature {
+            name: name_intern(db, &index.to_string()),
+            field_type,
+            has_default: false,
+        };
+        return Members::Fields(parts.types(db).enumerate().map(part).collect());
     }
     let Some((declaration, arguments)) = written.as_declared(db) else {
         return if written.is_error() { Members::Error } else { Members::None };

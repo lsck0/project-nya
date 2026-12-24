@@ -46,7 +46,8 @@ fn a_cycle_ends_and_an_address_or_padding_never_shows() {
 
 const TYPES: &str = "scope main;\n\nconst Node := struct { value: u32; next: *Node; };\n\n\
                      const Holder := struct { count: u8; slot: *mut u32; };\n\n\
-                     const Outer := struct { count: u32; holder: *Holder; };\n";
+                     const Outer := struct { count: u32; holder: *Holder; };\n\n\
+                     const Paired := struct { pair: (*mut u32, u32); };\n";
 
 #[test]
 fn the_interning_walk_names_the_path_of_a_writing_pointer() {
@@ -61,6 +62,8 @@ fn the_interning_walk_names_the_path_of_a_writing_pointer() {
     let outer = Value::new(vec![pointing(16, &[(8, 1, 0)]), holder(), number()]);
     assert_eq!(writable_path(&database, named("Outer"), &outer).as_deref(), Some(".holder.*.slot"));
     assert_eq!(writable_path(&database, Type::scalar(Scalar::U8), &Value::of_bytes(&[1])), None);
+    let paired = Value::new(vec![pointing(16, &[(0, 1, 0)]), number()]);
+    assert_eq!(writable_path(&database, named("Paired"), &paired).as_deref(), Some(".pair.0"));
 }
 
 #[test]

@@ -8,7 +8,7 @@
 //! 3. `question_open` asks which value stands in the first `Column` that a row tests, and sorts the rows by the value
 //!    they want of it.
 //! 4. `answer_next` takes the values one by one, in the order R-046 names them. For each it gives the rows that take it
-//!    to step 2, with the test of its payload put before the others, and `rows_follow` goes on to step 3.
+//!    to step 2, with the tests of its payload or parts put before the others, and `rows_follow` goes on to step 3.
 //!
 //! The first value found this way is the first in R-046's order. A value no row names is like every other such value,
 //! so only the first of them is followed. Every row taken to step 2 counts against the budget.
@@ -48,7 +48,7 @@ pub(super) struct Missing {
     pub(super) case: String,
 }
 
-/// A place in the scrutinee a pattern may test: the scrutinee itself or a payload.
+/// A place in the scrutinee a pattern may test: the scrutinee itself, a payload or a tuple's part.
 #[derive(Clone, Copy)]
 struct Column {
     written: Type,
@@ -280,6 +280,12 @@ impl BodyChecker<'_> {
         judgement
     }
 
+    /// Whether a pattern matches every value of `written`.
+    pub(super) fn pattern_takes_all(&mut self, pattern: u32, written: Type) -> bool {
+        let arm = Arm { patterns: [pattern, pattern + 1], guards: [0, 0], block: 0 };
+        matches!(self.arms_judge(&[arm], written), Judgement::Judged { missing: None, .. })
+    }
+
     /// Whether no value of the type can be built, R-215.
     fn type_is_empty(&self, written: Type) -> bool {
         type_layout(self.db, written).kind == LayoutKind::Never
@@ -422,7 +428,7 @@ impl BodyChecker<'_> {
         None
     }
 
-    /// The first column once the question's one holds `value`: the payload's, then those after it.
+    /// The first column once the question's one holds `value`: the payload's or the first part's, then those after it.
     fn columns_inside(&self, coverage: &mut Coverage, question: &Question, value: u128) -> u32 {
         let Column { is_behind_pointer, next: after, .. } = coverage.columns[question.column as usize];
         let mut column_push = |written: Type, next: u32| {
@@ -434,6 +440,10 @@ impl BodyChecker<'_> {
                 Some(payload) => column_push(payload, after),
                 None => after,
             },
+            Matched::Tuple(parts) => {
+                // From the last part to the first, so each column knows the one after it.
+                parts.iter().rev().fold(after, |next, &part| column_push(part, next))
+            }
             _ => after,
         }
     }
@@ -461,11 +471,22 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// Replaces a test that passed by that of its payload, in the column `inside`. Gives the row's first test then.
+    /// Replaces a test that passed by those of its payload, in the column `inside`, or of its parts, in the columns
+    /// from `inside` on. Gives the row's first test then.
     fn tests_inside(&self, coverage: &mut Coverage, passed: u32, inside: u32) -> u32 {
         let Test { pattern, next, .. } = coverage.tests[passed as usize];
         match pattern {
             Pattern::Variant { payload: Some(payload), .. } => self.test_push(coverage, payload, inside, next),
+            Pattern::Parts(parts) => {
+                let count = parts[1] - parts[0];
+                let mut first_test = next;
+                for part in (0..count).rev() {
+                    let pattern = self.body.list(parts)[part as usize];
+                    // `columns_inside` pushed the last part's column first.
+                    first_test = self.test_push(coverage, pattern, inside - part, first_test);
+                }
+                first_test
+            }
             _ => next,
         }
     }
@@ -483,9 +504,9 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// The value a test wants of its column.
+    /// The value a test wants of its column, a tuple's one being 0: its parts are what is told apart.
     fn value_wanted(&self, pattern: Pattern, matched: &Matched) -> u128 {
-        let value = self.body.pattern_value(pattern).expect("a test tells values apart");
+        let value = self.body.pattern_value(pattern).unwrap_or(0);
         match matched {
             Matched::Integer(scalar) => integer_ordered(*scalar, value),
             _ => value,
@@ -524,6 +545,13 @@ impl BodyChecker<'_> {
                     self.chosen_write(payload, chosen, missing);
                     missing.both_write(format_args!(")"));
                 }
+            }
+            Matched::Tuple(parts) => {
+                for (index, &part) in parts.iter().enumerate() {
+                    missing.both_write(format_args!("{}", if index == 0 { "(" } else { ", " }));
+                    self.chosen_write(part, chosen, missing);
+                }
+                missing.both_write(format_args!(")"));
             }
             Matched::Boolean => missing.both_write(format_args!("{}", value == 1)),
             Matched::Float | Matched::Unknown | Matched::Opaque => panic!("no pattern tests a value of this type"),

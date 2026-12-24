@@ -194,9 +194,14 @@ nothing the grammar already colours.
 
 Nested patterns of P5: through payloads and pointers in `switch`, `if let` and `let ... else`, in `patterns.rs` and
 `lower/matching.rs`, and the coverage check of R-046 in `coverage.rs`, held to the enumerator of
-`crates/fuzz/src/oracle.rs`. Open and reported as P6: tuple, struct, range and string patterns, and nested patterns in
+`crates/fuzz/src/oracle.rs`. Open and reported as P6: struct, range and string patterns, and nested patterns in
 the compile time interpreter, which its own agent writes. The enumerator has no pointer types, so no generated `switch`
 holds the coverage check to one: add them, an empty payload behind a pointer among them.
+
+Tuples, ahead of P6, in `tuples.rs`: the type and the literal of R-213, `let` patterns, patterns in `switch` and `for`,
+and conversions part by part of R-279. Open and reported as P6: a `let` pattern of a union's one variant; `b1` parts,
+R-239; tuples as constants; part conversions in the compile time interpreter. The `==` of a tuple is induced, R-237, and
+waits for that.
 
 ## Next
 

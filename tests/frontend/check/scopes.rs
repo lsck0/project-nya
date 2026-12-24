@@ -157,11 +157,12 @@ fn chain(links: usize, first: &str, next: impl Fn(String) -> String) -> String {
 
 type LinkForm = (&'static str, &'static str, fn(String) -> String);
 
-/// An alias, a typed constant, and a struct holding the one before by value.
+/// An alias, a typed constant, and a struct holding the one before by value, as a field or as a tuple's part.
 const LINK_FORMS: &[LinkForm] = &[
     ("alias", " := 7", |before| format!(" := {before}")),
     ("typed constant", ": u8 = 7", |before| format!(": u8 = {before}")),
     ("struct", " := struct { value: u8; }", |before| format!(" := struct {{ held: {before}; }}")),
+    ("tuple", " := struct { value: u8; }", |before| format!(" := struct {{ held: (u8, {before}); }}")),
 ];
 
 #[test]
@@ -217,19 +218,36 @@ fn cycles_that_share_steps_are_each_reported_once() {
     }
 }
 
-/// A type holds the bytes of an array's elements and of an optional's payload, R-198, so it cannot be one of them; what
-/// a pointer, a slice or a function type names is no part of it.
+/// A type holds the bytes of an array's elements, of an optional's payload and of a tuple's parts, R-198, so it cannot
+/// be one of them; what a pointer, a slice or a function type names is no part of it.
 #[test]
 fn a_type_that_an_array_or_an_optional_of_it_is_held_in_needs_itself() {
-    for held in ["Loop[2]", "Loop[2][3]", "?Loop", "(Loop)", "(?Loop)[2]", "?(Loop[2])", "(?Outer)"] {
+    for held in [
+        "Loop[2]",
+        "Loop[2][3]",
+        "?Loop",
+        "(Loop)",
+        "(?Loop)[2]",
+        "?(Loop[2])",
+        "(?Outer)",
+        "(Loop, u8)",
+        "(u8, (u8, Outer))",
+    ] {
         for declared in [format!("struct {{ held: {held}; }}"), format!("union {{ held: {held}; none; }}")] {
             let source = format!("scope main;\nconst Loop := {declared};\nconst Outer := struct {{ inner: Loop; }};\n");
             assert_eq!(errors(&source), [("N0041".to_owned(), 2)], "{declared}");
         }
     }
-    for held in
-        ["*Loop", "?*Loop", "(*Loop)[2]", "*(Loop[2])", "Slice(*Loop)", "Slice(*Loop)[2]", "fn(given: Loop) -> Loop"]
-    {
+    for held in [
+        "*Loop",
+        "?*Loop",
+        "(*Loop)[2]",
+        "*(Loop[2])",
+        "Slice(*Loop)",
+        "Slice(*Loop)[2]",
+        "fn(given: Loop) -> Loop",
+        "(*Loop, u8)",
+    ] {
         let source = format!("scope main;\nconst Loop := struct {{ held: {held}; }};\n");
         assert_eq!(errors(&source), [], "{held}");
     }

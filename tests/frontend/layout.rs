@@ -1020,6 +1020,24 @@ fn a_declared_type_lies_as_its_fields_do() {
     assert_eq!((byte.size, byte.align, &byte.kind), (1, 1, &LayoutKind::Scalar(Scalar::U8)));
 }
 
+/// A tuple's parts lie as a struct's fields of the same types do, R-330.
+#[test]
+fn a_tuple_lies_as_a_struct_of_its_parts_does() {
+    let database = database_of(CORE_LAYOUTS);
+    let named = |name: &str| Type::named(&database, declared(&database, name));
+    let byte = Type::scalar(Scalar::U8);
+    let layout_of = |parts: &[Type]| database.type_layout(Type::tuple(&database, parts));
+    let mixed = layout_of(&[byte, named("Inner"), byte, Type::scalar(Scalar::U64)]);
+    assert_eq!((mixed.size, mixed.align), (24, 8));
+    assert_eq!(mixed.kind, LayoutKind::Struct { offsets: vec![0, 4, 12, 16] });
+    let nested = layout_of(&[byte, Type::tuple(&database, &[byte, Type::scalar(Scalar::U16)])]);
+    assert_eq!((nested.size, nested.align), (6, 2));
+    assert_eq!(nested.kind, LayoutKind::Struct { offsets: vec![0, 2] });
+    let without_bytes = layout_of(&[named("Empty"), named("Empty")]);
+    assert_eq!((without_bytes.size, without_bytes.align), (0, 1));
+    assert_eq!(layout_of(&[byte, named("Never")]).kind, LayoutKind::Never);
+}
+
 #[test]
 fn a_type_holding_itself_by_value_has_no_layout_wherever_the_cycle_is_entered() {
     let source = "scope main;\n\nconst A := struct { b: B; };\nconst B := struct { a: A; };\n\

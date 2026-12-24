@@ -801,13 +801,15 @@ fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> 
         }
         match *key {
             TypeKey::Pointer { pointee, .. } => stack.push(pointee),
-            TypeKey::Named(_) | TypeKey::Union(_) if walked.insert(written.index()) => match members_of(db, written) {
-                Members::Fields(fields) => stack.extend(fields.iter().map(|field| field.field_type)),
-                Members::Variants(variants) => {
-                    stack.extend(variants.iter().filter_map(|variant| variant.payload));
+            TypeKey::Named(_) | TypeKey::Tuple(_) | TypeKey::Union(_) if walked.insert(written.index()) => {
+                match members_of(db, written) {
+                    Members::Fields(fields) => stack.extend(fields.iter().map(|field| field.field_type)),
+                    Members::Variants(variants) => {
+                        stack.extend(variants.iter().filter_map(|variant| variant.payload));
+                    }
+                    Members::Error | Members::None => {}
                 }
-                Members::Error | Members::None => {}
-            },
+            }
             _ => {}
         }
     }
@@ -869,7 +871,7 @@ pub fn writable_path(db: Db<'_>, written: Type, value: &Value) -> Option<String>
                     stack.push((*pointee, pointer.object, pointer.target, path));
                 }
             }
-            TypeKey::Named(_) | TypeKey::Union(_) => {
+            TypeKey::Named(_) | TypeKey::Tuple(_) | TypeKey::Union(_) => {
                 let layout = type_layout(db, written);
                 match (members_of(db, written), &layout.kind) {
                     (Members::Fields(fields), LayoutKind::Struct { offsets }) => {

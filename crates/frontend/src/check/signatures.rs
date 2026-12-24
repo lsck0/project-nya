@@ -457,8 +457,30 @@ impl SignatureReader<'_> {
                 Type::function(self.db, &function.parameters, function.result)
             }
             NodeKind::Union => self.union_read(node),
+            NodeKind::Tuple => self.tuple_read(node),
             _ => harness::not_supported("P1a"),
         }
+    }
+
+    /// `(A, B)`, R-213; the names of a returned tuple's parts serve its function's clauses, R-319.
+    fn tuple_read(&mut self, node: NodeIndex) -> Type {
+        let nodes = self.view.children(node);
+        if nodes.len() < 2 {
+            let (message, help) = match nodes.as_slice() {
+                [] => ("`()` is no type", "the empty product is `void`"),
+                _ => ("a tuple has two parts or more", "write the part's own type"),
+            };
+            let error = Diagnostic::error(Code::KindWrong, message)
+                .with_primary(self.view.span(node), "no type")
+                .with_help(help);
+            self.diagnostics.push(error);
+            return Type::ERROR;
+        }
+        if nodes.iter().any(|&part| self.view.kind(part) == NodeKind::Named) {
+            harness::not_supported("P7");
+        }
+        let parts: Vec<Type> = nodes.into_iter().map(|part| self.type_read(part)).collect();
+        if parts.contains(&Type::ERROR) { Type::ERROR } else { Type::tuple(self.db, &parts) }
     }
 
     /// The type the last name of a path finds, `whole` the span of the path.
@@ -1715,6 +1737,7 @@ impl SignatureReader<'_> {
             TypeKey::Scalar(_)
             | TypeKey::Lanes(_)
             | TypeKey::Function { .. }
+            | TypeKey::Tuple(_)
             | TypeKey::Storage { .. }
             | TypeKey::Union(_)
             | TypeKey::Parameter(_)

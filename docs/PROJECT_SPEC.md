@@ -157,6 +157,7 @@ crates/
     check/early_return.rs   the early return of `!` and `?`, and the success a function's end returns
     check/integers.rs       literals, integer types, conversions and operator chains
     check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
+    check/tuples.rs         tuples, R-213: the literal, `let` patterns and conversions part by part, R-279
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
     check/vectors.rs        vectors and matrices: their literals, lanes, swizzles and operators, R-045
     check/generics.rs       compile time parameters, the instances of generics and what `requires` asks
@@ -8977,3 +8978,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   _))` of a `(u32, noreturn)`, traps `tag` where it would read. The gate test
   `r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition` changes with it: its two
   programs without the arm, behind `meta.cast` and behind `@c_import`, check without an error.
+- 2026-12-23, tuples in the checker and the lowering, decided by the agent under the principles of R-213, R-279 and
+  R-210. Tuples came ahead of their phase, P6, because `std` uses them everywhere; P6 still closes their requirements. A
+  tuple is a product whose fields are named by their position, so its layout, its `.0`, its zero, its default and its
+  bytes are a struct's, and its literal is the struct's row. `let mut` over a tuple with an untyped part states its
+  type, as over an untyped value, and R-210 names it. A `let` whose pattern refuses a value is an error whose help is
+  `let ... else`.

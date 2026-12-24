@@ -5,7 +5,7 @@
 //!    match, so those are lowered as a `switch` of their own behind it. Each pattern of an arm becomes a `Clause`: the
 //!    tests it still needs and the names it binds.
 //! 2. `matching_clause_branch` finds the first clause whose tests all hold.
-//!    1. `clause_flatten` turns the pattern of a pointer into the test of what it points to.
+//!    1. `clause_flatten` turns the pattern of a tuple or a pointer into tests of what is inside.
 //!    2. `clauses_group_by_value` takes the clauses that test the same part as the first, by the constant they want.
 //!    3. `groups_branch_by_value` writes one IR `switch` over that part and goes on with step 2 in each group.
 //!    4. The clauses after them follow once, where no group matched.
@@ -332,9 +332,9 @@ impl Lowerer<'_, '_> {
         self.builder.switch(tested.value, (none_matched, &[]), &cases);
     }
 
-    /// Leaves a clause with only the tests that tell values apart: a pointer's pattern becomes that of what it points to,
-    /// and a name goes to the names. `false` when it reads a value of a type that has none, R-215: the program builds
-    /// none, and memory from C has no bytes for it.
+    /// Leaves a clause with only the tests that tell values apart: a tuple's pattern becomes those of its parts and a
+    /// pointer's that of what it points to, each in its place, and a name goes to the names. `false` when it reads a
+    /// value of a type that has none, R-215: the program builds none, and memory from C has no bytes for it.
     fn clause_flatten(&mut self, subjects: &mut Subjects, clause: &mut Clause) -> bool {
         let input = self.input;
         let mut waiting = std::mem::take(&mut clause.tests);
@@ -348,6 +348,16 @@ impl Lowerer<'_, '_> {
             match pattern {
                 Pattern::Any => {}
                 name @ (Pattern::Bind(_) | Pattern::Point(_)) => clause.names.push(BoundName { subject, name }),
+                Pattern::Parts(patterns) => {
+                    let patterns = input.body.list(patterns);
+                    for (index, &pattern) in patterns.iter().enumerate().rev() {
+                        if input.body.patterns[pattern as usize] != Pattern::Any {
+                            let subject =
+                                self.part_subject(subjects, Part { whole: subject, index: index as u32 }, pattern);
+                            waiting.push(PatternTest { subject, pattern });
+                        }
+                    }
+                }
                 Pattern::Pointee(pattern) => {
                     let subject = self.pointee_subject(subjects, subject, pattern);
                     waiting.push(PatternTest { subject, pattern });
@@ -360,7 +370,12 @@ impl Lowerer<'_, '_> {
 
     /// Whether a pattern reads bytes of the value it matches: `_` does not, nor a name that points to the value.
     fn pattern_reads(&self, pattern: Pattern) -> bool {
-        !matches!(pattern, Pattern::Any | Pattern::Point(_))
+        let body = &self.input.body;
+        match pattern {
+            Pattern::Any | Pattern::Point(_) => false,
+            Pattern::Parts(parts) => body.list(parts).iter().any(|&part| body.patterns[part as usize] != Pattern::Any),
+            _ => true,
+        }
     }
 
     /// Takes the test of `tested` from a clause it holds of: the test of a variant's payload stands in its place.
@@ -447,6 +462,7 @@ impl Lowerer<'_, '_> {
                         slots.insert(local, self.builder.local(ir_type(shape)));
                     }
                 }
+                Pattern::Parts(patterns) => waiting.extend(input.body.list(patterns)),
                 Pattern::Pointee(pattern) | Pattern::Variant { payload: Some(pattern), .. } => waiting.push(pattern),
                 Pattern::Any | Pattern::Integer(_) | Pattern::Boolean(_) | Pattern::Variant { payload: None, .. } => {}
             }

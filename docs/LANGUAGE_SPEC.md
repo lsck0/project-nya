@@ -1766,8 +1766,9 @@ const main: fn() -> Result(void, error.Error);
       and a parameter is a read-only local, as `let`; a parameter is bound in its function body's own block, so a `let`
       or pattern binding at the body's top level that names a parameter binds one name twice in one block; it is never
       reassigned; `let mut name := value;` may be reassigned, R-047, and one initialized from an untyped value in
-      R-261's sense, a literal, a folded literal expression such as `2 + 3`, a negated literal or an untyped constant,
-      states its type, `let mut frames: u64 = 0;`, R-261, so a counter never becomes an `s32` by default. A bare `true`
+      R-261's sense, a literal, a folded literal expression such as `2 + 3`, a negated literal, an untyped constant or
+      a tuple with one of them as a part, states its type, `let mut frames: u64 = 0;`, R-261, so a counter never becomes
+      an `s32` by default. A bare `true`
       or `false` is the exception and gives a `b8`, `let mut added := false;`, its type written only for a `b1`. A file
       scope holds only `const`: there is no file level `let`, R-200, and a function sees its parameters, its locals,
       constants

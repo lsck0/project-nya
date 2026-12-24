@@ -230,6 +230,7 @@ impl Lowerer<'_, '_> {
             Conversion::Same => value,
             Conversion::Pointee(pointee) => self.pointee_read(value, pointee),
             Conversion::Widen(scalar) => self.widen(value, scalar),
+            Conversion::Parts(to) => self.parts_convert(shape, value, to),
         })
     }
 
@@ -261,6 +262,7 @@ impl Lowerer<'_, '_> {
             Conversion::Same => self.input.shapes[expression as usize],
             Conversion::Pointee(pointee) => pointee,
             Conversion::Widen(scalar) => Shape::Scalar(scalar),
+            Conversion::Parts(to) => Shape::Aggregate(to),
         }
     }
 
