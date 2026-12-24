@@ -87,6 +87,30 @@ fn a_float_operation_rounds_once_and_gives_the_one_nan() {
     assert_eq!(compared(Operation::CompareGreaterEqual, f64::NAN, 0.0), Ok(0));
 }
 
+/// The exact result's low bits, whichever the sign, and never a trap, R-116.
+#[test]
+fn a_wrapping_operation_and_bit_not_keep_the_low_bits_at_every_edge() {
+    let bench = Bench::new();
+    for scalar in Scalar::INTEGERS.iter().copied() {
+        let mask = u128::MAX >> (128 - scalar.bits());
+        let top = 1 << (scalar.bits() - 1);
+        let edges = [0, 1, 2, top - 1, top, top + 1, mask - 1, mask];
+        for left in edges {
+            assert_eq!(bench.run(Operation::BitNot, scalar, scalar, &[left]), Ok(mask - left), "~{left} in {scalar}");
+            for right in edges {
+                for (operation, exact) in [
+                    (Operation::AddWrap, left.wrapping_add(right)),
+                    (Operation::SubtractWrap, left.wrapping_sub(right)),
+                    (Operation::MultiplyWrap, left.wrapping_mul(right)),
+                ] {
+                    let found = bench.run(operation, scalar, scalar, &[left, right]);
+                    assert_eq!(found, Ok(exact & mask), "{scalar}.{} of {left} and {right}", operation.name());
+                }
+            }
+        }
+    }
+}
+
 /// A float near the edges the multiply-add meets: any bits, a small one, or one whose exponent is close to 1's.
 fn bits_random(random: &mut Random, scalar: Scalar) -> u128 {
     let (stored, bias) = if scalar == Scalar::F32 { (23, 127) } else { (52, 1023) };

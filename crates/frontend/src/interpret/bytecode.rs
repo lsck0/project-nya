@@ -50,6 +50,12 @@ pub enum Opcode {
     /// width, R-116. The bits shifted out are discarded, and a signed `b` keeps its sign to the right.
     ShiftLeft,
     ShiftRight,
+    /// `a = b operation c`, the low bits of the exact result, R-116.
+    AddWrap,
+    SubtractWrap,
+    MultiplyWrap,
+    /// `a = b` with every bit flipped.
+    BitNot,
     /// `a = b` times `c` plus `a`, rounded once.
     MultiplyAdd,
     /// `a = b` with its sign flipped.
@@ -217,9 +223,13 @@ pub(super) fn opcode_of(operation: Operation) -> Opcode {
         Operation::Multiply | Operation::FloatMultiply => Opcode::Multiply,
         Operation::Divide | Operation::FloatDivide => Opcode::Divide,
         Operation::Remainder => Opcode::Remainder,
+        Operation::AddWrap => Opcode::AddWrap,
+        Operation::SubtractWrap => Opcode::SubtractWrap,
+        Operation::MultiplyWrap => Opcode::MultiplyWrap,
         Operation::BitAnd => Opcode::BitAnd,
         Operation::BitOr => Opcode::BitOr,
         Operation::BitXor => Opcode::BitXor,
+        Operation::BitNot => Opcode::BitNot,
         Operation::Equal => Opcode::Equal,
         Operation::NotEqual => Opcode::NotEqual,
         Operation::CompareLess => Opcode::Less,

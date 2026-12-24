@@ -20,7 +20,7 @@ fn signed(scalar: Scalar, bits: u128) -> i128 {
 
 /// A scalar operation, a call of its own: inlined it would take registers from every other instruction of the loop,
 /// which runs the operations of two integers itself through `integer_operate`. `first` is what a `MultiplyAdd` adds,
-/// and a conversion or a negation has `left` alone.
+/// and a conversion, a negation or a `BitNot` has `left` alone.
 #[inline(never)]
 pub(super) fn operate(
     opcode: Opcode,
@@ -34,6 +34,11 @@ pub(super) fn operate(
         Opcode::ConvertRound => convert_float(scalar, target, left, f64::round_ties_even),
         Opcode::ConvertTruncate => convert_float(scalar, target, left, f64::trunc),
         Opcode::ConvertSaturate => Ok(convert_saturate(scalar, target, left)),
+        // Two's complement: the low bits of a sum, a difference and a product are the same for both signs.
+        Opcode::AddWrap => Ok(left.wrapping_add(right) & mask(scalar)),
+        Opcode::SubtractWrap => Ok(left.wrapping_sub(right) & mask(scalar)),
+        Opcode::MultiplyWrap => Ok(left.wrapping_mul(right) & mask(scalar)),
+        Opcode::BitNot => Ok(!left & mask(scalar)),
         _ => match scalar {
             Scalar::F32 => Ok(float_operate(opcode, &SINGLE, [first, left, right])),
             Scalar::F64 => Ok(float_operate(opcode, &DOUBLE, [first, left, right])),

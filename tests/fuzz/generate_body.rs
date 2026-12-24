@@ -58,6 +58,7 @@ fn programs_repeat_from_their_seed_and_end_in_every_way() {
         Opcode::Present,
         Opcode::Lanes,
         Opcode::LaneIndex,
+        Opcode::BitNot,
         Opcode::Negate,
         Opcode::MultiplyAdd,
         Opcode::ConvertRound,
@@ -66,5 +67,5 @@ fn programs_repeat_from_their_seed_and_end_in_every_way() {
     ] {
         assert!(!opcodes.contains(&format!("{left:?}")), "{left:?} is generated now");
     }
-    assert_eq!(opcodes.len(), 32, "{opcodes:?}");
+    assert_eq!(opcodes.len(), 35, "{opcodes:?}");
 }

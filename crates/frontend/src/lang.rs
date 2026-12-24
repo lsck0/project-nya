@@ -538,9 +538,13 @@ pub enum Operation {
     Multiply,
     Divide,
     Remainder,
+    AddWrap,
+    SubtractWrap,
+    MultiplyWrap,
     BitAnd,
     BitOr,
     BitXor,
+    BitNot,
     Equal,
     NotEqual,
     CompareLess,
@@ -569,9 +573,13 @@ impl Operation {
         Self::Multiply,
         Self::Divide,
         Self::Remainder,
+        Self::AddWrap,
+        Self::SubtractWrap,
+        Self::MultiplyWrap,
         Self::BitAnd,
         Self::BitOr,
         Self::BitXor,
+        Self::BitNot,
         Self::Equal,
         Self::NotEqual,
         Self::CompareLess,
@@ -601,9 +609,13 @@ impl Operation {
             Self::Multiply => "multiply",
             Self::Divide => "divide",
             Self::Remainder => "remainder",
+            Self::AddWrap => "add_wrap",
+            Self::SubtractWrap => "subtract_wrap",
+            Self::MultiplyWrap => "multiply_wrap",
             Self::BitAnd => "bit_and",
             Self::BitOr => "bit_or",
             Self::BitXor => "bit_xor",
+            Self::BitNot => "bit_not",
             Self::Equal => "equal",
             Self::NotEqual => "not_equal",
             Self::CompareLess => "compare_less",
@@ -655,7 +667,7 @@ impl Operation {
     /// The operands of the operation, each of its operand scalar but a shift's count.
     pub fn operand_count(self) -> usize {
         match self {
-            Self::FloatNegate => 1,
+            Self::BitNot | Self::FloatNegate => 1,
             Self::FloatMultiplyAdd => 3,
             operation if operation.is_conversion() => 1,
             _ => 2,
@@ -742,18 +754,14 @@ const FAMILIES: &[(&str, &str)] = &[
     ("gpu.", "P10"),
 ];
 
-/// The scalar opcodes week 4's intrinsics do not reach yet and the phase each lands: the wrapping and checked rows
-/// behind R-116 and R-032, and `bit_not` behind `~`.
+/// The scalar opcodes no intrinsic reaches yet and the phase each lands: the wrapping division of shaders, R-095, the
+/// checked rows behind R-032 and the reductions.
 const OPCODES_LATER: &[(&str, &str)] = &[
-    ("add_wrap", "P2"),
-    ("subtract_wrap", "P2"),
-    ("multiply_wrap", "P2"),
     ("divide_wrap", "P10"),
     ("remainder_wrap", "P10"),
     ("add_overflow", "P3"),
     ("subtract_overflow", "P3"),
     ("multiply_overflow", "P3"),
-    ("bit_not", "P2"),
     ("reduce_and", "P3"),
     ("reduce_or", "P3"),
 ];
@@ -1053,7 +1061,12 @@ mod tests {
         assert_eq!(intrinsic_parse("f32.add"), Err(IntrinsicProblem::Unknown), "a float's row is `float_add`");
         assert_eq!(intrinsic_parse("u32.float_add"), Err(IntrinsicProblem::Unknown), "no integer takes it");
         assert_eq!(intrinsic_parse("f64.remainder"), Err(IntrinsicProblem::Unknown), "floats have no `%`, R-116");
+        assert_eq!(intrinsic_parse("b8.bit_not"), Err(IntrinsicProblem::Unknown), "a boolean's `not` is no row, R-101");
+        assert_eq!(intrinsic_parse("f32.add_wrap"), Err(IntrinsicProblem::Unknown), "a float never wraps");
+        assert_eq!(intrinsic_parse("u32.divide_wrap"), Err(IntrinsicProblem::Later("P10")));
         let signature = |name: &str| intrinsic_parse(name).map(Intrinsic::signature);
+        assert_eq!(signature("u32.bit_not"), Ok((vec![Scalar::U32], Scalar::U32)));
+        assert_eq!(signature("s64.multiply_wrap"), Ok((vec![Scalar::S64; 2], Scalar::S64)));
         assert_eq!(signature("f32.float_add"), Ok((vec![Scalar::F32; 2], Scalar::F32)));
         assert_eq!(signature("f64.float_negate"), Ok((vec![Scalar::F64], Scalar::F64)));
         assert_eq!(signature("f64.float_multiply_add"), Ok((vec![Scalar::F64; 3], Scalar::F64)));

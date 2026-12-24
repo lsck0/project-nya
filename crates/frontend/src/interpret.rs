@@ -729,6 +729,10 @@ impl<'run> Interpreter<'run> {
                 | Opcode::GreaterOrEqual
                 | Opcode::ShiftLeft
                 | Opcode::ShiftRight
+                | Opcode::AddWrap
+                | Opcode::SubtractWrap
+                | Opcode::MultiplyWrap
+                | Opcode::BitNot
                 | Opcode::MultiplyAdd
                 | Opcode::Negate
                 | Opcode::Convert

@@ -537,8 +537,8 @@ struct OpenTarget {
     value: Option<Kind>,
 }
 
-const ARITHMETIC: &[Operation] = Operation::ALL.split_at(8).0;
-const COMPARES: &[Operation] = Operation::ALL.split_at(8).1.split_at(6).0;
+const ARITHMETIC: &[Operation] = Operation::ALL.split_at(11).0;
+const COMPARES: &[Operation] = Operation::ALL.split_at(12).1.split_at(6).0;
 const _: () = assert!(matches!(ARITHMETIC, [Operation::Add, .., Operation::BitXor]));
 const _: () = assert!(matches!(COMPARES, [Operation::Equal, .., Operation::CompareGreaterEqual]));
 
@@ -1173,6 +1173,9 @@ fn operate(operation: Operation, scalar: Scalar, [left, right]: [u128; 2]) -> Re
                 Operation::Divide | Operation::Remainder if right == 0 => Err(TrapKind::Division),
                 Operation::Divide => number(left.checked_div(right)),
                 Operation::Remainder => number(left.checked_rem(right)),
+                Operation::AddWrap => number(Some(left.wrapping_add(right))),
+                Operation::SubtractWrap => number(Some(left.wrapping_sub(right))),
+                Operation::MultiplyWrap => number(Some(left.wrapping_mul(right))),
                 Operation::BitAnd => number(Some(left & right)),
                 Operation::BitOr => number(Some(left | right)),
                 Operation::BitXor => number(Some(left ^ right)),
