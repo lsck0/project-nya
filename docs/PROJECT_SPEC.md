@@ -125,6 +125,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/ci.rs                 the gate, Development: `cargo xtask ci fast` before every commit, `cargo xtask ci full` at a
                             finished feature and each gate
   src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
+  src/compiler_cache.rs     the devenv's `compiler-cache`, which every worktree shares and devenv.nix compiles
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side, kept under target/ by hash
   src/archives.rs           the shipped C archives from vendor/<name>/SOURCE, built, hashed and compared, R-404
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
@@ -1307,12 +1308,13 @@ it inherits but the devenv's own and its own re-entry's `NYA_FENCED` and `NYA_CI
 which cuts each seed budget to one seed, and `NYA_BLESS` among them; every `CARGO_*` variable but `CARGO_HOME`,
 `CARGO_INSTALL_ROOT` and `CARGO_TARGET_DIR`; every flag, wrapper and test setting that rustc, rustdoc, clippy, libtest,
 divan, gungraun, valgrind, the sanitizers and `rg` read from a variable; those that point git at another repository or
-index; `SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xtask sets for it. It then resolves the
-change's parent commit before a step can write a tracked file, the `xtask` alias passing `--locked` so that building the
-command writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change. `cargo xtask ci fast`
-runs, in this order: `cargo fmt --check`; the line budgets through `cargo xtask lines`; the budgets the change loosens,
-`cargo xtask budgets`: an `instructions`, `instructions_per_byte`, `lines`, `gate_ms`, `budget_ms`, `target_ms` or
-`survivors` of `benches/budgets.toml` raised or dropped, a measured count reset to 0 or a `one_mutation_pass_rate` or
+index; `SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xtask sets for it. The one wrapper its
+builds run through is the devenv's compiler cache, COMPILER_SPEC, Dependencies, which it sets itself. It then resolves
+the change's parent commit before a step can write a tracked file, the `xtask` alias passing `--locked` so that building
+the command writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change. `cargo xtask ci
+fast` runs, in this order: `cargo fmt --check`; the line budgets through `cargo xtask lines`; the budgets the change
+loosens, `cargo xtask budgets`: an `instructions`, `instructions_per_byte`, `lines`, `gate_ms`, `budget_ms`, `target_ms`
+or `survivors` of `benches/budgets.toml` raised or dropped, a measured count reset to 0 or a `one_mutation_pass_rate` or
 `speedup_8` lowered or dropped fails unless a dated Decisions entry the change adds, or a line it adds to one, names its
 row, `stage.lex`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds
 under `crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in
@@ -9729,3 +9731,23 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
     SDL 15,736. Of raylib's 9,088 symbols the second keeps 11.
   Rejected: archives of the host's target alone with the others fetched when asked for (a build for another target would
   need the network), and shared libraries beside the executable (R-011).
+- 2026-12-24, one compiler cache for every worktree of a machine, decided by the designer: "How about you locally set
+  up a SC cache such that all of the work trees share the compiler, and not the compiler, the compiler cache."
+  COMPILER_SPEC, Dependencies. Reverses "no compiler cache" of `.cargo/config.toml`, whose reason was a cache that ran
+  in the homelab, so that every compile queued for one server over the network. This one is sccache 0.21.0 of the
+  devenv on the local disk, with a configuration of its own, never the user's. sccache's client-side mode keeps the
+  compiles in the build that asks, inside its `fence`; the server only reads and writes the cache, in a unit of its
+  own with 2 GB. The wrapper, `xtask/src/compiler_cache.rs`, starts it, hands only the Rust dependencies to sccache,
+  and runs the compiler as it is where the server or sccache itself fails: sccache reaches the server only through the
+  wrapper, which ends a conversation that stalls and leaves sccache no reason to start a server inside the `fence`.
+  rustc's text is held until it ends, so that it is never printed twice; a crate the cache lacks therefore starts
+  those that wait for it a little later. The project's own crates stay out, whichever workspace of the checkout builds
+  them: in development they are incremental, and in release their debug information names their checkout. Measured in
+  instructions, in a second worktree: `nya` and every test target built clean 22% cheaper, 3,469 G against 4,445 G
+  with 232 of 236 compiles found, and release `nya` 13%, 954 G against 1,096 G with 69 of 69; the first build, which
+  fills the cache, costs 7% and 5% more. Times are left out, since the machine was loaded. The rest is the project's
+  own crates, their linking and the C and C++ of the build scripts. Rejected: caching that C and C++, since the
+  devenv's clang takes flags from `NIX_CFLAGS_COMPILE`, which is no part of sccache's key, so that one object was
+  found for two include paths; the machine's own server and store, another version of sccache with a configuration the
+  project does not know; sccache's own start of its server, which lives in the `fence` of the first build, dies with
+  it and counts there as a running job; and caching the incremental crates, whose every edit would fill the store.

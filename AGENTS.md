@@ -188,7 +188,8 @@ system config, and take no tool from the machine or the dotfiles: no rustup, no 
 version is a change to `devenv.nix` and COMPILER_SPEC, Dependencies. The devenv's LLVM, clang and lld 23.1.7 carry every
 component also as a static archive; the build reads `llvm-config` from `LLVM_SYS_231_PREFIX`, which the devenv exports,
 never from `PATH`, and stops with a clear error on any other version. Build output goes to `target/` and `out/`, the
-devenv's state to `.devenv/`; delete what a task made when it ends.
+devenv's state to `.devenv/`; delete what a task made when it ends. Every worktree shares one compiler cache on the
+local disk, for Rust dependencies: `devenv shell -- compiler-cache --show-stats` prints its hits.
 
 ## Gotchas
 

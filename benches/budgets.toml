@@ -8,6 +8,8 @@ memory_gb = 64
 tree_sitter = "0.26.9"
 cargo_fuzz = "0.13.2"
 cargo_mutants = "27.1.0"
+# Another version: check HANDSHAKE_REQUEST and HANDSHAKE_ANSWER of xtask/src/compiler_cache.rs, this one's protocol.
+sccache = "0.21.0"
 valgrind = "3.25.1"
 llvm = "23.1.7"
 neovim = "0.13.0"

@@ -2,7 +2,8 @@
 linker = "clang"
 rustflags = ["-Clink-arg=-fuse-ld=mold"]
 
-# No compiler cache: a wrapper of the user's own cargo config queues every crate of every worktree behind one server.
+# No compiler cache but the devenv's, whose `RUSTC_WRAPPER` comes before this: a wrapper of the user's own cargo config
+# may send every crate to a server elsewhere.
 [build]
 rustc-wrapper = ""
 

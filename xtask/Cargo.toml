@@ -3,6 +3,16 @@ name = "xtask"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "xtask"
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+# Compiled by devenv.nix for use; a target here for clippy and its tests.
+[[bin]]
+name = "compiler_cache"
+path = "src/compiler_cache.rs"
 
 [dependencies]
 gungraun-runner.workspace = true

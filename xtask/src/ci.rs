@@ -51,6 +51,10 @@ const FENCED_VARIABLE: &str = "NYA_FENCED";
 const DEVENV_ENTERED_VARIABLE: &str = "NYA_CI_DEVENV";
 /// The libraries of the cargo that started xtask, which another toolchain's rustc must not load.
 const LIBRARY_PATH_VARIABLE: &str = "LD_LIBRARY_PATH";
+/// The devenv's compiler cache, `compiler_cache.rs`, and the variable cargo reads a wrapper from, which the gate sets
+/// itself: an inherited wrapper may silence a lint or send the build elsewhere.
+const COMPILER_CACHE_VARIABLE: &str = "NYA_COMPILER_CACHE";
+const WRAPPER_VARIABLE: &str = "RUSTC_WRAPPER";
 
 /// The variables that change what a step tests, builds or records, by the start of their names, which the gate clears
 /// when it inherits them: `NYA_SEED` cuts a seed budget to one seed and `NYA_BLESS` rewrites what a test compares with,
@@ -84,6 +88,7 @@ const VARIABLES_KEPT: &[&str] = &[
     "NYA_FUZZ_TOOLCHAIN",
     "NYA_ARCHIVE_CLANG",
     "NYA_ARCHIVE_HEADERS",
+    COMPILER_CACHE_VARIABLE,
     "NYA_C_LIBRARY_HEADERS",
     "NYA_PRLIMIT",
     "NYA_SDL3",
@@ -153,6 +158,7 @@ const TOOL_PROBES: &[ToolProbe] = &[
         command: &["cargo", "mutants", "--version"],
         before: "cargo-mutants ",
     },
+    ToolProbe { name: "sccache", prefix: None, command: &["compiler-cache", "--version"], before: "sccache " },
     ToolProbe { name: "valgrind", prefix: None, command: &["valgrind", "--version"], before: "valgrind-" },
     // The build reads llvm-config from the devenv's prefix, never from PATH, COMPILER_SPEC, Dependencies.
     ToolProbe {
@@ -215,6 +221,9 @@ pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     let xtask = xtask_path()?;
     let root = checkout_root()?;
     let mut ci = Ci::new(root, "cargo".into(), xtask, mode, None, variables_inherited());
+    if let Ok(cache) = std::env::var(COMPILER_CACHE_VARIABLE) {
+        ci.environment_set(WRAPPER_VARIABLE, &cache);
+    }
     Ok(if ci.run() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
@@ -1648,6 +1657,7 @@ mod tests {
             "CARGO_TARGET_DIR",
             "GIT_AUTHOR_NAME",
             "NYA_CI_DEVENV",
+            "NYA_COMPILER_CACHE",
             "NYA_C_LIBRARY_HEADERS",
             "NYA_FENCED",
             "NYA_FUZZ_TOOLCHAIN",

@@ -1,6 +1,7 @@
 # The development machine of project-nya: every tool at the exact version COMPILER_SPEC, Dependencies, pins.
 { pkgs, lib, inputs, ... }:
 let
+  rustVersion = "1.100.1";
   rustBin = (pkgs.extend inputs.rust-overlay.overlays.default).rust-bin;
 
   # The fuzzing nightly of COMPILER_SPEC, reached only through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`.
@@ -67,6 +68,26 @@ let
     cargoHash = "sha256-3egxdusYHQs8PadxGZ44+VWtlTcGBrcqlWMUyUzpWnY=";
   });
 
+  # The compiler cache of every worktree, xtask/src/compiler_cache.rs over the pinned sccache. Its configuration names
+  # the disk alone, so the user's own, which may name a server elsewhere, is never read. It is not called `sccache`: the
+  # `cc` crate would send C and C++ through a wrapper of that name, whose flags from Nix are no part of sccache's key.
+  compilerCacheConfiguration = (pkgs.formats.toml { }).generate "sccache.toml" {
+    client_side_mode = true;
+    cache.disk.size = 10 * 1024 * 1024 * 1024;
+  };
+  compilerCache =
+    pkgs.runCommandCC "compiler-cache"
+      {
+        nativeBuildInputs = [ rustBin.stable.${rustVersion}.minimal ];
+        NYA_SCCACHE = lib.getExe pkgs.sccache;
+        NYA_SCCACHE_CONFIGURATION = compilerCacheConfiguration;
+        NYA_SCCACHE_NAME = "sccache-${pkgs.sccache.version}";
+      }
+      ''
+        mkdir -p $out/bin
+        rustc --edition 2024 -O -o $out/bin/compiler-cache ${./xtask/src/compiler_cache.rs}
+      '';
+
   valgrind = pkgs.valgrind.overrideAttrs (finalAttrs: previousAttrs: {
     version = "3.25.1";
     src = pkgs.fetchurl {
@@ -81,7 +102,7 @@ in
   languages.rust = {
     enable = true;
     channel = "stable";
-    version = "1.100.1";
+    version = rustVersion;
     components = [ "rustc" "cargo" "clippy" "rustfmt" "rust-src" "rust-std" "llvm-tools-preview" ];
     # .cargo/config.toml names the linker: clang 23.1.7 below driving mold. devenv's own clang linker and
     # the C language it enables would put a second clang, gdb and an unpinned valgrind first on PATH.
@@ -101,6 +122,7 @@ in
     pkgs.neovim-unwrapped
     pkgs.cargo-fuzz
     pkgs.cargo-mutants
+    compilerCache
     valgrind
     # The readers of every SPIR-V module the shader back end writes, R-094, and what runs one without a window, R-406:
     # SDL's GPU API over Mesa's software Vulkan device, watched by Vulkan's validation layer.
@@ -113,6 +135,9 @@ in
 
   env = {
     LLVM_SYS_231_PREFIX = "${llvmPrefix}";
+    # Cargo's by hand, and the gate's, which clears the first and sets it again from the second.
+    RUSTC_WRAPPER = "${compilerCache}/bin/compiler-cache";
+    NYA_COMPILER_CACHE = "${compilerCache}/bin/compiler-cache";
     # The C library headers `nya bind` reads for x86_64-linux until P8 ships every target's, PROJECT_SPEC, temporaries.
     # temporary(devenv_c_headers): until P8
     NYA_C_LIBRARY_HEADERS = "${lib.getDev pkgs.glibc}/include";
