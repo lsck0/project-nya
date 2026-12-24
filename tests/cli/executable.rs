@@ -792,7 +792,7 @@ fn format_of_standard_input_to_a_full_device_fails() {
 /// A form of a later phase is refused with its phase, whichever of the program's files the threads check first.
 #[test]
 fn a_form_of_a_later_phase_is_refused_with_its_phase() {
-    let output = nya_command_run("check", "later_phase", "scope main;\n\nconst Kind := enum { first; };\n");
+    let output = nya_command_run("check", "later_phase", "scope main;\n\nconst Kind := union u8 { first; };\n");
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!((output.code, error.as_str()), (Some(2), "nya check: not supported yet: P6\n"));
 }
@@ -803,7 +803,7 @@ fn a_form_of_a_later_phase_is_refused_with_its_phase() {
 /// again by the lowering.
 #[test]
 fn a_form_of_a_later_phase_is_refused_wherever_the_program_reaches_it() {
-    const KIND: &str = "const Kind := enum { first; };\n";
+    const KIND: &str = "const Kind := union u8 { first; };\n";
     const CALLS_STD: &str =
         "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.waits(\"hello\");\n};\n";
     let in_std = [

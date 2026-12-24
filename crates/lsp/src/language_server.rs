@@ -2731,13 +2731,14 @@ mod tests {
     /// A new version of the same text is checked again, and its errors name their causes as before.
     #[test]
     fn a_version_without_a_change_names_the_same_causes() {
-        let source = "scope main;\n\nconst B := enum { a; };\nconst A := struct { x: B; };\n\
+        let source = "scope main;\n\nconst B := union u8 { a; };\nconst A := struct { x: B; };\n\
                       const C := struct { x: A; };\n";
         let messages = vec![open(MAIN, source), replace(MAIN, 2, source)];
         let (code, sent) = simulated(&platform(&[]), vec![initialize(json!({})), messages, end()]);
         let shown = publishes(&sent);
         assert_eq!(code, 0);
         assert_eq!((shown[0].1, shown[1].1), (Some(1), Some(2)), "{shown:?}");
+        assert!(!shown[0].2.is_empty(), "{shown:?}");
         assert_eq!(shown[0].2, shown[1].2);
     }
 
@@ -2746,8 +2747,8 @@ mod tests {
     fn an_unchanged_file_leaves_the_queued_checks_alone() {
         let platform = platform(&[("/project/other.nl", "scope other;\n\nconst x := ;\n")]);
         let mut steps = Steps::start(&platform, watches());
-        let waiting =
-            "scope main;\n\nconst other := scope \"other\";\nconst B := enum { a; };\nconst A := struct { x: B; };\n";
+        let waiting = "scope main;\n\nconst other := scope \"other\";\nconst B := union u8 { a; };\n\
+                       const A := struct { x: B; };\n";
         let mut jobs = steps.server.handle(open(MAIN, waiting));
         let queued = jobs.split_off(1);
         let shown = steps.run(jobs);
@@ -2762,7 +2763,7 @@ mod tests {
     #[test]
     fn a_later_phase_behind_a_layout_is_named_by_every_declaration_that_reads_it() {
         let platform = platform(&[]);
-        let source = "scope main;\n\nconst B := enum { a; };\nconst A := struct { x: B; };\n\
+        let source = "scope main;\n\nconst B := union u8 { a; };\nconst A := struct { x: B; };\n\
                       const C := struct { x: A; };\nconst D := struct { x: A; };\nconst E := struct { x: C; y: D; };\n";
         let (code, sent) = simulated(&platform, vec![initialize(json!({})), vec![open(MAIN, source)], end()]);
         let shown = publishes(&sent);
