@@ -997,6 +997,9 @@ named here and on one named here that checks clean:
 Three of them are right and wait for what the compiler or `std` lacks: `@opaque`, R-133, in `crypto/ecdsa.nl`,
 `u32.maximum` in `geometry/spatial/search.nl` and `meta.values` in `sim/fault.nl`.
 
+Four files break a rule and are to be changed: `math/elementary.nl:285`, R-210, `crypto/minisign.nl:190`, R-106, and
+`sim/host.nl:57` and `job/current.nl:14`, R-238.
+
 In the places below the checker answers falsely: the file is right, and the checker reports a mistake where it should
 build the form or refuse it as "not supported yet". Each false answer is older than the clauses of `requires`. One place
 of each form:
