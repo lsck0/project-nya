@@ -510,7 +510,8 @@ fn bench_options(arguments: &[String]) -> Result<BenchOptions, Failures> {
 }
 
 /// `bench` measures every `[stage]` and `[bench]` row's input and prints `bench <row> instructions <count> wall_ns
-/// <ns>`; `--check` fails a count more than 10% over its row's `instructions` with `ci: FAIL bench <row> <count> over
+/// <ns>`; `--check` fails a count more than 10% over its row's `instructions`, or over its `instructions_per_byte` for
+/// each byte the input's bench says it reads, with `ci: FAIL bench <row> <count> over
 /// <budget>`, and, against `benches/budgets.toml` itself, writes an unmeasured row's first count and lowers a budget
 /// more than 10% above its count to the count plus 10%. Both take a count an earlier run kept when neither the bench's
 /// executable nor anything else its count depends on changed, and print how many they took. A row's `speedup_8` is
@@ -622,7 +623,7 @@ struct TimedRow<'a> {
     name: &'a str,
     entry: &'a toml::Value,
     bench: RowBench,
-    wall_nanoseconds: u64,
+    run: TimedRun,
 }
 
 /// A run of `cargo xtask bench`: how it judges, and what it has found.
@@ -649,22 +650,22 @@ impl<'a> BenchRun<'a> {
                     continue;
                 };
                 let runs = runs_by_file.entry(bench.file.clone()).or_insert_with(|| wall_runs(&bench.file));
-                if let Some(wall_nanoseconds) = self.row_wall(name, &bench, runs) {
-                    timed.push(TimedRow { table, name, entry, bench, wall_nanoseconds });
+                if let Some(run) = self.row_run(name, &bench, runs) {
+                    timed.push(TimedRow { table, name, entry, bench, run });
                 }
             }
         }
         timed
     }
 
-    /// The row's nanoseconds among what its bench file printed; `None` for an input that did not run, which is open or
-    /// a failure.
-    fn row_wall(
+    /// The row's run among what its bench file printed; `None` for an input that did not run, which is open or a
+    /// failure.
+    fn row_run(
         &mut self,
         row: &str,
         bench: &RowBench,
         runs: &Result<BTreeMap<String, WallRun>, String>,
-    ) -> Option<u64> {
+    ) -> Option<TimedRun> {
         let runs = match runs {
             Ok(runs) => runs,
             Err(reason) => {
@@ -673,7 +674,7 @@ impl<'a> BenchRun<'a> {
             }
         };
         match runs.get(&bench.input) {
-            Some(WallRun::Timed(nanoseconds)) => return Some(*nanoseconds),
+            Some(WallRun::Timed(run)) => return Some(*run),
             Some(WallRun::NotSupported(phase)) => self.row_not_supported(row, phase),
             None => {
                 let message = format!("its input {} is not timed by {}", bench.input, bench.wall_path());
@@ -716,7 +717,7 @@ impl<'a> BenchRun<'a> {
                 return self.failures.push("bench", row.bench.gate_path(), format!("{name}: {reason}"));
             }
         };
-        self.report.push_str(&format!("bench {name} instructions {count} wall_ns {}\n", row.wall_nanoseconds));
+        self.report.push_str(&format!("bench {name} instructions {count} wall_ns {}\n", row.run.nanoseconds));
         if !self.check {
             return;
         }
@@ -724,11 +725,15 @@ impl<'a> BenchRun<'a> {
             self.row_speedup_judge(row, speedup);
         }
         let Some(budget) = row_budget(name, row.entry, &mut self.failures) else { return };
-        let Some(next) = budget_next(name, count, budget, &mut self.failures) else { return };
+        let next = match budget.key {
+            INSTRUCTIONS_PER_BYTE_KEY => rate_next(name, count, row.run.bytes, budget.value, &mut self.failures),
+            _ => budget_next(name, count, budget.value, &mut self.failures),
+        };
+        let Some(next) = next else { return };
         if self.budgets_are_the_projects {
-            self.report.push_str(&format!("ci: bench {name} budget {budget} set to {next}\n"));
+            self.report.push_str(&format!("ci: bench {name} budget {} set to {next}\n", budget.value));
             let value = next.to_string();
-            self.budgets_next.push(BudgetWrite { table: row.table, row: name, key: "instructions", value });
+            self.budgets_next.push(BudgetWrite { table: row.table, row: name, key: budget.key, value });
         }
     }
 
@@ -755,10 +760,17 @@ impl<'a> BenchRun<'a> {
 
 /// What `-wall` of a row's `benches/<file>.rs` printed for one input.
 enum WallRun {
-    /// The fastest run's nanoseconds.
-    Timed(u64),
+    Timed(TimedRun),
     /// The input reached `harness::not_supported` of this phase.
     NotSupported(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct TimedRun {
+    /// The fastest run's.
+    nanoseconds: u64,
+    /// The bytes the input reads, printed for a row that holds `instructions_per_byte`.
+    bytes: Option<u64>,
 }
 
 /// Runs every input of `benches/<file>.rs` natively once to warm up and a few times timed, through `-wall`: what it
@@ -769,9 +781,13 @@ fn wall_runs(file: &str) -> Result<BTreeMap<String, WallRun>, String> {
     for line in stdout.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
-            ["wall", input, nanoseconds] => {
-                let nanoseconds = nanoseconds.parse().map_err(|_| format!("benches/{file}.rs prints {line:?}"))?;
-                runs.entry((*input).to_owned()).or_insert(WallRun::Timed(nanoseconds));
+            ["wall", input, nanoseconds, bytes @ ..] if bytes.len() <= 1 => {
+                let number = |text: &str| text.parse().map_err(|_| format!("benches/{file}.rs prints {line:?}"));
+                let run = TimedRun {
+                    nanoseconds: number(nanoseconds)?,
+                    bytes: bytes.first().map(|bytes| number(bytes)).transpose()?,
+                };
+                runs.entry((*input).to_owned()).or_insert(WallRun::Timed(run));
             }
             ["open", input, phase] => {
                 runs.entry((*input).to_owned()).or_insert(WallRun::NotSupported((*phase).to_owned()));
@@ -782,13 +798,50 @@ fn wall_runs(file: &str) -> Result<BTreeMap<String, WallRun>, String> {
     Ok(runs)
 }
 
-/// A row's `instructions`; a row without one as an integer is never gated, so it fails.
-fn row_budget(row: &str, entry: &toml::Value, failures: &mut Failures) -> Option<i64> {
-    let budget = entry.get("instructions").and_then(toml::Value::as_integer);
+const INSTRUCTIONS_KEY: &str = "instructions";
+/// The key of a row whose input grows with `std/`: its budget is this many instructions for each byte the input reads,
+/// COMPILER_SPEC, Benchmarks and budgets.
+const INSTRUCTIONS_PER_BYTE_KEY: &str = "instructions_per_byte";
+
+/// A row's bound on its count: `INSTRUCTIONS_KEY` for a total, `INSTRUCTIONS_PER_BYTE_KEY` for a rate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RowBudget {
+    key: &'static str,
+    value: i64,
+}
+
+/// A row's one budget; a row without one as an integer is never gated, so it fails, and so does one with both.
+fn row_budget(row: &str, entry: &toml::Value, failures: &mut Failures) -> Option<RowBudget> {
+    let budget_of = |key: &'static str| {
+        let value = entry.get(key)?.as_integer()?;
+        Some(RowBudget { key, value })
+    };
+    let total = budget_of(INSTRUCTIONS_KEY);
+    let rate = budget_of(INSTRUCTIONS_PER_BYTE_KEY);
+    if total.is_some() && rate.is_some() {
+        failures.push("bench", row, "has two instructions budgets, a total and one per byte");
+        return None;
+    }
+    let budget = total.or(rate);
     if budget.is_none() {
         failures.push("bench", row, "has no instructions budget");
     }
     budget
+}
+
+/// `budget_next` for a budget of `rate` instructions per byte over the `bytes` the input read: the rate a count leaves,
+/// rounded up. An input that says nothing of its bytes, or read none, has no budget to stand under, so it fails.
+fn rate_next(row: &str, count: u64, bytes: Option<u64>, rate: i64, failures: &mut Failures) -> Option<u64> {
+    let Some(bytes) = bytes.filter(|&bytes| bytes > 0) else {
+        failures.push("bench", row, "has a budget per byte and a bench that prints no bytes read");
+        return None;
+    };
+    let Some(budget) = i64::try_from(bytes).ok().and_then(|bytes| bytes.checked_mul(rate)) else {
+        failures.push("bench", row, format!("has the budget {rate} per byte, past any count over {bytes} bytes"));
+        return None;
+    };
+    let next = budget_next(row, count, budget, failures)?;
+    Some(next.div_ceil(bytes))
 }
 
 /// The budget a count leaves: `None` when it stands, `Some` for the first count of an unmeasured row or the ratchet's
@@ -1261,6 +1314,48 @@ mod tests {
         assert_eq!(failures.lines, [line("lex"), line("parse")]);
     }
 
+    /// The margin is a total's, over the rate times the bytes: 653 over 40,809 bytes bounds the count at 29,313,104.
+    #[test]
+    fn rate_next_fails_only_past_the_margin_over_the_bytes_read() {
+        let mut failures = Failures::default();
+        assert_eq!(rate_next("query", 26_047_801, Some(40_809), 653, &mut failures), None);
+        assert_eq!(rate_next("query", 29_313_104, Some(40_809), 653, &mut failures), None);
+        assert!(failures.lines.is_empty(), "{:?}", failures.lines);
+        assert_eq!(rate_next("query", 29_313_105, Some(40_809), 653, &mut failures), None);
+        // The same count over fewer bytes is a regression.
+        assert_eq!(rate_next("query", 26_047_801, Some(28_212), 653, &mut failures), None);
+        let over = ["ci: FAIL bench query 29313105 over 26648277", "ci: FAIL bench query 26047801 over 18422436"];
+        assert_eq!(failures.lines, over);
+    }
+
+    #[test]
+    fn rate_next_fails_an_input_that_read_no_bytes() {
+        let mut failures = Failures::default();
+        assert_eq!(rate_next("query", 1, None, 653, &mut failures), None);
+        assert_eq!(rate_next("query", 1, Some(0), 653, &mut failures), None);
+        assert_eq!(rate_next("query", 1, Some(0), 0, &mut failures), None);
+        let line = "ci: FAIL bench query has a budget per byte and a bench that prints no bytes read";
+        assert_eq!(failures.lines, [line; 3]);
+        assert_eq!(rate_next("query", 0, Some(10), 653, &mut failures), None);
+        assert_eq!(rate_next("query", 1, Some(10), -1, &mut failures), None);
+        assert_eq!(rate_next("query", 1, Some(10), i64::MAX, &mut failures), None);
+        let bounds = [
+            "ci: FAIL bench query counted 0 instructions".to_owned(),
+            "ci: FAIL bench query has the negative budget -10".to_owned(),
+            format!("ci: FAIL bench query has the budget {} per byte, past any count over 10 bytes", i64::MAX),
+        ];
+        assert_eq!(failures.lines[3..], bounds);
+    }
+
+    #[test]
+    fn rate_next_writes_the_first_rate_and_ratchets_down() {
+        let mut failures = Failures::default();
+        assert_eq!(rate_next("query", 777, Some(10), 0, &mut failures), Some(78));
+        assert_eq!(rate_next("query", 900, Some(10), 100, &mut failures), None);
+        assert_eq!(rate_next("query", 899, Some(10), 100, &mut failures), Some(99));
+        assert!(failures.lines.is_empty(), "{:?}", failures.lines);
+    }
+
     fn write<'a>(row: &'a str, key: &'static str, value: &str) -> BudgetWrite<'a> {
         BudgetWrite { table: "stage", row, key, value: value.to_owned() }
     }
@@ -1334,16 +1429,26 @@ mod tests {
 
     #[test]
     fn row_budget_fails_a_row_without_an_integer_budget() {
-        let rows: toml::Table = "[lex]\ninstructions = 5\n[parse]\nbench = \"x\"\n[load]\ninstructions = \"5\"\n"
+        let rows: toml::Table = "[lex]\ninstructions = 5\n[parse]\nbench = \"x\"\n[load]\ninstructions = \"5\"\n\
+                                 [query]\ninstructions_per_byte = 6\n\
+                                 [names]\ninstructions = 5\ninstructions_per_byte = 6\n"
             .parse()
             .expect("the rows parse");
         let mut failures = Failures::default();
-        assert_eq!(row_budget("lex", &rows["lex"], &mut failures), Some(5));
+        let total = RowBudget { key: "instructions", value: 5 };
+        let rate = RowBudget { key: "instructions_per_byte", value: 6 };
+        assert_eq!(row_budget("lex", &rows["lex"], &mut failures), Some(total));
+        assert_eq!(row_budget("query", &rows["query"], &mut failures), Some(rate));
+        assert_eq!(row_budget("names", &rows["names"], &mut failures), None);
         assert_eq!(row_budget("parse", &rows["parse"], &mut failures), None);
         assert_eq!(row_budget("load", &rows["load"], &mut failures), None);
         assert_eq!(
             failures.lines,
-            ["ci: FAIL bench parse has no instructions budget", "ci: FAIL bench load has no instructions budget"]
+            [
+                "ci: FAIL bench names has two instructions budgets, a total and one per byte",
+                "ci: FAIL bench parse has no instructions budget",
+                "ci: FAIL bench load has no instructions budget"
+            ]
         );
     }
 

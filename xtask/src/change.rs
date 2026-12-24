@@ -30,11 +30,12 @@ pub const NOTHING_LINE: &str = "ci: skip change, nothing differs from origin/mas
 pub const REMOTE_MISSING_LINE: &str =
     "ci: skip landed no remote is configured, so an earlier commit that has not landed is not judged";
 /// The keys of `benches/budgets.toml` that bound a cost: none rises, none is dropped.
-const CEILINGS: &[&str] = &["instructions", "lines", "gate_ms", "budget_ms", "target_ms", "survivors"];
+const CEILINGS: &[&str] =
+    &["instructions", "instructions_per_byte", "lines", "gate_ms", "budget_ms", "target_ms", "survivors"];
 /// The keys that bound a rate from below: none falls, none is dropped.
 const FLOORS: &[&str] = &["one_mutation_pass_rate", "speedup_8"];
-/// The key whose 0 means unmeasured, so a first count is no rise and a reset to 0 lifts the gate.
-const UNMEASURED_AT_ZERO: &str = "instructions";
+/// The keys whose 0 means unmeasured, so a first count is no rise and a reset to 0 lifts the gate.
+const UNMEASURED_AT_ZERO: &[&str] = &["instructions", "instructions_per_byte"];
 
 /// The variables git calls its repository's own, `git rev-parse --local-env-vars`, which point it at another repository,
 /// index or configuration than those of the directory it runs in, as a hook's git sets them, and the ref namespace.
@@ -439,7 +440,7 @@ fn budgets_collect(row: &str, table: &toml::Table, budgets: &mut BTreeMap<Budget
 
 /// How `now` loosens the budget `key` that stood at `before`, `None` when it does not.
 fn budget_loosened(key: &str, before: f64, now: Option<f64>) -> Option<String> {
-    let is_unmeasured = |value: f64| key == UNMEASURED_AT_ZERO && value == 0.0;
+    let is_unmeasured = |value: f64| UNMEASURED_AT_ZERO.contains(&key) && value == 0.0;
     if is_unmeasured(before) {
         return None;
     }
@@ -1012,6 +1013,7 @@ mod tests {
         let parent = table(
             "[stage.lex]\ninstructions = 100\n[stage.load]\ninstructions = 100\n[stage.parse]\ninstructions = 100\n\
              speedup_8 = 3.6\n[bench.hot]\ninstructions = 0\n[component.cli]\nlines = 10\n[component.ir]\nlines = 10\n\
+             [stage.query]\ninstructions_per_byte = 6\n[stage.names]\ninstructions_per_byte = 6\n\
              [speed.warm]\nbudget_ms = 5\n[speed.hot]\ngate_ms = 8\n[mutants.frontend]\nsurvivors = 0.1\n\
              [diagnostics]\none_mutation_pass_rate = 0.9\nrename_candidate_rate = 0.0\n[gate.P0]\ncpu_hours = 2\n",
         );
@@ -1020,6 +1022,7 @@ mod tests {
         let now = table(
             "[stage.lex]\ninstructions = 150\n[stage.load]\ninstructions = 0\n[stage.parse]\ninstructions = 90\n\
              speedup_8 = 0\n[bench.hot]\ninstructions = 700\n[component.cli]\nlines = 11\n[component.ir]\nlines = 9\n\
+             [stage.query]\ninstructions_per_byte = 7\n[stage.names]\ninstructions = 6\n\
              [speed.warm]\nbudget_ms = 6\n[mutants.frontend]\nsurvivors = 0.2\n\
              [diagnostics]\none_mutation_pass_rate = 0.8\nrename_candidate_rate = 0.5\n[gate.P0]\ncpu_hours = 3\n",
         );
@@ -1038,7 +1041,11 @@ mod tests {
                 format!("ci: FAIL budgets speed.warm budget_ms raised from 5 to 6 {without} speed.warm"),
                 format!("ci: FAIL budgets stage.lex instructions raised from 100 to 150 {without} stage.lex"),
                 format!("ci: FAIL budgets stage.load instructions reset from 100 to 0 {without} stage.load"),
+                format!(
+                    "ci: FAIL budgets stage.names instructions_per_byte dropped, 6 on the parent {without} stage.names"
+                ),
                 format!("ci: FAIL budgets stage.parse speedup_8 lowered from 3.6 to 0 {without} stage.parse"),
+                format!("ci: FAIL budgets stage.query instructions_per_byte raised from 6 to 7 {without} stage.query"),
             ]
         );
     }

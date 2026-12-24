@@ -29,6 +29,7 @@ const REGRESSION_DIVISOR: f64 = 1.11;
 const WITHIN_BUDGET_DIVISOR: f64 = 1.09;
 const REGRESSION_BUDGETS_PATH: &str = "target/checklist/budgets_regressed.toml";
 const WITHIN_BUDGETS_PATH: &str = "target/checklist/budgets_within.toml";
+const RATE_BUDGETS_PATH: &str = "target/checklist/budgets_rate.toml";
 const STD_SIMULATED_PATH: &str = "/toolchain/std";
 /// The stages hello reaches, each a stage row and never an infrastructure one, PROJECT_SPEC, Week 4.
 const HELLO_STAGES: &[&str] = &["lex", "parse", "load", "check", "codegen"];
@@ -255,7 +256,8 @@ fn stage_row_check(name: &str, row: &toml::Value, targets: &str, problems: &mut 
     if input_find(gate).is_none() {
         problem(format!("gate {gate:?} names no function of benches/inputs.rs"));
     }
-    if row.get("instructions").and_then(toml::Value::as_integer).is_none() {
+    let budgets = ["instructions", "instructions_per_byte"];
+    if budgets.iter().filter_map(|&key| row.get(key)).filter_map(toml::Value::as_integer).count() != 1 {
         problem("has no instructions budget".to_owned());
     }
     let fuzz = row.get("fuzz").and_then(toml::Value::as_str).unwrap_or_default();
@@ -432,6 +434,42 @@ fn r378_bench_check_fails_planted_regression() {
     let failures: Vec<&str> = stdout.lines().filter(|line| line.starts_with("ci: FAIL bench")).collect();
     assert_eq!(failures.len(), 1, "one bench failure line, got: {failures:?}");
     assert!(failures[0].contains("lex"), "the failure names the lex row: {}", failures[0]);
+}
+
+/// The planted regression in a row budgeted per byte: `[stage.query]` fails under a rate 10% below what it measures and
+/// passes under one 9% below.
+#[test]
+fn bench_check_fails_a_planted_regression_of_a_row_per_byte() {
+    let platform = Platform::real();
+    let measured = cargo_run(&platform, &["xtask", "bench"]);
+    assert_eq!(measured.code, Some(0), "cargo xtask bench: {}", String::from_utf8_lossy(&measured.stderr));
+    let measured = String::from_utf8_lossy(&measured.stdout).into_owned();
+    let line = measured.lines().find_map(|line| line.strip_prefix("bench query instructions "));
+    let count = line.and_then(|line| line.split_whitespace().next()).expect("cargo xtask bench reports the row");
+    let count: f64 = count.parse().expect("the count is a number");
+    let query = input_find("compile_frontend::query").expect("the row names an input");
+    let bytes = inputs::bytes_read(query).expect("the input says how many bytes it reads");
+    #[expect(clippy::cast_precision_loss, reason = "the bytes of std/ are far under 2^52")]
+    let rate = count / bytes as f64;
+    let check_run = |divisor: f64| {
+        let mut budgets = budgets_read();
+        #[expect(clippy::cast_possible_truncation, reason = "a rate fits an i64")]
+        let planted = toml::Value::Integer((rate / divisor).round() as i64);
+        let row = budgets.get_mut("stage").and_then(|stages| stages.get_mut("query"));
+        let row = row.and_then(toml::Value::as_table_mut).expect("budgets.toml has [stage.query]");
+        assert!(row.insert("instructions_per_byte".to_owned(), planted).is_some(), "the row is budgeted per byte");
+        let text = toml::to_string(&budgets).expect("budgets serialize");
+        platform.files.write(Path::new(RATE_BUDGETS_PATH), text.as_bytes()).expect("the copy writes");
+        let checked = cargo_run(&platform, &["xtask", "bench", "--check", "--budgets", RATE_BUDGETS_PATH]);
+        let stdout = String::from_utf8_lossy(&checked.stdout).into_owned();
+        let failures = stdout.lines().filter(|line| line.starts_with("ci: FAIL bench")).map(str::to_owned);
+        (checked.code, failures.collect::<Vec<_>>())
+    };
+    assert_eq!(check_run(WITHIN_BUDGET_DIVISOR), (Some(0), Vec::new()), "a count 9% over its rate passes");
+    let (code, regressed) = check_run(REGRESSION_DIVISOR);
+    assert_ne!(code, Some(0), "a 10% regression passes the bench check");
+    assert_eq!(regressed.len(), 1, "one bench failure line, got: {regressed:?}");
+    assert!(regressed[0].starts_with("ci: FAIL bench query "), "the failure names the row: {}", regressed[0]);
 }
 
 /// Compiles every bench and returns the name and the path of each executable, and what cargo compiled for them anew.

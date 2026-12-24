@@ -1348,8 +1348,8 @@ index; `SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xta
 change's parent commit before a step can write a tracked file, the `xtask` alias passing `--locked` so that building the
 command writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change. `cargo xtask ci fast`
 runs, in this order: `cargo fmt --check`; the line budgets through `cargo xtask lines`; the budgets the change loosens,
-`cargo xtask budgets`: an `instructions`, `lines`, `gate_ms`, `budget_ms`, `target_ms` or `survivors` of
-`benches/budgets.toml` raised or dropped, a measured `instructions` reset to 0 or a `one_mutation_pass_rate` or
+`cargo xtask budgets`: an `instructions`, `instructions_per_byte`, `lines`, `gate_ms`, `budget_ms`, `target_ms` or
+`survivors` of `benches/budgets.toml` raised or dropped, a measured count reset to 0 or a `one_mutation_pass_rate` or
 `speedup_8` lowered or dropped fails unless a dated Decisions entry the change adds, or a line it adds to one, names its
 row, `stage.lex`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds
 under `crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in
@@ -1479,7 +1479,8 @@ llvm = "23.1.7"
 sources = ["crates/frontend/src/syntax.rs"]
 bench = "compile_frontend::lex"          # divan
 gate = "compile_frontend::lex"           # gungraun, run at one thread
-instructions = 0                         # 0: unmeasured, the first run writes the count; 10% above fails
+instructions = 0                         # 0: unmeasured, the first run writes the count; 10% above fails;
+                                         # [stage.query] has instructions_per_byte in its place
 fuzz = "lex"                             # a target may serve several rows
 tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::lex_lossless",
           simulation = "tests/simulation/main.rs::lex_schedules" }
@@ -6138,6 +6139,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   are one. The nullary `..` after an opening parenthesis, which that case alone held, stands in `counts(..,..,values,..)`
   beside the one between commas and the one before a closing parenthesis. No other case changes.
 
+- 2026-12-24, the budget of `[stage.query]` is 653 instructions per byte of `std/`, decided by the designer, in place of
+  a total of 18,414,664. The bench asks the names and types of every declaration of `std/`, so it grows with `std/`, and
+  no program pays for it. Counted on 2026-12-24: 17,814,955 on master, 18,642,686 for the code that reads `std/`
+  declaration by declaration over master's `std/core`, 26,047,801 over the one with slices and ranges. The bench
+  read 28,212 bytes on master and reads 40,809 with them, so that is 631 instructions per byte and 638. 653 over the
+  28,212 bytes is as strict as the total was. Accepted with it: a byte of a comment counts as any other, so long comments in `std/` buy some room.
+  Rejected: a higher total (the next addition to `std/core` asks for it again) and a budget per declaration
+  (declarations differ in size: with slices the cost of one rose by 4.2%, that of a byte by 1.1%). Every other row keeps
+  its total. COMPILER_SPEC, Benchmarks and budgets.
 - 2026-12-23, a build checks the declarations of `std/` its program reaches, decided by the designer for functions and
   extended by the designer on 2026-12-24 to every declaration, types and constants among them, and to syntax errors. A
   program's own files are always checked whole; a declaration of `std/` is checked once the program reaches it; `nya

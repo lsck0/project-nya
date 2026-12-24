@@ -1953,7 +1953,8 @@ files, `benches/<name>.rs` with `divan`, reporting time and lines per second, an
 call, `compile_frontend::lex` naming `inputs::lex`, and the checklist calls it once with tracing on; a row added in
 weeks 1 to 4 names `compile_frontend::<row>`, its input `inputs::<row>`, hello's sources for `load`, `check` and
 `codegen`. A `[bench]` row is a bench beside the stages, `benches/hot_reload` from P4: its `bench` `<file>::<input>`
-names `benches/<file>.rs`, whose `-wall` prints `wall <input> <ns>`, and `benches/<file>_ir.rs`, whose library benchmark
+names `benches/<file>.rs`, whose `-wall` prints `wall <input> <ns>`, with the bytes read behind it for a row budgeted
+per byte, and `benches/<file>_ir.rs`, whose library benchmark
 `input` in the group `<file>` counts the bench id `<input>`, as `compile_frontend::lex` names both files of the stages.
 `cargo xtask bench --check` walks every `[stage]` and `[bench]` row, counts each row's bench under gungraun, reading the
 `Ir` of its JSON summary, and fails a row above its `budgets.toml` `instructions` by more than 10%; `--callgrind-limits`
@@ -1977,6 +1978,13 @@ A stage's first budget, until its own first count replaces it, is a prototype's 
 times its gate input's lines, plus 10%, measured 2026-12-22 by `gungraun` 0.20.1 on a generated 1 240-line input (design
 repo: `experiments/mini-d/`). A count more than 10% below its budget lowers the budget to the count plus 10% in the
 same change, a ratchet that needs no decision, and only a rise needs one.
+
+One row, `query`, has `instructions_per_byte` in place of `instructions`: its bench asks the names and types of every
+declaration of `std/`, so its count grows with `std/`, and its budget is so many instructions for each byte of `std/`
+it reads. The bench prints those bytes, the margin of 10% and the ratchet are those of a total, and a row whose bench
+prints no bytes, or 0, fails. No program pays for this row; `check`, `check_grown_std`, `names` and `outline`, which say
+what a program pays, keep totals. A comment is as good a byte as any other, so long comments in `std/` buy the row some
+room.
 
 | gate             | instructions | per line |
 | :--------------- | -----------: | -------: |

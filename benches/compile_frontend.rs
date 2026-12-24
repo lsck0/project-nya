@@ -1,6 +1,7 @@
 //! The `divan` benches of every row's input, reporting time and lines per second, or items per second for an
 //! infrastructure row, each timing only the part its input's preparation leaves. `-wall` instead times each input's
-//! fastest of a few runs and prints `wall <input> <ns>` per input, which `cargo xtask bench` reports beside the
+//! fastest of a few runs and prints `wall <input> <ns>` per input, and behind it the bytes of an input
+//! whose row is budgeted per byte, which `cargo xtask bench` reports beside the
 //! instruction counts. `parse_corpus` parses one generated corpus through `jobs::map` at 1 and 8 threads, and `-speedup`
 //! prints its fastest run at each as `speedup parse <ns at 1> <ns at 8>`, whose ratio `cargo xtask bench --check` gates
 //! as `speedup_8`, COMPILER_SPEC, Interned ids and arenas.
@@ -112,7 +113,8 @@ fn wall_print() {
             })
             .min()
             .unwrap_or_default();
-        text.push_str(&format!("wall {} {fastest}\n", input.name));
+        let bytes = inputs::bytes_read(input).map_or_else(String::new, |bytes| format!(" {bytes}"));
+        text.push_str(&format!("wall {} {fastest}{bytes}\n", input.name));
     }
     RealConsole::new().output_write(text.as_bytes());
 }

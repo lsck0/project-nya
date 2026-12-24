@@ -114,7 +114,7 @@ dump = "check"
 sources = ["crates/frontend/src/query.rs"]
 bench = "compile_frontend::query"
 gate = "compile_frontend::query"
-instructions = 18414664
+instructions_per_byte = 653
 fuzz = "query"
 tests = { unit = "crates/frontend/src/query.rs", property = "tests/properties.rs::query_references_are_the_calls_a_program_was_written_with", simulation = "tests/simulation/main.rs::query_schedules" }
 probes = ["declaration_names", "query.target", "query.type", "query.definition", "query.references", "query.symbols", "query.symbol_find"]

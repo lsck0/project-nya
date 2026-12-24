@@ -960,6 +960,18 @@ const STD_META: &[u8] = include_bytes!("../std/meta.nl");
 const STD_CORE_LINES: u64 = lines_count(STD_CORE);
 const STD_LINES: u64 = STD_CORE_LINES + lines_count(STD_IO) + lines_count(STD_META);
 
+/// The bytes of `std/` that `input` reads, for one whose row holds `instructions_per_byte`; `None` for any other. They
+/// are counted over the files the load of its program found, so a file of `std/` it does not reach adds none.
+#[allow(dead_code, reason = "benches/compile_frontend_ir.rs runs the inputs without their bytes")]
+pub fn bytes_read(input: &Input) -> Option<u64> {
+    if input.name != "query" {
+        return None;
+    }
+    let database = &hello_load().database;
+    let of_std = database.files().iter().filter(|&&file| database.path(file).starts_with(LOAD_STD));
+    Some(of_std.map(|&file| database.text(file).bytes().len() as u64).sum())
+}
+
 /// `files`, the first the root, and the checkout's `std/` written on `platform`, the simulated file system.
 fn std_write(platform: &Platform, files: &[(&str, &[u8])]) {
     std_write_with(platform, files, STD_CORE);
