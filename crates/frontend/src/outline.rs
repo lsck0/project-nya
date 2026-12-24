@@ -626,6 +626,7 @@ mod tests {
             "scope a;\nconst b := struct { c: u8; }.{ c = 1 };",
             "scope a;\nconst b := struct { } == struct { };",
             "scope a;\nconst b: fn() requires c <=> d;",
+            "scope a;\nconst (_ // _)\n _) := fn(b: u8) { };",
         ] {
             assert_eq!(names(source), None, "{source:?}");
         }
