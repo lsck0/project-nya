@@ -971,7 +971,7 @@ const DEPENDENCY_TABLES: &[&str] = &["dependencies", "dev-dependencies", "build-
 fn structure_run(arguments: &[String]) -> Result<(), Failures> {
     arguments_end("structure", arguments)?;
     let mut files = Vec::new();
-    files_collect(Path::new("."), &mut files)?;
+    files_collect(Path::new("."), &mut files).map_err(|error| Failures::one("structure", ".", error))?;
     let mut failures = Failures::default();
     for file in &files {
         let path = file.strip_prefix(".").unwrap_or(file).to_string_lossy().replace('\\', "/");
@@ -987,8 +987,8 @@ fn structure_run(arguments: &[String]) -> Result<(), Failures> {
 }
 
 /// Every file under `directory` but hidden ones and build output, in path order.
-fn files_collect(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failures> {
-    let entries = fs::read_dir(directory).map_err(|error| Failures::one("structure", directory.display(), error))?;
+fn files_collect(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
     paths.sort();
     for path in paths {

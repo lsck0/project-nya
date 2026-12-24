@@ -8829,7 +8829,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   it expands with them. Its trees must still agree. A call of a macro ends the run of a body as written, since the
   reference evaluator took it for a call of a function.
 - 2026-12-24, the seeds of `cargo xtask fuzz-smoke`, decided by the agent under the principles of COMPILER_SPEC,
-  Fuzzing, refining the entries on its seed corpora: the `.nl` files under `examples/` and `std/` alone, copied under
-  the target directory's `fuzz/seeds/<target>/` before each run. libFuzzer reads every file of a directory, and tests of
-  the suite build `examples/hello` where it stands, so `language_server` started from the program in its `out/bin/` and
-  ran past the 10 s an input has.
+  Fuzzing, refining the entries on its seed corpora: the `.nl` files under `examples/` and `std/` alone, none of an
+  `out/`, copied in the order of their paths under the target directory's `fuzz/seeds/<target>/` before each run, so
+  that a seed has the same number in every checkout. libFuzzer reads every file of a directory, and tests of the suite
+  build `examples/hello` where it stands, so `language_server` started from the program in its `out/bin/` and ran past
+  the 10 s an input has.

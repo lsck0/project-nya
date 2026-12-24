@@ -28,8 +28,7 @@ use harness::sim::{Environment, FUZZ_INPUTS_VARIABLE, RealEnvironment, ci_gate};
 use syn::visit::Visit;
 
 use crate::ci::environment_enter;
-use crate::counts::files_list;
-use crate::{Failures, file_read, stdout_write, toml_parse};
+use crate::{Failures, file_read, files_collect, stdout_write, toml_parse};
 
 const STEP: &str = "fuzz-smoke";
 /// The fuzzing toolchain of COMPILER_SPEC, Fuzzing: the devenv's variable naming its directory, and the version its
@@ -558,12 +557,13 @@ fn seed_corpus_paths(target: &str) -> &'static [&'static str] {
 }
 
 /// Writes the nya sources under `paths` anew into `seeds`: libFuzzer reads every file of a directory, and a program
-/// built where its source stands leaves its `out/` there.
+/// built where its source stands leaves its `out/` there. A seed's number is its place in the order of the paths, the
+/// same in every checkout.
 fn seeds_write(paths: &[&str], seeds: &Path) -> Result<(), String> {
     directory_empty(seeds)?;
     let mut files = Vec::new();
     for path in paths {
-        files_list(Path::new(path), &mut files)?;
+        files_collect(Path::new(path), &mut files)?;
     }
     files.retain(|file| file.extension().is_some_and(|extension| extension == SOURCE_EXTENSION));
     for (index, file) in files.iter().enumerate() {
@@ -900,14 +900,16 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("nya-fuzz-seeds-{}", std::process::id()));
         let [sources, seeds] = ["sources", "seeds"].map(|name| directory.join(name));
         fs::create_dir_all(sources.join("hello/out/bin")).expect("the directory is made");
-        for name in ["hello/main.nl", "hello/main.expected", "hello/out/bin/main"] {
+        let names =
+            ["hello/main.nl", "window.nl", "box.nl", "hello/main.expected", "hello/out/bin/main", "hello/out/made.nl"];
+        for name in names {
             fs::write(sources.join(name), name).expect("the file writes");
         }
         let path = sources.to_str().expect("the path is text");
         assert_eq!(seeds_write(&[path], &seeds), Ok(()));
         let written = replayed_inputs_list(&seeds).expect("the seeds list");
         let texts: Vec<String> = written.iter().map(|seed| fs::read_to_string(seed).expect("it reads")).collect();
-        assert_eq!(texts, ["hello/main.nl"]);
+        assert_eq!(texts, ["box.nl", "hello/main.nl", "window.nl"], "in the order of their paths");
         assert_eq!(seeds_write(&[], &seeds), Ok(()));
         assert_eq!(fs::read_dir(&seeds).expect("the directory lists").count(), 0, "no seed of the run before stays");
         fs::remove_dir_all(&directory).expect("the directory is removed");
