@@ -4204,8 +4204,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   wrapper in every run since `./ci` has no sample mode. An input running past 10 s is a hang, the limit
   `tests/fuzz/fuzz.rs` gives the in-tree mutator, and a run 60 s past its budget and that limit is killed. Build output,
   the growing corpus, the inputs libFuzzer writes and each run's log go under the target directory, `target/fuzz/`,
-  build output's place, with `examples/` and `std/` read as seed corpora (since
-  2026-12-23 not by the targets that read a seed); no corpus is committed. A finding's line names
+  build output's place, with `examples/` and `std/` read as seed corpora (since 2026-12-23
+  not by the targets that read a seed, since 2026-12-24 `examples/` alone by `language_server`); no corpus is committed. A finding's line names
   libFuzzer's or the sanitizer's summary, the panic's place and message, the input and its replay, `cargo-fuzz-nightly
   run --target-dir target/fuzz/build [--features <list>] <target> <input>`. cargo-fuzz passes its own
   `-artifact_prefix=fuzz/artifacts/<target>/` before ours and creates that directory; ours wins, so `fuzz-smoke` removes
@@ -8592,3 +8592,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   sanitizer reported every memo the program holds: salsa keeps the address of a slot's one memo with the memo's index
   in it, which the sanitizer takes for no pointer. Checked on 2026-12-24: with the flag and a program never freed the
   end still reports 38,383 allocations of one input, and with the program freed none.
+- 2026-12-24, the seed corpus of `language_server`, decided by the agent under the principles of COMPILER_SPEC, Fuzzing:
+  `examples/` alone. An input runs two editor sessions, which load what the document reaches three times, and a file of
+  `std/` as the document takes about 15 s under the sanitizer, `std/accounts/caller.nl` with its 536 bytes among them,
+  past the 10 s an input has, so the first run on this base ended at that file before an input of its own. An example
+  takes 0.3 s. The files of `std/` as documents stay with `check`, `query`, `expand` and `incremental_edit`. Rejected:
+  raising the limit, and one server for all inputs, whose documents would no longer be held to a fresh open.

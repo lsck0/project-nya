@@ -14,7 +14,7 @@
 //!
 //! A failure is `ci: FAIL fuzz-smoke <target> <message>`, its message naming the input and the replay command. Build
 //! output, corpora, crash inputs and logs go under the target directory's `fuzz/`; `examples/` and `std/` seed the
-//! corpus of each target that reads source.
+//! corpus of each target that reads source, `examples/` alone that of `language_server`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -43,6 +43,10 @@ const SEED_CORPUS_PATHS: &[&str] = &["examples", "std"];
 /// The targets that read only the first bytes of an input, a generator's seed and shape: a source file is one more
 /// random seed to them, at the cost of a run, so none of `SEED_CORPUS_PATHS` is read for them.
 const SEED_READING_TARGETS: &[&str] = &["bind", "codegen", "shader"];
+/// The target that runs whole editor sessions, each loading what its document reaches: a file of `std/` reaches 189 of
+/// them in the median, past `INPUT_SECONDS_LIMIT` under the sanitizer, so it starts from the examples alone.
+const SESSION_TARGET: &str = "language_server";
+const SESSION_CORPUS_PATHS: &[&str] = &["examples"];
 /// The targets that keep a program from input to input, `crates/fuzz/src/kept.rs`, and free it when the process ends:
 /// LeakSanitizer looks for leaks there alone, since between two inputs it reports what the program still holds.
 const PROGRAM_KEEPING_TARGETS: &[&str] = &["check", "expand", "query"];
@@ -545,7 +549,11 @@ fn corpus_run_command(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path
 
 /// The directories whose files seed a target's corpus.
 fn seed_corpus_paths(target: &str) -> &'static [&'static str] {
-    if SEED_READING_TARGETS.contains(&target) { &[] } else { SEED_CORPUS_PATHS }
+    match target {
+        SESSION_TARGET => SESSION_CORPUS_PATHS,
+        _ if SEED_READING_TARGETS.contains(&target) => &[],
+        _ => SEED_CORPUS_PATHS,
+    }
 }
 
 /// What libFuzzer is told of leaks: nothing for a target that frees after each input all it allocated.
@@ -857,6 +865,7 @@ mod tests {
             assert!(seed_corpus_paths(target).is_empty(), "{target}");
         }
         assert_eq!(seed_corpus_paths("check"), SEED_CORPUS_PATHS);
+        assert_eq!(seed_corpus_paths(SESSION_TARGET), SESSION_CORPUS_PATHS);
     }
 
     #[test]
