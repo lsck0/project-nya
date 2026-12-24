@@ -881,3 +881,88 @@ fn a_pointer_that_may_be_absent_is_null_in_c_and_none_here() {
     let expected = ProgramRun { code: Some(0), stdout: "yes\n".repeat(9), summary_exit_code: Some(0) };
     assert_eq!(run, expected, "a null address is `.none` on both sides");
 }
+
+/// A `?*T` where something else holds it: the zero of one, an array's element, another optional's payload, a name a
+/// guard or an `if let` binds, and a place that C sets to null.
+const HELD_ABSENT_POINTERS: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+@c_import const calloc: fn(count: u64, size: u64) -> ?*mut u8;
+@c_import const strsep: fn(rest: *mut ?*mut u8, delimiters: *u8) -> ?*mut u8;
+
+const say := fn(good: b8) {
+    if good { write(1, \"yes\\n\", 4); } else { write(1, \"no\\n\", 3); }
+};
+
+const is_absent := fn(target: ?*u32) -> b8 {
+    return switch target {
+        case .none { true }
+        case .some(_) { false }
+    };
+};
+
+const depth := fn(target: ??*u32) -> u32 {
+    return switch target {
+        case .none { 0 }
+        case .some(inner) {
+            switch inner {
+                case .none { 1 }
+                case .some(pointer) { *pointer }
+            }
+        }
+    };
+};
+
+const is_nine := fn(target: ?*u32) -> b8 {
+    return switch target {
+        case .some(pointer) if *pointer == 9 { true }
+        case .some(_) { false }
+        case .none { false }
+    };
+};
+
+const value_or_zero := fn(target: ?*u32) -> u32 {
+    if let .some(pointer) := target {
+        return *pointer;
+    }
+    return 0;
+};
+
+const main := fn() {
+    let nine: u32 = 9;
+    let eight: u32 = 8;
+    let present: ?*u32 = &nine;
+    let absent: ?*u32 = .none;
+
+    say(is_absent(meta.zero(?*u32)));
+
+    let pointers: (?*u32)[3] = .{ present, absent, present };
+    say(is_absent(pointers[1]));
+    say(not is_absent(pointers[2]));
+
+    say(depth(.none) == 0);
+    say(depth(.some(absent)) == 1);
+    say(depth(.some(present)) == 9);
+
+    say(is_nine(present));
+    say(not is_nine(&eight));
+    say(not is_nine(absent));
+
+    say(value_or_zero(present) == 9);
+    say(value_or_zero(absent) == 0);
+
+    let mut rest := calloc(1, 8);
+    let whole := strsep(&mut rest, \",\");
+    say(switch whole { case .some(_) { true } case .none { false } });
+    say(switch rest { case .some(_) { false } case .none { true } });
+};
+";
+
+#[test]
+fn an_absent_pointer_held_by_another_value_stays_the_null_address() {
+    let run = program_run("held_absent_pointers", HELD_ABSENT_POINTERS);
+    let expected = ProgramRun { code: Some(0), stdout: "yes\n".repeat(13), summary_exit_code: Some(0) };
+    assert_eq!(run, expected, "every holder keeps `.none` as the null address");
+}
