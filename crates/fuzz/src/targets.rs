@@ -18,7 +18,7 @@ use backend::codegen_spirv::{Form, shader_generate};
 use backend::ir::{Module, VerifyError};
 use frontend::check::{CheckedBody, FunctionInput, Implementation, SignatureKind};
 use frontend::constant::{ConstantData, DataTarget, EMPTY_ADDRESS};
-use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText, panic_is_echo};
+use frontend::database::{Database, Declaration, DeclarationSyntax, Instance, SourceFile, SourceText, panic_is_echo};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
     render_human, render_json, render_short, render_terminal,
@@ -846,6 +846,16 @@ fn loaded_check(
                 _ => signature.diagnostics.is_empty(),
             }
         });
+    let without_value = |file: SourceFile| {
+        let mut constants = database.declarations(file).into_iter().filter(|&declaration| {
+            supported_run(|| database.declaration_signature(declaration).constant().is_some()).unwrap_or(false)
+        });
+        constants.any(|constant| {
+            let value = supported_run(|| database.constant_value(Instance::of(database, constant)));
+            value.is_none_or(|evaluation| evaluation.outcome.is_err())
+        })
+    };
+    let lacks_value = [Some(file), beside].into_iter().flatten().any(without_value);
     let mut reach = CheckReach::default();
     let mut inputs = Vec::new();
     for &declaration in &declarations {
@@ -868,8 +878,8 @@ fn loaded_check(
                 !is_defined || is_template || database.body_constants_have_values(&database.body_check(declaration));
             let is_said = has_values || reported || database.phase_awaited().is_some();
             assert!(is_said, "a function reads a constant without a value and nothing says so");
-            // Nor does what counts by such a constant, `u8[N]`, whose body is in error for it.
-            let is_silent = reported && !database.body_check(declaration).is_clean();
+            // Nor does a function that counts by such a constant, `u8[N]`, whose body is in error for it alone.
+            let is_silent = lacks_value && !database.body_check(declaration).is_clean();
             // Nothing names a function within a `const _`, and a body in error says what of its constants is. A chain
             // that does not fold is the file's error and none of the declaration's; the marks above hold it reported.
             let is_due = is_defined

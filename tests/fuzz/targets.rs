@@ -718,6 +718,11 @@ fn check_target_takes_a_function_that_reads_a_constant_without_a_value() {
         b"scope main;\nconst f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\n\
           const N: u64 = f();\nconst g := fn() -> u64 {\n    return N;\n};\n",
     );
+    // The one that counts by the constant, and is no part of its cycle, has a body in error without a word.
+    fuzz::targets::check(
+        b"scope main;\nconst h := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\n\
+          const N: u64 = 1 / zero();\nconst zero := fn() -> u64 {\n    return 0;\n};\n",
+    );
     // An operand of `noreturn` waits for a later phase, and with it the constant that would run it.
     fuzz::targets::check(
         b"scope main;\nconst fail := fn() -> noreturn {\n    loop {}\n};\nconst f := fn() -> u64 {\n    \
