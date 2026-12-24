@@ -1688,6 +1688,7 @@ struct ChainFolder<'fold> {
 }
 
 /// The chains of a tree's `requires` clauses that are not one operator tree each.
+#[derive(Default)]
 pub(crate) struct RequiresClauses {
     /// The clauses' whole conditions, whose entries an `and` joins and which fold each on its own, R-240.
     conditions: Vec<NodeIndex>,
@@ -1738,7 +1739,9 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
     let kinds = syntax.tree.kinds.as_slice();
     let mut chain_count = 0;
     let mut operator_count = 0;
+    let mut has_clauses = false;
     for &kind in kinds {
+        has_clauses |= kind == NodeKind::Requires;
         chain_count += usize::from(kind == NodeKind::Chain);
         operator_count += usize::from(kind == NodeKind::Operator);
     }
@@ -1761,7 +1764,7 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
         let nodes = kinds.iter().enumerate().filter(move |&(_, &kind)| kind == wanted);
         nodes.map(|(index, _)| NodeIndex(index as u32))
     };
-    let clauses = RequiresClauses::of(&syntax.tree);
+    let clauses = if has_clauses { RequiresClauses::of(&syntax.tree) } else { RequiresClauses::default() };
     for chain in of_kind(NodeKind::Chain).filter(|chain| !clauses.shapes.contains(chain)) {
         if clauses.conditions.contains(&chain) {
             folder.clause_fold(chain);
