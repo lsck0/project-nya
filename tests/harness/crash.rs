@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harness::crash::{Crash, CrashContext, CrashesReported, catch, catch_once, hook_install, panic_resume};
@@ -375,6 +375,64 @@ fn jobs_panicking_together_each_record_their_own_stack() {
         }),
     )
     .expect("every record holds its own probe");
+}
+
+/// Sets the flag when dropped, which an unwinding thread does once the hook has kept the panic's record.
+struct FlagSetOnDrop(Arc<AtomicBool>);
+
+impl Drop for FlagSetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// A form of a later phase that a thread raised and caught gets no record, and takes nothing from the next panic's: its
+/// report holds the open spans of every thread.
+#[test]
+fn a_panic_after_forms_of_a_later_phase_reports_the_open_spans_of_every_thread() {
+    const PROBES: [&str; 4] =
+        ["crash.test.beside.0", "crash.test.beside.1", "crash.test.beside.2", "crash.test.beside.3"];
+    hook_install();
+    let (platform, files) = platform_with_memory_files();
+    let executor = ThreadExecutor::new(PROBES.len());
+    let session = session_counting(Level::Trace, None);
+    let arrived = AtomicUsize::new(0);
+    let recorded = Arc::new(AtomicBool::new(false));
+    let work = move |item: usize| {
+        let _span = span_begin(name_register(PROBES[item]), 0);
+        assert!(std::panic::catch_unwind(|| not_supported("P3")).is_err());
+        arrived.fetch_add(1, Ordering::AcqRel);
+        while arrived.load(Ordering::Acquire) < PROBES.len() {
+            std::thread::yield_now();
+        }
+        if item == 0 {
+            let _recorded = FlagSetOnDrop(recorded.clone());
+            panic!("a real crash");
+        }
+        while !recorded.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    };
+    let crash = catch(
+        &context(),
+        &platform,
+        AssertUnwindSafe(|| {
+            let results: Vec<Result<(), _>> = map(&executor, (0..PROBES.len()).collect(), Arc::new(work));
+            if let Some(record) = results.into_iter().find_map(Result::err) {
+                panic_resume(record);
+            }
+        }),
+    )
+    .expect_err("the first job panics");
+    drop(session.end());
+    let Crash::Internal { message, report } = crash else { panic!("an internal crash, not {crash:?}") };
+    assert_eq!(message, "a real crash");
+    let report = report_read(&files, &report);
+    let stacks = report["stacks"].as_array().expect("the report holds its stacks");
+    for probe in PROBES {
+        let open = stacks.iter().any(|stack| stack["probes"] == serde_json::json!([probe]));
+        assert!(open, "{probe} is open: {stacks:?}");
+    }
 }
 
 #[test]
