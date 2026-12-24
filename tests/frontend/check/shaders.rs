@@ -1,4 +1,5 @@
-//! `@shader` and the `@gpu` marks: what an entry takes and gives, and what the code it reaches may hold, R-090 to R-092.
+//! `@shader` and the `@gpu` marks: what an entry takes and gives, and what the code it reaches may hold, R-090 to
+//! R-092.
 
 use std::path::Path;
 
@@ -224,8 +225,21 @@ const entry := fn(@gpu.uniform(0) camera: *Bound) -> @gpu.position f32x4 {{
         );
         let errors = errors_of(&platform, &program);
         assert_eq!(errors.len(), 1, "{program}: {errors:#?}");
-        assert!(errors[0].contains(error) && errors[0].contains("N0039"), "{program}: {errors:#?}");
+        assert!(errors[0].contains(error) && errors[0].contains("N0049"), "{program}: {errors:#?}");
     }
+}
+
+/// A parameter under a mark is a local of the entry's body as any other, whose value no constant knows, R-210.
+#[test]
+fn a_constant_that_names_a_marked_parameter_is_told_it_is_a_local() {
+    let program = "@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
+    const FIRST: u32 = vertex;
+    return if FIRST > 0 { .{ 0, 0, 0, 1 } } else { .{ 1, 0, 0, 1 } };
+};";
+    let errors = errors_of(&platform_with_gpu(), program);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert!(errors[0].contains("a constant is computed at compile time, and `vertex` is a local"), "{errors:#?}");
 }
 
 /// An array's index is a `u32` in a shader, R-091, which nothing lowers yet: said once, and no error of the program's.

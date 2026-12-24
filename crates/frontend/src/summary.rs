@@ -991,8 +991,14 @@ fn body_locals(tree: &SyntaxTree, function: NodeIndex) -> Vec<BodyLocal> {
     let mut locals = Vec::new();
     let is_function = tree.kind(function) == NodeKind::Function;
     let parameters = tree.slot(function, 1).filter(|_| is_function);
-    for parameter in parameters.into_iter().flat_map(|list| tree.children(list)) {
-        let name = tree.slot(parameter, 0).filter(|_| tree.kind(parameter) == NodeKind::Parameter);
+    for item in parameters.into_iter().flat_map(|list| tree.children(list)) {
+        // A mark before a parameter, `@gpu.uniform(0) camera: *Camera`, holds it.
+        let is_marked = tree.kind(item) == NodeKind::Annotated;
+        let parameter = if is_marked { tree.slot(item, 1) } else { Some(item) };
+        let Some(parameter) = parameter.filter(|&parameter| tree.kind(parameter) == NodeKind::Parameter) else {
+            continue;
+        };
+        let name = tree.slot(parameter, 0);
         let seen = [tree.main_token(function).0, past(function)];
         locals.extend(name.map(|name| BodyLocal { name: tree.main_token(name), seen }));
     }

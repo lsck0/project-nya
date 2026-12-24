@@ -1,6 +1,6 @@
-//! `crates/backend/src/lower/shader.rs`: entries written in nya, lowered to a `Shader` and compiled. The image program's
-//! vertex entry draws the picture on a device as the one built by hand does, and every form of control flow gives a
-//! module each reader takes, R-090, R-094.
+//! `crates/backend/src/lower/shader.rs`: entries written in nya, lowered to a `Shader` and compiled. The image
+//! program's vertex entry draws the picture on a device as the one built by hand does, and every form of control flow
+//! gives a module each reader takes, R-090, R-094.
 
 use std::path::{Path, PathBuf};
 

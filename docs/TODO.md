@@ -369,8 +369,8 @@ waits for that.
     `Code::Foreign`. `std/gpu.nl` writes `T.Texel` for the result; one declaration per texture type needs no such form.
     `sample`, the derivatives and `discard` are an error in an entry that is not a fragment one.
   - `meta.in_shader()`, private to `std/`, R-095. A body that asks it is checked twice, for the host with `false` and
-    for a shader with `true`, and the arm not taken is not checked, for it may hold what that run has not. Every walk over
-    what an entry reaches, and the lowering, take the shader's body; compile time is a host.
+    for a shader with `true`, and the arm not taken is not checked, for it may hold what that run has not. Every walk
+    over what an entry reaches, and the lowering, take the shader's body; compile time is a host.
   - With those three the image program's fragment entry, `picture.sample(input.uv)`, and its drawing on lavapipe with
     both entries in nya.
   - The index of an array in a shader, a `u32` by R-091. `std/core.nl` indexes through a pointer to the elements and a
