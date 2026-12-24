@@ -233,12 +233,6 @@ nothing the grammar already colours.
 - A field's default of a later phase in a struct of `std/`: a file read whole is refused with the phase, and one read by
   its outline passes until a literal takes the default, whose body then names the phase, so nothing wrong lowers.
   `Database::names_diagnostics` has the phase in `CheckedBody::waits_for` and drops it.
-- Four tests of `tests/frontend/exact.rs`, on the branch `wip/exact-tests`, for the next change of tests alone:
-  `a_malformed_literal_is_named_at_its_first_wrong_byte_with_its_fix`, R-262,
-  `an_operator_over_two_untyped_literals_waits_for_folding` and
-  `an_untyped_operator_waits_for_its_fold_beside_floats_and_vectors`, R-261, and
-  `a_boolean_constant_checks_and_is_used_by_name`, R-115. The third passed before the floats and vectors landed, the
-  others before the number literals, so beside sources `cargo xtask parent` refuses them as vacuous.
 - From the twenty and the ten decisions of 2026-12-23, for whoever writes the code: the golden cases their entries name
   wait in `tests/golden/language.md` for their phases. In `editors/tree-sitter-nya/`, `escape_sequence` takes a `\`
   before a line end, with a corpus case. In the frontend, `N0003` for `..value` in a struct literal goes, and with it
