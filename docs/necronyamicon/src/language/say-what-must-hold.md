@@ -1,7 +1,7 @@
 # Say what must hold
 
-> **Waits for P7.** Clauses on functions and types come with P5, asserts and clauses on a result with P7. This page is
-> the plan of the chapter.
+> **Waits for P7.** Clauses on functions and types come with P5, asserts and clauses on a result with P7. The stack
+> depth that `nya build` prints comes with P9. This page is the plan of the chapter.
 
 A function says what it needs and what it promises, in one clause beside its signature. The clause is checked while the
 program runs, and nobody has to prove anything. Every test and every simulation then checks it for free.
