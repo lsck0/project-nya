@@ -138,6 +138,10 @@ impl BodyChecker<'_> {
                 let Some(object) = self.view.slot(callee, 0) else { return Callees::Unknown };
                 let (name, span) = self.member_name(callee);
                 match self.member_named(callee) {
+                    Some(Found::Nothing { silent: false }) if self.names_variant(callee) => {
+                        self.value_waits("P3");
+                        return Callees::Unknown;
+                    }
                     // A name its scope does not hold may be one that this file attaches.
                     Some(Found::Nothing { silent: false }) | None if self.names_type(object) => {
                         let attached = self.type_functions(object, name);

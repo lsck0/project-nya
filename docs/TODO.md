@@ -402,9 +402,10 @@ waits for that.
 - `crates/frontend/src/database.rs`, `fault_tokens`, and `check/signatures.rs`: a statement that may not stand at file
   scope, `let k := 1;`, is two `N0003` at one byte, the parser's and the checker's, and the parser's, which has no
   `Error` node, puts the declaration before it in doubt, so an unknown name in that one is not reported.
-- A variant written through its type, R-118, P3: `Shape.point` is `N0008`, "no value named `point`", and
-  `Shape.circle()` "nothing named `circle` is attached to `Shape`", errors of a valid program where the checker has to
-  build the value or report the phase. `r118_union_values_are_variants_and_payload_variants_are_functions` waits for it.
+- A variant written through its type, R-118: in a body `Shape.point`, `Shape.circle(...)` and a path that goes on after
+  one, `Shape.point.area()`, report P3, which builds them. Still errors of a valid program: the value of a constant,
+  `const DOT := Shape.point;`, and a variant through a type with arguments, `Option(u32).none`.
+  `r118_union_values_are_variants_and_payload_variants_are_functions` waits for all of it.
 - `crates/frontend/src/check/patterns.rs`, `coverage_check`: a generic body has no judgement at its definition, R-046,
   R-084, since only its instances are checked, and those report no unreachable arm. So an arm that is dead in every
   instance, a second `case .none {}`, is not reported.

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::patterns::variant_find;
 use super::scopes::{self, signature_told};
 use super::{
     BodyChecker, BodyConstants, Db, Expression, Implementation, Local, NEEDS_MAX, Place, SignatureKind, Statement,
@@ -1258,6 +1259,11 @@ impl<'checker> BodyChecker<'checker> {
         if walk.steps.len() == names.len() {
             return Some(walk.found);
         }
+        let is_unknown = walk.found == (Found::Nothing { silent: false });
+        if is_unknown && self.path_names_variant(member, &names[..walk.steps.len()]) {
+            self.value_waits("P3");
+            return Some(Found::Nothing { silent: true });
+        }
         let (name, span) = names[walk.steps.len().saturating_sub(1)];
         let error = walk.found.missing(self.db, "scope or value", name, span)?;
         self.body.diagnostics.push(error);
@@ -1268,6 +1274,20 @@ impl<'checker> BodyChecker<'checker> {
     pub(super) fn object_failed(&self, member: NodeIndex) -> bool {
         let object = self.path_follow(member).and_then(|(_, walk)| walk.found.declaration());
         object.is_some_and(|object| queries::declaration_signature(self.db, object).kind == SignatureKind::Error)
+    }
+
+    /// Whether a member writes a variant through its union, `Shape.circle`, which R-118 brings at P3.
+    pub(super) fn names_variant(&self, member: NodeIndex) -> bool {
+        self.path_follow(member).is_some_and(|(names, _)| self.path_names_variant(member, &names))
+    }
+
+    /// Whether the last name of a path is a variant of the union that the names before it lead to.
+    fn path_names_variant(&self, node: NodeIndex, names: &[(&str, Span)]) -> bool {
+        let Some(((variant, _), union)) = names.split_last() else { return false };
+        let union: Vec<&str> = union.iter().map(|(name, _)| *name).collect();
+        let walk = path_walk(self.db, self.scope_at(node), &union);
+        walk.steps.len() == union.len()
+            && walk.found.declaration().is_some_and(|union| variant_find(self.db, union, variant).is_some())
     }
 
     /// The name after a member's `.`, which R-143 points at, or any other node's last token, and its span.

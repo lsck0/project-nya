@@ -2,7 +2,7 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
 use super::indexing::assert_refused;
 
 const TYPES: &str = "scope main;\n\nconst Point := struct {\n    x: u32;\n    y: u32;\n};\n\n\
@@ -85,5 +85,33 @@ fn a_storage_literal_of_another_count_is_one_error() {
         let storage = format!("meta.storage_literal(meta.storage(s32, 4), .{{ {items} }})");
         let statement = format!("    let values: s32[4] = meta.storage_literal(s32[4], .{{ items = {storage} }});");
         assert_refused("", &[("N0012", &statement)]);
+    }
+}
+
+/// A variant written through its type is a value, R-118, which P3 builds: until then, in a body, it reports the phase
+/// and is never an error of the program, nor is a path that goes on after it. A name that is no variant and nothing
+/// attached stays one.
+#[test]
+fn a_variant_through_its_type_waits_for_its_phase() {
+    const ATTACHED: &str = "const Shade.depth := fn(shade: Shade) -> u32 {\n    return 1;\n};\n\n";
+    for statement in [
+        "let shade := Shade.dark;",
+        "let shade := Shade.light(3);",
+        "let shade := Shade.light(first);",
+        "let make: fn(payload: u32) -> Shade = Shade.light;",
+        "let depth := Shade.dark.depth();",
+    ] {
+        let source = format!("{TYPES}{ATTACHED}const f := fn(first: u32) {{\n    {statement}\n}};\n");
+        let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{statement}");
+    }
+    for (statement, message) in [
+        ("let depth := Shade.pale.depth();", "no scope or value named `pale`"),
+        ("let shade := Shade.pale;", "no value named `pale`"),
+        ("let shade := Shade.pale(3);", "nothing named `pale` is attached to `Shade`"),
+        ("let shade := Point.x;", "no value named `x`"),
+    ] {
+        let error = statement_error(statement);
+        assert_eq!((&error["code"], &error["message"]), (&"N0008".into(), &message.into()), "{statement}: {error}");
     }
 }
