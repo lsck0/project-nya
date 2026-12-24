@@ -199,7 +199,7 @@ impl Drop for NestedBuild {
 
 /// The declared types whose layouts a part's own needs: the part, what an array holds and what the variants of a union
 /// written in place carry; none for an instance nested past `INSTANCE_DEPTH_MAX`, which `type_layout` refuses.
-fn part_instances(db: Db<'_>, part: Type) -> Vec<Instance> {
+pub(crate) fn part_instances(db: Db<'_>, part: Type) -> Vec<Instance> {
     let mut instances = Vec::new();
     let mut open = vec![part];
     while let Some(part) = open.pop() {

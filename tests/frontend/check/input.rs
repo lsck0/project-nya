@@ -23,7 +23,6 @@ fn an_aggregate_s_layout_follows_those_of_the_aggregates_it_holds() {
     assert_eq!(places, [Shape::Aggregate(1), Shape::Aggregate(0), Shape::Scalar(Scalar::U32)]);
 }
 
-/// The layouts of the deepest types a program may hold, `NEEDS_MAX`, inside a union written in place.
 #[test]
 fn a_union_in_place_has_a_layout_after_those_of_the_structs_nested_in_it() {
     let source = "\nconst f := fn(value: *union { a: T250; }) -> union { a: T250; } {\n    return *value;\n};\n";
@@ -32,6 +31,22 @@ fn a_union_in_place_has_a_layout_after_those_of_the_structs_nested_in_it() {
     assert_eq!(input.result, Shape::Aggregate(251));
     let parts = input.aggregate_parts(&input.aggregates[251]);
     assert_eq!(parts, [(0, Shape::Scalar(Scalar::U8)), (8, Shape::Aggregate(250))]);
+}
+
+/// Each of 250 structs holds the one before it in 60 instances of a generic, 15,250 types in all, which `NEEDS_MAX`
+/// does not count: no walk over them may need a stack of their number.
+#[test]
+fn a_union_in_place_over_deeply_nested_instances_needs_no_stack_of_their_number() {
+    let mut source =
+        "scope main;\n\nconst Box := struct(T: type) { held: T; };\nconst T0 := struct { value: u64; };\n".to_owned();
+    for index in 1..=250 {
+        let boxed = format!("{}T{}{}", "Box(".repeat(60), index - 1, ")".repeat(60));
+        source.push_str(&format!("const T{index} := struct {{ held: {boxed}; }};\n"));
+    }
+    source.push_str("\nconst f := fn(value: *union { a: T250; }) -> union { a: T250; } {\n    return *value;\n};\n");
+    let database = database_of(&source);
+    let input = database.function_input(declared(&database, "f")).expect("f checks clean");
+    assert_eq!(input.result, Shape::Aggregate(250 * 61 + 1));
 }
 
 #[test]

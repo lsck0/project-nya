@@ -39,7 +39,6 @@ fn a_postfix_operator_its_function_cannot_return_from_is_one_error() {
     }
 }
 
-/// `Propagating` as `std/error` writes it, but for the call's site.
 #[test]
 fn a_function_ends_in_success_only_where_its_value_is_void() {
     checks("const f := fn() -> Result(void, Failure) {};");

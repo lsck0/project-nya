@@ -18,7 +18,7 @@ const half := fn(count: u32) -> ?u32 { return count / 2; };
 ";
 
 /// The code and message of each diagnostic of `source` after `DECLARED`.
-pub(super) fn found(source: &str) -> Vec<(String, String)> {
+fn found(source: &str) -> Vec<(String, String)> {
     let source = format!("{DECLARED}\n{source}\n");
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     assert_eq!(code == 0, diagnostics.is_empty(), "{source}: {diagnostics:?}");
@@ -113,6 +113,7 @@ fn a_switch_over_an_error_union_takes_no_written_wildcard() {
     checks("const f := fn(x: union { a; b; }) { if let .a := x {} };");
 }
 
+/// `Propagating` as `std/error` writes it, but for the call's site.
 const PROPAGATING: &str = "const Propagating := struct {};
 const Propagating.propagated: fn(failure: *mut Self);
 const Propagating.induced := fn(failure: *mut $U) requires meta.kind(U) is .union {};

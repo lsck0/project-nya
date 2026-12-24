@@ -12,7 +12,7 @@ use super::{
 };
 use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
 use crate::lang::{Lanes, Scalar};
-use crate::layout::{LayoutKind, instances_held, type_layout};
+use crate::layout::{LayoutKind, instances_held, part_instances, type_layout};
 use harness::log::Level;
 
 /// How the lowering lays out a type, the checker's answer so the lowering reads no type.
@@ -319,18 +319,19 @@ struct Shapes<'shapes> {
 impl Shapes<'_> {
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
     fn shape(&mut self, written: Type) -> Shape {
-        if written.as_declared(self.db).is_none() || self.known.contains_key(&written.index()) {
+        let has_parts = written.as_declared(self.db).is_some() || matches!(written.key(self.db), TypeKey::Union(_));
+        if !has_parts || self.known.contains_key(&written.index()) {
             return self.shape_with_parts(written);
         }
-        // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes.
-        let mut open = vec![written];
+        // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes: at
+        // first the type itself, or what the payloads of a union written in place are.
+        let mut open = self.types_of(part_instances(self.db, written));
+        open.reverse();
         while let Some(&next) = open.last() {
             let held = self.aggregates_unknown(next);
             if held.is_empty() {
                 open.pop();
-                if !open.is_empty() {
-                    self.shape_with_parts(next);
-                }
+                self.shape_with_parts(next);
                 // A type without a size gets no layout, so what holds it would ask for it again and again.
                 if !self.sized {
                     return Shape::Void;
@@ -353,10 +354,12 @@ impl Shapes<'_> {
             return Vec::new();
         }
         let held = instances_held(self.db, Instance::new(self.db, declaration, arguments.to_vec(self.db)));
-        held.into_iter()
-            .map(|held| Type::declared(self.db, held.declaration(self.db), held.arguments(self.db)))
-            .filter(|&held| is_unknown(held))
-            .collect()
+        self.types_of(held).into_iter().filter(|&held| is_unknown(held)).collect()
+    }
+
+    fn types_of(&self, instances: Vec<Instance>) -> Vec<Type> {
+        let db = self.db;
+        instances.into_iter().map(|held| Type::declared(db, held.declaration(db), held.arguments(db))).collect()
     }
 
     /// `shape` of a type whose aggregates are added, so that asking for a part's goes no deeper.
