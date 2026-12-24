@@ -239,6 +239,28 @@ fn symbols_name_each_operator_as_its_signature_does() {
     assert!(operators > 100, "the prelude's operators and conversions are among them: {operators}");
 }
 
+/// A name asks for no type of a later phase: a declaration that waits for one is listed by the name it is written with,
+/// and hides none of the others.
+#[test]
+fn symbols_name_a_declaration_that_waits_for_a_later_phase_as_it_is_written() {
+    let operators = "const Letter := struct {\n    byte: u8;\n};\n\n\
+        const Letter.(_ + _) := fn(left: Letter, right: char) -> Letter {\n    return left;\n};\n\n\
+        const f16.(_ + _) := fn(left: f16, right: f16) -> f16 {\n    return left;\n};\n\n\
+        const Letter.raised := fn(letter: Letter, by: char) -> Letter {\n    const BY := 1;\n    return letter;\n};\n";
+    let source = format!("{MAIN_SOURCE}\n{operators}");
+    let loaded = program(&[(MAIN, &source), (SHAPES, SHAPES_SOURCE)]);
+    let database = &loaded.database;
+    let found = |pattern: &str| -> Vec<String> {
+        symbols(database, pattern).iter().map(|&declaration| declaration_path(database, declaration)).collect()
+    };
+    assert_eq!(
+        found("main.Letter"),
+        ["main.Letter", "main.Letter.(_ + _)", "main.Letter.raised", "main.Letter.raised.BY"]
+    );
+    assert_eq!(found("main.f16"), ["main.f16.(_ + _)"]);
+    assert_eq!(found("main.pick"), ["main.pick", "main.pick"], "what waits hides no other name");
+}
+
 /// A file that does not parse answers nothing and names why; the others answer still.
 #[test]
 fn a_broken_file_has_no_answer_and_keeps_the_others() {

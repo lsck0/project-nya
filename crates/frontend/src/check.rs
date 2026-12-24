@@ -203,14 +203,19 @@ fn path_named(db: Db<'_>, declaration: Declaration, name: &str) -> String {
     path_within(db, &scope_path(db, declaration.file(db)), declaration, name)
 }
 
-/// `path_named` with the scope path of the declaration's file at hand.
+/// `path_named` with the scope path of the declaration's file at hand. A function that waits for a later phase has no
+/// symbol yet, so what its body declares stands under its path.
 fn path_within(db: Db<'_>, scope: &str, declaration: Declaration, name: &str) -> String {
     let member = names::member_name(db, declaration).filter(|_| name == declaration_name(db, declaration));
     let name = member.as_deref().unwrap_or(name);
     let Some(owner) = declaration.owner(db) else {
         return format!("{scope}.{name}");
     };
-    let path = format!("{}.{name}", function_symbol(db, owner));
+    let owner_path = match queries::declaration_signature_or_phase(db, owner) {
+        Ok(_) => function_symbol(db, owner),
+        Err(_) => declaration_path(db, owner),
+    };
+    let path = format!("{owner_path}.{name}");
     let names = queries::body_declarations(db, owner).names.clone();
     let mut named = names.named(declaration_name(db, declaration));
     match named.position(|position| names.ordered(position).declaration == declaration) {

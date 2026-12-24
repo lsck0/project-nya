@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::generics::{Members, instance_function, members_of};
-use super::signatures::prelude_operator_read;
+use super::signatures::{name_written, prelude_operator_read};
 use super::{
     CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SignatureKind, Type, TypeKey, constant_type,
     file_broken, is_constant, path_within, scope_path, type_symbol,
@@ -192,9 +192,13 @@ pub fn declaration_path_within(db: Db<'_>, scope: &str, declaration: Declaration
     }
 }
 
-/// The path of a declaration whose signature alone tells its name.
+/// The path of a declaration whose signature alone tells its name. One that waits for a later phase is named as it is
+/// written, so that a list of names holds it and all the others.
 fn signature_path(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
-    match &queries::declaration_signature(db, declaration).kind {
+    let Ok(signature) = queries::declaration_signature_or_phase(db, declaration) else {
+        return path_within(db, scope, declaration, &name_written(db, declaration));
+    };
+    match &signature.kind {
         SignatureKind::Attached(attached) => {
             let owner = match attached.owner {
                 Owner::Free => String::new(),
@@ -243,13 +247,13 @@ pub(crate) fn name_last(name: &str) -> &str {
 
 /// Whether a member's name starts with a type of another scope, which may stand there under any name.
 fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
-    declaration_name(db, declaration).contains('.')
-        && match &queries::declaration_signature(db, declaration).kind {
-            SignatureKind::Attached(attached) => {
-                matches!(attached.owner, Owner::Declared(owner) if owner.file(db) != declaration.file(db))
-            }
-            _ => false,
-        }
+    if !declaration_name(db, declaration).contains('.') {
+        return false;
+    }
+    // One that waits for a later phase is named as it is written.
+    let Ok(signature) = queries::declaration_signature_or_phase(db, declaration) else { return false };
+    let SignatureKind::Attached(attached) = &signature.kind else { return false };
+    matches!(attached.owner, Owner::Declared(owner) if owner.file(db) != declaration.file(db))
 }
 
 /// The input of a function or a constant whose body checked clean and whose types have a size, `None` for any other

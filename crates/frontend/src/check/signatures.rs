@@ -1494,8 +1494,8 @@ pub(super) fn operator_written<'syntax>(view: &View<'syntax>, name: NodeIndex) -
 
 /// The owner and the operator of a prelude's `Owner.(_ + _)`, or of its conversion, `Owner.(_)`, whose operator is
 /// empty, read from the declaration's name alone. `None` for any other declaration and where the name does not tell,
-/// which the signature then answers: an owner that is no plain name among them, and what a constraint asks for,
-/// `const Addable.(_ + _): fn(...)`, which has no value and is no operator of its own.
+/// which the signature then answers: an owner that is no scalar and no vector among them, and what a constraint asks
+/// for, `const Addable.(_ + _): fn(...)`, which has no value and is no operator of its own.
 pub(super) fn prelude_operator_read(db: Db<'_>, declaration: Declaration) -> Option<(Type, String)> {
     if prelude(db) != Some(declaration.file(db)) {
         return None;
@@ -1510,8 +1510,20 @@ pub(super) fn prelude_operator_read(db: Db<'_>, declaration: Declaration) -> Opt
         _ => return None,
     };
     let owner = view.slot(name, 0).filter(|&owner| view.kind(owner) == NodeKind::Identifier)?;
-    let owner = SignatureReader::new(db, Scope::of(db, declaration), view, &[], Seen::NOTHING).type_read(owner);
-    (!owner.is_error()).then(|| (owner, operator.to_owned()))
+    let owner = match path_walk(db, Scope::of(db, declaration), &[view.text(owner)]).found {
+        Found::Scalar(scalar) => Type::scalar(scalar),
+        Found::Lanes(lanes) => Type::lanes(db, lanes),
+        _ => return None,
+    };
+    Some((owner, operator.to_owned()))
+}
+
+/// A declaration's name as its source spells it, `Letter.(_ + _)`, for one whose signature waits for a later phase.
+pub(super) fn name_written(db: Db<'_>, declaration: Declaration) -> String {
+    let Some(syntax) = queries::signature_syntax(db, declaration) else { return String::new() };
+    let view = View::new(&syntax);
+    let name = view.declaration().and_then(|declared| view.slot(declared, 0));
+    name.map_or(String::new(), |name| view.text(name).to_owned())
 }
 
 /// `declaration_signature`'s body.
