@@ -606,10 +606,9 @@ impl Interpreter<'_> {
                     let right = if immediate { constant(c) } else { register!(c).0 };
                     register!(a) = Register(operate(opcode, scalar, register!(b).0, right).map_err(Cause::Trap)?);
                 }
-                Opcode::Convert => {
-                    register!(a) = Register(convert(scalar, target, register!(b).0).map_err(Cause::Trap)?);
+                Opcode::Convert | Opcode::ConvertWrap => {
+                    register!(a) = Register(convert(opcode, scalar, target, register!(b).0).map_err(Cause::Trap)?);
                 }
-                Opcode::ConvertWrap => register!(a) = Register(register!(b).0 & mask(target)),
                 Opcode::Text => register!(a) = self.text(frame.function, bytecode, c)?,
                 Opcode::Function => {
                     let function = self.link(frame.function, bytecode, c);
@@ -772,8 +771,13 @@ fn operate(opcode: Opcode, scalar: Scalar, left: u128, right: u128) -> Result<u1
     if Some(signed(scalar, bits)) == exact { Ok(bits) } else { Err(TrapKind::Overflow) }
 }
 
-/// An integer as another type, exact or an `overflow` trap, R-044.
-fn convert(from: Scalar, to: Scalar, bits: u128) -> Result<u128, TrapKind> {
+/// An integer as another type: its low bits for `ConvertWrap`, else exact or an `overflow` trap, R-044. A call of its
+/// own, since inlined it takes registers from every other instruction of the loop.
+#[inline(never)]
+fn convert(opcode: Opcode, from: Scalar, to: Scalar, bits: u128) -> Result<u128, TrapKind> {
+    if opcode == Opcode::ConvertWrap {
+        return Ok(bits & mask(to));
+    }
     let negative = from.is_signed() && signed(from, bits) < 0;
     let wide = if negative { signed(from, bits) as u128 } else { bits };
     let kept = wide & mask(to);
