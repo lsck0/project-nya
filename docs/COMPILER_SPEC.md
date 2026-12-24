@@ -481,7 +481,9 @@ the request reads it before the check of its revision has found the names of the
 builds a second database to give the answer. A query that recovers from cycles, and one that
 many ask, answers with the phase of a form of a later phase that it met and does not panic: a query that panicked leaves
 no memo, so each asker would run it again, and of one that recovers from cycles salsa tells a later asker that it
-panicked and not with what. An operator is looked up at the types
+panicked and not with what. The phase is kept as any answer is, until what the query read changes, so an edit of one file
+checks no body of another again; only where it passed through a query that keeps none, of whose reads salsa recorded
+nothing, does it hold for one revision alone. An operator is looked up at the types
 of its operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check std/core.nl` reads the file it is given whole, as a test does with every file of
 `std/`, and a file whose shape the pass does not know is read whole too. The bench `check_grown_std` checks the program of the
 `check` bench over a `std/core` of ten times the size, so its budget is what an unused declaration costs.
