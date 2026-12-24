@@ -746,7 +746,8 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 ///
 /// 1. `around` is what the names lead to from the instance and back. In it a declaration met a cycle when its
 ///    signature, its body or its value did. Where the names lead back through such declarations alone, the smallest of
-///    them by its stable key whose signature or body is cyclic reports the shortest way.
+///    them by its stable key whose signature or body is cyclic reports the shortest way. Functions that call each other
+///    need nothing of each other to be checked, so a way through functions alone is none.
 /// 2. Any other leaves it to such a cycle in `around`. Where there is none, a name on the way met no cycle, as a
 ///    function that only passes a call on, and the smallest cyclic one of `around` reports the shortest way.
 /// 3. Where no name leads back, as through an operator, it leaves the report to a cyclic one its names lead to, and
@@ -779,15 +780,18 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
         let reporters = reporting.iter().copied().filter(|member| members.contains(member));
         reporters.min_by_key(|&member| stable_key(db, declared(member))) == Some(0)
     };
+    let is_no_function = |member: u32| declaration_kind(db, declared(member)) != Some(DeclarationKind::Function);
     let cycle_through = |members: &[u32]| {
-        let way = graph.ways_back(0, members).into_iter().min_by_key(Vec::len)?;
+        let way = graph.way_back_through(0, members, is_no_function)?;
         let mut steps: Vec<Step> = way.into_iter().map(|(member, place)| (declared(member), place)).collect();
         let first = (0..steps.len()).min_by_key(|&index| stable_key(db, steps[index].0))?;
         steps.rotate_left(first);
         Some(cycle_diagnostic(db, declaration, &steps, Needs::Named))
     };
     let mut knots = graph.knots(&met);
-    knots.retain(|knot| knot.iter().any(|member| reporting.contains(member)));
+    knots.retain(|knot| {
+        knot.iter().any(|member| reporting.contains(member)) && knot.iter().any(|&member| is_no_function(member))
+    });
     if let Some(knot) = knots.iter().find(|knot| knot.contains(&0)) {
         return if is_smallest_of(knot) { cycle_through(knot) } else { None };
     }
@@ -969,6 +973,63 @@ impl NeedsGraph {
         }
         ways
     }
+
+    /// The shortest way from `start` back to it within `members` that passes a declaration `is_needed` holds for: of
+    /// two as short, the one whose first use that differs stands earlier. Where that way meets a declaration twice, it
+    /// is the part between, which passes such a one and may not pass `start`.
+    fn way_back_through(
+        &self,
+        start: u32,
+        members: &[u32],
+        is_needed: impl Fn(u32) -> bool,
+    ) -> Option<Vec<(u32, u32)>> {
+        /// A declaration the search came to, by which use of which other one.
+        struct Reached {
+            member: u32,
+            has_passed: bool,
+            user: usize,
+            place: u32,
+        }
+        let members: BTreeSet<u32> = members.iter().copied().collect();
+        // The first is `start`, its own user. A declaration is met twice at most, before and after a needed one.
+        let mut reached = vec![Reached { member: start, has_passed: is_needed(start), user: 0, place: 0 }];
+        let mut met = BTreeSet::from([(start, reached[0].has_passed)]);
+        let mut looked = 0;
+        let (last, place) = 'search: loop {
+            let user = reached.get(looked)?;
+            let (member, has_passed) = (user.member, user.has_passed);
+            for (place, &need) in (0..).zip(self.needs_of(member)) {
+                if need == start && has_passed {
+                    break 'search (looked, place);
+                }
+                let has_passed = has_passed || members.contains(&need) && is_needed(need);
+                if members.contains(&need) && met.insert((need, has_passed)) {
+                    reached.push(Reached { member: need, has_passed, user: looked, place });
+                }
+            }
+            looked += 1;
+        };
+        let mut way = vec![(reached[last].member, place)];
+        let mut at = last;
+        while at != 0 {
+            let Reached { user, place, .. } = reached[at];
+            way.push((reached[user].member, place));
+            at = user;
+        }
+        way.reverse();
+        while let Some(repeated) = repeated_part(&way) {
+            way = way[repeated].to_vec();
+        }
+        Some(way)
+    }
+}
+
+/// The part of a way from one of its declarations to where the way meets it again.
+fn repeated_part(way: &[(u32, u32)]) -> Option<Range<usize>> {
+    way.iter().enumerate().find_map(|(first, (member, _))| {
+        let later = way[first + 1..].iter().position(|(other, _)| other == member)?;
+        Some(first..first + 1 + later)
+    })
 }
 
 /// `cycles`' body: of each set of declarations that need each other, the one with the smallest stable key starts a

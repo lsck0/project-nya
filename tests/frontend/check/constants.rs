@@ -179,6 +179,18 @@ fn a_count_that_reads_what_it_counts_is_one_cycle() {
             &["`N` needs itself to be computed: `N` needs `f`, `f` needs `N`"][..],
         ),
         ("const N: u64 = {\n    let list: u8[N] = .{ 1, 2 };\n    2\n};", &["`N` needs `N`"][..]),
+        // The two functions call each other, which needs nothing, and only one of them names the constant.
+        (
+            "const f := fn(n: u64) -> u64 {\n    return g(n);\n};\nconst g := fn(n: u64) -> u64 {\n    \
+             let list: u8[N] = .{ 1, 2 };\n    return f(n);\n};\nconst N: u64 = f(1);",
+            &["`N` needs itself to be computed: `N` needs `f`, `f` needs `g`, `g` needs `N`"][..],
+        ),
+        // The shortest way back to `h` is that of the two functions alone.
+        (
+            "const g := fn(n: u64) -> u64 {\n    return h(n);\n};\nconst h := fn(n: u64) -> u64 {\n    \
+             let same := g(n);\n    let list: u8[N] = .{ 1, 2 };\n    return same;\n};\nconst N: u64 = g(1);",
+            &["`N` needs itself to be computed: `N` needs `g`, `g` needs `h`, `h` needs `N`"][..],
+        ),
         // The function comes first in the order of keys and has no body.
         (
             "@c_import const a_read: fn(list: *u8[size]) -> u64;\nconst LIST: u8[2] = .{ 1, 2 };\n\
@@ -221,6 +233,16 @@ fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
         ("const LIST: u8[N + A] = .{};\nconst N := LIST.count;\nconst A := LIST.count;", 1),
         ("const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\nconst N: u64 = f();", 1),
         ("const N: u64 = {\n    let list: u8[N] = .{ 1, 2 };\n    2\n};", 1),
+        (
+            "const f := fn(n: u64) -> u64 {\n    return g(n);\n};\nconst g := fn(n: u64) -> u64 {\n    \
+             let list: u8[N] = .{ 1, 2 };\n    return f(n);\n};\nconst N: u64 = f(1);",
+            1,
+        ),
+        (
+            "const g := fn(n: u64) -> u64 {\n    return h(n);\n};\nconst h := fn(n: u64) -> u64 {\n    \
+             let list: u8[N] = .{ 1, 2 };\n    return g(n);\n};\nconst N: u64 = g(1);",
+            1,
+        ),
         // The second cycle leads to the first.
         (
             "const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\nconst N: u64 = f();\n\
