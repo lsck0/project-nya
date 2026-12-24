@@ -8870,10 +8870,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   value that is one `@implicit` payload exactly takes that variant before any payload that it would convert or wrap
   into; an untyped number takes the variant whose type holds it, its default type first, and a `.{ ... }` the one whose
   fields it names; and a conversion variant by variant beside a wrap is the error of two values. A wrap, a widening and
-  an early return are written in the rows of a variant, a `switch` and a `return`, so the lowering and the interpreter
-  need nothing for them. `Result` and `Branch` meet `Fallible` as `Option` does, so an early return runs the
-  `defer(.error)` statements, R-056, and a `!` or `?` in a deferred statement is the error of any jump that would leave
-  it. Rejected: rows of their own (each a case in every stage after the checker, for code a `switch` already says).
+  an early return are written in the rows of a variant, a `switch` and a `return`, so the lowering needs nothing for
+  them. The value put into a variant moves to a row behind the one its place holds, so a row's operand may lie after it:
+  the interpreter, which asks what an operand holds before it runs, follows the operands and not the order of the rows,
+  and its walks over types go into the unions written in place. `Result` and `Branch` meet `Fallible` as
+  `Option` does, so an early return runs the `defer(.error)` statements, R-056, and a `!` or `?` in a deferred
+  statement is the error of any jump that would leave it. Rejected: rows of their own (each a case in every stage after the checker, for code a `switch` already says).
 - 2026-12-23, a shape's `induced` function with a `requires`, and a shape named through its scope, decided by the agent
   under the principles of R-036, R-223 and R-237. `requires E: Propagating` has to hold for every union, for
   `error.Error` and for `noreturn`, and `std/error` says so with `Propagating.induced := fn(failure: *mut $U, ...)

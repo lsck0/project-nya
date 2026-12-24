@@ -264,7 +264,7 @@ fn a_type_deeper_than_any_written_one_is_named_up_to_a_depth() {
 }
 
 /// `const T<n>` down to `const T1`, each a struct of the next, and `T0` with one field of `innermost`.
-fn structs_nested(count: usize, innermost: &str) -> String {
+pub(super) fn structs_nested(count: usize, innermost: &str) -> String {
     let mut source = "scope main;\n\n".to_owned();
     for index in (1..=count).rev() {
         source.push_str(&format!("const T{index} := struct {{ held: T{}; }};\n", index - 1));

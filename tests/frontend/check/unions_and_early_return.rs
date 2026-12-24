@@ -3,6 +3,7 @@
 use harness::sim::Seed;
 
 use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::places::structs_nested;
 
 const DECLARED: &str = "scope main;
 
@@ -49,6 +50,7 @@ fn a_value_wraps_into_the_implicit_variant_that_carries_it() {
         "const f := fn() -> Result(?u32, Failure) { return 3; };",
         "const f := fn() -> Result(?u32, Failure) { return .none; };",
         "const f := fn(x: ?u8) -> ?u32 { return x; };",
+        "const f := fn(x: Result(u8, noreturn)) -> Result(u32, noreturn) { return x; };",
         "const g := fn(x: ?u32) {};
          const f := fn(x: u32) { g(x); g(3); let y: ?u32 = x; let mut z: ?u32 = .none; z = x; };",
         "const g := fn(x: ?$T, y: T) -> T { return y; };\nconst f := fn(x: u32) -> u32 { return g(x, x); };",
@@ -328,4 +330,39 @@ fn a_constant_whose_value_wraps_waits_for_the_signature_that_holds_it() {
         assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{constant}");
     }
     refuses("const X: Failure = 3;", "N0009", "expected `Failure`");
+}
+
+#[test]
+fn a_variant_of_a_union_in_place_is_built_and_passed_by_its_name() {
+    checks("const f := fn(count: u32) -> union { empty; full: u32; } { if count == 0 { return .empty; } return .full(count); };");
+    checks("const f := fn() -> Result(u64, union { empty; }) { return .error(.empty); };");
+    let taking = "const S := struct { n: u8; };\nconst S.put := fn(s: *S, x: union { a; b: u8; }) {};\n\
+                  const put := fn(x: union { a; b: u8; }) {};\n";
+    checks(&format!("{taking}const f := fn(s: *S) {{ s.put(.a); s.put(.b(3)); put(.a); put(.b(3)); }};"));
+    refuses(&format!("{taking}const f := fn() {{ put(.c); }};"), "N0020", "has no variant `c`");
+}
+
+#[test]
+fn a_failure_in_a_fields_default_is_one_error_since_no_function_returns_it() {
+    refuses("const S := struct { a: u32 = failing(3)!; };", "N0016", "a field's default stands in none");
+}
+
+#[test]
+fn two_successes_at_a_functions_end_are_one_error_where_its_body_ends() {
+    let source = "scope main;\n\nconst A := union { @implicit a: void; @implicit b: void; };\n\n\
+                  const f := fn() -> A {\n};\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0018".to_owned(), 6)]), "{diagnostics:?}");
+}
+
+/// The outermost of 200 structs in a union written in place takes no stack of their number, and of 20,000 is the one
+/// error that a struct of them is.
+#[test]
+fn a_union_in_place_over_deeply_nested_structs_needs_no_stack_of_their_number() {
+    for (count, expected) in [(200, 0), (20_000, 1)] {
+        let used = format!("\nconst f := fn(value: *union {{ a: T{count}; }}) -> union {{ a: T{count}; }} {{\n    return *value;\n}};\n");
+        let source = format!("{}{used}", structs_nested(count, "u64"));
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(diagnostics.len(), expected, "{count}: {diagnostics:?}");
+    }
 }

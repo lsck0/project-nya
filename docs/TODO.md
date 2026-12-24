@@ -598,8 +598,9 @@ their variants, and the wraps of R-120. What stays open:
 
 - 2026-12-23, P3's values in the checker: floats, list literals and untyped literals; vectors and matrices as their lane
   type's operators lane by lane, and the order of a matrix product's sums; which jumps a deferred statement may hold and
-  when a failure is asked; what a refused zero, default or view as bytes names; PROJECT_SPEC, Decisions. A struct whose field passes the largest size and takes a default is reported twice, at the
-  struct and at a function that asks for the struct's default, R-142. Open, R-045: a vector among an array's values,
+  when a failure is asked; what a refused zero, default or view as bytes names; PROJECT_SPEC, Decisions. A struct whose
+  field passes the largest size and takes a default is reported twice, at the struct and at a function that asks for the
+  struct's default, R-142. Open, R-045: a vector among an array's values,
   `let packed: f32[4] = .{ position.xyz, 1 };`, waits for P3, whose row that lays its lanes out in the array is not
   written. R-045 is not ticked and P3 does not end before that. Open, R-439: completion offers the scalar types and not
   the vector and matrix ones, and no lane after a vector's `.`.

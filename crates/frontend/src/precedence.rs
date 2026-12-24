@@ -2026,7 +2026,7 @@ impl<'fold> ChainFolder<'fold> {
         let message = format!("no scope declares an infix operator `{symbol}`");
         let mut diagnostic = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
         if symbol == "!" {
-            let help = "`!` stands after a value; a function that may fail returns a `Result(T, E)`, R-035";
+            let help = "`!` stands after a value; a function that may fail returns a `Result(T, E)`";
             diagnostic = diagnostic.with_help(help);
         }
         let Some(joined) = self.joined_operators(operator) else { return diagnostic };

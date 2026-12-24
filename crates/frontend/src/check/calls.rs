@@ -502,7 +502,7 @@ impl BodyChecker<'_> {
     }
 
     /// Whether an argument without a type of its own may take one: a literal by R-261, a boolean by R-115, and `.{ ... }`
-    /// or `.name` any declared type, whose own check follows.
+    /// or `.name` any declared type and any union written in place, whose own check follows.
     fn untyped_fits(&self, argument: FoldRef, parameter: Type) -> bool {
         let Some(node) = self.node_named(argument) else { return false };
         // The default of a literal is what its class takes first, a float's too, R-261.
@@ -515,7 +515,7 @@ impl BodyChecker<'_> {
         if self.view.kind(node) == NodeKind::Boolean {
             return parameter.as_scalar().is_some_and(Scalar::is_boolean);
         }
-        parameter.as_declared(self.db).is_some()
+        parameter.as_declared(self.db).is_some() || parameter.union_variants(self.db).is_some()
     }
 
     /// Whether an argument takes its type from its place, so it is checked after the candidate is chosen.

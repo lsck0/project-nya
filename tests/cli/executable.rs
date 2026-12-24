@@ -256,6 +256,12 @@ const require := fn(count: u64) -> Result(void, Failure) {
     write(1, \"required\\n\", 9);
 };
 
+const settle := fn(count: u64) -> Result(void, Failure) {
+    defer(.error) write(1, \"undone\\n\", 7);
+    defer(.success) write(1, \"kept\\n\", 5);
+    let checked := checked_count(count)!;
+};
+
 const maybe := fn(count: u64) -> ?u64 {
     return wide(count)?;
 };
@@ -324,13 +330,15 @@ const main := fn() {
             }
         }
     }
+    let failed := settle(0);
+    let passed := settle(3);
 };
 ";
 
 #[test]
 fn failures_return_early_and_widen_natively() {
     let run = program_run("failures", FAILURES);
-    let stdout = "yes\ndeferred\nyes\nyes\nrequired\nyes\ndeferred\nyes\nyes\nyes\nyes\n".to_owned();
+    let stdout = "yes\ndeferred\nyes\nyes\nrequired\nyes\ndeferred\nyes\nyes\nyes\nyes\nundone\nkept\n".to_owned();
     let expected = ProgramRun { code: Some(0), stdout, summary_exit_code: Some(0) };
     assert_eq!(run, expected, "each failure reaches its caller, and each value its use");
 }

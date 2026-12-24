@@ -139,13 +139,22 @@ pub(crate) fn variant_order_build(db: Db<'_>, declaration: Declaration) -> Arc<[
 
 /// The index of the first variant of the declared type of that name, found by a binary search, so a `switch` with an
 /// arm for each variant grows with them and not with their square.
-pub(super) fn variant_find(db: Db<'_>, declaration: Declaration, name: &str) -> Option<usize> {
+fn variant_find(db: Db<'_>, declaration: Declaration, name: &str) -> Option<usize> {
     let signature = queries::declaration_signature(db, declaration);
     let SignatureKind::Union(variants) = &signature.kind else { return None };
     let order = queries::variant_order(db, declaration);
     let named = |index: u32| name_text(db, variants[index as usize].name);
     let first = *order.get(order.partition_point(|&index| named(index) < name))?;
     (named(first) == name).then_some(first as usize)
+}
+
+/// The index of a union's variant of that name. A union written in place has no declaration, and its variants stand in
+/// the order of their names, R-253.
+pub(super) fn variant_index(db: Db<'_>, union: Type, variants: &[VariantSignature], name: &str) -> Option<usize> {
+    match union.as_declared(db) {
+        Some((declaration, _)) => variant_find(db, declaration, name),
+        None => variants.binary_search_by(|variant| name_text(db, variant.name).cmp(name)).ok(),
+    }
 }
 
 /// A variant with the first value of its payload.
@@ -444,12 +453,7 @@ impl BodyChecker<'_> {
             return refused;
         }
         let variants = matched.variants();
-        let index = match scrutinee.as_declared(self.db) {
-            Some((union, _)) => variant_find(self.db, union, name),
-            // A union written in place has no declaration, and its variants stand in the order of their names, R-253.
-            None => variants.binary_search_by(|variant| name_text(self.db, variant.name).cmp(name)).ok(),
-        };
-        let Some(index) = index else {
+        let Some(index) = variant_index(self.db, scrutinee, variants, name) else {
             let message = format!("`{}` has no variant `{name}`", self.name(scrutinee));
             self.error(Code::PatternInvalid, message, span, "no such variant");
             return refused;

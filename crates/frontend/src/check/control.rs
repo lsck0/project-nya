@@ -63,7 +63,7 @@ impl BodyChecker<'_> {
         if let Some(value) = self.block_value(block).filter(|&value| !self.view.tree.ends_in_block(value)) {
             let message = "a function's body returns only through `return`, so it ends in no value".to_owned();
             self.error(Code::BlockValueInvalid, message, self.view.span(value), "a value");
-        } else if end.is_some() && self.success_return_at_end(own) {
+        } else if end.is_some() && self.success_return_at_end(own, self.view.last_token_span(block)) {
             // The end of a `Result(void, E)` function is its success.
         } else if reaches_end && Some(self.result) != self.void() && !self.result.is_error() {
             let message =

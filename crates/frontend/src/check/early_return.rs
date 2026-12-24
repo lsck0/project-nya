@@ -18,7 +18,7 @@ use super::types::type_name;
 use super::union_conversions::{implicit_variants, is_error_of_result};
 use super::{Arm, Block, BodyChecker, Db, Expression, Statement, Type, VariantSignature};
 use crate::database::{self as queries, name_text};
-use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::syntax::NodeIndex;
 
 /// The variants of `Branch`, whose order the language item's row fixes.
@@ -105,6 +105,14 @@ impl BodyChecker<'_> {
     /// does not accept it, R-236.
     fn failure_return_value(&mut self, residual: u32, operand: NodeIndex, operator: NodeIndex) -> Option<u32> {
         let residual_type = self.type_of(residual);
+        if self.default_open.is_some() && !residual_type.is_error() {
+            let message = format!(
+                "on a failure `{}` returns from a function, and a field's default stands in none",
+                self.view.token_text(operator)
+            );
+            self.error(Code::ReturnInvalid, message, self.view.token_span(operator), "in a field's default");
+            return None;
+        }
         if self.result.is_error() || residual_type.is_error() {
             return None;
         }
@@ -173,14 +181,14 @@ impl BodyChecker<'_> {
     }
 
     /// Ends a function whose body reaches its end with the return of its `@implicit` variant over `void`, the success
-    /// of a `Result(void, E)`; `false` when its return type has none.
-    pub(super) fn success_return_at_end(&mut self, function_block: u32) -> bool {
+    /// of a `Result(void, E)`; `false` when its return type has none. `end` is where the body ends.
+    pub(super) fn success_return_at_end(&mut self, function_block: u32, end: Span) -> bool {
         let Some(void) = self.void() else { return false };
         if !implicit_variants(self.db, self.result).iter().any(|variant| variant.payload == void) {
             return false;
         }
         let success = self.struct_push(Vec::new(), void);
-        self.coerce_at(success, Span::new(FileId(0), 0, 0), self.result);
+        self.coerce_at(success, end, self.result);
         let block = &mut self.body.blocks[function_block as usize];
         assert_eq!(block.statements[1] as usize, self.body.statements.len(), "the function's own block is the last");
         block.statements[1] += 1;

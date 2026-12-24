@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use super::generics::{Members, members_of};
 use super::names::Scope;
 use super::operators::has_literal_hook;
-use super::patterns::variant_find;
+use super::patterns::variant_index;
 use super::values::is_cyclic;
 use super::{BodyChecker, CheckedBody, Expression, FieldSignature, SITE_NONE, SignatureKind, Type, TypeKey, View};
 use crate::database::{
@@ -467,7 +467,7 @@ impl BodyChecker<'_> {
         };
         let found = match members_of(self.db, written) {
             Members::Variants(variants) => {
-                let index = written.as_declared(self.db).and_then(|(union, _)| variant_find(self.db, union, name));
+                let index = variant_index(self.db, written, &variants, name);
                 if index.is_none() {
                     let message = format!("`{}` has no variant `{name}`", self.name(written));
                     self.error(Code::FieldUnknown, message, span, "no such variant");
