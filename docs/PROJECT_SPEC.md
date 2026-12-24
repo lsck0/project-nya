@@ -6171,9 +6171,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   Packages and the loader, and a declaration is parsed, typed and checked at its first use. What every program reads
   stays every program's to report: an import, the constants of groups or the first operator of a symbol and mark that
   does not parse leaves how a chain folds unknown. A name looked up is noted in a set beside salsa, which keeps it after
-  the edit that removed its last use, so a mistake under it is reported only when a database built anew reads it too;
-  that second build is paid only while `std/` has a mistake. Rejected for it: salsa's accumulators, which panic below
-  the `cycle_result` of R-198. A declaration of `std/` has the hash of its whole name as its key's signature and its
+  the edit that removed its last use, so an edit that finds a mistaken or unchecked name there has every lookup verified
+  and noted again. Rejected for it: salsa's accumulators, which panic below the `cycle_result` of R-198, and, on
+  2026-12-24, the second database first built here, which read the program up to five times over for a mistake or a form
+  of a later phase in `std/`. A declaration of `std/` has the hash of its whole name as its key's signature and its
   place among the declarations of that name as its ordinal, so an overload added before another moves it. Rejected: an
   outline kept on disk or built into the compiler (a second source of what `std/` says, to be kept in step, for the 2% a
   pass costs), and a pass that trusts the formatter's indentation (an unformatted file would be misread in silence).

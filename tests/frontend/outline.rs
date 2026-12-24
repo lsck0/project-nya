@@ -15,6 +15,7 @@ use super::check::{
     STD_PATH, check_error_text, check_events, check_existing, check_run, codes_and_lines, platform_with_std,
 };
 use super::lines::line_of;
+use super::session::{TRACE_PATH, check_run as traced_check_run, lsp_session, span_count, trace_events_parse};
 
 pub(super) const MAIN_PATH: &str = "/project/main.nl";
 const PROGRAM: &str =
@@ -389,5 +390,66 @@ fn an_edit_that_leaves_a_form_of_a_later_phase_lets_the_program_lower() {
         }
         let lowered = harness::crash::not_supported_catch(|| loaded.database.functions_lower());
         assert_eq!(lowered.err().map(|form| form.0), phase, "{text}");
+    }
+}
+
+const OF_STD: &str = "/toolchain/std/io.nl";
+
+/// How often a run outlined a file, which each database does once with every file of `std/` it reads.
+fn outlines(events: &[serde_json::Value]) -> usize {
+    span_count(events, "file_outline")
+}
+
+/// The files of `std/` that `nya check <path>` outlines.
+fn files_outlined(platform: &Platform, path: &str) -> usize {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let loaded = loader::load(platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(path));
+    loaded.database.files().iter().filter(|&&file| loaded.database.is_outlined(file)).count()
+}
+
+/// A mistake in `std/`, a form of a later phase there and both leave a check with the one database it loaded, for a
+/// program that names them and for the file given to the command.
+#[test]
+fn a_check_reads_the_program_once_whatever_is_wrong_in_std() {
+    let both = format!("{WAITS}{}", MISTAKES[0].0);
+    let use_both = program_calling("waits") + "\nconst also := fn() {\n    io.broken(\"hello\");\n};\n";
+    for (added, main, path) in [
+        ("", program_calling("println"), MAIN_PATH),
+        (MISTAKES[0].0, program_calling("broken"), MAIN_PATH),
+        (WAITS, program_calling("waits"), MAIN_PATH),
+        (both.as_str(), use_both.clone(), MAIN_PATH),
+        ("", program_calling("println"), OF_STD),
+        (MISTAKES[0].0, program_calling("println"), OF_STD),
+        (WAITS, program_calling("println"), OF_STD),
+        (both.as_str(), program_calling("println"), OF_STD),
+    ] {
+        let (platform, _) = platform_with_io(added);
+        platform.files.write(Path::new(MAIN_PATH), main.as_bytes()).expect("the simulated file system writes");
+        let files = files_outlined(&platform, path);
+        let (_, _, events) = traced_check_run(&platform, path, &[]);
+        assert_eq!(outlines(&events), files, "{path} beside {added}");
+        let query = ["query", "type", "-at", &format!("{path}:3:7"), "-compiler_trace", TRACE_PATH].map(str::to_owned);
+        cli::run(&query, &platform);
+        let trace = platform.files.read(Path::new(TRACE_PATH)).expect("the query writes its trace");
+        let events = trace_events_parse(&trace);
+        assert_eq!(outlines(&events), files, "a query of {path} beside {added}");
+    }
+}
+
+/// So does the server, through edits that take the last use of a mistake and bring it back.
+#[test]
+fn an_edit_reads_no_file_of_std_again_whatever_is_wrong_there() {
+    let [clean, broken] = ["println", "broken"].map(program_calling);
+    for added in [MISTAKES[0].0.to_owned(), format!("{WAITS}{}", MISTAKES[0].0)] {
+        let (platform, _) = platform_with_io(&added);
+        platform.files.write(Path::new(MAIN_PATH), broken.as_bytes()).expect("the simulated file system writes");
+        let changes = [clean.clone(), broken.clone(), clean.clone()];
+        let [opened, edited] = [&changes[..0], &changes[..]].map(|changes| {
+            let session = lsp_session(&platform, &broken, changes, &[]);
+            assert_eq!(session.code, 0);
+            outlines(&session.events)
+        });
+        assert_eq!(edited, opened, "three edits of main.nl beside {added}");
+        assert_eq!(opened, files_outlined(&platform, MAIN_PATH), "the program opened beside {added}");
     }
 }

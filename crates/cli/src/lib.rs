@@ -757,6 +757,8 @@ fn check(
         }
         _ => {}
     }
+    // A dump asks for more of `std/` than the program reads, and only a mistake in what it reads is its own.
+    loaded.database.names_round_begin();
     let unsupported: Cell<Option<NotSupported>> = Cell::new(None);
     let checked = |file| {
         let (diagnostics, form) = loaded.file_check(file);

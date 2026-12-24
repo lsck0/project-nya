@@ -360,26 +360,40 @@ pub fn declaration_name(db: &dyn salsa::Database, declaration: Declaration) -> &
     name_text(db, declaration.name(db))
 }
 
-/// The names of outlined files looked up and found so far, by file and key: bookkeeping, as the count of trees is, and
-/// never read inside a query. It holds every name the program reads and may hold more, one an edit has since removed or
-/// a dump asked for, so `Database::outline_diagnostics` reports none of it unchecked. Salsa's accumulators would say it
-/// exactly, but none may stand below a `cycle_result`, R-198.
+/// The names of outlined files looked up and found since the round began, by file and key: bookkeeping, as the count of
+/// trees is, and never read inside a query. An edit may take the last use of a name the round noted, so where one is
+/// mistaken or not looked at yet the next edit begins another, `Database::names_round_begin`. Salsa's accumulators would
+/// say what is read exactly, but none may stand below a `cycle_result`, R-198.
 #[derive(Debug, Default)]
-struct NamesFound {
-    keys: Mutex<BTreeSet<(u32, u64)>>,
+struct NamesNoted {
+    keys: BTreeSet<(u32, u64)>,
+    /// Those that have no mistake, which no edit of the project brings one.
+    clean: BTreeSet<(u32, u64)>,
 }
 
 #[salsa::input(singleton)]
 struct NameLedger {
     #[returns(ref)]
-    found: Arc<NamesFound>,
+    noted: Arc<Mutex<NamesNoted>>,
+    /// Read by each `outline_named`, so a new round has every lookup the program still makes note its name again.
+    #[returns(copy)]
+    round: u64,
+}
+
+/// The file a note holds by its index.
+fn file_of_index(index: u32) -> SourceFile {
+    salsa::plumbing::FromId::from_id(salsa::Id::from_index(index))
+}
+
+/// What the round noted, for a caller that asks no query while it holds it.
+fn names_noted(db: &dyn salsa::Database) -> std::sync::MutexGuard<'_, NamesNoted> {
+    NameLedger::get(db).noted(db).lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Notes that a query read what an outlined file declares under a name.
 pub(crate) fn name_note(db: &dyn salsa::Database, file: SourceFile, key: u64) {
     let file = salsa::plumbing::AsId::as_id(&file).index();
-    let found = NameLedger::get(db).found(db);
-    found.keys.lock().unwrap_or_else(PoisonError::into_inner).insert((file, key));
+    names_noted(db).keys.insert((file, key));
 }
 
 /// Where `file_parse` counts the trees it holds, set once by `Database::new` and never written again, so no query
@@ -451,6 +465,7 @@ pub(crate) fn outline_keys(db: &dyn salsa::Database, file: SourceFile) -> Option
 #[salsa::tracked(returns(clone))]
 pub(crate) fn outline_named(db: &dyn salsa::Database, file: SourceFile, key: u64) -> Arc<DeclarationTable> {
     let _span = harness::probe!("outline_named");
+    let _round = NameLedger::get(db).round(db);
     let Some(outline) = file_outline(db, file) else { return Arc::default() };
     let mut table = DeclarationTable::default();
     for entry in outline.named(key) {
@@ -765,9 +780,33 @@ pub(crate) fn language_items(db: &dyn salsa::Database) -> Arc<LanguageItems> {
 /// Reads the declaration's `signature_syntax`, the `scope_declarations` of the scopes its names reach, the language
 /// items and the signatures of the imports and constants it names, nothing positioned, R-381. A constant on a cycle
 /// has the error's signature, wherever the cycle was entered, and its `body_check` says so, R-198.
-#[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
 pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
+    declaration_signature_or_phase(db, declaration).unwrap_or_else(|phase| harness::not_supported(phase))
+}
+
+#[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
+fn declaration_signature_or_phase(
+    db: &dyn salsa::Database,
+    declaration: Declaration,
+) -> Result<Arc<Signature>, &'static str> {
     let _span = harness::probe!("declaration_signature");
+    answer_or_phase(db, || declaration_signature_build(db, declaration))
+}
+
+/// Runs the body of a query that recovers from cycles; its answer is the phase of the form of a later phase that stopped
+/// it. If such a query panicked, salsa would tell each later asker of the revision that it did and not with what.
+fn answer_or_phase<Answer>(db: &dyn salsa::Database, build: impl FnOnce() -> Answer) -> Result<Answer, &'static str> {
+    let payload = match catch_unwind(AssertUnwindSafe(build)) {
+        Ok(answer) => return Ok(answer),
+        Err(payload) => payload,
+    };
+    let Some(NotSupported(phase)) = payload.downcast_ref::<NotSupported>() else { resume_unwind(payload) };
+    // Salsa holds no dependency on a query that panicked, so an edit there would not run this one again.
+    db.report_untracked_read();
+    Err(phase)
+}
+
+fn declaration_signature_build(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
     let template = template(db, declaration);
     code_macro_refuse(template.as_deref());
     match template.as_deref() {
@@ -785,8 +824,8 @@ fn declaration_signature_cyclic(
     _db: &dyn salsa::Database,
     _id: salsa::Id,
     _declaration: Declaration,
-) -> Arc<Signature> {
-    Arc::new(Signature::error())
+) -> Result<Arc<Signature>, &'static str> {
+    Ok(Arc::new(Signature::error()))
 }
 
 /// The compile time parameters of a struct or union and what they require, R-051, from its syntax alone, so a type may
@@ -822,15 +861,23 @@ pub(crate) fn shape_functions(db: &dyn salsa::Database, shape: Declaration) -> A
 
 /// The layout of a declared type, R-330, the memo of `layout::type_layout`, whose other types need none. A type that
 /// holds itself by value has `LayoutKind::Cyclic`, wherever the cycle was entered, R-198.
-#[salsa::tracked(returns(clone), cycle_result = declaration_layout_cyclic)]
 pub(crate) fn declaration_layout(db: &dyn salsa::Database, instance: Instance) -> Arc<TypeLayout> {
-    let _span = harness::probe!("declaration_layout");
-    harness::counter!("check.layouts", 1);
-    Arc::new(layout::declaration_layout_build(db, instance))
+    declaration_layout_or_phase(db, instance).unwrap_or_else(|phase| harness::not_supported(phase))
 }
 
-fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Arc<TypeLayout> {
-    Arc::new(TypeLayout::cyclic())
+#[salsa::tracked(returns(clone), cycle_result = declaration_layout_cyclic)]
+fn declaration_layout_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<Arc<TypeLayout>, &'static str> {
+    let _span = harness::probe!("declaration_layout");
+    harness::counter!("check.layouts", 1);
+    answer_or_phase(db, || Arc::new(layout::declaration_layout_build(db, instance)))
+}
+
+fn declaration_layout_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _instance: Instance,
+) -> Result<Arc<TypeLayout>, &'static str> {
+    Ok(Arc::new(TypeLayout::cyclic()))
 }
 
 /// The indices of a union's variants in the order of their names, for `check::variant_find`.
@@ -1362,17 +1409,31 @@ pub struct Database {
 /// What the program reads of its outlined files, found once a revision, since each file's check asks it.
 #[derive(Clone, Default)]
 struct OutlinedReads {
-    /// The names found, by file and key.
-    names: Option<Arc<BTreeSet<(u32, u64)>>>,
-    /// Those a database that nothing else was asked finds, by the file's path: `names` may hold one the program no
-    /// longer reads.
-    names_read: Option<Arc<BTreeMap<PathBuf, BTreeSet<u64>>>>,
+    names: Option<Arc<NamesFound>>,
     instances: Option<Arc<Vec<(SourceFile, Instance)>>>,
-    /// The first form of a later phase met while the rest was found, which no later asker is told again.
-    form_dropped: Option<Arc<Option<NotSupported>>>,
-    /// The first form the program reaches, for who has only an echo of it.
-    form_echoed: Option<Arc<Option<NotSupported>>>,
+    /// The first form of a later phase met while the rest was found.
+    form_dropped: Option<Arc<NotSupported>>,
+    /// The first form the program reaches, in the order of its files and not in that of the checks.
+    form_reached: Option<Arc<Option<NotSupported>>>,
 }
+
+/// The names a program reads of its outlined files.
+struct NamesFound {
+    /// By file and key.
+    keys: BTreeSet<(u32, u64)>,
+    /// Their mistakes, by the file that declares them.
+    mistakes: BTreeMap<u32, Vec<Diagnostic>>,
+}
+
+/// What the check of some names of an outlined file found.
+struct NamesChecked {
+    diagnostics: Vec<Diagnostic>,
+    /// Whether no form of a later phase stopped a part of it.
+    is_whole: bool,
+}
+
+/// How often a query that another thread's panic stopped is asked again.
+const ECHOES_MAX: usize = 4;
 
 #[salsa::db]
 impl salsa::Database for Database {}
@@ -1446,20 +1507,33 @@ pub struct DeclarationKey<'database> {
     pub ordinal: u32,
 }
 
-/// Whether a caught panic is only the echo of an earlier one: a query that recovers from cycles and panicked, a later
-/// phase's not supported yet among the causes, gives each later asker of the revision this in place of its own panic.
+/// Whether a caught panic is only the echo of another one: a query that waited for one that panicked on another thread
+/// gives this in place of its own panic, and so does, to each later asker of the revision, a query that recovers from
+/// cycles and panicked. A form of a later phase stops none of the latter, `answer_or_phase`.
 pub fn panic_is_echo(payload: &(dyn std::any::Any + Send)) -> bool {
     matches!(payload.downcast_ref::<salsa::Cancelled>(), Some(salsa::Cancelled::PropagatedPanic))
 }
 
-/// Runs `work` to its end or to the form of a later phase it holds, `None` for the echo of one an earlier asker met;
-/// any other panic goes on.
+/// Runs `work` to its end or to the form of a later phase it holds, `None` for the echo of one another thread met; any
+/// other panic goes on.
 pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, Option<NotSupported>> {
     catch_unwind(AssertUnwindSafe(work)).map_err(|payload| match payload.downcast::<NotSupported>() {
         Ok(form) => Some(*form),
         Err(payload) if panic_is_echo(payload.as_ref()) => None,
         Err(payload) => resume_unwind(payload),
     })
+}
+
+/// `supported`, asking again where another thread met the form, so that this one meets it too.
+fn supported_or_form<Answer>(mut ask: impl FnMut() -> Answer) -> Result<Answer, NotSupported> {
+    for _ in 0..ECHOES_MAX {
+        match supported(&mut ask) {
+            Ok(answer) => return Ok(answer),
+            Err(Some(form)) => return Err(form),
+            Err(None) => {}
+        }
+    }
+    Ok(ask())
 }
 
 impl Database {
@@ -1478,7 +1552,7 @@ impl Database {
         let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
-        let _found = NameLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
+        let _noted = NameLedger::builder(Arc::default(), 0).durability(Durability::HIGH).new(&database);
         let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
         let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
         let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
@@ -1622,14 +1696,13 @@ impl Database {
 
     /// The bodies the program reads: those of the declarations of every file read whole, in load order, then of the
     /// instances reached. All that follows the check of the files, the lowering first, starts here, so a form of a later
-    /// phase that the check met and no file named ends the run here with its phase: a query that met one gives every
-    /// later asker an echo alone.
+    /// phase that the check met and no file named ends the run here with its phase.
     fn instances_read(&self) -> Vec<Instance> {
         let whole = self.files().iter().filter(|&&file| !is_outlined(self, file));
         let declared = whole.flat_map(|&file| self.declarations(file));
         let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(self, declaration)).collect();
         let reached = self.part_ask(|| self.program_instances());
-        if let Some(NotSupported(phase)) = self.form_unnamed() {
+        if let Some(NotSupported(phase)) = self.form_reached() {
             harness::not_supported(phase);
         }
         let reached = reached.expect("the instances of a program that reaches no form of a later phase");
@@ -1710,9 +1783,9 @@ impl Database {
     }
 
     /// Asks one part of what the program reads; `None` where a form of a later phase stops it. The first form is held,
-    /// `form_dropped`, since a query that met one gives every later asker an echo alone; so is an echo that came first.
-    fn part_ask<Part>(&self, ask: impl FnOnce() -> Part) -> Option<Part> {
-        match supported(ask) {
+    /// `form_dropped`.
+    fn part_ask<Part>(&self, ask: impl FnMut() -> Part) -> Option<Part> {
+        match supported_or_form(ask) {
             Ok(part) => Some(part),
             Err(form) => {
                 self.outlined_held(|reads| &mut reads.form_dropped, || form);
@@ -1765,78 +1838,60 @@ impl Database {
     fn names_found(&self, file: SourceFile) -> BTreeSet<u64> {
         let found = self.outlined_held(|reads| &mut reads.names, || self.names_find());
         let file = salsa::plumbing::AsId::as_id(&file).index();
-        found.range((file, 0)..=(file, u64::MAX)).map(|&(_, key)| key).collect()
+        found.keys.range((file, 0)..=(file, u64::MAX)).map(|&(_, key)| key).collect()
     }
 
-    /// The names a database of the same files finds in an outlined file when nothing else was asked of it.
-    fn names_read(&self, file: SourceFile) -> BTreeSet<u64> {
-        let read = self.outlined_held(
-            |reads| &mut reads.names_read,
-            || {
-                let rebuilt = self.rebuilt();
-                let outlined = rebuilt.files().iter().filter(|&&file| is_outlined(&rebuilt, file));
-                outlined.map(|&file| (file.path(&rebuilt).clone(), rebuilt.names_found(file))).collect()
-            },
-        );
-        read.get(file.path(self)).cloned().unwrap_or_default()
-    }
-
-    /// The names found in every outlined file, by file and key, once all the program reads has been asked for: what its
-    /// queries looked up and what the signatures, the constants and the types of that name in turn.
-    fn names_find(&self) -> BTreeSet<(u32, u64)> {
+    /// The names found in every outlined file, once all the program reads has been asked for: what its queries looked up
+    /// and what the signatures, the constants and the types of that name in turn; then their mistakes.
+    fn names_find(&self) -> NamesFound {
         self.program_ask();
-        let mut known: BTreeSet<(u32, u64)> = BTreeSet::new();
+        let mut keys: BTreeSet<(u32, u64)> = BTreeSet::new();
         loop {
-            let found = NameLedger::get(self).found(self).keys.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            if found.len() == known.len() {
-                return known;
+            let noted = names_noted(self).keys.clone();
+            if noted.len() == keys.len() {
+                break;
             }
-            for &(id, key) in found.difference(&known) {
-                let named: SourceFile = salsa::plumbing::FromId::from_id(salsa::Id::from_index(id));
-                let outline = self.file_outline(named);
+            for &(id, key) in noted.difference(&keys) {
+                let file = file_of_index(id);
+                let outline = self.file_outline(file);
                 for entry in outline.iter().flat_map(|outline| outline.named(key)) {
-                    let declaration = outline_declaration(self, named, entry);
+                    let declaration = outline_declaration(self, file, entry);
                     // It reads the signature of each, and it alone what a field's default names.
                     self.part_ask(|| check::constant_or_type_diagnostics(self, declaration));
                 }
             }
-            known = found;
+            keys = noted;
         }
+        let mut mistakes: BTreeMap<u32, Vec<Diagnostic>> = BTreeMap::new();
+        for keys in keys.iter().copied().collect::<Vec<_>>().chunk_by(|left, right| left.0 == right.0) {
+            let id = keys[0].0;
+            let file = file_of_index(id);
+            let Some(outline) = self.file_outline(file) else { continue };
+            let checked = self.names_check(file, &outline, keys);
+            if checked.is_whole && checked.diagnostics.is_empty() {
+                names_noted(self).clean.extend(keys);
+            }
+            mistakes.insert(id, checked.diagnostics);
+        }
+        NamesFound { keys, mistakes }
     }
 
-    /// A database of the same files that nothing was asked yet.
-    fn rebuilt(&self) -> Self {
-        let mut database = Self::new(self.layout().clone(), 1);
-        database.roots_set(Program::get(self).roots(self).clone());
-        let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =
-            self.files().iter().map(|&file| (file.path(self).clone(), file.text(self).clone())).unzip();
-        database.apply_edit(&paths, texts);
-        let path_of = |held: &ScopeTarget| match held {
-            ScopeTarget::File(file) => file.path(self).clone(),
-            ScopeTarget::Directory(directory) => directory.path(self).clone(),
-        };
-        let directories = self.directories().iter();
-        let listed = directories
-            .map(|directory| (directory.path(self).clone(), directory.held(self).iter().map(path_of).collect()))
-            .collect();
-        let files = paths.iter().filter_map(|path| database.file(path)).collect();
-        database.program_set(files, listed);
-        database
+    /// Begins a round of notes, after which only what the program reads from here on is known as read: every query that
+    /// looked up a name is verified again, and runs again only where the edit changed what it reads.
+    pub fn names_round_begin(&mut self) {
+        let noted = std::mem::take(&mut *names_noted(self));
+        if noted.keys.is_empty() {
+            return;
+        }
+        let ledger = NameLedger::get(self);
+        let round = ledger.round(self) + 1;
+        ledger.set_round(self).with_durability(Durability::HIGH).to(round);
     }
 
-    /// The diagnostics of the names the program looks up in an outlined file, of their signatures and what those name in
-    /// turn, and of the language items, which the compiler itself names, R-401; the file's own report where a name of it
-    /// does not parse.
-    fn outline_diagnostics(&self, file: SourceFile, outline: &Outline) -> Vec<Diagnostic> {
-        let mut names = self.names_found(file);
-        // Every program reads the language items; another name found may be one the program no longer reads.
-        let items: BTreeSet<u64> = outline.marked.iter().map(|&index| outline.entries[index as usize].key).collect();
-        let others: BTreeSet<u64> = names.difference(&items).copied().collect();
-        if !self.names_diagnostics(file, outline, &others).is_empty() {
-            let read = self.names_read(file);
-            names.retain(|key| items.contains(key) || read.contains(key));
-        }
-        self.names_diagnostics(file, outline, &names)
+    /// The mistakes of the names the program looks up in an outlined file.
+    fn outline_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        let found = self.outlined_held(|reads| &mut reads.names, || self.names_find());
+        found.mistakes.get(&salsa::plumbing::AsId::as_id(&file).index()).cloned().unwrap_or_default()
     }
 
     /// The functions of an outlined file that the program reaches and whose mistakes are theirs: one in an instance
@@ -1849,35 +1904,44 @@ impl Database {
             .collect()
     }
 
-    /// The diagnostics of an outlined file's names, of their signatures and of the constants and types among them, the
-    /// file's own report where one does not parse.
-    /// A form of a later phase stops the one part that holds it, and hides no mistake of another name.
-    fn names_diagnostics(&self, file: SourceFile, outline: &Outline, names: &BTreeSet<u64>) -> Vec<Diagnostic> {
+    /// Checks names of one outlined file, by file and key: their signatures and the constants and types among them, the
+    /// file's own report where one does not parse. A form of a later phase stops the one part that holds it, and hides
+    /// no mistake of another name.
+    fn names_check(&self, file: SourceFile, outline: &Outline, names: &[(u32, u64)]) -> NamesChecked {
         let mut diagnostics = Vec::new();
-        for &key in names {
+        let mut is_whole = true;
+        for &(_, key) in names {
             for entry in outline.named(key) {
                 let declaration = outline_declaration(self, file, entry);
                 if self.declaration_syntax(declaration).is_none() {
-                    return file_parse(self, file).tree.diagnostics.clone();
+                    return NamesChecked { diagnostics: file_parse(self, file).tree.diagnostics.clone(), is_whole };
                 }
-                if let Some(signature) = self.part_ask(|| self.declaration_signature(declaration)) {
-                    diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
+                match self.part_ask(|| self.declaration_signature(declaration)) {
+                    Some(signature) => {
+                        diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
+                    }
+                    None => is_whole = false,
                 }
                 // A cycle, R-198, and a field's wrong default, R-049; a function's body is `outlined_functions`' part.
-                if let Some(own) = self.part_ask(|| check::constant_or_type_diagnostics(self, declaration)) {
-                    diagnostics.extend(self.diagnostics_move(declaration, own.iter()));
+                match self.part_ask(|| check::constant_or_type_diagnostics(self, declaration)) {
+                    Some(own) => diagnostics.extend(self.diagnostics_move(declaration, own.iter())),
+                    None => is_whole = false,
                 }
                 if !entry.operator {
-                    diagnostics.extend(self.part_ask(|| self.duplicate_diagnostic(declaration)).flatten());
+                    match self.part_ask(|| self.duplicate_diagnostic(declaration)) {
+                        Some(duplicate) => diagnostics.extend(duplicate),
+                        None => is_whole = false,
+                    }
                 }
             }
             let bound = self.part_ask(|| {
                 self.asked(|database| check::name_diagnostics(database, file, &outline_named(database, file, key)))
             });
+            is_whole &= bound.is_some();
             let bound = bound.iter().flatten();
             diagnostics.extend(bound.map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
         }
-        diagnostics
+        NamesChecked { diagnostics, is_whole }
     }
 
     /// What the lowering reads for a function whose body checked clean, outside salsa, for the driver's module jobs,
@@ -2040,60 +2104,31 @@ impl Database {
     }
 
     /// `file_check_diagnostics` past the forms a later phase brings: a signature or body holding one gives no
-    /// diagnostics, every other one gives its own, and the first form met comes beside them. A form that the check of
-    /// another file met first gives this one an echo alone, `panic_is_echo`, and is then read from a database of the
-    /// same files that nothing else asked. An outlined file, whose check reads what the whole program does, answers with
-    /// the program's.
+    /// diagnostics, every other one gives its own, and the first form met comes beside them. An outlined file, whose
+    /// check reads what the whole program does, answers with the program's.
     pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
-        let (diagnostics, form) = self.file_check_echoing(file);
-        if is_outlined(self, file) {
-            return (diagnostics, self.form_unnamed().or(form.flatten()));
-        }
-        let form = form.unwrap_or_else(|| {
-            let rebuilt = self.rebuilt();
-            let form = rebuilt.file(file.path(self)).and_then(|file| rebuilt.file_check_echoing(file).1);
-            form.unwrap_or_else(|| rebuilt.form_dropped().flatten())
-        });
-        (diagnostics, form)
-    }
-
-    /// `file_check` as this database answers it, the form `None` where every one met is an echo.
-    fn file_check_echoing(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<Option<NotSupported>>) {
         let mut unsupported = None;
-        let mut is_echoed = false;
-        let Ok(diagnostics) = self.file_check_by(file, &mut |_, step| match supported(|| step(self)) {
+        let Ok(diagnostics) = self.file_check_by(file, &mut |_, step| match supported_or_form(|| step(self)) {
             Ok(found) => Ok::<_, Infallible>(Some(found)),
             Err(form) => {
-                is_echoed |= form.is_none();
-                unsupported = unsupported.or(form);
+                unsupported = unsupported.or(Some(form));
                 Ok(None)
             }
         });
-        let form = if is_echoed && unsupported.is_none() { None } else { Some(unsupported) };
+        let form = if is_outlined(self, file) { self.form_reached().or(unsupported) } else { unsupported };
         (diagnostics, form)
     }
 
-    /// The first form of a later phase that the program reaches, one for all who have only an echo of it, read from a
-    /// database of the same files that nothing else asked, so that the order of the checks chooses none.
-    fn form_echoed(&self) -> Option<NotSupported> {
-        let find = || {
-            let rebuilt = self.rebuilt();
-            rebuilt.names_find();
-            let of_names = rebuilt.form_dropped().flatten();
-            let of_a_file = || rebuilt.files().iter().find_map(|&file| rebuilt.file_check_echoing(file).1.flatten());
-            of_names.or_else(of_a_file).or_else(|| rebuilt.form_dropped().flatten())
-        };
-        *self.outlined_held(|reads| &mut reads.form_echoed, find)
+    /// The form that refuses the program where a part of its check passed over one: the first in the order the program
+    /// is read, so that the order of the checks chooses none.
+    fn form_reached(&self) -> Option<NotSupported> {
+        let dropped = self.form_dropped()?;
+        let read = || supported_or_form(|| program_read(self, Program::get(self)));
+        *self.outlined_held(|reads| &mut reads.form_reached, || read().err().or(Some(dropped)))
     }
 
-    /// The form that refuses the program where a part of its check passed over one, `None` where none did or an edit took
-    /// the last use of the name that holds it, which the names found keep.
-    fn form_unnamed(&self) -> Option<NotSupported> {
-        self.form_dropped().and_then(|_| self.form_echoed())
-    }
-
-    /// The first form that `part_ask` passed over in this revision, `Some(None)` where an echo came first.
-    fn form_dropped(&self) -> Option<Option<NotSupported>> {
+    /// The first form that `part_ask` passed over in this revision.
+    fn form_dropped(&self) -> Option<NotSupported> {
         let revision = salsa::plumbing::current_revision(self);
         let outlined = self.outlined.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, reads) = outlined.as_ref().filter(|(held, _)| *held == revision)?;
@@ -2117,8 +2152,8 @@ impl Database {
             diagnostics.extend(run(at, step)?.unwrap_or_default().diagnostics);
             Ok(())
         };
-        if let Some(outline) = &outline {
-            step_run(0, &mut |database| database.outline_diagnostics(file, outline).into_iter().collect())?;
+        if outline.is_some() {
+            step_run(0, &mut |database| database.outline_diagnostics(file).into_iter().collect())?;
             let mut instances: Vec<Instance> = Vec::new();
             step_run(0, &mut |database| {
                 instances = database.outlined_functions(file);
@@ -2477,6 +2512,15 @@ impl Database {
         }
         let written: Vec<SourceFile> = changed_files.iter().map(|&(file, ..)| file).collect();
         self.precedence_refresh(&written);
+        // An edit of the project may take the last use of a noted name and gives a clean one no mistake.
+        let is_std_written = written.iter().chain(&added).any(|&file| check::file_is_std(self, file));
+        let is_doubted = is_std_written || {
+            let noted = names_noted(self);
+            noted.clean.len() < noted.keys.len()
+        };
+        if is_doubted {
+            self.names_round_begin();
+        }
         let mut changed = Vec::new();
         for (file, _, before) in changed_files {
             changed.extend(declarations_changed(self, before, self.declarations_with_syntax(file)));

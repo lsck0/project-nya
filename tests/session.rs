@@ -111,7 +111,7 @@ fn text_of(value: &Value) -> String {
 }
 
 /// The events of a Chrome trace.
-fn trace_events_parse(trace: &[u8]) -> Vec<Value> {
+pub fn trace_events_parse(trace: &[u8]) -> Vec<Value> {
     let trace: Value = serde_json::from_slice(trace).expect("the trace is JSON");
     trace["traceEvents"].as_array().expect("the trace has a traceEvents array").clone()
 }

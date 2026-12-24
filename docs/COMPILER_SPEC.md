@@ -472,9 +472,13 @@ whole name; the declaration found is parsed from its own bytes, its signature re
 checked at the first instance the program reaches. Every query below `declaration_syntax` is the one a project's file
 has. A mistake in `std/` is reported where a program reads it, at its own place, and nothing is said of a declaration
 no program names, but one the precedence table reads for every program and that does not parse, an import, the
-constants of groups and the first operator of each symbol and mark: each name found is noted beside the queries, a set that may hold a name an edit has since removed, so
-where a noted name is mistaken a database built anew from the same files says whether the program still reads it, and the
-answer after an edit is a fresh database's. An operator is looked up at the types
+constants of groups and the first operator of each symbol and mark. Each name found is noted beside the queries in
+rounds: an edit may take the last use of a name the round noted, so where one is mistaken or not looked at yet, or the
+edit is of `std/`, the edit begins another round, an input every lookup reads, whose verification has each lookup the
+program still makes note its name again and runs no query above it. The answer after an edit is a fresh database's, and
+no command, edit or request builds a second database to give it. A query that recovers from cycles answers with the
+phase of a form of a later phase that it met and does not panic, since salsa tells a later asker of such a query that it
+panicked and not with what. An operator is looked up at the types
 of its operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check std/core.nl` reads the file it is given whole, as a test does with every file of
 `std/`, and a file whose shape the pass does not know is read whole too. The bench `check_grown_std` checks the program of the
 `check` bench over a `std/core` of ten times the size, so its budget is what an unused declaration costs.
