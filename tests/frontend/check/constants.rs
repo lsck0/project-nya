@@ -396,13 +396,16 @@ fn a_count_over_a_constant_in_error_reports_the_constant_alone() {
 /// A prefix operator of a typed count is the type's own overload, and `b1` and `b8` convert in a body, R-115: neither
 /// folds as an untyped value would.
 #[test]
-fn a_typed_constant_waits_for_the_operators_of_its_type() {
+fn a_constant_waits_for_the_operators_of_its_type() {
     let platform = platform_with_std(Seed(0));
     for (rest, phase) in [
         ("const N: u64 = 0;\nconst S := struct { a: u8[-N + 1]; };", "P3"),
         ("const N: u64 = 7;\nconst S := struct { a: u8[~N & 7]; };", "P3"),
         ("const SET := true;\nconst BIT: b1 = SET;", "P2"),
         ("const BIT: b1 = true;\nconst BYTE: b8 = BIT;", "P2"),
+        // The value has no type before the operator has its overloads, and neither has what reads the constant.
+        ("const LIMIT := >7;", "P2"),
+        ("const LIMIT := >7;\nconst f := fn() -> u8 {\n    return LIMIT;\n};", "P2"),
     ] {
         let (code, errors) = check_error_text(&platform, format!("{TYPES}{rest}\n").as_bytes());
         assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{rest}");

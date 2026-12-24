@@ -1051,6 +1051,9 @@ impl SignatureReader<'_> {
         let body = queries::constant_body(self.db, declaration);
         let written = body.result();
         if written.is_error() {
+            if let Some(phase) = body.waits_for.filter(|_| body.diagnostics.is_empty()) {
+                harness::not_supported(phase);
+            }
             self.diagnostics.extend(body.diagnostics.iter().cloned());
             return SignatureKind::Error;
         }
