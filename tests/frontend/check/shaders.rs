@@ -67,6 +67,19 @@ const entry := fn() -> Colors {
 const entry := fn(@gpu.vertex_index vertex: u32, @gpu.uniform(0) camera: *Camera) -> @gpu.position f32x4 {
     return .{ camera.offset[0], camera.offset[vertex % 4], 0, 1 };
 };",
+        // A tag beside a mark is a constant of its own, R-073, and the mark counts in any order.
+        "const Hint := struct { level: s32; };
+const Tinted := struct { #Hint.{ level = 1 } @gpu.position place: f32x4; #Hint.{ level = 5 } uv: f32x2; };
+
+@shader(.vertex)
+const entry := fn(@gpu.vertex_index #Hint.{ level = 2 } vertex: u32) -> #Hint.{ level = 3 } @gpu.position f32x4 {
+    return if vertex > 1 { .{ 0, 0, 0, 1 } } else { .{ 1, 0, 0, 1 } };
+};
+
+@shader(.vertex)
+const other := fn(#Hint.{ level = 4 } corner: Corner) -> Tinted {
+    return .{ place = .{ 0, 0, 0, 1 }, uv = corner.position };
+};",
         "const .{ position } := scope \"std/gpu\";
 
 @shader(.vertex)
