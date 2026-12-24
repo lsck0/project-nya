@@ -166,8 +166,14 @@ fn function_lower_with_regions(
     let passed: Vec<Type> = parameters.iter().copied().filter(|parameter| !parameter.is_void()).collect();
     let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result));
     for layout in &input.aggregates {
-        let parts: Vec<(u64, Type)> =
+        let mut parts: Vec<(u64, Type)> =
             input.aggregate_parts(layout).iter().map(|&(offset, part)| (offset, ir_type(part))).collect();
+        // A shader has no plain bytes: a storage there says what it repeats, as `Words::shape_of` reads it.
+        if arithmetic == Arithmetic::Wrapping
+            && let Some(element) = input.storage_element(layout)
+        {
+            parts.push((0, ir_type(element)));
+        }
         builder.layout_add(layout.size, layout.align, &parts);
     }
     let mut lowerer = Lowerer {

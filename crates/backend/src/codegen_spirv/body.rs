@@ -1518,6 +1518,7 @@ impl<'shader> Emitter<'shader> {
             _ => return Err("a resource has no elements".to_owned()),
         };
         let zero = self.words_zero();
+        let known = self.constant_index(Value(instruction.operands[1]));
         match self.words.shapes[memory.shape as usize].clone() {
             Shape::Array { element: held, .. } if held == element => memory.steps.push(step),
             Shape::Lanes(class, lanes)
@@ -1528,10 +1529,28 @@ impl<'shader> Emitter<'shader> {
             // An array of one element is a struct of one field, and its one index is 0.
             Shape::Struct { fields, .. } if fields == [(0, element)] => memory.steps.push(Step::Id(zero)),
             _ if memory.shape == element => {}
+            // A matrix is a struct of its columns, of which only a constant picks one.
+            Shape::Struct { fields, .. } if fields.iter().all(|(_, field)| *field == element) => {
+                let column = known.filter(|&column| (column as usize) < fields.len());
+                let column =
+                    column.ok_or("a matrix's column is picked by an index that is no constant of its columns")?;
+                memory.steps.push(Step::Id(self.words.unsigned(column)));
+            }
             _ => return Err("an element is read out of what holds none of its type".to_owned()),
         }
         memory.shape = element;
         Ok(Place::Memory(memory))
+    }
+
+    /// The number an index is, `None` for one computed as the shader runs.
+    fn constant_index(&self, index: Value) -> Option<u32> {
+        let function = self.body.function;
+        let instruction = function.instruction(index.as_instruction()?)?;
+        if instruction.opcode != Opcode::Const {
+            return None;
+        }
+        let bytes: Vec<u8> = function.constant(instruction.operands[0])?.bytes().collect();
+        u32::try_from(bytes.iter().rev().fold(0u128, |bits, byte| bits << 8 | u128::from(*byte))).ok()
     }
 
     // --------------------------------------------------------------------------------------------- instructions
