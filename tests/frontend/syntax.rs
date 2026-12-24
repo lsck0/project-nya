@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use frontend::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
+use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, Span};
 use frontend::format::print;
 use frontend::syntax::{
     NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, lex, parse, pattern_names_check, scope_line_missing,
@@ -1212,12 +1212,12 @@ fn parse_reports_a_scope_line_below_a_declaration_once() {
 
 /// The source with every `certain` edit of every diagnostic applied, the last edit first.
 fn certain_edits_apply(source: &[u8], tree: &SyntaxTree) -> Vec<u8> {
-    let mut edits: Vec<_> = tree
-        .diagnostics
-        .iter()
-        .flat_map(|diagnostic| &diagnostic.edits)
-        .filter(|edit| edit.applicability == Applicability::Certain)
-        .collect();
+    let edits = tree.diagnostics.iter().flat_map(|diagnostic| &diagnostic.edits);
+    edits_applied(source, edits.filter(|edit| edit.applicability == Applicability::Certain).cloned().collect())
+}
+
+/// The source with the edits applied, the last first.
+fn edits_applied(source: &[u8], mut edits: Vec<Edit>) -> Vec<u8> {
     edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
     let mut fixed = source.to_vec();
     for edit in edits.iter().rev() {
@@ -1288,6 +1288,53 @@ fn parse_reports_a_requires_after_a_limit_and_keeps_the_tree_whole() {
     assert_eq!(print(&tree, source).as_deref(), Ok(&source[..]));
     let ordered = b"scope main;\nconst f := fn() requires x limit depth 8 {};\n";
     assert!(parse(ordered, FileId(0), "main").diagnostics.is_empty());
+}
+
+#[test]
+fn parse_refuses_a_bare_or_in_every_clause_and_puts_its_entry_in_parentheses() {
+    let cases = [
+        ("const f := fn(a: u32) requires a > 0 or a == b {};", "const f := fn(a: u32) requires (a > 0 or a == b) {};"),
+        ("const f: fn(a: u32) requires a > 0 or b;", "const f: fn(a: u32) requires (a > 0 or b);"),
+        (
+            "const f := fn(a: $T) requires T: Numeric or T == b8 or T == u8 {};",
+            "const f := fn(a: $T) requires (T: Numeric or T == b8 or T == u8) {};",
+        ),
+        (
+            "const S := struct { a: u32; } requires a < 9 and a > 0 or a == 3;",
+            "const S := struct { a: u32; } requires a < 9 and (a > 0 or a == 3);",
+        ),
+        (
+            "const D := distinct u8 requires a or b and c or d;",
+            "const D := distinct u8 requires (a or b) and (c or d);",
+        ),
+        ("const f := fn() { let x := g() requires a or b; };", "const f := fn() { let x := g() requires (a or b); };"),
+    ];
+    for (written, expected) in cases {
+        let source = format!("scope main;\n{written}\n");
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        assert!(!tree.diagnostics.is_empty(), "{written}");
+        for diagnostic in &tree.diagnostics {
+            assert_eq!(diagnostic.code, Code::UnexpectedToken, "{written}");
+            assert_eq!(diagnostic.message, "an `or` in a `requires` clause needs parentheses", "{written}");
+            let span = diagnostic.primary().expect("a place").span;
+            assert_eq!(&source[span.start as usize..span.end as usize], "or", "{written}");
+            assert!(diagnostic.edits.iter().all(|edit| edit.applicability == Applicability::Suggested), "{written}");
+        }
+        let edits: Vec<_> = tree.diagnostics.iter().flat_map(|diagnostic| diagnostic.edits.clone()).collect();
+        let fixed = edits_applied(source.as_bytes(), edits);
+        assert_eq!(String::from_utf8_lossy(&fixed), format!("scope main;\n{expected}\n"));
+        assert_eq!(parse(&fixed, FileId(0), "main").diagnostics, [], "{expected}");
+    }
+    let scope_line = parse(b"scope main(n: u64 = 8) requires n > 1 or n == 0;\n", FileId(0), "main");
+    assert_eq!(scope_line.diagnostics.len(), 1, "{:?}", scope_line.diagnostics);
+}
+
+#[test]
+fn parse_takes_a_membership_test_in_a_clause_alone() {
+    for value in ["(T: Numeric)", "(T: Numeric or T == b8)", "(T == b8 or T: Numeric)"] {
+        let source = format!("scope main;\nconst x := {value};\n");
+        assert!(!parse(source.as_bytes(), FileId(0), "main").diagnostics.is_empty(), "{value}");
+    }
 }
 
 #[test]

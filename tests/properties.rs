@@ -2130,13 +2130,20 @@ fn expand_leaves_a_body_left_open_alone() {
     }
 }
 
-/// The parser reads a membership test as an entry of a clause alone, so a `not` before one is no use of its template.
+/// The core puts a membership test that a template places in parentheses, so that it reads back, R-084.
 #[test]
-fn expand_leaves_a_negated_membership_test_as_written() {
-    for condition in ["not T: Formattable", "T != void and not T: Formattable"] {
+fn expand_reads_a_membership_test_back_under_not_and_or() {
+    let conditions = [
+        ("T: Formattable", 0),
+        ("not T: Formattable", 1),
+        ("T != void and not T: Formattable", 1),
+        ("(T: Numeric or T == b8)", 1),
+        ("(T == b8 or not T: Ordered + Hashable)", 2),
+    ];
+    for (condition, uses) in conditions {
         let source = format!("scope main;\n\nconst keep := fn(value: $T)\nrequires {condition}\n{{\n}};\n");
         let counts = expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{condition}: {broken}"));
-        assert_eq!(counts.uses, 0, "{condition}");
+        assert_eq!(counts.uses, uses, "{condition}");
     }
 }
 

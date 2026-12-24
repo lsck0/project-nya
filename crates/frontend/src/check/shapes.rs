@@ -61,6 +61,29 @@ impl<'database> Membership<'database> {
         })
     }
 
+    /// Whether a type meets the shapes that a membership test in the clause of `file` asks for, R-084. One instance
+    /// answers for every file that names it, so a type that meets them for some of those alone, by an attachment that
+    /// is not `pub`, R-222, has no answer yet.
+    pub(super) fn is_met(db: Db<'database>, file: SourceFile, member: Type, shapes: &[TypeRule]) -> bool {
+        let is_met_seen_by = |asking: SourceFile| {
+            let mut membership = Self::new(db, [asking, file]);
+            shapes.iter().all(|&shape| membership.rule_missed(shape, member).is_none())
+        };
+        if is_met_seen_by(file) {
+            return true;
+        }
+        let shape_files = shapes.iter().filter_map(|shape| match shape {
+            TypeRule::Shape(shape) => Some(shape.file(db)),
+            _ => None,
+        });
+        let parts = member.all_parts(db);
+        let member_files = parts.iter().filter_map(|part| part.as_declared(db).map(|(declared, _)| declared.file(db)));
+        if shape_files.chain(member_files).any(is_met_seen_by) {
+            harness::not_supported("P5");
+        }
+        false
+    }
+
     /// Why a type does not meet a rule over one parameter, to stand after the rule's text; `None` for one that does,
     /// and for an argument in error, whose error stands where it was made.
     fn rule_missed(&mut self, rule: TypeRule, argument: Type) -> Option<String> {

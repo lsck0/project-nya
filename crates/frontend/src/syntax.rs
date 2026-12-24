@@ -1702,15 +1702,17 @@ enum Assigns {
 /// Where an expression stops, R-270. `NORMAL` is a whole value, `STATEMENT` and `FIELD` one that may assign; `OPERAND`
 /// is a chain of operands alone; `RESTRICTED`, a scrutinee or a pattern, ends at a `{` and opens only reserved forms;
 /// `FORM` is an operand of a form, which also ends at `in`; `GUARD` and `BINDING`, a `let` entry's value, stop at
-/// `and`; `REQUIRES` takes `T: Interface` as an operand.
+/// `and`; `REQUIRES` and `ALTERNATIVES`, the parentheses in a clause, take the membership test `T: Shape` as an operand,
+/// whose `SHAPE` stops at `and` and `or`, R-084.
 #[derive(Clone, Copy)]
 struct Context {
     standalone: Standalone,
     assigns: Assigns,
     in_ends: bool,
     and_ends: bool,
+    or_ends: bool,
     bindings: bool,
-    interfaces: bool,
+    memberships: bool,
     /// The expression is a whole statement, so a form that ends in a block ends the statement, R-027.
     statement: bool,
     /// A type here takes its own `requires` and `limit`, as none in a function's result does, R-240.
@@ -1733,8 +1735,9 @@ const OPERAND: Context = Context {
     assigns: Assigns::Never,
     in_ends: false,
     and_ends: false,
+    or_ends: false,
     bindings: false,
-    interfaces: false,
+    memberships: false,
     statement: false,
     clauses: true,
 };
@@ -1747,7 +1750,9 @@ const RESTRICTED: Context = Context { standalone: Standalone::Reserved, ..OPERAN
 const FORM: Context = Context { in_ends: true, assigns: Assigns::Form, bindings: true, ..RESTRICTED };
 const GUARD: Context = Context { and_ends: true, ..RESTRICTED };
 const BINDING: Context = Context { in_ends: true, and_ends: true, ..OPERAND };
-const REQUIRES: Context = Context { interfaces: true, ..OPERAND };
+const REQUIRES: Context = Context { memberships: true, ..OPERAND };
+const ALTERNATIVES: Context = Context { memberships: true, ..NORMAL };
+const SHAPE: Context = Context { or_ends: true, ..BINDING };
 
 /// An expression being read, its operands and operators on the stack so far.
 struct ExpressionRead {
@@ -1770,6 +1775,8 @@ enum ListItem {
     Parameter,
     Capture,
     TupleElement,
+    /// The one expression in parentheses within a clause.
+    Alternatives,
     Initializer,
     Index,
     AsmOperand,
@@ -1875,6 +1882,8 @@ struct Parser<'source> {
     in_operator_name: bool,
     /// How many `quote`s are open, which alone take a `$` label or bound, R-268, R-284.
     quotes_open: u32,
+    /// Within a `requires` clause, whose parentheses take a membership test `T: Shape`, R-084.
+    in_clause: bool,
 }
 
 impl<'source> Parser<'source> {
@@ -1913,6 +1922,7 @@ impl<'source> Parser<'source> {
             scope_line_reported: false,
             in_operator_name: false,
             quotes_open: 0,
+            in_clause: false,
         }
     }
 
@@ -3145,14 +3155,46 @@ impl<'source> Parser<'source> {
         if self.kind_here() == TokenKind::Limit { self.limit_read() } else { 0 }
     }
 
-    /// `requires` and its entries, joined by `and`, `T: Interface` among them, R-240.
+    /// `requires` and its entries, joined by `and`, the membership test `T: Shape` among them, R-240.
     fn requires_read(&mut self) -> u32 {
         let first = self.token_take();
+        let around = std::mem::replace(&mut self.in_clause, true);
         let condition = self.expression_read(REQUIRES);
+        self.in_clause = around;
         if condition == 0 {
             self.expected_report("a condition");
         }
+        let refused = self.bare_alternatives_find(NodeIndex(condition));
+        self.tree.diagnostics.extend(refused);
         self.node_add(NodeKind::Requires, first, [condition, 0])
+    }
+
+    /// An error for each entry of a clause that holds an `or` outside parentheses, at its first one, R-240.
+    fn bare_alternatives_find(&self, condition: NodeIndex) -> Vec<Diagnostic> {
+        if self.tree.kind(condition) != NodeKind::Chain {
+            return Vec::new();
+        }
+        let is_word = |node: NodeIndex, word: TokenKind| {
+            self.tree.kind(node) == NodeKind::Operator && self.tree.tokens.kind(self.tree.main_token(node)) == word
+        };
+        let span_at = |place: u32| Span::new(self.file, place, place);
+        let children: Vec<NodeIndex> = self.tree.children(condition).collect();
+        let entries = children.split(|&child| is_word(child, TokenKind::And));
+        let refused = entries.filter_map(|entry| {
+            let &or = entry.iter().find(|&&child| is_word(child, TokenKind::Or))?;
+            let operator = self.tree.byte_range(or);
+            let start = self.tree.byte_range(*entry.first()?).start;
+            let end = self.tree.byte_range(*entry.last()?).end;
+            let message = "an `or` in a `requires` clause needs parentheses";
+            let label = "the clause joins its entries with `and`";
+            let error = Diagnostic::error(Code::UnexpectedToken, message)
+                .with_primary(Span::new(self.file, operator.start, operator.end), label)
+                .with_help("write the alternatives in parentheses")
+                .with_edit(Applicability::Suggested, span_at(start), "(")
+                .with_edit(Applicability::Suggested, span_at(end), ")");
+            Some(error)
+        });
+        refused.collect()
     }
 
     /// `limit depth N and calls N`, `limit iterations N` or `limit none`, R-067: entries joined by `and`, each a word
@@ -3330,7 +3372,8 @@ impl<'source> Parser<'source> {
     fn infix_operator_starts(&self, place: Context) -> bool {
         match self.kind_here() {
             TokenKind::And => !place.and_ends,
-            TokenKind::Or | TokenKind::Is => true,
+            TokenKind::Or => !place.or_ends,
+            TokenKind::Is => true,
             TokenKind::In => !place.in_ends,
             TokenKind::Symbol | TokenKind::Dot => {
                 self.is_spaced_left(0) == self.is_spaced_right(0) && self.is_operator(0)
@@ -3359,7 +3402,7 @@ impl<'source> Parser<'source> {
         }
     }
 
-    /// An operand with what its place in a chain adds: a `let` entry, a `T: Interface`, or `mut` after an operator.
+    /// An operand with what its place in a chain adds: a `let` entry, a `T: Shape`, or `mut` after an operator.
     fn placed_operand_read(&mut self, context: Context) -> u32 {
         let first = self.token_ahead(0);
         match self.kind_here() {
@@ -3369,14 +3412,14 @@ impl<'source> Parser<'source> {
             }
             _ => {
                 let operand = self.operand_read(context);
-                if !context.interfaces || operand == 0 || !self.token_take_if(TokenKind::Colon) {
+                if !context.memberships || operand == 0 || !self.token_take_if(TokenKind::Colon) {
                     return operand;
                 }
-                let interface = self.expression_read(BINDING);
-                if interface == 0 {
-                    self.expected_report("an interface");
+                let shape = self.expression_read(SHAPE);
+                if shape == 0 {
+                    self.expected_report("a shape");
                 }
-                self.node_add(NodeKind::Named, first, [operand, interface])
+                self.node_add(NodeKind::Named, first, [operand, shape])
             }
         }
     }
@@ -3864,8 +3907,9 @@ impl<'source> Parser<'source> {
             self.token_take();
             return self.node_add(NodeKind::Tuple, first, [0, 0]);
         }
-        let List { node, commas } =
-            self.bracketed_list_read(NodeKind::Tuple, TokenKind::ParenClose, ListItem::TupleElement);
+        let item =
+            if self.in_clause && !self.is_tuple_here() { ListItem::Alternatives } else { ListItem::TupleElement };
+        let List { node, commas } = self.bracketed_list_read(NodeKind::Tuple, TokenKind::ParenClose, item);
         let [elements_start, elements_end] = self.tree.data[node as usize];
         if commas == 0 && elements_end - elements_start == 1 {
             let inner = self.tree.extra[elements_start as usize];
@@ -3876,6 +3920,23 @@ impl<'source> Parser<'source> {
             }
         }
         node
+    }
+
+    /// Whether a `,` stands between the `(` here and its `)`, so that a `name: T` within is an element's and no
+    /// membership test. Read in clauses alone and once for each level of parentheses, which `NESTING_MAX` bounds.
+    fn is_tuple_here(&self) -> bool {
+        let mut depth: u32 = 0;
+        for position in self.position + 1..self.significant.len() {
+            match self.tree.tokens.kind(TokenIndex(self.significant[position])) {
+                TokenKind::Comma if depth == 0 => return true,
+                TokenKind::Semicolon if depth == 0 => return false,
+                kind if kind.opens_bracket() => depth += 1,
+                kind if kind.closes_bracket() && depth == 0 => return false,
+                kind if kind.closes_bracket() => depth -= 1,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Whether the `(` at `offset` opens an operator's name: holes `_`, symbols, words and brackets, never a
@@ -4067,6 +4128,7 @@ impl<'source> Parser<'source> {
         let node = match item {
             ListItem::Argument | ListItem::Index => self.expression_read(NORMAL),
             ListItem::TupleElement => self.tuple_element_read(commas),
+            ListItem::Alternatives => self.alternatives_read(),
             ListItem::Initializer => self.initializer_read(),
             ListItem::Parameter => self.parameter_read(),
             ListItem::Capture => self.capture_read(),
@@ -4076,9 +4138,11 @@ impl<'source> Parser<'source> {
             self.stack.push(node);
         } else if self.kind_here() == TokenKind::Comma {
             self.expected_report(match item {
-                ListItem::Argument | ListItem::Index | ListItem::TupleElement | ListItem::Initializer => {
-                    "an expression"
-                }
+                ListItem::Argument
+                | ListItem::Index
+                | ListItem::TupleElement
+                | ListItem::Alternatives
+                | ListItem::Initializer => "an expression",
                 ListItem::Parameter => "a parameter",
                 ListItem::Capture => "a capture",
                 ListItem::AsmOperand => "an operand",
@@ -4125,6 +4189,15 @@ impl<'source> Parser<'source> {
         }
         let first = self.node_first_token(value);
         self.node_add(NodeKind::Named, first, [value, element_type])
+    }
+
+    /// What stands in parentheses within a clause, a membership test `T: Shape` among its operands, R-084.
+    fn alternatives_read(&mut self) -> u32 {
+        let alternatives = self.expression_read(ALTERNATIVES);
+        if alternatives == 0 {
+            self.expected_report("an expression");
+        }
+        alternatives
     }
 
     /// `name` or `mut name`, 0 for anything else.
@@ -5547,6 +5620,30 @@ mod tests {
             "(declaration identifier:step (function (parameter_list (parameter identifier:x identifier:f32))))"
         );
         assert_eq!(expression("fn() -> Result(u32, union { empty; }) { }").matches("(union").count(), 1);
+    }
+
+    #[test]
+    fn parentheses_in_a_clause_take_a_membership_test() {
+        let clause = |written: &str| {
+            let read = expression(&format!("fn() requires {written} {{}}"));
+            let read = read.strip_prefix("(function (parameter_list) (requires ").expect("a clause").to_owned();
+            read.strip_suffix(") (block))").expect("a block").to_owned()
+        };
+        assert_eq!(
+            clause("(T: Numeric or T == b8)"),
+            "(paren (chain (named identifier:T identifier:Numeric) infix:or identifier:T infix:== identifier:b8))"
+        );
+        assert_eq!(
+            clause("not T: A + B and (a or (not T: C))"),
+            "(chain prefix:not (named identifier:T (chain identifier:A infix:+ identifier:B)) infix:and (paren (chain \
+             identifier:a infix:or (paren (chain prefix:not (named identifier:T identifier:C))))))"
+        );
+        // With a `,` in them the parentheses are a tuple's, whose `name: T` is an element with its type.
+        assert_eq!(
+            clause("T == (a: u8, b: *u8)"),
+            "(chain identifier:T infix:== (tuple (named identifier:a identifier:u8) (named identifier:b (chain \
+             prefix:* identifier:u8))))"
+        );
     }
 
     #[test]

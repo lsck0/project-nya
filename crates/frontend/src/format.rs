@@ -1496,6 +1496,14 @@ mod tests {
     }
 
     #[test]
+    fn a_membership_test_in_parentheses_is_spaced_as_one_outside_them() {
+        assert_eq!(
+            stable("scope main;\nconst S := struct(T: type) { a: T; } requires not  T:A+B and( T :A or T==b8 );\n"),
+            "scope main;\nconst S := struct(T: type) { a: T; } requires not T: A + B and (T: A or T == b8);\n"
+        );
+    }
+
+    #[test]
     fn a_types_limit_stays_on_the_line_of_its_requires() {
         for kept in [
             "scope main;\nconst S := struct(T: type) { a: T; } requires a > 0 limit depth 3;\n",

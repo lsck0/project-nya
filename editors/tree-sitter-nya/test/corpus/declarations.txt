@@ -325,6 +325,39 @@ const g := fn(x: $T) -> T requires T: Number and T: Plain { return x; };
           (identifier))))))
 
 ================================================================================
+type requirement in parentheses
+================================================================================
+
+scope t;
+const S := struct(T: type) { a: T; } requires (T: Number or T == b8);
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (struct_type
+      (parameters
+        (parameter
+          (identifier)
+          (identifier)))
+      (field_declaration
+        (identifier)
+        (identifier))
+      (requires_clause
+        (parenthesized_expression
+          (operator_chain
+            (type_requirement
+              (identifier)
+              (identifier))
+            (word_operator)
+            (identifier)
+            (operator)
+            (identifier)))))))
+
+================================================================================
 doc, file and line comments
 ================================================================================
 

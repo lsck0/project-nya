@@ -1734,7 +1734,7 @@ struct ChainFolder<'fold> {
 pub(crate) struct RequiresClauses {
     /// The clauses' whole conditions, whose entries an `and` joins and which fold each on its own, R-240.
     conditions: Vec<NodeIndex>,
-    /// The shapes an entry joins by `+`, `T: Ordered + Hashable`, which are names and no operands.
+    /// The shapes a membership test joins by `+`, `T: Ordered + Hashable`, which are names and no operands.
     shapes: Vec<NodeIndex>,
 }
 
@@ -1742,12 +1742,16 @@ impl RequiresClauses {
     pub(crate) fn of(tree: &SyntaxTree) -> Self {
         let nodes = tree.kinds.iter().enumerate().filter(|&(_, &kind)| kind == NodeKind::Requires);
         let conditions: Vec<NodeIndex> = nodes.filter_map(|(index, _)| tree.slot(NodeIndex(index as u32), 0)).collect();
-        let entries = conditions.iter().flat_map(|&condition| match tree.kind(condition) {
-            NodeKind::Chain => tree.children(condition).collect(),
-            _ => vec![condition],
-        });
-        let named = entries.filter(|&entry| tree.kind(entry) == NodeKind::Named);
-        let shapes = named.filter_map(|entry| tree.slot(entry, 1)).collect();
+        let mut shapes = Vec::new();
+        let mut open = conditions.clone();
+        while let Some(node) = open.pop() {
+            match tree.kind(node) {
+                NodeKind::Named => shapes.extend(tree.slot(node, 1)),
+                // An element `name: T` holds a type.
+                NodeKind::Tuple => open.extend(tree.children(node).filter(|&item| tree.kind(item) != NodeKind::Named)),
+                _ => open.extend(tree.children(node)),
+            }
+        }
         Self { conditions, shapes }
     }
 

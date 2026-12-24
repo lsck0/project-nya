@@ -8904,8 +8904,13 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   alone, `Render.induced` of `std/html.nl`, is checked per instance, and at its definition for what needs no `T`; where
   another entry grants a shape, the definition check stays the whole check. The shape after `T:` ends at an `and` or an
   `or`, so `(T: Numeric or T == b8)` is two alternatives and a shape expression that holds either word stands in
-  parentheses. R-240 stands: an `or` is written inside parentheses, so a failure names one entry. The parser does not
-  read a test inside parentheses yet, `docs/TODO.md`.
+  parentheses. R-240 stands: an `or` is written inside parentheses, so a failure names one entry.
+- 2026-12-24, a membership test inside parentheses, decided by the agent under the principles of R-084, R-240 and
+  R-268. The parser reads `T: Shape` as an operand in every pair of parentheses within a `requires` clause and nowhere
+  else; where a `,` stands in them they are a tuple, whose `name: T` is an element. The core text puts the test in
+  parentheses where a template places it, `switch (T: Shape) {`, so it reads back. The parser refuses the bare `or` of
+  a clause itself, with parentheses around its entry as the `suggested` edit: a clause on a scope line, a forward
+  declaration or run time values is refused as one on a type is, before any phase that reads it.
 - 2026-12-24, a form where the parser reads operands alone, decided by the agent under the principles of R-268 and
   R-240, extending the entry on a form in a `requires` clause: what a use expands to stands in parentheses as the bound
   of a `limit` too, as the type of a declaration, a field or a parameter, as a function's result and as the type of a

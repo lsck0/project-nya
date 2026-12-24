@@ -95,7 +95,7 @@ pub const String.render := fn(value: *String) -> Safe {
 
 /// What prints without a character of HTML: numbers, booleans and a character, which is escaped.
 pub const Render.induced := fn(value: *$T) -> Safe
-requires T: Numeric or T == b8 or T == char
+requires (T: Numeric or T == b8 or T == char)
 {
     return escaped(f"{*value}");
 };

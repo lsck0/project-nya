@@ -1758,7 +1758,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                 match kind {
                     _ if holds_let(tree, chain) => self.let_chain(chain),
                     NodeKind::LetOperand if tree.slot(node, 1) == Some(chain) => self.let_value(chain),
-                    NodeKind::Requires if tree.slot(node, 0) == Some(chain) => self.requires(chain),
+                    NodeKind::Requires if tree.slot(node, 0) == Some(chain) => self.conjunction(piece_of(tree, chain)),
                     _ => {
                         let whole = piece_of(tree, chain);
                         self.boolean(Piece { from: assigned_from(syntax, whole).unwrap_or(whole.from), ..whole });
@@ -1919,24 +1919,9 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         let mut conditions = std::mem::take(&mut self.scratch.conditions);
         guard_conditions(&self.syntax.tree, entries, &mut conditions);
         for &condition in &conditions {
-            if !is_membership(&self.syntax.tree, condition) {
-                self.boolean(condition);
-            }
+            self.boolean(condition);
         }
         self.scratch.conditions = conditions;
-    }
-
-    /// The operators of a `requires` clause, one conjunction whose `or`s stand in parentheses, R-240.
-    fn requires(&mut self, chain: NodeIndex) {
-        let tree = &self.syntax.tree;
-        let or = tree.children(chain).find(|&node| boolean_word(tree, node) == Some(TokenKind::Or));
-        if let Some(or) = or {
-            let message = "an `or` in a `requires` clause needs parentheses";
-            let diagnostic = self.error(tree.main_token(or), message, "the clause joins its entries with `and`");
-            self.expansion.diagnostics.push(diagnostic);
-            return;
-        }
-        self.conjunction(piece_of(tree, chain));
     }
 
     /// Whether a bare name in a pattern is a constant's, R-212: a `const` of a block around it, of its file, or one
@@ -2492,11 +2477,11 @@ fn let_misplaced(tree: &SyntaxTree, entry: Piece) -> Option<NodeIndex> {
     slots.find(|&node| tree.kind(node) == NodeKind::LetOperand).filter(|_| entry.to != entry.from + 1)
 }
 
-/// Whether an entry of a clause is a membership test `T: Shape`, a `not` before it or none. The parser reads the test
-/// as an entry alone, not where the template of `not` would put it, so the entry stays as written.
-fn is_membership(tree: &SyntaxTree, entry: Piece) -> bool {
-    let last = if entry.to == 0 { Some(entry.node) } else { tree.slot(entry.node, entry.to as usize - 1) };
-    last.is_some_and(|node| tree.kind(node) == NodeKind::Named)
+/// Whether an operand is a membership test `T: Shape`, R-084, which the parser reads as a whole entry of a clause or in
+/// parentheses.
+fn is_membership(tree: &SyntaxTree, operand: Piece) -> bool {
+    let node = if operand.to == operand.from + 1 { tree.slot(operand.node, operand.from as usize) } else { None };
+    tree.kind(node.unwrap_or(operand.node)) == NodeKind::Named
 }
 
 /// Fills `conditions` with what stands between a guard's or a clause's top-level `and`s.
@@ -3539,7 +3524,11 @@ impl<'syntax> Writer<'syntax> {
         let declared = if kind == ParameterKind::Eager { copy.template.placed_type } else { SyntaxTree::ROOT };
         let owned = kind == ParameterKind::LoopBody;
         let placed = Step::Placed { expansion: self.mark(expansion), owned, declared };
-        match site.kind {
+        let site_kind = match site.kind {
+            SiteKind::Operand if is_membership(&self.syntax.tree, piece) => SiteKind::Parenthesized,
+            kind => kind,
+        };
+        match site_kind {
             SiteKind::Temporary => {
                 self.scratch.steps.push(Step::TemporaryName { expansion, parameter: site.parameter, at });
             }
@@ -4170,15 +4159,29 @@ mod tests {
             "let mut health: u32 = 100 requires (switch dead { case true { false } case false { true } }) and health > 0 \
              and (switch a { case true { true } case false { b } });"
         );
-        for clause in ["T: Formattable", "not T: Formattable", "count > 0 and not T: Formattable and T: Hashable"] {
-            let written = format!("let mut health: u32 = 100 requires {clause};");
-            assert_eq!(core(&written), written);
+    }
+
+    #[test]
+    fn a_membership_test_is_an_operand_like_any_other() {
+        let clauses = [
+            ("T: Formattable", "T: Formattable"),
+            ("count > 0 and T: Hashable", "count > 0 and T: Hashable"),
+            ("(T: Formattable)", "(T: Formattable)"),
+            ("not T: Formattable", "(switch (T: Formattable) { case true { false } case false { true } })"),
+            (
+                "count > 0 and not T: Formattable and T: Hashable",
+                "count > 0 and (switch (T: Formattable) { case true { false } case false { true } }) and T: Hashable",
+            ),
+            ("(T: Numeric or T == b8)", "(switch (T: Numeric) { case true { true } case false { T == b8 } })"),
+            (
+                "(T == b8 or T: Ordered + Hashable)",
+                "(switch T == b8 { case true { true } case false { (T: Ordered + Hashable) } })",
+            ),
+        ];
+        for (clause, expected) in clauses {
+            let written = core(&format!("let mut health: u32 = 100 requires {clause};"));
+            assert_eq!(written, format!("let mut health: u32 = 100 requires {expected};"));
         }
-        assert_eq!(
-            core("let mut health: u32 = 100 requires T: Numeric or dead;"),
-            "let mut health: u32 = 100 requires T: (switch Numeric { case true { true } case false { dead } });"
-        );
-        assert_eq!(codes("let mut health: u32 = 100 requires a or b;")[0].0, Code::UnexpectedToken);
     }
 
     #[test]

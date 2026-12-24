@@ -234,8 +234,6 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
   commit on 05891d2a0; `lib/std/core.nl` and `lib/std/meta.nl` conflict in substance.
 - `wip/p5-char-t33`, 54ec186d4: `char`, its literals and comparisons, `..=`, and the walk of a text, over an older form
   of those shifts, on 2cb4ae242. No review yet. It waits for the question on the budgets of `check` and `editor` below.
-- `wip/requires-or`, 562972187: the alternatives of a `requires` clause in parentheses in `std/`. It applies as it is
-  and waits for the parser, the entry on R-084 below.
 - `wip/p5-format-land`, 338120245, and `wip/p5-format-scalars`, bb2b31bcc: `io.Writer` and the default forms of the
   scalars, R-209, the entry below.
 
@@ -285,12 +283,14 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
   6. `meta.caller()` as a whole default, its site for an operator, `|>`, an implicit conversion, `!` and a macro, and
      the error for it anywhere else;
   7. the error for a named argument, `greeting = "hi"`, with its help to take an options struct, R-117.
-- Alternatives with a membership test, R-084, R-240: `requires (T: Numeric or T == b8)`. The parser reads no `T: Shape`
-  inside parentheses, and without them it takes `Numeric or T == b8` as the shape, where R-240 has an error. The case is
-  `Render.induced` in `lib/std/html.nl`, `requires T: Numeric or T == b8 or T == char`, which needs the parentheses too.
-  Once it reads one, `not T: Shape` expands as any other `not`, R-268; until then the core forms keep it as written. The
-  unit test `a_requires_clause_keeps_its_own_conjunction` of `crates/frontend/src/expand.rs` still expects `T: Numeric
-  or dead` to read as one shape and changes with the parser.
+- A membership test under an `or` or a `not`, R-084, whose type meets the shape by an attachment that is not `pub` and
+  that the clause's file does not see, R-222, reports P5: one instance answers for every file that names it, and only
+  some of them see the attachment. `Membership::is_met` in `crates/frontend/src/check/shapes.rs` says so. `T: Shape` as
+  an entry of its own is asked for each call and has the answer.
+- Functions of one name that only their `requires` clauses tell apart, R-186: `text_give` and `data_give` of
+  `lib/std/console/call.nl`, one `requires T: Shape` and the other `requires not T: Shape`, are N0030 at the second, as
+  `requires T: A` beside `requires T: B` is. `function_duplicated` in `crates/frontend/src/check/names.rs` compares the
+  parameter and result types alone, and the choice at a use has to leave out a candidate whose clause fails.
 - A mistake in a file of `std/` that a program reads has the check read the program a second time: the `names` bench
   counted 66,468,554 instructions with such a mistake in its input, against the budget then of 48,659,612. Its input
   holds none any more, so no bench row measures the case: it wants a row of its own, or a check that does not read

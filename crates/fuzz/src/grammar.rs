@@ -767,6 +767,12 @@ impl GrammarTree {
                     let touches = self.touches_string(index, source);
                     touches.then(|| format!("the limit at {at} touches its bound, R-067"))
                 }
+                "word_operator" if text == b"or" && self.name(parents[parents[index]]) == "requires_clause" => {
+                    Some(format!("the `or` at {at} joins a clause without parentheses, R-240"))
+                }
+                "type_requirement" if !self.stands_in(index, "requires_clause", &parents) => {
+                    Some(format!("the membership test at {at} stands outside a clause, R-084"))
+                }
                 "dollar_identifier"
                     if matches!(self.name(parents[index]), "label" | "limit_clause")
                         && !self.in_quote(index, &parents) =>
@@ -823,10 +829,15 @@ impl GrammarTree {
 
     /// Whether a `quote` is around the node at `index`, where alone a label or a bound splices, R-268, R-284.
     fn in_quote(&self, index: usize, parents: &[usize]) -> bool {
+        self.stands_in(index, "quote_expression", parents)
+    }
+
+    /// Whether a node named `wanted` is around the node at `index`.
+    fn stands_in(&self, index: usize, wanted: &str, parents: &[usize]) -> bool {
         let mut around = index;
         while around != 0 {
             around = parents[around];
-            if self.name(around) == "quote_expression" {
+            if self.name(around) == wanted {
                 return true;
             }
         }

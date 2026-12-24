@@ -65,6 +65,9 @@ const NESTED_FORM_WORDS = ["if", "for", "while", "tail"];
 /** The reserved leading words that open a form where a statement or a value starts, R-270. */
 const LEADING_FORM_WORDS = [...NESTED_FORM_WORDS, "with"];
 
+/** The words that join the operands of the parentheses in a clause, R-084. */
+const ALTERNATIVES_WORDS = ["and", "or", "is", "in"];
+
 /** The precedence of a type that ends a result over the same type as an operand, which takes its clauses, R-240. */
 const RESULT = 3;
 
@@ -111,6 +114,16 @@ module.exports = grammar({
     [$._value_chain_after_operand, $._form_chain_after_operand],
     [$._operator_chain_after_operand, $._form_chain_after_operand],
     [$._form_after_second_word_closed, $._form_after_second_word_open],
+    [$.type_requirement, $._shape_chain, $.postfix_expression],
+    [$.type_requirement, $._shape_chain],
+    [$.type_requirement, $._value_chain, $._shape_chain, $.postfix_expression],
+    [$.type_requirement, $._value_chain, $._shape_chain],
+    [$.type_requirement, $._value_chain],
+    [$._shape_chain_after_operand, $.postfix_expression],
+    [$._operator_chain_after_operand, $._value_chain_after_operand, $._form_chain_after_operand, $._tested_chain_after_operand],
+    [$._operator_chain_after_operator, $._value_chain_after_operator, $._form_chain_after_operator, $._tested_chain_after_operator],
+    [$._operator_chain_after_operand, $._value_chain_after_operand, $._form_chain, $._tested_chain_after_operand],
+    [$._word_reserved, $._operator_chain_after_operand, $._value_chain_after_operand, $._tested_chain_after_operand],
   ],
 
   rules: {
@@ -214,13 +227,12 @@ module.exports = grammar({
         ),
       ),
 
+    /** A membership test, R-084, whose shape ends at an `and` or an `or`. */
     type_requirement: ($) =>
-      prec.right(
-        seq(
-          field("type", $._operand),
-          ":",
-          field("shape", choice($._operand, alias($._let_chain, $.operator_chain))),
-        ),
+      seq(
+        field("type", $._operand),
+        ":",
+        field("shape", choice($._operand, alias($._shape_chain, $.operator_chain))),
       ),
 
     // ----------------------------------------------------------------------------------------------------- types
@@ -698,7 +710,36 @@ module.exports = grammar({
     _form_chain_unnamed: ($) => chainStart($, "_form_chain", choice($._operand_unnamed, $.let_condition)),
     ...chainRules("_guard_chain", ($) => choice($._operand, $.let_condition), ["and", "or", "is", "in"]),
     ...chainRules("_let_chain", ($) => $._operand, ["or", "is"]),
+    ...chainRules("_shape_chain", ($) => $._operand, ["is"]),
     ...chainRules("_requirement_chain", ($) => choice($._operand, $.type_requirement), ["and", "or", "is", "in"]),
+    /**
+     * A chain that holds a membership test, `(T: Numeric or T == b8)`: what stands before its first test, then the
+     * test and any chain after it. One without a test is a `_value_chain`, so no text has two readings.
+     */
+    _tested_chain: ($) =>
+      prec.right(
+        choice(
+          seq($.type_requirement, $._alternatives_chain_after_operand),
+          seq($._operand, $._tested_chain_after_operand),
+          seq(spacedOperator($, ["not"]), $._tested_chain_after_operator),
+        ),
+      ),
+    _tested_chain_after_operand: ($) =>
+      seq(chainOperator($, ALTERNATIVES_WORDS), $._tested_chain_after_operator),
+    _tested_chain_after_operator: ($) =>
+      prec.right(
+        choice(
+          seq(chainOperator($, [...ALTERNATIVES_WORDS, "not"]), $._tested_chain_after_operator),
+          seq($._operand, $._tested_chain_after_operand),
+          seq($.type_requirement, optional($._alternatives_chain_after_operand)),
+        ),
+      ),
+    ...chainRules(
+      "_alternatives_chain",
+      ($) => choice($._operand, $.type_requirement),
+      ALTERNATIVES_WORDS,
+      ($) => alias($._function_operand, $.function_literal),
+    ),
 
     /**
      * An operator that touches what stands before it, R-257. A name an operator touches is no word, R-270: `x!f"s"` is
@@ -799,8 +840,22 @@ module.exports = grammar({
     /** A name after `.`, where any word is a field name, keywords included, R-257. */
     _member_name: ($) => reserved("member", $.identifier),
 
+    /** Only in a clause do parentheses hold a membership test, R-084, which the grammar takes anywhere. */
     parenthesized_expression: ($) =>
-      prec.dynamic(-3, seq("(", choice($._value, alias($._inline_assignment, $.assignment), $.let_else_pattern), ")")),
+      prec.dynamic(
+        -3,
+        seq(
+          "(",
+          choice(
+            $._value,
+            alias($._inline_assignment, $.assignment),
+            $.let_else_pattern,
+            $.type_requirement,
+            alias($._tested_chain, $.operator_chain),
+          ),
+          ")",
+        ),
+      ),
 
     /** The name `(let _ := _ else {_})` of the operator behind `let ... else`, R-275. */
     let_else_pattern: ($) =>

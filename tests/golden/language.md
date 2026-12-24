@@ -63136,6 +63136,84 @@ diagnostics:
 - error main.nl:10:21
 ```
 
+### A shape is one of two alternatives
+
+A membership test is a boolean, so `or` in parentheses and `not` combine it with any other.
+
+<!-- case: s17_requires_shape_or_type | requires: R-084, R-240 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+
+const Rock := struct {
+    mass: u32;
+};
+
+const Rock.weight := fn(rock: *Rock) -> u32 {
+    return rock.mass;
+};
+
+const stored := fn(item: $T) -> T
+requires (T: Weighted or T == b8)
+{
+    return item;
+};
+
+const weightless := fn(item: $T) -> T
+requires not T: Weighted
+{
+    return item;
+};
+
+const main := fn() {
+    let rock: Rock = .{ mass = 3 };
+    let kept := stored(rock);
+    let flag := stored(true);
+    let count := stored(u32.(1));
+    let light := weightless(count);
+    let heavy := weightless(rock);
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:30:18
+- error main.nl:32:18
+```
+
+### A bare `or` beside a shape is an error
+
+The shape ends at the `or`, which needs parentheses in a clause.
+
+<!-- case: s17_requires_shape_bare_or | requires: R-084, R-240 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+
+const stored := fn(item: $T) -> T
+requires T: Weighted or T == b8
+{
+    return item;
+};
+
+const main := fn() {
+    let flag := stored(true);
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:22
+```
+
 ### `meta.require` states its own help
 
 <!-- case: s17_meta_require_pass | requires: R-082, R-209 | phase: P5 | kind: run -->

@@ -552,3 +552,110 @@ const main := fn() {
         assert!(found[0]["message"].as_str().is_some_and(|message| message.contains(wanted)), "{statement}: {found:?}");
     }
 }
+
+const ALTERNATIVES: &str = "scope main;
+
+const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+const Named := struct { name: u32; };
+const Rock := struct { mass: u32; };
+const Rock.weight := fn(rock: *Rock) -> u32 { return rock.mass; };
+const Label := struct { name: u32; };
+
+const either := fn(item: $T) requires (T: Weighted or T == b8) {};
+const swapped := fn(item: $T) requires (T == b8 or T: Weighted) {};
+const nested := fn(item: $T) requires ((T: Weighted or T: Named) or T == b8) and T != b1 {};
+const neither := fn(item: $T) requires not T: Weighted and not (T: Named or T == b8) {};
+const both := fn(item: $T) requires (T: Weighted and T: Weighted + Named) {};
+const Held := struct(T: type) { item: T; } requires (T: Weighted or T == b8);
+
+";
+
+/// A membership test is a boolean, which `not`, `and`, `or` and parentheses combine, R-084.
+#[test]
+fn a_membership_test_combines_as_any_boolean() {
+    let errors = |statement: &str| {
+        let locals = "    let rock: Rock = .{ mass = 1 };\n    let label: Label = .{ name = 1 };\n";
+        let main = format!("const main := fn() {{\n{locals}    let count: u32 = 1;\n    {statement}\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), format!("{ALTERNATIVES}{main}").as_bytes());
+        assert_ne!(code, 2, "a form no phase supports yet: {statement}");
+        let messages = diagnostics.iter().map(|diagnostic| diagnostic["message"].as_str().unwrap_or_default());
+        messages.map(str::to_owned).collect::<Vec<String>>()
+    };
+    let held = [
+        "either(rock);",
+        "either(true);",
+        "swapped(rock);",
+        "swapped(true);",
+        "nested(rock);",
+        "nested(label);",
+        "nested(true);",
+        "neither(count);",
+        "let kept: Held(Rock) = .{ item = rock };",
+    ];
+    for statement in held {
+        assert_eq!(errors(statement), Vec::<String>::new(), "{statement}");
+    }
+    let refused = [
+        ("either(count);", "`either` requires `(T: Weighted or T == b8)`, which is false here"),
+        ("swapped(label);", "`swapped` requires `(T == b8 or T: Weighted)`, which is false here"),
+        ("nested(count);", "requires `((T: Weighted or T: Named) or T == b8)`, which is false here"),
+        ("neither(rock);", "`neither` requires `not T: Weighted`, which is false here"),
+        ("neither(label);", "`neither` requires `not (T: Named or T == b8)`, which is false here"),
+        ("both(rock);", "requires `(T: Weighted and T: Weighted + Named)`, which is false here"),
+        ("let kept: Held(u32) = .{ item = count };", "`Held` requires `(T: Weighted or T == b8)`, which is false here"),
+    ];
+    for (statement, wanted) in refused {
+        let found = errors(statement);
+        assert_eq!(found.len(), 1, "{statement}: {found:?}");
+        assert!(found[0].contains(wanted), "{statement}: {found:?}");
+    }
+}
+
+#[test]
+fn a_membership_test_that_names_no_shape_is_one_error_in_its_clause() {
+    let calls = "const main := fn() { taken(u32.(1)); taken(true); };\n";
+    for clause in ["(T: Nothing or T == b8)", "not T: Nothing", "(T == b8 or T: Nothing)"] {
+        let found = scope_check(&format!("const taken := fn(item: $T) requires {clause} {{}};\n{calls}"));
+        assert_eq!(found, ["no shape named `Nothing`"], "{clause}");
+    }
+}
+
+/// One instance answers every file that names it, so a type that meets a shape for some of them alone has no answer
+/// yet, and none that is wrong for the others.
+#[test]
+fn a_membership_test_waits_where_its_answer_depends_on_the_file_that_asks() {
+    let library = |public: &str| {
+        format!(
+            "scope library;
+
+const shapes := scope \"shapes\";
+pub const Badge := struct {{ number: u32; }};
+{public}const Badge.weight := fn(item: *Badge) -> u32 {{ return 1; }};
+"
+        )
+    };
+    let shapes = "scope shapes;
+
+pub const Weighted := struct {};
+pub const Weighted.weight: fn(item: *Self) -> u32;
+pub const taken := fn(item: *$T) requires (T: Weighted or T == b8) {};
+";
+    let source = "scope main;
+
+const shapes := scope \"shapes\";
+const library := scope \"library\";
+const main := fn() {
+    let badge: library.Badge = .{ number = 1 };
+    shapes.taken(&badge);
+};
+";
+    for (public, expected) in [("pub ", 0), ("", 2)] {
+        let platform = platform_with_std(Seed(0));
+        for (path, text) in [("/project/shapes.nl", shapes), ("/project/library.nl", &library(public))] {
+            platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+        }
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (expected, 0), "{public}: {diagnostics:?}");
+    }
+}

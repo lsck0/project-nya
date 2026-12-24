@@ -1736,6 +1736,7 @@ impl BodyChecker<'_> {
             NodeKind::Convert => self.convert_check(node),
             NodeKind::Chain => self.chain_check(node, expected),
             NodeKind::EnumLiteral | NodeKind::Literal => panic!("a literal takes its type from its place"),
+            NodeKind::Named => self.membership_check(node),
             NodeKind::Mut => self.value_waits("P1a"),
             NodeKind::Form if self.view.is_incomplete() => self.error_expression(),
             NodeKind::Form => harness::not_supported("P1b"),

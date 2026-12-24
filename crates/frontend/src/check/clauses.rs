@@ -2,7 +2,8 @@
 //! are expressions, checked and evaluated for each instance.
 //!
 //! 1. `requirements_read` splits a clause at its `and`s and reads each entry. A shape, `T != b1`, `meta.kind(T) is
-//!    .pointer` and `is .union` are `TypeRule`s over one parameter; every other entry is evaluated.
+//!    .pointer` and `is .union` are `TypeRule`s over one parameter; every other entry is evaluated, a shape test under
+//!    an `or` or a `not` among them.
 //! 2. An evaluated entry is a constant without a name that the declaration holds, of type `b8`, one for each instance,
 //!    so it has the checking, the evaluation and the budget every constant has, R-070, R-080. `entry_body` checks it.
 //! 3. `clause_diagnostics` checks each evaluated entry once where it is written, with no argument known.
@@ -15,8 +16,8 @@ use super::generics::{CompileTimeKind, CompileTimeParameter, INSTANCE_DEPTH_MAX}
 use super::names::{Found, PathName, Scope, attachment_unseen, path_names, path_texts, path_walk};
 use super::shapes::Membership;
 use super::{
-    Block, BodyChecker, CheckedBody, Db, FunctionSignature, Signature, SignatureKind, Type, TypeKey, View, scope_name,
-    type_name,
+    Block, BodyChecker, CheckedBody, Db, Expression, FunctionSignature, Signature, SignatureKind, Type, TypeKey, View,
+    scope_name, type_name,
 };
 use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_intern, name_text};
 use crate::diagnostic::{Code, Diagnostic};
@@ -260,8 +261,6 @@ fn parameter_rules_read(
             let Some((subject, shapes)) = view.slot(entry, 0).zip(shapes) else { harness::not_supported("P6") };
             Some((subject, shapes))
         }
-        // `not T: Shape`, a boolean like any other, R-084.
-        [.., test] if view.kind(test) == NodeKind::Named => harness::not_supported("P5"),
         [subject, operator, scalar] if view.token_text(operator) == "!=" => {
             Some((subject, vec![TypeRule::Not(Scalar::from_name(view.text(scalar))?)]))
         }
@@ -436,6 +435,25 @@ impl BodyChecker<'_> {
                 self.error_expression()
             }
         }
+    }
+
+    /// A membership test `T: Shape` that is a part of an entry, `(T: Numeric or T == b8)` and `not T: Shape`, a boolean
+    /// known where the instance is, R-084.
+    pub(super) fn membership_check(&mut self, test: NodeIndex) -> u32 {
+        let boolean = Type::scalar(Scalar::B8);
+        let mut mistakes = Vec::new();
+        let shapes = self.view.slot(test, 1);
+        let shapes = shapes.and_then(|shapes| shapes_read(self.db, self.scope, &self.view, shapes, &mut mistakes));
+        // A shape over arguments, `Sized(4)`.
+        let Some(shapes) = shapes else { harness::not_supported("P6") };
+        let is_mistaken = !mistakes.is_empty();
+        self.body.diagnostics.append(&mut mistakes);
+        let member = self.view.slot(test, 0).map_or(Type::ERROR, |member| self.type_read(member));
+        if is_mistaken || member.is_error() {
+            return self.value_unknown(boolean);
+        }
+        let holds = Membership::is_met(self.db, self.scope.file, member, &shapes);
+        self.push(Expression::Boolean(holds), boolean)
     }
 }
 
