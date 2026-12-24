@@ -4,6 +4,7 @@ mod check;
 mod checkout;
 mod completion;
 mod constant;
+mod constant_order;
 mod database;
 mod diagnostic;
 mod editor;

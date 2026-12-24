@@ -21,8 +21,10 @@
 //! `const`, and compile time code has no effects, no clock and no entropy, R-074, R-078, R-079.
 
 mod bytecode;
-mod constants;
+pub(crate) mod constants;
+mod interning;
 mod memory;
+mod report;
 mod scalar;
 mod values;
 
