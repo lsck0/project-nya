@@ -131,6 +131,54 @@ const main := fn() {};
     }
 }
 
+/// A path under `engine/` is the toolchain's, as one under `std/` is, and a project's own `engine` is refused, R-021.
+#[test]
+fn a_path_under_engine_names_the_toolchains_file() {
+    let platform = platform_with_std(Seed(0));
+    let write = |path: &Path, bytes: &[u8]| {
+        platform.files.write(path, bytes).expect("the simulated file system writes");
+    };
+    let engine = Path::new(STD_PATH).with_file_name("engine");
+    write(&engine.join("geometry.nl"), GEOMETRY);
+    write(&engine.join("shapes.nl"), b"scope shapes;\n\nconst geometry := scope \"engine/geometry\";\n\npub const square := fn(side: u32) -> u32 {\n    return geometry.area(side, side);\n};\n");
+    let main = br#"scope main;
+
+const shapes := scope "engine/shapes";
+
+const main := fn() {
+    let size := shapes.square(3);
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, main);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a file of the engine and the one it imports: {diagnostics:?}");
+    let directory = br#"scope main;
+
+const engine := scope "engine";
+
+const main := fn() {
+    let size := engine.shapes.square(3);
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, directory);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the engine's directory is a scope: {diagnostics:?}");
+    let missing = String::from_utf8_lossy(main).replace("engine/shapes", "engine/absent");
+    let (_, code, diagnostics) = check_run(&platform, missing.as_bytes());
+    let at_import = on_line(&diagnostics, 3);
+    assert_eq!((code, at_import.len()), (1, 1), "{diagnostics:?}");
+    assert_eq!(at_import[0]["code"], "N0007", "{diagnostics:?}");
+    for own in ["/project/engine.nl", "/project/engine/shapes.nl"] {
+        write(Path::new(own), b"scope shapes;\n");
+        let (_, code, diagnostics) = check_run(&platform, main);
+        let at_import = on_line(&diagnostics, 3);
+        assert_eq!((code, at_import.len()), (1, 1), "{own}: {diagnostics:?}");
+        assert_eq!(at_import[0]["code"], "N0030", "{own}: {diagnostics:?}");
+        platform.files.remove_file(Path::new(own)).expect("the file is removed");
+    }
+    write(Path::new("/project/src/engine/shapes.nl"), b"scope shapes;\n");
+    let (_, code, diagnostics) = check_run(&platform, main);
+    assert_eq!((code, diagnostics.len()), (0, 0), "one further down has another path: {diagnostics:?}");
+}
+
 const SHAPES_PATH: &str = "/project/geometry/shapes.nl";
 const SHAPES: &[u8] = b"scope shapes;\n\nconst units := scope \"geometry/units\";\n\npub const area := fn(width: u32, height: u32) -> u32 {\n    return units.scale(width * height);\n};\n";
 const UNITS_PATH: &str = "/project/geometry/units.nl";

@@ -4,8 +4,9 @@
 //! through `FileSystem` and summarizes them through `jobs::map`, one job per file over its own database clone, results
 //! in path order whatever thread ran them, in batches of one file per thread with the trees past `file_parse`'s LRU
 //! dropped after each, so a load holds at most twice the threads' trees. An import resolves under the toolchain's
-//! `std/`, the project root or, by one name alone, the toolchain's `bindings/`, R-021, to a file or, where none stands
-//! there, to a directory, whose `index.nl` or whose files and directories the load then adds; git paths arrive at P5.
+//! `std/` or `engine/`, the project root or, by one name alone, the toolchain's `bindings/`, R-021, to a file or, where
+//! none stands there, to a directory, whose `index.nl` or whose files and directories the load then adds; git paths
+//! arrive at P5.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -24,6 +25,8 @@ use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 /// The variable that names the toolchain's `std/` for tests, over both other places.
 pub const STD_VARIABLE: &str = "NYA_STD";
 pub const STD_DIRECTORY: &str = "std";
+/// The toolchain's directory of the engine's modules, beside its `std/`, R-021.
+pub const ENGINE_DIRECTORY: &str = "engine";
 pub const VENDOR_DIRECTORY: &str = "vendor";
 pub const SOURCE_EXTENSION: &str = "nl";
 /// The toolchain's directory of the shipped C libraries' bindings, R-403, beside its `std/`, and their extension.
@@ -32,7 +35,8 @@ pub const INTERFACE_EXTENSION: &str = "ni";
 /// The file that is its directory's scope where the directory has one, R-021.
 pub const INDEX_FILE: &str = "index.nl";
 
-/// Where imports resolve: the toolchain's `std/` and the project root, which holds `vendor/` and `out/`.
+/// Where imports resolve: the toolchain's `std/`, with `engine/` and `bindings/` beside it, and the project root, which
+/// holds `vendor/` and `out/`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Layout {
     pub std: PathBuf,
@@ -44,6 +48,27 @@ impl Layout {
     pub fn bindings(&self) -> PathBuf {
         self.std.with_file_name(BINDINGS_DIRECTORY)
     }
+
+    /// The toolchain's `engine/`, R-021.
+    pub fn engine(&self) -> PathBuf {
+        self.std.with_file_name(ENGINE_DIRECTORY)
+    }
+
+    /// The directory of the toolchain that `path` lies in, by the first segment of an import from it, `std` or `engine`,
+    /// and the path from there.
+    pub fn toolchain_path<'path>(&self, path: &'path Path) -> Option<ToolchainPath<'path>> {
+        if let Ok(relative) = path.strip_prefix(&self.std) {
+            return Some(ToolchainPath { directory: STD_DIRECTORY, relative });
+        }
+        let relative = path.strip_prefix(self.engine()).ok()?;
+        Some(ToolchainPath { directory: ENGINE_DIRECTORY, relative })
+    }
+}
+
+/// A path in the toolchain's `std/` or `engine/`.
+pub struct ToolchainPath<'path> {
+    pub directory: &'static str,
+    pub relative: &'path Path,
 }
 
 /// `path` joined onto `current` without `.` and `..`, so two spellings of one file are one path. A `..` takes back the
@@ -104,23 +129,34 @@ pub enum ImportProblem {
     NotAPath,
     /// The file the path names does not exist.
     Missing(PathBuf),
-    /// One name both a shipped binding and a file or directory of the project have, R-021: the binding and the other.
+    /// One name both the toolchain, by a shipped binding or its `engine/`, and a file or directory of the project have,
+    /// R-021: the toolchain's and the other.
     Twice(PathBuf, PathBuf),
     /// The directory the path names, or one in it, does not list, with its OS error, R-380.
     Unreadable(PathBuf, String),
 }
 
 /// The places an import's path may name: a file, the directory whose scope it is when no file stands there, and, for
-/// one name alone, the binding of a shipped C library.
+/// one name alone, the binding of a shipped C library. A path into the toolchain's `engine/` holds where the project may
+/// have an `engine` of its own, which is an error.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ImportPath {
     pub file: PathBuf,
     pub directory: PathBuf,
     pub binding: Option<PathBuf>,
+    pub engine: Option<EnginePlaces>,
 }
 
-/// What an import's path names, from its literal's text alone: under `std/` for a first segment `std`, else from the project
-/// root, a file by its last segment with `.nl`; `std` alone is the toolchain's directory by its `index.nl`. Whether
+/// The toolchain's `engine/` and the place at the project's root under its name.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct EnginePlaces {
+    pub shipped: PathBuf,
+    pub own: PathBuf,
+}
+
+/// What an import's path names, from its literal's text alone: under the toolchain's `std/` or `engine/` for that first
+/// segment, else from the project root, a file by its last segment with `.nl`; `std` or `engine` alone is the toolchain's
+/// directory by its `index.nl`. Whether
 /// either exists is its read's to say, so a read that fails for another reason carries its OS error, R-380. A git
 /// path, whose first segment holds a dot, R-286, is P5's. One name alone may be a shipped binding's, R-403.
 pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportProblem> {
@@ -129,35 +165,64 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportP
         return Err(ImportProblem::NotAPath);
     }
     let (root, rest) = match segments[0] {
-        STD_DIRECTORY => (&layout.std, &segments[1..]),
+        STD_DIRECTORY => (layout.std.clone(), &segments[1..]),
+        ENGINE_DIRECTORY => (layout.engine(), &segments[1..]),
         // A package's path holds its host and its repository, so one dotted name is none: a file with its extension.
         first if first.contains('.') && segments.len() == 1 => return Err(ImportProblem::NotAPath),
         first if first.contains('.') => harness::not_supported("P5"),
-        _ => (&layout.project, &segments[..]),
+        _ => (layout.project.clone(), &segments[..]),
     };
-    let directory = rest.iter().fold(root.clone(), |path, segment| path.join(segment));
+    let directory = rest.iter().fold(root, |path, segment| path.join(segment));
     let file = match rest.split_last() {
         Some((last, _)) => directory.with_file_name(format!("{last}.{SOURCE_EXTENSION}")),
         None => directory.join(INDEX_FILE),
     };
     let binding = match segments[..] {
-        [name] if name != STD_DIRECTORY => Some(layout.bindings().join(format!("{name}.{INTERFACE_EXTENSION}"))),
+        [name] if !is_toolchain_directory(name) => {
+            Some(layout.bindings().join(format!("{name}.{INTERFACE_EXTENSION}")))
+        }
         _ => None,
     };
-    Ok(ImportPath { file, directory, binding })
+    let engine = (segments[0] == ENGINE_DIRECTORY)
+        .then(|| EnginePlaces { shipped: layout.engine(), own: layout.project.join(ENGINE_DIRECTORY) });
+    Ok(ImportPath { file, directory, binding, engine })
+}
+
+/// Whether an import whose first segment is `segment` names a file of the toolchain's `std/` or `engine/`.
+fn is_toolchain_directory(segment: &str) -> bool {
+    matches!(segment, STD_DIRECTORY | ENGINE_DIRECTORY)
+}
+
+/// What the project's root has at `directory`, a path without an extension: the file of that name, else the directory
+/// where it holds a file.
+fn project_scope_find(files: &dyn FileSystem, file: &Path, directory: &Path) -> Option<PathBuf> {
+    if files.exists(file) {
+        return Some(file.to_path_buf());
+    }
+    let holds_files = directory_list(files, directory).is_ok_and(|held| !held.files.is_empty());
+    holds_files.then(|| directory.to_path_buf())
+}
+
+/// Refuses a path into the toolchain's `engine/` where the project's root has an `engine` of its own, R-021. In the
+/// toolchain's own repository both are one directory and so one scope.
+fn engine_check(files: &dyn FileSystem, path: &ImportPath) -> Result<(), ImportProblem> {
+    let Some(EnginePlaces { shipped, own }) = &path.engine else { return Ok(()) };
+    let is_one = |own: &Path| files.canonicalize(own).is_ok_and(|own| files.canonicalize(shipped).ok() == Some(own));
+    if shipped == own || is_one(own) {
+        return Ok(());
+    }
+    match project_scope_find(files, &own.with_extension(SOURCE_EXTENSION), own) {
+        Some(other) => Err(ImportProblem::Twice(shipped.clone(), other)),
+        None => Ok(()),
+    }
 }
 
 /// The binding an import names, `None` where it names something else. A name the project's root has too is refused,
 /// R-021: a file, or a directory holding one.
 fn binding_find(files: &dyn FileSystem, path: &ImportPath) -> Result<Option<PathBuf>, ImportProblem> {
     let Some(binding) = path.binding.as_ref().filter(|binding| files.exists(binding)) else { return Ok(None) };
-    let holds_files = || directory_list(files, &path.directory).is_ok_and(|held| !held.files.is_empty());
-    let other = match files.exists(&path.file) {
-        true => Some(&path.file),
-        false => holds_files().then_some(&path.directory),
-    };
-    match other {
-        Some(other) => Err(ImportProblem::Twice(binding.clone(), other.clone())),
+    match project_scope_find(files, &path.file, &path.directory) {
+        Some(other) => Err(ImportProblem::Twice(binding.clone(), other)),
         None => Ok(Some(binding.clone())),
     }
 }
@@ -232,7 +297,8 @@ pub fn import_files(files: &dyn FileSystem, path: ImportPath) -> Vec<PathBuf> {
 }
 
 /// The path an import names the file at `path` by, `import_resolve`'s inverse; `None` for a file no import reaches: one
-/// outside the project and `std/`, or below a directory whose name is no segment. An `index.nl` goes by its directory's
+/// outside the project, `std/` and `engine/`, one of the project's own under such a name, which the toolchain's takes, or
+/// one below a directory whose name is no segment. An `index.nl` goes by its directory's
 /// path, which names nothing else, since a file beside the directory under its name is R-021's error; the project
 /// root's own directory has no path, so its `index.nl` goes by its own.
 pub fn import_text(layout: &Layout, path: &Path) -> Option<String> {
@@ -241,15 +307,17 @@ pub fn import_text(layout: &Layout, path: &Path) -> Option<String> {
     }
     let is_directory_scope = path.file_name()? == INDEX_FILE && path.parent()? != layout.project;
     let path = if is_directory_scope { path.parent()?.to_path_buf() } else { path.with_extension("") };
-    let (prefix, relative) = match path.strip_prefix(&layout.std) {
-        Ok(relative) => (Some(STD_DIRECTORY), relative),
-        Err(_) => (None, path.strip_prefix(&layout.project).ok()?),
+    let toolchain = layout.toolchain_path(&path);
+    let relative = match &toolchain {
+        Some(toolchain) => toolchain.relative,
+        None => path.strip_prefix(&layout.project).ok()?,
     };
-    let mut segments: Vec<&str> = prefix.into_iter().collect();
+    let mut segments: Vec<&str> = toolchain.iter().map(|toolchain| toolchain.directory).collect();
     for segment in relative {
         segments.push(segment.to_str().filter(|segment| !segment.contains('.'))?);
     }
-    if prefix.is_none() && segments.first() == Some(&VENDOR_DIRECTORY) {
+    let is_no_projects = |segment: &&str| *segment == VENDOR_DIRECTORY || is_toolchain_directory(segment);
+    if toolchain.is_none() && segments.first().is_some_and(is_no_projects) {
         return None;
     }
     Some(segments.join("/"))
@@ -270,9 +338,11 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, [start, end]: [u32; 2]
                 .with_note(format!("`{}`: {error}", path.display()))
         }
         ImportProblem::Twice(binding, other) => {
+            let is_engine = binding.extension().is_none();
+            let shipped = if is_engine { "the engine" } else { "the C library's binding" };
             Diagnostic::error(Code::NameTaken, format!("`{text}` names two scopes"))
                 .with_primary(span, "imported here")
-                .with_note(format!("the C library's binding `nya` ships, `{}`", binding.display()))
+                .with_note(format!("{shipped} `nya` ships, `{}`", binding.display()))
                 .with_note(format!("the project's own `{}`, which takes another name", other.display()))
         }
         ImportProblem::Missing(path) => Diagnostic::error(
@@ -488,8 +558,10 @@ impl Loaded {
             for (file, head) in reached {
                 files.push(LoadedFile { file, round });
                 for (text, span) in &head.imports {
-                    let resolved = import_resolve(database.layout(), text)
-                        .and_then(|path| Ok((binding_find(platform.files.as_ref(), &path)?, path)));
+                    let resolved = import_resolve(database.layout(), text).and_then(|path| {
+                        engine_check(platform.files.as_ref(), &path)?;
+                        Ok((binding_find(platform.files.as_ref(), &path)?, path))
+                    });
                     match resolved {
                         Ok((Some(binding), _)) => {
                             if known.insert(binding.clone()) {

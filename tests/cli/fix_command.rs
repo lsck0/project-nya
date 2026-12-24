@@ -117,6 +117,17 @@ fn fix_leaves_a_number_with_a_leading_zero_alone() {
 }
 
 #[test]
+fn fix_leaves_the_engine_as_it_ships() {
+    let main = "scope main;\n\nconst helper := scope \"engine/helper\";\n";
+    let platform = project(&[("main.nl", main)]);
+    let shipped = Path::new("/toolchain/engine/helper.nl");
+    platform.files.write(shipped, HELPER_BROKEN.as_bytes()).expect("the file writes");
+    let run = nya(&platform, &["fix", "/project/main.nl"]);
+    assert_eq!(run.code, 1, "its error is reported: {}", run.stdout);
+    assert_eq!(platform.files.read(shipped).expect("it reads"), HELPER_BROKEN.as_bytes());
+}
+
+#[test]
 fn fix_edits_neither_the_toolchain_nor_a_vendored_package() {
     let vendored = "const one := 1;\n";
     let main = "scope main;\n\nconst library := scope \"vendor/library\";\n";

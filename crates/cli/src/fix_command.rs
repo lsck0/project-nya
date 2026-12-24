@@ -252,9 +252,11 @@ impl Round {
     /// makes its own directory the project root.
     fn fixes(&self, layout: &Layout, root: &Path, held: &HeldFiles, kept: &BTreeSet<PathBuf>) -> Vec<Fix> {
         let database = &self.loaded.database;
-        let (std, named) = (held.key(&layout.std), held.key(root));
+        let named = held.key(root);
+        let shipped = [layout.std.clone(), layout.engine()];
+        let toolchain = [shipped.clone(), shipped.map(|directory| held.key(&directory))].concat();
         let foreign = |path: &Path| {
-            [&layout.std, &std].iter().any(|std| path.starts_with(std))
+            toolchain.iter().any(|directory| path.starts_with(directory))
                 || path.iter().any(|part| part == VENDOR_DIRECTORY)
         };
         let mut seen = BTreeSet::new();

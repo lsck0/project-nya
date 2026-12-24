@@ -127,13 +127,13 @@ fn instance_assert_checked(database: &Database, instance: Instance) {
 
 /// The module name of the file at `path`, its object's file name, in the letters, digits, `_` and `-` a module name
 /// takes: its path under the project root without `.nl`, `--` for each `/`, and `-` with two hexadecimal digits for any
-/// other byte; a file of the toolchain's `std/` opens with `std-_`, one of its `bindings/` with `bindings-_`, and one
-/// not ending in `.nl` ends in `-_`. No two paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over
+/// other byte; a file of the toolchain's `std/` opens with `std-_`, one of its `engine/` with `engine-_`, one of its
+/// `bindings/` with `bindings-_`, and one not ending in `.nl` ends in `-_`. No two paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over
 /// `MODULE_NAME_BYTES_MAX` keeps its start, cut between two bytes of the path, then `-h`, which no shorter name holds
 /// there, and the 128-bit hash of all of it.
 pub fn module_name(layout: &Layout, path: &Path) -> String {
-    let (mut name, relative) = if let Ok(relative) = path.strip_prefix(&layout.std) {
-        (format!("{}-_", loader::STD_DIRECTORY), relative)
+    let (mut name, relative) = if let Some(toolchain) = layout.toolchain_path(path) {
+        (format!("{}-_", toolchain.directory), toolchain.relative)
     } else if let Ok(relative) = path.strip_prefix(layout.bindings()) {
         (format!("{}-_", loader::BINDINGS_DIRECTORY), relative)
     } else {
@@ -175,6 +175,7 @@ mod tests {
         assert_eq!(name("/project/a/b.nl"), "a--b");
         assert_eq!(name("/project/a-b.nl"), "a-2db");
         assert_eq!(name("/toolchain/std/io.nl"), "std-_io");
+        assert_eq!(name("/toolchain/engine/window.nl"), "engine-_window");
         let paths = [
             "/project/a/b.nl",
             "/project/a-b.nl",
@@ -188,7 +189,9 @@ mod tests {
             "/project/main.nl",
             "/project/std/io.nl",
             "/project/std-_io.nl",
+            "/project/engine/io.nl",
             "/toolchain/std/io.nl",
+            "/toolchain/engine/io.nl",
             "/elsewhere/io.nl",
         ];
         let names: std::collections::BTreeSet<String> = paths.iter().map(|path| name(path)).collect();

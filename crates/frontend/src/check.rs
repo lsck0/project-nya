@@ -29,7 +29,7 @@ use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
 use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
-use crate::loader::{self, Layout};
+use crate::loader::Layout;
 use crate::outline::OutlineEntry;
 use crate::precedence::{self, FoldedChains};
 use crate::query::{LocalInScope, Seen};
@@ -167,12 +167,12 @@ pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
 }
 
 /// The scope path of a file's path without its extension or of a directory's: its path from the project root, a shipped
-/// binding's from `bindings/` or, under `std/`, `std` and its path from there, `/` turned into `.`.
+/// binding's from `bindings/` or, under `std/` or `engine/`, that name and its path from there, `/` turned into `.`.
 fn path_scope(db: Db<'_>, path: &Path) -> String {
     let layout = layout(db);
-    let (prefix, relative) = match path.strip_prefix(&layout.std) {
-        Ok(relative) => (Some(loader::STD_DIRECTORY), relative),
-        Err(_) => {
+    let (prefix, relative) = match layout.toolchain_path(path) {
+        Some(toolchain) => (Some(toolchain.directory), toolchain.relative),
+        None => {
             let own = path.strip_prefix(&layout.project).or_else(|_| path.strip_prefix(layout.bindings()));
             (None, own.unwrap_or(path))
         }
