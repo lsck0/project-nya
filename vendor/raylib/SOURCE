@@ -4,8 +4,6 @@ version = "6.2"
 upstream = "https://github.com/raysan5/raylib.git"
 commit = "02566453880e06bec97f5b8160fa6fe1e98397ca"
 licence = "Zlib"
-# Upstream's directory, whole and unchanged, GLFW in it: git's hashes at the commit, which the build compares.
-trees = { src = "f120d4b8c80d837089b1c9cc36917dd6a6418c94", LICENSE = "bc6f4b8519d759f7d8d64311ffeeb0423cf127a8" }
 
 # What upstream's `make` generates for Wayland, checked in: `wayland-scanner` 1.26.0 over each protocol of
 # `src/external/glfw/deps/wayland/`. `LICENSE.txt` beside them holds the notices those files carry.
@@ -14,6 +12,15 @@ wayland-scanner client-header <protocol>.xml generated/linux/wayland/<protocol>-
 wayland-scanner private-code <protocol>.xml generated/linux/wayland/<protocol>-client-protocol-code.h
 """
 # `headers/X11/extensions/Xinerama.h` is libXinerama 1.1.6's, whose types GLFW reads; the library is opened at run time.
+
+# Git's hashes, which the build compares: of `src`, GLFW in it, and `LICENSE` at upstream's commit, whole and unchanged,
+# and of the three directories that stand beside them here.
+[trees]
+src = "f120d4b8c80d837089b1c9cc36917dd6a6418c94"
+LICENSE = "bc6f4b8519d759f7d8d64311ffeeb0423cf127a8"
+generated = "d63e16b09f7d4094a9d85aaf467f3f012c7e6e1a"
+headers = "6bbd3234fa5e6b4a0eea1df4980c7cef65bdaeb4"
+licences = "a057aa9dfc65cc4c95b8a67edc9d0728e0e35436"
 
 [[options]]
 name = "_GLFW_WAYLAND"
@@ -57,6 +64,12 @@ lines = [41, 59]
 part = "Wayland's protocols"
 licence = "MIT"
 file = "generated/linux/wayland/LICENSE.txt"
+
+[[licences]]
+part = "glad, whose README names the licence and whose file names none"
+licence = "(WTFPL OR CC0-1.0) AND Apache-2.0"
+taken = "CC0-1.0 AND Apache-2.0"
+file = "licences/glad.txt"
 
 [[licences]]
 part = "khrplatform.h, in glad"
@@ -225,6 +238,11 @@ part = "par_shapes"
 licence = "MIT"
 file = "src/external/par_shapes.h"
 lines = [2135, 2155]
+
+[[licences]]
+part = "OpenSimplex noise, in par_shapes, which names no origin"
+licence = "Unlicense"
+file = "licences/open_simplex_noise.txt"
 
 [targets.x86_64-linux-glibc]
 triple = "x86_64-unknown-linux-gnu"
