@@ -383,11 +383,7 @@ impl BodyChecker<'_> {
             }
             NodeKind::Declaration => self.let_check(statement),
             // `@trace("name") { ... }`, R-134.
-            NodeKind::Annotated
-                if self.view.slot(statement, 1).is_some_and(|item| self.view.kind(item) == NodeKind::Block) =>
-            {
-                harness::not_supported("P7")
-            }
+            NodeKind::Annotated if self.view.tree.ends_in_block(statement) => harness::not_supported("P7"),
             _ => harness::not_supported("P1a"),
         }
     }
