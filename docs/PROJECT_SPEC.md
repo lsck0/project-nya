@@ -366,10 +366,12 @@ tests/
   lines.rs                  line_of, a needle's line in a test program, included by frontend/ and backend/, no target
   requirements.toml         each R-id to the tests that hold it; a tick is valid only when they all pass
   semantics/                one fixture per illegal behaviour, run under the interpreter's reference mode
-  examples.rs               every program in examples/ builds and gives its expected output
+  examples.rs               every program in examples/ builds and gives its expected output; a row there
+                            names the listed gate test of one that waits for its phase or opens a window
   regressions/              reduced failures, <seed>.nl with its expected output <seed>.expected
   shipped/                  programs over the shipped C libraries, <name>.nl and what it prints, <name>.expected, built
-                            and run through NYA_BIN, one per shipped library and target, R-403, R-404, the full tier
+                            and run through NYA_BIN, one per shipped library and target, R-403, R-404, and the
+                            examples that open a window, the full tier
   simulation/               seeded whole-compiler scenarios: edits racing builds, cancelled requests, faults
     main.rs eio.rs          the target with each stage's schedule test, and failing reads, R-380
     session.rs              simulated editor sessions against a fresh database and `nya check`, R-081, R-381
@@ -406,7 +408,10 @@ benches/                    harness = false benchmarks, one per pipeline stage a
                             `-O0` and `-O2`, printing one table each, whose ratios have no budget
   runtime_release/          one directory per pair, main.nl and main.c alike line by line, files/ with a second file
 examples/                   programs that exercise the language: one file, or a directory with build.nl from P5
-  hello/main.nl             the first golden program, and main.expected its output
+  hello/main.nl             the first golden program, which prints one line, and main.expected its output
+  hello_cli/main.nl         a flag read by std/cli and an embedded banner, with main.expected
+  hello_raylib/main.nl      a window with a line of text in an embedded font, over `scope "raylib"`
+  hello_sdl/main.nl         a window with a rainbow triangle over `scope "sdl"`, shaders in nya, an embedded icon
   first_light/              the P1a gate in core forms, rewritten with `if` and `for` for P1b: about 300 lines
     main.nl main.c          the program, its expected output main.expected beside it, and its C twin
   algebraic/                the P6 gate: the part of overview.nl that P6's features cover
@@ -877,7 +882,8 @@ P7's `std` deliverable is the basic-CLI milestone: `std/cli`, `std/error`, `std/
 command line tool that reads files, parses its flags and fails with the right exit code, and with it the base std of
 The standard library stands but its later parts. `std/file` and `std/process` unlock here, single-threaded, every file
 call going through `context.files`, so P7's `context.files` conformance suite runs over `std/file` itself; their
-threaded parts wait for P9. The gate runs one such tool through `testing.main`, R-178.
+threaded parts wait for P9. The gate runs one such tool through `testing.main`, R-178, and `examples/hello_cli/`, the
+smallest one, with its flag and without.
 
 **P8, linking and targets.** lld and clang move into `nya`, a project's C compiles from source against shipped headers
 and is called through `@c_import`, R-057, R-013, the C libraries `nya` ships are built, bound and linked, R-403 to R-405
@@ -895,7 +901,7 @@ image, mixer and ttf libraries, SQLite and Lua, Decisions, 2026-12-24; every oth
 work may run beside P5 to P7 once P3 is done, on a separate worker, but its gate waits for P5: C sources, a `none`
 executable's memory layout and the grant of `std/jit` are stated in `build.nl`, R-013, R-181, R-182. `std/serde` lands
 whole here: `.ns` in both forms, the `.nc` evaluator and, over it, `std/config`'s watched files, R-408 to R-412, R-430,
-R-431.
+R-431. `examples/hello_raylib/`, a window with text in an embedded font, builds here.
 
 **P9, threads.** Threads carry their own `context`, handles and arenas. In `test` builds, atomics and locks lower to
 `context.threads`, so a seeded schedule replays, and the race detector, the weak memory model and AddressSanitizer land
@@ -906,7 +912,8 @@ checks that tests and clauses can fail.
 **P10, debugging and release.** DWARF, a jitdump file and the GDB JIT interface in batches, traps printing their
 scopes, error traces, and the debug policy for expansions: prelude glue collapsed to its use, user macros as inlined
 frames, R-273. The ThinLTO `-O2` build joins the differential test, judged by the interpreter's reference mode, and
-`nya test +reference` runs `std`'s suite under that mode in CI.
+`nya test +reference` runs `std`'s suite under that mode in CI. `examples/hello_sdl/`, a window with a rainbow triangle
+whose two shaders are nya, draws here on a device without a desktop.
 
 **P11, the v1 gate.** The rest of nyangine `std`, and `net`, `http`, `db` and `workflow` of its `core`, are written anew
 in nya, each with its tests ported, and the oracle, running since P3, compares their outputs per seed with the C
@@ -1249,8 +1256,9 @@ Open:
   and returns 0, marked `// temporary(empty_context): until P5`; `link.rs` calls the system `cc`, the temporary
   `system_cc_link` until P8.
 - Until P5 an example directory's root is its `main.nl`, its expected output `main.expected`, and a C twin beside it is
-  `main.c`; `tests/examples.rs` runs every `examples/*/main.nl`. The hello test of `tests/determinism.rs` passes at 1, 2
-  and the host's thread count with byte-identical executables from `nya build` and equal `nya run` output.
+  `main.c`; `tests/examples.rs` runs every `examples/*/main.nl`, or names the later phase's gate test that does. The
+  hello test of `tests/determinism.rs` passes at 1, 2 and the host's thread count with byte-identical executables from
+  `nya build` and equal `nya run` output.
 - The week's command: `cargo run --package nya --bin nya -- run examples/hello/main.nl`.
 
 ## What v1 holds
@@ -9566,3 +9574,21 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   the other programs of the user and the facts of the machine, all through `context.platform`, and needs the grant the
   designer gave it the same day. Rejected: the table inside `std/platform` (a module would need the grant of the
   keyring to read a constant); a scope under `std/platform/` (a grant covers what lies under its path).
+- 2026-12-24, the starter examples and `assets/`, decided by the designer: "In examples [...] provide hello worlds, but
+  like a hello world, just printing hello world, a CLI hello world, which is just taking a flag or something, a raylib
+  hello world, opening a window and printing some text, as well as a SDL hello world showing a rainbow triangle. And all
+  of those, of course, should do things like embed a font or something. With that point, we need an assets folder, which
+  just contains then fonts, logos, icons, this sort of stuff." They are `examples/hello/`, `hello_cli/`, `hello_raylib/`
+  and `hello_sdl/`. `hello` stays the bare print, being the input of gates and benches. The assets come from nyangine's
+  `assets/`, by the designer too, each with its licence. A distribution holds the compiler, `lib/` and the prebuilt C
+  libraries, by the designer as well: what std or the engine embeds stands inside `lib/` and ships, and the root's
+  `assets/` serves the examples and the project alone. So the fonts of the engine stand twice: R-105 lets the engine
+  embed only from `engine` and a project only its own files, also through a link. By the agent, under the honesty rules
+  of Development: `tests/examples.rs` runs every example but those of two lists, whose rows name a gate test each. The
+  examples that open a window stay in one for good, since `tests/shipped/` starts them. `hello_cli` stands in the other
+  until the phase of its gate test has passed, and a row left there after that fails. `tests/requirements.toml` lists
+  each gate test with its phase, so `cargo xtask ci` reports it as open, and a row without a listed test fails. Each
+  such test builds its example in a project that holds the asset at the same place. By the designer, a file's project
+  is the nearest directory above it that holds a `build.nl`, else the file stands alone, so the examples run from the
+  checkout itself once the repository's root has its `build.nl`, which comes with P5. Rejected: a copy of the asset in
+  each example's directory, and a list of examples to skip.

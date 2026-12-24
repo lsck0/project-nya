@@ -1,6 +1,8 @@
 //! The shipped C libraries, R-403 and R-404: each program of this directory, `<name>.nl`, is built with `$NYA_BIN` and
 //! run, and prints what `<name>.expected` holds. A library whose archive `cargo xtask archives` has not built fails its
-//! program, never skips it. Spawning `nya` makes the target full tier.
+//! program, never skips it. The examples that open a window are built and started too: `examples/hello_sdl` on SDL's
+//! offscreen driver, `examples/hello_raylib` only to its clean end without a display. Spawning `nya` makes the target
+//! full tier.
 
 use std::path::{Path, PathBuf};
 
@@ -8,10 +10,46 @@ use harness::sim::{Platform, ProcessCommand, ProcessOutput};
 
 const PROGRAMS_DIRECTORY: &str = "tests/shipped";
 
+/// How long `hello_sdl` draws until it is told to quit.
+const DRAWING_SECONDS: &str = "2";
+
 fn run(platform: &Platform, program: PathBuf, arguments: &[&str]) -> ProcessOutput {
+    run_with(platform, program, arguments, Vec::new())
+}
+
+fn run_with(
+    platform: &Platform,
+    program: PathBuf,
+    arguments: &[&str],
+    environment: Vec<(String, String)>,
+) -> ProcessOutput {
     let arguments = arguments.iter().map(|argument| (*argument).to_owned()).collect();
-    let command = ProcessCommand { program, arguments, directory: None, environment: Vec::new() };
+    let command = ProcessCommand { program, arguments, directory: None, environment };
     platform.processes.run(&command).expect("the process starts")
+}
+
+fn variable(platform: &Platform, name: &str) -> String {
+    platform.environment.variable(name).unwrap_or_else(|| panic!("the environment has {name}"))
+}
+
+/// Builds `examples/<name>` in a project that has the asset at the same place, since a file embeds only what its
+/// project holds, R-105: the executable.
+fn example_build(platform: &Platform, name: &str, asset: &str) -> PathBuf {
+    let project = Path::new("target/shipped/examples").join(name);
+    let root = format!("examples/{name}/main.nl");
+    for path in [root.as_str(), asset] {
+        let bytes = platform.files.read(Path::new(path)).unwrap_or_else(|error| panic!("{path} reads: {error}"));
+        platform.files.write(&project.join(path), &bytes).expect("it is copied");
+    }
+    let build = format!(
+        "scope build;\n\nconst build := scope \"std/build\";\n\nconst main := fn(builder: *mut build.Builder) {{\n    \
+         build.add_executable(builder, .{{ name = \"{name}\", root = \"{root}\" }});\n    \
+         build.grant_all(builder);\n}};\n"
+    );
+    platform.files.write(&project.join("build.nl"), build.as_bytes()).expect("build.nl writes");
+    let built = run(platform, PathBuf::from(variable(platform, "NYA_BIN")), &["build", &project.to_string_lossy()]);
+    assert_eq!(built.code, Some(0), "nya build {name}: {}", String::from_utf8_lossy(&built.stderr));
+    project.join("out/bin").join(name)
 }
 
 /// Builds every program into `target/shipped/<test>/<name>/` and hands `check` its name and its executable.
@@ -60,4 +98,65 @@ fn r404_the_notices_of_what_a_program_links_stand_beside_it() {
             assert!(notices.contains(part), "{name}: no `{part}` in {notices}");
         }
     });
+}
+
+/// Whether the executable holds the asset's bytes, as `file.embed` puts them there.
+fn asset_is_inside(platform: &Platform, executable: &Path, asset: &str) -> bool {
+    let asset = platform.files.read(Path::new(asset)).expect("the asset reads");
+    let program = platform.files.read(executable).expect("the executable reads");
+    program.windows(asset.len()).any(|bytes| bytes == asset)
+}
+
+fn environment_of(variables: &[(&str, &str)]) -> Vec<(String, String)> {
+    variables.iter().map(|&(name, value)| (name.to_owned(), value.to_owned())).collect()
+}
+
+/// `examples/hello_raylib` started where no display is, so it opens no window on the desktop: raylib says that it has
+/// none, and the program ends with 1. No test draws its frame, since raylib needs a display and the devenv has none.
+#[test]
+fn r403_hello_raylib_holds_its_font_and_ends_with_an_error_without_a_display() {
+    const FONT: &str = "assets/fonts/IBMPlexMono.ttf";
+    let platform = Platform::real();
+    let executable = example_build(&platform, "hello_raylib", FONT);
+    assert!(asset_is_inside(&platform, &executable, FONT), "the font's bytes are in the executable");
+
+    let environment = environment_of(&[("DISPLAY", "no-display"), ("WAYLAND_DISPLAY", "no-display")]);
+    let ran = run_with(&platform, executable, &[], environment);
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert_eq!(ran.code, Some(1), "it ends by itself, with an error: {said}");
+    assert!(said.contains("Failed to initialize platform"), "raylib says why: {said}");
+}
+
+/// The window of `examples/hello_sdl` on SDL's offscreen driver and Mesa's software device, under Vulkan's validation
+/// layer: it draws until the interrupt, which SDL hands it as the closing of the window, then frees all it made. What
+/// its shaders draw is not read back here.
+#[test]
+fn r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit() {
+    const ICON: &str = "assets/icons/nyangine.png";
+    let platform = Platform::real();
+    let executable = example_build(&platform, "hello_sdl", ICON);
+    assert!(asset_is_inside(&platform, &executable, ICON), "the icon's bytes are in the executable");
+
+    let program = executable.to_string_lossy();
+    let environment = environment_of(&[
+        ("LC_ALL", "C"),
+        ("SDL_VIDEO_DRIVER", "offscreen"),
+        ("SDL_VULKAN_LIBRARY", &variable(&platform, "NYA_VULKAN_LOADER")),
+        ("VK_DRIVER_FILES", &variable(&platform, "NYA_VULKAN_DRIVER")),
+        ("VK_LAYER_PATH", &variable(&platform, "NYA_VULKAN_LAYERS")),
+        ("VK_INSTANCE_LAYERS", "VK_LAYER_KHRONOS_validation"),
+    ]);
+    // `--verbose` prints a line for each signal sent, so a program that ends before the interrupt leaves none, and one
+    // that does not end at it a second.
+    let arguments = ["--verbose", "--preserve-status", "--signal=INT", "--kill-after=60", DRAWING_SECONDS, &program];
+    let ran = run_with(&platform, PathBuf::from("timeout"), &arguments, environment);
+    assert_eq!(ran.code, Some(0), "it ends well: {}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "", "it prints nothing");
+    let interrupted = format!("timeout: sending signal INT to command '{program}'\n");
+    assert_eq!(String::from_utf8_lossy(&ran.stderr), interrupted, "it ran until the interrupt, without an error");
+
+    let environment = environment_of(&[("SDL_VIDEO_DRIVER", "no-driver")]);
+    let failed = run_with(&platform, executable, &[], environment);
+    assert_eq!(failed.code, Some(1), "without a video driver it ends with an error");
+    assert!(!failed.stderr.is_empty(), "and says why");
 }

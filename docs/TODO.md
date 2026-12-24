@@ -235,6 +235,18 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
   core templates and shapes (`std/core`), and what else the compiler knows by name. Open: which files exactly,
   `std/meta` among them, and whether their scope names change with the folder. Waits until the open branches are on
   `master`, since all of them touch `lib/std`.
+- A `build.nl` at the repository's root, with P5: until the build program runs, one there would turn `nya run
+  examples/hello/main.nl` into `not supported yet: P5`. With it the examples run from the checkout, embedding from
+  `../../assets/`, since a file's project is the nearest directory above it that holds a `build.nl`, `wip/project-root`.
+- `examples/hello_sdl/` takes the place of `examples/triangle/` once `wip/triangle-frontend`, `wip/sdl-scope` and
+  `wip/enums` land, and `io.eprintln`, P8, and a `main` that returns a `process.Exit`, P10, work.
+  `tests/shipped/main.rs` and `tests/backend/triangle.rs` then read `examples/hello_sdl/main.nl`, and the colours the
+  second asserts change: the top, right and left corners are pink, blue and yellow in `examples/triangle/`, and red,
+  blue and green here.
+- No test draws a frame of `examples/hello_raylib/`: its gate test holds the font in the executable and the clean end
+  without a display. raylib's desktop build needs a display, so reading a frame back wants a headless one in the devenv,
+  Xvfb for one, and Mesa's software OpenGL.
+- nyangine's `Aldrich.ttf` and `iconoir.svg` stay out of `assets/` until a licence is found for each.
 - A gap of the simulation, for the audit, COMPILER_SPEC, Deterministic simulation with seeds and faults: the
   `SimulatedExecutor` runs each job to its end on one OS thread, so no seed shows one query waiting for another thread's
   run of it, nor what the waiting thread is told when that run panics. A fault of this kind lost errors of `std/` in
@@ -2112,6 +2124,17 @@ Open, whether the file, `std` or the compiler is to change:
   value of another block 1035 to 1877 and a parameter 962 to 1719.
 
 ## Last stop
+
+2026-12-24, on `wip/starter-examples`: `assets/`, and `examples/hello_cli/`, `hello_raylib/` and `hello_sdl/` in their
+final forms, each waiting. `hello_cli` waits for `std/cli`, P5 and P7; `hello_raylib` for `wip/raylib`, the `c_int` of
+`wip/sdl-scope` and `std/process`, P7; `hello_sdl` for `wip/triangle-frontend`, `wip/sdl-scope`, the enums of
+`wip/enums`, `io.eprintln`, P8, and a `main` that returns a `process.Exit`, P10. It takes the place of
+`examples/triangle` when all of these are there: its tests in `tests/shipped/main.rs` and `tests/backend/triangle.rs`
+then read `examples/hello_sdl/main.nl`, and the one over SDL declared by hand goes. All three wait for `build.nl`, P5:
+their gate tests build each in a project of its own, and the root's `build.nl`, Open work, lets them run from the
+checkout.
+`file.embed` through the checkout's own `std/file` works on `wip/triangle-frontend`, which reads `std/` by need;
+`r105_a_program_embeds_an_asset_through_the_checkouts_std_file` passes once that lands.
 
 2026-12-24: stopped at the designer's word, the week's quota being used up. Everything written is committed and pushed;
 what is not on `master` lies on the branches below, and no agent or build runs. The work goes on in this order:

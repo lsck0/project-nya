@@ -1,7 +1,7 @@
 //! The examples' golden tests over the CLI, PROJECT_SPEC, Week 4: until P5 an example directory's root is its
-//! `main.nl` and its expected output `main.expected`; `nya run` of every `examples/*/main.nl` prints exactly it,
-//! `nya format +check` leaves `std/` and `examples/` as written, R-004, and `nya check` names an error's
-//! `file:line:column`.
+//! `main.nl` and its expected output `main.expected`; `nya run` of every `examples/*/main.nl` prints exactly it, but
+//! for those of `WAITING` and `OPENING_A_WINDOW`, each of which a gate test starts; `nya format +check` leaves
+//! `std/` and `examples/` as written, R-004, and `nya check` names an error's `file:line:column`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +14,48 @@ const EXPECTED_FILE: &str = "main.expected";
 /// Where each example is copied to build, so its `out/` is this test's alone and no other test's build of the
 /// checkout's `examples/hello` races it.
 const BUILD_DIRECTORY: &str = "target/examples";
+const REQUIREMENTS_FILE: &str = "tests/requirements.toml";
+const TODO_FILE: &str = "docs/TODO.md";
+const BANNER_PATH: &str = "assets/logos/nya.txt";
+
+/// An example that `every_example_prints_its_expected_output` does not run, and the gate test that starts it.
+#[derive(Clone, Copy)]
+struct GatedExample {
+    name: &'static str,
+    gate_test: &'static str,
+}
+
+/// The examples that wait for the phase of their gate test. Once it has passed the row goes, and the example runs with
+/// the others.
+const WAITING: &[GatedExample] =
+    &[GatedExample { name: "hello_cli", gate_test: "tests/examples.rs::r178_hello_cli_greets_whom_its_flag_names" }];
+
+/// The examples that open a window. `tests/shipped/` starts them for good, where no window reaches the desktop:
+/// `hello_sdl` on an offscreen driver, `hello_raylib` without a display, where it draws nothing.
+const OPENING_A_WINDOW: &[GatedExample] = &[
+    GatedExample {
+        name: "hello_raylib",
+        gate_test: "tests/shipped/main.rs::r403_hello_raylib_holds_its_font_and_ends_with_an_error_without_a_display",
+    },
+    GatedExample {
+        name: "hello_sdl",
+        gate_test: "tests/shipped/main.rs::r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit",
+    },
+];
+
+/// Embeds one of the repository's assets from beside `assets/` and writes its bytes.
+const EMBEDDING_PROGRAM: &str = r#"scope main;
+
+const file := scope "std/file";
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+
+const BANNER := file.embed("assets/logos/nya.txt");
+
+const main := fn() {
+    write(1, BANNER.start, BANNER.count);
+};
+"#;
 
 fn arguments(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
@@ -33,17 +75,51 @@ fn example_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// `nya run` of the root, copied under `BUILD_DIRECTORY`, on the real platform: its exit code and the text of its
-/// `stdout` events.
-fn example_run(root: &Path) -> (u8, String) {
+/// The name of an example's directory, given its root file.
+fn example_name(root: &Path) -> &str {
+    root.parent().and_then(Path::file_name).and_then(|name| name.to_str()).expect("an example's directory has a name")
+}
+
+/// The file an example embeds, as a path from the repository's root.
+fn example_asset(name: &str) -> Option<&'static str> {
+    (name == "hello_cli").then_some(BANNER_PATH)
+}
+
+/// `nya run` of an example copied into `directory`: its exit code and what it prints. One that embeds an asset stands
+/// there in a project with the asset at the same place, since a file embeds only what its project holds, R-105.
+fn example_run(root: &Path, directory: &Path, program_arguments: &[&str]) -> (u8, String) {
+    let name = example_name(root);
+    let Some(asset) = example_asset(name) else {
+        let copy = directory.join(ROOT_FILE);
+        file_copy(root, &copy);
+        return program_run(&copy, program_arguments);
+    };
+    file_copy(root, &directory.join(root));
+    file_copy(Path::new(asset), &directory.join(asset));
+    let build = format!(
+        "scope build;\n\nconst build := scope \"std/build\";\n\nconst main := fn(builder: *mut build.Builder) {{\n    \
+         build.add_executable(builder, .{{ name = \"{name}\", root = \"{}\" }});\n    \
+         build.grant_all(builder);\n}};\n",
+        root.display()
+    );
+    RealFileSystem::new().write(&directory.join("build.nl"), build.as_bytes()).expect("build.nl writes");
+    program_run(directory, program_arguments)
+}
+
+fn file_copy(from: &Path, to: &Path) {
+    let files = RealFileSystem::new();
+    let bytes = files.read(from).unwrap_or_else(|error| panic!("{} reads: {error}", from.display()));
+    files.write(to, &bytes).unwrap_or_else(|error| panic!("{} writes: {error}", to.display()));
+}
+
+/// `nya run` of a file or a project on the real platform, `program_arguments` handed to the program: its exit code and
+/// the text of its `stdout` events.
+fn program_run(path: &Path, program_arguments: &[&str]) -> (u8, String) {
     let console = Arc::new(SimulatedConsole::new());
     let platform = Platform { console: console.clone(), ..Platform::real() };
-    let name = root.parent().and_then(Path::file_name).expect("an example's directory has a name");
-    let copy = Path::new(BUILD_DIRECTORY).join(name).join(ROOT_FILE);
-    let source = platform.files.read(root).expect("the example reads");
-    platform.files.write(&copy, &source).expect("the copy writes");
-    let root_text = copy.to_string_lossy();
-    let code = cli::run(&arguments(&["run", &root_text, "-format", "json"]), &platform);
+    let path = path.to_string_lossy();
+    let command = [&["run", &path, "-format", "json", "--"], program_arguments].concat();
+    let code = cli::run(&arguments(&command), &platform);
     let output: String = String::from_utf8_lossy(&console.output())
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -53,14 +129,59 @@ fn example_run(root: &Path) -> (u8, String) {
     (code, output)
 }
 
+fn text_read(path: &str) -> String {
+    let bytes = RealFileSystem::new().read(Path::new(path)).unwrap_or_else(|error| panic!("{path} reads: {error}"));
+    String::from_utf8(bytes).unwrap_or_else(|error| panic!("{path} is UTF-8: {error}"))
+}
+
+/// The phase in the header of `docs/TODO.md`.
+fn current_phase_read() -> String {
+    let todo = text_read(TODO_FILE);
+    let phase = todo.lines().find_map(|line| line.strip_prefix("phase: ")).expect("the header names the phase");
+    phase.to_owned()
+}
+
+/// The phase `tests/requirements.toml` lists the test with.
+fn listed_phase_read(test: &str) -> String {
+    let requirements: toml::Table = text_read(REQUIREMENTS_FILE).parse().expect("the requirements parse");
+    let entry = requirements
+        .values()
+        .filter_map(|requirement| requirement.get("tests")?.as_array())
+        .flatten()
+        .find(|entry| entry.get("test").and_then(toml::Value::as_str) == Some(test))
+        .unwrap_or_else(|| panic!("{REQUIREMENTS_FILE} lists {test}"));
+    entry.get("phase").and_then(toml::Value::as_str).expect("a listed test has its phase").to_owned()
+}
+
+/// What phases compare by: the number, then the letter of `P1a` and `P1b`.
+fn phase_order(phase: &str) -> (u32, &str) {
+    let number_and_letter = phase.strip_prefix('P').expect("a phase starts with P");
+    let letter = number_and_letter.trim_start_matches(|character: char| character.is_ascii_digit());
+    let number = &number_and_letter[..number_and_letter.len() - letter.len()];
+    (number.parse().expect("a phase has a number"), letter)
+}
+
 #[test]
 fn every_example_prints_its_expected_output() {
-    let roots = example_roots();
+    let current_phase = current_phase_read();
+    for example in WAITING {
+        let gate_phase = listed_phase_read(example.gate_test);
+        let is_waiting = phase_order(&gate_phase) >= phase_order(&current_phase);
+        assert!(is_waiting, "{} waits for {gate_phase}, which passed: its row goes", example.name);
+    }
+    for example in OPENING_A_WINDOW {
+        listed_phase_read(example.gate_test);
+    }
+
+    let gated: Vec<&str> = [WAITING, OPENING_A_WINDOW].concat().iter().map(|example| example.name).collect();
+    let is_gated = |root: &PathBuf| gated.contains(&example_name(root));
+    let (skipped, roots): (Vec<PathBuf>, Vec<PathBuf>) = example_roots().into_iter().partition(is_gated);
     assert!(!roots.is_empty(), "examples/ holds an example");
+    assert_eq!(skipped.len(), gated.len(), "each gated example is in examples/, one row each: {skipped:?}");
     for root in roots {
         let expected_path = root.with_file_name(EXPECTED_FILE);
         let expected = RealFileSystem::new().read(&expected_path).expect("each example has its main.expected");
-        let (code, output) = example_run(&root);
+        let (code, output) = example_run(&root, &Path::new(BUILD_DIRECTORY).join(example_name(&root)), &[]);
         assert_eq!(code, 0, "nya run {} exits 0", root.display());
         assert_eq!(
             output.as_bytes(),
@@ -70,6 +191,29 @@ fn every_example_prints_its_expected_output() {
             expected_path.display()
         );
     }
+}
+
+/// R-105 over the checkout's own `std/file`: a program of one file bakes an asset beside it into its executable.
+#[test]
+fn r105_a_program_embeds_an_asset_through_the_checkouts_std_file() {
+    let project = Path::new(BUILD_DIRECTORY).join("embedding");
+    let root = project.join(ROOT_FILE);
+    RealFileSystem::new().write(&root, EMBEDDING_PROGRAM.as_bytes()).expect("the program writes");
+    file_copy(Path::new(BANNER_PATH), &project.join(BANNER_PATH));
+    let banner = RealFileSystem::new().read(Path::new(BANNER_PATH)).expect("the banner reads");
+    let (code, output) = program_run(&root, &[]);
+    assert_eq!((code, output.as_bytes()), (0, banner.as_slice()));
+}
+
+#[test]
+fn r178_hello_cli_greets_whom_its_flag_names() {
+    let root = Path::new(EXAMPLES_DIRECTORY).join("hello_cli").join(ROOT_FILE);
+    let directory = Path::new(BUILD_DIRECTORY).join("hello_cli_flags");
+    let expected = RealFileSystem::new().read(&root.with_file_name(EXPECTED_FILE)).expect("it has its main.expected");
+    let greets_all = String::from_utf8(expected).expect("the output is UTF-8");
+    let greets_nya = greets_all.replace("hello, world", "hello, nya");
+    assert_eq!(example_run(&root, &directory, &[]), (0, greets_all));
+    assert_eq!(example_run(&root, &directory, &["-name", "nya"]), (0, greets_nya));
 }
 
 #[test]

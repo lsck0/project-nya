@@ -665,6 +665,7 @@ tests = [
     { test = "tests/backend/codegen_spirv.rs::r093_spirv_is_a_compile_time_slice_of_bytes", phase = "P10" },
     { test = "tests/backend/codegen_spirv.rs::r093_pipeline_checks_the_vertex_output_is_the_fragment_input_field_by_field", phase = "P10" },
     { test = "tests/shaders.rs::r093_spirv_constant_is_the_entry_module_as_bytes", phase = "P10" },
+    { test = "tests/shipped/main.rs::r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit", phase = "P10" },
 ]
 
 [R-094]
@@ -724,6 +725,7 @@ tests = [
     { test = "tests/frontend/loader.rs::r105_embed_through_dotdot_or_of_a_vendored_package_file_is_an_error_naming_the_path", phase = "P5" },
     { test = "tests/frontend/loader.rs::r105_embed_through_a_symlink_out_of_the_project_is_an_error_naming_the_path", phase = "P5" },
     { test = "tests/frontend/loader.rs::r105_a_vendored_package_embedding_a_file_of_the_root_is_an_error_naming_the_path_in_the_package", phase = "P5" },
+    { test = "tests/examples.rs::r105_a_program_embeds_an_asset_through_the_checkouts_std_file", phase = "P5" },
 ]
 
 [R-106]
@@ -948,6 +950,11 @@ tests = [
     { test = "tests/frontend/build_loop.rs::r175_tag_check_runs_once_per_tagged_declaration", phase = "P5" },
     { test = "tests/frontend/build_loop.rs::r175_tagged_collects_the_tags_of_a_scope_the_build_loop_adds", phase = "P5" },
     { test = "tests/frontend/build_loop.rs::r175_a_tagged_scope_added_after_its_set_was_read_is_the_stale_set_error", phase = "P5" },
+]
+
+[R-178]
+tests = [
+    { test = "tests/examples.rs::r178_hello_cli_greets_whom_its_flag_names", phase = "P7" },
 ]
 
 [R-185]
@@ -2098,6 +2105,7 @@ tests = [
 [R-403]
 tests = [
     { test = "tests/shipped/main.rs::r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects", phase = "P8" },
+    { test = "tests/shipped/main.rs::r403_hello_raylib_holds_its_font_and_ends_with_an_error_without_a_display", phase = "P8" },
 ]
 
 [R-404]

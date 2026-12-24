@@ -1124,6 +1124,7 @@ rename_candidate_rate = 0.0
 "tests/backend/lower.rs::r328_arena_push_is_filled_with_the_default" = "490639619bc3f669c57365270730a27d"
 "tests/backend/lower.rs::r328_push_uninitialized_bytes_are_0xaa_in_debug" = "46acf55c14d96246cf7ef9b2cf127ba1"
 "tests/backend/lower.rs::r329_unwritten_push_uninitialized_b8_traps_with_tag_at_its_first_read_in_debug" = "349aa37ee944e269407646e7e654457c"
+"tests/examples.rs::r105_a_program_embeds_an_asset_through_the_checkouts_std_file" = "5c73405bc3eaac061ce698b79724711b"
 "tests/frontend/check.rs::r060_return_break_and_continue_are_noreturn_values" = "e1f1950503beec1f65466d9bb34740a4"
 "tests/frontend/check.rs::r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not" = "fef79a2f25d423fef7452b59b01c6f74"
 "tests/frontend/check.rs::r060_a_call_returning_noreturn_ends_its_path_for_initialization" = "8fbafeef7cc7a44abdfc5a8c0d8a5222"
@@ -1656,12 +1657,14 @@ rename_candidate_rate = 0.0
 "tests/frontend/expand.rs::r276_a_guard_is_ignored_by_the_coverage_check" = "0bfa4b543644ef189295f427305f255a"
 
 [gate.P7.tests]
+"tests/examples.rs::r178_hello_cli_greets_whom_its_flag_names" = "47c45a6b7960096cc5fd848bdc9779fb"
 "tests/backend/lower.rs::r277_an_underscore_index_in_a_body_is_a_hole" = "5f4143cd36f2f177ad5545471d214b92"
 "tests/backend/lower.rs::r045_a_vector_shift_trap_names_the_first_failing_lane" = "89a47d752e8f8458bfcfa908a816bc72"
 "tests/backend/lower.rs::r032_a_vector_overflow_trap_names_the_first_overflowing_lane" = "e277f57679857a7ed3563d4c95cc7841"
 "tests/frontend/cache.rs::r017_key_holds_the_instrumentation" = "e676f58bb3c58196c96cac7ea619b725"
 
 [gate.P8.tests]
+"tests/shipped/main.rs::r403_hello_raylib_holds_its_font_and_ends_with_an_error_without_a_display" = "836505e0485b1a88e50c65f9c54edda9"
 "tests/frontend/interface.rs::r086_ni_declares_a_c_layout_struct_under_c_s_rules" = "c4f4e4631e3f5989032178b90d55d99a"
 "tests/frontend/interpret.rs::r080_compile_time_sizes_are_the_targets" = "c4e73d056f41c81e2c728c0b9be25bce"
 "tests/backend/lower.rs::r042_wasm64_web_emits_no_relaxed_simd" = "a229ea8878473526af0e44c24c6202f4"
@@ -1670,6 +1673,7 @@ rename_candidate_rate = 0.0
 "tests/frontend/cache.rs::r017_key_holds_the_target" = "eddfb6d852dabae2f1bec171a02ccb1b"
 
 [gate.P10.tests]
+"tests/shipped/main.rs::r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit" = "da3de68e2f2bc2d8fc1325d4e11c8a57"
 "tests/shaders.rs::r097_pipeline_failing_validation_keeps_the_old_one_and_prints_the_diagnostic" = "aa267e697e1f669438390225e21f3126"
 "tests/shaders.rs::r097_changed_shader_hands_the_program_its_new_spirv_and_translations" = "edbc7909233f55cfec37496484857fb6"
 "tests/shaders.rs::r090_a_compute_entrys_arithmetic_on_a_device_is_its_cpu_runs_within_the_bounds" = "c8aaaf739eb06ec1c29adc7737a12cf5"
