@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::check::{Db, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, members_of};
+use crate::check::{Db, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, TypeList, members_of};
 use crate::database::{Instance, declaration_layout, instance_index, needs_too_long};
 use crate::lang::{Lanes, Scalar};
 
@@ -212,7 +212,8 @@ pub(crate) fn part_instances(db: Db<'_>, part: Type) -> Vec<Instance> {
             }
             _ => {
                 if let Some((declaration, arguments)) = part.as_declared(db)
-                    && !part.nests_past(db, INSTANCE_DEPTH_MAX)
+                    // One without arguments nests nothing.
+                    && (arguments == TypeList::EMPTY || !part.nests_past(db, INSTANCE_DEPTH_MAX))
                 {
                     instances.push(Instance::new(db, declaration, arguments.to_vec(db)));
                 }

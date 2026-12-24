@@ -101,12 +101,14 @@ impl TypeList {
 
     pub fn types(self, db: Db<'_>) -> impl Iterator<Item = Type> + '_ {
         let mut list = self;
-        std::iter::from_fn(move || match *type_pool(db).key(list.0) {
-            TypeKey::List { first, rest } => {
-                list = rest;
-                Some(first)
+        std::iter::from_fn(move || {
+            // Most lists are empty, and no read of the pool tells that.
+            if list == Self::EMPTY {
+                return None;
             }
-            _ => None,
+            let TypeKey::List { first, rest } = *type_pool(db).key(list.0) else { return None };
+            list = rest;
+            Some(first)
         })
     }
 }
@@ -333,10 +335,12 @@ impl Type {
 
     /// The type with each parameter replaced by its argument; a parameter without one stays.
     pub fn substitute(self, db: Db<'_>, arguments: &[Type]) -> Self {
+        if arguments.is_empty() {
+            return self;
+        }
         let of = |part: Type| part.substitute(db, arguments);
         let list = |parts: TypeList| parts.types(db).map(of).collect::<Vec<Type>>();
         match *self.key(db) {
-            _ if arguments.is_empty() => self,
             TypeKey::Error
             | TypeKey::Scalar(_)
             | TypeKey::Lanes(_)

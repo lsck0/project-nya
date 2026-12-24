@@ -100,7 +100,8 @@ pub struct FunctionInput {
     pub aggregates: Vec<AggregateLayout>,
     /// Each part's offset and shape, one aggregate's after another.
     pub parts: Vec<(u64, Shape)>,
-    /// The callees' symbols, one after another.
+    /// The callees' symbols, one after another; empty in the interpreter's input, as `symbol` is, since it calls a
+    /// function by its instance.
     pub text: String,
 }
 
@@ -247,7 +248,8 @@ fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
 /// declaration, one of a file that did not parse, whose text a recovery may have guessed, one duplicating another, one
 /// bound to `_` or within such a one, which nothing can name, R-064, one that calls or holds a declaration whose own
 /// signature is an error, reported where it stands, and one that touches the error type among them: a name an imported
-/// file that did not parse may have declared is an error without a diagnostic.
+/// file that did not parse may have declared is an error without a diagnostic. It names no symbol, which the interpreter
+/// reads none of.
 pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
     let declaration = instance.declaration(db);
     let mut around = std::iter::successors(Some(declaration), |inner| inner.owner(db));
@@ -265,7 +267,7 @@ pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<Fun
     {
         return None;
     }
-    function_input_of(db, instance, queries::body_check(db, instance))
+    function_shape(db, instance, queries::body_check(db, instance))
 }
 
 /// The input of a function that code is generated for, with the values of the constants it names; `None` also for a
@@ -281,6 +283,7 @@ pub(crate) fn function_input_lowered(db: Db<'_>, instance: Instance) -> Option<F
             input.constants.push((index as u32, queries::constant_data(db, callee)?));
         }
     }
+    symbols_name(db, instance, &mut input);
     Some(input)
 }
 
@@ -299,6 +302,24 @@ fn instance_signature(db: Db<'_>, instance: Instance) -> Option<FunctionSignatur
 
 /// The input of a function or a constant whose body is `body`, the checker's or one a test builds from rows.
 pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Option<FunctionInput> {
+    let mut input = function_shape(db, instance, body)?;
+    symbols_name(db, instance, &mut input);
+    Some(input)
+}
+
+/// Writes the stable symbols of the function and of its callees.
+fn symbols_name(db: Db<'_>, instance: Instance, input: &mut FunctionInput) {
+    input.symbol = instance_symbol(db, instance);
+    for (row, &callee) in input.callees.iter_mut().zip(&input.body.callees) {
+        let start = input.text.len() as u32;
+        input.text.push_str(&instance_symbol(db, callee));
+        row.symbol = [start, input.text.len() as u32];
+    }
+    harness::log!(Level::Debug, "check.input", text = &input.symbol);
+}
+
+/// The input without its symbols.
+fn function_shape(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Option<FunctionInput> {
     let signature = queries::declaration_signature(db, instance.declaration(db));
     if signature.parameters.len() != instance.arguments(db).len() {
         return None;
@@ -311,7 +332,6 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
         return None;
     }
     let mut shapes = Shapes { db, aggregates: Vec::new(), parts: Vec::new(), known: BTreeMap::new(), sized: true };
-    let mut text = String::new();
     let mut callees = Vec::with_capacity(body.callees.len());
     for &callee in &body.callees {
         let callee_signature = queries::declaration_signature(db, callee.declaration(db));
@@ -321,10 +341,8 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
         {
             return None;
         }
-        let start = text.len() as u32;
-        text.push_str(&instance_symbol(db, callee));
         callees.push(CalleeInput {
-            symbol: [start, text.len() as u32],
+            symbol: [0; 2],
             c: matches!(callee_function.implementation, Implementation::CImport { .. }),
             result: shapes.shape(callee_function.result),
         });
@@ -344,11 +362,9 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
     if !shapes.sized {
         return None;
     }
-    let symbol = instance_symbol(db, instance);
-    harness::log!(Level::Debug, "check.input", text = &symbol);
     harness::counter!("check.inputs", 1);
     Some(FunctionInput {
-        symbol,
+        symbol: String::new(),
         parameters,
         result,
         shapes: expressions,
@@ -361,7 +377,7 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
         constants: Vec::new(),
         aggregates: shapes.aggregates,
         parts: shapes.parts,
-        text,
+        text: String::new(),
         body,
     })
 }
@@ -371,7 +387,8 @@ struct Shapes<'shapes> {
     db: Db<'shapes>,
     aggregates: Vec<AggregateLayout>,
     parts: Vec<(u64, Shape)>,
-    /// The shape of each aggregate whose layout is added and of each struct and union of no bytes, by its type's index.
+    /// The shape of each aggregate whose layout is added, of each struct and union of no bytes and of each pointer met,
+    /// by its type's index.
     known: BTreeMap<u32, Shape>,
     /// Whether every type met has a size; the declaration of one without reports it, R-198, R-330, and a type that is
     /// an error, reported where it is written or by its file's own syntax errors, has none.
@@ -381,18 +398,25 @@ struct Shapes<'shapes> {
 impl Shapes<'_> {
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
     fn shape(&mut self, written: Type) -> Shape {
+        // Most rows have a type an earlier one had.
+        if let Some(&shape) = self.known.get(&written.index()) {
+            return shape;
+        }
+        if let Some(scalar) = written.as_scalar() {
+            return Shape::Scalar(scalar);
+        }
         // A storage names its element's layout, so the innermost element's are added first.
         let mut element = written;
-        while let TypeKey::Storage { element: inner, .. } = element.key(self.db) {
+        let mut key = written.key(self.db);
+        while let TypeKey::Storage { element: inner, .. } = key {
             element = *inner;
+            key = element.key(self.db);
         }
         if element != written {
             self.shape(element);
             return self.shape_with_parts(written);
         }
-        let is_in_place = matches!(written.key(self.db), TypeKey::Tuple(_) | TypeKey::Union(_));
-        let has_parts = is_in_place || written.as_declared(self.db).is_some();
-        if !has_parts || self.known.contains_key(&written.index()) {
+        if !matches!(key, TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_)) {
             return self.shape_with_parts(written);
         }
         // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes: at
@@ -443,18 +467,22 @@ impl Shapes<'_> {
             self.sized = false;
             return Shape::Void;
         }
-        if matches!(written.key(self.db), TypeKey::Pointer { .. } | TypeKey::Function { .. }) {
-            return Shape::Pointer;
-        }
         if let Some(&shape) = self.known.get(&written.index()) {
             return shape;
         }
-        if let Some((declaration, _)) = written.as_declared(self.db) {
-            let signature = queries::declaration_signature(self.db, declaration);
-            if signature.kind == SignatureKind::Error || !signature.diagnostics.is_empty() {
-                self.sized = false;
-                return Shape::Void;
+        match *written.key(self.db) {
+            TypeKey::Pointer { .. } | TypeKey::Function { .. } => {
+                self.known.insert(written.index(), Shape::Pointer);
+                return Shape::Pointer;
             }
+            TypeKey::Named(declaration) | TypeKey::Instance { declaration, .. } => {
+                let signature = queries::declaration_signature(self.db, declaration);
+                if signature.kind == SignatureKind::Error || !signature.diagnostics.is_empty() {
+                    self.sized = false;
+                    return Shape::Void;
+                }
+            }
+            _ => {}
         }
         let layout = type_layout(self.db, written);
         let mut element_shape = None;
