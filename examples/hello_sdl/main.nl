@@ -42,53 +42,45 @@ const triangle_fragment := fn(corner: Corner) -> @gpu.target(0) f32x4 {
 // ------------------------------------------------------------------------------------------------------------ program
 
 const main := fn() -> Result(process.Exit, error.Error) {
-    if not sdl.SDL_Init(sdl.SDL_INIT_VIDEO) {
-        return failed();
-    }
+    check(sdl.SDL_Init(sdl.SDL_INIT_VIDEO))!;
     defer sdl.SDL_Quit();
 
-    let .some(device) := sdl.SDL_CreateGPUDevice(sdl.SDL_GPU_SHADERFORMAT_SPIRV, false, .none) else {
-        return failed();
-    };
+    let device := found(sdl.SDL_CreateGPUDevice(sdl.SDL_GPU_SHADERFORMAT_SPIRV, false, .none))!;
     defer sdl.SDL_DestroyGPUDevice(device);
 
-    let .some(window) := sdl.SDL_CreateWindow("hello from nya", 800, 600, sdl.SDL_WINDOW_RESIZABLE) else {
-        return failed();
-    };
+    let window := found(sdl.SDL_CreateWindow("hello from nya", 800, 600, sdl.SDL_WINDOW_RESIZABLE))!;
     defer sdl.SDL_DestroyWindow(window);
     icon_set(window);
 
-    if not sdl.SDL_ClaimWindowForGPUDevice(device, window) {
-        return failed();
-    }
+    check(sdl.SDL_ClaimWindowForGPUDevice(device, window))!;
     defer sdl.SDL_ReleaseWindowFromGPUDevice(device, window);
 
-    let .some(pipeline) := pipeline_create(device, window) else {
-        return failed();
-    };
+    let pipeline := found(pipeline_create(device, window))!;
     defer sdl.SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
 
     while events_handle() limit none {
-        if not frame_draw(device, window, pipeline) {
-            return failed();
-        }
+        frame_draw(device, window, pipeline)!;
     }
     return process.Exit.(0);
 };
 
-/// Prints why the last call of SDL failed and gives the exit code for it.
-const failed := fn() -> process.Exit {
-    error_print();
-    return process.Exit.(1);
+/// Turns the `false` of a call of SDL that failed into an error with SDL's reason.
+const check := fn(succeeded: b8) -> Result(void, error.Error) {
+    if not succeeded {
+        return .error(sdl_error());
+    }
 };
 
-/// Prints why the last call of SDL failed.
-const error_print := fn() {
-    let .some(message) := sdl.SDL_GetError() else { return; };
-    switch text.from_c(message) {
-        case .value(reason) { io.eprintln(reason); }
-        case .error(_) { io.eprintln("SDL failed with a message that is not UTF-8"); }
-    }
+/// The value a call of SDL gave, or an error with SDL's reason where it gave none.
+const found := fn(option: ?$T) -> Result(T, error.Error) {
+    let .some(value) := option else { return .error(sdl_error()); };
+    return value;
+};
+
+/// Why the last call of SDL failed.
+const sdl_error := fn() -> error.Error {
+    let .some(message) := sdl.SDL_GetError() else { return error.create(.sdl_failed, "SDL gave no reason"); };
+    return error.create(.sdl_failed, text.from_c(message).or("SDL gave a reason that is not UTF-8"));
 };
 
 /// Gives the window the embedded icon. Without one the program goes on: a picture that does not load is reported, and a
@@ -97,7 +89,7 @@ const icon_set := fn(window: *mut sdl.SDL_Window) {
     let stream := sdl.SDL_IOFromConstMem(ICON_BYTES.start, ICON_BYTES.count);
     // `true` has SDL close the stream, also where it reads no picture from it.
     let .some(icon) := sdl.SDL_LoadPNG_IO(stream, true) else {
-        error_print();
+        io.eprintln(sdl_error().message);
         return;
     };
     // The window keeps a copy.
@@ -146,19 +138,14 @@ const pipeline_create := fn(
     window: *mut sdl.SDL_Window,
 ) -> ?*mut sdl.SDL_GPUGraphicsPipeline {
     // The pipeline keeps what it needs of the shaders, so they go at the end of this function.
-    let .some(vertex) := shader_create(
-        device,
-        gpu.spirv(triangle_vertex),
-        "triangle_vertex",
-        .SDL_GPU_SHADERSTAGE_VERTEX,
-    ) else { return .none; };
+    let vertex := shader_create(device, gpu.spirv(triangle_vertex), "triangle_vertex", .SDL_GPU_SHADERSTAGE_VERTEX)?;
     defer sdl.SDL_ReleaseGPUShader(device, vertex);
-    let .some(fragment) := shader_create(
+    let fragment := shader_create(
         device,
         gpu.spirv(triangle_fragment),
         "triangle_fragment",
         .SDL_GPU_SHADERSTAGE_FRAGMENT,
-    ) else { return .none; };
+    )?;
     defer sdl.SDL_ReleaseGPUShader(device, fragment);
 
     let target := sdl.SDL_GPUColorTargetDescription.{ format = sdl.SDL_GetGPUSwapchainTextureFormat(device, window) };
@@ -170,17 +157,19 @@ const pipeline_create := fn(
     return sdl.SDL_CreateGPUGraphicsPipeline(device, &info);
 };
 
-/// Draws the triangle over a dark background and shows it, or returns false where SDL failed.
+/// Draws the triangle over a dark background and shows it.
 const frame_draw := fn(
     device: *mut sdl.SDL_GPUDevice,
     window: *mut sdl.SDL_Window,
     pipeline: *mut sdl.SDL_GPUGraphicsPipeline,
-) -> b8 {
-    let .some(commands) := sdl.SDL_AcquireGPUCommandBuffer(device) else { return false; };
+) -> Result(void, error.Error) {
+    let commands := found(sdl.SDL_AcquireGPUCommandBuffer(device))!;
     let mut texture: ?*mut sdl.SDL_GPUTexture = .none;
     if not sdl.SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &mut texture, .none, .none) {
+        // Read before the next call of SDL, which may fail with a reason of its own.
+        let failure := sdl_error();
         sdl.SDL_CancelGPUCommandBuffer(commands);
-        return false;
+        return .error(failure);
     }
     // A minimized window has no texture to draw into.
     if let .some(_) := texture {
@@ -194,5 +183,5 @@ const frame_draw := fn(
         sdl.SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         sdl.SDL_EndGPURenderPass(pass);
     }
-    return sdl.SDL_SubmitGPUCommandBuffer(commands);
+    check(sdl.SDL_SubmitGPUCommandBuffer(commands))!;
 };
