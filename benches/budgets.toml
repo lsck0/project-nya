@@ -150,7 +150,7 @@ dump = "names"
 sources = ["crates/lsp/src/**"]
 bench = "compile_frontend::language_server"
 gate = "compile_frontend::language_server"
-instructions = 37958554
+instructions = 24694669
 fuzz = "language_server"
 tests = { unit = "crates/lsp/src/language_server.rs", property = "tests/properties.rs::language_server_edits_equal_a_fresh_open", simulation = "tests/simulation/main.rs::language_server_schedules" }
 probes = ["lsp.message", "lsp.update", "lsp.load", "lsp.check", "lsp.request"]

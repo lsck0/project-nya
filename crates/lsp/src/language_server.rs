@@ -18,7 +18,7 @@ use std::io::{self, BufRead, Read as _};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use frontend::completion::{Outside, OutsideScope};
 use frontend::database::{Database, FileHead, ReadStop, ReadToken, SourceFile, SourceText};
@@ -1584,7 +1584,8 @@ fn failure_published(range: lsp_types::Range, message: String) -> lsp_types::Dia
 /// One file's diagnostics over the text they were found in.
 struct Report {
     text: Arc<Vec<u8>>,
-    lines: Lines,
+    /// `text`'s, built once something is placed in it: most files report nothing.
+    lines: OnceLock<Lines>,
     diagnostics: Vec<Diagnostic>,
     failures: Vec<Failure>,
     /// The other files the diagnostics point into; the report's own is `FileId(0)`.
@@ -1609,7 +1610,11 @@ impl NamedFile {
 
 impl Report {
     fn new(text: Arc<Vec<u8>>) -> Self {
-        Self { lines: Lines::new(&text), text, diagnostics: Vec::new(), failures: Vec::new(), named: BTreeMap::new() }
+        Self { text, lines: OnceLock::new(), diagnostics: Vec::new(), failures: Vec::new(), named: BTreeMap::new() }
+    }
+
+    fn lines(&self) -> &Lines {
+        self.lines.get_or_init(|| Lines::new(&self.text))
     }
 
     /// Records a failure on the rest of the line at `start`, the first of its line alone: a declaration that failed in
@@ -1620,14 +1625,14 @@ impl Report {
         if is_told {
             return;
         }
-        let line = self.lines.position(&self.text, start, Encoding::Utf8).line;
-        let end = self.lines.content(&self.text, line).end.max(start);
+        let line = self.lines().position(&self.text, start, Encoding::Utf8).line;
+        let end = self.lines().content(&self.text, line).end.max(start);
         self.failures.push(Failure { bytes: [start, end], message });
     }
 
     fn published(&self, uri: &Uri, client: Client) -> Vec<lsp_types::Diagnostic> {
         let failures = self.failures.iter().map(|failure| {
-            failure_published(self.lines.range(&self.text, failure.bytes, client.encoding), failure.message.clone())
+            failure_published(self.lines().range(&self.text, failure.bytes, client.encoding), failure.message.clone())
         });
         self.diagnostics.iter().map(|diagnostic| self.diagnostic(diagnostic, uri, client)).chain(failures).collect()
     }
@@ -1639,7 +1644,7 @@ impl Report {
             let bytes = [span.start, span.end];
             match self.named.get(&span.file) {
                 Some(named) => Location::new(named.uri.clone(), named.lines.range(&named.text, bytes, client.encoding)),
-                None => Location::new(uri.clone(), self.lines.range(&self.text, bytes, client.encoding)),
+                None => Location::new(uri.clone(), self.lines().range(&self.text, bytes, client.encoding)),
             }
         };
         let primary = diagnostic.primary().map(|label| place(label.span).range).unwrap_or_default();
@@ -1666,8 +1671,8 @@ impl Report {
 
     /// The names on the lines of `range` that nothing declares; one behind a `.` belongs to what stands before it.
     fn unknown_names(&self, uri: &Uri, range: lsp_types::Range, client: Client) -> Vec<UnknownName> {
-        let start = self.lines.content(&self.text, range.start.line).start;
-        let end = self.lines.content(&self.text, range.end.line).end.max(start);
+        let start = self.lines().content(&self.text, range.start.line).start;
+        let end = self.lines().content(&self.text, range.end.line).end.max(start);
         let mut names = Vec::new();
         for diagnostic in self.diagnostics.iter().filter(|diagnostic| diagnostic.code == Code::NameUnknown) {
             let Some(span) = diagnostic.primary().map(|label| label.span) else { continue };
@@ -1684,8 +1689,8 @@ impl Report {
     /// line finds them, a missing `;` being reported at the line after its edit. A diagnostic's certain edits are one
     /// action, since `nya fix` applies them together and one alone can break the file; each suggested edit is its own.
     fn actions(&self, uri: &Uri, range: lsp_types::Range, client: Client) -> Vec<CodeAction> {
-        let start = self.lines.content(&self.text, range.start.line).start;
-        let end = self.lines.content(&self.text, range.end.line).end.max(start);
+        let start = self.lines().content(&self.text, range.start.line).start;
+        let end = self.lines().content(&self.text, range.end.line).end.max(start);
         let touched = |span: diagnostic::Span| span.start <= end && start <= span.end;
         let mut certain = Vec::new();
         let mut suggested = Vec::new();
@@ -1717,7 +1722,7 @@ impl Report {
 
     fn text_edit(&self, edit: &diagnostic::Edit, client: Client) -> TextEdit {
         let bytes = [edit.span.start, edit.span.end];
-        TextEdit::new(self.lines.range(&self.text, bytes, client.encoding), edit.text.clone())
+        TextEdit::new(self.lines().range(&self.text, bytes, client.encoding), edit.text.clone())
     }
 
     /// What a fix does: its edits' titles, each once, those past the second counted.
