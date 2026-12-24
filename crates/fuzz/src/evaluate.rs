@@ -913,7 +913,7 @@ pub(crate) fn expand_loaded_compare(loaded: &Loaded, source: &[u8]) -> Result<Ex
         for discarded in (0..core.tree.count()).map(NodeIndex).filter_map(|node| discarded_block(&core.tree, node)) {
             core_text[discarded.end as usize - 1] = b' ';
         }
-        let text = file_of(&core_text);
+        let text = declaration_file_text(&core_text);
         if core.tree.kinds.contains(&NodeKind::Form) && !quoted {
             return Err(format!("a form is left: {}", String::from_utf8_lossy(&text)));
         }
@@ -976,7 +976,7 @@ pub struct ExpandCounts {
 }
 
 /// The text of a file of one declaration.
-fn file_of(declaration: &[u8]) -> Vec<u8> {
+fn declaration_file_text(declaration: &[u8]) -> Vec<u8> {
     [b"scope main;\n\n", declaration, b"\n"].concat()
 }
 
@@ -987,7 +987,7 @@ fn error_not_written<'core>(core: &'core SyntaxTree, written: &[u8]) -> Option<&
         return None;
     }
     let mended_by = |error: &Diagnostic| error.edits.iter().map(|edit| edit.text.clone()).collect::<Vec<_>>();
-    let as_written = syntax::parse(&file_of(written), FileId(0), "main").diagnostics;
+    let as_written = syntax::parse(&declaration_file_text(written), FileId(0), "main").diagnostics;
     let is_written =
         |error: &Diagnostic| as_written.iter().any(|own| own.code == error.code && mended_by(own) == mended_by(error));
     core.diagnostics.iter().find(|error| error.severity == Severity::Error && !is_written(error))
