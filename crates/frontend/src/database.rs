@@ -3349,10 +3349,10 @@ mod tests {
     }
 
     /// A form of a later phase keeps each query that meets it from an answer and not from its memo: however many ask, it
-    /// runs once. The tag stops the language items, which every signature and body reads, and `waits` its callers' walk.
+    /// runs once. The mark stops the signature of `void`, and `waits` its callers' walk.
     #[test]
     fn a_form_of_a_later_phase_runs_no_query_twice_for_one_input() {
-        let core = OPERATORS_CORE.to_owned() + "\n#(1) pub const tagged := struct {};\n";
+        let core = void_waiting();
         let waits = "\nconst waits := fn(value: $T) {\n    asm(.x86_64) { \"nop\" }\n};\n\nconst main := fn() {\n    waits(true);\n};\n";
         let main = USER.to_owned() + waits;
         for (core, roots) in [(core.as_str(), &["/std/core.nl"][..]), (OPERATORS_CORE, &[])] {
@@ -3419,6 +3419,11 @@ mod tests {
         for asks in [reads_first, asks_in_its_probe, asks_after] {
             assert!(!query_keeps_its_phase(asks), "so is one that asks another outside `answer_or_phase`: {asks}");
         }
+    }
+
+    /// `OPERATORS_CORE` whose `void` has a signature that waits: the atomic intrinsics are P9's.
+    fn void_waiting() -> String {
+        OPERATORS_CORE.replacen("@lang(.void)", "@lang(.void) @intrinsic(\"atomic.load\")", 1)
     }
 
     /// Inline assembly waits for P8, longer than the other forms a body can hold.
@@ -3495,21 +3500,19 @@ mod tests {
     }
 
     /// An edit that takes a form of a later phase away, or brings one, changes the answer of all that read it: in the body
-    /// itself, in what every signature reads, and in the precedence groups.
+    /// itself, in the signature of `void`, and in the precedence groups.
     #[test]
     fn an_edit_of_a_form_of_a_later_phase_is_noticed_by_all_that_read_it() {
         const OPERATORS: &str = "/project/operators.nl";
         const GROUPS: &str =
             "scope operators;\n\nconst .{ meta } := value;\nconst GROUPS := meta.precedence_groups(.{});\n";
-        let tagged = OPERATORS_CORE.to_owned() + "\n#(1) pub const tagged := struct {};\n";
-        let untagged = tagged.replace("#(1) ", "");
         let cases = [
             (
                 "/std/core.nl",
                 OPERATORS_CORE.to_owned() + WAITS,
                 OPERATORS_CORE.to_owned() + &WAITS.replace("asm(.x86_64) { \"nop\" }", "let low := value;"),
             ),
-            ("/std/core.nl", tagged, untagged),
+            ("/std/core.nl", void_waiting(), OPERATORS_CORE.to_owned()),
             (OPERATORS, GROUPS.to_owned(), "scope operators;\n".to_owned()),
         ];
         for (path, waiting, clean) in cases {
