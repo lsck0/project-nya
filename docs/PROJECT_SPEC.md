@@ -3914,13 +3914,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   regression is `r378_bench_check_fails_planted_regression` in `tests/checklist.rs`; a stage row added in weeks 1 to 4
   names `compile_frontend::<row>`; a test run without `NYA_CI` reads `full`; the missing scope line is `N0001`, week 3's
   first golden; week 4's `nya format +check` case is listed for P1a; the weeks' commands and the replay line run through
-  `cargo run` and `$NYA_BIN`. Calls go through R-019's slot from P4. nya IR gains 128-bit and `f16` classes, per-lane
-  vector rows and `reduce_and` and `reduce_or`; `meta.same` is the one address comparison and `meta.address_order`
-  orders pointers. Rejected: week 4's items landing together (one large change, no commit before it shows LLVM working),
-  `fuzz-smoke` printing open targets as `ci: open` (the honesty rule widened to a second runner), gate tests never
-  calling a fuzz target (reverses round 5's start ★), week 4's checker refusing integer operators (moves a closed R-id
-  between phases), the `check` target skipping successes the IR cannot lower (a lowering gap the target cannot see).
-  Options in `notes/2026-12-22-final-review/DECISIONS-round6-compiler.md`.
+  `cargo run` and `$NYA_BIN`. Calls go through R-019's slot from P4. Rejected: week 4's items landing together (one
+  large change, no commit before it shows LLVM working), `fuzz-smoke` printing open targets as `ci: open` (the honesty
+  rule widened to a second runner), gate tests never calling a fuzz target (reverses round 5's start ★), week 4's
+  checker refusing integer operators (moves a closed R-id between phases), the `check` target skipping successes the IR
+  cannot lower (a lowering gap the target cannot see). Options in
+  `notes/2026-12-22-final-review/DECISIONS-round6-compiler.md`.
 - 2026-12-22, automatic self tail calls, by the designer: a function's call to itself as a `return` operand is a tail
   call without `tail` whenever R-390's rules allow it, in every mode and executor; `tail` stays the promise, and a
   call through other functions still needs it. Every other call is `notail` and `-O2` runs no `tailcallelim`, so no
@@ -3962,6 +3961,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   trace. Each thread's ring holds 2^20 events and 2^20 text bytes, overwriting its oldest, and a session records at most
   256 threads, the range of an event's `u8` thread; the crash funnel writes the last 4096 events across the session's
   threads, merged by time. Rejected: counters filtered by the log level (a `-compiler_log error` trace and its
+  compiler-stats would hold no counters), an unbounded ring (a long `nya watch` grows without end).
 - 2026-12-22, the lexer's edges, decided by the agent under the principles of R-122, R-262, R-257, R-195 and R-336, the
   lexer keeping every byte in a token and leaving every judgement to a later stage: a `.` joins a `0x` number before a
   decimal digit, as in any number, or before hexadecimal digits ending in `p` or `P`, as R-262's own `0x1.FFFFFEp127`
@@ -4756,10 +4756,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   compile time execution branch, one gate test per clause. The edge-value corpus's memory programs run over locals;
   the `push_uninitialized` slots join them once `std/arena`'s P3 shape is decided, TODO.md, Questions.
 
-- 2026-12-22, `benches/runtime_release` at P3, by the designer: the gates of P3, P8 and P9 name it, so it moves from
-  P10's harness column into P3's, where the interpreter and release speed first meet, R-032, R-121. Rejected: dropping
-  it from those gates.
-
 - 2026-12-22, P3's trace names, decided by the agent under the principles of R-378, R-347, R-390 and COMPILER_SPEC,
   Tracing and The interpreter: the interpreter counts the deepest its frame stack grew as `interpret.frames_peak`, and
   since its frames live in its arena, never on the Rust stack, P3's exit clause "a tail cycle of 10⁸ calls runs on a
@@ -4955,7 +4951,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   `std/test` runs at safe points, R-135, P7; the restart on `none` and `wasm64-web`, R-287, and a `.nc` file failing its
   clauses, R-177, P8; and the rerun of a change no patch carries, R-029, P10, which P4's exit already names. Nothing is
   dropped or reversed. Rejected: those requirements at P4, which would move five phases' work ahead of the scheduler.
--  2026-12-22, P4's hot reload gate, decided by the agent under the principles of R-019, R-336, R-352, R-353 and
+- 2026-12-22, P4's hot reload gate, decided by the agent under the principles of R-019, R-336, R-352, R-353 and
   COMPILER_SPEC, Deterministic simulation with seeds and faults: a `watch` event has the fields of the entry on the
   fields of the `watch` event above; a `held` event is written once the patch has waited 1000 ms, its `time_ms` the wait
   when it is written, R-352. A connection R-353 refuses is logged as a `warn` event `socket_refused` of the compiler
@@ -4982,7 +4978,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   user both need. Rejected: more text objects before a requirement asks for them, an offer that builds without being
   taken (R-402 offers, it does not build), a path argument to each command (the buffer already names the file).
 
--  2026-12-22, P4's harness column gate tests, decided by the agent under the principles of COMPILER_SPEC, Tracing and
+- 2026-12-22, P4's harness column gate tests, decided by the agent under the principles of COMPILER_SPEC, Tracing and
   Deterministic simulation with seeds and faults, R-016, R-336, R-352 and R-353: the names the gate tests read are
   stated where their mechanism is. The scheduler counts the declarations it asks in the trace counter `schedule.asked`;
   salsa's time outside query bodies is the counter `salsa.bookkeeping_ns`, its share taken over the `check` span; the
@@ -7278,12 +7274,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   own pointer. No golden case changes. Rejected: `|>` that takes the address of a place on its left (the step would no
   longer be the plain call it reads as, and a value from a call has no place), and adapters that hold the container
   (each adapter would copy it).
-- 2026-12-23, ranges, in `std/core`. R-278. The type of `(..)` is `RangeFull`, ruled by the coordinator, in place of a
-  `Range(u64)` with the largest end, which every reader would have to know as "no end". That a range whose start is past
-  its end traps when it indexes and walks as nothing stood already; that it holds for `..=` too, `values[0..=-1]`
-  included, is decided by the agent, under the principles of R-121. No golden case changes. Rejected: an inclusive range
-  that is empty one step below its start (the only spelling of an empty inclusive run, and reachable for signed indices
-  alone).
 - 2026-12-23, the layer of a derived fold, ruled by the coordinator. R-377. `types.Layer(Expr, R)` in place of
   `Expr.Layer(R)`, which no line of a program declared, since `fold_derive` returns a function alone. Taken with it by
   the agent, under the principles of R-377, a derivation that refuses names the field: `fold_derive` refuses a slice
