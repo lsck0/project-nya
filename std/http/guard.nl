@@ -62,7 +62,7 @@ pub const sockets_hub := fn(exchange: *http.Exchange) -> ?sockets.Hub {
 };
 
 /// The span of a tag on a route, for an error about it.
-const tag_error := fn($Tag: type, target: meta.Declaration, message: String) -> Slice(*meta.Diagnostic) {
+const tag_error := fn(Tag: type, target: meta.Declaration, message: String) -> Slice(*meta.Diagnostic) {
     return meta.refused(meta.tag_span(target, Tag).or(target.span), message);
 };
 

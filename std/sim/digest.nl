@@ -231,7 +231,7 @@ const Walker.follow := fn(walker: *mut Walker, pointer: *$T) -> Result(void, are
 };
 
 /// The walk over a `T` whose type is known again from here.
-const pending_walk := fn($T: type) -> fn(walker: *mut Walker, target: meta.Any) -> Result(void, arena.OutOfMemory) {
+const pending_walk := fn(T: type) -> fn(walker: *mut Walker, target: meta.Any) -> Result(void, arena.OutOfMemory) {
     return fn(walker, target) {
         let .some(value) := meta.cast(T, target) else {
             unreachable("the walk was made for the type it is stored with");

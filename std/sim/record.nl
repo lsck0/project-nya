@@ -271,14 +271,14 @@ const operation_name := fn(T: type, field_name: String) -> String {
 };
 
 /// Goes on to the table behind as it is.
-const passed := fn($T: type, $field: meta.Field(T)) -> field.type {
+const passed := fn(T: type, $field: meta.Field(T)) -> field.type {
     return fn(table, ..arguments) {
         let inner := worlds.state_of(Link(T), table.state).inner;
         return meta.field_get(*inner, field)(inner, ..arguments);
     };
 };
 
-const recorded := fn($T: type, $field: meta.Field(T)) -> field.type {
+const recorded := fn(T: type, $field: meta.Field(T)) -> field.type {
     return fn(table, ..arguments) {
         let link := worlds.state_of(Link(T), table.state);
         let inner := link.inner;
@@ -326,7 +326,7 @@ const recorded := fn($T: type, $field: meta.Field(T)) -> field.type {
     };
 };
 
-const replayed := fn($T: type, $field: meta.Field(T)) -> field.type {
+const replayed := fn(T: type, $field: meta.Field(T)) -> field.type {
     return fn(table, ..arguments) {
         let link := worlds.state_of(Link(T), table.state);
         let inner := link.inner;

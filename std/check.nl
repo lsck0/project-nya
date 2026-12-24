@@ -1698,7 +1698,7 @@ pub const natural := fn(
 };
 
 /// A property for one type with `parse` and `format`, R-234: what is written reads back as the same value.
-pub const round_trip := fn($T: type, site: meta.Location = meta.caller())
+pub const round_trip := fn(T: type, site: meta.Location = meta.caller())
 requires T: Formattable and T: Equatable
 {
     let .some(source) := context.test.source else {

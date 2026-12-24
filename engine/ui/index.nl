@@ -3043,7 +3043,7 @@ requires meta.kind(E) is .enum
 };
 
 /// The names of an enum's values as words: `split_row` reads "split row".
-pub const value_names := fn($E: type) -> Slice(*String)
+pub const value_names := fn(E: type) -> Slice(*String)
 requires meta.kind(E) is .enum
 {
     const NAMES := {
