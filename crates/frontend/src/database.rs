@@ -802,7 +802,7 @@ fn declaration_signature_or_phase(
     declaration: Declaration,
 ) -> Result<Arc<Signature>, &'static str> {
     let _span = harness::probe!("declaration_signature");
-    answer_or_phase(db, || declaration_signature_build(db, declaration))
+    cyclic_answer_or_phase(db, || declaration_signature_build(db, declaration))
 }
 
 /// The answer of a query that keeps the phase which stopped it, or that phase raised again.
@@ -811,14 +811,31 @@ fn answer_or_raise<Answer>(answer: Result<Answer, &'static str>) -> Answer {
 }
 
 /// Runs the body of a query; its answer is the phase of the form of a later phase that stopped it. A query that panicked
-/// leaves no memo, so every asker would run it again, and of one that recovers from cycles salsa would tell each later
-/// asker of the revision that it panicked and not with what.
-fn answer_or_phase<Answer>(db: &dyn salsa::Database, build: impl FnMut() -> Answer) -> Result<Answer, &'static str> {
-    supported_or_form(build).map_err(|NotSupported(phase)| {
-        // Salsa holds no dependency on a query that panicked, so an edit there would not run this one again.
-        db.report_untracked_read();
-        phase
-    })
+/// leaves no memo, so every asker would run it again. The echo of another thread's panic goes on to who asked: if each
+/// of these queries asked again, one above the other, the body at the bottom of a crash would run for the product of
+/// their tries.
+fn answer_or_phase<Answer>(db: &dyn salsa::Database, build: impl FnOnce() -> Answer) -> Result<Answer, &'static str> {
+    match supported(build) {
+        Ok(answer) => Ok(answer),
+        Err(Some(form)) => Err(phase_answered(db, form)),
+        Err(None) => resume_unwind(Box::new(salsa::Cancelled::PropagatedPanic)),
+    }
+}
+
+/// `answer_or_phase` of a query that recovers from cycles. It asks again at an echo: salsa would tell each later asker
+/// of the revision that this query panicked and not with what, so no one above it could ask again.
+fn cyclic_answer_or_phase<Answer>(
+    db: &dyn salsa::Database,
+    build: impl FnMut() -> Answer,
+) -> Result<Answer, &'static str> {
+    supported_or_form(build).map_err(|form| phase_answered(db, form))
+}
+
+/// The phase as the answer of the running query. Salsa holds no dependency on a query that panicked, so an edit there
+/// would not run this one again: the answer holds for this revision alone.
+fn phase_answered(db: &dyn salsa::Database, NotSupported(phase): NotSupported) -> &'static str {
+    db.report_untracked_read();
+    phase
 }
 
 fn declaration_signature_build(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
@@ -891,7 +908,7 @@ pub(crate) fn declaration_layout(db: &dyn salsa::Database, instance: Instance) -
 fn declaration_layout_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<Arc<TypeLayout>, &'static str> {
     let _span = harness::probe!("declaration_layout");
     harness::counter!("check.layouts", 1);
-    answer_or_phase(db, || Arc::new(layout::declaration_layout_build(db, instance)))
+    cyclic_answer_or_phase(db, || Arc::new(layout::declaration_layout_build(db, instance)))
 }
 
 fn declaration_layout_cyclic(
@@ -1562,7 +1579,7 @@ pub struct DeclarationKey<'database> {
 
 /// Whether a caught panic is only the echo of another one: a query that waited for one that panicked on another thread
 /// gives this in place of its own panic, and so does, to each later asker of the revision, a query that recovers from
-/// cycles and panicked. A form of a later phase stops none of the latter, `answer_or_phase`.
+/// cycles and panicked. A form of a later phase stops none of the latter, `cyclic_answer_or_phase`.
 pub fn panic_is_echo(payload: &(dyn std::any::Any + Send)) -> bool {
     matches!(payload.downcast_ref::<salsa::Cancelled>(), Some(salsa::Cancelled::PropagatedPanic))
 }
@@ -2724,6 +2741,23 @@ mod tests {
         }));
         assert!(endless.is_err_and(|payload| panic_is_echo(payload.as_ref())));
         assert_eq!(asked, ECHOES_MAX + 1);
+    }
+
+    /// Queries that ask one another run the body at the bottom of a crash once for each try of who asked first.
+    #[test]
+    fn an_echo_is_not_asked_again_by_every_query_it_passes() {
+        let database = database();
+        let mut runs = 0;
+        let endless = catch_unwind(AssertUnwindSafe(|| {
+            answer_or_phase(&database, || {
+                answer_or_phase(&database, || -> () {
+                    runs += 1;
+                    resume_unwind(Box::new(salsa::Cancelled::PropagatedPanic))
+                })
+            })
+        }));
+        assert!(endless.is_err_and(|payload| panic_is_echo(payload.as_ref())));
+        assert_eq!(runs, 1);
     }
 
     /// The codes of the file's check beside a prelude that declares `void`, each with its line.
