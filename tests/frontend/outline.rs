@@ -496,3 +496,22 @@ fn an_edit_reads_no_file_of_std_again_whatever_is_wrong_there() {
         assert_eq!(opened, files_outlined(&platform, MAIN_PATH), "the program opened beside {added}");
     }
 }
+
+/// A name the program read once and an edit of `std/` broke since is not reported, whatever was clean before.
+#[test]
+fn an_edit_that_breaks_a_name_of_std_no_longer_read_reports_nothing() {
+    let sound = "pub const broken := fn(text: String) { };\n";
+    let (platform, text) = platform_with_io(sound);
+    let [clean, broken] = ["println", "broken"].map(program_calling);
+    platform.files.write(Path::new(MAIN_PATH), broken.as_bytes()).expect("the simulated file system writes");
+    let mut loaded = program_load(&platform);
+    let mistaken = text.replace(sound, MISTAKES[0].0);
+    let edits = [(MAIN_PATH, &broken, 0), (MAIN_PATH, &clean, 0), (OF_STD, &mistaken, 0), (MAIN_PATH, &broken, 1)];
+    for (path, text, errors) in edits {
+        let read = SourceText::read(text.as_bytes().to_vec());
+        loaded.database.apply_edit(&[PathBuf::from(path)], vec![read]);
+        let files = loaded.database.files();
+        let found: usize = files.iter().map(|&file| loaded.database.file_check_diagnostics(file).len()).sum();
+        assert_eq!(found, errors, "{path} edited to {text}");
+    }
+}
