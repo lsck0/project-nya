@@ -454,11 +454,13 @@ impl SignatureReader<'_> {
             return Err(NotFolded::HasType);
         }
         let walk = path_walk(self.db, self.scope, &path_texts(&names));
+        path_seen(self.db, self.seen, names.iter().map(|name| name.span), &walk);
         let is_missing = matches!(walk.found, Found::Nothing { .. } | Found::Private(_));
         if walk.steps.len() < names.len() || is_missing {
             return Err(NotFolded::ConstantMissing(path));
         }
         let constant = walk.found.declaration().ok_or(NotFolded::HasType)?;
+        self.seen.uses(names[names.len() - 1].span, Target::Declaration(constant));
         let written = scalar.map(Type::scalar);
         match queries::declaration_signature(self.db, constant).kind {
             SignatureKind::Integer { value, declared } if declared.is_none() || declared == written => {
@@ -961,6 +963,7 @@ impl SignatureReader<'_> {
                     }
                     return Type::ERROR;
                 };
+                self.seen.uses(span, Target::Declaration(declaration));
                 match queries::declaration_signature(self.db, declaration).kind {
                     SignatureKind::Integer { value, .. } => value,
                     SignatureKind::Error => return Type::ERROR,

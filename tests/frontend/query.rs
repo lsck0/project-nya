@@ -431,6 +431,19 @@ const outer := fn(x: u32) -> u32 {
     assert_eq!(definition(database, after).map(|found| found.start), Some(at("outer := fn(x", "x")));
 }
 
+/// A constant that an array's count names is used there, alone or within an operator, and so is its scope.
+#[test]
+fn a_constant_that_a_count_names_is_used_there() {
+    let main = "scope main;\n\nconst other := scope \"other\";\n\nconst OWN := 2;\n\nconst Held := struct {\n    \
+                first: u8[OWN];\n    second: u8[OWN * 2];\n    third: u8[other.FAR];\n    \
+                fourth: u8[other.FAR + 1];\n};\n";
+    let loaded = checked_program(main, "scope other;\n\npub const FAR := 4;\n");
+    let at = |context: &str, inside: &str| offset(main, context, inside);
+    assert_eq!(uses_in_main(&loaded, "main.OWN"), [at("[OWN]", "OWN"), at("[OWN * 2]", "OWN")]);
+    assert_eq!(uses_in_main(&loaded, "other.FAR"), [at("[other.FAR]", "FAR"), at("[other.FAR + 1]", "FAR")]);
+    assert_eq!(uses_in_main(&loaded, "main.other"), [at("[other.FAR]", "other"), at("[other.FAR + 1]", "other")]);
+}
+
 #[test]
 fn an_alias_is_a_use_of_what_it_names_and_so_is_each_use_of_it() {
     let source = "scope main;
