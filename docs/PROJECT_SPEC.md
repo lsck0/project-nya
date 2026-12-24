@@ -140,7 +140,7 @@ crates/
     outline.rs              the declarations of a file of `std/` by name, kind and place, without a tree
     precedence.rs           the group table read from literals, the fold of flat chains, shape families, R-269, R-270
     expand.rs               templates and macro expansion, hygiene, origins, interned expansions, R-268, R-271 to R-274
-    summary.rs              a file's declarations and signatures
+    summary.rs              a file's declarations and signatures, and a declaration's own copy of its syntax
     interface.rs            .ni interfaces of C and binary libraries, R-086, R-227
     check.rs                types, shapes, exhaustiveness and initialization: the program, the rows of a checked body
     check/types.rs          a type as its id in the pool, its canonical key, its names

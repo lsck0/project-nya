@@ -15,4 +15,5 @@ pub mod loader;
 pub mod outline;
 pub mod precedence;
 pub mod query;
+pub mod summary;
 pub mod syntax;

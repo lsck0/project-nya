@@ -31,7 +31,7 @@ counters = ["lex.tokens", "lex.bytes"]
 dump = "tokens"
 
 [stage.load]
-sources = ["crates/frontend/src/loader.rs", "crates/frontend/src/database.rs"]
+sources = ["crates/frontend/src/loader.rs", "crates/frontend/src/database.rs", "crates/frontend/src/summary.rs"]
 bench = "compile_frontend::load"
 gate = "compile_frontend::load"
 instructions = 1217827
