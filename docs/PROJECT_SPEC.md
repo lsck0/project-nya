@@ -1708,9 +1708,10 @@ ported from, R-191.
 # Decisions
 
 Every design decision, dated, newest last. Each entry states the decision, what it reversed and what was rejected, with
-the reason. An entry that a later one fully reversed is merged into the later one as "first A, then B since date", its
-rejected alternatives kept. A decision taken by the designer is plain; one the agent proposed says so and names what
-confirmed it. Requirement ids point to where the rule lives now.
+the reason. An entry is never merged, shortened or removed: the change that reverses all or part of it adds one clause
+to it, `Since <date>: <what holds now>, <subject of the later entry>.` A decision taken by the designer is plain; one
+the agent proposed says so and names what confirmed it, and an entry that names the coordinator, or the agent that
+coordinates the work, was decided by an agent. Requirement ids point to where the rule lives now.
 
 - 2026-12-18: statements and declarations end with `;`, as in Jai. First `;` followed Zig's rule, after every
   declaration but never after a function body; since 2026-12-18 it follows every declaration, functions included,
@@ -1736,7 +1737,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   past v1, in v1 since 2026-12-20, R-090, R-094. Rejected: Vulkan only (macOS then needs MoltenVK as a dynamic
   library beside the program, which breaks the static executable), calling the `shadercross` executable (users
   would install it), `naga` (a second translator where SDL_GPU already uses SDL_shadercross), WGSL (no WebAssembly
-  target to use it then; with `wasm64-web`, WGSL through `naga` since 2026-12-20, the review's decisions).
+  target to use it then; with `wasm64-web`, WGSL through `naga` since 2026-12-20, the review's decisions). Since
+  2026-12-23: SDL_shadercross is gone and nya uses Vulkan everywhere, WGSL through `naga` for `wasm64-web` alone, the
+  entry on Vulkan.
 - 2026-12-18: a feature stays only if it buys compile time safety, analysability or testability. Sugar that adds a
   second way to write something goes.
 - 2026-12-18: the compiler knows strings and characters. A double-quoted literal is a `String`, the one string type,
@@ -1772,7 +1775,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   `optional else default`, `catch failure`, `null` and the implicit wrap (four extra forms for what a union read
   already does); the implicit wrap is in since 2026-12-18, R-034, the rest stands.
 - 2026-12-18: `.{ }` is the one literal, its type from where it stands, R-102. Rejected: `Type.{ }` everywhere (two
-  ways).
+  ways). Since 2026-12-22: `T.{ ... }` is the same literal where no type is expected, typed literals, and since
+  2026-12-24 the preferred form at a `let` and a `const`, typed literals at a `let`.
 - 2026-12-18: compile time code is pure and reads files only through `file.embed`. `build.nl` asks for effects as
   `Builder` requests, R-078, R-081. Rejected: compile time file writes and processes (the editor and the build would
   disagree).
@@ -1785,7 +1789,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   - attributes are one form, a mark and its value before what they annotate, R-073. Rejected: trailing attributes on
     fields and parameters (two places).
   - function values at run time come only through the registry, R-263. Rejected: raw function pointers (inexact call
-    graph, no recursion limits, stale after reload).
+    graph, no recursion limits, stale after reload). Since 2026-12-23: they come from naming a function or from a
+    literal without captures, R-263, a function literal as a run time value.
   - no top level variables, R-210. Rejected: mutable globals (hidden state against simulation and hot reload).
 - 2026-12-18: integer division names its rounding. First integer `/` was a named call, then Euclidean `/` and `%`,
   `0 <= a % n < |n|`, from the decision deck, then since 2026-12-18 unsigned `/` and `%` are operators and signed ones
@@ -1829,7 +1834,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-013, R-011; first also against libSystem stubs with macOS executables signed ad hoc, gone with macOS since
   2026-12-20. First prebuilt C archives were checked in and never compiled
   by `nya`, from the decision deck. Rejected: prebuilt C archives per target (they rot and need a libc nya does not
-  have).
+  have). Since 2026-12-23: the C libraries `nya` ships, R-403, come prebuilt per target, the shipped C libraries, while
+  a project's own C still builds from source.
 - 2026-12-18: a `union` is a sum type with an implicit tag, R-211 to R-215, built `.variant(x)` and read only by
   pattern; patterns destructure fully, nested, with guards, in `switch`, `if let`, `while let` and `let`, and `is`
   tests without binding; tuples and anonymous structs; recursive types through pointers into an arena; generic unions;
@@ -1860,9 +1866,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   property test and the fuzz target at once, R-166. Rejected: `int3` breakpoints through ptrace alone (per-OS work,
   no probes without a debugger attached), a separate `@fuzz` attribute (two forms for one generated-input test).
 - 2026-12-18: the end game is to write the compiler, then port nyangine by canonical translation and run its tests
-  until they pass, R-190, R-191; the engine becomes `std`, shipped with the compiler as Jai ships its modules. First the
-  standard library was out of scope, every named `std` module a placeholder. nyangine's preprocessor is not ported; its
-  jobs move into compile time code or the compiler, R-196.
+  until they pass, R-190, R-191; the engine becomes `std`, shipped with the compiler as Jai ships its modules. Since
+  2026-12-23: the engine stands beside `std`, not in it, where the engine's modules live. First the standard library was
+  out of scope, every named `std` module a placeholder. nyangine's preprocessor is not ported; its jobs move into
+  compile time code or the compiler, R-196.
 - 2026-12-18: diagnostics are as good as Rust's, R-140 to R-145: codes, labelled spans, help with fixes, explanations,
   recovery without cascades, golden tests.
 - 2026-12-18: capabilities are declared in `build.nl` as grants, R-130, R-132. First substitution was declared there
@@ -1893,9 +1900,10 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-18: nya is the one language for every kind of program: games, desktop applications, server rendered web
   applications with their database and templates, TUI and CLI, the scope nyangine has. Its reach goes from operating
   systems to web browsers, both technically possible and never a goal, R-180 to R-182. The end state is one project:
-  the engine and the compiler merge, nyangine rewritten as its standard library.
-- 2026-12-18: the language becomes nya: source files end in `.nl`, data files in `.nc` and interface files in `.ni`,
-  and the tool is `nya`.
+  the engine and the compiler merge, nyangine rewritten as its standard library. Since 2026-12-23: as its standard
+  library and its engine beside it, where the engine's modules live.
+- 2026-12-18: the language becomes nya: source files end in `.nl`, data files in `.nc` and interface files in `.ni`, and
+  the tool is `nya`. Since 2026-12-23: `.nc` is configuration and `.ns` holds data, four file kinds.
 - 2026-12-18: a `.ni` file is an interface, R-086, and `pub` stays the one way to export. Rejected: a hand written
   interface per module (a second place to edit), a generated public interface (the cheatsheet's job, not a source
   file). What an `.ni` holds was settled 2026-12-19, below.
@@ -2050,7 +2058,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   line derivation, `@naked`, sections, `std/jit` and the `none` target waited past v1; since 2026-12-20 the compiler
   cuts nothing, below, and only templates, models, presenters and command line derivation wait, as `std` written in
   nya, R-173, R-174, R-176, R-178. Rejected then: the whole scope in one compiler (a roadmap no first compiler ships),
-  reversed 2026-12-20.
+  reversed 2026-12-20. Since 2026-12-22: command line derivation waits no longer, R-178 being P7's, command lines.
 - 2026-12-18: the speed budget covers parsing and checking, R-014, split by stage since 2026-12-19; release builds use
   parallel code generation units and ThinLTO, R-069.
 - 2026-12-18: a thread gets the context its creator builds for it, R-200, its own `temporary` arena and none of the
@@ -2103,10 +2111,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-175; `@law` is `#invariant`, R-135. Typed-tree macros with `quote`, R-255; forward declarations, only in a header
   block, R-256; C functions declared where used, R-057; `inline for` was a plain `for`, its own prelude form since
   2026-12-20, R-075, R-275; `errdefer` is `defer(.error)` beside `defer(.success)`, R-056; any `#test` function is a
-  test, R-009; no parameter count rule, R-138. Reverses the `@extension` form (attaching is the one form), the
-  implicit-return reading of R-061, the field clauses of R-240 and the `universe` keyword. Rejected: implicit returns
-  (Rust's generational fumble), attachment by first parameter (a function that merely takes a type would join its shapes
-  by accident).
+  test, R-009; no parameter count rule, R-138. Since 2026-12-22: `inline for` is named `unroll for`, the entry of that
+  name. Reverses the `@extension` form (attaching is the one form), the implicit-return reading of R-061, the field
+  clauses of R-240 and the `universe` keyword. Rejected: implicit returns (Rust's generational fumble), attachment by
+  first parameter (a function that merely takes a type would join its shapes by accident).
 - 2026-12-19: operators are functions named by their symbol, as in Haskell, underscores marking every operand, `(_ + _)`
   alone a function value; a library may use new symbols, their binding first decided by the first character as in Scala,
   R-123, since 2026-12-20 by declared precedence groups, R-269. Symbol runs lex by Swift's spacing rule, a run of symbol
@@ -2177,9 +2185,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   (every earlier phase would ship untested by the means the language demands).
 - 2026-12-19: nya moves to a new project. One document, `LANGUAGE_SPEC.md`, holds the whole design, every requirement
   and decision, the architecture and the plan, replacing `specs/spec-001-language/SPEC.md`; `overview.nl` moves to
-  `examples/overview.nl`. The
-  plan builds a very minimal language first, then its base and standard library, then ports nyangine module by
-  module. Reverses the 2026-12-18 order of compiler phases.
+  `examples/overview.nl`. Since 2026-12-20: three documents hold it, the design splits into three files. The plan builds
+  a very minimal language first, then its base and standard library, then ports nyangine module by module. Reverses the
+  2026-12-18 order of compiler phases.
 - 2026-12-19: the name stays nya, with `.nl` source, `.ni` interface and `.nc` data files, since 2026-12-23 `.nc`
   configuration and `.ns` serialization, below. A dawn-themed rename
   (Heliac, Zorya, Yoake and others, never "neo") was researched and not taken.
@@ -2224,7 +2232,7 @@ confirmed it. Requirement ids point to where the rule lives now.
     place (keeps the old tree and query shapes).
   - Crates: a workspace of as many crates as have a boundary, `harness`, `frontend`, `backend`, `lsp`, `docs`, `cli`
     and `fuzz`, with `nya_native` holding every `unsafe`. Rejected: one crate plus the native one (fewest boundaries,
-    but no parallel builds and every tool depends on everything).
+    but no parallel builds and every tool depends on everything). Since 2026-12-22: `docs` is named `documentation`.
   - Return-type overloading: kept, and staged: parameter overloads in P2, return types in P6. Rejected: return types in
     v1 from the start (the costliest feature, measured last).
   - What fits an overload: only exact types and untyped literals into the parameter's type; widening, the `@implicit`
@@ -2242,8 +2250,9 @@ confirmed it. Requirement ids point to where the rule lives now.
     `Money(Euro) + Money(Dollar)` is a type error, R-033, R-048; every base operator is inherited, as the principle
     entry above settles. Rejected: inheriting no operator (every distinct type attaches its own).
   - Macros and compile time literal functions are never overloaded; `from_residual` overloads per residual type, R-255.
-    Unrolling is the separate form `inline for` since 2026-12-20, never an overload of `for`, R-275. Rejected:
-    forbidding all three (as before overloading), allowing all (a macro set cannot be told apart before expansion).
+    Unrolling is the separate form `inline for` since 2026-12-20, never an overload of `for`, R-275. Since 2026-12-22:
+    it is named `unroll for`, the entry of that name. Rejected: forbidding all three (as before overloading), allowing
+    all (a macro set cannot be told apart before expansion).
   - Stable symbols: every function's symbol carries its signature, R-025. Rejected: signatures only on overloads (a
     second overload renames the first), a per-name index (renumbers on reorder).
   - Overload sets: added to only by the declaring scope; a header names every overload; defaults only on the
@@ -2301,18 +2310,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   - `unsafe`: one native crate holds all of it. Rejected: a lint narrowed to one module (a convention), an
     out-of-process reload agent (slower patches).
   - The compile time interpreter is a tree walk over the checked bodies. Rejected: a register bytecode from nya IR
-    (a lowering before compile time code runs), the IR interpreted directly.
+    (a lowering before compile time code runs), the IR interpreted directly. Since 2026-12-22: it runs a register
+    bytecode compiled from `CheckedBody`, implementation spikes and benchmarks.
   - Targets: first x86_64 and aarch64 Linux first, the others before the port leaves the base library, then every
     target from the start since 2026-12-20, below. Rejected then: every target from the start (every linker path
     tested early), adopted since.
   - Vectors up to 512 bits in v1, R-045. Rejected: 128 bits (no cause with LLVM alone).
   - Deferred sugar: induced shapes stay in v1; injection-safe text waits as `std`, R-172. Wider completion, `nya fix`,
     `nya holes` and `nya explain`'s texts waited first, and are in v1 since 2026-12-20, in P5 and P7, wider completion
-    in P2 since 2026-12-23, below. `|>`, elided literal parameters and header declarations waited first, and are in v1
-    since 2026-12-20, `|>` as a `std` macro; a
-    header block in a function body waited past v1, was in v1 since 2026-12-20 and is gone since 2026-12-22 (C5),
-    R-256. Rejected: deferring
-    induced shapes (`std`'s equality and hashing need them).
+    in P2 since 2026-12-23, below. Since 2026-12-22: `nya fix` lands in P2, the entry on it. `|>`, elided literal
+    parameters and header declarations waited first, and are in v1 since 2026-12-20, `|>` as a `std` macro; a header
+    block in a function body waited past v1, was in v1 since 2026-12-20 and is gone since 2026-12-22 (C5), R-256.
+    Rejected: deferring induced shapes (`std`'s equality and hashing need them).
   - Literals: as R-262. Rejected: type suffixes (a second way to type a literal).
   - Booleans: untyped, taking `b1` or `b8` from their place, R-115. Rejected: an implicit narrowing into `b1`.
   - The run time scope value is `meta.locals()`, R-161. Rejected: one call with two meanings.
@@ -2341,8 +2350,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     since 2026-12-20 a missed P4 gate moves `debug` to TPDE first, R-294. Drops the
     `Backend` trait gate. Rejected: a P4 gate for Cranelift or a hand-written backend.
   - Line budgets: the table scaled to 100k for v1, the type checker largest, then less 2.5k for the dropped flow checks,
-    97.5k, then 100.5k, 102.5k and 110.5k since 2026-12-20. Rejected: budgets set only after each phase gate (never
-    a target).
+    97.5k, then 100.5k, 102.5k and 110.5k since 2026-12-20. Since 2026-12-20: the total rises in steps, 147.72k on
+    2026-12-24, Line budgets holding the current one. Rejected: budgets set only after each phase gate (never a target).
   - LLVM: `inkwell` on one LLVM major, the newest at P1a, C++ shims for its gaps, `llvm-sys` only where it blocks,
     R-069. Rejected: `llvm-sys` alone (more `unsafe` to own).
 - 2026-12-20, the final review: a sanity and coherence pass over the whole document. The designer decided the items
@@ -2375,8 +2384,9 @@ confirmed it. Requirement ids point to where the rule lives now.
     engine, a mixed build through a `./build` hook and later `build.nl`, `nyangine-pp` run for C modules, C sources
     leaving the nyangine tree, `nyangine.ni`. Rejected: importing the C engine, gnyame, `nyangine-pp` and `vendor/`
     into the new repository, layout `static_assert`s against C modules. C libraries such as SDL3 stay `@c_import`s.
-  - A `let mut` initialized only from untyped literals states its type, and an inner block may not shadow an outer
-    `let mut`, R-210, R-261. Decided by the designer. Rejected: either rule alone, Zig's no shadowing anywhere.
+  - A `let mut` initialized only from untyped literals states its type, and an inner block may not shadow an outer `let
+    mut`, R-210, R-261. Since 2026-12-23: the word `true` or `false` alone needs none, a bare truth in a `let mut`.
+    Decided by the designer. Rejected: either rule alone, Zig's no shadowing anywhere.
   - No safe release mode, What v1 holds. Decided by the designer. Rejected: a Zig ReleaseSafe-style mode keeping
     bounds, alias and handle checks for servers.
   - By the principle: removing from a container during its walk traps through the container's `assert`, R-231; a
@@ -2429,7 +2439,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     and `examples/overview.nl` type checks at P10, first its shaders excepted, shaders included since
     the cut-nothing entry below. `std` unlock phases follow nyangine's own
     `requires`, and the engine counts are recounted by one method. A static LLVM build is a machine dependency asked of
-    the dotfiles session in week 1, the project's devenv since the devenv entry of 2026-12-22.
+    the dotfiles session in week 1, the project's devenv since the devenv entry of 2026-12-22. Since 2026-12-23: nine,
+    `crates/nya` among them, the commit reaches the `nya` executable alone.
 
 - 2026-12-20, the syntax batch: a small core with the rest written in `std`, judged on `overview.nl` first. The agent's
   syntax research and two review rounds proposed each item; the designer decided each.
@@ -2438,7 +2449,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     `quote`, `@macro` and operators with lazy or eager operands, R-267; `if`, `while`, `for`, `and`, `or`, `is`,
     `let ... else`, `assert`, `with`, arrays, slices and f-strings are `std/core`, R-236, R-258. Rejected: a
     compiler-built-in `if` (two paths for one idea; Zig's objection that a library `if` misleads is answered by
-    reserving the keywords to the prelude and `@override_syntax`, R-270), Lean's privileged `match`.
+    reserving the keywords to the prelude and `@override_syntax`, R-270), Lean's privileged `match`. Since 2026-12-22:
+    the mark `@macro` is gone and a function that returns `meta.Code` is a macro, macros known by their type.
   - Control flow as templates: operators whose patterns take block operands `{_}`, a `meta.Code` operand lazy and
     spliced as a tree, a plainly typed one eager, a block spliced so `return` stays lexical, R-268, R-275. Rejected:
     blocks as closures (`return` would leave the closure), Nim's typed and untyped split, `@lazy`, R-203.
@@ -2461,7 +2473,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     written, R-272, R-273. Rejected: one location per quote, stepping into the prelude, printing expansions in errors.
   - A template runs no code; only an `@macro` does, compiled once to native code and cached by its definition's hash,
     each expansion an interned salsa entry, R-274. Rejected: interpreting every macro, prebuilt macro binaries shipped
-    with libraries (serde's), a macro server process.
+    with libraries (serde's), a macro server process. Since 2026-12-22: a function that returns `meta.Code` is the
+    macro, without a mark, macros known by their type; it is cached by its code key, R-274.
   - Let-chains belong to the core `switch`; the value after `:=` ends at a top-level `and`, R-276. Rejected: a later
     core `let` expression (Rust's path, issue 80357), the value swallowing `and`.
   - Unrolling is its own prelude form, `inline for`, each copy a core labelled block `block:name { ... }` so `break` and
@@ -2469,7 +2482,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     is known at compile time, decided earlier the same day. `@macro`s stay never overloaded. Rejected: the overload
     (compile time knowledge is no overload axis, a constant array would unroll and lose its loop so `break` escapes, and
     the macro's own `for` would pick itself), templates running code, a one-pass `loop` per copy (a loop where a block
-    is meant).
+    is meant). Since 2026-12-22: the form is named `unroll for`, the entry of that name, and the mark `@macro` is gone,
+    macros known by their type.
   - The warning on a `while` with no bound is a `std/check` check that finds the `while` by its desugaring identity,
     R-067, R-246, R-272. Rejected: an `@warn` mark (a compiler mark for a library's warning).
   - Arrays, slices and dynamic arrays are `std` types, `Array(T, count)`, `Slice(P)` and `list.DynamicArray(T)`, with
@@ -2539,6 +2553,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   - The crash handler may draw: the report is written before it runs, `crash.is_sound` tells a trap a check caught from
     one after which memory may be broken, and `crash.viewer_spawn` shows the report from a separate process, R-121.
     Rejected: forbidding UI in the handler, always drawing in-process (fails after `out_of_memory` or a broken window).
+    Since 2026-12-23: a crash prints to the terminal alone, and the viewer, `crash.viewer_spawn` and all drawing in the
+    handler are gone, crashes on the terminal; `crash.is_sound` stays.
 - 2026-12-20: the toolchain repository is `project-nya`, developed trunk based with conventional commits, Plan:
   Development. Nothing is versioned until the compiler is finished. The designer decided it. Rejected: `0.MINOR.PATCH`
   versions before then (the designer's call).
@@ -2564,7 +2580,8 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-20: the compiler's line total aims at 100k, and a little past it is fine; each component's budget still
   fails CI when passed, Line budgets. First the 102.5k table stood, decided by the designer; then the total rises to
   110.5k since 2026-12-20 for what moved into v1: the SPIR-V backend 4k, the debug adapter with record and replay 3k,
-  and 1k more for linking and targets. The designer accepted the agent's proposal.
+  and 1k more for linking and targets. The designer accepted the agent's proposal. Since 2026-12-20: 130k, line budgets
+  after the research, and raised in steps to 147.72k by 2026-12-24, Line budgets holding the current one.
 - 2026-12-20, the review's decisions. The designer decided each of these on the second full review:
   - Running on other targets: `nya run`, `nya watch`, `nya test` and `nya debug` start a non-host target through a
     runner per target, `qemu-user`, `qemu-system` for `none`, Wine, `adb` and a headless browser; hot reload patches
@@ -2665,10 +2682,12 @@ confirmed it. Requirement ids point to where the rule lives now.
     multi-level `break`, `?` and early `return` through flag variables; it emits a fixed SPIR-V subset tested in
     `spirv-val`, naga and SPIRV-Cross, R-090, R-094. Reverses lowering from nya IR's SSA CFG. Rejected: a general
     structurizer as rust-gpu's SPIR-T (a project of its own), LLVM's SPIR-V backend (Vulkan shaders are future work
-    there).
+    there). Since 2026-12-23: it lowers from nya IR with a table of the control flow regions beside it, what the shader
+    backend reads.
   - `gpu.wgsl` goes through naga linked as a crate, as decided earlier today; DXC is not shipped, `gpu.dxil` needs it
     installed, and `std/gpu` on Windows defaults to Vulkan, R-094, R-011. Reverses Windows importing Direct3D by
-    default. Rejected: shipping DXC (a large binary under its own licence).
+    default. Rejected: shipping DXC (a large binary under its own licence). Since 2026-12-23: `gpu.dxil`, `gpu.hlsl` and
+    DXC are gone, and Vulkan is the one API outside the browser, the entry on it.
   - `std/core` defines `memcpy`, `memmove`, `memset` and `memcmp` for `none` and `wasm64-web`; compiler-rt's builtins
     are compiled from vendored source per target and always linked; an undefined builtin on `none` is a link error
     naming LLVM's call site; stack probes are on everywhere but `none`, R-305. Rejected: libgcc (GPL and per-host),
@@ -2715,7 +2734,8 @@ confirmed it. Requirement ids point to where the rule lives now.
      output (`%g` and f-string digits differ though the values agree).
   5. An agent task is well-formed only with a mechanical verifier, stated in `AGENTS.md`; the oracle is per file; CI
      prints one line per failure, samples 10% deterministically for agent runs and reports line budget diffs per
-     change, Development, P0. Rejected: per-module oracles (agents would all hit one bug at once).
+     change, Development, P0. Rejected: per-module oracles (agents would all hit one bug at once). Since 2026-12-22: the
+     sample is gone and the gate runs `fast` or `full`, ./ci modes.
   6. Only `crates/nya_native` names LLVM types, `inkwell` and `llvm_sys` included, a CI check from P1a, Source layout.
   7. The LLVM major moves at most once a year by a dated decision, gated by P8's cross-target examples and P10's
      three-way differential, the LLVM build a CI artifact cached by the pin, Dependencies. Rejected: following every
@@ -2752,15 +2772,17 @@ confirmed it. Requirement ids point to where the rule lives now.
       a secret into its build.
   19. A vendored package's `@macro`s run in the interpreter unless the root `build.nl` grants native compilation, the
       project's own macros native by default, R-274, R-307. Rejected: native for all (an out-of-bounds write owns the
-      compiler), interpreted for all (the project's own macros lose their speed).
+      compiler), interpreted for all (the project's own macros lose their speed). Since 2026-12-22: the mark `@macro` is
+      gone, macros known by their type; the rule on where a macro runs stands.
   20. Only the root `build.nl` runs; `Builder` requests carry their package, and a package's process runs and writes
       outside `out/` need a root grant, R-307.
   21. Security states that purity guards determinism and the build, not trust: a dependency's run time code is
       trusted as one's own, Security.
   22. In `nya lsp` native macros run in a restartable child process, so a crash is a diagnostic, R-081, LSP and the
       tool surface. Rejected: in-process with `catch_unwind` (it does not catch a signal).
-  23. Language server latency budgets: completion and hover p99 under 50 ms, open-file diagnostics under 200 ms
-      after an edit, at 1M lines, gates from P5, R-312.
+  23. Language server latency budgets: completion and hover p99 under 50 ms, open-file diagnostics under 200 ms after an
+      edit, at 1M lines, gates from P5, R-312. Since 2026-12-22: p99 50 ms after a body edit and 200 ms after a summary
+      change, three tiny compilers.
   24. A generated build-equals-editor test, `nya check` against a replayed LSP session per seed, from P2, R-081.
   25. The tree-sitter grammar parses only the flat pre-fold form and word patterns as generic `word {block}`; user
       operators get semantic tokens from the server, R-007.
@@ -2770,7 +2792,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   27. Not taken: windowed macOS builds needing a user-supplied SDK, since macOS is out of scope, decided earlier
       today.
   28. `hello` compiles for every row of the target table in CI from P1a, linked from P8, where each target runs on
-      its runner of R-287; the macOS row and its Mac runner are not taken, macOS being out of scope.
+      its runner of R-287; the macOS row and its Mac runner are not taken, macOS being out of scope. Since 2026-12-23:
+      the three `none` rows from P5, two parts of P1a's row move.
   29. Not taken: choosing a macOS CI runner, for the same reason.
   30. P8 records `wasm64-web`'s speed against native on `benches/runtime_release` and the browsers that load it, as a
       dated measurement. Rejected: a wasm32 target (breaks R-012's `u64`).
@@ -2877,7 +2900,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     `hash` walks parts, never padding or unused `b1` bits, R-237; reading `meta.storage` before writing it traps with
     the new trap kind `uninitialized` where checks are on, is a compile time error in the interpreter and is frozen
     where checks are off, R-277, R-121; `std/core` gains the shape `Unsigned` for the shifts' right operand, R-116,
-    R-223. The kind's name and `Unsigned` are the agent's.
+    R-223. The kind's name and `Unsigned` are the agent's. Since 2026-12-22: both names are confirmed, F5 of the
+    review's decisions.
 - 2026-12-20, runtime and simulation research: the agent proposed these in
   `notes/2026-12-20-runtime-simulation-risks/RESEARCH.md`, its "Decisions to take now" and "Niche cases to specify",
   and the designer adopted all of them, macOS dropped from every gate since it is out of scope.
@@ -2914,7 +2938,8 @@ confirmed it. Requirement ids point to where the rule lives now.
      viewer, `nya crash <report>` or the handler's sound path; the share of locals located at `-O2` is a P10 budget,
      R-208, R-164, R-259, R-001. Reverses "every frame's locals" walked and formatted in the trapping process. The
      command is `nya crash <report>`, the agent's name for the note's `nya crash show`, one verb as the other
-     commands. Rejected: rendering in process (it allocates, locks and walks DWARF over possibly corrupt memory).
+     commands. Rejected: rendering in process (it allocates, locks and walks DWARF over possibly corrupt memory). Since
+     2026-12-23: the viewer is gone, crashes on the terminal.
   8. A `@secret` type mark: such values are captured but never rendered or sent, R-208, R-073. Rejected: a `#` tag (the
      compiler writes the mark into the debug info, so it is a mark). Since 2026-12-23 it is that tag, `#secret`, below.
   9. A `wasm64-web` report carries no locals in release, and `debug` records them through a shadow record of each
@@ -2943,11 +2968,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   15. Trap kinds `stack` and `fault`; a guard page and an alternate signal stack for every nya thread; chaining to
       Android's runtime handler; drawing in process only for a sound trap on the window's thread through
       `crash.can_draw`, R-121, R-316. Reverses drawing in process after any sound trap; `crash.can_draw` is the
-      agent's name. Rejected: a signal from C without a kind (a test could not `#traps` it).
+      agent's name. Rejected: a signal from C without a kind (a test could not `#traps` it). Since 2026-12-23: nothing
+      is drawn and `crash.can_draw` is gone, crashes on the terminal.
   16. `#program.Shutdown` runs only on orderly exit and is never the place for durability; `std/app` delivers the
       platform's lifecycle as events; shutdown reports unjoined threads; `std` registers no `atexit`, R-206.
-      Reverses Shutdown running whenever "the program exits". Rejected: running it from `atexit` or a signal (it
-      never runs when Android or a browser ends the program).
+      Reverses Shutdown running whenever "the program exits". Rejected: running it from `atexit` or a signal (it never
+      runs when Android or a browser ends the program). Since 2026-12-23: the engine's `app` delivers them, where the
+      engine's modules live.
   17. Three leak kinds, resource pairs, freeing allocations and arena growth past a per-reset budget, checked after
       each test, `sim.run`, `thread.group` and the last shutdown function, R-318. Reverses nothing; when the check ran
       was unstated. Rejected: allocation leaks alone (an arena frees by reset, so a growing arena never showed).
@@ -2978,10 +3005,11 @@ confirmed it. Requirement ids point to where the rule lives now.
     directory per target; a pointer into another thread's `temporary` arena is the poisoning's, not the detector's;
     a recording ends at the first `nya watch` patch; `context.entropy` is recorded; the wall clock jumps back only as
     a fault; processor count 1 is a seeded option; relaxed atomics on `wasm64-web` are sequentially consistent,
-    R-121, R-181, R-202, R-206, R-207, R-208, R-091, R-165, R-227, R-297, R-314. The compiler grows by about 3.5k
-    lines, not yet in Line budgets: the LLVM backend 1.5k (alias scopes, the sanitizer and race passes, the context
-    parameter and callback trampolines, the control register assert), IR and lowering 0.5k (folding default context
-    fields), debug info 0.5k (tags, the wasm shadow record) and the debug adapter 1k (`nya crash`).
+    R-121, R-181, R-202, R-206, R-207, R-208, R-091, R-165, R-227, R-297, R-314. Since 2026-12-23: the error buffer is a
+    compute shader's alone, shaders and SDL's GPU API. The compiler grows by about 3.5k lines, not yet in Line budgets:
+    the LLVM backend 1.5k (alias scopes, the sanitizer and race passes, the context parameter and callback trampolines,
+    the control register assert), IR and lowering 0.5k (folding default context fields), debug info 0.5k (tags, the wasm
+    shadow record) and the debug adapter 1k (`nya crash`).
 
 - 2026-12-20, compile time and incremental research: the agent proposed these in
   `notes/2026-12-20-comptime-incremental-risks/RESEARCH.md`, its "Decisions to take now" and "Niche cases to
@@ -3012,11 +3040,14 @@ confirmed it. Requirement ids point to where the rule lives now.
      R-042. Reverses nothing. Rejected: trusting LLVM's folder (it calls the build host's `libm`).
   9. The P10 shader gate is bitwise for `+ - * /`, `sqrt` and `std/math` on denormal-preserving devices and within
      stated ULP bounds elsewhere, reported per device; shaders request `DenormPreserve`, R-090. Reverses "its CPU run
-     equals its GPU run". Rejected: a bitwise gate everywhere (Vulkan lets devices flush denormals).
+     equals its GPU run". Rejected: a bitwise gate everywhere (Vulkan lets devices flush denormals). Since 2026-12-23:
+     no float operation is compared bitwise, each being held to Vulkan's bound, and `DenormPreserve` is gone; integers
+     stay exact, shader floats and the CPU's bits.
   10. P3 measures the interpreter on a nyangine compile time corpus with per-item budgets, and the native path of
       R-274 may run any hot compile time function, the interpreter staying the reference, R-080, R-274. Reverses "a
       bytecode tier is a later dated decision". Rejected: a bytecode tier at P11 (it rewrites the component every
-      differential is anchored to; Clang's took years).
+      differential is anchored to; Clang's took years). Since 2026-12-22: the interpreter runs a register bytecode from
+      the start, implementation spikes and benchmarks.
   11. On the false side of a compile time condition only names, types and signatures are checked; nothing is
       evaluated, instantiated or expanded, R-197. Reverses checking both sides with compile time evaluation. Rejected:
       full checking (a Windows-only `requires` fails on Linux), lazy checking as Zig's (dead code rots).
@@ -3120,7 +3151,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     `crates/fuzz/src/model.rs`, and from P1a a C twin built by nya's pinned clang; the brute-force overload resolver
     stays a permanent fuzz target; the interpreter and the lowering are briefed as separate agent tasks, R-346. The
     generator's Line budgets row rises from 4k to 5.5k and the total from 130k to 131.5k. Rejected: a second independent
-    checker (a second front end for one oracle).
+    checker (a second front end for one oracle). Since 2026-12-22: the total is raised further, 147.72k on 2026-12-24,
+    Line budgets holding the current one.
   - A6. nya IR gets one opcode table, meaning, operands and traps per opcode, and an IR verifier after every lowering in
     debug and fuzz builds, R-347; an IR interpreter only if P3's failures cannot be placed, so the 2026-12-18 tree
     walking interpreter stands. Rejected: translation validation as Alive2 does it (LLVM's business, and an SMT tool).
@@ -3171,7 +3203,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     R-278. Reverses `let x := xs[i]` binding a pointer and `&mut xs[i]` being an error.
   - C2. Operator operands take `&` as receivers do; call arguments never do, R-192.
   - C3. `defer` runs last in, first out, after the return value is built, with no `!`, `?`, `return` or `break` inside;
-    a trap runs none, R-056.
+    a trap runs none, R-056. Since 2026-12-24: a `break` or `continue` of a loop that stands inside the deferred
+    statement is legal, jumps inside a deferred statement.
   - C4. Error types form a lattice topped by `error.Error`, `_` infers the join, and `meta.widen` leaves
     `from_residual`, R-253.
   - C5. A bodiless attachment is a requirement exactly when it mentions `Self`; no hand-written `.ni` beside its `.nl`;
@@ -3230,7 +3263,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     pinned clang. Reverses "before P8 at the latest" and "before P11 starts". Phases, First four weeks, Gaps.
   - E4. Until P8 the program's side of ORC is LLVM's `OrcTargetProcess`, a temporary shim through `crates/nya_native`;
     `std/hot` replaces it, gated by a protocol differential. Reverses `std/hot` as the executor from P4. Rejected:
-    writing `std/hot` in a P3-level language. Phases, Hot reload (compiler side), the layout.
+    writing `std/hot` in a P3-level language. Phases, Hot reload (compiler side), the layout. Since 2026-12-22: until
+    P10, when `std/hot` has `Result` and system calls, the final review.
   - E5. The P8 to P10 and P4 to P5 dependencies dropped; P3's gate adds checkpoint and resume of an interpreter run at a
     seeded step on 10k seeds. Dependencies between phases.
   - E6. Rejected: cutting the v1 gate to the port on Linux and Windows and moving git packages, Android, `none`, web
@@ -3260,7 +3294,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   - F4. `std/gpu` is the one library whose marks the compiler owns, its seven marks listed in R-092 and R-073; the open
     question on `@gpu` marks narrows to shader builtins.
   - F5. The agent-chosen names confirmed: trap kind `uninitialized`, shape `Unsigned`, `crash.can_draw`, `nya crash`,
-    `@inline`, `c.callback`, `test.Source`.
+    `@inline`, `c.callback`, `test.Source`. Since 2026-12-23: `crash.can_draw` is gone, crashes on the terminal.
   - F6. A macro expansion is keyed by the macro's code key plus the input's hash, a template's by its definition hash,
     R-274, R-345. Rejected: the definition hash with a clean cache after a helper edit (breaks R-081's "editor equals
     build").
@@ -3308,7 +3342,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   `(T){ ... }`, built by the same hook under the same clause checks, R-102, R-280. `.{ ... }` stays canonical where a
   type is expected and `T.{ ... }` is written only where none is, a receiver, an operand or a generic argument; a `let`
   states its type, `let v: Velocity = .{ 3, 4, 0 };`, and `nya format` rewrites `let v := T.{ ... };` and a redundant
-  `T.{ ... }`. `T.(x)` stayed conversion only, R-044, until the coherence round below made it the operator `T.(_)`. It
+  `T.{ ... }`. Since 2026-12-24: `let v := T.{ ... };` is the preferred form at a `let` and a `const`, typed literals at
+  a `let`. `T.(x)` stayed conversion only, R-044, until the coherence round below made it the operator `T.(_)`. It
   settles the review's open item on distinct types: a `.{ ... }` where a distinct type is expected builds through its
   base's hook and converts as an untyped literal does, R-033. Reverses `T.(.{ ... })` for a struct literal where no type
   is expected, and narrows the 2026-12-18 rejection of `Type.{ }` to "everywhere", which the formatter's rewrite keeps
@@ -3381,7 +3416,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   - S2, K10. `Map` and `Set` keep insertion order with O(1) removal and seed wyhash from the creation site and
     `context.entropy`, never `context.random`; `hash.of` is unseeded and stable, R-226. Reverses the simulation
     shuffle. Rejected: an unseeded `Map` (hash flooding), a seed drawn from `context.random` (adding a map shifts every
-    later draw, and compile time maps have none).
+    later draw, and compile time maps have none). Since 2026-12-23: SipHash-1-3 with one key a process, the hash of
+    `Map` and `Set`.
   - S3 to S8. Free `std/text` functions, `text.cut`, `text.from_utf8` replacing `text.parse`; `String` slices by byte
     range and traps off a boundary; `get_or_put`, `iter.counts`, `iter.group`; stable `slice.sort` and `sort_unstable`,
     `slice.search`; `or`, `or_error`, `map`, `map_error`, `value`, `Order.then`, `bits`; no small string, R-107, R-217,
@@ -3425,7 +3461,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     `test.boundary` read `testing.` since. Rejected: `clap` with a custom value parser (as large as the table, and
     `+name` still unreadable).
   - K21. `std/hot`'s safe points, slot swap and token check are nya from P4; only ORC's memory mapping and relocation
-    go through `OrcTargetProcess` until after P8, Phases, Hot reload (compiler side).
+    go through `OrcTargetProcess` until after P8, Phases, Hot reload (compiler side). Since 2026-12-22: until P10, the
+    final review.
   - K22. `$` splices are allowed in f-string holes, and `run.below(n)` becomes `run.within(0..n)`, R-281, R-264.
   - The prototypes, each first written in `examples/overview.nl`: any module declares `@implicit` conversions, seen
     where its scope is imported, R-279; `widen` is the prelude's one implicit over `std/types`, phantom arguments
@@ -3675,9 +3712,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   dependencies; the corpus comes from the generator; `out/crash/` splits into `compiler/` and `program/`; tests of
   private items stay beside the code, and `tests/<crate>/` is one target; AGENTS.md reads Plan whole and Decisions on
   demand, allows rustup's pinned toolchains, none since the devenv entry below, briefs reviewers with the diff, the
-  R-ids and AGENTS.md for a `PASS` or `FAIL`, and takes the next unblocked item when only questions remain. Rejected: a
-  hosted CI before code exists, a project-local devenv for LLVM, adopted by the devenv entry below, writing the grammar
-  anew, and the prototype's files as reading the agent must do.
+  R-ids and AGENTS.md for a `PASS` or `FAIL`, and takes the next unblocked item when only questions remain. Since
+  2026-12-22: the trunk has its remote `origin`, each landed change is pushed and `CLAUDE.md` is dropped, editor layout.
+  Rejected: a hosted CI before code exists, a project-local devenv for LLVM, adopted by the devenv entry below, writing
+  the grammar anew, and the prototype's files as reading the agent must do.
 - 2026-12-22, the type checker prototype, from `experiments/types-impl/REPORT.md`, a Rust checker core run over the
   `std/types` tower, 25 issue programs, generated laws and benchmarks. By the designer, as recommended: `types.subtype`
   lifts through an instance of one generic only in arguments the layout uses covariantly, inferred per parameter and
@@ -4035,7 +4073,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   reads from the `tree_sitter = "..."` line under `[tools]` of `benches/budgets.toml` by hand, since `toml` is no
   dependency of `crates/fuzz`; it reruns only when `grammar.js`, the CLI's binary or `PATH` changes, never on the `src/`
   it writes itself, so a generate does not recompile `parser.c` on the next build. The `tree-sitter` crate joins
-  `crates/fuzz` with the loader the question in `TODO.md` settles.
+  `crates/fuzz` with the loader the question in `TODO.md` settles. Since 2026-12-23: `crates/nya_native` holds the
+  loader and this build, the tree-sitter grammar's loader.
   `tests/properties.rs::grammar_passes_its_corpus_and_highlight_assertions` runs the pinned CLI's `generate` and `test`
   over a copy of the grammar, its corpus and its highlight query under the test's `CARGO_TARGET_TMPDIR`, so it never
   writes the checkout; it is week 2's test of the grammar's own corpus and listed under no requirement, R-007's clauses
@@ -4049,7 +4088,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   `@` can either touch it or be told apart from the scope's marks by its name through the keyword table, never both, so
   `@ name` would parse where the parser rejects it). What the grammar's tokens cannot read without looking past their
   end, `/` before `//` in a run and a reserved word after a block, and whether R-270's `while count < limit {}` keeps
-  `limit` a name, are questions in `TODO.md`.
+  `limit` a name, are questions in `TODO.md`. Since 2026-12-23: `limit` is reserved everywhere, the entry of that name;
+  the other two stay open.
 
 - 2026-12-22, the bench gate's edges, decided by the agent under the principles of COMPILER_SPEC, Benchmarks and
   budgets, and of Development: `benches/compile_frontend_ir.rs` lifts `disallowed-methods` and `disallowed-macros` by
@@ -4163,7 +4203,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   its name (a new target spawning `NYA_BIN` would land fast unnoticed), a vacuous check that runs the parent's own tests
   (a test the change adds does not exist there, so it would never be vacuous), failing `./ci full` off the reference
   machine (a hosted runner could never pass it), and a word search for poison flags before the backend test lands (a
-  stand-in for the named mechanism, blind to inkwell's `build_int_nsw_add`).
+  stand-in for the named mechanism, blind to inkwell's `build_int_nsw_add`). Since 2026-12-22: the hour of fuzzing and
+  the larger seed budgets run in a gate's `full` run, the long run at a gate, and a vacuous test fails a change that
+  also touches sources outside `tests/`, vacuous tests.
 
 - 2026-12-22, ./ci entering the devenv, decided by the agent under the principles of the devenv entry and
   Development: `./ci fast` and `./ci full` from a shell where `DEVENV_ROOT` or `LLVM_SYS_231_PREFIX` is unset re-run
@@ -4213,24 +4255,25 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-401 and the Plan's P1a operator list: `std/core.nl` declares as intrinsics `+ - *` and `== != < <= > >=` on every
   integer scalar, `u8` to `u128` and `s8` to `s128`, `/ % & ^ |` on the unsigned ones, `==` and `!=` on `b8`, and
   `T.(_)` from each integer type that widens into `T`, `<source>.convert.<target>`. Week 4's `std/core.nl` declares no
-  shift; when and how the shifts land is a question in `TODO.md`. The wrapping operators and prefix `-` and `~` land at
-  P2 with the rest of R-116. Each `compare_` intrinsic returns `b8`, R-030's boolean and the type of a comparison, and
-  lowers as its opcode, whose result is `b1`, then the `b1` to `b8` widening of R-031, as COMPILER_SPEC's Intrinsics row
-  now says. Every operator declaration states its group with `@precedence`, since declarations have no order, R-198, and
-  the one-group check then compares equal marks. `PRECEDENCE` is LANGUAGE_SPEC's literal of R-269 whole: `range`,
-  `compare` and `equal` are `.none`, so neither `a..b..c` nor a comparison chains, and every other group takes the
-  default `.left`. `std/core` imports `std/meta` for the `meta.precedence_groups` its `PRECEDENCE` item names; the
-  syntax pass reads that literal, which counts the import as used, R-124, and nothing evaluates it, so the checker
-  neither resolves nor types this one item's value, as COMPILER_SPEC's `precedence` row now says, and `std/meta.nl`
-  opens with its scope line alone until `meta.element` joins at P1a. `std/io.nl` imports `write` as
-  `@c_import(.{ library = "c" })`, R-057's own form for the C library, and `print_line`, the temporary
-  `print_line_function` until P5 as the Plan orders, writes `text.start` and `text.count`, then `"\n"`. Week 4 has no
-  branch, so it drops each `s64` result: E1's exits, 141 on a broken pipe and 74 on another write failure, and a retry
-  after a short write are not reached yet, and when they land is a question in `TODO.md`. Rejected: one `@precedence`
-  per symbol (which overload is first has no meaning), a declaration of `meta.precedence_groups` (the item is never
-  evaluated, and P1a's `meta.element` is the one `meta` primitive before P5), compare intrinsics returning `b1` (a
-  comparison would then not be R-030's boolean). `std/` joins the marker scan of Development, since its files are
-  sources the compiler ships and reads, held to the rule of the compiler's own.
+  shift; when and how the shifts land is a question in `TODO.md`. Since 2026-12-22: they land at P5, the shifts. The
+  wrapping operators and prefix `-` and `~` land at P2 with the rest of R-116. Each `compare_` intrinsic returns `b8`,
+  R-030's boolean and the type of a comparison, and lowers as its opcode, whose result is `b1`, then the `b1` to `b8`
+  widening of R-031, as COMPILER_SPEC's Intrinsics row now says. Every operator declaration states its group with
+  `@precedence`, since declarations have no order, R-198, and the one-group check then compares equal marks.
+  `PRECEDENCE` is LANGUAGE_SPEC's literal of R-269 whole: `range`, `compare` and `equal` are `.none`, so neither
+  `a..b..c` nor a comparison chains, and every other group takes the default `.left`. `std/core` imports `std/meta` for
+  the `meta.precedence_groups` its `PRECEDENCE` item names; the syntax pass reads that literal, which counts the import
+  as used, R-124, and nothing evaluates it, so the checker neither resolves nor types this one item's value, as
+  COMPILER_SPEC's `precedence` row now says, and `std/meta.nl` opens with its scope line alone until `meta.element`
+  joins at P1a. `std/io.nl` imports `write` as `@c_import(.{ library = "c" })`, R-057's own form for the C library, and
+  `print_line`, the temporary `print_line_function` until P5 as the Plan orders, writes `text.start` and `text.count`,
+  then `"\n"`. Week 4 has no branch, so it drops each `s64` result: E1's exits, 141 on a broken pipe and 74 on another
+  write failure, and a retry after a short write are not reached yet, and when they land is a question in `TODO.md`.
+  Since 2026-12-22: at P7, `io.print_line`'s write failures. Rejected: one `@precedence` per symbol (which overload is
+  first has no meaning), a declaration of `meta.precedence_groups` (the item is never evaluated, and P1a's
+  `meta.element` is the one `meta` primitive before P5), compare intrinsics returning `b1` (a comparison would then not
+  be R-030's boolean). `std/` joins the marker scan of Development, since its files are sources the compiler ships and
+  reads, held to the rule of the compiler's own.
 
 - 2026-12-22, week 4's nya IR, code generation and link, decided by the agent under the principles of COMPILER_SPEC, nya
   IR, Code generation and Data-oriented layout, R-106, R-315, R-347 and R-348: a module holds one `Symbols` table, each
@@ -4355,9 +4398,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-277, R-278; the rest but `asm`, captures `fn[captures](parameters)`, the space before a capture list's `[`, R-270,
   and `()` on `struct`, `union`, `distinct` and `defer`, at P5, R-051, R-053, R-066, R-056; `asm`'s operand list at
   P8, R-241. P1a's R-267 program leaves nested loops through a labelled block, R-284; how a core `loop` itself takes a
-  label, which `continue name;` needs, is a question in `TODO.md`. Phases. Rejected: R-044's rest as nothing for
-  integers (no gate before P1a runs a widened value), and R-198, R-210 and R-221 whole at P1a (their other clauses
-  need the forms of later phases).
+  label, which `continue name;` needs, is a question in `TODO.md`. Since 2026-12-23: the label is written `loop:outer`,
+  a core loop's label. Phases. Rejected: R-044's rest as nothing for integers (no gate before P1a runs a widened value),
+  and R-198, R-210 and R-221 whole at P1a (their other clauses need the forms of later phases).
 
 - 2026-12-22, P1a's shares of R-030, R-113 and R-121 and a trap's column, decided by the agent under the principles
   of Development, a gate checking exactly the clauses its phase closes, and of R-121 and R-140: P1a closes R-030 but
@@ -4524,7 +4567,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   returns an `OverloadVerdict`, both resolvers' `Resolution` and the shapes the case generated, panicking when they
   disagree, and `overload_compare` passes the two-pass result through a hook so a test plants a disagreement, one API
   for both of P2's `overload` tests. `nya lsp`'s entry stays `cli::language_server`, under the driver's row, until
-  `crates/lsp` lands with its stage row, TODO.md, Questions. R-270's fold dump is the `fold` stage's
+  `crates/lsp` lands with its stage row, TODO.md, Questions. Since 2026-12-23: `crates/lsp` stands with its stage row
+  and `cli::language_server` stays the entry, the first language server. R-270's fold dump is the `fold` stage's
   `-compiler_dump fold`, one `dump` event per item with spans in R-336's form, R-378. A test reading `./ci` names the
   step by its `check +strict` command, so the fast tier names no spawned binary. Rejected: listing those clauses at P2
   (they cannot pass there), two `Resolution` types for one target, a second lsp entry point beside the command's.
@@ -4549,8 +4593,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   `assert` at its statement, a run time one at its keyword and a call's own checks at its callee, R-121; a signature
   reading a tagged set at the expression that reads it, R-175; a body constant reading a run-time local at the name
   read, R-210; a `mut` capture of a `let` at the captured name, R-066. Where an error no requirement places starts, and
-  the site of every other trap, stay questions in `TODO.md`. Rejected: the start of the statement for each of these (it
-  moves the location away from the token a one-mutation case changes).
+  the site of every other trap, stay questions in `TODO.md`. Since 2026-12-22: both are decided, where an error's
+  primary span starts and the site a trap line names. Rejected: the start of the statement for each of these (it moves
+  the location away from the token a one-mutation case changes).
 
 - 2026-12-22, one cause, one diagnostic, decided by the agent under the principles of R-142 and R-309: a duplicate
   stated name that is also `std/check`'s mismatch is one error, R-021; a definition no header line matches is not
@@ -4649,12 +4694,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   binding labels nothing needs tuples and tuple patterns, R-213, and R-276's clause that a guard is ignored by the
   coverage check needs R-046's coverage check, and both are P6's, so both clauses move to P6 and their tests are
   registered with phase P6; P1b's row reads R-230 (but `while let`'s label and the tuple binding) and R-276 (guards but
-  the coverage check). The expansion stage dumps through `-compiler_dump expand`, one `dump` event per function body
-  under `-format json`, its fields `function`, the function's stable symbol, R-025, and `text`, the body after every
-  expansion as `nya format` prints it, R-004, so a gate test reads which core forms a template left. Rejected: holding
-  the two clauses at P1b (no P1b compiler can pass them), checking "a `for` over a constant stays a run time loop" by
-  output and time alone (an unrolled or folded loop prints the same), one event per expansion step (nested expansions
-  would show each operand before its own expansion, and the question a test asks is what reaches the core).
+  the coverage check). Since 2026-12-23: the row leaves out the tuple binding alone, the label of a `while let`. The
+  expansion stage dumps through `-compiler_dump expand`, one `dump` event per function body under `-format json`, its
+  fields `function`, the function's stable symbol, R-025, and `text`, the body after every expansion as `nya format`
+  prints it, R-004, so a gate test reads which core forms a template left. Rejected: holding the two clauses at P1b (no
+  P1b compiler can pass them), checking "a `for` over a constant stays a run time loop" by output and time alone (an
+  unrolled or folded loop prints the same), one event per expansion step (nested expansions would show each operand
+  before its own expansion, and the question a test asks is what reaches the core).
 
 - 2026-12-22, the part of R-185 that P1b closes, decided by the agent under the principles of the Plan's P1b
   paragraph, R-059, R-194, R-277 and R-278: P1b's `for` calls the `walk` and `next` that `std/core` attaches to
@@ -4782,13 +4828,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-289 as text, which the gate tests of R-289 and R-290 compare only for equality. A struct whose first field holds its
   niche traps, R-330, at the literal's `.{`. `std/math`'s `sin`, `cos` and `tan` are held to reference values within
   `~=`'s default tolerances, relative 1e-12 for `f64` and 1e-6 for `f32`, with the compile time bits equal to the run
-  time bits, and `sqrt` to exact bits, since no spec states their error bound. A function value made other than by
-  naming a function, `meta.zero` of a non-`c_fn` function type or an integer converted to one, is one error at the
-  expression, R-263. P8's `wasm64-web` test reads lld's `target_features` section, which must list `memory64`, R-285,
-  and never `relaxed-simd`. One planted lowering bug type, `fuzz::executors::LoweringBug`, serves `calls_run`, the
-  `interpret` target's `targets::interpret_source` and the `codegen` target's `targets::codegen_planted`, R-347.
-  Rejected: a chain of byte comparisons for a string `switch` (R-111 asks for one lookup), an `f16` error decided by the
-  target's architecture alone (clang's own support is what R-303 names), a second planted-bug enum per target.
+  time bits, and `sqrt` to exact bits, since no spec states their error bound. Since 2026-12-22: `sin`, `cos` and `tan`
+  are within 1 ULP and exact at 0, R-372, the designer's entry below. A function value made other than by naming a
+  function, `meta.zero` of a non-`c_fn` function type or an integer converted to one, is one error at the expression,
+  R-263. P8's `wasm64-web` test reads lld's `target_features` section, which must list `memory64`, R-285, and never
+  `relaxed-simd`. One planted lowering bug type, `fuzz::executors::LoweringBug`, serves `calls_run`, the `interpret`
+  target's `targets::interpret_source` and the `codegen` target's `targets::codegen_planted`, R-347. Rejected: a chain
+  of byte comparisons for a string `switch` (R-111 asks for one lookup), an `f16` error decided by the target's
+  architecture alone (clang's own support is what R-303 names), a second planted-bug enum per target.
 
 - 2026-12-22, P3's requirements split by the phase landing what their clauses need, decided by the agent under the
   principles of Development, a gate checking exactly the clauses its phase closes, and of the P1a entry splitting
@@ -4805,7 +4852,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   listed at its phase, the vector shifts of R-045's P3 tests among them, which moved into two P5 tests with the
   vector shifts entry, a lane's division by zero now the P3 trap. Phases. Rejected: the R-ids whole at P3 (the gate
   could not pass before P10), the features they need pulled into P3 (a reorder of five phases), tests of later clauses
-  left unlisted (an untraced test).
+  left unlisted (an untraced test). Since 2026-12-23: R-035, R-036 and what they need of R-253 close at P5, what moves
+  between P5 and P6.
 
 - 2026-12-22, `io.print_line`'s write failures, by the designer: all of them land at P7 with R-178's exit codes, E1,
   I3's quiet exit 141 on a broken pipe and 74 on another write failure, and the loop that retries a short write, so
@@ -5516,25 +5564,27 @@ confirmed it. Requirement ids point to where the rule lives now.
   time count, from P1a, week 5. The expected type never flows through an operator, so one operand of each has a type of
   its own, `T.(literal)` typing an integer or boolean literal, `b8.(true)`, and `T.(x)` widening as R-031 allows; `true`
   and `false` are untyped, R-115, so a `let` of one, or of an operator folding untyped operands, states its type, as
-  R-210 asks of a `let mut`. No program shifts, by the entry of 2026-12-23 on the review of the fuzz targets. A pointer
-  read stands only where its pointee is wanted, R-283: never as a `switch` scrutinee, a `:=` value, the operand of
-  `T.(x)`, or an operator's operand beside an untyped literal or another read, so a `let` of one states its type. Until
-  arrays exist every pointer's provenance is one local, one parameter's target or one string constant, so
-  `meta.element`'s index is the literal 0, R-327, and a pointer stored into a place points only at a binding declared in
-  the place's root binding's block or one around it, a stack local living for its block. A statement never follows a
-  terminator, a `switch` never has every arm leave, a loop's body starts with a guard `switch` that breaks, nothing
-  leaves a value `switch`'s arm or a value block but that block's own `break label value;`, functions call only
-  functions declared after them in the generator's order (no recursion, R-054), and names are unique (R-210). The
-  printed declaration order is drawn, choice 0 keeping the generator's order, with the `@c_import` never first. The
-  tree's tables stay open for week 3's reducer, and `program_print` reports an id past its table, a node where its kind
-  cannot stand or a cycle as `Malformed`, never reading past a table; a draw that finds no candidate its caller checked
-  for is a generator bug and panics at its source. The row `[stage.program_generator]` gates generating and replaying
-  seeds 0 to 255. Rejected: generating any token stream and filtering it (most inputs die in the parser), a recursive
-  descent over a grammar with no types (programs stop at the checker), choices read as bytes (a shrinker cannot lower
-  one choice), `meta.element` at any index (illegal behaviour outside one element breaks the three-way differential).
-  Measured the same day with `tokei`: `generate.rs` holds 2.06k code lines outside its tests, the P1a generator without
-  its typed model, past COMPILER_SPEC's basis of 1.2k for the prototypes' generator and model; the `crates/fuzz/src/**`
-  row's 8k holds, and whether its 5k for the whole language's generator and model does is a question in `TODO.md`.
+  R-210 asks of a `let mut`. No program shifts, by the entry of 2026-12-23 on the review of the fuzz targets. Since
+  2026-12-24: the shifts have landed, and the generator still writes none. A pointer read stands only where its pointee
+  is wanted, R-283: never as a `switch` scrutinee, a `:=` value, the operand of `T.(x)`, or an operator's operand beside
+  an untyped literal or another read, so a `let` of one states its type. Until arrays exist every pointer's provenance
+  is one local, one parameter's target or one string constant, so `meta.element`'s index is the literal 0, R-327, and a
+  pointer stored into a place points only at a binding declared in the place's root binding's block or one around it, a
+  stack local living for its block. A statement never follows a terminator, a `switch` never has every arm leave, a
+  loop's body starts with a guard `switch` that breaks, nothing leaves a value `switch`'s arm or a value block but that
+  block's own `break label value;`, functions call only functions declared after them in the generator's order (no
+  recursion, R-054), and names are unique (R-210). The printed declaration order is drawn, choice 0 keeping the
+  generator's order, with the `@c_import` never first. The tree's tables stay open for week 3's reducer, and
+  `program_print` reports an id past its table, a node where its kind cannot stand or a cycle as `Malformed`, never
+  reading past a table; a draw that finds no candidate its caller checked for is a generator bug and panics at its
+  source. The row `[stage.program_generator]` gates generating and replaying seeds 0 to 255. Rejected: generating any
+  token stream and filtering it (most inputs die in the parser), a recursive descent over a grammar with no types
+  (programs stop at the checker), choices read as bytes (a shrinker cannot lower one choice), `meta.element` at any
+  index (illegal behaviour outside one element breaks the three-way differential). Measured the same day with `tokei`:
+  `generate.rs` holds 2.06k code lines outside its tests, the P1a generator without its typed model, past
+  COMPILER_SPEC's basis of 1.2k for the prototypes' generator and model; the `crates/fuzz/src/**` row's 8k holds, and
+  whether its 5k for the whole language's generator and model does is a question in `TODO.md`. Since 2026-12-23: the row
+  holds 12k, the line budget of the generator, fuzzer, reducer and oracles.
 
 - 2026-12-22, Neovim plugin early, by the designer: `editors/nvim/` is built from P0, its parts over the language server
   (`nya lsp`, semantic tokens, format on save) completing when the server lands at P4; R-402 stays a P4 requirement.
@@ -5625,23 +5675,24 @@ confirmed it. Requirement ids point to where the rule lives now.
   closes, of R-084, a generic body checked once at its definition, and of R-222, a foreign attachment serving calls and
   never membership: P6 closes R-226's `Hashable`, `Equatable` and `hash.of`, unseeded and stable; its `Map` and `Set`
   clauses, insertion order, O(1) removal, `map.get_or_put`, the hasher seeded from the creation site mixed with
-  `context.entropy` and a fixed key at compile time, close at P7 with `std/map` and `std/set`. P6 closes R-237 but
-  `Sendable` and the coinductive clause shown over it, which close with R-250 at P9, `Parseable`, `Semigroup` and
-  `Monoid`, with R-234 and R-375 at P7, and `Serializable`, with R-177 at P8. A member missing a `$R` requirement for
-  one residual errs at the call that binds it, naming the residual's missing overload, never at the generic body's `!`
-  or `?`, which was checked once against the requirement; likewise a member meeting a constructor shape only through a
-  `$` parameter where the requirement's is plain, R-373, errs at the run time call that binds `M` to it, naming the
-  parameter, since that call is the run time use through the shape and the generic body was checked once against the
-  plain requirement. A shape's `induced`, R-237, for a shape requiring one function, is that function written generic
-  over the member, the requirement's signature with `Self` put to `$T`, `const Weighed.induced := fn(value: *$T) -> u64
-  { ... }`, found by name on the shape and instantiated for each member it is induced for. A body another scope attaches
-  to a shape is a foreign attachment, legal and no default, so a member's use of that name errs at the use; a bodiless
-  one errs at the attachment. A scope attaching its own `(_ == _)` with neither a `hash` nor `@not(Hashable)` errs at
-  that attachment, naming both, and the type is not `Hashable`. Phases, P6 to P9. Rejected: R-226 and R-237 whole at P6
-  (their gates could not pass before P9), the error at the generic body's `?` or at `value.apply(step)` (the body is
-  checked once and the residual or the `$` parameter is the member's), `induced` as a function from the type to the
-  shape's functions (no requirement names that type for a shape requiring one), an own `==` without a `hash` leaving
-  `Hashable` silently (`@not(Hashable)` would then mark nothing).
+  `context.entropy` and a fixed key at compile time, close at P7 with `std/map` and `std/set`. Since 2026-12-23: the
+  hasher is SipHash-1-3 with one key a process, the hash of `Map` and `Set`. P6 closes R-237 but `Sendable` and the
+  coinductive clause shown over it, which close with R-250 at P9, `Parseable`, `Semigroup` and `Monoid`, with R-234 and
+  R-375 at P7, and `Serializable`, with R-177 at P8. A member missing a `$R` requirement for one residual errs at the
+  call that binds it, naming the residual's missing overload, never at the generic body's `!` or `?`, which was checked
+  once against the requirement; likewise a member meeting a constructor shape only through a `$` parameter where the
+  requirement's is plain, R-373, errs at the run time call that binds `M` to it, naming the parameter, since that call
+  is the run time use through the shape and the generic body was checked once against the plain requirement. A shape's
+  `induced`, R-237, for a shape requiring one function, is that function written generic over the member, the
+  requirement's signature with `Self` put to `$T`, `const Weighed.induced := fn(value: *$T) -> u64 { ... }`, found by
+  name on the shape and instantiated for each member it is induced for. A body another scope attaches to a shape is a
+  foreign attachment, legal and no default, so a member's use of that name errs at the use; a bodiless one errs at the
+  attachment. A scope attaching its own `(_ == _)` with neither a `hash` nor `@not(Hashable)` errs at that attachment,
+  naming both, and the type is not `Hashable`. Phases, P6 to P9. Rejected: R-226 and R-237 whole at P6 (their gates
+  could not pass before P9), the error at the generic body's `?` or at `value.apply(step)` (the body is checked once and
+  the residual or the `$` parameter is the member's), `induced` as a function from the type to the shape's functions (no
+  requirement names that type for a shape requiring one), an own `==` without a `hash` leaving `Hashable` silently
+  (`@not(Hashable)` would then mark nothing).
 
 - 2026-12-22, P6's harness column, decided by the agent, under the principles of R-140 (every candidate named in
   source syntax with its scope path, ready to paste), R-046 (an error at the `switch` for the budget) and R-346 (one
@@ -6623,7 +6674,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   of `.{ ..3, ..count }`, and the checker judges it by the literal's type: `.{ health, ..base }`, whose bare name the
   parser cannot tell from a list's item, R-102, is the checker's to refuse where a struct is expected, with the same
   help. A `..` alone is a pattern's rest, R-212, `case .{ x = 3, .. }`, so the parser takes it, and one in a literal
-  that is no pattern, `.{ health = 3, .. }`, is the checker's to refuse too.
+  that is no pattern, `.{ health = 3, .. }`, is the checker's to refuse too. Since 2026-12-23: `.{ volume = 0.0,
+  ..options }` copies a struct with changes, a copy of a struct with changes.
 - 2026-12-23, four file kinds, decided by the designer: `.nl` for the nya language, `.ni` for nya interface, `.nc` for
   nya configuration and `.ns` for nya serialization. `.nc` is expressive and hot reloadable, with fields that refer to
   other fields, a small Lua without Lua, and may load slower; `.ns` is the fast format, nyangine's `.nya` under a new
@@ -6667,10 +6719,11 @@ confirmed it. Requirement ids point to where the rule lives now.
     `nya_config_from_layers` does, the arguments through a flag the program declares, R-178.
   - `tests/oracle/seeds.nc` and the build's `out/gen/phases.nc` become `.ns`, a program writing them;
     `tests/oracle/pins.nc` stays, since whoever ports a file writes its pin. The text writer moves from P8 to P5, where
-    `build.write_data` first needs it. In the golden document `s32_nc_scope_line_and_expression_fail_to_read` becomes
-    `s32_nc_scope_line_fails_and_expression_reads`, its `400 * 2` now 800, and `s32_nc_write_into_text_buffer` becomes
-    `s32_ns_write_into_text_buffer`; no hash covers a case of the document, so none changes. Gate tests of P8 change
-    with it, on `wip/p8-gate-nc-ns` over `wip/p8-gate-assembly`, in `tests/cli/commands.rs`:
+    `build.write_data` first needs it. Since 2026-12-23: both are P6's, what moves between P5 and P6. In the golden
+    document `s32_nc_scope_line_and_expression_fail_to_read` becomes `s32_nc_scope_line_fails_and_expression_reads`, its
+    `400 * 2` now 800, and `s32_nc_write_into_text_buffer` becomes `s32_ns_write_into_text_buffer`; no hash covers a
+    case of the document, so none changes. Gate tests of P8 change with it, on `wip/p8-gate-nc-ns` over
+    `wip/p8-gate-assembly`, in `tests/cli/commands.rs`:
     `r177_nc_and_json_fill_a_struct_by_field_name_and_refuse_any_mismatch` takes `3 + 4` and an untyped `7`, which now
     read, and expects a missing field at the file's end or the closing `}` and a differing type at the stated type or
     the value, as R-177 states, where it held offset 0 and the name;
@@ -6685,9 +6738,9 @@ confirmed it. Requirement ids point to where the rule lives now.
     covers `let` and structs; three arenas keep the last value through a failed read; `GNYAME_WINDOW__WIDTH` tells
     `window.width` from `window_width`; and P7's fuzz exit over `std/config` moves to P8, where `std/config` lands.
     `std/live`, the list R-412 registers with, is code on `wip/std-time-log` and in no requirement yet, which the change
-    that lands it owes. Still to change at P8, their frozen tests with them: the extensions of
-    `editors/tree-sitter-nya/tree-sitter.json` and `tests/editors.rs`, and the fences `tests/golden.rs` takes, each to
-    know `ns`.
+    that lands it owes. Since 2026-12-23: it has landed and R-432 is its requirement. Still to change at P8, their
+    frozen tests with them: the extensions of `editors/tree-sitter-nya/tree-sitter.json` and `tests/editors.rs`, and the
+    fences `tests/golden.rs` takes, each to know `ns`.
   - From writing `std/serde`, decided by the agent under the principles of R-177: an enum's entry names its integer
     type, since a number would stand after the values that need its width; no field, element or payload of no bytes in
     the binary form; maps as sorted pairs and sets sorted, since a hash order would differ from run to run; `.some(x)`
@@ -6705,7 +6758,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   a tagged value (a type would have to carry where its value came from). Still to change on their branches from
   `@secret`, each gate test rehashed there: `tests/backend/debug_adapter.rs` and `tests/frontend/meta.rs` of
   `wip/p10-gate-assembly`, and `std/environment.nl`, `std/cli.nl` and `std/crypto/` of `wip/std-file`,
-  `wip/std-lexer-cli` and `wip/std-test-crypto`.
+  `wip/std-lexer-cli` and `wip/std-test-crypto`. Since 2026-12-24: `wip/p10-gate-assembly` alone still holds `@secret`,
+  the other three branches being gone and their files free of it.
 - 2026-12-23, secrets in documents, decided by the agent, under the principles of R-208, a secret reading `<redacted>`
   wherever a value is shown, and of R-177, a file always holding every value, R-177, R-208, R-408, R-409: writing a type
   that holds a secret is a compile error unless the call passes `.redact` or `.write` for `secrets`, by position, R-063,
@@ -6721,7 +6775,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   secret tells the secret's place alone; the header's bit is set only for a type that holds a secret, so any other value
   keeps one encoding; and `#secret` may stand on a variant with a payload, so a variant is a place for tags as a field
   is, R-073, R-225, as `std/cli` and `std/validate` on their branches use it already, and its tags reach the debug info.
-  The refusal comes with the text writer, at P5.
+  The refusal comes with the text writer, at P5. Since 2026-12-23: at P6 with it, what moves between P5 and P6.
 - 2026-12-23, what `std/serde` adds, decided by the agent under the principles of R-177, each off unless asked for:
   `serde.mend` (a person's settings file with one bad line would otherwise start the program with none), `serde.Raw` (a
   program that passes JSON on need not know its shape) and `absent = .fill` (another program's JSON leaves out what is
@@ -6914,8 +6968,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   backend; P10 as before. Reverses R-092's list of marks without them, under which one triangle needed a vertex buffer
   and its upload. Taken with it by the agent, under R-073's one job per mark and R-095: the errors at the mark, and the
   draw's first vertex and instance as SDL states them, since hiding the difference on Direct3D 12 would take a uniform
-  the program never declared. No golden case changes; new, for the backend's change:
-  `s31_vertex_index_draws_without_a_buffer`, `s31_vertex_index_in_fragment_entry_error` and
+  the program never declared. Since 2026-12-23: Direct3D 12 is gone, the entry on Vulkan. No golden case changes; new,
+  for the backend's change: `s31_vertex_index_draws_without_a_buffer`, `s31_vertex_index_in_fragment_entry_error` and
   `s31_instance_index_of_another_type_error`. Rejected: a vertex buffer that holds its own numbers (an upload per
   program for what the GPU already knows).
 - 2026-12-23, frame pointers in every build, decided by the designer: `release` keeps them as `debug` and `dev` do.
@@ -7609,7 +7663,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   shader (a GPU has fewer orderings and types, so some calls would compile only on the CPU).
 - 2026-12-23, what moves between P5 and P6, decided by the designer: "`Result`, `!` and `noreturn` move from P6 to P5;
   `build.write_data` and the text writer from P5 to P6." R-035, R-036, R-060, R-258, R-268, R-408, R-177, R-237, Phases
-  and Dependencies between phases. Reverses the sentence of the entry on `.nc` and `.ns` of 2026-12-22 that moved the
+  and Dependencies between phases. Reverses the sentence of the entry on `.nc` and `.ns` of the same day that moved the
   text writer from P8 to P5. `std/list` grows at P5 and returns `Result(T, arena.OutOfMemory)`, R-277. Taken with it by
   the agent, under the principles of Plan: with the three goes what they need of unions, residuals and error unions,
   R-211, R-236 and R-253, and `!` in a block operand, R-268, which the entry of 2026-12-22 on P1b's gate clauses put at
@@ -8038,7 +8092,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     every stage, the only list of what may drop a pixel. `gpu.trap_read` is nya over it.
   - `Mark.name` holds the scope and no `@`, `gpu.uniform`, R-072, so an importer's name for the module never shows.
   - Atomics, barriers, the local id and workgroup memory are absent from the first version of `std/gpu`, which says so;
-    the names the designer has since decided have an entry of their own.
+    the names the designer has since decided have an entry of their own. Since 2026-12-23: they stand in `std/gpu`,
+    counting together in a compute shader.
 - 2026-12-23, `std/math` in a shader, decided by the designer: it is the GPU's own instruction, within the bound Vulkan
   gives, and only `+`, `-` and `*` are compared bit for bit between the GPU and the CPU, `/` and `sqrt` being held to
   Vulkan's bounds like the rest of `std/math`. R-090, R-095, COMPILER_SPEC, The SPIR-V backend, and P10's exit
@@ -8539,7 +8594,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   holds nothing and pays nothing. Rejected: holding the table from the first `apply_edit` on (each round of a load would
   read every file again, one after another, before the parallel check), holding it at the first edit of a loaded file
   (the write then ends the durability of every checked body of `std` once, at the first key pressed), and the joined
-  table as the input (a second place to join it, whose imports would be compared by hand).
+  table as the input (a second place to join it, whose imports would be compared by hand). Since 2026-12-24: a body's
+  check asks `precedence_part(program, operators)` in its place, a check asks of the program's tables what it names
+  alone.
   - 2026-12-24, a load of a held program, decided by the agent under the same principles and R-015: the language server
     loads again when an import changes. `apply_edit` no longer asks the added files' `file_precedence`, which would parse
     them one after another before the load's jobs do; the held input names its files, a file it does not name is asked by
@@ -8797,9 +8854,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   core forms, in every clause, a variable's too: an entry is read without the braces of a `switch`, since a function's
   body may follow, so the core text did not read back. The shape after `T:` is read the same way and takes them too. A
   membership test is no boolean expression, R-084, so `not T: Formattable` is no use of `not`'s template and stays as
-  written. Whether a program may write it is a question to the designer in `docs/TODO.md`. Found by the `expand` fuzz
-  target on `std/console/call.nl` and `std/html.nl`; the unit test `a_requires_clause_keeps_its_own_conjunction` holds
-  each.
+  written. Whether a program may write it is a question to the designer in `docs/TODO.md`. Since 2026-12-24: it may, as
+  a boolean like any other, a membership test in a `requires` clause. Found by the `expand` fuzz target on
+  `std/console/call.nl` and `std/html.nl`; the unit test `a_requires_clause_keeps_its_own_conjunction` holds each.
 - 2026-12-24, jumps inside a deferred statement, R-056, by the designer: "Yes." to "Should `break` and `continue` be
   allowed inside a `defer` when their loop is inside it too?" One is legal where the loop it belongs to stands inside
   the same deferred statement, also when the program writes it; one that would leave the statement for a loop around it
@@ -8951,12 +9008,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   seeds. Every seed still runs, a finding replays by the target's name as before, and no limit moves. The number is
   fixed: a fault that needs the inputs before it would else come and go with the machine. That is 26 processes for 17
   targets on the 16 threads `fence` leaves them, and 32 for the 23 COMPILER_SPEC counts, so a process gets less than a
-  core while most of them run. Measured on 2026-12-24 by one whole `cargo xtask fuzz-smoke`, at a load of 15 before it
-  and other builds and tests beside it: all 26 passed in 81 s and 14.0 GiB at their peak. The four of `check` took 45 s
-  to 47 s for its 310 seeds and had no time left to fuzz, those of `expand` and `query` 35 s to 37 s with inputs of
-  their own. The longest was `language_server` with 74 s, on 302 inputs that earlier runs had left in its corpus. No
-  `cargo xtask ci full` has run it yet. Rejected: a merge of the parts' corpora before one process fuzzes (it runs every
-  seed kept once more), and a split of every target (the others run their seeds within their 30 s, or nearly).
+  core while most of them run. That counts the 17 targets of that day. Measured on 2026-12-24 by one whole `cargo xtask
+  fuzz-smoke`, at a load of 15 before it and other builds and tests beside it: all 26 passed in 81 s and 14.0 GiB at
+  their peak. The four of `check` took 45 s to 47 s for its 310 seeds and had no time left to fuzz, those of `expand`
+  and `query` 35 s to 37 s with inputs of their own. The longest was `language_server` with 74 s, on 302 inputs that
+  earlier runs had left in its corpus. No `cargo xtask ci full` has run it yet. Rejected: a merge of the parts' corpora
+  before one process fuzzes (it runs every seed kept once more), and a split of every target (the others run their seeds
+  within their 30 s, or nearly).
 - 2026-12-23, inlining across files before the units, decided by the agent under the principles of R-069, R-017 and
   R-121. ThinLTO stays at P10. Until then `release` widens what small `std` instances had to every function: a module
   takes a `linkonce_odr` copy of each small function it names, of `std` under 64 nya IR instructions and of the rest up
@@ -9043,10 +9101,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   is `r017_cached_constant_charges_its_recorded_steps_and_bytes`, which searches R-080's budget of 10^9 steps for over 8
   minutes and then fails, and for which every run before a commit would wait.
   `r080_memo_hit_charges_the_steps_of_its_first_evaluation` searches the same budget for minutes and passes, so it has
-  no mark and runs to its end. The mark stands in `tests/requirements.toml`, since nothing else there tells an open test
-  from one of the current phase that passes and takes minutes, as `r378_bench_check_fails_planted_regression` does. What
-  it costs: a marked test that passes only past the limit, and is broken later, is found by `cargo xtask ci full` and
-  not before each commit. Rejected: the limit for every test whose phase has not passed (it would stop tests that pass
+  no mark and runs to its end. Since 2026-12-24: it is marked `slow_passing = true` and runs beside the later steps, a
+  slow test that passes. The mark stands in `tests/requirements.toml`, since nothing else there tells an open test from
+  one of the current phase that passes and takes minutes, as `r378_bench_check_fails_planted_regression` does. What it
+  costs: a marked test that passes only past the limit, and is broken later, is found by `cargo xtask ci full` and not
+  before each commit. Rejected: the limit for every test whose phase has not passed (it would stop tests that pass
   today), and stopping the test inside the process it shares with others (their results would be lost with it).
 - 2026-12-24, what the first input of a fuzzing process pays, decided by the agent under the principles of
   COMPILER_SPEC, Fuzzing, refining the entry on one loaded `std/` a fuzzing process: `check`, `query` and `expand` run
