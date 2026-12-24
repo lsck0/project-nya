@@ -1169,7 +1169,7 @@ const sum := fn(pair: Pair, scale: u64) -> u64 {
     };
     let scopes_read = || {
         let core = platform.files.read(&Path::new(LOAD_STD).join("core.nl")).expect("std/core reads");
-        vec![Arc::new(OutsideScope::read(Path::new("/project/copy.nl"), core))]
+        vec![Arc::new(OutsideScope::read_of_std(&Path::new(LOAD_STD).join("copy.nl"), core))]
     };
     let outside = Outside { paths_list: &Vec::new, scopes_read: &scopes_read };
     let kinds = HintKinds { types: true, arguments: true };

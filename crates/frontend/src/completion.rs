@@ -32,6 +32,7 @@ use crate::database::{
 use crate::editor::{ImportEdit, documentation_above, import_edit, import_of, token_at, type_spelled};
 use crate::lang::Scalar;
 use crate::loader::{Layout, STD_DIRECTORY, import_text};
+use crate::outline::{Outline, outline_read};
 use crate::query::{self, NameGap};
 use crate::syntax::{TokenIndex, TokenKind, Tokens};
 
@@ -115,6 +116,28 @@ pub struct OutsideName {
 const _: () = assert!(size_of::<OutsideName>() == 32);
 
 impl OutsideScope {
+    /// The public names of a file of `std/`: off its outline, and off its tree where it has none. The outline of a file
+    /// still being written takes a declaration without its `;` and the next one for one.
+    pub fn read_of_std(path: &Path, text: Vec<u8>) -> Self {
+        match outline_read(&text) {
+            Some(outline) => Self::of_outline(path, &text, &outline),
+            None => Self::read(path, text),
+        }
+    }
+
+    fn of_outline(path: &Path, text: &[u8], outline: &Outline) -> Self {
+        let written =
+            |[start, end]: [u32; 2]| String::from_utf8_lossy(&text[start as usize..end as usize]).into_owned();
+        let mut names = Vec::new();
+        for entry in outline.entries.iter().filter(|entry| entry.public) {
+            let name = written(entry.name);
+            if is_name_of_scope(&name, entry.kind) {
+                names.push(OutsideName { name, kind: entry.kind });
+            }
+        }
+        Self { path: path.to_path_buf(), stated: written(outline.scope_name), names }
+    }
+
     /// The public names of the file at `path` from its text alone.
     pub fn read(path: &Path, text: Vec<u8>) -> Self {
         let summary = text_summary(path, text);
@@ -1129,6 +1152,19 @@ mod tests {
     fn a_written_name_is_no_operator_and_not_a_blank() {
         for (name, is_written) in [("take", true), ("a_1", true), ("", false), ("_", false), ("_ + _", false)] {
             assert_eq!(is_written_name(name), is_written, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_outline_of_a_scope_gives_the_public_names_that_its_tree_does() {
+        let patterns = "scope a;\npub const .{ b, c as d } := scope \"e\";\npub const .{ f } := g.h;\nconst i := 1;\n\
+                        pub const j := scope \"k\";\npub const l.m := fn() { };\npub const n := l;";
+        for source in [include_str!("../../../lib/std/core.nl"), include_str!("../../../lib/std/meta.nl"), patterns] {
+            let path = Path::new("/project/a.nl");
+            let outline = outline_read(source.as_bytes()).expect("the file has an outline");
+            let scope = OutsideScope::of_outline(path, source.as_bytes(), &outline);
+            assert!(!scope.names.is_empty());
+            assert_eq!(scope, OutsideScope::read(path, source.as_bytes().to_vec()));
         }
     }
 }

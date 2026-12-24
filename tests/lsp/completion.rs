@@ -293,6 +293,16 @@ fn a_scope_not_imported_is_offered_by_its_own_name() {
     assert!(!labels(&items).contains(&"empty"), "a scope without a public name gives nothing");
 }
 
+/// A file being written may lack a `;`, behind which its outline finds no declaration.
+#[test]
+fn a_name_behind_a_missing_semicolon_is_offered() {
+    let written = "scope signals;\n\npub const signal_first := 1\npub const signal_second := 2;\n";
+    let platform = toolchain_platform(SHIPPED, &[("signals.nl", written)]);
+    let (_, items) = completed_with(&platform, "signal_");
+    assert!(labels(&items).contains(&"signal_first"), "{:?}", labels(&items));
+    assert!(labels(&items).contains(&"signal_second"), "{:?}", labels(&items));
+}
+
 /// SDL has 2,797 public names, more than one answer offers.
 #[test]
 fn a_bindings_names_never_hide_those_of_std_and_the_project() {

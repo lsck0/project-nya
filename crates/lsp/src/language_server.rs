@@ -349,8 +349,9 @@ impl Shared {
     }
 
     /// The public names of a file; none of one that makes the parser panic, whose diagnostics say so once it is open.
-    fn scope_read(&self, path: &Path, text: Vec<u8>) -> OutsideScope {
-        self.catch(|| OutsideScope::read(path, text)).unwrap_or_else(|_| OutsideScope {
+    fn scope_read(&self, library: &Library, path: &Path, text: Vec<u8>) -> OutsideScope {
+        let read = if library.is_std(path) { OutsideScope::read_of_std } else { OutsideScope::read };
+        self.catch(|| read(path, text)).unwrap_or_else(|_| OutsideScope {
             path: path.to_path_buf(),
             stated: String::new(),
             names: Vec::new(),
@@ -1151,10 +1152,12 @@ impl LanguageServer {
     /// `answer`, then the reading of the public names it had no time for, in the background.
     fn names_filled_after(&self, answer: Job) -> Job {
         let NamesReading { shared, files } = self.names_reading();
+        let library = self.library.clone();
         Box::new(move |spawner| {
             answer(spawner);
             let names = shared.public_names.clone();
-            let filling = Filling { names, files, scope_read: move |path: &Path, text| shared.scope_read(path, text) };
+            let scope_read = move |path: &Path, text| shared.scope_read(&library, path, text);
+            let filling = Filling { names, files, scope_read };
             filling.start(spawner);
         })
     }
@@ -1223,7 +1226,7 @@ impl NamesReading {
         let layout = database.layout();
         let names = &self.shared.public_names;
         let mut scopes = self.directories_listed(layout, |directories| {
-            let scope_read = |path: &Path, text| self.shared.scope_read(path, text);
+            let scope_read = |path: &Path, text| self.shared.scope_read(&layout.library, path, text);
             names.files_read(self.files.as_ref(), scope_read, public_names::REQUEST_BYTES_MAX);
             names.scopes(directories)
         });
