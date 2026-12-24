@@ -642,6 +642,7 @@ impl BodyChecker<'_> {
             | Primitive::SizeOf
             | Primitive::AlignOf
             | Primitive::Embed
+            | Primitive::Spirv
             | Primitive::EnumValue
             | Primitive::Values => 1,
             // Types and what reads them are values of the interpreter.
@@ -739,6 +740,7 @@ impl BodyChecker<'_> {
             (Primitive::StorageLiteral, [written, literal]) => self.storage_literal(*written, *literal),
             (Primitive::TagFind, [target, tag]) => self.tag_find_call_check(*target, *tag),
             (Primitive::Embed, [path]) => self.embed_check(node, *path),
+            (Primitive::Spirv, [entry]) => self.spirv_check(*entry),
             (Primitive::Trap, [kind, message]) => self.trap_check(*kind, *message, node),
             _ => panic!("a primitive's arguments are counted above"),
         }

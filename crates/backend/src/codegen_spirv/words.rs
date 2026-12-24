@@ -138,7 +138,7 @@ impl Words {
             if is_wide {
                 Ok(())
             } else {
-                Err(format!("`{}` in a shader needs `requires gpu.int64` at its entry, R-091", class.name()))
+                Err(format!("`{}` in a shader needs `requires gpu.int64` at its entry", class.name()))
             }
         };
         let (opcode, words): (Op, &[u32]) = match Self::held(class) {
@@ -151,7 +151,7 @@ impl Words {
             Class::S64 => (Op::TypeInt, &[64, 1]),
             Class::F64 => (Op::TypeFloat, &[64]),
             Class::Pointer => {
-                return Err("a shader has no pointer but to a bound resource, R-091".to_owned());
+                return Err("a shader has no pointer but to a bound resource".to_owned());
             }
             _ => return Err(format!("a shader has no `{}`", class.name())),
         };
@@ -166,7 +166,7 @@ impl Words {
         match lanes {
             1 => Ok(lane),
             2..=4 => Ok(self.global(Op::TypeVector, None, vec![lane, lanes], vec![id(lane), literal(lanes)])),
-            _ => Err(format!("a shader's vectors have at most four lanes, not `{}x{lanes}`, R-045", class.name())),
+            _ => Err(format!("a shader's vectors have at most four lanes, not `{}x{lanes}`", class.name())),
         }
     }
 
@@ -193,7 +193,7 @@ impl Words {
             return Ok(self.global(Op::Constant, Some(type_id), key, vec![Operand::LiteralBit64(bits)]));
         }
         if class == Class::F16 {
-            return Err("a shader has no constant of `f16`: write it as `f32`, R-091".to_owned());
+            return Err("a shader has no constant of `f16`: write it as `f32`".to_owned());
         }
         let word = match class {
             Class::U8 => u32::from(bits as u8),
@@ -311,7 +311,7 @@ impl Words {
             Shape::Lanes(class, lanes) => {
                 if in_buffer && (class.is_boolean() || class.bits() < 32) {
                     return Err(format!(
-                        "a buffer holds no `{}`: read a `u32`, whose bytes `gpu.ubyte4_norm_unpack` gives, R-092",
+                        "a buffer holds no `{}`: read a `u32`, whose bytes `gpu.ubyte4_norm_unpack` gives",
                         class.name()
                     ));
                 }

@@ -344,6 +344,21 @@ struct CodeHasher {
     hash: Option<FunctionHash>,
 }
 
+/// The back end's compiler of `@shader` entries, R-093, which the driver installs as it does `FunctionHash`.
+#[derive(Clone, Copy)]
+pub struct ShaderCompiler {
+    /// The SPIR-V of an entry, which names its lines when it is given the places.
+    pub compile: fn(ShaderInput, Option<&check::ShaderPlaces>) -> Result<Vec<u8>, check::ShaderRefusal>,
+    /// Whether a shader names its files and lines for a frame debugger, in every mode but `release`.
+    pub has_lines: bool,
+}
+const _: () = assert!(size_of::<ShaderCompiler>() == 16);
+
+#[salsa::input(singleton)]
+struct InstalledShaderCompiler {
+    compiler: Option<ShaderCompiler>,
+}
+
 /// The C libraries the toolchain ships for the target, R-403, which the driver installs, since they lie on disk and a
 /// query reads no file; set once and never written again.
 #[salsa::input(singleton)]
@@ -504,6 +519,7 @@ queries_asked! {
     live_body = live_body_or_phase(instance: Instance) -> Arc<CheckedBody>;
     constant_body = constant_body_or_phase(constant: Declaration) -> Arc<CheckedBody>;
     shader_diagnostics = shader_diagnostics_or_phase(entry: Declaration) -> Arc<Vec<Diagnostic>>;
+    shader_code = shader_code_or_phase(entry: Declaration) -> check::ShaderCode;
     declaration_lowers = declaration_lowers_or_phase(declaration: Declaration) -> bool;
     function_bytecode = function_bytecode_or_phase(instance: Instance) -> interpret::Code;
     constant_value = constant_value_or_phase(instance: Instance) -> Arc<Evaluation>;
@@ -1376,11 +1392,35 @@ fn constant_body_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _constant: De
     Ok(Arc::new(CheckedBody::refused(Vec::new())))
 }
 
-/// What breaks a rule of shaders in the code an entry reaches, R-091.
-#[salsa::tracked(returns(clone))]
+/// What breaks a rule of shaders in the code an entry reaches, R-091. An entry that reads its own SPIR-V meets itself
+/// here and in `shader_code`, which the check of the constant that holds it reports, R-198.
+#[salsa::tracked(returns(clone), cycle_result = shader_diagnostics_cyclic)]
 fn shader_diagnostics_or_phase(db: &dyn salsa::Database, entry: Declaration) -> Kept<Arc<Vec<Diagnostic>>> {
     let _span = harness::probe!("shader_diagnostics");
     answer_or_phase(|| Arc::new(check::shader_diagnostics_build(db, entry)))
+}
+
+fn shader_diagnostics_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _entry: Declaration,
+) -> Kept<Arc<Vec<Diagnostic>>> {
+    Ok(Arc::default())
+}
+
+/// The SPIR-V of an entry, the value of `gpu.spirv`, R-093.
+#[salsa::tracked(returns(clone), cycle_result = shader_code_cyclic)]
+fn shader_code_or_phase(db: &dyn salsa::Database, entry: Declaration) -> Kept<check::ShaderCode> {
+    let _span = harness::probe!("shader_code");
+    answer_or_phase(|| {
+        let compiler = InstalledShaderCompiler::get(db).compiler(db);
+        let compiler = compiler.expect("the driver installs the shader compiler before a body is checked");
+        check::shader_code_build(db, compiler, entry)
+    })
+}
+
+fn shader_code_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _entry: Declaration) -> Kept<check::ShaderCode> {
+    Ok(check::ShaderCode::Broken)
 }
 
 /// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a
@@ -1666,6 +1706,27 @@ fn outlined_declares(kind: DeclarationKind, behind_name: &str) -> bool {
         _ => return false,
     };
     value.contains("const") || value.contains("fn")
+}
+
+/// Where the declaration's copy starts in its file. A query that asks runs again for each edit above the declaration.
+pub(crate) fn declaration_start(db: &dyn salsa::Database, declaration: Declaration) -> Option<u32> {
+    match declaration.owner(db) {
+        Some(owner) if check::is_held_constant(db, declaration) => declaration_start(db, owner),
+        Some(owner) => {
+            let start = body_summary(db, owner).names.declared(declaration)?.start;
+            Some(declaration_start(db, owner)? + start)
+        }
+        None => {
+            let file = declaration.file(db);
+            match file_outline(db, file) {
+                Some(outline) => {
+                    let found = outline.find(declaration.signature(db) as u64, declaration.ordinal(db));
+                    found.map(|entry| entry.span[0])
+                }
+                None => file_summary(db, file).declared(declaration).map(|entry| entry.start),
+            }
+        }
+    }
 }
 
 /// Every declaration of a file in source order, a function's before those of its body, R-050.
@@ -2027,6 +2088,7 @@ impl Database {
             .noted_durability(Durability::NEVER_CHANGE)
             .new(&database);
         let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
+        let _shaders = InstalledShaderCompiler::builder(None).durability(Durability::HIGH).new(&database);
         let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
         let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
         file_parse_or_phase::set_lru_capacity(&mut database, threads.max(1));
@@ -2045,6 +2107,12 @@ impl Database {
     /// Installs the lowering whose hash `function_code` answers, once, before any query asks it.
     pub fn code_hasher_install(&mut self, hash: FunctionHash) {
         CodeHasher::get(self).set_hash(self).with_durability(Durability::HIGH).to(Some(hash));
+    }
+
+    /// Installs what compiles the `@shader` entries that `gpu.spirv` names, once, before any body is checked.
+    pub fn shader_compiler_install(&mut self, compiler: ShaderCompiler) {
+        let installed = InstalledShaderCompiler::get(self);
+        installed.set_compiler(self).with_durability(Durability::HIGH).to(Some(compiler));
     }
 
     /// Installs the names of the C libraries the toolchain ships for the target, once, before any query asks them.
@@ -2565,6 +2633,11 @@ impl Database {
         diagnostics
     }
 
+    /// Where the functions of a shader stand in their files.
+    pub fn shader_places(&self, input: &ShaderInput) -> check::ShaderPlaces {
+        check::ShaderPlaces::of(self, input)
+    }
+
     /// What breaks a rule of shaders in the code a `@shader` entry reaches, R-091, in its copy; nothing for any other
     /// declaration, nor for an entry whose signature has errors, which may be of the same types.
     fn entry_diagnostics(&self, declaration: Declaration) -> Arc<Vec<Diagnostic>> {
@@ -2886,22 +2959,7 @@ impl Database {
 
     /// Where the declaration's copy starts in its file.
     pub fn declaration_start(&self, declaration: Declaration) -> Option<u32> {
-        match declaration.owner(self) {
-            Some(owner) if check::is_held_constant(self, declaration) => self.declaration_start(owner),
-            Some(owner) => {
-                let start = body_summary(self, owner).names.declared(declaration)?.start;
-                Some(self.declaration_start(owner)? + start)
-            }
-            None => {
-                let file = declaration.file(self);
-                match file_outline(self, file) {
-                    Some(outline) => outline
-                        .find(declaration.signature(self) as u64, declaration.ordinal(self))
-                        .map(|entry| entry.span[0]),
-                    None => self.file_summary(file).declared(declaration).map(|entry| entry.start),
-                }
-            }
-        }
+        declaration_start(self, declaration)
     }
 
     /// The scope path of a file, R-025.

@@ -38,7 +38,7 @@ pub use program::{
     InstancesReached, entry_declared, entry_reach, module_name, modules_lower, program_libraries, program_lower,
 };
 pub use scalars::opcode_of;
-pub use shader::shader_lower;
+pub use shader::{shader_lower, spirv_compile};
 
 /// The machine class of a scalar.
 pub fn class_of(scalar: Scalar) -> Class {
@@ -416,6 +416,7 @@ impl Lowerer<'_, '_> {
             Expression::Text { start, end } => Some(self.text(shape, start, end)),
             Expression::Recast(value) => self.expression(value),
             Expression::EnumValues { backing, values } => Some(self.enum_values(shape, backing, values)),
+            Expression::Bytes { start, end } => Some(self.bytes_address(start, end)),
             Expression::Read(place) => self.place_read(place),
             Expression::Address(place) => self.address_of(place),
             Expression::Struct { fields } => self.struct_make(shape, fields),

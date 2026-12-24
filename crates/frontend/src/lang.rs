@@ -912,6 +912,8 @@ pub enum Primitive {
     Trap,
     /// `file.embed(path)`, R-105, the one that `std/file` declares.
     Embed,
+    /// `gpu.spirv(entry)`, R-093, the one that `std/gpu` declares.
+    Spirv,
     /// A type whose values exist at compile time alone, `meta.Code` and its like.
     Handle,
 }
@@ -942,11 +944,13 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
 ];
 
 impl Primitive {
-    /// The primitive `@intrinsic("meta.<name>")` or `@intrinsic("file.embed")` names, `None` for another name or
-    /// one a later phase brings.
+    /// The primitive `@intrinsic("meta.<name>")`, `@intrinsic("file.embed")` or `@intrinsic("gpu.spirv")` names,
+    /// `None` for another name or one a later phase brings.
     pub fn parse(name: &str) -> Option<Self> {
-        if name == "file.embed" {
-            return Some(Self::Embed);
+        match name {
+            "file.embed" => return Some(Self::Embed),
+            "gpu.spirv" => return Some(Self::Spirv),
+            _ => {}
         }
         let name = name.strip_prefix("meta.")?;
         PRIMITIVES.iter().find(|(known, _)| *known == name).map(|(_, primitive)| *primitive)

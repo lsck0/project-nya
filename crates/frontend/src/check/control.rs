@@ -790,6 +790,7 @@ impl CheckedBody {
                     | Expression::Boolean(_)
                     | Expression::Text { .. }
                     | Expression::EnumValues { .. }
+                    | Expression::Bytes { .. }
                     | Expression::Function(_)
                     | Expression::Dangling
                     | Expression::Zero

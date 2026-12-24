@@ -487,7 +487,7 @@ fn what_no_shader_may_do_is_refused() {
         let zero = builder.integer(Class::S32, 0);
         builder.call_c(exit, Type::VOID, &[zero]);
     });
-    has(&imported, "R-091");
+    has(&imported, "no function value");
 
     let written = Binding::Storage { slot: 0, element: U32, is_written: true };
     let fragment = Draft::new().parameter("cells", Type::layout(0), written).finish(

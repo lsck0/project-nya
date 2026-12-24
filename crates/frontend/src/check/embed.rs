@@ -1,11 +1,11 @@
 //! `file.embed(path)`, R-105: a file's bytes as a compile time `Slice(*u8)`. The loader has read the file, whose
-//! content is an input of the body checked here. The bytes become the body's text, as a string literal's do, so the
-//! interpreter and generated code read them as they read any other.
+//! content is an input of the body checked here. The bytes lie beside the body's text, `Expression::Bytes`, as those of
+//! `gpu.spirv` do, `shaders.rs`.
 
 use std::path::Path;
 
 use super::signatures::string_value;
-use super::{BodyChecker, Type};
+use super::{BodyChecker, Expression, Type};
 use crate::database::{self as queries, Declaration, EmbedContent};
 use crate::diagnostic::Code;
 use crate::lang::Scalar;
@@ -20,8 +20,6 @@ impl BodyChecker<'_> {
         }
         // An invalid string has its own error.
         let Some(path) = string_value(&self.view, path_node) else { return self.string_check(path_node, None) };
-        let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
-        let Some(slice) = self.byte_slice(byte_pointer, path_node) else { return self.error_expression() };
         if Path::new(&path).is_absolute() {
             let message = format!("`{path}` is absolute, and a file is embedded by its path from this file");
             return self.embed_refuse(Code::ImportUnresolved, message, path_node);
@@ -33,18 +31,7 @@ impl BodyChecker<'_> {
             harness::not_supported("P5");
         };
         match embedded.content(self.db) {
-            EmbedContent::Bytes(bytes) => {
-                if !text_has_room(self.body.text.len(), bytes.len()) {
-                    let message = format!(
-                        "`{path}` holds {} bytes, and with it this body's text passes the 4 GiB that a body may hold",
-                        bytes.len()
-                    );
-                    return self.embed_refuse(Code::TypeTooLarge, message, path_node);
-                }
-                let start = self.text_into(bytes, path_node, Some(byte_pointer));
-                let count = self.literal_push(bytes.len() as u128, Type::scalar(Scalar::U64));
-                self.struct_push(vec![0, start, 1, count], slice)
-            }
+            EmbedContent::Bytes(bytes) => self.constant_bytes_push(bytes, &path, path_node),
             EmbedContent::Outside(reached) => {
                 let reached = reached.display();
                 let message = format!("`{path}` is `{reached}`, which this file's repository does not own");
@@ -55,6 +42,25 @@ impl BodyChecker<'_> {
                 self.embed_refuse(Code::ReadFailed, message, path_node)
             }
         }
+    }
+
+    /// The `Slice(*u8)` over the bytes that `source`, named at `node`, stands for at compile time.
+    pub(super) fn constant_bytes_push(&mut self, bytes: &[u8], source: &str, node: NodeIndex) -> u32 {
+        let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
+        let Some(slice) = self.byte_slice(byte_pointer, node) else { return self.error_expression() };
+        if !text_has_room(self.body.text.len(), bytes.len()) {
+            let message = format!(
+                "`{source}` holds {} bytes, and with it this body's text passes the 4 GiB that a body may hold",
+                bytes.len()
+            );
+            return self.embed_refuse(Code::TypeTooLarge, message, node);
+        }
+        let start = self.body.text.len() as u32;
+        self.body.text.extend_from_slice(bytes);
+        let end = self.body.text.len() as u32;
+        let start = self.push(Expression::Bytes { start, end }, byte_pointer);
+        let count = self.literal_push(bytes.len() as u128, Type::scalar(Scalar::U64));
+        self.struct_push(vec![0, start, 1, count], slice)
     }
 
     /// The declaration whose file holds the call: the template whose quote wrote it, R-271, the struct whose field's

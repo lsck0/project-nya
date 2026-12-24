@@ -25,7 +25,7 @@ fn float_bits(class: Class, value: f64) -> u128 {
 }
 
 /// A half's own arithmetic needs a feature SDL enables on no device.
-const HALF_RULE: &str = "a shader reads an `f16` and computes in `f32`: widen it first, R-091";
+const HALF_RULE: &str = "a shader reads an `f16` and computes in `f32`: widen it first";
 
 /// The value of each lane when `value` is a constant, or the bits of one as another integer.
 fn constant_lanes(function: &IrFunction, value: Value) -> Option<Vec<i128>> {

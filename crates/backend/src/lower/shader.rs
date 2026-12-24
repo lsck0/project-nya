@@ -1,32 +1,38 @@
 //! A `@shader` entry written in nya to the `codegen_spirv::Shader` the SPIR-V backend takes, R-090, `shader_lower`:
 //!
-//! 1. `Database::shader_input` gives the entry and every function it calls, checked, with the marks read.
-//! 2. `function_lower_with_regions` lowers each to nya IR, wrapping as R-095 says, and notes its regions.
-//! 3. `check_sites_place` names the file, line and column of each check, R-121.
-//! 4. `parameters_of`, `stage_mark` and `struct_names` restate the marks and names in the backend's terms.
+//! 1. `function_lower_with_regions` lowers the entry and every function it calls to nya IR, wrapping as R-095 says, and
+//!    notes its regions.
+//! 2. `functions_sites_place` names the file, line and column of each check, R-121, in a build that names lines.
+//! 3. `parameters_of`, `stage_mark` and `struct_names` restate the marks and names in the backend's terms.
+//!
+//! `spirv_compile` goes on from there to the bytes of `gpu.spirv`, R-093, for the front end's `ShaderCompiler`.
 
-use std::path::Path;
 use std::sync::Arc;
 
-use frontend::check::{ParameterRole, SampledTexture, ShaderFunction, ShaderInput, ShaderMark, ShaderStage};
-use frontend::database::Declaration;
-use frontend::diagnostic::LineIndex;
+use frontend::check::{
+    ParameterRole, SampledTexture, ShaderFunction, ShaderInput, ShaderMark, ShaderPlaces, ShaderRefusal, ShaderStage,
+};
 use frontend::lang::Scalar;
-use frontend::loader::Loaded;
 
 use super::{Arithmetic, SymbolTable, class_of, function_lower_with_regions, functions_sites_place, ir_type};
-use crate::codegen_spirv::{Binding, Mark, Parameter, Shader, Stage, StructName, Texture};
+use crate::codegen_spirv::{
+    Binding, Form, Mark, Parameter, Shader, ShaderError, Stage, StructName, Texture, shader_generate,
+};
 use crate::ir::{Module, Type};
 
-/// The shader of an entry that checked, `None` for any other declaration. A check names its file as `path_shown` writes
-/// it, and the module names its lines when it `has_lines`, R-094.
-pub fn shader_lower(
-    loaded: &Loaded,
-    entry: Declaration,
-    path_shown: impl Fn(&Path) -> String,
-    has_lines: bool,
-) -> Option<Shader> {
-    let input = loaded.database.shader_input(entry)?;
+/// The SPIR-V of an entry that checked, in the bytes SDL takes, or the rule that it breaks.
+pub fn spirv_compile(input: ShaderInput, places: Option<&ShaderPlaces>) -> Result<Vec<u8>, ShaderRefusal> {
+    let shader = shader_lower(input, places);
+    match shader_generate(&shader, Form::Combined) {
+        Ok(code) => Ok(code.bytes()),
+        Err(ShaderError::Refused { path, rule, .. }) => Err(ShaderRefusal { path, rule }),
+        // The IR is the compiler's own, so the crash funnel reports it.
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// The shader of an entry that checked. Its module names the lines of its checks where `places` are given, R-094.
+pub fn shader_lower(input: ShaderInput, places: Option<&ShaderPlaces>) -> Shader {
     let _span = harness::probe!("lower.shader", input.functions.len() as u64);
     let mut table = SymbolTable::default();
     let mut functions = Vec::with_capacity(input.functions.len());
@@ -37,8 +43,13 @@ pub fn shader_lower(
         regions.push(lowered.regions);
     }
     let mut module = Module { name: input.name.clone(), symbols: table.symbols, functions, entry: None };
-    check_sites_place(loaded, &input.functions, &mut module, path_shown);
-    Some(Shader {
+    if let Some(places) = places {
+        functions_sites_place(&mut module, |function, offset| {
+            let place = places.place(function, offset);
+            (place.path, place.line, place.column)
+        });
+    }
+    Shader {
         module: Arc::new(module),
         entry: 0,
         stage: stage_of(input.stage),
@@ -49,28 +60,9 @@ pub fn shader_lower(
         builtins: Vec::new(),
         regions,
         is_wide: false,
-        has_lines,
+        has_lines: places.is_some(),
         name: input.name,
-    })
-}
-
-/// Gives each check of the shader's functions the place in its file that it stands for, R-121.
-fn check_sites_place(
-    loaded: &Loaded,
-    functions: &[ShaderFunction],
-    module: &mut Module,
-    path_shown: impl Fn(&Path) -> String,
-) {
-    let database = &loaded.database;
-    functions_sites_place(module, |function, offset| {
-        let declaration = functions[function].instance.declaration(database);
-        let file = declaration.file(database);
-        let Some(start) = database.declaration_start(declaration) else {
-            panic!("a lowered declaration stands in its file")
-        };
-        let position = LineIndex::new(database.text(file).bytes()).position(start + offset);
-        (path_shown(database.path(file)), position.line, position.column)
-    });
+    }
 }
 
 fn stage_of(stage: ShaderStage) -> Stage {

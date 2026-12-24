@@ -122,6 +122,7 @@ impl Script {
         let settings = Settings {
             library_checkout: PathBuf::from(SESSION_LIBRARY_PATH),
             libraries: BTreeSet::new(),
+            shader_compiler: None,
             context: CrashContext {
                 compiler_version: String::new(),
                 command: vec!["lsp".to_owned()],

@@ -2,6 +2,7 @@
 //! conversions and traps" of P1a is this file's.
 
 use frontend::check::Shape;
+use frontend::constant::bytes_align;
 use frontend::lang::{Intrinsic, Operation, Scalar};
 
 use super::{Arithmetic, Lowerer, class_of};
@@ -132,6 +133,14 @@ impl Lowerer<'_, '_> {
         };
         constant[count_offset..count_offset + 8].copy_from_slice(&count.to_le_bytes());
         self.builder.constant(self.layouts[index as usize], &constant, &[(start_offset, symbol)])
+    }
+
+    /// The address of a file's or a shader's bytes, a block of read-only data.
+    pub(super) fn bytes_address(&mut self, start: u32, end: u32) -> Value {
+        let bytes = &self.input.body.text[start as usize..end as usize];
+        let record = self.table.symbols.data_record(bytes_align(bytes.len()), bytes, &[]);
+        let symbol = self.table.add(SymbolKind::Data, &record);
+        self.builder.address(symbol)
     }
 }
 

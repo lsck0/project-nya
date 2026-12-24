@@ -24,7 +24,9 @@ use harness::log::Level;
 use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replace};
 
 use crate::commands::Invocation;
-use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
+use crate::{
+    EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report, shader_compiler,
+};
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
 /// edits halve each round, and one fix reveals the next a few times, not without end.
@@ -208,6 +210,7 @@ impl Round {
     fn program_check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Self {
         let mut loaded = loader::load(platform, executor, layout.clone(), root);
         loaded.database.libraries_install(libraries_shipped(platform, codegen_llvm::Target::host()));
+        loaded.database.shader_compiler_install(shader_compiler(None));
         let mut awaited = None;
         let mut diagnostics = Vec::new();
         for &file in loaded.database.files() {

@@ -447,6 +447,7 @@ impl ContentsFinder<'_> {
             | Expression::Boolean(_)
             | Expression::Text { .. }
             | Expression::EnumValues { .. }
+            | Expression::Bytes { .. }
             | Expression::Function(_)
             | Expression::Dangling
             | Expression::Zero
@@ -1294,6 +1295,11 @@ impl Compiler<'_> {
             Expression::Text { start, end } => self.text(start, end, shape, destination),
             Expression::Recast(value) => self.evaluate(value, destination),
             Expression::EnumValues { backing, values } => self.enum_values(backing, values, shape, destination),
+            Expression::Bytes { start, end } => {
+                let register = self.register_for(destination);
+                self.bytes(register, &self.body.text[start as usize..end as usize]);
+                self.deliver(shape, register, destination);
+            }
             Expression::Read(place) => {
                 let location = self.place(place, false);
                 self.load(shape, location, destination);

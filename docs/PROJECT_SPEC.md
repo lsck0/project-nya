@@ -184,7 +184,8 @@ crates/
     check/embed.rs          `file.embed`: the bytes the loader read as a slice, and what is refused, R-105
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
     check/vectors.rs        vectors and matrices: their literals, lanes, swizzles and operators, R-045
-    check/shaders.rs        `@shader` entries, the `@gpu` marks and what the code an entry reaches may hold, R-091
+    check/shaders.rs        `@shader` entries, the `@gpu` marks and what the code an entry reaches may hold, R-091;
+                            `gpu.spirv`, R-093
     check/generics.rs       compile time parameters and the instances of generics
     check/clauses.rs        `requires` clauses: what the entries ask, and those evaluated for each instance, R-082
     check/shapes.rs         shapes: whether a type has the fields, functions and constants one asks for, R-223
@@ -9797,6 +9798,16 @@ Requirement ids point to where the rule lives now.
   what no program names. Left for a change of its own: a file loaded only once a name of it is reached, which the entry
   of 2026-12-25 on what a program loads decides. Until then each file costs its first line, since a directory's scope is
   made of its files' stated names, R-021, and the bytes of its outline. COMPILER_SPEC, Salsa.
+- 2026-12-24, how `gpu.spirv` gives its bytes, decided by the agent under the principles of R-093, R-017 and R-140. The
+  check of the body that calls it asks `shader_code(entry)`, which runs the back end's `spirv_compile`, installed by the
+  driver as `FunctionHash` is, so an edit of the entry or of what it calls changes the constant through the queries. The
+  bytes start at a multiple of four, since Vulkan reads them as words. In every mode but `release` the module names its
+  files by their paths from the project, or from `lib/` for the toolchain's, not as the command line wrote them: the
+  constant is then the same wherever the build ran. `nya check` and `nya lsp` compile as `debug` does. A rule that the
+  back end alone holds is one error at the call, the entry a secondary span and the calls to the function that breaks it
+  a note. An entry that needs its own module has none, R-198. The bytes of `file.embed` and `gpu.spirv` are a row of
+  their own, `Expression::Bytes`, lowered to a block of data in a constant and in a function alike, since a string
+  literal's text is UTF-8, R-106. Rejected: the bytes made by the lowering, since a constant's count may be a type's.
 - 2026-12-25, the compiler's memory and threads, twelve answers for the refactor of R-378, decided by the designer over
   the design the agent wrote and the eleven recommendations in it: "Yes, I approve all of that. No, go land the branches
   and start with that." COMPILER_SPEC holds the design: The memory system, What the queries keep, Parallelism, One

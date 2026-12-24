@@ -18,7 +18,10 @@ use harness::sim::Platform;
 use serde_json::Map;
 
 use crate::commands::Invocation;
-use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
+use crate::{
+    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report,
+    shader_compiler,
+};
 
 /// How a query is asked and answered; `Err` names what an argument that means nothing named.
 #[derive(Clone, Copy)]
@@ -197,6 +200,7 @@ fn program_load(platform: &Platform, executor: &dyn Executor, project: PathBuf, 
     let layout = Layout { library: library(platform), project };
     let mut loaded = loader::load_roots(platform, executor, layout, roots);
     loaded.database.libraries_install(libraries_shipped(platform, codegen_llvm::Target::host()));
+    loaded.database.shader_compiler_install(shader_compiler(None));
     loaded
 }
 

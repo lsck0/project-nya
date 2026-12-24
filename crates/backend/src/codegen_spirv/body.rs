@@ -563,7 +563,7 @@ impl<'shader> Emitter<'shader> {
                 if stride % 16 != 0 {
                     return Err(format!(
                         "`{name}` holds an array or matrix whose elements stand {stride} bytes apart, and a uniform's \
-                         stand a multiple of 16 apart: make them `f32x4[n]`, `u32x4[n]` or `s32x4[n]`, R-092"
+                         stand a multiple of 16 apart: make them `f32x4[n]`, `u32x4[n]` or `s32x4[n]`"
                     ));
                 }
                 self.uniform_check(*element, name)
@@ -573,7 +573,7 @@ impl<'shader> Emitter<'shader> {
                     if !matches!(self.words.shapes[*field as usize], Shape::Lanes(..)) && offset % 16 != 0 {
                         return Err(format!(
                             "`{name}` holds an aggregate at byte {offset}, and a uniform's stand at a multiple of 16: \
-                             mark its struct `@gpu.layout(.std140)`, R-092"
+                             mark its struct `@gpu.layout(.std140)`"
                         ));
                     }
                     self.uniform_check(*field, name)?;
@@ -634,7 +634,7 @@ impl<'shader> Emitter<'shader> {
             let type_id = self.words.lanes_type(class, lanes)?;
             let is_position = mark == Mark::Position;
             if is_position && (class, lanes) != (Class::F32, 4) {
-                return Err(format!("`{name}` is a position and no `f32x4`, R-092"));
+                return Err(format!("`{name}` is a position and no `f32x4`"));
             }
             let variable = match (mark, stage, is_output) {
                 (Mark::Position, Stage::Vertex, true) => {
@@ -662,7 +662,7 @@ impl<'shader> Emitter<'shader> {
                     self.interface.push(variable);
                     variable
                 }
-                _ => return Err(format!("`{name}` has no place in this stage, R-092")),
+                _ => return Err(format!("`{name}` has no place in this stage")),
             };
             variables.push(StageVariable { variable, type_id });
         }
@@ -683,7 +683,7 @@ impl<'shader> Emitter<'shader> {
         }
         if !function.result.is_void() {
             if shader.stage == Stage::Compute {
-                return Err("a compute entry gives no result, R-090".to_owned());
+                return Err("a compute entry gives no result".to_owned());
             }
             let shape = self.shape_here(function.result)?;
             self.outputs = self.stage_variables(shape, &shader.result, "out", StorageClass::Output)?;
@@ -711,10 +711,7 @@ impl<'shader> Emitter<'shader> {
                 }
                 Binding::Invocation => {
                     if shader.stage != Stage::Compute || value_type != Type::vector(Class::U32, 3) {
-                        return Err(format!(
-                            "`{}` is no invocation id: a `u32x3` of a compute entry, R-090",
-                            parameter.name
-                        ));
+                        return Err(format!("`{}` is no invocation id: a `u32x3` of a compute entry", parameter.name));
                     }
                     let variable = self.invocation_variable()?;
                     let type_id = self.words.lanes_type(Class::U32, 3)?;
@@ -1289,7 +1286,7 @@ impl<'shader> Emitter<'shader> {
     /// The id of a value at this point: its own inside the region that computed it, elsewhere a load of its carrier.
     pub fn value(&mut self, value: Value) -> Rule<u32> {
         if self.body.narrowed.contains(&value) {
-            return Err("a 64-bit integer in a shader needs `requires gpu.int64` at its entry, R-091".to_owned());
+            return Err("a 64-bit integer in a shader needs `requires gpu.int64` at its entry".to_owned());
         }
         self.value_any(value)
     }
@@ -1297,7 +1294,7 @@ impl<'shader> Emitter<'shader> {
     fn value_any(&mut self, value: Value) -> Rule<u32> {
         let Some(definition) = self.body.definitions.get(&value).copied() else {
             let rule = if self.body.places.contains_key(&value) {
-                "a shader has no pointer but to a bound resource, R-091"
+                "a shader has no pointer but to a bound resource"
             } else {
                 "a value is read where nothing computed it"
             };
@@ -1346,7 +1343,7 @@ impl<'shader> Emitter<'shader> {
 
     fn place(&self, value: Value) -> Rule<Place> {
         let place = self.body.places.get(&value).cloned();
-        let place = place.ok_or("a shader has no pointer but to a bound resource, R-091")?;
+        let place = place.ok_or("a shader has no pointer but to a bound resource")?;
         Ok(place)
     }
 
@@ -1364,7 +1361,7 @@ impl<'shader> Emitter<'shader> {
     fn slot_bind(&mut self, slot: u32, place: Place) -> Rule<()> {
         let held = &mut self.body.slots[slot as usize];
         if held.as_ref().is_some_and(|held| *held != place) {
-            return Err("a name stands for two resources, and a shader picks none at run time, R-091".to_owned());
+            return Err("a name stands for two resources, and a shader picks none at run time".to_owned());
         }
         *held = Some(place);
         Ok(())
@@ -1417,7 +1414,7 @@ impl<'shader> Emitter<'shader> {
         if let Some(resource) = memory.resource
             && !matches!(self.resources[resource as usize].kind, ResourceKind::List { is_written: true, .. })
         {
-            return Err(format!("`{}` is bound to be read, R-092", self.resources[resource as usize].name));
+            return Err(format!("`{}` is bound to be read", self.resources[resource as usize].name));
         }
         if memory.resource.is_none() || self.is_lanes(memory.shape) {
             let pointer = self.pointer(memory)?;
@@ -1592,7 +1589,7 @@ impl<'shader> Emitter<'shader> {
             Opcode::Store => {
                 if instruction.type_word == Type::class(Class::Pointer) {
                     let Place::Slot(slot) = self.place(Value(first))? else {
-                        return Err("a shader stores no pointer, R-091".to_owned());
+                        return Err("a shader stores no pointer".to_owned());
                     };
                     let held = self.place(Value(second))?;
                     let held = self.place_held(held)?;
@@ -1623,8 +1620,8 @@ impl<'shader> Emitter<'shader> {
                 self.body.indexed = None;
             }
             Opcode::Call => self.call_write(value, instruction)?,
-            Opcode::CallValue => return Err("a shader calls no function through a value, R-091".to_owned()),
-            Opcode::CallC => return Err("a shader calls no `@c_import`, R-091".to_owned()),
+            Opcode::CallValue => return Err("a shader calls no function through a value".to_owned()),
+            Opcode::CallC => return Err("a shader calls no `@c_import`".to_owned()),
             Opcode::TailCall | Opcode::Asm | Opcode::Yield | Opcode::Fence => {
                 return Err(format!("a shader has no `{}`", instruction.opcode));
             }
@@ -1642,16 +1639,14 @@ impl<'shader> Emitter<'shader> {
         let function = self.body.function;
         let constant = function.constant(instruction.operands[0]).ok_or("a constant lies outside `extra`")?;
         if !constant.relocations.is_empty() {
-            return Err(
-                "a shader reads no text, no function value and no constant in read-only data yet, R-091".to_owned()
-            );
+            return Err("a shader reads no text, no function value and no constant in read-only data yet".to_owned());
         }
         let bytes: Vec<u8> = constant.bytes().collect();
         let shape = self.shape_here(instruction.type_word)?;
         if instruction.type_word == Type::class(Class::U64) && !self.words.is_wide {
             let number = bytes.iter().rev().fold(0u64, |bits, byte| bits << 8 | u64::from(*byte));
-            let number = u32::try_from(number)
-                .map_err(|_| "a constant over 32 bits needs `requires gpu.int64` at the entry, R-091")?;
+            let number =
+                u32::try_from(number).map_err(|_| "a constant over 32 bits needs `requires gpu.int64` at the entry")?;
             let result = self.words.unsigned(number);
             self.define_narrowed(value, result)?;
         } else if instruction.type_word.as_layout().is_some() {
@@ -1788,8 +1783,8 @@ impl<'shader> Emitter<'shader> {
         let name = symbols.symbol_bytes(entry);
         let count = self.shader.module.functions.len() as u32;
         let callee = (0..count).find(|index| self.shader.module.function_name(*index) == name);
-        let callee = callee
-            .ok_or_else(|| format!("`{}` has no body a shader could hold, R-091", String::from_utf8_lossy(name)))?;
+        let callee =
+            callee.ok_or_else(|| format!("`{}` has no body a shader could hold", String::from_utf8_lossy(name)))?;
         let mut shapes = Vec::with_capacity(arguments.len());
         let mut passed = Vec::with_capacity(arguments.len());
         for argument in arguments {
@@ -1820,7 +1815,7 @@ impl<'shader> Emitter<'shader> {
                         Argument::Memory { resource, steps, shape: memory.shape }
                     }
                     _ if self.takes_address(callee, shapes.len(), is_address) => {
-                        return Err("a pointer to a local is passed, and a shader has none, R-091".to_owned());
+                        return Err("a pointer to a local is passed, and a shader has none".to_owned());
                     }
                     _ => {
                         passed.push(self.memory_load(&memory)?);
@@ -1828,7 +1823,7 @@ impl<'shader> Emitter<'shader> {
                     }
                 },
                 Place::ListStart(_) | Place::ListCount(_) | Place::Slot(_) => {
-                    return Err("a part of a slice is passed by its address, R-091".to_owned());
+                    return Err("a part of a slice is passed by its address".to_owned());
                 }
             });
         }
@@ -1874,7 +1869,7 @@ impl<'shader> Emitter<'shader> {
     fn function_write(&mut self, index: u32, shapes: Vec<Argument>) -> Rule<Written> {
         if self.path.iter().any(|(function, _)| *function == index) {
             self.path.push((index, None));
-            return Err("a shader calls itself, R-091".to_owned());
+            return Err("a shader calls itself".to_owned());
         }
         let key = (index, shapes);
         if let Some(found) = self.written.get(&key) {
@@ -2189,7 +2184,7 @@ impl<'shader> Emitter<'shader> {
     fn texture_of(&self, value: u32) -> Rule<(u32, Texture, TextureBinding)> {
         let place = self.place(Value(value))?;
         let Place::Texture(resource) = self.place_held(place)? else {
-            return Err("a texture is no parameter of the entry, R-091".to_owned());
+            return Err("a texture is no parameter of the entry".to_owned());
         };
         match self.resources[resource as usize].kind {
             ResourceKind::Texture { texture, binding, .. } => Ok((resource, texture, binding)),
@@ -2240,9 +2235,9 @@ impl<'shader> Emitter<'shader> {
         if is_named == (binding == TextureBinding::Written) {
             let name = &self.resources[resource as usize].name;
             return Err(if is_named {
-                format!("`{name}` is a read-write texture, which has one level: name none, R-092")
+                format!("`{name}` is a read-write texture, which has one level: name none")
             } else {
-                format!("`{name}` is asked for no level, R-092")
+                format!("`{name}` is asked for no level")
             });
         }
         Ok(())
@@ -2258,7 +2253,7 @@ impl<'shader> Emitter<'shader> {
                 let (resource, texture, binding) = self.texture_of(argument(0)?)?;
                 if binding != TextureBinding::Sampled {
                     return Err(format!(
-                        "`{}` is bound without a sampler: `@gpu.sampler(n)`, R-092",
+                        "`{}` is bound without a sampler: `@gpu.sampler(n)`",
                         self.resources[resource as usize].name
                     ));
                 }
@@ -2300,7 +2295,7 @@ impl<'shader> Emitter<'shader> {
                     let kind = self.resources[resource as usize].kind;
                     let ResourceKind::Texture { format: Some(R32Float | R32Uint | R32Int), .. } = kind else {
                         return Err(format!(
-                            "`{}` is read and written: only `.r32_float`, `.r32_uint` and `.r32_int` are both, R-092",
+                            "`{}` is read and written: only `.r32_float`, `.r32_uint` and `.r32_int` are both",
                             self.resources[resource as usize].name
                         ));
                     };
@@ -2314,7 +2309,7 @@ impl<'shader> Emitter<'shader> {
             Builtin::Store => {
                 let (resource, texture, binding) = self.texture_of(argument(0)?)?;
                 if binding != TextureBinding::Written {
-                    return Err(format!("`{}` is bound to be read, R-092", self.resources[resource as usize].name));
+                    return Err(format!("`{}` is bound to be read", self.resources[resource as usize].name));
                 }
                 let at = self.value(Value(argument(1)?))?;
                 let mut written = self.value(Value(argument(2)?))?;

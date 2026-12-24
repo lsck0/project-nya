@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use frontend::completion::{Outside, OutsideScope};
-use frontend::database::{Database, FileHead, ReadStop, ReadToken, SourceFile, SourceText};
+use frontend::database::{Database, FileHead, ReadStop, ReadToken, ShaderCompiler, SourceFile, SourceText};
 use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
@@ -155,6 +155,9 @@ pub struct Settings {
     pub library_checkout: PathBuf,
     /// The C libraries the toolchain ships for the host, R-403, for `Database::libraries_install`.
     pub libraries: BTreeSet<String>,
+    /// What compiles the shaders that `gpu.spirv` names, R-093, for `Database::shader_compiler_install`; a client that
+    /// opens none needs none.
+    pub shader_compiler: Option<ShaderCompiler>,
     /// What a crash report records.
     pub context: CrashContext,
     /// `nya version`'s commit, the server's version in its answer to `initialize`.
@@ -253,6 +256,7 @@ struct Checked {
 struct Shared {
     platform: Platform,
     libraries: BTreeSet<String>,
+    shader_compiler: Option<ShaderCompiler>,
     context: CrashContext,
     /// Every check of a text that makes the compiler panic meets the panic: one report, not one a keystroke.
     crashes: CrashesReported,
@@ -499,6 +503,7 @@ impl LanguageServer {
                 platform: platform.clone(),
                 context: settings.context,
                 libraries: settings.libraries,
+                shader_compiler: settings.shader_compiler,
                 crashes: CrashesReported::default(),
                 connection,
                 checked: Mutex::default(),
@@ -1529,10 +1534,13 @@ impl Program {
     }
 }
 
-/// The program of `roots` before its first load, which knows the C libraries the toolchain ships.
+/// The program of `roots` before its first load, which knows the C libraries the toolchain ships and compiles shaders.
 fn loaded_empty(shared: &Shared, layout: Layout, executor: &dyn Executor, roots: &[PathBuf]) -> Loaded {
     let mut loaded = Loaded::new(layout, executor.thread_count(), roots);
     loaded.database.libraries_install(shared.libraries.clone());
+    if let Some(compiler) = shared.shader_compiler {
+        loaded.database.shader_compiler_install(compiler);
+    }
     loaded
 }
 
@@ -2065,6 +2073,7 @@ mod tests {
         Settings {
             library_checkout: PathBuf::from("/toolchain"),
             libraries: BTreeSet::new(),
+            shader_compiler: None,
             context,
             version: "test".to_owned(),
         }

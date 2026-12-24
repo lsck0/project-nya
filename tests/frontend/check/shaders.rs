@@ -400,3 +400,78 @@ fn a_clause_stands_beside_a_marked_member() {
         assert_eq!((code, diagnostics.as_slice()), (0, [].as_slice()), "{program}");
     }
 }
+
+const ENTRY: &str = "@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
+    return if vertex > 2 { .{ 0, 0, 0, 1 } } else { .{ 1, 0, 0, 1 } };
+};
+";
+
+/// R-093: the module is a `Slice(*u8)` whose count other constants take.
+#[test]
+fn the_spirv_of_an_entry_is_a_constant_slice_of_bytes() {
+    let platform = platform_with_std(Seed(0));
+    for program in [
+        "const MODULE := gpu.spirv(entry);",
+        "const MODULE: Slice(*u8) = gpu.spirv((entry));",
+        "const MODULE := gpu.spirv(entry);\nconst WORDS: u64 = MODULE.count / 4;\nconst taken := fn(held: *u32[WORDS]) {};",
+        "const module_of := fn() -> Slice(*u8) {\n    return gpu.spirv(entry);\n};",
+    ] {
+        let program = format!("{ENTRY}{program}");
+        assert_eq!(errors_of(&platform, &program), [""; 0], "{program}");
+    }
+}
+
+#[test]
+fn what_has_no_spirv_is_one_error() {
+    let big = "const Big := struct { cells: Camera[300]; };\nconst helper := fn(big: *Big) -> f32 {\n    \
+               return 1;\n};\n@shader(.vertex)\nconst other := fn(@gpu.uniform(0) big: *Big) -> \
+               @gpu.position f32x4 {\n    return .{ helper(big), 0, 0, 1 };\n};\nconst MODULE := gpu.spirv(other);";
+    let cases = [
+        ("const MODULE: Slice(*u32) = gpu.spirv(entry);", "N0"),
+        ("const helper := fn() {};\nconst MODULE := gpu.spirv(helper);", "`helper` has no `@shader` mark"),
+        ("const MODULE := gpu.spirv(3);", "this is no function"),
+        ("const MODULE := gpu.spirv(entri);", "entri"),
+        ("const MODULE := gpu.spirv();", "takes 1 arguments"),
+        (big, "SDL binds a uniform of at most 4096"),
+    ];
+    let platform = platform_with_std(Seed(0));
+    for (program, error) in cases {
+        let errors = errors_of(&platform, &format!("{ENTRY}{program}"));
+        assert_eq!(errors.len(), 1, "{program}: {errors:#?}");
+        assert!(errors[0].contains(error), "{program}: {errors:#?}");
+    }
+}
+
+/// An entry with an error is told of it, and the constant of its SPIR-V says nothing more.
+#[test]
+fn an_entry_in_error_is_reported_where_it_stands_alone() {
+    let platform = platform_with_std(Seed(0));
+    for program in [
+        "@shader(.vertex)\nconst other := fn() -> @gpu.position f32x4 {\n    return missing;\n};\n",
+        "@shader(.vertex)\nconst other := fn() -> f32x4 {\n    return .{ 0, 0, 0, 1 };\n};\n",
+        "@shader(.vertex)\nconst other := fn() -> @gpu.position f32x4 {\n    return other();\n};\n",
+    ] {
+        let errors = errors_of(&platform, &format!("{program}const MODULE := gpu.spirv(other);"));
+        assert_eq!(errors.len(), 1, "{program}: {errors:#?}");
+    }
+}
+
+/// R-198: an entry whose code needs the module it is compiled to has none, in whatever order the two are asked for.
+#[test]
+fn an_entry_that_needs_its_own_spirv_is_an_error() {
+    let platform = platform_with_std(Seed(0));
+    let entry =
+        |body: &str| format!("@shader(.vertex)\nconst other := fn() -> @gpu.position f32x4 {{\n    {body}\n}};\n");
+    let constants = "const MODULE := gpu.spirv(other);\n";
+    for body in [
+        "let held := MODULE.count;\n    return .{ 0, 0, 0, 1 };",
+        "let held := gpu.spirv(other);\n    return .{ 0, 0, 0, 1 };",
+    ] {
+        for program in [format!("{}{constants}", entry(body)), format!("{constants}{}", entry(body))] {
+            let errors = errors_of(&platform, &program);
+            assert!(!errors.is_empty(), "{program}");
+            assert!(errors.iter().any(|error| error.contains("needs itself")), "{program}: {errors:#?}");
+        }
+    }
+}

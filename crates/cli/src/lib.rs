@@ -21,7 +21,9 @@ use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_O
 use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
 
-use frontend::database::{self, Database, DeclarationKind, Instance, SourceFile, SourceText, supported};
+use frontend::database::{
+    self, Database, DeclarationKind, Instance, ShaderCompiler, SourceFile, SourceText, supported,
+};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Position, Severity, SourceView, Span, diagnostic_render, span_json,
 };
@@ -277,6 +279,7 @@ fn language_server_serve(
     let settings = Settings {
         library_checkout: library_checkout(),
         libraries: libraries_shipped(platform, codegen_llvm::Target::host()),
+        shader_compiler: Some(shader_compiler(None)),
         context,
         version: build_metadata.commit.to_owned(),
     };
@@ -477,6 +480,11 @@ fn library_checkout() -> PathBuf {
 fn archives_directory(platform: &Platform) -> PathBuf {
     let checkout = checkout_directory("target/archives");
     loader::toolchain_directory(platform, link::ARCHIVES_VARIABLE, link::ARCHIVES_DIRECTORY, None, &checkout)
+}
+
+/// What compiles the program's shaders in a build of `mode`, `None` for the default one.
+fn shader_compiler(mode: Option<&str>) -> ShaderCompiler {
+    ShaderCompiler { compile: lower::spirv_compile, has_lines: mode != Some("release") }
 }
 
 /// The C libraries the toolchain ships for `target`, R-403, none for a host R-012 has no row for.
@@ -742,6 +750,7 @@ fn check(
     let layout = Layout { library: library(platform), project };
     let mut loaded = loader::load(platform, executor, layout, root);
     loaded.database.code_hasher_install(lower::function_hash);
+    loaded.database.shader_compiler_install(shader_compiler(invocation.text("mode")));
     let row = invocation.text("target").map_or(codegen_llvm::Target::host(), codegen_llvm::Target::find);
     loaded.database.libraries_install(libraries_shipped(platform, row));
     match invocation.text("compiler_dump") {

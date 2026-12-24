@@ -681,10 +681,14 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
 - Shaders, R-090 to R-096, P10, in the order they need each other: `requires is_texel(Texel)`, a clause that calls a
   function over types; a generic `@intrinsic`, one `Builtin` of `codegen_spirv.rs` each; `meta.in_shader()`, whose body
   is checked twice; the image's fragment entry; a `u32` index and an array of `b1`; a matrix column by a variable; a
-  `switch` past 200 arms; a constant of a vector, struct or array; a bench for `shader_diagnostics` and `lower.shader`,
-  R-378; compute entries; `gpu.shader_info`, `gpu.pipeline` and `gpu.wgsl`; R-091's registry callback; atomics,
-  barriers, `@gpu.local_invocation` and `@gpu.shared`. `tests/shaders.rs`, R-406, draws the shaders of `examples/`. No
-  device has run `gpu.trap_read`, a shader's arithmetic against Vulkan's bounds, or `math.log1p`.
+  `switch` past 200 arms; a constant of a vector, struct or array; a bench for `shader_diagnostics`, `shader_code` and
+  `lower.shader`, R-378, without which `tests/checklist.rs` refuses those probes in a stage's row; `math.sin` and its
+  kin, whose clauses name `Float` and `Vector`, which the prelude does not declare yet; a `$entry: meta.Function`
+  parameter passed on, P5; compute entries; `gpu.shader_info`, `gpu.pipeline` and `gpu.wgsl`; R-091's registry callback;
+  atomics, barriers, `@gpu.local_invocation` and `@gpu.shared`. `tests/shaders.rs`, R-406, draws the shaders of
+  `examples/`. A uniform over 4,096 bytes, R-406, which `codegen_spirv.rs` alone refuses, is an error at the call of
+  `gpu.spirv` and not at the parameter. No device has run `gpu.trap_read`, a shader's arithmetic against Vulkan's
+  bounds, or `math.log1p`.
 - Recommended, open until this work starts, and then stated in the specs with an entry: the names of `std/gpu` stay,
   `gpu.Texture3D`, `gpu.TrapSite` and `gpu.DISCARDED` among them; a second module, `gpu.spirv_traps(entry)`, counts
   dropped pixels, R-091; a `*T` to a local is allowed in a shader and `*mut T` is not; a binding says `is_loaded`,

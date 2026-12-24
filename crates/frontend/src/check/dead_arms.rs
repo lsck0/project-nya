@@ -236,6 +236,7 @@ fn expression_follow(body: &CheckedBody, expression: Expression, waiting: &mut V
         | Expression::Boolean(_)
         | Expression::Text { start: _, end: _ }
         | Expression::EnumValues { backing: _, values: _ }
+        | Expression::Bytes { start: _, end: _ }
         | Expression::Function(_)
         | Expression::Dangling
         | Expression::Zero

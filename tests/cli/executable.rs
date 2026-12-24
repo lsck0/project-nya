@@ -1052,3 +1052,92 @@ fn an_absent_pointer_held_by_another_value_stays_the_null_address() {
     let expected = ProgramRun { code: Some(0), stdout: "yes\n".repeat(13), summary_exit_code: Some(0) };
     assert_eq!(run, expected, "every holder keeps `.none` as the null address");
 }
+
+/// Two shaders of a triangle, the module of the first a constant and the second's a value of `main`, which writes both
+/// after it has read the magic number and the count of each at run time.
+const TRIANGLE: &str = "scope main;
+
+const gpu := scope \"std/gpu\";
+const math := scope \"std/math\";
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+@c_import const exit: fn(code: s32);
+
+const Varying := struct {
+    @gpu.position position: f32x4;
+    color: f32x3;
+};
+
+@shader(.vertex)
+const corner := fn(@gpu.vertex_index vertex: u32) -> Varying {
+    if vertex == 0 {
+        return .{ position = .{ 0, 0.5, 0, 1 }, color = .{ 1, 0, 0 } };
+    }
+    if vertex == 1 {
+        return .{ position = .{ 0.5, -0.5, 0, 1 }, color = .{ 0, 1, 0 } };
+    }
+    return .{ position = .{ -0.5, -0.5, 0, 1 }, color = .{ 0, 0, 1 } };
+};
+
+@shader(.fragment)
+const shade := fn(input: Varying) -> @gpu.target(0) f32x4 {
+    return .{ input.color, 1 };
+};
+
+const CORNER_SPIRV := gpu.spirv(corner);
+
+const module_write := fn(module: Slice(*u8)) {
+    let is_spirv := module[0] == 0x03 and module[1] == 0x02 and module[2] == 0x23 and module[3] == 0x07;
+    if not is_spirv or module.count % 4 != 0 {
+        exit(9);
+    }
+    let written := write(1, module.start, module.count);
+};
+
+const main := fn() {
+    module_write(CORNER_SPIRV);
+    module_write(gpu.spirv(shade));
+};
+";
+
+/// The SPIR-V modules that a build of `source` in `mode` writes when it runs.
+fn modules_written(source: &str, mode: &str) -> Vec<Vec<u8>> {
+    let platform = Platform::real();
+    let current = platform.environment.current_directory().expect("the working directory reads");
+    let project = current.join(PROGRAM_DIRECTORY).join(format!("triangle_{mode}"));
+    platform.files.write(&project.join("main.nl"), source.as_bytes()).expect("the program writes");
+    let main = project.join("main.nl").to_string_lossy().into_owned();
+    let run = |program: String, arguments: &[&str]| {
+        let arguments = arguments.iter().map(|argument| (*argument).to_owned()).collect();
+        let command = ProcessCommand { program: program.into(), arguments, directory: None, environment: Vec::new() };
+        let output = platform.processes.run(&crate::process::core_limited(&command)).expect("the program starts");
+        assert_eq!(output.code, Some(0), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    run(nya_path(&platform), &["build", &main, "-mode", mode]);
+    let written = run(project.join("out/bin/main").to_string_lossy().into_owned(), &[]);
+    // No instruction of the two shaders holds the magic number.
+    let starts: Vec<usize> = (0..written.len()).step_by(4).filter(|&at| written[at..].starts_with(&MAGIC)).collect();
+    let ends = starts.iter().skip(1).copied().chain([written.len()]);
+    let modules: Vec<Vec<u8>> = starts.iter().zip(ends).map(|(&start, end)| written[start..end].to_vec()).collect();
+    for (index, module) in modules.iter().enumerate() {
+        let path = project.join(format!("{index}.spv"));
+        platform.files.write(&path, module).expect("the module writes");
+        run("spirv-val".to_owned(), &["--target-env", "vulkan1.0", &path.to_string_lossy()]);
+    }
+    modules
+}
+
+/// The bytes of SPIR-V's magic number, 0x07230203, in the order R-093 gives.
+const MAGIC: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
+
+#[test]
+fn a_program_holds_the_spirv_of_its_shaders() {
+    let debug = modules_written(TRIANGLE, "debug");
+    let release = modules_written(TRIANGLE, "release");
+    assert_eq!((debug.len(), release.len()), (2, 2), "a module for each entry");
+    // The same place, so an old constant would be found.
+    let edited = modules_written(&TRIANGLE.replace("0, 0.5, 0, 1", "0, 0.75, 0, 1"), "release");
+    assert_ne!(edited[0], release[0], "the edited entry gives another module");
+    assert_eq!(edited[1], release[1], "and the other entry the same");
+}

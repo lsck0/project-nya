@@ -393,7 +393,7 @@ impl Slots {
         }
         let is_compute = shader.stage == Stage::Compute;
         if is_compute == shader.workgroup.contains(&0) {
-            return Err("a compute entry states its workgroup size, and no other entry does, R-090".to_owned());
+            return Err("a compute entry states its workgroup size, and no other entry does".to_owned());
         }
         let mut slots: [Vec<(u32, &str)>; 6] = Default::default();
         for parameter in &shader.parameters {
@@ -407,7 +407,7 @@ impl Slots {
                     let size = entry.size_align(*value).map_or(0, |(size, _)| size);
                     if size > UNIFORM_BYTES_MAX {
                         return Err(format!(
-                            "`{}` takes {size} bytes and SDL binds a uniform of at most {UNIFORM_BYTES_MAX}, R-406",
+                            "`{}` takes {size} bytes and SDL binds a uniform of at most {UNIFORM_BYTES_MAX}",
                             parameter.name
                         ));
                     }
@@ -416,7 +416,7 @@ impl Slots {
                 Binding::Input(_) | Binding::Invocation | Binding::VertexIndex | Binding::InstanceIndex => continue,
             };
             if !is_compute && matches!(kind, 3 | 4) {
-                return Err(format!("`{}` is written, which only a compute entry may, R-406", parameter.name));
+                return Err(format!("`{}` is written, which only a compute entry may", parameter.name));
             }
             slots[kind].push((slot, &parameter.name));
         }
@@ -425,10 +425,10 @@ impl Slots {
             for (expected, (slot, name)) in kind.iter().enumerate() {
                 if *slot != expected as u32 {
                     let fault = if (*slot as usize) < expected { "is taken twice" } else { "leaves a gap before it" };
-                    return Err(format!("slot {slot} of `{name}` {fault}, R-092"));
+                    return Err(format!("slot {slot} of `{name}` {fault}"));
                 }
                 if *slot >= most {
-                    return Err(format!("`{name}` is one more than the {most} {kind_name} SDL binds, R-406"));
+                    return Err(format!("`{name}` is one more than the {most} {kind_name} SDL binds"));
                 }
             }
         }
@@ -564,7 +564,7 @@ pub fn pipeline(vertex: &Shader, fragment: &Shader) -> Result<Pipeline, ShaderEr
 
 fn pipeline_join(vertex: &Shader, fragment: &Shader) -> Result<Pipeline, String> {
     if vertex.stage != Stage::Vertex || fragment.stage != Stage::Fragment {
-        return Err("a pipeline joins a vertex entry and a fragment entry, R-093".to_owned());
+        return Err("a pipeline joins a vertex entry and a fragment entry".to_owned());
     }
     let entry = entry_function(vertex)?;
     let given = stage_fields(vertex, entry.result, &vertex.result)?;
@@ -580,7 +580,7 @@ fn pipeline_join(vertex: &Shader, fragment: &Shader) -> Result<Pipeline, String>
             None => "nothing".to_owned(),
         };
         let (given, taken) = (field(&given), field(&taken));
-        return Err(format!("field {index} given is {given} and `{}` takes {taken}, R-093", fragment.name));
+        return Err(format!("field {index} given is {given} and `{}` takes {taken}", fragment.name));
     }
     let (vertex_type, fields) = stage_input(vertex)?;
     let vertex_attributes: Result<Vec<VertexAttribute>, String> = fields
@@ -588,7 +588,7 @@ fn pipeline_join(vertex: &Shader, fragment: &Shader) -> Result<Pipeline, String>
         .enumerate()
         .map(|(location, field)| {
             let format = vertex_format(field.class, field.lanes).ok_or_else(|| {
-                format!("SDL has no vertex format for `{}: {}x{}`, R-093", field.name, field.class.name(), field.lanes)
+                format!("SDL has no vertex format for `{}: {}x{}`", field.name, field.class.name(), field.lanes)
             })?;
             Ok(VertexAttribute { location: location as u32, format, offset: field.offset as u32 })
         })

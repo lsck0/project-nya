@@ -117,7 +117,7 @@ impl BodyChecker<'_> {
     }
 
     /// Records which function a name means, for the editor.
-    fn function_name_seen(&self, node: NodeIndex, function: Declaration) {
+    pub(super) fn function_name_seen(&self, node: NodeIndex, function: Declaration) {
         self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(function));
     }
 

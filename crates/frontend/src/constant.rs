@@ -239,10 +239,14 @@ impl BlockSearch<'_> {
     }
 }
 
-/// The alignment of an allocation whose type is not known: a type's size is a multiple of its alignment, so it is at
-/// most the largest power of two that divides the allocation's size.
+/// The alignment of bytes whose type is not known: a type's size is a multiple of its alignment, so it is at most the
+/// largest power of two that divides their count. The words of a shader, R-093, so start at a multiple of four.
+pub fn bytes_align(byte_count: usize) -> u32 {
+    1 << (byte_count as u64).trailing_zeros().min(ALIGN_LOG_MAX)
+}
+
 fn object_align(object: &Object) -> u32 {
-    let divides = 1 << (object.bytes.len() as u64).trailing_zeros().min(ALIGN_LOG_MAX);
+    let divides = bytes_align(object.bytes.len());
     if object.pointers.is_empty() { divides } else { divides.max(POINTER_BYTES as u32) }
 }
 

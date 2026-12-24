@@ -43,7 +43,7 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | macros, reflection, the message loop | templates, and constants through the interpreter | macros that run code and their host process, `meta` handles, `build.nl`, `BuildOptions`, `call_graph`, `tagged`, git imports, P5 |
 | linking and targets | the system `cc` links for the host | lld inside `nya`, the other targets' links and runners, P8 |
 | `release` | LLVM `-O2` with one module per file | codegen units and ThinLTO, P10 |
-| shaders | the SPIR-V backend over nya IR, called by tests and the fuzz target | shader entries in `nya build`, `gpu.spirv`, `-compiler_dump spirv`, P10 |
+| shaders | the SPIR-V backend over nya IR, and `gpu.spirv` for the vertex and fragment entries the checker takes | compute entries, `gpu.wgsl`, `gpu.shader_info`, `gpu.pipeline`, `-compiler_dump spirv`, P10 |
 | debugging | none beyond the trap's own line | debug info, the stack trace, crash reports, the debug adapter, record and replay, P10 |
 | crates and commands of Dependencies | those in `Cargo.toml` | `notify`, `notify-debouncer-full` and `memmap2`, P4; `gix`, `rustls` and `rustls-platform-verifier`, P5; `object` and `aws-lc-rs`, P8; `bytemuck`, `arbitrary` and `cargo xtask coverage`, with their first use |
 

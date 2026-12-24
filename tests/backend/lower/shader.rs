@@ -5,8 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use backend::codegen_spirv::{Binding, Mark, RegionKind, Shader, Stage};
-use backend::lower::{function_hash, shader_lower};
+use backend::ir::SymbolKind;
+use backend::lower::{function_hash, program_lower, shader_lower, spirv_compile};
+use frontend::database::{Instance, ShaderCompiler, SourceText};
 use frontend::loader::{self, Layout, Library};
+use fuzz::checkout::std_write;
 use fuzz::generate_shader::image_fragment;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Faults, Platform, Seed};
@@ -14,25 +17,16 @@ use harness::sim::{Faults, Platform, Seed};
 use crate::codegen_spirv::body::{picture_assert_drawn, readers_take};
 
 const ROOT_PATH: &str = "/project/main.nl";
-/// The scope whose marks the compiler owns, R-092: a mark needs no declaration of the file.
-const GPU: &str = "scope gpu;\n";
 
 /// A program over the checkout's `std/`.
 fn program_load(source: &str) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let write = |path: &Path, bytes: &[u8]| {
-        platform.files.write(path, bytes).expect("the simulated file system writes");
-    };
-    let std = Path::new("/toolchain/std");
-    for file in ["core.nl", "io.nl", "meta.nl"] {
-        let bytes = Platform::real().files.read(&Path::new("lib/std").join(file)).expect("std reads");
-        write(&std.join(file), &bytes);
-    }
-    write(&std.join("gpu.nl"), GPU.as_bytes());
-    write(Path::new(ROOT_PATH), source.as_bytes());
+    std_write(platform.files.as_ref(), Path::new("/toolchain/std"));
+    platform.files.write(Path::new(ROOT_PATH), source.as_bytes()).expect("the simulated file system writes");
     let layout = Layout { library: Library::of_scopes("/toolchain", &["std"]), project: PathBuf::from("/project") };
     let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
     loaded.database.code_hasher_install(function_hash);
+    loaded.database.shader_compiler_install(ShaderCompiler { compile: spirv_compile, has_lines: false });
     loaded
 }
 
@@ -44,7 +38,9 @@ fn declaration_lower(program: &loader::Loaded, name: &str) -> Option<Shader> {
     let mut declarations = database.declarations(root).into_iter();
     let named = declarations.find(|&declaration| database.declaration_key(declaration).name == name);
     let named = named.unwrap_or_else(|| panic!("the program declares `{name}`"));
-    shader_lower(program, named, |path| path.to_string_lossy().into_owned(), true)
+    let input = database.shader_input(named)?;
+    let places = database.shader_places(&input);
+    Some(shader_lower(input, Some(&places)))
 }
 
 /// The entry `name` of a program that checks.
@@ -311,4 +307,79 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
         let loaded = program_load(&format!("{head}{program}\n"));
         assert!(declaration_lower(&loaded, "entry").is_none(), "{program}");
     }
+}
+
+/// The bytes of the program's constant `MODULE`, a `Slice(*u8)`.
+fn module_constant(program: &loader::Loaded) -> Vec<u8> {
+    let database = &program.database;
+    let file = database.file(Path::new(ROOT_PATH)).expect("the program has its root file");
+    assert_eq!(database.file_check_diagnostics(file), []);
+    let mut declarations = database.declarations(file).into_iter();
+    let module = declarations.find(|&declaration| database.declaration_key(declaration).name == "MODULE");
+    let evaluation = database.constant_value(Instance::of(database, module.expect("the program declares it")));
+    let value = evaluation.outcome.as_ref().expect("the constant has a value");
+    let [pointer] = value.objects()[0].pointers.as_slice() else { panic!("a slice holds one pointer") };
+    value.objects()[pointer.object as usize].bytes.clone()
+}
+
+/// R-093: the constant follows an edit of the entry and of what it calls, in the database that held the old one.
+#[test]
+fn an_edited_entry_changes_the_constant_of_its_spirv() {
+    let written = format!("{}\nconst MODULE := gpu.spirv(entry);\n", helper_program("    return value + 2;\n"));
+    let mut program = program_load(&written);
+    let before = module_constant(&program);
+    let mut edit = |text: String| {
+        program.database.apply_edit(&[PathBuf::from(ROOT_PATH)], vec![SourceText::read(text.into_bytes())]);
+        module_constant(&program)
+    };
+    let helper_edited = edit(written.replace("value + 2", "value * 5"));
+    assert_ne!(helper_edited, before);
+    assert_ne!(edit(written.replace("placed > 3", "placed < 3")), before);
+    assert_eq!(edit(written.replace("const mixed", "// a line above\n\nconst mixed")), before);
+    assert_eq!(edit(written), before);
+}
+
+/// Vulkan reads a module as words, so its bytes stand at a multiple of four, held by a constant or by a function.
+#[test]
+fn a_module_stands_at_a_multiple_of_four() {
+    let source = format!(
+        "{}\nconst MODULE := gpu.spirv(entry);\n\nconst main := fn() {{\n    let held := MODULE;\n    \
+         let own := gpu.spirv(entry);\n}};\n",
+        helper_program("    return value + 2;\n")
+    );
+    let program = program_load(&source);
+    let bytes = module_constant(&program);
+    let modules = program_lower(&program, Path::new(ROOT_PATH), |path| path.to_string_lossy().into_owned());
+    let mut blocks_count = 0;
+    for module in &modules {
+        for index in 0..module.symbols.entries.len() as u32 {
+            let Some(data) = module.symbols.data(backend::ir::SymbolIndex(index)) else { continue };
+            if data.bytes == bytes {
+                assert!(data.align >= 4, "aligned to {}", data.align);
+                blocks_count += 1;
+            }
+        }
+        let is_text = |bytes: &[u8]| bytes.starts_with(&[3, 2, 35, 7]);
+        let mut texts = module.symbols.entries.iter().filter(|symbol| symbol.kind == SymbolKind::Text);
+        assert!(!texts.any(|&symbol| is_text(module.symbols.symbol_bytes(symbol))), "a module is no text");
+    }
+    assert_eq!(blocks_count, 1, "the constant and the function share one block");
+}
+
+/// A build that names lines names a file by its path from the project, R-094, so the bytes hold no directory of the
+/// machine; `release` names none.
+#[test]
+fn a_module_names_its_file_from_the_project_or_not_at_all() {
+    let program = program_load(&helper_program("    return 9 / value;\n"));
+    let database = &program.database;
+    let file = database.file(Path::new(ROOT_PATH)).expect("the program has its root file");
+    let mut declarations = database.declarations(file).into_iter();
+    let entry = declarations.find(|&declaration| database.declaration_key(declaration).name == "entry");
+    let input = database.shader_input(entry.expect("the program declares it")).expect("the entry checks");
+    let places = database.shader_places(&input);
+    let holds = |module: &[u8], text: &[u8]| module.windows(text.len()).any(|bytes| bytes == text);
+    let with_lines = spirv_compile(input.clone(), Some(&places)).expect("the entry compiles");
+    assert!(holds(&with_lines, b"main.nl") && !holds(&with_lines, b"project"));
+    let without = spirv_compile(input, None).expect("the entry compiles");
+    assert!(!holds(&without, b"main.nl"));
 }

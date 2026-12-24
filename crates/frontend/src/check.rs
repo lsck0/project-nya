@@ -100,8 +100,10 @@ pub(crate) use scopes::{
     needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics,
     scope_paths_build,
 };
-pub(crate) use shaders::shader_diagnostics_build;
-pub use shaders::{SampledTexture, ShaderMark, ShaderSignature, ShaderStage, texture_of};
+pub use shaders::{
+    SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
+};
+pub(crate) use shaders::{ShaderCode, shader_code_build, shader_diagnostics_build};
 pub(crate) use shapes::shape_requirement_build;
 pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
@@ -600,6 +602,12 @@ pub enum Expression {
     Boolean(bool),
     /// A string literal, `String` or `*u8` by its type: its bytes in `CheckedBody::text`, without the zero after them.
     Text {
+        start: u32,
+        end: u32,
+    },
+    /// The `*u8` to the bytes of a file or a shader, R-105, R-093, which lie in `CheckedBody::text` and need not be
+    /// text.
+    Bytes {
         start: u32,
         end: u32,
     },

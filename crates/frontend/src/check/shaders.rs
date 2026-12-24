@@ -1,4 +1,4 @@
-//! `@shader` entries, R-090 to R-092, R-406. Two queries of an entry run through here.
+//! `@shader` entries, R-090 to R-093, R-406. Three queries of an entry run through here.
 //!
 //! Its signature, as `signatures.rs` reads it:
 //!
@@ -13,6 +13,12 @@
 //! 2. `forbidden_calls_find`, `recursion_find`, `forbidden_expressions_find` and, over `types_held`,
 //!    `wide_scalars_find` look in each for what no shader may hold.
 //! 3. `violation_diagnostic` writes the error at the entry, with the calls that lead there.
+//!
+//! Its SPIR-V, `shader_code_build`, which `spirv_check` makes the value of `gpu.spirv`:
+//!
+//! 1. `shader_input_build` gives what the back end lowers, the entry and all it reaches.
+//! 2. `ShaderPlaces::of` finds where those functions stand in their files, for a build whose shaders name their lines.
+//! 3. The `ShaderCompiler` that the driver installed gives the bytes, or the rule that the shader breaks.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -22,12 +28,15 @@ use super::generics::{Members, instance_function, members_of};
 use super::names::{Found, PathName, path_names};
 use super::signatures::{FieldSignature, FunctionSignature, SignatureReader};
 use super::{
-    CheckedBody, Db, Expression, Implementation, Mark, Place, Target, Type, TypeKey, declaration_name_span, layout,
-    mark_read, type_name,
+    BodyChecker, CheckedBody, Db, Expression, Implementation, Mark, Place, ShaderInput, Target, Type, TypeKey,
+    declaration_name_span, layout, mark_read, shader_input_build, type_name,
 };
-use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_text};
-use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::database::{
+    self as queries, Declaration, Instance, ShaderCompiler, SourceFile, declaration_name, name_text,
+};
+use crate::diagnostic::{Code, Diagnostic, LineIndex, Span};
 use crate::lang::{self, Lanes, Scalar};
+use crate::precedence::FoldRef;
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// The file of `scope "std/gpu"`, whose marks the compiler owns, R-092.
@@ -920,5 +929,165 @@ fn is_bound(body: &CheckedBody, mut place: u32) -> bool {
             Place::Pointee(_) => return true,
             Place::Local(_) | Place::Value(_) | Place::Constant(_) | Place::Named(_) => return false,
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------- its SPIR-V
+
+/// The place of a check in its file: the file by its path from the project, and the line and byte column from 1.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ShaderPlace {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+const _: () = assert!(size_of::<ShaderPlace>() == 32);
+
+/// Where the functions of a shader stand in their files.
+pub struct ShaderPlaces {
+    /// One for each of `ShaderInput::functions`.
+    functions: Vec<FunctionPlace>,
+}
+
+struct FunctionPlace {
+    path: String,
+    start: u32,
+    lines: Arc<LineIndex>,
+}
+
+const _: () = assert!(size_of::<FunctionPlace>() == 40);
+
+impl ShaderPlaces {
+    pub(crate) fn of(db: Db<'_>, input: &ShaderInput) -> Self {
+        let mut lines_known: Vec<(SourceFile, Arc<LineIndex>)> = Vec::new();
+        let functions = input.functions.iter().map(|function| {
+            let declaration = function.instance.declaration(db);
+            let file = declaration.file(db);
+            let known = lines_known.iter().find(|(known, _)| *known == file).map(|(_, lines)| Arc::clone(lines));
+            let lines = known.unwrap_or_else(|| {
+                let lines = Arc::new(LineIndex::new(file.text(db).bytes()));
+                lines_known.push((file, Arc::clone(&lines)));
+                lines
+            });
+            let start = queries::declaration_start(db, declaration).expect("a checked function stands in its file");
+            FunctionPlace { path: path_from_project(db, file), start, lines }
+        });
+        Self { functions: functions.collect() }
+    }
+
+    /// The place of the byte `offset` of the copy of the function at `function`.
+    pub fn place(&self, function: usize, offset: u32) -> ShaderPlace {
+        let function = &self.functions[function];
+        let position = function.lines.position(function.start + offset);
+        ShaderPlace { path: function.path.clone(), line: position.line, column: position.column }
+    }
+}
+
+/// A file's path as every machine and every directory a build starts in gives it, so the shader's bytes are the same.
+fn path_from_project(db: Db<'_>, file: SourceFile) -> String {
+    let (path, layout) = (file.path(db), layout(db));
+    if let Ok(shipped) = path.strip_prefix(&layout.library.root) {
+        return shipped.display().to_string();
+    }
+    path.strip_prefix(&layout.project).unwrap_or(path).display().to_string()
+}
+
+/// A rule the back end holds an entry to and that it breaks.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ShaderRefusal {
+    /// The functions from the entry to the one that breaks the rule.
+    pub path: Vec<String>,
+    pub rule: String,
+}
+
+const _: () = assert!(size_of::<ShaderRefusal>() == 48);
+
+/// What compiling an entry gave.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ShaderCode {
+    Spirv(Arc<[u8]>),
+    Refused(Arc<ShaderRefusal>),
+    /// The entry or what it calls has errors, reported where they stand.
+    Broken,
+}
+
+const _: () = assert!(size_of::<ShaderCode>() == 24);
+
+/// `shader_code`'s body: the entry through the back end.
+pub(crate) fn shader_code_build(db: Db<'_>, compiler: ShaderCompiler, entry: Declaration) -> ShaderCode {
+    let Some(input) = shader_input_build(db, entry) else { return ShaderCode::Broken };
+    let places = compiler.has_lines.then(|| ShaderPlaces::of(db, &input));
+    match (compiler.compile)(input, places.as_ref()) {
+        Ok(bytes) => ShaderCode::Spirv(bytes.into()),
+        Err(refusal) => ShaderCode::Refused(Arc::new(refusal)),
+    }
+}
+
+impl BodyChecker<'_> {
+    /// `gpu.spirv(entry)`, R-093: the entry's SPIR-V as a compile time `Slice(*u8)`.
+    pub(super) fn spirv_check(&mut self, argument: NodeIndex) -> u32 {
+        let Some(entry) = self.shader_entry_named(argument) else { return self.error_expression() };
+        let refusal = match queries::shader_code(self.db, entry) {
+            ShaderCode::Spirv(bytes) => {
+                let name = declaration_name(self.db, entry);
+                return self.constant_bytes_push(&bytes, name, argument);
+            }
+            ShaderCode::Refused(refusal) => refusal,
+            ShaderCode::Broken => return self.error_expression(),
+        };
+        let message = format!("the shader `{}` does not compile: {}", refusal.path[0], refusal.rule);
+        let mut error =
+            Diagnostic::error(Code::ShaderInvalid, message).with_primary(self.view.span(argument), "compiled here");
+        if let Some(span) = declaration_name_span(self.db, entry) {
+            error = error.with_secondary(span, "this entry");
+        }
+        if refusal.path.len() > 1 {
+            error = error.with_note(refusal.path.join(" -> "));
+        }
+        self.body.diagnostics.push(error);
+        self.error_expression()
+    }
+
+    /// The `@shader` entry an argument names, `None` once a mistake is reported.
+    fn shader_entry_named(&mut self, argument: NodeIndex) -> Option<Declaration> {
+        let named = self.node_named(FoldRef::syntax(argument));
+        let functions = named.and_then(|node| self.functions_named_by(node));
+        let (Some(node), Some(functions)) = (named, functions) else {
+            // A name that means nothing has its own error.
+            let value = self.expression_check(argument, None);
+            if !self.type_of(value).is_error() {
+                self.entry_wanted_report("this is no function", argument);
+            }
+            return None;
+        };
+        self.function_name_seen(node, functions[0]);
+        let signatures = functions.iter().map(|&function| queries::declaration_signature(self.db, function));
+        let mut is_in_error = false;
+        let mut entries = Vec::new();
+        for (signature, &function) in signatures.zip(&functions) {
+            is_in_error |= !signature.diagnostics.is_empty();
+            if signature.shader.is_some() {
+                entries.push(function);
+            }
+        }
+        match entries.as_slice() {
+            [entry] => return Some(*entry),
+            [] if is_in_error => {}
+            [] => {
+                let name = declaration_name(self.db, functions[0]);
+                self.entry_wanted_report(&format!("`{name}` has no `@shader` mark"), argument);
+            }
+            _ => {
+                let name = declaration_name(self.db, functions[0]);
+                self.entry_wanted_report(&format!("`{name}` names {} entries", entries.len()), argument);
+            }
+        }
+        None
+    }
+
+    fn entry_wanted_report(&mut self, found: &str, argument: NodeIndex) {
+        let message = format!("this function takes the name of one `@shader` entry, and {found}");
+        self.error(Code::ArgumentsInvalid, message, self.view.span(argument), "no entry");
     }
 }

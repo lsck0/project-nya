@@ -14,7 +14,9 @@ use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::Module;
 #[cfg(feature = "backend")]
-use backend::lower::{function_hash, program_lower};
+use backend::lower::{function_hash, program_lower, spirv_compile};
+#[cfg(feature = "backend")]
+use frontend::database::ShaderCompiler;
 #[cfg(feature = "backend")]
 use frontend::diagnostic::{Format, LineIndex, Severity, SourceView, diagnostic_render};
 #[cfg(feature = "backend")]
@@ -98,6 +100,7 @@ pub fn program_load(
     let layout = Layout { library: Library::listed(platform.files.as_ref(), library), project };
     let mut loaded = loader::load(platform, executor, layout, &root);
     loaded.database.code_hasher_install(function_hash);
+    loaded.database.shader_compiler_install(ShaderCompiler { compile: spirv_compile, has_lines: true });
     let mut errors = String::new();
     let mut unsupported: Option<NotSupported> = None;
     for &file in loaded.database.files() {
