@@ -10,8 +10,9 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use backend::bind::header_bind;
-use backend::codegen_llvm::{CodegenOptions, modules_generate};
+use backend::codegen_llvm::{CodegenOptions, SharingWalk, modules_generate};
 use backend::codegen_spirv::{Form, shaders_generate};
+use backend::ir::Module;
 use backend::link::{Libraries, executable_link};
 use backend::lower;
 use cli::LanguageServer;
@@ -28,7 +29,7 @@ use fuzz::checkout::std_reached;
 use fuzz::fuzz::Mutator;
 use fuzz::generate::{GenerateOptions, program_generate, program_replay};
 use fuzz::generate_body::{Rows, Written, database_of, declared};
-use fuzz::generate_ir::{hello_module, module_random};
+use fuzz::generate_ir::{hello_module, module_halves, module_random};
 use fuzz::generate_shader::{DEPTH_MAX, image_fragment, image_vertex, shader_random};
 use fuzz::session::Script;
 use harness::intern::{NameInterner, TypeId, TypePool};
@@ -66,6 +67,12 @@ pub const INPUTS: &[Input] = &[
     Input { name: "command_parse", run: command_parse, prepare: None, items: COMMAND_LINES.len() as u64 },
     Input { name: "mutate", run: mutate, prepare: None, items: MUTATION_COUNT },
     Input { name: "codegen", run: codegen, prepare: None, items: CODEGEN_FUNCTION_COUNT },
+    Input {
+        name: "codegen_sharing",
+        run: codegen_sharing,
+        prepare: Some(codegen_sharing_prepare),
+        items: CODEGEN_SHARING_FUNCTION_COUNT,
+    },
     Input { name: "shader", run: shader, prepare: None, items: SHADER_COUNT + 2 },
     Input { name: "bind", run: bind, prepare: Some(bind_prepare), items: BIND_DECLARATIONS },
     Input { name: "render", run: render, prepare: None, items: RENDER_DIAGNOSTICS },
@@ -459,6 +466,39 @@ pub fn codegen() {
         Path::new(CODEGEN_EXECUTABLE_PATH),
     );
     black_box(linked.is_err());
+}
+
+const CODEGEN_SHARING_MODULES: u64 = 32;
+const CODEGEN_SHARING_FUNCTION_COUNT: u64 = CODEGEN_SHARING_MODULES * CODEGEN_MODULE_FUNCTIONS;
+
+/// `count` generated modules, each split into two files whose halves call each other.
+fn codegen_halves(count: u64) -> Vec<Arc<Module>> {
+    let mut random = Random::from_seed(CODEGEN_SEED);
+    let mut files = Vec::new();
+    for index in 0..count {
+        let module = module_random(&mut random, &format!("generated{index}"), CODEGEN_MODULE_FUNCTIONS);
+        files.extend(module_halves(&module));
+    }
+    files
+}
+
+/// Builds and verifies the files outside the count, leaving the walk that finds what they share in `release`, without
+/// LLVM, whose `-O2` would hide it.
+fn codegen_sharing_prepare() -> Measured {
+    let options = CodegenOptions::release();
+    let walk = SharingWalk::new(codegen_halves(CODEGEN_SHARING_MODULES), &options).expect("the generated IR verifies");
+    Box::new(move || {
+        let copies = walk.copies(&ThreadExecutor::new(1), &options);
+        assert!(black_box(copies).is_ok_and(|copies| copies > 0), "the files share functions");
+        Box::new(walk)
+    })
+}
+
+/// The walk, then two of the modules generated as `release` does.
+pub fn codegen_sharing() {
+    drop(codegen_sharing_prepare()());
+    let objects = modules_generate(&ThreadExecutor::new(1), codegen_halves(2), &CodegenOptions::release());
+    assert!(black_box(objects).iter().all(Result::is_ok), "the generated modules generate");
 }
 
 // ------------------------------------------------------------------------------------------------------------- shader

@@ -4,6 +4,9 @@
 //! `module_random_blocks` adds branches, switches, loops, slots, checks, calls through function values, variadic C
 //! calls, the rows of vectors, floats and conversions, atomics, yields, cleanup scopes and tail calls.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
     Class, FunctionBuilder, IrFunction, Label, Module, SymbolIndex, SymbolKind, Symbols, Type, VECTOR_LANES, Value,
@@ -847,6 +850,23 @@ pub fn module_random(random: &mut Random, name: &str, function_count: u64) -> Mo
 /// variadic C calls, tail calls, vectors, floats and atomics.
 pub fn module_random_blocks(random: &mut Random, name: &str, function_count: u64) -> Module {
     module_generate(random, name, function_count, true)
+}
+
+/// The module's functions in two files, whose halves name each other's functions where they did in one.
+pub fn module_halves(module: &Module) -> [Arc<Module>; 2] {
+    let count = module.functions.len();
+    [module_range(module, "first", 0..count / 2), module_range(module, "second", count / 2..count)]
+}
+
+/// A file of the module's functions in `range`, named after the module and `suffix`.
+fn module_range(module: &Module, suffix: &str, range: Range<usize>) -> Arc<Module> {
+    let entry = module.entry.filter(|entry| range.contains(&(*entry as usize)));
+    Arc::new(Module {
+        name: format!("{}_{suffix}", module.name),
+        symbols: module.symbols.clone(),
+        entry: entry.map(|entry| entry - range.start as u32),
+        functions: module.functions[range].to_vec(),
+    })
 }
 
 fn module_generate(random: &mut Random, name: &str, function_count: u64, with_blocks: bool) -> Module {

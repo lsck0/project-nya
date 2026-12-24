@@ -308,6 +308,18 @@ counters = [
 ]
 dump = "codegen"
 
+[stage.codegen_sharing]
+sources = ["crates/backend/src/codegen_llvm/sharing.rs"]
+bench = "compile_frontend::codegen_sharing"
+gate = "compile_frontend::codegen_sharing"
+instructions = 1895006
+fuzz = "codegen"
+tests = { unit = "crates/backend/src/codegen_llvm/sharing.rs", property = "tests/backend/codegen_llvm.rs::codegen_random_ir_never_panics", simulation = "tests/simulation/main.rs::codegen_schedules" }
+probes = ["codegen.share"]
+log = ["codegen.module"]
+counters = ["codegen.copies"]
+dump = "codegen"
+
 [stage.bind]
 sources = ["crates/backend/src/bind.rs", "crates/cli/src/bind_command.rs", "crates/fuzz/src/generate_header.rs"]
 bench = "compile_frontend::bind"

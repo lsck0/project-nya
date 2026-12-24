@@ -31,10 +31,11 @@ use frontend::query::names_dump;
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
 use fuzz::checkout;
 use fuzz::generate_header::header_random;
+use fuzz::generate_ir::module_halves;
 use fuzz::generate_shader::{DEPTH_DRIVEN, shader_random};
 use fuzz::session::{Script, Transcript};
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
-use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
+use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
     Environment, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, ProgramObservation,
@@ -1401,20 +1402,29 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
     Ok(())
 }
 
-/// Code generation over the corpus on a `SimulatedExecutor` gives the objects of one thread under every schedule seed;
-/// linking them on the simulated platform under the seed's write faults, once for each outcome of a scripted linker,
-/// gives the error of the fault met, each naming its path or the linker, and leaves no executable when it fails.
+/// Code generation over the corpus, as `debug` builds it and in two files a module as `release` does, on a
+/// `SimulatedExecutor` gives the objects of one thread under every schedule seed; linking the first on the simulated
+/// platform under the seed's write faults, once for each outcome of a scripted linker, gives the error of the fault
+/// met, each naming its path or the linker, and leaves no executable when it fails.
 #[test]
 fn codegen_schedules() {
     let corpus = codegen_corpus();
-    let options = CodegenOptions::host();
-    let reference = objects_bytes(modules_generate(&ThreadExecutor::new(1), corpus.clone(), &options))
-        .expect("the corpus generates");
+    let halves: Vec<_> = corpus.iter().flat_map(|module| module_halves(module)).collect();
+    let generated = |executor: &dyn Executor, modules: &[Arc<Module>], options: &CodegenOptions| {
+        objects_bytes(modules_generate(executor, modules.to_vec(), options))
+    };
+    let (debug, release) = (CodegenOptions::host(), CodegenOptions::release());
+    let one_thread = ThreadExecutor::new(1);
+    let debug_reference = generated(&one_thread, &corpus, &debug).expect("the corpus generates");
+    let release_reference = generated(&one_thread, &halves, &release).expect("the corpus in two files generates");
     let test = SeededTest { target: "simulation", name: "codegen_schedules", seeds_full: 40 };
     seeded_run(&test, |seed| {
-        let objects = objects_bytes(modules_generate(&SimulatedExecutor::new(seed), corpus.clone(), &options))?;
-        if objects != reference {
+        let objects = generated(&SimulatedExecutor::new(seed), &corpus, &debug)?;
+        if objects != debug_reference {
             return Err(format!("the objects under schedule {seed:?} differ from one thread's"));
+        }
+        if generated(&SimulatedExecutor::new(seed), &halves, &release)? != release_reference {
+            return Err(format!("the objects of `release` under schedule {seed:?} differ from one thread's"));
         }
         LINKER_OUTCOMES.iter().try_for_each(|outcome| link_check(seed, *outcome, &objects))
     });

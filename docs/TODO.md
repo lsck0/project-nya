@@ -244,11 +244,9 @@ nothing the grammar already colours.
   in the handler's place, and no handler of an exception and no thread that keeps a time limit has run there. Each is
   run with the phase that brings its runner. What the handler leaves open until P7 and R-316: a thread has no alternate
   stack, so a trap met with the stack spent ends the process by a signal without its line; and a library that is
-  unloaded leaves its handler installed, as nothing takes it back. Records name the section `.text`,
-  `RecordSection::assembly_name`; once P3 emits a function in a section of its own, `linkonce_odr`, its records must
-  name that one, or the linker ties them to the wrong code. On glibc the handler calls `gettid`, there since 2.30, and
-  `timer_create` and `timer_settime`, in `libc` since 2.34 and in `librt` before, so R-011's stubs for an older floor
-  have to give it those names.
+  unloaded leaves its handler installed, as nothing takes it back. On glibc the handler calls `gettid`, there since
+  2.30, and `timer_create` and `timer_settime`, in `libc` since 2.34 and in `librt` before, so R-011's stubs for an
+  older floor have to give it those names.
 - `Range.next` and `Option._?` inlined at `-O2` although they check, P3's exit criterion: a checked `add` is held by
   `assembly_leaves_a_function_inlinable_and_the_address_of_its_block_does_not` in `crates/nya_native`, and
   `trap_records_have_one_format_at_every_level` finds the copy of a trap. The same test for each of the two joins as
@@ -328,6 +326,16 @@ nothing the grammar already colours.
   evaluates before the check sees it. Whoever evaluates constants in the checker, R-070, lets `names_lost` tell the two
   apart, with a test that expects `Cause::Awaits("P6")`.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
+- The copies of small functions that a link does not take, R-069, stay in a `debug` executable. Measured on hello and on
+  the 19 programs of `benches/runtime_release` that build: in `debug` 48 of hello's 416 bytes of text, at most 18 bytes
+  and 0.48% in the others; in `release` none, since LLVM drops a copy it inlined everywhere. Tried and working by hand:
+  at `-O0` each copied function in a section of its own, `.text.<symbol>`, and its trap records in a global tied to it by
+  `!associated`, so that the linker drops both. It needs `--gc-sections` in every link, which only a link with a shipped
+  library passes today, and for GNU ld `-z start-stop-gc`, lld's default, since it otherwise keeps every `nya_traps`
+  section; mold has no such flag and keeps them. Take it up with the link through lld at P8.
+- P3, R-032: `benches/runtime_release` prints no `runtime_release::sum_checked` and `::sum_wrap`, and
+  `benches/budgets.toml` has no `[runtime_release] checked_over_sum_wrap_max`; both land with what the open gate test
+  `r032_runtime_release_fails_a_checked_sum_slower_than_1_5x_its_sum_wrap_twin` asks.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.

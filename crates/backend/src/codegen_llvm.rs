@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 mod c_call;
 mod number;
+mod sharing;
 mod wasm;
 
 use harness::crash::PanicRecord;
@@ -39,6 +40,8 @@ use nya_native::{
     Fallbacks, FloatCompare, FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError,
     Ordering, OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
+pub use sharing::SharingWalk;
+use sharing::{PartSharing, SymbolLinkage, parts_share};
 
 use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
@@ -51,6 +54,12 @@ use crate::trap_report::{HANDLER_FUNCTIONS, TrapPlace, TrapReport, Traps};
 
 /// The most functions one LLVM module holds, COMPILER_SPEC, Backends, linking and targets.
 pub const MODULE_FUNCTIONS_MAX: usize = 100;
+/// The most instructions a function has that a `release` build copies into every module naming it, R-069: below it the
+/// calls that inline save more of LLVM's time than the copies take.
+pub const COPIED_INSTRUCTIONS_MAX: u32 = 32;
+/// The same of a `std` function in every mode, whose forms, `?`, `!` and `for` among them, are worth a longer copy: one
+/// under 64 is copied.
+pub const STD_COPIED_INSTRUCTIONS_MAX: u32 = 63;
 
 /// The container of a target's objects and executables.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,6 +168,9 @@ pub struct CodegenOptions {
     /// Keeps each module's LLVM IR on both sides of LLVM's passes, for `-compiler_dump llvm` and `llvm_passes`.
     pub passes: bool,
     pub optimization: Optimization,
+    /// The most instructions a function outside `std` has that every module naming it takes a copy of; `None`
+    /// copies those of `std` alone and leaves every other function external.
+    pub copied_instructions_max: Option<u32>,
 }
 
 impl CodegenOptions {
@@ -170,13 +182,18 @@ impl CodegenOptions {
             text: false,
             passes: false,
             optimization: Optimization::None,
+            copied_instructions_max: None,
         }
     }
 
     /// The host's target at `-O2`, the `release` mode's options, R-069; `text` is then the optimized module's
     /// LLVM IR.
     pub fn release() -> Self {
-        Self { optimization: Optimization::Default, ..Self::host() }
+        Self {
+            optimization: Optimization::Default,
+            copied_instructions_max: Some(COPIED_INSTRUCTIONS_MAX),
+            ..Self::host()
+        }
     }
 
     /// The host's target for a debug or dev build run through ORC under `nya run` and `nya watch`: every call goes
@@ -491,13 +508,15 @@ fn can_trap(function: &IrFunction, instruction: &Instruction) -> bool {
 /// One job: the functions of one file module that one LLVM module holds.
 struct ModulePart {
     module: Arc<OrderedModule>,
+    /// The module's place among the build's modules that were ordered.
+    module_index: u32,
     name: String,
     /// The part's range of the module's order.
     start: u32,
     end: u32,
 }
 
-const _: () = assert!(size_of::<ModulePart>() == 40);
+const _: () = assert!(size_of::<ModulePart>() == 48);
 
 impl ModulePart {
     /// The indices of the part's functions, in symbol order.
@@ -519,14 +538,16 @@ impl ModulePart {
 
 /// What one job of `modules_generate` writes an object of.
 enum Job {
-    Part(ModulePart),
+    Part(Arc<ModulePart>, PartSharing),
     TrapReport,
 }
+
+const _: () = assert!(size_of::<Job>() == 56);
 
 impl Job {
     fn name(&self) -> &str {
         match self {
-            Self::Part(part) => &part.name,
+            Self::Part(part, _) => &part.name,
             Self::TrapReport => REPORT_OBJECT,
         }
     }
@@ -536,20 +557,23 @@ impl Job {
 /// part under its own name, a split one's parts are named `<name>.<part>`, a name no module has, since a module's
 /// name holds no `.`. The part index is zero-padded to the digits of the last one, so the names sort in part order,
 /// the order the linker takes the objects in.
-fn module_parts(module: Arc<OrderedModule>) -> Vec<ModulePart> {
+fn module_parts(module: Arc<OrderedModule>, module_index: u32) -> Vec<Arc<ModulePart>> {
     let count = module.order.len();
     if count <= MODULE_FUNCTIONS_MAX {
         let name = module.module.name.clone();
-        return vec![ModulePart { module, name, start: 0, end: count as u32 }];
+        return vec![Arc::new(ModulePart { module, module_index, name, start: 0, end: count as u32 })];
     }
     let part_count = count.div_ceil(MODULE_FUNCTIONS_MAX);
     let width = (part_count - 1).to_string().len();
     (0..part_count)
-        .map(|index| ModulePart {
-            module: module.clone(),
-            name: format!("{}.{index:0width$}", module.module.name),
-            start: (index * MODULE_FUNCTIONS_MAX) as u32,
-            end: (count.min((index + 1) * MODULE_FUNCTIONS_MAX)) as u32,
+        .map(|index| {
+            Arc::new(ModulePart {
+                module: module.clone(),
+                module_index,
+                name: format!("{}.{index:0width$}", module.module.name),
+                start: (index * MODULE_FUNCTIONS_MAX) as u32,
+                end: (count.min((index + 1) * MODULE_FUNCTIONS_MAX)) as u32,
+            })
         })
         .collect()
 }
@@ -572,7 +596,8 @@ fn module_outcomes<T>(
 /// 1. Each module is verified and ordered and its C signatures are described, one job per module.
 /// 2. Clang classifies the C signatures of all modules, once, R-303.
 /// 3. Each module's C prototypes are gathered, one job per module.
-/// 4. Each part is generated, one job per LLVM module. Where one of them can trap, the default handler's object is one
+/// 4. The program's nya IR says what the parts share, `sharing.rs`: the functions each copies, the linkage of its own.
+/// 5. Each part is generated, one job per LLVM module. Where one of them can trap, the default handler's object is one
 ///    more, the last, the same whatever the modules are, so an edit of one generates no other again.
 ///
 /// A module the verifier or clang rejects is one error in place of its parts. The stage's counters are recorded once,
@@ -588,36 +613,44 @@ pub fn modules_generate(
     let module_order = |module: Result<ClassifiedModule, CodegenError>| module.map(OrderedModule::new);
     let ordered = module_outcomes(map(executor, classified, Arc::new(module_order)), &names);
     let mut results: Vec<Option<Result<Object, CodegenError>>> = Vec::new();
+    let mut shared_modules = Vec::new();
     let mut parts = Vec::new();
-    let mut part_slots = Vec::new();
+    let mut job_slots = Vec::new();
     let mut traps = false;
     for module in ordered {
         match module {
             Ok(module) => {
                 traps |= module.traps;
-                for part in module_parts(Arc::new(module)) {
-                    part_slots.push(results.len());
+                let module = Arc::new(module);
+                for part in module_parts(module.clone(), shared_modules.len() as u32) {
+                    job_slots.push(results.len());
                     results.push(None);
-                    parts.push(Job::Part(part));
+                    parts.push(part);
                 }
+                shared_modules.push(module);
             }
             Err(error) => results.push(Some(Err(error))),
         }
     }
+    let sharings = match parts_share(executor, shared_modules, &parts, options.copied_instructions_max) {
+        Ok(sharings) => sharings,
+        Err(record) => return vec![Err(CodegenError::crashed("the program", record))],
+    };
+    let mut jobs: Vec<Job> = parts.into_iter().zip(sharings).map(|(part, sharing)| Job::Part(part, sharing)).collect();
     let report = trap_report(options);
     if traps && report.is_some() {
-        part_slots.push(results.len());
+        job_slots.push(results.len());
         results.push(None);
-        parts.push(Job::TrapReport);
+        jobs.push(Job::TrapReport);
     }
-    let part_names: Vec<String> = parts.iter().map(|job| job.name().to_owned()).collect();
+    let job_names: Vec<String> = jobs.iter().map(|job| job.name().to_owned()).collect();
     let options = options.clone();
     let work = Arc::new(move |job: Job| match job {
-        Job::Part(part) => part_generate(&part, &options, report.as_ref(), false),
+        Job::Part(part, sharing) => part_generate(&part, &sharing, &options, report.as_ref(), false),
         Job::TrapReport => trap_report_generate(&options, report.as_ref()),
     });
     let mut counts = Counts::default();
-    for ((result, module), slot) in map(executor, parts, work).into_iter().zip(part_names).zip(part_slots) {
+    for ((result, module), slot) in map(executor, jobs, work).into_iter().zip(job_names).zip(job_slots) {
         results[slot] = Some(match result {
             Ok(generated) => generated.map(|generated| counts.add(generated)),
             Err(record) => Err(CodegenError::crashed(&module, record)),
@@ -632,8 +665,8 @@ pub fn modules_generate(
 pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result<Object, CodegenError> {
     let ordered = Arc::new(OrderedModule::of_module(module.clone(), &options.target.triple)?);
     let end = ordered.order.len() as u32;
-    let part = ModulePart { module: ordered, name: module.name.clone(), start: 0, end };
-    let generated = part_generate(&part, options, trap_report(options).as_ref(), true)?;
+    let part = ModulePart { module: ordered, module_index: 0, name: module.name.clone(), start: 0, end };
+    let generated = part_generate(&part, &PartSharing::default(), options, trap_report(options).as_ref(), true)?;
     let mut counts = Counts::default();
     let object = counts.add(generated);
     counts.record();
@@ -644,15 +677,19 @@ pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result
 struct Generated {
     object: Object,
     functions: u32,
+    /// Those of `functions` that another module defines.
+    copies: u32,
     fallbacks: Fallbacks,
 }
 
 /// What one call of the stage generated, its counters' totals, COMPILER_SPEC, Backends, linking and targets: every
-/// function emitted, C's `main`, the wrappers C calls nya through and the trap handler included, since their argument
-/// lowering falls back as any other's does.
+/// function emitted, C's `main`, the wrappers C calls nya through, the trap handler and the copies of functions that
+/// another module defines included, since their argument lowering falls back as any other's does; and those copies
+/// alone.
 #[derive(Default)]
 struct Counts {
     functions: u64,
+    copies: u64,
     bytes: u64,
     fallbacks: u64,
     fallbacks_apart: u64,
@@ -662,6 +699,7 @@ impl Counts {
     /// Counts one part and gives its object.
     fn add(&mut self, generated: Generated) -> Object {
         self.functions += u64::from(generated.functions);
+        self.copies += u64::from(generated.copies);
         self.bytes += generated.object.bytes.len() as u64;
         self.fallbacks += u64::from(generated.fallbacks.counted);
         self.fallbacks_apart += u64::from(generated.fallbacks.apart);
@@ -670,6 +708,7 @@ impl Counts {
 
     fn record(&self) {
         harness::counter!("codegen.functions", self.functions);
+        harness::counter!("codegen.copies", self.copies);
         harness::counter!("codegen.bytes", self.bytes);
         harness::counter!("codegen.fastisel_fallbacks", self.fallbacks);
         harness::counter!("codegen.fastisel_fallbacks_apart", self.fallbacks_apart);
@@ -726,6 +765,7 @@ fn trap_report(options: &CodegenOptions) -> Option<TrapReport> {
 /// The part's object, with the default handler inside where the part is the whole output, `is_output`.
 fn part_generate(
     part: &ModulePart,
+    sharing: &PartSharing,
     options: &CodegenOptions,
     report: Option<&TrapReport>,
     is_output: bool,
@@ -733,13 +773,16 @@ fn part_generate(
     let handler = report.filter(|_| is_output && part.module.traps);
     let c_functions =
         u32::from(part.entry().is_some()) + part.wrapper_count() + handler.map_or(0, |_| HANDLER_FUNCTIONS);
-    object_generate(&part.name, part.functions().len() as u32, c_functions, options, |writer| {
-        PartWriter::new(part, report, writer, options)?.write()?;
+    let mut generated = object_generate(&part.name, part.functions().len() as u32, c_functions, options, |writer| {
+        PartWriter::new(part, sharing, report, writer, options)?.write()?;
         match handler {
             Some(handler) => handler.write(writer),
             None => Ok(()),
         }
-    })
+    })?;
+    generated.copies = sharing.copies.len() as u32;
+    generated.functions += generated.copies;
+    Ok(generated)
 }
 
 /// The object that holds the default handler alone.
@@ -750,7 +793,7 @@ fn trap_report_generate(options: &CodegenOptions, report: Option<&TrapReport>) -
     })
 }
 
-/// The object of the LLVM module `name` that `write` fills with `function_count` nya functions
+/// The object of the LLVM module `name` that `write` fills with `function_count` nya functions of its own
 /// and `c_functions` of C's calling convention.
 fn object_generate(
     name: &str,
@@ -783,7 +826,7 @@ fn object_generate(
             functions: definitions_pair(module.before, module.after),
         }),
     };
-    Ok(Generated { object, functions, fallbacks: emitted.fallbacks })
+    Ok(Generated { object, functions, copies: 0, fallbacks: emitted.fallbacks })
 }
 
 /// Joins the definitions of both sides of the passes by symbol, which a module holds once.
@@ -948,9 +991,11 @@ const SWITCH_RUN_MAX: usize = 4;
 
 /// Writes one part's functions into its LLVM module.
 struct PartWriter<'part, 'writer, 'context> {
+    /// The module of the function being written: the part's, or the one a copied function comes from.
     module: &'part Module,
     ordered: &'part OrderedModule,
     part: &'part ModulePart,
+    sharing: &'part PartSharing,
     writer: &'writer mut ModuleWriter<'context>,
     architecture: Architecture,
     optimization: Optimization,
@@ -966,6 +1011,7 @@ struct PartWriter<'part, 'writer, 'context> {
 impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn new(
         part: &'part ModulePart,
+        sharing: &'part PartSharing,
         report: Option<&'part TrapReport>,
         writer: &'writer mut ModuleWriter<'context>,
         options: &'part CodegenOptions,
@@ -974,6 +1020,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             module: &part.module.module,
             ordered: &part.module,
             part,
+            sharing,
             writer,
             architecture: options.target.architecture()?,
             optimization: options.optimization,
@@ -990,26 +1037,52 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     fn write(mut self) -> Result<(), NativeError> {
         let part = self.part;
-        for index in part.functions() {
+        for (position, index) in part.functions().iter().enumerate() {
             let function = self.function_at(*index)?;
             let declared = self.nya_function_declare(function.symbol, &Self::signature(function))?;
+            match self.sharing.linkages.get(position) {
+                Some(SymbolLinkage::Copied) => self.writer.function_copied(declared)?,
+                Some(SymbolLinkage::Internal) => self.writer.function_internal(declared)?,
+                Some(SymbolLinkage::External) | None => {}
+            }
             self.traps.records_keep_with(declared);
         }
+        self.copies_each(|writer, _, function| {
+            let declared = writer.nya_function_declare(function.symbol, &Self::signature(function))?;
+            writer.writer.function_copied(declared)
+        })?;
         for index in part.functions() {
             let function = self.function_at(*index)?;
             self.function_write(*index, function)?;
             self.c_wrapper_write(*index, function)?;
         }
+        self.copies_each(Self::function_write)?;
         for (class, function) in std::mem::take(&mut self.multiply_adds) {
             number::float_multiply_add_define(self.writer, function, class)?;
         }
         if let Some(entry) = part.entry() {
             self.c_main_write(self.function_at(entry)?)?;
         }
-        if self.traps.are_reported() && !self.ordered.traps {
+        let can_trap = self.ordered.traps || self.sharing.copies.iter().any(|copy| copy.module.traps);
+        if self.traps.are_reported() && !can_trap {
             return Err(invalid("a trap in a module of which `can_trap` says none"));
         }
         self.traps.records_write(self.writer)
+    }
+
+    /// Calls `write` with the index in its module and each function the part copies, while `module` is that module.
+    fn copies_each(
+        &mut self,
+        mut write: impl FnMut(&mut Self, u32, &'part IrFunction) -> Result<(), NativeError>,
+    ) -> Result<(), NativeError> {
+        for copy in &self.sharing.copies {
+            self.module = &copy.module.module;
+            self.ordered = &copy.module;
+            write(self, copy.function, self.function_at(copy.function)?)?;
+        }
+        self.module = &self.part.module.module;
+        self.ordered = &self.part.module;
+        Ok(())
     }
 
     /// A nya function's LLVM parameters, the context pointer first, R-315, and the result address of an aggregate
@@ -2008,15 +2081,16 @@ mod tests {
         let options = CodegenOptions::host();
         let module = Arc::new(Module { name: "unit".to_owned(), symbols, functions, entry: Some(1) });
         let module = OrderedModule::of_module(module, &options.target.triple).expect("the module verifies");
-        let parts = module_parts(Arc::new(module));
-        let generated = part_generate(&parts[0], &options, None, false).expect("the part generates");
+        let parts = module_parts(Arc::new(module), 0);
+        let generated =
+            part_generate(&parts[0], &PartSharing::default(), &options, None, false).expect("the part generates");
         assert_eq!(generated.object.function_count, 3);
         assert_eq!(generated.functions, 5);
     }
 
     #[test]
     fn small_module_is_one_part_under_its_name() {
-        let parts = module_parts(module_with(3));
+        let parts = module_parts(module_with(3), 0);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].name, "unit");
         assert_eq!(parts[0].functions(), [0, 1, 2]);
@@ -2024,7 +2098,7 @@ mod tests {
 
     #[test]
     fn large_module_splits_in_symbol_order() {
-        let parts = module_parts(module_with(MODULE_FUNCTIONS_MAX * 2 + 1));
+        let parts = module_parts(module_with(MODULE_FUNCTIONS_MAX * 2 + 1), 0);
         let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
         assert_eq!(names, ["unit.0", "unit.1", "unit.2"]);
         assert!(parts.iter().all(|part| part.functions().len() <= MODULE_FUNCTIONS_MAX));
@@ -2033,7 +2107,7 @@ mod tests {
 
     #[test]
     fn part_names_sort_in_part_order_past_ten_parts() {
-        let parts = module_parts(module_with(MODULE_FUNCTIONS_MAX * 11 + 1));
+        let parts = module_parts(module_with(MODULE_FUNCTIONS_MAX * 11 + 1), 0);
         let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
         assert_eq!(names.len(), 12);
         assert_eq!((names[0], names[2], names[11]), ("unit.00", "unit.02", "unit.11"));

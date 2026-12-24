@@ -1104,8 +1104,7 @@ mod llvm {
         fn function_push(&mut self, name: &str, function_type: FunctionType<'context>) -> FunctionId {
             let function = self.module.get_function(name).unwrap_or_else(|| {
                 let function = self.module.add_function(name, function_type, Some(Linkage::External));
-                let no_builtins = self.context.create_string_attribute("no-builtins", "");
-                function.add_attribute(AttributeLoc::Function, no_builtins);
+                function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute("no-builtins", ""));
                 function
             });
             self.functions.push(function);
@@ -1115,6 +1114,14 @@ mod llvm {
         /// Keeps a function about to be defined to this module, so every module may hold its own copy.
         pub fn function_internal(&mut self, function: FunctionId) -> Result<(), NativeError> {
             self.function(function)?.set_linkage(Linkage::Internal);
+            Ok(())
+        }
+
+        /// Lets every module that names a function about to be defined hold the same definition: LLVM drops it where
+        /// the module's code no longer names it, and the linker binds the name to one. It lies in the section of the
+        /// module's other functions, as the records of its traps need.
+        pub fn function_copied(&mut self, function: FunctionId) -> Result<(), NativeError> {
+            self.function(function)?.set_linkage(Linkage::LinkOnceODR);
             Ok(())
         }
 

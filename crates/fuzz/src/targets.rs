@@ -45,7 +45,7 @@ use crate::generate_body::program_check;
 #[cfg(feature = "backend")]
 use crate::generate_header::header_random;
 #[cfg(feature = "backend")]
-use crate::generate_ir::{module_random, module_random_blocks};
+use crate::generate_ir::{module_halves, module_random, module_random_blocks};
 #[cfg(feature = "backend")]
 use crate::generate_shader::{DEPTH_MAX, naga_accepts, shader_random};
 use crate::session::{SESSION_STD_PATH, Script, edits_apply};
@@ -808,7 +808,7 @@ fn loaded_check(
         });
         let modules = [Some(inputs), of_beside, of_instances].into_iter().flatten();
         let modules = modules.map(|inputs| Arc::new(backend::lower::module_lower("check", &inputs, None))).collect();
-        modules_verify(modules, &TARGETS[0], "a function that checked");
+        modules_verify(modules, &target_options(&TARGETS[0]), "a function that checked");
     }
     reach
 }
@@ -927,9 +927,9 @@ pub fn expand(bytes: &[u8]) {
 }
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving
-/// one object. The input's first 8 bytes are the generator's seed, little endian and zero padded, the ninth its
-/// function count and, by its top bit, whether the functions have more than one block, and the tenth the row of the
-/// target table, R-012, code is generated for.
+/// one object, and so do its functions in two files, as `release` builds them for the host. The input's first 8 bytes
+/// are the generator's seed, little endian and zero padded, the ninth its function count and, by its top bit, whether
+/// the functions have more than one block, and the tenth the row of the target table, R-012, code is generated for.
 #[cfg(feature = "backend")]
 pub fn codegen(bytes: &[u8]) {
     let mut seed = [0u8; 8];
@@ -940,23 +940,30 @@ pub fn codegen(bytes: &[u8]) {
     let generate = if bytes.get(8).is_some_and(|byte| byte >> 7 == 1) { module_random_blocks } else { module_random };
     let module = generate(&mut Random::from_seed(Seed(u64::from_le_bytes(seed))), "generated", function_count);
     let target = &TARGETS[usize::from(bytes.get(9).copied().unwrap_or(0)) % TARGETS.len()];
-    modules_verify(vec![Arc::new(module)], target, "generated IR");
+    let release = CodegenOptions { verify: true, ..CodegenOptions::release() };
+    modules_verify(module_halves(&module).into(), &release, "generated IR in two files at `-O2`");
+    modules_verify(vec![Arc::new(module)], &target_options(target), "generated IR");
+}
+
+/// A build for `target` as `debug` makes it, LLVM's verifier on.
+#[cfg(feature = "backend")]
+fn target_options(target: &Target) -> CodegenOptions {
+    CodegenOptions { target: target.options(), verify: true, ..CodegenOptions::host() }
 }
 
 /// Generates the objects of every module with nya's IR verifier and LLVM's on, panicking on the first module either
 /// refuses and on any count but one object per module, or per part of a module past `MODULE_FUNCTIONS_MAX` functions,
 /// beside the one that holds the trap report.
 #[cfg(feature = "backend")]
-fn modules_verify(modules: Vec<Arc<Module>>, target: &Target, source: &str) {
+fn modules_verify(modules: Vec<Arc<Module>>, options: &CodegenOptions, source: &str) {
     let parts = |module: &Arc<Module>| module.functions.len().div_ceil(MODULE_FUNCTIONS_MAX).max(1);
     let count: usize = modules.iter().map(parts).sum();
-    let options = CodegenOptions { target: target.options(), verify: true, ..CodegenOptions::host() };
-    let results = modules_generate(&ThreadExecutor::new(1), modules, &options);
+    let results = modules_generate(&ThreadExecutor::new(1), modules, options);
     let mut generated = 0;
     for result in results {
         match result {
             Ok(object) => generated += usize::from(object.name != REPORT_OBJECT),
-            Err(error) => panic!("code generation for {} failed on {source}: {error}", target.name),
+            Err(error) => panic!("code generation for {} failed on {source}: {error}", options.target.triple),
         }
     }
     assert_eq!(generated, count, "one object for every module or part of a split one of {source}");
@@ -1688,14 +1695,14 @@ mod tests {
     fn modules_verify_counts_a_split_modules_parts_and_names_a_rejection() {
         let split = || module_random(&mut Random::from_seed(Seed(1)), "split", MODULE_FUNCTIONS_MAX as u64 + 1);
         let whole = module_random(&mut Random::from_seed(Seed(2)), "whole", 1);
-        let host = Target::host().expect("the host is a row of the target table");
-        modules_verify(vec![Arc::new(split()), Arc::new(whole)], host, "a split and a whole module");
+        let host = target_options(Target::host().expect("the host is a row of the target table"));
+        modules_verify(vec![Arc::new(split()), Arc::new(whole)], &host, "a split and a whole module");
         let mut rejected = split();
         rejected.functions[0].instructions.pop();
-        let payload = std::panic::catch_unwind(|| modules_verify(vec![Arc::new(rejected)], host, "a broken module"))
+        let payload = std::panic::catch_unwind(|| modules_verify(vec![Arc::new(rejected)], &host, "a broken module"))
             .expect_err("the verifier rejects a function without its terminator");
         let message = harness::sim::panic_message(payload.as_ref()).unwrap_or_default();
-        let expected = format!("code generation for {} failed on a broken module: ", host.name);
+        let expected = format!("code generation for {} failed on a broken module: ", host.target.triple);
         assert!(message.starts_with(&expected), "{message}");
     }
 }

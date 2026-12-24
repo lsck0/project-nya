@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use backend::codegen_llvm::{
     CallSlots, CodegenError, CodegenOptions, Jit, MODULE_FUNCTIONS_MAX, Object, Optimization, PassedFunction,
-    module_generate, modules_generate,
+    REPORT_OBJECT, module_generate, modules_generate,
 };
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
@@ -38,7 +38,9 @@ use harness::sim::{
 };
 use harness::trace::{SessionOptions, chrome_counter_total, session_begin};
 
-use fuzz::generate_ir::{hello_module, module_random, module_random_blocks, string_constant, string_layout};
+use fuzz::generate_ir::{
+    hello_module, module_halves, module_random, module_random_blocks, string_constant, string_layout,
+};
 
 use crate::{
     BUILD_DIRECTORY, PROGRAM_DIRECTORY, arguments, console_events, executable_run, exit_module, llc_run, llvm_dump,
@@ -477,8 +479,18 @@ fn random_ir_case(seed: Seed) -> Result<(), String> {
     let instructions = module.functions.iter().flat_map(|function| &function.instructions);
     let tail_calls = instructions.filter(|instruction| instruction.opcode == Opcode::TailCall).count();
     let release = CodegenOptions { verify: true, text: true, ..CodegenOptions::release() };
-    let optimized = module_generate(&Arc::new(module.clone()), &release).map_err(|error| format!("-O2: {error}"))?;
-    frame_pointers_scan(&optimized)?;
+    // The module's functions in two files, so each half copies from the other what is small and calls the rest there.
+    let mut defined = 0;
+    for optimized in modules_generate(&ThreadExecutor::new(1), module_halves(&module).into(), &release) {
+        let optimized = optimized.map_err(|error| format!("-O2: {error}"))?;
+        frame_pointers_scan(&optimized)?;
+        if optimized.name != REPORT_OBJECT {
+            defined += optimized.text.as_deref().unwrap_or_default().matches("\ndefine ").count();
+        }
+    }
+    if defined < module.functions.len() {
+        return Err(format!("{defined} functions are left of {}, which other files may name", module.functions.len()));
+    }
     let object = generate_one(module).map_err(|error| error.to_string())?;
     if object.bytes.is_empty() {
         return Err("an empty object".to_owned());

@@ -196,6 +196,8 @@ crates/
                             units, R-069
     codegen_llvm/c_call.rs  values crossing to and from C, and the function C calls around an exported one, R-058
     codegen_llvm/number.rs  the conversions of R-042 and the fused multiply-add of a target without one
+    codegen_llvm/sharing.rs what a build's modules share: the small functions each copies and each function's linkage,
+                            R-069
     codegen_llvm/wasm.rs    copies and checked arithmetic without the intrinsics `wasm64`'s FastISel lacks, R-294
     trap_report.rs          the trap report until P7: each trap's record, the default handler's own object, R-121
     debug_info.rs           DWARF and CodeView through DIBuilder, R-162
@@ -357,7 +359,7 @@ benches/                    harness = false benchmarks, one per pipeline stage a
   watch_session.rs          the real nya watch session with an editor beside it, which hot_reload.rs and
                             tests/backend/hot.rs call
   runtime_release.rs        benches/runtime_release of R-069: nya programs beside their C twins under callgrind, at
-                            `-O0` and `-O2`, printing one table each, reported without a budget
+                            `-O0` and `-O2`, printing one table each, whose ratios have no budget
   runtime_release/          one directory per pair, main.nl and main.c alike line by line, files/ with a second file
 examples/                   programs that exercise the language: one file, or a directory with build.nl from P5
   hello/main.nl             the first golden program, and main.expected its output
@@ -8904,3 +8906,35 @@ confirmed it. Requirement ids point to where the rule lives now.
   their own. The longest was `language_server` with 74 s, on 302 inputs that earlier runs had left in its corpus. No
   `cargo xtask ci full` has run it yet. Rejected: a merge of the parts' corpora before one process fuzzes (it runs every
   seed kept once more), and a split of every target (the others run their seeds within their 30 s, or nearly).
+- 2026-12-23, inlining across files before the units, decided by the agent under the principles of R-069, R-017 and
+  R-121. ThinLTO stays at P10. Until then `release` widens what small `std` instances had to every function: a module
+  takes a `linkonce_odr` copy of each small function it names, of `std` under 64 nya IR instructions and of the rest up
+  to 32, and every function no other module names is `internal`. The limit of 32 is measured, over 30 generated files of
+  1 808 functions with calls between files, against no sharing: up to 16 instructions the compile took 0.84 times LLVM's
+  instructions and the program ran 1.00 times its own; up to 32 0.95 and 0.95; up to 64 1.23, 0.92 and 1.26 times the
+  text; up to 128 1.56, 0.90 and 1.36; up to 256 0.89 and 2.1. ThinLTO over the same IR took 1.24 times the compile of
+  the separate files, 1.29 on 8 threads by the clock, and ran 0.89 times, with 0.94 times the text. On
+  `benches/runtime_release`, beside C with the same checks, the geometric mean went from 1.35 to 1.27 by linkage alone
+  and to 1.05 with copies up to 64, on 18 programs, mandelbrot not yet among them. The build as it lands, copies up to
+  32 and of `std` under 64, measured 2026-12-24 on the 19 that build, in instructions under callgrind: `release` 1.07 of
+  plain C, 0.96 of C with the same checks and 0.93 of C with the checks and frame pointers, `debug` 2.58, 1.40 and 1.35.
+  Two programs carry the lead in `release`: `files`, whose calls into a second file nya inlines and clang without LTO
+  does not, and `mandelbrot`; the other 17 stand at 1.16, 1.03 and 1.01. The C side is clang 23.1.7 with `-std=c23 -Wall
+  -Werror -march=x86-64 -fPIC`, `-O2` for `release` and `-O0` for `debug`; plain C and C with checks add
+  `-fomit-frame-pointer`, the third twin `-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer`, and both with checks
+  `-DCHECKS`, for the index checks of `slice.h`,
+  `-fsanitize=signed-integer-overflow,unsigned-integer-overflow,integer-divide-by-zero` and `-fsanitize-trap=all`.
+  `debug` and `dev` keep the rule they had, `std` instances under 64 instructions `linkonce_odr` in every module that
+  calls them, at 0.2 to 0.7% more instructions of the whole compile, and leave every other function external: which
+  functions other files call would else change a file's object without an edit of the file, against R-017's cache, and
+  ORC finds a function by its name. The modules of a program without an entry stay external too. The walk that finds the
+  copies waits on the whole program's IR, one more wait of Parallelism, 30 ms of one thread at 1M lines in `debug` and
+  61 ms in `release`. Rejected: `available_externally` copies (the owner keeps a body nobody calls), ThinLTO now (P10's,
+  and slower to compile), and one limit of 64 (a quarter more compile time and text for 3% speed).
+- 2026-12-24, where a copied function lies, decided by the agent under the principles of R-121 and R-069: in the section
+  of its module's other functions, `linkonce_odr` without a group. In a group of its own the linker drops all copies but
+  one, and the record of a trap in a dropped copy would name code that is not there, which the linker refuses. The
+  assembly of a record at `-O2` is one text wherever LLVM inlines the trap, so it cannot say which group it lands in.
+  The dropped copies' bytes stay in the executable, and their records with them: 48 bytes of hello in `debug` and none
+  in `release`. Rejected: a label a trap for the record to name as its section's (a section with a header of its own for
+  every trap).

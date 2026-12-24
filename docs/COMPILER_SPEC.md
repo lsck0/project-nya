@@ -625,10 +625,15 @@ byte-identical executables over 1, 2 and 8 threads and four simulated orders on 
 | build loop          | one dedicated thread                 | the messages it consumes, R-260  |
 | link                | one                                  | every function                   |
 
-Five steps wait on the whole program, R-015: a constant whose value reads `meta.tagged`, the `@check` functions of
-R-246, the build loop's `.checked`, R-260, clang's classification of the C signatures, R-303, and the link. The
-classification waits until each module to generate has described its signatures, and code generation waits for it, since
-clang is opened once for all of them; nothing else happens in that wait. The compiler's own handlers, tag checks and
+Six steps wait on the whole program, R-015: a constant whose value reads `meta.tagged`, the `@check` functions of
+R-246, the build loop's `.checked`, R-260, clang's classification of the C signatures, R-303, what the modules of a
+build share, R-069, and the link. The classification waits until each module to generate has described its signatures,
+and code generation waits for it, since clang is opened once for all of them; nothing else happens in that wait. What
+the modules share, Backends, linking and targets, is read from the program's nya IR before the first module is written,
+for `std`'s small instances in every mode and for all functions in `release` until the units join at P10. Its walks run
+in parallel and only the merge of their results is serial. Measured 2026-12-23 on 1M generated lines, 43 208 functions
+in 722 modules, on a loaded machine: in `debug` 30 ms on one thread and 19 ms on 32, in `release` 61 and 20 ms, the
+serial merge 0.1 and 0.8 ms of it. The compiler's own handlers, tag checks and
 `@check` functions, consume the canonical message stream in parallel, and their diagnostics merge by the reorder key;
 the build's loop runs on its own thread. A constant's type may depend on its evaluation, so evaluation is ordered by
 dependency rather than run in one pass, and independent constants run in parallel.
@@ -1262,6 +1267,19 @@ Parallel codegen units joined by ThinLTO are decided, R-069, as rustc's codegen 
 partitioner, and the gain is release builds that scale with cores. `release` exists from P3 as `-O2` over the per-file
 modules, with no ThinLTO, so P3's and P9's gates measure an optimized build; P10 adds the units and ThinLTO, Plan.
 
+Until the units join, `release` inlines across files by copies. Each module that names a small function, in a call or in
+a constant, takes a copy of it, `linkonce_odr`, which LLVM drops once nothing calls it: a function of `std` under 64 nya
+IR instructions, any other of at most 32, generic or not, its trap blocks not counted, and what the copies name in turn.
+A function no other module names is `internal`, so LLVM drops the unreached, inlines what is called once and passes no
+argument nothing reads; every other one is external. Both are read from the program's nya IR before any module is
+written, so the objects are byte-identical at any thread count, and a module's key in the cache of R-017 holds the
+hashes of its copies in every mode, and in `release` its functions' linkages. Modules without an entry among them are a
+part of a program, whose functions all stay external. `debug` and `dev` copy the `std` instances above and nothing else,
+a definition of one `linkonce_odr` too, and their other functions are external, since the functions other files call
+would else change a file's object, and ORC finds a function by its name. A copy lies in the section of its module's
+other functions, in no group of its own: the linker binds the name to one copy, and the bytes of the others stay in the
+executable.
+
 Every mode keeps frame pointers, `release` too: each nya function carries LLVM's `"frame-pointer"="all"`, leaf functions
 among them, which states no fact LLVM could exploit, R-348, and the C sources of a program, R-013, and the shipped
 archives, R-404, are compiled with `-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`, without which clang
@@ -1351,17 +1369,17 @@ same way, `c_values_fall_back_only_where_the_spec_says` holding the list:
   variadic call; and in the wrapper an array parameter, a result in two registers and an `sret` parameter.
 - On `wasm64` a `byval` argument, every variadic call, and in the wrapper a `byval` parameter.
 
-The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits, C's `main`,
-the wrappers C calls nya through and the trap handler included, `codegen.fastisel_fallbacks`, the fallbacks of R-294
-that are performance bugs, and `codegen.fastisel_fallbacks_apart`,
-those reported apart, Windows' argument lowering and the `musttail` blocks of tail calls. Beside its row's dump, it
-prints `-compiler_dump llvm`: one `dump` event per LLVM module it hands to LLVM's pass manager or to ORC, before any
-pass runs, `nya build` and `nya run` alike, but none for the trap handler's own module, which lowers no file and is the
-same for every program of a target, carrying `file`, the source file the module lowers, `target`, the target
-row as `-target` names it, `fast_isel` and `global_isel`, the instruction selection set on that module's
-TargetMachine, `level`, the optimization level the build's mode runs the module's passes at, 0, 1 or 2, and `text`,
-the module's LLVM IR, so a backend test reads the emitted shape of R-294, R-315 and R-348 through `cli::run`, at every
-level and for the modules `nya run` hands ORC in `debug` and `dev`.
+The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits, C's `main`, the
+wrappers C calls nya through, the trap handler and its copies of other modules' functions included, `codegen.copies`,
+those copies alone, `codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and
+`codegen.fastisel_fallbacks_apart`, those reported apart, Windows' argument lowering and the `musttail` blocks of tail
+calls. Beside its row's dump, it prints `-compiler_dump llvm`: one `dump` event per LLVM module it hands to LLVM's pass
+manager or to ORC, before any pass runs, `nya build` and `nya run` alike, but none for the trap handler's own module,
+which lowers no file and is the same for every program of a target, carrying `file`, the source file the module lowers,
+`target`, the target row as `-target` names it, `fast_isel` and `global_isel`, the instruction selection set on that
+module's TargetMachine, `level`, the optimization level the build's mode runs the module's passes at, 0, 1 or 2, and
+`text`, the module's LLVM IR, so a backend test reads the emitted shape of R-294, R-315 and R-348 through `cli::run`, at
+every level and for the modules `nya run` hands ORC in `debug` and `dev`.
 
 `-compiler_dump llvm_passes` shows the same modules function by function, on both sides of the passes `level` runs: one
 `dump` event per function a module defines on either side, in the module's order and then those a pass made, with the
