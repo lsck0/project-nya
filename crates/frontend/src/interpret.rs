@@ -26,7 +26,7 @@ use crate::layout::{LayoutKind, type_layout};
 mod bytecode;
 mod memory;
 
-pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build, phase_awaited};
+pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build, intrinsic_awaited, phase_awaited};
 use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
 pub use memory::{Class, Object, Pointer, Value};
 

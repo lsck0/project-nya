@@ -105,7 +105,7 @@ pub struct AttachedSignature {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OperatorSignature {
     pub owner: Type,
-    /// The operator's symbol, `+`; empty for a conversion.
+    /// The operator's symbol, `+`; a prefix one's with its operand, `-_`; empty for a conversion.
     pub operator: NameId,
     /// The precedence group its `@precedence` mark joins, R-269.
     pub group: Option<NameId>,
@@ -232,7 +232,11 @@ impl Signature {
             }
             SignatureKind::Operator(operator) => {
                 let symbol = name_text(db, operator.operator);
-                let form = if symbol.is_empty() { "(_)".to_owned() } else { format!("(_ {symbol} _)") };
+                let form = match symbol {
+                    "" => "(_)".to_owned(),
+                    prefix if prefix.ends_with('_') => format!("({prefix})"),
+                    symbol => format!("(_ {symbol} _)"),
+                };
                 format!("{}.{form} {}", type_name(db, operator.owner), function_line(&operator.function))
             }
             SignatureKind::Struct(fields) => {
@@ -484,6 +488,11 @@ impl SignatureReader<'_> {
             Found::Scalar(scalar) => {
                 self.seen.typed(|| whole, Type::scalar(scalar));
                 Type::scalar(scalar)
+            }
+            Found::Lanes(lanes) => {
+                let written = Type::lanes(self.db, lanes);
+                self.seen.typed(|| whole, written);
+                written
             }
             Found::Scope(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
@@ -1192,14 +1201,16 @@ impl SignatureReader<'_> {
     }
 }
 
-/// The operator between the blanks of `Owner.(_ + _)`; `None` for any other form.
+/// The operator between the blanks of `Owner.(_ + _)`, or a prefix one with its blank, the `-_` of `Owner.(-_)`; `None`
+/// for any other form.
 fn operator_written<'syntax>(view: &View<'syntax>, name: NodeIndex) -> Option<&'syntax str> {
     let form = view.slot(name, 1).map_or("", |node| view.text(node));
-    let mut words = form.trim().trim_start_matches('(').trim_end_matches(')').split_whitespace();
-    let (Some("_"), Some(operator), Some("_"), None) = (words.next(), words.next(), words.next(), words.next()) else {
-        return None;
-    };
-    Some(operator)
+    let words: Vec<&str> = form.trim().trim_start_matches('(').trim_end_matches(')').split_whitespace().collect();
+    match words.as_slice() {
+        ["_", operator, "_"] => Some(operator),
+        [prefix] if prefix.len() > 1 && prefix.ends_with('_') && !prefix.starts_with('_') => Some(prefix),
+        _ => None,
+    }
 }
 
 /// The owner and the operator of a prelude's `Owner.(_ + _)`, or of its conversion, `Owner.(_)`, whose operator is
@@ -1617,8 +1628,12 @@ impl SignatureReader<'_> {
             }
             _ if prelude(self.db) != Some(self.scope.file) => harness::not_supported("P2"),
             _ => {
-                let operator = operator_written(&self.view, name).filter(|_| function.parameters.len() == 2);
-                name_intern(self.db, operator.unwrap_or_else(|| harness::not_supported("P1b")))
+                let operator = operator_written(&self.view, name).unwrap_or_else(|| harness::not_supported("P1b"));
+                let operands = if operator.ends_with('_') { 1 } else { 2 };
+                if function.parameters.len() != operands {
+                    harness::not_supported("P1b");
+                }
+                name_intern(self.db, operator)
             }
         };
         SignatureKind::Operator(OperatorSignature { owner, operator, group, function })
@@ -1634,6 +1649,7 @@ impl SignatureReader<'_> {
             }
             TypeKey::Pointer { pointee, .. } => self.owns(*pointee),
             TypeKey::Scalar(_)
+            | TypeKey::Lanes(_)
             | TypeKey::Function { .. }
             | TypeKey::Storage { .. }
             | TypeKey::Parameter(_)
@@ -1682,7 +1698,7 @@ impl SignatureReader<'_> {
             matches!(&kind, SignatureKind::Operator(operator) if name_text(self.db, operator.operator).is_empty());
         if conversion && intrinsic.operation == Operation::Convert && !intrinsic.operand.widens_to(intrinsic.target) {
             let message = format!(
-                "`{}.(_)` takes the integer types that widen into it, and `{}` does not; a narrowing or \
+                "`{}.(_)` takes the number types that widen into it, and `{}` does not; a narrowing or \
                  sign-changing `convert` is a `std/convert` function",
                 intrinsic.target, intrinsic.operand
             );
@@ -1700,9 +1716,6 @@ impl SignatureReader<'_> {
         declaration: Declaration,
         kind: &SignatureKind,
     ) -> Option<&'static str> {
-        if !matches!(row.phase, "P0" | "P1b") {
-            harness::not_supported(row.phase);
-        }
         let span = self.view.token_span(mark);
         let first = queries::language_items(self.db).first(row.name);
         if let Some(first) = first.filter(|&first| first != declaration) {
@@ -1726,6 +1739,14 @@ impl SignatureReader<'_> {
                         name_text(self.db, field.name) == name && field.field_type == written
                     })
             }
+            ("fallible", SignatureKind::Attached(attached)) => {
+                let function = &attached.function;
+                let reads = |parameter: &Type| matches!(parameter.pointee(self.db), Some((_, false)));
+                function.implementation == Implementation::Requirement
+                    && function.parameters.len() == 1
+                    && function.parameters.iter().all(reads)
+                    && function.result == Type::scalar(Scalar::B8)
+            }
             ("precedence", SignatureKind::Skipped) | ("literal_struct", SignatureKind::Hook) => true,
             ("slice", SignatureKind::Struct(fields)) => {
                 let wanted = [("start", Type::parameter(self.db, 0)), ("count", Type::scalar(Scalar::U64))];
@@ -1748,7 +1769,10 @@ impl SignatureReader<'_> {
                     })
             }
             (_, SignatureKind::Error) => return None,
-            _ => false,
+            ("void" | "noreturn" | "string" | "precedence" | "literal_struct" | "slice" | "option" | "fallible", _) => {
+                false
+            }
+            _ => harness::not_supported(row.phase),
         };
         if !fits {
             let message = format!("the language item `{}` is {}", row.name, row.contract);

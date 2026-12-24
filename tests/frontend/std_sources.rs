@@ -33,6 +33,15 @@ const OPERATORS_UNSIGNED: &[(&str, &str, &str)] = &[
     ("^", "bit_xor", "bit_xor"),
     ("|", "bit_or", "bit_or"),
 ];
+const OPERATORS_EVERY_FLOAT: &[(&str, &str, &str)] = &[
+    ("+", "float_add", "add"),
+    ("-", "float_subtract", "add"),
+    ("*", "float_multiply", "multiply"),
+    ("/", "float_divide", "multiply"),
+];
+/// Each float type and the numbers that widen into it, R-031.
+const FLOAT_TYPES: &[(&str, &[&str])] =
+    &[("f32", &["u8", "u16", "s8", "s16"]), ("f64", &["u8", "u16", "u32", "s8", "s16", "s32", "f32"])];
 const COMPARISONS: &[(&str, &str, &str)] = &[
     ("==", "equal", "equal"),
     ("!=", "not_equal", "equal"),
@@ -175,6 +184,7 @@ fn std_core_marks_each_language_item_once() {
         "@ lang ( . option ) pub const Option := union ( T : type ) { none ; @ implicit some : T ; }",
         "@ lang ( . slice ) pub const Slice := struct ( P : type ) { start : P = meta . dangling ( P ) ; \
          count : u64 = 0 ; } requires meta . kind ( P ) is . pointer",
+        "@ lang ( . fallible ) const Fallible . is_failure : fn ( value : * Self ) -> b8",
         "@ lang ( . literal_struct ) pub const type . ( . { _ } ) := fn ( T : type , literal : meta . Literal ) -> \
          meta . Code { return meta . storage_literal ( T , literal ) ; }",
     ];
@@ -189,7 +199,7 @@ fn std_core_marks_each_language_item_once() {
 }
 
 #[test]
-fn std_core_declares_integer_operators_and_widening_conversions_exactly() {
+fn std_core_declares_scalar_operators_and_widening_conversions_exactly() {
     let mut expected = Vec::new();
     for integer in INTEGER_TYPES {
         let name = integer_name(integer);
@@ -205,6 +215,23 @@ fn std_core_declares_integer_operators_and_widening_conversions_exactly() {
             expected.push(format!(
                 "@ intrinsic ( \"{source}.convert.{name}\" ) pub const {name} . ( _ ) : \
                  fn ( value : {source} ) -> {name}"
+            ));
+        }
+    }
+    for (float, sources) in FLOAT_TYPES {
+        for &operator in OPERATORS_EVERY_FLOAT {
+            expected.push(operator_declaration(float, operator, float));
+        }
+        for &comparison in COMPARISONS {
+            expected.push(operator_declaration(float, comparison, "b8"));
+        }
+        expected.push(format!(
+            "@ intrinsic ( \"{float}.float_negate\" ) pub const {float} . ( - _ ) : fn ( value : {float} ) -> {float}"
+        ));
+        for source in *sources {
+            expected.push(format!(
+                "@ intrinsic ( \"{source}.convert.{float}\" ) pub const {float} . ( _ ) : \
+                 fn ( value : {source} ) -> {float}"
             ));
         }
     }

@@ -414,6 +414,9 @@ enum Step {
         label: usize,
         named: bool,
     },
+    /// `defer` over a block.
+    Defer(Vec<Step>),
+    Return,
 }
 
 enum Scrutinee {
@@ -441,6 +444,7 @@ struct ChoiceArm {
 enum Leave {
     Break(usize, u64),
     Continue(usize),
+    Return,
     Trap,
     /// Past the steps or the numbers a program may take: the generator draws another.
     Discard,
@@ -460,6 +464,8 @@ struct ControlGenerator {
     /// The variables in scope, by their index and how a number reads them; the first three are written too.
     variables: Vec<(usize, String)>,
     around: Vec<(usize, Around)>,
+    /// Inside a `defer`, which nothing leaves, R-056.
+    is_deferred: bool,
 }
 
 impl ControlGenerator {
@@ -502,9 +508,16 @@ impl ControlGenerator {
     }
 
     fn step(&mut self, depth: u32) -> Step {
-        match self.draw(if depth == 0 { 1 } else { 6 }) {
+        match self.draw(if depth == 0 { 1 } else { 7 }) {
             0 | 1 => Step::Set(self.draw(3), self.number(depth)),
             2 | 3 => Step::Switch(self.choice(depth - 1, false)),
+            6 => {
+                let around = std::mem::take(&mut self.around);
+                let outer = std::mem::replace(&mut self.is_deferred, true);
+                let steps = self.steps(depth - 1);
+                (self.around, self.is_deferred) = (around, outer);
+                Step::Defer(steps)
+            }
             4 => {
                 let label = self.name();
                 let turns = 1 + self.draw(3) as u64;
@@ -527,6 +540,9 @@ impl ControlGenerator {
 
     /// A statement that leaves what is around it, when anything is.
     fn jump(&mut self, depth: u32) -> Option<Step> {
+        if !self.is_deferred && self.draw(8) == 0 {
+            return Some(Step::Return);
+        }
         if self.around.is_empty() {
             return None;
         }
@@ -711,6 +727,11 @@ impl ControlPrinter {
             Step::Continue { label, named } => {
                 self.0.push_str(&if *named { format!("continue l{label};") } else { "continue;".to_owned() });
             }
+            Step::Defer(steps) => {
+                self.0.push_str("defer ");
+                self.block(steps, None);
+            }
+            Step::Return => self.0.push_str("return;"),
         }
     }
 
@@ -805,13 +826,10 @@ impl ControlEvaluator {
                 left.checked_add(self.number(right)?).ok_or(Leave::Discard)?
             }
             Number::Switch(choice) => self.choice(choice)?,
-            Number::Block { label, steps, value } => {
-                let run = self.run(steps).and_then(|()| self.number(value));
-                match run {
-                    Err(Leave::Break(target, value)) if Some(target) == *label => value,
-                    run => run?,
-                }
-            }
+            Number::Block { label, steps, value } => match self.block(steps, Some(value)) {
+                Err(Leave::Break(target, value)) if Some(target) == *label => value,
+                run => run?,
+            },
         })
     }
 
@@ -846,13 +864,25 @@ impl ControlEvaluator {
             {
                 continue;
             }
-            self.run(&arm.steps)?;
-            return arm.value.as_ref().map_or(Ok(0), |value| self.number(value));
+            return self.block(&arm.steps, arm.value.as_ref());
         }
         panic!("a generated `switch` covers every value")
     }
 
-    fn run(&mut self, steps: &[Step]) -> Result<(), Leave> {
+    /// A block and its value, whose defers run once it has one or a jump leaves it, but no trap, R-056.
+    fn block(&mut self, steps: &[Step], value: Option<&Number>) -> Result<u64, Leave> {
+        let mut deferred = Vec::new();
+        let run = self.statements(steps, &mut deferred);
+        let left = run.and_then(|()| value.map_or(Ok(0), |value| self.number(value)));
+        if !matches!(left, Err(Leave::Trap | Leave::Discard)) {
+            for steps in deferred.into_iter().rev() {
+                self.block(steps, None)?;
+            }
+        }
+        left
+    }
+
+    fn statements<'steps>(&mut self, steps: &'steps [Step], deferred: &mut Vec<&'steps [Step]>) -> Result<(), Leave> {
         for step in steps {
             self.steps += 1;
             if self.steps > GENERATED_STEPS_MAX {
@@ -865,48 +895,55 @@ impl ControlEvaluator {
                 }
                 Step::Loop { label, turns, limit, steps } => {
                     for turn in 0..*turns {
-                        match self.run(steps) {
+                        match self.block(steps, None) {
                             Err(Leave::Break(target, _)) if target == *label => break,
                             Err(Leave::Continue(target)) if target == *label => {}
-                            run => run?,
+                            run => _ = run?,
                         }
                         if *limit == Some(turn) {
                             return Err(Leave::Trap);
                         }
                     }
                 }
-                Step::Block { label, steps } => match self.run(steps) {
+                Step::Block { label, steps } => match self.block(steps, None) {
                     Err(Leave::Break(target, _)) if target == *label => {}
-                    run => run?,
+                    run => _ = run?,
                 },
                 Step::Break { label, value, .. } => {
                     let value = value.as_ref().map_or(Ok(0), |value| self.number(value))?;
                     return Err(Leave::Break(*label, value));
                 }
                 Step::Continue { label, .. } => return Err(Leave::Continue(*label)),
+                Step::Defer(steps) => deferred.push(steps),
+                Step::Return => return Err(Leave::Return),
             }
         }
         Ok(())
     }
 }
 
-/// Generated programs of nested `switch`es, loops and labelled blocks, as statements and as values, print natively what
-/// the reference evaluator prints, and trap where a `limit` is passed.
+/// Generated programs of nested `switch`es, loops, labelled blocks, `defer`s and returns, as statements and as values,
+/// print natively what the reference evaluator prints, and trap where a `limit` is passed.
 #[test]
 fn generated_control_flow_runs_as_the_reference_evaluator_does() {
     let name = "lower::control::generated_control_flow_runs_as_the_reference_evaluator_does";
     seeded_run(&SeededTest::new("backend", name, 200), |seed| {
         let variables = (0..3).map(|index| (index, format!("v{index}"))).collect();
-        let mut generator =
-            ControlGenerator { random: Random::from_seed(seed), names: 2, variables, around: Vec::new() };
+        let mut generator = ControlGenerator {
+            random: Random::from_seed(seed),
+            names: 2,
+            variables,
+            around: Vec::new(),
+            is_deferred: false,
+        };
         let (steps, output, trapped) = loop {
             let mut steps = generator.steps(GENERATED_DEPTH_MAX);
             let last = |index: usize| Number::Marked(Box::new(Number::Variable(index, format!("v{index}"))));
             steps.extend((0..3).map(|index| Step::Set(index, last(index))));
             let values = vec![0; generator.names + 1];
             let mut evaluator = ControlEvaluator { values, output: String::new(), steps: 0 };
-            match evaluator.run(&steps) {
-                Ok(()) => break (steps, evaluator.output, false),
+            match evaluator.block(&steps, None) {
+                Ok(_) | Err(Leave::Return) => break (steps, evaluator.output, false),
                 Err(Leave::Trap) => break (steps, evaluator.output, true),
                 Err(Leave::Discard) => {}
                 Err(Leave::Break(..) | Leave::Continue(_)) => panic!("a generated jump leaves what is around it"),

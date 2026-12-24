@@ -5,20 +5,25 @@ use std::collections::BTreeMap;
 
 use super::generics::{Members, members_of};
 use super::names::Scope;
+use super::operators::has_literal_hook;
 use super::patterns::variant_find;
+use super::values::is_cyclic;
 use super::{BodyChecker, CheckedBody, Expression, FieldSignature, SITE_NONE, SignatureKind, Type, TypeKey, View};
-use crate::database::{self as queries, Declaration, name_text};
-use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::database::{
+    self as queries, Declaration, DeclarationKind, declaration_file_id, declaration_name, name_text,
+};
+use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::expand;
 use crate::lang::{Primitive, Scalar, TrapKind};
 use crate::precedence::{self, FoldRef, Folded};
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind};
+use harness::intern::NameId;
 
 /// An item of a literal: the name it gives, when it gives one, and its value.
-struct Item {
-    name: Option<NodeIndex>,
-    value: FoldRef,
+pub(super) struct Item {
+    pub(super) name: Option<NodeIndex>,
+    pub(super) value: FoldRef,
 }
 const _: () = assert!(size_of::<Item>() == 12);
 
@@ -27,6 +32,32 @@ pub(super) enum DefaultCheck {
     Checked(u32),
     /// The first error of the default, positioned in the struct's own copy.
     Failed(Option<Diagnostic>),
+    /// The default needs its own value, or another's that does.
+    NeedsItself {
+        needs: Vec<DefaultNeed>,
+        /// The first other error the default has.
+        failed: Option<Diagnostic>,
+    },
+}
+
+/// A default being checked, and the one around it whose literal takes it.
+#[derive(Clone, Copy)]
+pub(super) struct OpenDefault<'around> {
+    declaration: Declaration,
+    field: NameId,
+    /// Whether the struct is generic, so that only the literals that take its defaults report them.
+    generic: bool,
+    /// The default around it, and where that one takes this one.
+    around: Option<(&'around OpenDefault<'around>, Span)>,
+}
+
+/// A step of a cycle of defaults: the field, and where its default takes the next step's.
+#[derive(Clone, Copy)]
+pub(super) struct DefaultNeed {
+    declaration: Declaration,
+    field: NameId,
+    generic: bool,
+    takes: Span,
 }
 
 impl BodyChecker<'_> {
@@ -59,14 +90,8 @@ impl BodyChecker<'_> {
     /// `.{ x = 1, y = 2 }` where a struct is wanted and `T.{ ... }` anywhere, through the struct hook of `std/core`,
     /// R-280.
     fn struct_literal(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
-        let written = match self.view.slot(node, 0) {
-            Some(type_node) => self.type_read(type_node),
-            // The fix that writes the type, `T.{ ... }`, is R-102's at P3.
-            None => match expected {
-                Some(expected) => expected,
-                None => return self.value_waits("P3"),
-            },
-        };
+        let stated = self.view.slot(node, 0).map(|type_node| self.type_read(type_node));
+        let Some(written) = stated.or(expected) else { return self.literal_untyped(node) };
         if queries::language_items(self.db).first("literal_struct").is_none() {
             if !super::prelude_broken(self.db) {
                 let message = "a literal `.{ ... }` calls the literal hook of its type, and `std/core.nl` marks no \
@@ -76,6 +101,67 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         self.struct_check(node, written)
+    }
+
+    /// The error of a `.{ ... }` where no type is expected, R-102: its fix writes the type before a literal of named
+    /// fields, the one declared here whose literal it is, and the tuple `(1, 2)` for a list.
+    fn literal_untyped(&mut self, node: NodeIndex) -> u32 {
+        let items = self.literal_items(node);
+        let names: Option<Vec<&str>> =
+            items.iter().map(|item| self.item_key(item).map(|key| self.view.token_text(key))).collect();
+        let builds = |members: &Members| {
+            let Members::Fields(fields) = members else { return false };
+            let Some(names) = &names else { return false };
+            names.iter().all(|name| fields.iter().any(|field| name_text(self.db, field.name) == *name))
+                && fields.iter().all(|field| field.has_default || names.contains(&name_text(self.db, field.name)))
+        };
+        let named = if items.is_empty() { None } else { self.type_declared(builds) };
+        let span = self.view.span(node);
+        let message = "nothing here gives this `.{ ... }` a type".to_owned();
+        let error = Diagnostic::error(Code::TypeUnstated, message).with_primary(span, "of no type");
+        let is_list = items.len() > 1 && items.iter().all(|item| item.name.is_none());
+        self.body.diagnostics.push(match named {
+            Some(named) => error.with_help(format!("write its type before it, `{named}.{{ ... }}`")).with_edit(
+                Applicability::Suggested,
+                Span::new(span.file, span.start, span.start),
+                named,
+            ),
+            None if is_list => {
+                let values = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
+                let written: Vec<&str> = values.iter().map(|&value| self.view.text(value)).collect();
+                let tuple = format!("({})", written.join(", "));
+                error.with_help("a tuple holds values without a type written").with_edit(
+                    Applicability::Suggested,
+                    span,
+                    tuple,
+                )
+            }
+            None => {
+                error.with_help("write its type before it, `T.{ ... }`, or in the `let`, `let value: T = .{ ... };`")
+            }
+        });
+        for item in items {
+            self.fold_check(item.value, Some(Type::ERROR));
+        }
+        self.error_expression()
+    }
+
+    /// The name of the one type without parameters that this file declares and whose members `builds` holds of.
+    fn type_declared(&self, builds: impl Fn(&Members) -> bool) -> Option<String> {
+        let table = queries::scope_declarations(self.db, self.scope.file);
+        let mut found = table.entries.iter().filter(|entry| {
+            entry.kind == DeclarationKind::Type
+                && queries::type_parameters(self.db, entry.declaration).parameters.is_empty()
+                && builds(&members_of(self.db, Type::named(self.db, entry.declaration)))
+        });
+        let only = found.next()?;
+        found.next().is_none().then(|| declaration_name(self.db, only.declaration).to_owned())
+    }
+
+    /// The field an item names, `x` for the bare `x` too, R-102; `None` for a positional value.
+    fn item_key(&self, item: &Item) -> Option<NodeIndex> {
+        let bare = || self.node_named(item.value).filter(|&node| self.view.kind(node) == NodeKind::Identifier);
+        item.name.or_else(bare)
     }
 
     fn literal_items(&self, literal: NodeIndex) -> Vec<Item> {
@@ -105,6 +191,53 @@ impl BodyChecker<'_> {
     /// default, each value of its field's type, in written order, R-326. A mistake in the names gives no value.
     fn struct_check(&mut self, node: NodeIndex, written: Type) -> u32 {
         let items = self.literal_items(node);
+        // A default of a type that holds itself would build one more of it without end.
+        if is_cyclic(self.db, written) {
+            for item in items {
+                self.fold_check(item.value, Some(Type::ERROR));
+            }
+            return self.error_expression();
+        }
+        if let Some(rest) = self.pattern_rest(&items, written) {
+            let error = Diagnostic::error(
+                Code::FieldMissing,
+                "`..` stands for the fields a pattern leaves out; a literal that builds a value takes none",
+            )
+            .with_primary(rest, "in a value")
+            .with_help("name every field without a default, and leave out those that take theirs");
+            self.body.diagnostics.push(error);
+            for item in items {
+                self.fold_check(item.value, Some(Type::ERROR));
+            }
+            return self.error_expression();
+        }
+        if let Some(lanes) = written.as_lanes(self.db) {
+            return self.lanes_literal(node, &items, lanes);
+        }
+        if let Some(storage) = self.list_storage(written)
+            && items.iter().all(|item| item.name.is_none())
+        {
+            if items.is_empty() {
+                return self.default_value(node, written);
+            }
+            return match self.elements_check(node, &items, storage, written) {
+                Some(elements) => self.struct_push(vec![0, elements], written),
+                None => self.error_expression(),
+            };
+        }
+        if items.is_empty()
+            && let Some((declaration, arguments)) = written.as_declared(self.db)
+        {
+            let language_items = queries::language_items(self.db);
+            if language_items.string == Some(declaration) {
+                return self.default_value(node, written);
+            }
+            if language_items.option == Some(declaration)
+                && let [payload] = arguments.to_vec(self.db)[..]
+            {
+                return self.optional_default(node, written, payload);
+            }
+        }
         let fields = match members_of(self.db, written) {
             Members::Fields(fields) => Some(fields),
             Members::Error => None,
@@ -120,14 +253,25 @@ impl BodyChecker<'_> {
             }
             return self.error_expression();
         };
-        let shorthand =
-            |item: &Item| self.node_named(item.value).filter(|&node| self.view.kind(node) == NodeKind::Identifier);
-        if !items.iter().all(|item| item.name.is_some() || shorthand(item).is_some()) {
-            // A list goes to a hook the type declares, `Array`'s and `Slice`'s, R-280.
+        if let Some(position) = items.iter().position(|item| self.item_key(item).is_none()) {
+            if written.as_declared(self.db).map(|(named, _)| named) == queries::language_items(self.db).slice {
+                // A list for a slice is a constant in read-only data, R-280, R-070.
+                for item in items {
+                    self.fold_check(item.value, Some(Type::ERROR));
+                }
+                return self.value_waits("P3");
+            }
+            let names: Vec<String> =
+                fields.iter().map(|field| format!("{} = ...", name_text(self.db, field.name))).collect();
+            let message = format!("`{}` is a struct, whose literal names its fields", self.name(written));
+            let error = Diagnostic::error(Code::FieldMissing, message)
+                .with_primary(self.fold_span(items[position].value), "without a name")
+                .with_help(format!("write `.{{ {} }}`", names.join(", ")));
+            self.body.diagnostics.push(error);
             for item in items {
                 self.fold_check(item.value, Some(Type::ERROR));
             }
-            return self.value_waits("P5");
+            return self.error_expression();
         }
         // By name, so a literal's check grows with its fields and not with their square; a twice named field is the
         // first.
@@ -139,7 +283,7 @@ impl BodyChecker<'_> {
         let mut given = vec![false; fields.len()];
         let mut names_valid = true;
         for item in items {
-            let Some(key) = item.name.or_else(|| self.node_named(item.value)) else { continue };
+            let Some(key) = self.item_key(&item) else { continue };
             let (name, span) = (self.view.token_text(key), self.view.token_span(key));
             let index = indices.get(name).copied();
             match index {
@@ -182,9 +326,116 @@ impl BodyChecker<'_> {
             let value = self.field_default(node, written, field);
             pairs.extend([index as u32, value]);
         }
+        self.struct_push(pairs, written)
+    }
+
+    /// Where a `..` stands alone among the items of a literal that is no list; in a list it is the full range, R-278.
+    fn pattern_rest(&self, items: &[Item], written: Type) -> Option<Span> {
+        let declared = written.as_declared(self.db).map(|(declaration, _)| declaration);
+        let is_slice = declared.is_some() && declared == queries::language_items(self.db).slice;
+        if (is_slice || self.list_storage(written).is_some()) && items.iter().all(|item| item.name.is_none()) {
+            return None;
+        }
+        let is_rest = |item: &&Item| {
+            let Folded::Syntax(chain) = item.value.get() else { return false };
+            let is_alone =
+                |part: &NodeIndex| self.view.kind(*part) == NodeKind::Operator && self.view.token_text(*part) == "..";
+            item.name.is_none()
+                && self.view.kind(chain) == NodeKind::Chain
+                && matches!(self.view.children(chain)[..], [only] if is_alone(&only))
+        };
+        items.iter().find(is_rest).map(|item| self.fold_span(item.value))
+    }
+
+    /// A struct of `written` from its fields' indices, each beside its value.
+    pub(super) fn struct_push(&mut self, pairs: Vec<u32>, written: Type) -> u32 {
         let start = self.body.arguments.len() as u32;
         self.body.arguments.extend(pairs);
         self.push(Expression::Struct { fields: [start, self.body.arguments.len() as u32] }, written)
+    }
+
+    /// The storage a list literal of `written` fills, R-280: the one field of a prelude type that attaches a literal
+    /// hook, `Array`'s.
+    pub(super) fn list_storage(&self, written: Type) -> Option<Type> {
+        // temporary(literal_hook_lists): until P5
+        let (declaration, _) = written.as_declared(self.db)?;
+        let is_hooked =
+            super::prelude(self.db) == Some(declaration.file(self.db)) && has_literal_hook(self.db, declaration);
+        match members_of(self.db, written) {
+            Members::Fields(fields) if is_hooked => match fields.as_slice() {
+                [only] if matches!(only.field_type.key(self.db), TypeKey::Storage { .. }) => Some(only.field_type),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The values of the list `literal` as the elements of `storage` in order, whose count they are; `named` is the
+    /// type a message calls it by.
+    fn elements_check(&mut self, literal: NodeIndex, items: &[Item], storage: Type, named: Type) -> Option<u32> {
+        let TypeKey::Storage { element, count } = *storage.key(self.db) else { panic!("a list fills a storage") };
+        let count = count.as_value(self.db).unwrap_or(0);
+        if element.as_scalar().is_some() && (items.len() as u64) < count {
+            // A vector among an array's values lays its lanes out in it, R-045, so too few values may still fill it.
+            return self.elements_short_check(literal, items, element, count, named);
+        }
+        if items.len() as u64 != count {
+            let message = format!("`{}` holds {count} values, given {}", self.name(named), items.len());
+            self.error(Code::ArgumentsInvalid, message, self.view.token_span(literal), "another count");
+            for item in items {
+                self.fold_check(item.value, Some(Type::ERROR));
+            }
+            return None;
+        }
+        let checked: Vec<u32> = items.iter().map(|item| self.fold_check(item.value, Some(element))).collect();
+        let start = self.body.arguments.len() as u32;
+        self.body.arguments.extend(checked);
+        let elements = [start, self.body.arguments.len() as u32];
+        Some(self.push(Expression::Elements { elements }, storage))
+    }
+
+    /// A list of fewer values than the `count` scalars its array holds: an error, unless its vectors' lanes make up for
+    /// them, which waits for the row that lays them out.
+    fn elements_short_check(
+        &mut self,
+        literal: NodeIndex,
+        items: &[Item],
+        element: Type,
+        count: u64,
+        named: Type,
+    ) -> Option<u32> {
+        let reported = self.body.diagnostics.len();
+        let mut given = 0;
+        let mut has_vector = false;
+        let mut is_known = true;
+        for item in items {
+            let part = self.lanes_part(item.value, element, element);
+            let written = self.type_of(part);
+            // An untyped value is one number, whatever its fold waits for.
+            is_known &= !written.is_error() || self.is_fold_untyped(item.value);
+            let lanes = self.lanes_read(written).map(|(_, lanes)| lanes);
+            let fitting = lanes.filter(|lanes| Type::scalar(lanes.lane) == element && !lanes.is_matrix());
+            match fitting {
+                Some(lanes) => {
+                    has_vector = true;
+                    given += u64::from(lanes.count);
+                }
+                None => {
+                    self.coerce_at(part, self.fold_span(item.value), element);
+                    given += 1;
+                }
+            }
+        }
+        if !is_known || self.body.diagnostics.len() > reported {
+            return None;
+        }
+        if has_vector && given == count {
+            self.value_waits("P3");
+            return None;
+        }
+        let message = format!("`{}` holds {count} values, given {given}", self.name(named));
+        self.error(Code::ArgumentsInvalid, message, self.view.token_span(literal), "another count");
+        None
     }
 
     /// `.idle`, or `.counted(25)` with its `arguments`, where a union is wanted, R-118: the variant of that name, given
@@ -195,12 +446,25 @@ impl BodyChecker<'_> {
         arguments: Option<&[NodeIndex]>,
         expected: Option<Type>,
     ) -> u32 {
-        // The fix that writes the type, `T.name`, is R-102's at P3.
-        let Some(written) = expected else {
-            self.arguments_alone(arguments.unwrap_or_default(), false);
-            return self.value_waits("P3");
-        };
         let (name, span) = self.member_name(name_node);
+        let Some(written) = expected else {
+            let has_variant = |members: &Members| match members {
+                Members::Variants(variants) => variants.iter().any(|row| name_text(self.db, row.name) == name),
+                _ => false,
+            };
+            let whole = self.view.span(name_node);
+            let error = Diagnostic::error(Code::TypeUnstated, format!("nothing here gives `.{name}` a type"))
+                .with_primary(whole, "of no type");
+            self.body.diagnostics.push(match self.type_declared(has_variant) {
+                Some(named) => error.with_help(format!("write its type before it, `{named}.{name}`")).with_edit(
+                    Applicability::Suggested,
+                    Span::new(whole.file, whole.start, whole.start),
+                    named,
+                ),
+                None => error.with_help(format!("write its type before it, `T.{name}`")),
+            });
+            return self.arguments_alone(arguments.unwrap_or_default(), false);
+        };
         let found = match members_of(self.db, written) {
             Members::Variants(variants) => {
                 let index = written.as_declared(self.db).and_then(|(union, _)| variant_find(self.db, union, name));
@@ -238,13 +502,20 @@ impl BodyChecker<'_> {
 
     /// A field's default where a literal leaves it out, evaluated at the literal, R-049. The struct reports its own
     /// default's error, unless it is generic, whose defaults each literal checks.
-    fn field_default(&mut self, literal: NodeIndex, written: Type, field: &FieldSignature) -> u32 {
+    pub(super) fn field_default(&mut self, literal: NodeIndex, written: Type, field: &FieldSignature) -> u32 {
         let Some((declaration, arguments)) = written.as_declared(self.db) else { return self.error_expression() };
+        let takes = self.view.token_span(literal);
+        if let Some(needs) = self.default_open.and_then(|open| open.needs_until(declaration, field.name, takes)) {
+            self.default_needs.get_or_insert(needs);
+            return self.error_expression();
+        }
         let arguments = &arguments.to_vec(self.db);
+        let around = self.default_open.map(|open| (open, takes));
+        let open = OpenDefault { declaration, field: field.name, generic: !arguments.is_empty(), around };
         let start = self.body.expressions.len();
         let held = self.body.rows_held();
         let body = std::mem::take(&mut self.body);
-        let (body, checked, unreached) = default_check(self.db, declaration, arguments, field, body);
+        let (body, checked, unreached) = default_check(self.db, &open, arguments, field, body);
         self.body = body;
         // The default is written in its struct, so this body's syntax counts none of its rows.
         self.rows_extra = self.rows_extra.with(self.body.rows_held(), 1).with(held, -1);
@@ -255,16 +526,29 @@ impl BodyChecker<'_> {
         }
         match checked {
             DefaultCheck::Checked(value) => value,
-            DefaultCheck::Failed(diagnostic) => {
-                if let Some(diagnostic) = diagnostic.filter(|_| !arguments.is_empty()) {
-                    let name = name_text(self.db, field.name);
-                    let message =
-                        format!("the default of `{name}` in `{}`: {}", self.name(written), diagnostic.message);
-                    self.error(diagnostic.code, message, self.view.token_span(literal), "takes the default");
+            DefaultCheck::Failed(failed) => {
+                self.default_error(literal, written, field, failed.filter(|_| !arguments.is_empty()));
+                self.error_expression()
+            }
+            DefaultCheck::NeedsItself { needs, failed } => {
+                self.default_error(literal, written, field, failed.filter(|_| !arguments.is_empty()));
+                if self.default_open.is_some() {
+                    self.default_needs.get_or_insert(needs);
+                } else if needs.iter().all(|need| need.generic) {
+                    let message = needs_message(self.db, &needs);
+                    self.error(Code::NeedsItself, message, self.view.token_span(literal), "takes the default");
                 }
                 self.error_expression()
             }
         }
+    }
+
+    /// The error of a generic struct's default, at the literal that takes it; any other struct's own check reports it.
+    fn default_error(&mut self, literal: NodeIndex, written: Type, field: &FieldSignature, failed: Option<Diagnostic>) {
+        let Some(failed) = failed else { return };
+        let name = name_text(self.db, field.name);
+        let message = format!("the default of `{name}` in `{}`: {}", self.name(written), failed.message);
+        self.error(failed.code, message, self.view.token_span(literal), "takes the default");
     }
 
     // ------------------------------------------------------------------------------------------------- primitives
@@ -281,7 +565,14 @@ impl BodyChecker<'_> {
             Primitive::Element | Primitive::StorageLiteral | Primitive::Trap => 2,
             Primitive::StorageBit => 2,
             Primitive::StorageBitSet => 3,
-            Primitive::StorageStart | Primitive::Dangling => 1,
+            Primitive::StorageStart
+            | Primitive::Dangling
+            | Primitive::Zero
+            | Primitive::Default
+            | Primitive::Bytes
+            | Primitive::BytesMut
+            | Primitive::SizeOf
+            | Primitive::AlignOf => 1,
             // Types and what reads them are values of the interpreter.
             Primitive::Storage | Primitive::Kind | Primitive::Handle => harness::not_supported("P5"),
         };
@@ -366,13 +657,19 @@ impl BodyChecker<'_> {
                 }
                 self.push(Expression::Dangling, written)
             }
+            (Primitive::Zero, [written]) => self.zero_check(*written),
+            (Primitive::Default, [written]) => self.default_of_type(*written),
+            (Primitive::Bytes, [pointer]) => self.bytes_check(*pointer, false),
+            (Primitive::BytesMut, [pointer]) => self.bytes_check(*pointer, true),
+            (Primitive::SizeOf, [written]) => self.layout_check(*written, true),
+            (Primitive::AlignOf, [written]) => self.layout_check(*written, false),
             (Primitive::StorageLiteral, [written, literal]) => self.storage_literal(*written, *literal),
             (Primitive::Trap, [kind, message]) => self.trap_check(*kind, *message, node),
             _ => panic!("a primitive's arguments are counted above"),
         }
     }
 
-    fn pointer_wanted(&mut self, written: Type, node: NodeIndex) -> u32 {
+    pub(super) fn pointer_wanted(&mut self, written: Type, node: NodeIndex) -> u32 {
         if !written.is_error() {
             let message = format!("expected a pointer, found `{}`", self.name(written));
             self.error(Code::TypeMismatch, message, self.view.span(node), "no pointer");
@@ -392,26 +689,16 @@ impl BodyChecker<'_> {
         if written.is_error() {
             return self.error_expression();
         }
-        let TypeKey::Storage { element, count } = *written.key(self.db) else {
+        if !matches!(written.key(self.db), TypeKey::Storage { .. }) {
             return self.struct_check(literal, written);
-        };
+        }
         let items = self.literal_items(literal);
         if let Some(named) = items.iter().find_map(|item| item.name) {
             let message = "a `meta.storage` takes its elements in order, not by name".to_owned();
             self.error(Code::ArgumentsInvalid, message, self.view.token_span(named), "a name");
             return self.error_expression();
         }
-        let count = count.as_value(self.db).unwrap_or(0);
-        if items.len() as u64 != count {
-            let message = format!("`{}` holds {count} values, given {}", self.name(written), items.len());
-            self.error(Code::ArgumentsInvalid, message, self.view.token_span(literal), "another count");
-            return self.error_expression();
-        }
-        let checked: Vec<u32> = items.iter().map(|item| self.fold_check(item.value, Some(element))).collect();
-        let start = self.body.arguments.len() as u32;
-        self.body.arguments.extend(checked);
-        let elements = [start, self.body.arguments.len() as u32];
-        self.push(Expression::Elements { elements }, written)
+        self.elements_check(literal, &items, written, written).unwrap_or_else(|| self.error_expression())
     }
 
     /// `meta.trap(.kind, "message")`, R-121, of `noreturn`.
@@ -441,11 +728,12 @@ impl BodyChecker<'_> {
 /// those of its expressions that nothing evaluates.
 pub(super) fn default_check(
     db: super::Db<'_>,
-    declaration: Declaration,
+    open: &OpenDefault<'_>,
     arguments: &[Type],
     field: &FieldSignature,
     mut body: CheckedBody,
 ) -> (CheckedBody, DefaultCheck, Vec<u32>) {
+    let declaration = open.declaration;
     let Some(expanded) = expand::expanded_build(db, declaration) else {
         return (body, DefaultCheck::Failed(None), Vec::new());
     };
@@ -475,10 +763,16 @@ pub(super) fn default_check(
     checker.arguments = arguments.to_vec();
     checker.body = body;
     checker.callee_indices = callee_indices;
+    checker.default_open = Some(open);
     let value = checker.expression_check(node, Some(field.field_type));
+    let needs = checker.default_needs;
     let (mut body, unreached) = (checker.body, checker.unreached);
     let failed = std::mem::replace(&mut body.diagnostics, outer);
-    let checked = match failed.into_iter().next() {
+    let failed = failed.into_iter().next();
+    if let Some(needs) = needs {
+        return (body, DefaultCheck::NeedsItself { needs, failed }, unreached);
+    }
+    let checked = match failed {
         Some(diagnostic) => DefaultCheck::Failed(Some(diagnostic)),
         None if body.expressions[value as usize] == Expression::Error => DefaultCheck::Failed(None),
         None => DefaultCheck::Checked(value),
@@ -496,11 +790,78 @@ pub(super) fn defaults_check(db: super::Db<'_>, declaration: Declaration) -> Che
         return found;
     }
     for field in fields.iter().filter(|field| field.has_default) {
-        let (body, checked, _) = default_check(db, declaration, &[], field, CheckedBody::default());
+        let open = OpenDefault { declaration, field: field.name, generic: false, around: None };
+        let (body, checked, _) = default_check(db, &open, &[], field, CheckedBody::default());
         found.waits_for = found.waits_for.or(body.waits_for);
-        if let DefaultCheck::Failed(diagnostic) = checked {
-            found.diagnostics.extend(diagnostic);
+        match checked {
+            DefaultCheck::Failed(diagnostic) => found.diagnostics.extend(diagnostic),
+            DefaultCheck::NeedsItself { needs, failed } => {
+                found.diagnostics.extend(failed);
+                found.diagnostics.extend(needs_diagnostic(db, &open, needs));
+            }
+            DefaultCheck::Checked(_) => {}
         }
     }
     found
+}
+
+impl OpenDefault<'_> {
+    /// The steps from the open default of `field` to this one, whose literal at `takes` takes that field's default,
+    /// `None` when it is not open. The compile time arguments are left out: one default is written for all of them, so
+    /// one that takes itself over others never ends either.
+    fn needs_until(&self, declaration: Declaration, field: NameId, takes: Span) -> Option<Vec<DefaultNeed>> {
+        let mut needs = Vec::new();
+        let (mut step, mut takes) = (self, takes);
+        loop {
+            needs.push(DefaultNeed { declaration: step.declaration, field: step.field, generic: step.generic, takes });
+            if (step.declaration, step.field) == (declaration, field) {
+                needs.reverse();
+                return Some(needs);
+            }
+            (step, takes) = step.around?;
+        }
+    }
+}
+
+/// Each step's need of the next around a cycle of defaults, `First.left` needs `Second.right`.
+fn needs_texts(db: super::Db<'_>, needs: &[DefaultNeed]) -> Vec<String> {
+    let name =
+        |need: &DefaultNeed| format!("`{}.{}`", declaration_name(db, need.declaration), name_text(db, need.field));
+    let next = needs.iter().cycle().skip(1);
+    needs.iter().zip(next).map(|(need, next)| format!("{} needs {}", name(need), name(next))).collect()
+}
+
+fn needs_message(db: super::Db<'_>, needs: &[DefaultNeed]) -> String {
+    let (declaration, field) = (needs[0].declaration, needs[0].field);
+    let (owner, steps) = (declaration_name(db, declaration), needs_texts(db, needs).join(", "));
+    format!("`{owner}.{}` needs itself to be computed: {steps}", name_text(db, field))
+}
+
+/// The error of a cycle of defaults, R-198, when the default at `open` reports it: the one with the smallest key among
+/// the steps whose struct is not generic. Each step finds the same cycle, since each follows the first literal in it
+/// that leads to one.
+fn needs_diagnostic(db: super::Db<'_>, open: &OpenDefault<'_>, mut needs: Vec<DefaultNeed>) -> Option<Diagnostic> {
+    let key = |&step: &usize| {
+        let (declaration, field) = (needs[step].declaration, needs[step].field);
+        let name = declaration_name(db, declaration);
+        let path = declaration.file(db).path(db);
+        (path, name, declaration.signature(db), declaration.ordinal(db), name_text(db, field))
+    };
+    let first = (0..needs.len()).filter(|&step| !needs[step].generic).min_by_key(key)?;
+    if (needs[first].declaration, needs[first].field) != (open.declaration, open.field) {
+        return None;
+    }
+    needs.rotate_left(first);
+    let mut error = Diagnostic::error(Code::NeedsItself, needs_message(db, &needs));
+    for (step, (need, text)) in needs.iter().zip(needs_texts(db, &needs)).enumerate() {
+        // The first step's literal stands in the copy the diagnostic is reported for.
+        error = match step {
+            0 => error.with_primary(need.takes, format!("{text} here")),
+            _ => {
+                let span = Span { file: declaration_file_id(need.declaration), ..need.takes };
+                error.with_secondary(span, format!("{text} here"))
+            }
+        };
+    }
+    Some(error)
 }

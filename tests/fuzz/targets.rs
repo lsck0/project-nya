@@ -183,8 +183,8 @@ const OUTLINE_INPUTS: &[&str] = &[
     "scope outlined;",
     "scope outlined;\nconst x := 1",
     "scope outlined;\nconst .{ a } := scope \"std/io\";\n",
-    "scope outlined;\nconst a := scope \"std/io\"; const b := a.print_line; const c := (a.x); const d: u8 = a.x;\n",
-    "scope outlined;\nconst a := scope \"std/io\".print_line;\n",
+    "scope outlined;\nconst a := scope \"std/io\"; const b := a.println; const c := (a.x); const d: u8 = a.x;\n",
+    "scope outlined;\nconst a := scope \"std/io\".println;\n",
     "scope outlined;\nconst f := fn() { const inner := scope \"std/io\"; }; const g := fn() -> u8 { return 1; }();\n",
     "scope outlined;\n@lang(.x) pub const T.( _ [ _ ] ) := fn(a: T) {}; const T . (_[_]) := fn(b: T) {};\n",
     "scope outlined;\nconst (_ // _) := fn(a: T) {};\n",
@@ -1253,6 +1253,30 @@ const PLACE_ERROR_SOURCES: &[&str] = &[
 ];
 const CHECK_MUTATIONS: u64 = 2_000;
 
+/// Programs of values: floats and their conversions, list literals, vectors and matrices, deferred statements, and
+/// the zero, default and bytes of a type.
+const VALUE_SOURCES: &[&str] = &[
+    "scope main;\nconst LIMIT: f32 = 0.5;\nconst f := fn(a: f64, b: f32) -> f64 {\n    let mut sum: f64 = b;\n    \
+     sum += a * 2.5 / -b;\n    if sum < a or sum != sum { return -0.0; }\n    \
+     return if b >= LIMIT { sum } else { f64.(b) };\n};\n",
+    "scope main;\nconst P := struct { x: u32 = 3; y: f32; };\nconst f := fn(at: u64, k: f32) -> f32 {\n    \
+     let list: f32[3] = .{ 1, k, 2.5 };\n    let nested: P[2] = .{ .{ y = k }, .{ x = 1, y = 2 } };\n    \
+     let empty: u32[4] = .{};\n    let name: String = .{};\n    let held: ?u32 = .{};\n    \
+     return list[at] + nested[1].y;\n};\n",
+    "scope main;\nconst f := fn(v: f32x4, p: f32x2, m: f32x3x3, s: s32x4, k: f32, at: u64) -> f32 {\n    \
+     let mut w: f32x4 = .{ p, k, 1 };\n    w.zw = p.yx;\n    w[at] = v.x;\n    let turned := (m * 2 + m) * v.xyz;\n    \
+     let same := v == w and s + 1 != s;\n    let columns: f32x2x2 = .{ p, .{ 1, k } };\n    \
+     return if same { turned.z } else { columns[1].y - w.wzyx.x };\n};\n",
+    "scope main;\nconst note := fn(log: *mut u64, value: u64) { *log = *log + value; };\n\
+     const f := fn(log: *mut u64, n: u64) -> ?u64 {\n    defer note(log, 1);\n    defer(.error) note(log, 2);\n    \
+     defer(.success) { note(log, 3); }\n    loop:outer {\n        defer note(log, n);\n        \
+     if n > 3 { break outer; }\n        if n == 2 { return .none; }\n        continue;\n    }\n    return .some(n);\n};\n",
+    "scope main;\nconst meta := scope \"std/meta\";\nconst P := struct { x: u32 = 3; y: f32 = 1; };\n\
+     const f := fn(at: u64) -> u8 {\n    let mut value: P = meta.zero(P);\n    let bytes := meta.bytes_mut(&mut value);\n    \
+     bytes[at] = 1;\n    let list := meta.default(P[4]);\n    let absent := meta.default(?P);\n    \
+     let size := meta.size_of(P) + meta.align_of(f32x4);\n    return meta.bytes(&list)[size];\n};\n",
+];
+
 /// Programs of names: imports, scope patterns, aliases, members of types, cycles through two files and shadowing.
 const NAME_SOURCES: &[&str] = &[
     "scope main;\nconst .{ Side, area as measure } := scope \"parts\";\nconst parts := scope \"parts\";\n\
@@ -1305,6 +1329,11 @@ fn check_target_holds_over_mutated_calls_and_body_functions() {
 #[test]
 fn check_target_holds_over_mutated_places() {
     check_mutations(Seed(0x706c_6163), &[PLACE_SOURCES, PLACE_ERROR_SOURCES].concat());
+}
+
+#[test]
+fn check_target_holds_over_mutated_values() {
+    check_mutations(Seed(0x7661_6c75), VALUE_SOURCES);
 }
 
 #[test]

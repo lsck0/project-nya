@@ -25,16 +25,25 @@ pub const fn opcode_of(operation: Operation) -> Opcode {
         Operation::CompareLessEqual => Opcode::CompareLessEqual,
         Operation::CompareGreater => Opcode::CompareGreater,
         Operation::CompareGreaterEqual => Opcode::CompareGreaterEqual,
+        Operation::FloatAdd => Opcode::FloatAdd,
+        Operation::FloatSubtract => Opcode::FloatSubtract,
+        Operation::FloatMultiply => Opcode::FloatMultiply,
+        Operation::FloatDivide => Opcode::FloatDivide,
+        Operation::FloatMultiplyAdd => Opcode::FloatMultiplyAdd,
+        Operation::FloatNegate => Opcode::FloatNegate,
         Operation::Convert => Opcode::Convert,
         Operation::ConvertWrap => Opcode::ConvertWrap,
+        Operation::ConvertRound => Opcode::ConvertRound,
+        Operation::ConvertTruncate => Opcode::ConvertTruncate,
+        Operation::ConvertSaturate => Opcode::ConvertSaturate,
     }
 }
 
 impl Lowerer<'_, '_> {
-    /// An integer literal of its type's class, by its bits' index.
-    pub(super) fn integer(&mut self, shape: Shape, integer: u32) -> Value {
-        let Some(class) = ir_type(shape).as_class() else { panic!("an integer literal's type is no scalar class") };
-        self.builder.integer(class, self.input.body.integers[integer as usize])
+    /// A number literal of its type's class, by its bits' index, a float's its IEEE 754 encoding.
+    pub(super) fn number(&mut self, shape: Shape, bits: u32) -> Value {
+        let Some(class) = ir_type(shape).as_class() else { panic!("a number literal's type is no scalar class") };
+        self.builder.integer(class, self.input.body.integers[bits as usize])
     }
 
     /// An intrinsic over its operands, whose check traps at the copy's byte `site`, R-121.
@@ -42,15 +51,20 @@ impl Lowerer<'_, '_> {
         let values = self.list(arguments)?;
         let opcode = opcode_of(intrinsic.operation);
         let outer = self.builder.site_set(site);
+        if let Some(value) = self.lanes_intrinsic(intrinsic, arguments, &values) {
+            self.builder.site_set(outer);
+            return Some(value);
+        }
         let value = match (intrinsic.operation, values.as_slice()) {
-            (operation, [operand]) if operation.is_conversion() => {
-                self.builder.unary(opcode, Type::class(class_of(intrinsic.target)), *operand)
-            }
+            (_, [operand]) => self.builder.unary(opcode, Type::class(class_of(intrinsic.target)), *operand),
             (operation, [left, right]) if operation.is_compare() => {
                 let truth = self.builder.compare(opcode, *left, *right);
                 self.builder.unary(Opcode::Convert, Type::class(Class::B8), truth)
             }
             (_, [left, right]) => self.builder.binary(opcode, Type::class(class_of(intrinsic.operand)), *left, *right),
+            (Operation::FloatMultiplyAdd, [left, right, addend]) => {
+                self.builder.float_multiply_add(Type::class(class_of(intrinsic.operand)), *left, *right, *addend)
+            }
             _ => panic!("the intrinsic `{}` has the wrong operand count", intrinsic.operation.name()),
         };
         self.builder.site_set(outer);

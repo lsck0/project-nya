@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::check::{Db, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, members_of};
 use crate::database::{Instance, declaration_layout, instance_index, needs_too_long};
-use crate::lang::Scalar;
+use crate::lang::{Lanes, Scalar};
 
 /// The size and alignment of a pointer and of a function value, which is a function's address.
 const POINTER_BYTES: u32 = 8;
@@ -41,6 +41,8 @@ pub enum LayoutKind {
         tag: Scalar,
         payload_offset: u64,
     },
+    /// A vector, or a matrix as its columns one after another, R-045.
+    Lanes(Lanes),
     /// `meta.storage`, its elements one after another from offset 0, R-277.
     Storage,
     /// A type that holds itself by value, R-198, which has no size.
@@ -143,6 +145,10 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
         TypeKey::Scalar(scalar) => {
             let bytes = scalar.bytes();
             Arc::new(TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Scalar(*scalar)))
+        }
+        TypeKey::Lanes(lanes) => {
+            let size = u64::from(lanes.bytes()) * u64::from(lanes.columns);
+            Arc::new(TypeLayout::of(size, lanes.bytes(), LayoutKind::Lanes(*lanes)))
         }
         TypeKey::Pointer { .. } | TypeKey::Function { .. } => {
             Arc::new(TypeLayout::of(u64::from(POINTER_BYTES), POINTER_BYTES, LayoutKind::Pointer))

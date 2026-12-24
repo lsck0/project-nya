@@ -27,6 +27,8 @@ mod places;
 mod scopes;
 mod signatures;
 mod types;
+mod values;
+mod vectors;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

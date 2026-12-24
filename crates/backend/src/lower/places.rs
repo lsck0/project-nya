@@ -8,9 +8,12 @@ use super::{Lowerer, Storage, class_of, ir_type};
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, Type, Value};
 
+/// The largest zero that is a constant; storing a larger one takes less room than its bytes.
+const ZERO_CONSTANT_BYTES_MAX: u64 = 256;
+
 impl Lowerer<'_, '_> {
     /// A fresh slot holding `value`.
-    fn slot_of(&mut self, shape: Shape, value: Value) -> Value {
+    pub(super) fn slot_of(&mut self, shape: Shape, value: Value) -> Value {
         let slot = self.builder.local(ir_type(shape));
         self.value_store(shape, slot, value);
         slot
@@ -30,7 +33,7 @@ impl Lowerer<'_, '_> {
 
     /// A place's address, or the value it is a place of, computed once, at the first row that names the place;
     /// `None` when an operand of it ended the path.
-    fn place_address(&mut self, place: u32) -> Option<Value> {
+    pub(super) fn place_address(&mut self, place: u32) -> Option<Value> {
         if let Some(address) = self.places[place as usize] {
             return Some(address);
         }
@@ -56,23 +59,36 @@ impl Lowerer<'_, '_> {
                 }
                 self.builder.field(ir_type(object), address, index)
             }
+            Place::Lane { place: object, index } => self.lane_address(place, object, index)?,
+            // The vector whose lanes it names.
+            Place::Swizzle { place: object, .. } => self.lanes_address(object)?,
             Place::Value(value) => self.expression(value)?,
             Place::Constant(integer) => self.constant_address(place, integer),
         };
         self.places[place as usize] = Some(address);
+        self.places_computed.push(place);
         Some(address)
+    }
+
+    /// Whether what `place_address` gives of a place is its value: that of an expression, or of a local nothing writes.
+    pub(super) fn is_value_place(&self, place: u32) -> bool {
+        match self.input.body.places[place as usize] {
+            Place::Local(local) => matches!(self.locals[local as usize], Storage::Value(_)),
+            Place::Value(_) => true,
+            _ => false,
+        }
     }
 
     /// The value a place holds: the one a value holds already, else a `load` of the class or layout.
     pub(super) fn place_read(&mut self, place: u32) -> Option<Value> {
-        let is_value = match self.input.body.places[place as usize] {
-            Place::Local(local) => matches!(self.locals[local as usize], Storage::Value(_)),
-            Place::Value(_) => true,
-            Place::Pointee(_) | Place::Field { .. } | Place::Constant(_) => false,
-        };
+        let is_value = self.is_value_place(place);
         let address = self.place_address(place)?;
-        Some(match self.input.places[place as usize] {
-            shape @ (Shape::Scalar(_) | Shape::Pointer | Shape::Aggregate(_)) if !is_value => {
+        let shape = self.input.places[place as usize];
+        if let Place::Swizzle { lanes, .. } = self.input.body.places[place as usize] {
+            return Some(self.swizzle_read(shape, address, lanes));
+        }
+        Some(match shape {
+            Shape::Scalar(_) | Shape::Vector(_) | Shape::Pointer | Shape::Aggregate(_) if !is_value => {
                 self.builder.load(ir_type(shape), address)
             }
             _ => address,
@@ -83,7 +99,7 @@ impl Lowerer<'_, '_> {
     /// first field of a layout that holds it alone.
     fn constant_address(&mut self, place: u32, integer: u32) -> Value {
         let value_type = ir_type(self.input.places[place as usize]);
-        let Some(class) = value_type.as_class() else { panic!("an integer constant's type is no scalar class") };
+        let Some(class) = value_type.as_class() else { panic!("a number constant's type is no scalar class") };
         let bytes = self.input.body.integers[integer as usize].to_le_bytes();
         let layout = self.builder.layout_add(u64::from(class.bytes()), class.bytes(), &[(0, value_type)]);
         let constant = self.builder.constant(layout, &bytes[..class.bytes() as usize], &[]);
@@ -113,6 +129,7 @@ impl Lowerer<'_, '_> {
         let align = match pointee {
             Shape::Void | Shape::Never => 1,
             Shape::Scalar(scalar) => class_of(scalar).bytes(),
+            Shape::Vector(lanes) => lanes.bytes(),
             Shape::Pointer => Class::Pointer.bytes(),
             Shape::Aggregate(index) => self.input.aggregates[index as usize].align,
         };
@@ -145,7 +162,11 @@ impl Lowerer<'_, '_> {
     pub(super) fn assign(&mut self, place: u32, value: u32) {
         let Some(address) = self.place_address(place) else { return };
         let Some(value) = self.expression(value) else { return };
-        self.value_store(self.input.places[place as usize], address, value);
+        let shape = self.input.places[place as usize];
+        match self.input.body.places[place as usize] {
+            Place::Swizzle { lanes, .. } => self.swizzle_write(shape, address, lanes, value),
+            _ => self.value_store(shape, address, value),
+        }
     }
 
     /// A struct from pairs of a field's index and its value, in written order.
@@ -223,6 +244,58 @@ impl Lowerer<'_, '_> {
             }
         }
         Some(slot.map_or(Value::NONE, |slot| self.builder.load(ir_type(shape), slot)))
+    }
+
+    /// `meta.zero`, R-117: a constant of zero bytes, or past `ZERO_CONSTANT_BYTES_MAX` a slot filled word by word.
+    pub(super) fn zero(&mut self, shape: Shape) -> Value {
+        let (size, align) = match shape {
+            Shape::Void | Shape::Never => return Value::NONE,
+            Shape::Scalar(scalar) => (u64::from(class_of(scalar).bytes()), class_of(scalar).bytes()),
+            Shape::Vector(lanes) => (u64::from(lanes.bytes()), lanes.bytes()),
+            Shape::Pointer => (u64::from(Class::Pointer.bytes()), Class::Pointer.bytes()),
+            Shape::Aggregate(index) => {
+                let layout = self.input.aggregates[index as usize];
+                (layout.size, layout.align)
+            }
+        };
+        if size <= ZERO_CONSTANT_BYTES_MAX {
+            return self.builder.constant(ir_type(shape), &vec![0; size as usize], &[]);
+        }
+        let word = match align {
+            1 => Scalar::U8,
+            2 => Scalar::U16,
+            4 => Scalar::U32,
+            _ => Scalar::U64,
+        };
+        let slot = self.builder.local(ir_type(shape));
+        let value = self.builder.integer(class_of(word), 0);
+        self.fill(Shape::Scalar(word), slot, size / u64::from(class_of(word).bytes()), value);
+        self.builder.load(ir_type(shape), slot)
+    }
+
+    /// A storage of copies of one value, evaluated once whatever their count, R-280.
+    pub(super) fn filled(&mut self, shape: Shape, value: u32, count: u32) -> Option<Value> {
+        let part = self.wanted_shape(value);
+        let value = self.expression(value)?;
+        if is_empty(shape) || is_empty(part) {
+            return Some(Value::NONE);
+        }
+        let slot = self.builder.local(ir_type(shape));
+        self.fill(part, slot, self.input.body.integers[count as usize] as u64, value);
+        Some(self.builder.load(ir_type(shape), slot))
+    }
+
+    /// Stores `value` at each of the `count` elements from `start` on, at least one.
+    fn fill(&mut self, element: Shape, start: Value, count: u64, value: Value) {
+        let word = Type::class(Class::U64);
+        let (first, count) = (self.builder.integer(Class::U64, 0), self.builder.integer(Class::U64, u128::from(count)));
+        let index = self.count_begin(first);
+        let address = self.builder.element(ir_type(element), start, index.value);
+        self.value_store(element, address, value);
+        let one = self.builder.integer(Class::U64, 1);
+        let next = self.builder.binary(Opcode::AddWrap, word, index.value, one);
+        let more = self.builder.compare(Opcode::CompareLess, next, count);
+        self.count_end(index, more, next);
     }
 
     /// A packed storage of `b1`s, R-277: every value first, in order, then each word of 64 of them.

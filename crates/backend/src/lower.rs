@@ -22,6 +22,7 @@ mod control;
 mod places;
 mod program;
 mod scalars;
+mod vectors;
 
 pub use program::{entry_declared, module_name, program_libraries, program_lower};
 pub use scalars::opcode_of;
@@ -41,7 +42,8 @@ pub fn class_of(scalar: Scalar) -> Class {
         Scalar::S32 => Class::S32,
         Scalar::S64 => Class::S64,
         Scalar::S128 => Class::S128,
-        Scalar::F32 | Scalar::F64 => harness::not_supported("P3"),
+        Scalar::F32 => Class::F32,
+        Scalar::F64 => Class::F64,
     }
 }
 
@@ -123,6 +125,8 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
         builder,
         locals: vec![Storage::Undefined; input.body.locals.len()],
         places: vec![None; input.body.places.len()],
+        places_computed: Vec::new(),
+        cleanups: Vec::new(),
         exits: vec![None; input.body.targets.len()],
     };
     let mut position = 0;
@@ -143,6 +147,7 @@ fn ir_type(shape: Shape) -> Type {
     match shape {
         Shape::Void | Shape::Never => Type::VOID,
         Shape::Scalar(scalar) => Type::class(class_of(scalar)),
+        Shape::Vector(lanes) => vectors::vector_type(lanes),
         Shape::Pointer => Type::class(Class::Pointer),
         Shape::Aggregate(index) => Type::layout(index),
     }
@@ -165,6 +170,10 @@ struct Lowerer<'input, 'table> {
     locals: Vec<Storage>,
     /// Each place's address once computed, so rows sharing a place evaluate its operands once.
     places: Vec<Option<Value>>,
+    /// The places computed, in order, so rows lowered again at another exit compute theirs again.
+    places_computed: Vec<u32>,
+    /// The `defer`s live where the lowering stands, outermost first, R-056.
+    cleanups: Vec<control::Cleanup>,
     /// Where a `break` and a `continue` of each target go, once its lowering has begun.
     exits: Vec<Option<control::Exit>>,
 }
@@ -180,8 +189,7 @@ impl Lowerer<'_, '_> {
         let site = self.input.body.sites[index];
         let value = match self.input.body.expressions[index] {
             Expression::Error => panic!("an expression the checker refused reached the lowering"),
-            Expression::Integer(integer) => Some(self.integer(shape, integer)),
-            Expression::Float(_) => harness::not_supported("P3"),
+            Expression::Integer(bits) | Expression::Float(bits) => Some(self.number(shape, bits)),
             Expression::Boolean(value) => Some(self.builder.integer(Class::B8, u128::from(value))),
             Expression::Text { start, end } => Some(self.text(shape, start, end)),
             Expression::Read(place) => self.place_read(place),
@@ -194,9 +202,14 @@ impl Lowerer<'_, '_> {
             Expression::Intrinsic { intrinsic, arguments } => self.intrinsic(intrinsic, arguments, site),
             Expression::Element { pointer, index } => self.element(expression, pointer, index),
             Expression::Elements { elements } => self.elements_make(shape, elements),
+            Expression::Lanes { parts } => self.lanes_make(shape, parts),
+            Expression::LaneIndex { index, count } => self.lane_index(index, count, site),
+            Expression::Product { left, right } => self.product(shape, left, right, site),
             Expression::Bit { storage, index } => self.bit_read(storage, index, site),
             Expression::BitSet { arguments } => self.bit_write(arguments, site),
             Expression::Dangling => Some(self.dangling(self.input.pointee(expression))),
+            Expression::Zero => Some(self.zero(shape)),
+            Expression::Fill { value, count } => self.filled(shape, value, count),
             Expression::Trap { kind, start, end } => self.trap(kind, start, end, site),
             Expression::Switch { scrutinee, arms } => self.switch(shape, scrutinee, arms, site),
             Expression::Loop { block, target } => self.repeat(block, target, site),
@@ -271,7 +284,7 @@ mod tests {
 
     #[test]
     fn classes_follow_the_scalars() {
-        for &scalar in Scalar::ALL.iter().filter(|scalar| !scalar.is_float()) {
+        for &scalar in Scalar::ALL {
             // One slot of `b1` alone is a byte; only a storage of them packs, R-277.
             let bits = if scalar == Scalar::B1 { 8 } else { scalar.bits() };
             assert_eq!(class_of(scalar).bits(), bits, "{scalar}");

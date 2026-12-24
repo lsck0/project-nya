@@ -1,4 +1,4 @@
-//! Integer literals, constants and operands: the type each takes, and what waits for widening.
+//! Number literals, constants and operands: the type each takes, what widens and what waits for the operand join.
 
 use harness::sim::Seed;
 
@@ -85,7 +85,7 @@ fn operators_over_untyped_operands_alone_wait_for_their_folding() {
         let (code, errors) = check_error_text(&platform, source.as_bytes());
         assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "R-261: {statement}");
     }
-    for (parameter, value, phase) in [("s32", "1 + 2", "P2"), ("f64", "1.5", "P3")] {
+    for (parameter, value, phase) in [("s32", "1 + 2", "P2"), ("f64", "1.5 + 2.5", "P3")] {
         let source = format!(
             "scope main;\n\n@c_import const exit: fn(code: {parameter}) -> noreturn;\n\n\
              const f := fn() -> s32 {{\n    exit({value});\n}};\n"
@@ -107,7 +107,8 @@ fn operators_over_untyped_operands_alone_wait_for_their_folding() {
 fn a_value_that_waits_for_its_phase_hides_no_error_of_the_program() {
     let platform = platform_with_std(Seed(0));
     let overloads = "const o := fn(a: u8, b: u8) -> u8 { return a; };\nconst o := fn(a: u16, b: u16) -> u16 { return a; };\n\
-                     const h := fn(a: Missing) {};\n";
+                     const h := fn(a: Missing) {};\nconst Shade := union { light; dark; };\n\
+                     const exit := fn() -> noreturn { loop {} };\n";
     for (statement, found) in [
         ("missing(1 + 2);", &["N0008"][..]),
         ("missing((1 + 2) * 3, 1.5, 1.5 + 2.5);", &["N0008"]),
@@ -135,8 +136,21 @@ fn a_value_that_waits_for_its_phase_hides_no_error_of_the_program() {
         ("o(1.5, missing());", &["N0008"]),
         ("let x: b8 = 1 == (1 == 2 == 3) == 3;", &["N0022", "N0022"]),
         ("let x := 1 + 2; missing();", &["N0008"]),
+        ("let x: s32[2] = .{ missing, 1, 2 };", &["N0008", "N0012"]),
+        ("let x := shade == .dark; missing();", &["N0008"]),
+        ("let x := .dark == shade; missing();", &["N0008"]),
+        ("let x := missing() == .dark;", &["N0008"]),
+        ("let x := -lanes; missing();", &["N0008"]),
+        ("missing(); let x := lanes + exit();", &["N0008"]),
+        ("let x: s32[4] = .{ lanes.xyz, 1 }; missing();", &["N0008"]),
     ] {
         let source = format!("scope main;\n\nconst f := fn() {{\n    {statement}\n}};\n\n{overloads}");
+        let given = "shade: Shade, lanes: s32x4";
+        let source = if statement.contains("shade") || statement.contains("lanes") {
+            source.replacen("fn()", &format!("fn({given})"), 1)
+        } else {
+            source
+        };
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
         let mut codes = codes_and_lines(&diagnostics);
         codes.retain(|(_, line)| *line == 4);
@@ -158,19 +172,29 @@ fn a_value_that_waits_for_its_phase_hides_no_error_of_the_program() {
 }
 
 #[test]
-fn a_value_widening_into_its_place_waits_for_the_widening() {
+fn a_number_widens_into_the_place_that_wants_a_wider_one() {
     let platform = platform_with_std(Seed(0));
     let places = [
         "const f := fn(value: u32) -> u64 {\n    return value;\n};\n",
-        "const f := fn(value: u32) {\n    let wide: u64 = value;\n};\n",
+        "const f := fn(value: u32) {\n    let wide: s64 = value;\n};\n",
+        "const f := fn(value: s16) -> f32 {\n    return value;\n};\n",
+        "const f := fn(value: f32) {\n    let wide: f64 = value;\n};\n",
         "const g := fn(value: u64) {};\n\nconst f := fn(value: u32) {\n    g(value);\n};\n",
-        "const g := fn(value: u64) {};\n\nconst g := fn(value: b8) {};\n\nconst f := fn(value: u32) {\n    g(value);\n};\n",
     ];
     for place in places {
         let source = format!("scope main;\n\n{place}");
-        let (code, errors) = check_error_text(&platform, source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "R-031 and R-282: {place}");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "R-031: {place}: {diagnostics:?}");
     }
+    for (from, to) in [("u64", "f64"), ("u32", "f32"), ("f64", "f32"), ("f32", "u64"), ("s32", "u64"), ("b8", "f32")] {
+        let source = format!("scope main;\n\nconst f := fn(value: {from}) -> {to} {{\n    return value;\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!(code, 1, "{from} into {to}: {diagnostics:?}");
+        assert_eq!(codes_and_lines(&diagnostics), [("N0009".to_owned(), 4)], "{from} into {to} loses values");
+    }
+    let chosen = b"scope main;\n\nconst g := fn(value: u64) {};\n\nconst g := fn(value: b8) {};\n\nconst f := fn(value: u32) {\n    g(value);\n};\n";
+    let (code, errors) = check_error_text(&platform, chosen);
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "R-282's choice by widening");
 }
 
 #[test]
@@ -209,4 +233,21 @@ fn a_pointer_operand_is_read() {
     let (_, code, diagnostics) = check_run(&platform, none);
     assert_eq!(code, 1, "{diagnostics:?}");
     assert_eq!(codes_and_lines(&diagnostics), [("N0015".to_owned(), 4)], "no operator takes what they point to");
+}
+
+#[test]
+fn floats_convert_from_the_numbers_that_widen_into_them() {
+    let platform = platform_with_std(Seed(0));
+    for (from, to) in [("u16", "f32"), ("s8", "f32"), ("u32", "f64"), ("s32", "f64"), ("f32", "f64")] {
+        let source = format!("scope main;\n\nconst f := fn(value: {from}) -> {to} {{\n    return {to}.(value);\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "`{to}.(_)` takes {from}: {diagnostics:?}");
+    }
+    for (from, to) in [("u32", "f32"), ("s64", "f64"), ("f64", "f32"), ("f32", "s32")] {
+        let source = format!("scope main;\n\nconst f := fn(value: {from}) -> {to} {{\n    return {to}.(value);\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{from} into {to}: {diagnostics:?}");
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("std/convert"), "a lossy conversion names its rounding, R-031: {message}");
+    }
 }

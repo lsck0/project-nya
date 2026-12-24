@@ -17,7 +17,7 @@ use crate::database::{
     Declaration, ScopeTarget, SourceFile, SourceText, body_summary, declaration_index, file_summary, name_interner,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId};
-use crate::lang::{self, Scalar, name_prefix};
+use crate::lang::{self, name_prefix};
 use crate::outline;
 use crate::precedence::{GROUPS_FUNCTION, RequiresClauses};
 use crate::syntax::{
@@ -908,7 +908,7 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     summary.names.entries_order();
     // The language's own types are no local's name, R-210, and most constants name nothing else.
     let text = |token: TokenIndex| std::str::from_utf8(tree.tokens.text(token, source)).unwrap_or_default();
-    uses.retain(|&(_, name, _)| Scalar::from_name(text(name)).is_none());
+    uses.retain(|&(_, name, _)| !lang::is_type_name(text(name)));
     let bytes = |token: TokenIndex| {
         let range = tree.tokens.range(token);
         [range.start, range.end]

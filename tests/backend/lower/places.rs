@@ -8,7 +8,7 @@ use backend::ir::opcode::Opcode;
 use backend::lower::module_lower;
 use frontend::check::{Expression, Place};
 
-use super::{ROOT_PATH, database_with, exiting, module_run, program_module, root_function};
+use super::{ROOT_PATH, database_with, exiting, module_run, program_module, root_function, source_run};
 
 #[test]
 fn a_mutable_local_lives_in_a_slot_and_a_reading_one_does_not() {
@@ -171,4 +171,35 @@ fn a_type_past_4_gib_steps_by_its_size() {
     let module = program_module(&database_with(source.as_bytes()), "lower_far");
     assert_eq!(module_verify(&module), Ok(()));
     assert_eq!(module_run(module).code, Some(42));
+}
+
+const LISTS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Corner := struct {
+    at: f32[2];
+    weight: u32 = 7;
+};
+
+const sum := fn(values: *u32[3]) -> u32 {
+    let mut total: u32 = 0;
+    for value in values { total += *value; }
+    return total;
+};
+
+const main := fn() {
+    let first: u32 = 4;
+    let items: u32[3] = .{ first, 5, 6 };
+    let grid: u32[2][2] = .{ .{ 1, 2 }, .{ 3, first } };
+    let corners: Corner[2] = .{ .{ at = .{ -1.0, 2.5 } }, .{ at = .{ 0.5, 0.25 }, weight = 1 } };
+    if sum(&items) == 15 and grid[1][1] == 4 and grid[0][1] == 2 { io.println("lists"); }
+    if corners[0].at[0] == -1.0 and corners[1].at[1] == 0.25 and corners[0].weight == 7 { io.println("corners"); }
+};
+"#;
+
+#[test]
+fn list_literals_fill_arrays_in_order_nested_ones_too() {
+    let run = source_run("list_literals", LISTS.as_bytes());
+    assert_eq!((run.code, run.stdout.as_str()), (0, "lists\ncorners\n"), "{}", run.stderr);
 }

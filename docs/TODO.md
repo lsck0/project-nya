@@ -225,10 +225,12 @@ nothing the grammar already colours.
 - A field's default of a later phase in a struct of `std/`: a file read whole is refused with the phase, and one read by
   its outline passes until a literal takes the default, whose body then names the phase, so nothing wrong lowers.
   `Database::names_diagnostics` has the phase in `CheckedBody::waits_for` and drops it.
-- Three tests of `tests/frontend/exact.rs`, on the branch `wip/exact-tests`, for the next change of tests alone:
+- Four tests of `tests/frontend/exact.rs`, on the branch `wip/exact-tests`, for the next change of tests alone:
   `a_malformed_literal_is_named_at_its_first_wrong_byte_with_its_fix`, R-262,
-  `an_operator_over_two_untyped_literals_waits_for_folding`, R-261, and `a_boolean_constant_checks_and_is_used_by_name`,
-  R-115. They passed before the number literals landed, so beside sources `cargo xtask parent` refuses them as vacuous.
+  `an_operator_over_two_untyped_literals_waits_for_folding` and
+  `an_untyped_operator_waits_for_its_fold_beside_floats_and_vectors`, R-261, and
+  `a_boolean_constant_checks_and_is_used_by_name`, R-115. The third passed before the floats and vectors landed, the
+  others before the number literals, so beside sources `cargo xtask parent` refuses them as vacuous.
 - From the twenty and the ten decisions of 2026-12-23, for whoever writes the code: the golden cases their entries name
   wait in `tests/golden/language.md` for their phases. In `editors/tree-sitter-nya/`, `escape_sequence` takes a `\`
   before a line end, with a corpus case. In the frontend, `N0003` for `..value` in a struct literal goes, and with it
@@ -542,11 +544,20 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   one write goes through `(_[_] = _)`. The way agreed: the receiver's address, reached to be written, and the index each
   go into a local, both calls read these locals, and a conversion stands after the read, since the two overloads may
   take different types. The rows this adds count in `rows_extra`, or `rows_complete_assert` stops a debug build.
-- The gate `r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix` is listed for P1b and builds its array
-  from the list literal `.{ 10, 20, 30, 40 }`, P5's. Its 14 cases hold with the array built by `meta.storage_literal`.
 
 ## Spec gaps decided by the agent
 
+- 2026-12-23, P3's values in the checker: floats, list literals and untyped literals; vectors and matrices as their lane
+  type's operators lane by lane, and the order of a matrix product's sums; which jumps a deferred statement may hold and
+  when a failure is asked; what a refused zero, default or view as bytes names; PROJECT_SPEC, Decisions. Open, R-198: a
+  struct that holds itself through a constructor's argument, `held: Pair(Loop)` with `Pair` holding a `T` by value, is
+  refused as `N0043`, more than 256 declarations in a row, and not as a type that needs itself, since a cycle is
+  followed through the names a field writes, an array's element, an optional's payload and parentheses, not through a
+  constructor's own fields. A struct whose field passes the largest size and takes a default is reported twice, at the
+  struct and at a function that asks for the struct's default, R-142. Open, R-045: a vector among an array's values,
+  `let packed: f32[4] = .{ position.xyz, 1 };`, waits for P3, whose row that lays its lanes out in the array is not
+  written. R-045 is not ticked and P3 does not end before that. Open, R-439: completion offers the scalar types and not
+  the vector and matrix ones, and no lane after a vector's `.`.
 - 2026-12-23, nya IR's remaining rows: vectors as type words, where `f16` stands, the module's own fused multiply-add,
   the checked conversions, a `validated` load's ranges, atomics past the lock-free width, `__nya_yield`, cleanup scopes;
   PROJECT_SPEC, Decisions.
@@ -736,7 +747,7 @@ named here and on one named here that checks clean:
 `db/failure.nl`, `db/migrate.nl`, `db/notice.nl`, `db/record.nl`, `db/retention.nl`, `db/storage.nl`, `db/writer.nl`,
 `entropy.nl`, `environment.nl`, `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`, `geometry/index.nl`,
 `geometry/spatial/bounds_tree.nl`, `geometry/spatial/hash_grid.nl`, `geometry/spatial/search.nl`, `geometry/spline.nl`,
-`geometry/tile.nl`, `gpu.nl`, `handle.nl`, `heap.nl`, `hot.nl`, `html.nl`, `http/auth/admin_routes.nl`,
+`gpu.nl`, `handle.nl`, `heap.nl`, `hot.nl`, `html.nl`, `http/auth/admin_routes.nl`,
 `http/auth/answers.nl`, `http/auth/attestation.nl`, `http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/passkeys.nl`,
 `http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`, `http/auth/signed_in.nl`,
 `http/client.nl`, `http/cookie.nl`, `http/cross_origin.nl`, `http/exchange.nl`, `http/guard.nl`, `http/headers.nl`,

@@ -22,6 +22,17 @@ pub const storage_bit_set: fn(storage: *mut storage(b1, $count), index: u64, val
 @intrinsic("meta.element") pub const element: fn(pointer: $P, index: u64) -> P;
 /// An aligned pointer that nothing reads through, R-277.
 @intrinsic("meta.dangling") pub const dangling: fn(P: type) -> P;
+/// The zero of `T`, all its bytes zero, an error for a type without one, R-117.
+@intrinsic("meta.zero") pub const zero: fn(T: type) -> T;
+/// The declared default of `T`, or without one its zero, R-117.
+@intrinsic("meta.default") pub const default: fn(T: type) -> T;
+/// The bytes of a value whose type has no padding, no pointer and a value for every bit pattern, R-331.
+@intrinsic("meta.bytes") pub const bytes: fn(value: *$T) -> Slice(*u8);
+@intrinsic("meta.bytes_mut") pub const bytes_mut: fn(value: *mut $T) -> Slice(*mut u8);
+/// The size of `T` in bytes, R-330.
+@intrinsic("meta.size_of") pub const size_of: fn(T: type) -> u64;
+/// The alignment of `T` in bytes, R-330.
+@intrinsic("meta.align_of") pub const align_of: fn(T: type) -> u64;
 /// What kind of type `T` is, R-160.
 @intrinsic("meta.kind") pub const kind: fn(T: type) -> Kind;
 /// Ends the thread's run with a kind of R-121 and a message.

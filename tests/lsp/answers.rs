@@ -121,14 +121,15 @@ fn completion_offers_the_fields_while_the_statement_is_written() {
     }
 }
 
-/// A body with a statement of a later phase, `defer`, answers for what stands before that and says nothing of the
+/// A body with a value of a later phase, a character, answers for what stands before that and says nothing of the
 /// rest; its references, which could be too few, are refused.
 #[test]
 fn a_body_of_a_later_phase_answers_for_what_was_checked() {
-    let text = MAIN.replace("    return", "    let tall := box.height;\n    defer tall;\n    return");
+    let text = MAIN.replace("    return", "    let tall := box.height;\n    let letter := 'a';\n    return");
     let mut script = Script::new();
     script.open(MAIN_URI, 1, &text);
-    let [hover, _, definition, uses] = script.place(MAIN_URI, &text, byte(&text, "box.height;\n    defer", "height"));
+    let [hover, _, definition, uses] =
+        script.place(MAIN_URI, &text, byte(&text, "box.height;\n    let letter", "height"));
     let [after, _, nowhere, _] = script.place(MAIN_URI, &text, byte(&text, "twice(box", "twice"));
     let transcript = run(script);
     assert_eq!(transcript.result(hover)["contents"]["value"], "height: u64\n\ndeclared at shapes.nl:5:5");

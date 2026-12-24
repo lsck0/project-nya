@@ -291,3 +291,55 @@ fn a_condition_that_is_no_b8_is_the_one_error_of_its_form() {
         assert_eq!(span["text"], operand, "`{statement}`: at the operand: {span}");
     }
 }
+
+/// What a `defer` takes and what never leaves one, R-056: one error each, at the word that is wrong.
+#[test]
+fn a_defer_takes_an_exit_and_a_statement_that_stays_in_it() {
+    let platform = platform_with_std(Seed(0));
+    let run = |result: &str, body: &str| {
+        let source = format!(
+            "scope main;\n\nconst f := fn(value: ?u64, other: *mut u64) -> {result} {{\n    {body}\n    return value;\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        (code, diagnostics)
+    };
+    for body in [
+        "defer *other = 1;",
+        "defer f(value, other);",
+        "defer(.error) *other = 1;",
+        "defer(.success) { *other = 1; *other = 2; }",
+        "defer { loop { break; } }",
+        "defer { loop:own { loop { continue own; } } }",
+        "defer { defer *other = 1; *other = 2; }",
+        "defer { for index in 0..3 { if index == 1 { break; } } }",
+    ] {
+        let (code, diagnostics) = run("?u64", body);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{body}: {diagnostics:?}");
+    }
+    for (body, what) in [
+        ("defer { return value; }", "a `return` never leaves a deferred statement"),
+        ("loop:around { defer { break around; } }", "a `break` never leaves a deferred statement"),
+        ("loop:around { defer { loop { continue around; } } }", "a `continue` never leaves a deferred statement"),
+        ("defer(.failure) *other = 1;", "`defer` takes `.error`, `.success` or no parentheses"),
+        ("defer(.error, .success) *other = 1;", "`defer` takes `.error`, `.success` or no parentheses"),
+        ("defer() *other = 1;", "`defer` takes `.error`, `.success` or no parentheses"),
+        ("defer missing(other);", "`missing`"),
+    ] {
+        let (code, diagnostics) = run("?u64", body);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{body}: {diagnostics:?}");
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(what), "{body}: {message}");
+    }
+    let source = b"scope main;\n\nconst f := fn(other: *mut u64) -> u64 {\n    defer(.error) *other = 1;\n    \
+        defer(.success) *other = 2;\n    return 1;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 2), "{diagnostics:?}");
+    let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("`u64` attaches no `is_failure`"), "{message}");
+    let lost = b"scope main;\n\nconst Outcome := struct { failed: b8; };\n\n\
+        const Outcome.is_failure := fn(value: *Outcome -> b8 { return value.failed; };\n\n\
+        const f := fn(other: *mut u64, given: Outcome) -> Outcome {\n    defer(.error) *other = 1;\n    return given;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, lost);
+    assert!(diagnostics.iter().all(|diagnostic| diagnostic["code"] == "N0003"), "{diagnostics:?}");
+    assert_eq!(code, 1, "the syntax error alone is reported");
+}

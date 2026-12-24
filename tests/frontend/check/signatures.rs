@@ -179,23 +179,25 @@ fn the_float_types_are_known_and_a_later_type_names_its_phase() {
     let known = b"scope main;\n\nconst P := struct { x: f32; };\n\nconst f := fn(p: P, y: f64) -> f32 {\n    \
         return p.x;\n};\n";
     let (code, errors) = check_error_text(&platform, known);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "it checks, and lowers at P3");
+    assert_eq!((code, errors.as_str()), (0, ""), "a float field reads");
     for (declaration, phase) in [
         ("const P := struct { half: f16; };", "P3"),
-        ("const P := struct { position: f32x3; };", "P3"),
+        ("const P := struct { position: f16x3; };", "P3"),
         ("const f := fn(letter: char) { };", "P3"),
-        ("const f := fn() { let x: f32 = 1; };", "P3"),
-        ("const f := fn() { let x: f64 = 1.5; };", "P3"),
-        ("const f := fn(x: f32) -> f32 { return x + x; };", "P3"),
-        ("const f := fn(x: f32) -> f64 { return f64.(x); };", "P3"),
-        ("const f := fn(x: f32) -> f64 { return x; };", "P3"),
-        ("const f := fn() { let x := 1.5; };", "P3"),
         ("const g := fn(x: f32) {};\n\nconst g := fn(x: b8) {};\n\nconst f := fn() { g(1); };", "P3"),
     ] {
         let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
         assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{declaration}");
     }
-    for declaration in ["const X: f32 = 1;", "const X: f32 = 1.5;", "const X := 1.5;"] {
+    for declaration in [
+        "const X: f32 = 1;",
+        "const X: f32 = 1.5;",
+        "const X := 1.5;",
+        "const f := fn() { let x: f32 = 1; };",
+        "const f := fn(x: f32) -> f32 { return x + x; };",
+        "const f := fn(x: f32) -> f64 { return f64.(x); };",
+        "const f := fn(x: f32) -> f64 { return x; };",
+    ] {
         let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
         assert_eq!((code, errors.as_str()), (0, ""), "{declaration}");
     }

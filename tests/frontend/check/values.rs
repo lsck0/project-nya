@@ -1,0 +1,196 @@
+//! `meta.zero`, `meta.default` and `meta.bytes`, R-117, R-331: what has each, and what each refusal names as its cause.
+
+use frontend::diagnostic::Code;
+use harness::sim::Seed;
+
+use super::super::check::{check_run, codes_and_lines, platform_with_std, position};
+
+const TYPES: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Plain := struct {
+    left: u32;
+    right: u16[2];
+};
+
+const Padded := struct {
+    small: u8;
+    large: u32;
+};
+
+const Named := struct {
+    name: String;
+    count: u32;
+};
+
+const Shape := union {
+    dot;
+    circle: f32;
+};
+
+const Flagged := struct {
+    flag: b8;
+};
+";
+
+/// The code, exit code and diagnostics of a function holding `statement` over the types above.
+fn statement_run(statement: &str) -> (u8, Vec<serde_json::Value>) {
+    let source = format!(
+        "{TYPES}\nconst f := fn(plain: Plain, padded: Padded, flagged: Flagged, shape: Shape) {{\n    \
+         let mut kept := plain;\n    {statement}\n}};\n"
+    );
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    (code, diagnostics)
+}
+
+#[test]
+fn zeros_defaults_and_bytes_of_the_types_that_have_them() {
+    for statement in [
+        "let zero := meta.zero(Plain[4]);",
+        "let zero := meta.zero(f64x4x4);",
+        "let zero: b8 = meta.zero(b8);",
+        "let zero := meta.zero(Padded);",
+        "let empty: String = meta.default(String);",
+        "let absent: ?Named = meta.default(?Named);",
+        "let present: ?u32 = .{};",
+        "let bytes: Slice(*u8) = meta.default(Slice(*u8));",
+        "let bytes: Slice(*u8)[2] = .{};",
+        "let bytes: ?Slice(*mut u8) = .{};",
+        "let names: String[3] = .{};",
+        "let bytes: Slice(*u8) = meta.bytes(&plain);",
+        "let bytes: Slice(*mut u8) = meta.bytes_mut(&mut kept);",
+        "let bytes: Slice(*u8) = meta.bytes(&mut kept);",
+        "let size: u64 = meta.size_of(Padded) + meta.align_of(Shape);",
+    ] {
+        let (code, diagnostics) = statement_run(statement);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{statement}: {diagnostics:?}");
+    }
+}
+
+#[test]
+fn a_type_without_a_zero_a_default_or_bytes_is_one_error_that_names_the_cause() {
+    for (statement, what) in [
+        ("let zero := meta.zero(*u32);", "`*u32` has no zero: it is never null"),
+        ("let zero := meta.zero(Named[2]);", "has no zero: `*u8` in it is never null"),
+        ("let zero := meta.zero(Shape);", "`Shape` has no zero: it is a union"),
+        ("let value := meta.default(Named);", "`Named` has neither a declared default nor a zero"),
+        ("let value: ?Shape = .{};", "`Shape` has neither a declared default nor a zero"),
+        ("let bytes := meta.bytes(&padded);", "it has 3 bytes of padding"),
+        ("let bytes := meta.bytes(&flagged);", "`b8` in it takes only the patterns of `false` and `true`"),
+        (
+            "let flags := meta.zero(b8x4); let bytes := meta.bytes(&flags);",
+            "it takes only the patterns of `false` and `true`",
+        ),
+        ("let bytes := meta.bytes(&shape);", "it is a union, whose tag"),
+        ("let bytes := meta.bytes_mut(&kept);", "expected a `*mut` pointer, found `*Plain`"),
+    ] {
+        let (code, diagnostics) = statement_run(statement);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{statement}: {diagnostics:?}");
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert_eq!(diagnostics[0]["code"], "N0009", "{statement}: {message}");
+        assert!(message.contains(what), "{statement}: {message}");
+    }
+}
+
+/// A type that holds itself has the one error of its declaration, whatever a body asks of it.
+#[test]
+fn a_type_that_holds_itself_is_the_one_error() {
+    for (field, statement) in [
+        ("held: Loop;", "let zero := meta.zero(Loop);"),
+        ("held: Loop;", "let value := meta.default(Loop[2]);"),
+        ("held: Loop = .{};", "let value: Loop = .{};"),
+        ("held: Loop;", "let bytes := meta.bytes(given);"),
+        ("held: Loop;", "let size := meta.size_of(Loop);"),
+    ] {
+        let source = format!(
+            "{TYPES}\nconst Loop := struct {{\n    {field}\n}};\n\nconst f := fn(given: *Loop) {{\n    {statement}\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{field} {statement}: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["code"], Code::NeedsItself.to_string(), "{field} {statement}: {diagnostics:?}");
+    }
+}
+
+/// A type past the largest size is one error wherever a value or a view of one is asked for, R-330.
+#[test]
+fn a_type_past_the_largest_size_is_one_error() {
+    for statement in [
+        "let zero := meta.zero(u8[2305843009213693952]);",
+        "let value := meta.default(u8[2305843009213693952]);",
+        "let bytes := meta.bytes(large);",
+        "let size := meta.size_of(u8[2305843009213693952]);",
+        "let align := meta.align_of(u8[2305843009213693952]);",
+    ] {
+        let source = format!("{TYPES}\nconst f := fn(large: *u8[2305843009213693952]) {{\n    {statement}\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{statement}: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["code"], Code::TypeTooLarge.to_string(), "{statement}: {diagnostics:?}");
+    }
+}
+
+/// A default's own mistake stands beside the cycle it is part of, R-142.
+#[test]
+fn a_default_of_a_cycle_keeps_its_other_error() {
+    let source = format!(
+        "{TYPES}\nconst Alone := struct {{\n    size: u32 = Alone.{{}}.size + missing;\n}};\n\nconst f := fn() {{}};\n"
+    );
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    let mut codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+    codes.sort();
+    assert_eq!((code, codes), (1, vec!["N0008".to_owned(), "N0041".to_owned()]), "{diagnostics:?}");
+}
+
+/// So does a generic struct's, which only the literal that takes it reports.
+#[test]
+fn a_generic_default_of_a_cycle_keeps_its_other_error() {
+    let source = format!(
+        "{TYPES}\nconst Over := struct(T: type) {{\n    size: u32 = Over(u16).{{}}.size + missing;\n    held: ?T = .none;\n}};\n\n\
+         const f := fn() {{\n    let value: Over(u32) = .{{}};\n}};\n"
+    );
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    let mut codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+    codes.sort();
+    assert_eq!((code, codes), (1, vec!["N0008".to_owned(), "N0041".to_owned()]), "{diagnostics:?}");
+}
+
+/// Defaults that build each other are one error, at the field with the smallest key among the structs that are not
+/// generic, and naming each step, R-198; a cycle of generic structs alone is one where a literal takes the default.
+#[test]
+fn defaults_that_build_each_other_are_one_error() {
+    let (first, second) = ("First.{}.left", "Second.{}.right");
+    let pair = format!(
+        "const Second := struct {{\n    right: u32 = {first};\n}};\n\n\
+         const First := struct {{\n    left: u32 = {second};\n}};\n"
+    );
+    let pair_needs = "`First.left` needs `Second.right`, `Second.right` needs `First.left`";
+    let generic = "const Over := struct(T: type) {\n    right: u32 = Whole.{}.left;\n    held: ?T = .none;\n};\n\n\
+                   const Whole := struct {\n    left: u32 = Over(u8).{}.right;\n};\n";
+    let generic_needs = "`Whole.left` needs `Over.right`, `Over.right` needs `Whole.left`";
+    let alone = "const Over := struct(T: type) {\n    right: u32 = Over(u16).{}.right;\n    held: ?T = .none;\n};\n";
+    for (declared, body, primary, needs) in [
+        (pair.as_str(), "", second, pair_needs),
+        (pair.as_str(), "let value: First = .{};", second, pair_needs),
+        (pair.as_str(), "let value := meta.default(Second[2]);", second, pair_needs),
+        (
+            "const Alone := struct {\n    size: u32 = Alone.{}.size;\n};\n",
+            "",
+            "Alone.{}.size",
+            "`Alone.size` needs `Alone.size`",
+        ),
+        (generic, "", "Over(u8).{}", generic_needs),
+        (generic, "let value: Over(u32) = .{};", "Over(u8).{}", generic_needs),
+        (alone, "let value: Over(u32) = .{};", ".{};\n}", "`Over.right` needs `Over.right`"),
+    ] {
+        let source = format!("{TYPES}\n{declared}\nconst f := fn() {{\n    {body}\n}};\n");
+        for seed in 0..4 {
+            let (_, code, diagnostics) = check_run(&platform_with_std(Seed(seed)), source.as_bytes());
+            assert_eq!((code, diagnostics.len()), (1, 1), "{declared} {body}: {diagnostics:?}");
+            assert_eq!(diagnostics[0]["code"], Code::NeedsItself.to_string(), "{declared} {body}: {diagnostics:?}");
+            let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+            assert!(message.contains(needs), "{declared} {body}: {message}");
+            let (line, _) = position(source.as_bytes(), primary);
+            assert_eq!(codes_and_lines(&diagnostics)[0].1, line, "{declared} {body}: {diagnostics:?}");
+        }
+    }
+}

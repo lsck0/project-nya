@@ -22,7 +22,7 @@ use crate::database::{
     declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
-use crate::lang::Scalar;
+use crate::lang;
 use crate::loader::{self, INDEX_FILE};
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -220,13 +220,13 @@ pub(super) fn local_shadow_error(db: Db<'_>, scope: Scope, name: &str, span: Spa
     let own = || own().map(|named| (named.first(), "a constant of this file"));
     match around.or_else(own) {
         Some((declaration, what)) => Some(shadowing(db, format!("`{name}` shadows {what}"), span, declaration)),
-        None => scalar_error(name, span),
+        None => language_type_error(name, span),
     }
 }
 
 /// The error of a declaration of a name the prelude, R-258, or the language's own types already give every file.
 fn outer_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<Diagnostic> {
-    prelude_error(db, file, name, span).or_else(|| scalar_error(name, span))
+    prelude_error(db, file, name, span).or_else(|| language_type_error(name, span))
 }
 
 /// Whether a declaration of `name` at `file`'s top is refused because the prelude or the language gives it already.
@@ -240,8 +240,8 @@ fn prelude_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option
     Some(shadowing(db, format!("`{name}` shadows a name of the prelude"), span, first))
 }
 
-fn scalar_error(name: &str, span: Span) -> Option<Diagnostic> {
-    Scalar::from_name(name).map(|_| {
+fn language_type_error(name: &str, span: Span) -> Option<Diagnostic> {
+    lang::is_type_name(name).then(|| {
         Diagnostic::error(Code::NameTaken, format!("`{name}` is one of the language's own types"))
             .with_primary(span, "bound again here")
     })

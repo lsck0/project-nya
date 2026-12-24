@@ -700,7 +700,9 @@ let doubled := velocity * 2;
       `m[i]` and `m[i][j]`, are places for assignment and compound assignment, `v[i] += d;`, `m[3][0] = tx;`, and have
       no address, as a `b1` has none, R-239: `&v[i]`, `&v.x` and `&m[i]` are compile errors. One set of names: no `rgba`
       or `stpq` aliases. Vectors and matrices meet neither literal shape, so `v * 2` takes the scalar overload. `m * v`
-      with `m: f32x4x4` and `v: f32x4` is the column-major product, R-372, `v * m` the row-vector one.
+      with `m: f32x4x4` and `v: f32x4` is the column-major product, R-372, `v * m` the row-vector one. Each sum of a
+      product adds its terms first to last, rounding every step and fusing none, so its bits are the same on every
+      target.
 
 ### Pointers, slices and `mut`
 
@@ -2154,15 +2156,16 @@ const Socket.close := fn(socket: *mut Socket) {
       each statement evaluated when the block exits, not when it is written. A `return` builds its value, and the
       `from_residual` of a `!` or `?` with it, before the defers run, so `defer(.error)` tests that value and nothing
       replaces it; a `defer` in a loop body runs at each iteration's exit, `break` and `continue` included. Inside a
-      deferred statement `return`, `break`, `continue`, `!` and `?` are compile errors, and a failure there is handled
-      or dropped with `_ =`, R-064, `defer _ = log_file.flush();`. A trap runs no defer, and a deferred statement that
-      traps leaves the block's later defers unrun. `with` is a `defer`, R-200, so its restore takes its place in this
-      order. `defer(.error)` runs it only when the block exits by returning a value whose type meets `std/core`'s shape
-      `Fallible`, `is_failure: fn(value: *Self) -> b8`, and for which it returns `true`, the cleanup of a half-built
-      value. `std/core` attaches it to `Result` (`.error`, R-035), `Option` (`.none`) and `Branch` (`.stop`).
-      `defer(.success)` runs it only when the block exits any other way, a commit only a clean exit makes. A
-      `defer(.error)` or `defer(.success)` in a function whose return type is not `Fallible` is a compile error. The
-      parentheses hold the parameter as everywhere, R-221.
+      deferred statement `return`, `!`, `?` and a `break` or `continue` that would leave it are compile errors, one of a
+      loop inside it, as a `for` expands to, being none, and a failure there is handled or dropped with `_ =`, R-064,
+      `defer _ = log_file.flush();`. A trap runs no defer, and a deferred statement that traps leaves the block's later
+      defers unrun. `with` is a `defer`, R-200, so its restore takes its place in this order. `defer(.error)` runs it
+      only when the block exits by returning a value whose type meets `std/core`'s shape `Fallible`, `is_failure:
+      fn(value: *Self) -> b8`, and for which it returns `true`, the cleanup of a half-built value. `std/core` attaches
+      it to `Result` (`.error`, R-035), `Option` (`.none`) and `Branch` (`.stop`). `defer(.success)` runs it only when
+      the block exits any other way, a commit only a clean exit makes. A `defer(.error)` or `defer(.success)` in a
+      function whose return type is not `Fallible` is a compile error. The parentheses hold the parameter as everywhere,
+      R-221.
 - [ ] ~~**R-062** A type marked `@must_destroy(function)` is moved, never copied, and a path that drops one is a compile
       error.~~ Dropped 2026-12-19: a forgotten destroy and a use after move are found by simulation and the leak
       checker, R-188, not by the compiler. Nothing destroys a value implicitly at the end of a scope, and

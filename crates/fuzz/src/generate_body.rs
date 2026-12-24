@@ -1267,7 +1267,17 @@ fn operate(operation: Operation, scalar: Scalar, left: u128, right: u128) -> Res
                 Operation::CompareLessEqual => answer(left <= right),
                 Operation::CompareGreater => answer(left > right),
                 Operation::CompareGreaterEqual => answer(left >= right),
-                Operation::Convert | Operation::ConvertWrap => panic!("a conversion has one operand"),
+                Operation::Convert
+                | Operation::ConvertWrap
+                | Operation::ConvertRound
+                | Operation::ConvertTruncate
+                | Operation::ConvertSaturate => panic!("a conversion has one operand"),
+                Operation::FloatAdd
+                | Operation::FloatSubtract
+                | Operation::FloatMultiply
+                | Operation::FloatDivide
+                | Operation::FloatMultiplyAdd
+                | Operation::FloatNegate => panic!("no program is generated over floats"),
             }
         }};
     }

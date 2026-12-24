@@ -1,7 +1,12 @@
 //! Blocks and the statements that leave them, R-050, R-060, R-061, R-284: `loop`, `break`, `continue`, labels and blocks
 //! used as values. The item "control flow" of P1a is this file's and `patterns.rs`'s, which holds `switch`.
 
-use super::{Block, BodyChecker, CheckedBody, Expression, Guard, Place, Statement, Target, Type, View, prelude_broken};
+use super::calls::Receiver;
+use super::{
+    Block, BodyChecker, CheckedBody, DeferWhen, Expression, Failure, Guard, Place, Statement, Target, Type, View,
+    prelude_broken,
+};
+use crate::database as queries;
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::syntax::{NodeIndex, NodeKind, TokenKind};
@@ -356,14 +361,9 @@ impl BodyChecker<'_> {
         match self.view.kind(statement) {
             NodeKind::ExpressionStatement => {
                 let expression = self.view.slot(statement, 0)?;
-                if self.is_control(expression) {
-                    return Some(Statement::Expression(self.control_check(expression, Wanted::Nothing)));
-                }
-                if let Some(assignment) = self.assignment_check(expression) {
-                    return Some(assignment);
-                }
-                Some(Statement::Expression(self.expression_check(expression, None)))
+                Some(self.effect_check(expression))
             }
+            NodeKind::Defer => self.defer_check(statement),
             NodeKind::Return => {
                 let value = self.return_check(statement);
                 self.path_ended = true;
@@ -374,7 +374,6 @@ impl BodyChecker<'_> {
                 self.path_ended = true;
                 jump
             }
-            NodeKind::Defer => harness::not_supported("P3"),
             _ if self.view.is_constant(statement) => {
                 self.constant_locals_check(statement);
                 None
@@ -384,11 +383,108 @@ impl BodyChecker<'_> {
         }
     }
 
+    /// An expression evaluated for what it does.
+    fn effect_check(&mut self, expression: NodeIndex) -> Statement {
+        if self.is_control(expression) {
+            return Statement::Expression(self.control_check(expression, Wanted::Nothing));
+        }
+        match self.assignment_check(expression) {
+            Some(assignment) => assignment,
+            None => Statement::Expression(self.expression_check(expression, None)),
+        }
+    }
+
+    /// `defer`, `defer(.error)` and `defer(.success)` over one statement, a block of its own, R-056. It runs at the
+    /// enclosing block's exits, so one that never returns ends no path here.
+    fn defer_check(&mut self, statement: NodeIndex) -> Option<Statement> {
+        let when = match self.view.slot(statement, 0) {
+            Some(condition) => self.defer_condition(condition),
+            None => DeferWhen::Always,
+        };
+        let deferred = self.view.slot(statement, 1)?;
+        let ended = std::mem::replace(&mut self.path_ended, false);
+        let around = self.deferred_from.replace(self.open_targets.len());
+        let checked = self.effect_check(deferred);
+        self.deferred_from = around;
+        self.path_ended = ended;
+        let start = self.body.statements.len() as u32;
+        self.body.statements.push(checked);
+        self.body.blocks.push(Block { statements: [start, start + 1], value: None });
+        Some(Statement::Defer { block: self.body.blocks.len() as u32 - 1, when })
+    }
+
+    /// The exits a `defer`'s parentheses name, whose answer the function's return type gives, `Fallible`'s, R-056.
+    fn defer_condition(&mut self, condition: NodeIndex) -> DeferWhen {
+        let arguments = self.view.children(condition);
+        let when = match arguments[..] {
+            [argument] => match self.view.enum_name(argument) {
+                Some("error") => Some(DeferWhen::Error),
+                Some("success") => Some(DeferWhen::Success),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(when) = when else {
+            let message = "`defer` takes `.error`, `.success` or no parentheses".to_owned();
+            self.error(Code::ArgumentsInvalid, message, self.view.span(condition), "no exit of a block");
+            return DeferWhen::Always;
+        };
+        if self.body.failure.is_none() && !self.result.is_error() {
+            self.failure_check(condition);
+        }
+        when
+    }
+
+    /// Asks whether a value of the function's return type is a failure, through the function of the `fallible` item.
+    fn failure_check(&mut self, condition: NodeIndex) {
+        let span = self.view.span(condition);
+        let Some(item) = queries::language_items(self.db).first("fallible") else {
+            if !prelude_broken(self.db) {
+                let message = "`defer` asks a returned value whether it failed, and `std/core.nl` marks no \
+                               `@lang(.fallible)`";
+                self.error(Code::LanguageItemInvalid, message.to_owned(), span, "of a returned value");
+            }
+            return;
+        };
+        let declared = queries::declaration_name(self.db, item);
+        let name = declared.rsplit_once('.').map_or(declared, |(_, name)| name);
+        let local = self.local_push(self.result, false);
+        let place = self.place_push(Place::Local(local), self.result);
+        let start = self.body.expressions.len() as u32;
+        let receiver = Receiver { place, node: condition, reached: [start, start], writing: false };
+        if !self.receiver_has(receiver, name) {
+            if self.attached_lost(receiver, name) {
+                return;
+            }
+            let result = self.name(self.result);
+            let message = format!(
+                "this `defer` runs by whether the returned value is a failure, and `{result}` attaches no `{name}`"
+            );
+            self.error(Code::ReturnInvalid, message, span, "of no failing return");
+            return;
+        }
+        let value = self.attached_call(name, receiver, &[], false, span);
+        self.coerce_at(value, span, Type::scalar(Scalar::B8));
+        self.body.failure = Some(Failure { local, value });
+    }
+
+    /// The error of a jump that would leave a deferred statement, whose exit is already being made, R-056.
+    fn deferred_leave_error(&mut self, statement: NodeIndex) {
+        let word = self.view.token_text(statement).to_owned();
+        let message = format!("a `{word}` never leaves a deferred statement, which runs while its block exits");
+        self.error(Code::JumpInvalid, message, self.view.token_span(statement), "inside a `defer`");
+    }
+
     /// `break`, `break name`, `break name value` and `continue`, R-284, each on the loop or labelled block the
     /// expansion found for it, which reports one that has none.
     fn jump_check(&mut self, statement: NodeIndex) -> Option<Statement> {
         let left = self.view.expanded.and_then(|expanded| expanded.jump_target(statement));
-        let target = self.open_targets.iter().rev().find(|target| Some(target.node) == left).copied();
+        let position = self.open_targets.iter().rposition(|target| Some(target.node) == left);
+        let leaves_deferred = position.zip(self.deferred_from).is_some_and(|(position, from)| position < from);
+        if leaves_deferred {
+            self.deferred_leave_error(statement);
+        }
+        let target = position.filter(|_| !leaves_deferred).map(|position| self.open_targets[position]);
         let value = self.view.slot(statement, 1);
         let Some(target) = target else {
             if let Some(value) = value {
@@ -432,6 +528,13 @@ impl BodyChecker<'_> {
     /// The value of a `return`, which one of a `void` function does not take.
     fn return_check(&mut self, statement: NodeIndex) -> Option<u32> {
         let void = self.void();
+        if self.deferred_from.is_some() {
+            self.deferred_leave_error(statement);
+            if let Some(value) = self.view.slot(statement, 0) {
+                self.expression_check(value, Some(Type::ERROR));
+            }
+            return None;
+        }
         match self.view.slot(statement, 0) {
             Some(value) if Some(self.result) == void => {
                 let message = "this function returns `void`, so its `return` takes no value".to_owned();
@@ -529,6 +632,7 @@ impl CheckedBody {
         let mut places_met = vec![false; self.places.len()];
         // The body's own block closes last. Walking from it leaves out the copy of a value that was checked again.
         let mut stack = vec![Operand::Block(self.blocks.len() as u32 - 1)];
+        stack.extend(self.failure.map(|failure| Operand::Value(failure.value)));
         // What the rows evaluate comes first; an expression of `unreached` and what it holds then count where no row
         // evaluates them.
         let mut left = unreached.iter();
@@ -545,7 +649,12 @@ impl CheckedBody {
                     if !std::mem::replace(&mut places_met[place as usize], true) {
                         match self.places[place as usize] {
                             Place::Pointee(value) | Place::Value(value) => stack.push(Operand::Value(value)),
-                            Place::Field { place, .. } => stack.push(Operand::Place(place)),
+                            Place::Field { place, .. } | Place::Swizzle { place, .. } => {
+                                stack.push(Operand::Place(place));
+                            }
+                            Place::Lane { place, index } => {
+                                stack.extend([Operand::Place(place), Operand::Value(index)]);
+                            }
                             Place::Local(_) | Place::Constant(_) => {}
                         }
                     }
@@ -565,6 +674,7 @@ impl CheckedBody {
                             Statement::Return(value) | Statement::Break { value, .. } => {
                                 stack.extend(value.map(Operand::Value));
                             }
+                            Statement::Defer { block, .. } => stack.push(Operand::Block(block)),
                             Statement::Continue { .. } => {}
                         }
                     }
@@ -586,6 +696,7 @@ impl CheckedBody {
                     | Expression::Text { .. }
                     | Expression::Function(_)
                     | Expression::Dangling
+                    | Expression::Zero
                     | Expression::Trap { .. } => {}
                     Expression::Block { block, .. } => stack.push(Operand::Block(block)),
                     Expression::Loop { block, target } => {
@@ -600,6 +711,7 @@ impl CheckedBody {
                     Expression::Call { arguments, .. }
                     | Expression::Intrinsic { arguments, .. }
                     | Expression::BitSet { arguments }
+                    | Expression::Lanes { parts: arguments }
                     | Expression::Elements { elements: arguments } => stack.extend(values(arguments)),
                     Expression::CallValue { callee, arguments } => {
                         stack.push(Operand::Value(callee));
@@ -607,6 +719,12 @@ impl CheckedBody {
                     }
                     Expression::Element { pointer, index } | Expression::Bit { storage: pointer, index } => {
                         stack.extend([Operand::Value(pointer), Operand::Value(index)]);
+                    }
+                    Expression::Fill { value, .. } | Expression::LaneIndex { index: value, .. } => {
+                        stack.push(Operand::Value(value));
+                    }
+                    Expression::Product { left, right } => {
+                        stack.extend([Operand::Value(left), Operand::Value(right)]);
                     }
                     Expression::Switch { scrutinee, arms: [start, end] } => {
                         stack.push(Operand::Value(scrutinee));
@@ -624,12 +742,15 @@ impl CheckedBody {
         for (index, &expression) in self.expressions.iter().enumerate() {
             if let Expression::Read(read) = expression {
                 let mut place = read;
-                while let Place::Field { place: object, .. } = self.places[place as usize] {
+                while let Place::Field { place: object, .. }
+                | Place::Lane { place: object, .. }
+                | Place::Swizzle { place: object, .. } = self.places[place as usize]
+                {
                     place = object;
                 }
                 let stands = match self.places[place as usize] {
                     Place::Pointee(value) | Place::Value(value) => uses[value as usize] > 0,
-                    Place::Local(_) | Place::Constant(_) | Place::Field { .. } => places_met[read as usize],
+                    _ => places_met[read as usize],
                 };
                 uses[index] = uses[index].max(u32::from(stands));
             }
@@ -652,6 +773,11 @@ impl View<'_> {
                     count.statements += children.len() as isize;
                 }
                 NodeKind::Loop | NodeKind::LabeledBlock => count.targets += 1,
+                // The deferred statement stands in a block of its own.
+                NodeKind::Defer => {
+                    count.blocks += 1;
+                    count.statements += 1;
+                }
                 NodeKind::Case => {
                     count.arms += 1;
                     count.patterns += children.len() as isize - 1;

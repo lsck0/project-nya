@@ -6,7 +6,7 @@ use harness::intern::{TypeId, TypePool};
 
 use super::{Db, SignatureKind, path_named};
 use crate::database::{self as queries, Declaration, declaration_name, declaration_signature, type_pool};
-use crate::lang::Scalar;
+use crate::lang::{Lanes, Scalar};
 use crate::syntax::NESTING_MAX;
 
 /// A type as the checker holds it, its id in the database's `TypePool`. It has no order, since ids differ between
@@ -28,6 +28,8 @@ pub enum TypeKey {
     /// The type of what a diagnostic already reported; every operation over it is silent.
     Error,
     Scalar(Scalar),
+    /// A built-in vector or square matrix, R-045.
+    Lanes(Lanes),
     Named(Declaration),
     /// `*T`, or `*mut T` when `mutable`, R-047.
     Pointer {
@@ -109,6 +111,10 @@ impl Type {
         Self(type_pool(db).intern(key))
     }
 
+    pub fn lanes(db: Db<'_>, lanes: Lanes) -> Self {
+        Self::of(db, TypeKey::Lanes(lanes))
+    }
+
     pub fn named(db: Db<'_>, declaration: Declaration) -> Self {
         Self::of(db, TypeKey::Named(declaration))
     }
@@ -164,6 +170,13 @@ impl Type {
         Scalar::ALL.get((self.0.0 as usize).checked_sub(1)?).copied()
     }
 
+    pub fn as_lanes(self, db: Db<'_>) -> Option<Lanes> {
+        match *self.key(db) {
+            TypeKey::Lanes(lanes) => Some(lanes),
+            _ => None,
+        }
+    }
+
     /// The type a pointer points to and whether the pointer is `*mut`.
     pub fn pointee(self, db: Db<'_>) -> Option<(Type, bool)> {
         match *self.key(db) {
@@ -213,9 +226,12 @@ impl Type {
     /// The types this one is written over, in order.
     fn parts(self, db: Db<'_>) -> impl Iterator<Item = Type> {
         let (list, rest) = match *self.key(db) {
-            TypeKey::Error | TypeKey::Scalar(_) | TypeKey::Named(_) | TypeKey::Parameter(_) | TypeKey::Value(_) => {
-                (TypeList::EMPTY, [None; 2])
-            }
+            TypeKey::Error
+            | TypeKey::Scalar(_)
+            | TypeKey::Lanes(_)
+            | TypeKey::Named(_)
+            | TypeKey::Parameter(_)
+            | TypeKey::Value(_) => (TypeList::EMPTY, [None; 2]),
             TypeKey::Pointer { pointee, .. } => (TypeList::EMPTY, [Some(pointee), None]),
             TypeKey::Function { parameters, result } => (parameters, [Some(result), None]),
             TypeKey::Instance { arguments, .. } => (arguments, [None; 2]),
@@ -267,7 +283,7 @@ impl Type {
         let list = |parts: TypeList| parts.types(db).map(of).collect::<Vec<Type>>();
         match *self.key(db) {
             _ if arguments.is_empty() => self,
-            TypeKey::Error | TypeKey::Scalar(_) | TypeKey::Named(_) | TypeKey::Value(_) => self,
+            TypeKey::Error | TypeKey::Scalar(_) | TypeKey::Lanes(_) | TypeKey::Named(_) | TypeKey::Value(_) => self,
             TypeKey::Parameter(index) => arguments.get(index as usize).copied().unwrap_or(self),
             TypeKey::Pointer { pointee, mutable } => of(pointee).pointer_to(db, mutable),
             TypeKey::Function { parameters, result } => Self::function(db, &list(parameters), of(result)),
@@ -315,6 +331,23 @@ impl Type {
         self.as_scalar().is_some_and(Scalar::is_float)
     }
 
+    /// Whether the type is the `option` item over a pointer or a function value, whose `.none` is the null address,
+    /// R-254.
+    pub fn is_optional_pointer(self, db: Db<'_>) -> bool {
+        match self.key(db) {
+            TypeKey::Instance { declaration, arguments }
+                if queries::language_items(db).option == Some(*declaration) =>
+            {
+                let payload = arguments.to_vec(db);
+                matches!(
+                    payload.as_slice(),
+                    [only] if matches!(only.key(db), TypeKey::Pointer { .. } | TypeKey::Function { .. })
+                )
+            }
+            _ => false,
+        }
+    }
+
     /// Whether this is a union without variants, R-060: no value has it, so evaluating an expression of it ends the
     /// path, and it stands where any type is wanted.
     pub fn is_never(self, db: Db<'_>) -> bool {
@@ -324,7 +357,7 @@ impl Type {
     }
 
     /// Whether a value of this type widens into `to` by R-031's rule: both number scalars, `to` holding every value.
-    /// The checker takes no widening yet; a place that would is P2's, with R-031's join and R-282's second tier.
+    /// A place that wants `to` takes it; R-031's join of two operands and R-282's second tier are P2's.
     pub fn widens_to(self, to: Type) -> bool {
         self.as_scalar().zip(to.as_scalar()).is_some_and(|(from, to)| from.widens_to(to))
     }
@@ -407,6 +440,7 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
         match written.key(db) {
             TypeKey::Error => text.push_str("{error}"),
             TypeKey::Scalar(scalar) => text.push_str(scalar.name()),
+            TypeKey::Lanes(lanes) => text.push_str(&lanes.to_string()),
             TypeKey::Named(declaration) => text.push_str(&declared(*declaration)),
             TypeKey::Pointer { pointee, mutable } => {
                 text.push_str(if *mutable { "*mut " } else { "*" });

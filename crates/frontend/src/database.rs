@@ -1067,9 +1067,10 @@ pub(crate) fn function_bytecode(db: &dyn salsa::Database, declaration: Declarati
     let signature = declaration_signature(db, declaration);
     match signature.function().map(|function| &function.implementation) {
         Some(check::Implementation::CImport { .. }) => interpret::Code::Foreign,
-        Some(check::Implementation::Intrinsic(intrinsic)) => {
-            interpret::Code::Bytecode(Arc::new(Bytecode::of_intrinsic(*intrinsic)))
-        }
+        Some(check::Implementation::Intrinsic(intrinsic)) => match interpret::intrinsic_awaited(*intrinsic) {
+            Some(phase) => interpret::Code::Awaits(phase),
+            None => interpret::Code::Bytecode(Arc::new(Bytecode::of_intrinsic(*intrinsic))),
+        },
         _ => {
             let Some(input) = check::function_input_build(db, Instance::of(db, declaration)) else {
                 let waits_for = body_check(db, Instance::of(db, declaration)).waits_for;

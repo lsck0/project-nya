@@ -11,7 +11,7 @@ use super::{
     scope_path, type_symbol,
 };
 use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
-use crate::lang::Scalar;
+use crate::lang::{Lanes, Scalar};
 use crate::layout::{LayoutKind, instances_held, type_layout};
 use harness::log::Level;
 
@@ -23,6 +23,8 @@ pub enum Shape {
     /// No value either: `noreturn`, R-060, after which nothing runs.
     Never,
     Scalar(Scalar),
+    /// A vector, R-045; a matrix is an aggregate of its columns.
+    Vector(Lanes),
     /// A pointer or a function value.
     Pointer,
     /// A struct or union by its index in `FunctionInput::aggregates`.
@@ -58,7 +60,7 @@ pub enum Conversion {
     Same,
     /// A pointer read as its pointee, of this shape, R-283.
     Pointee(Shape),
-    /// An integer widened to this scalar, R-031.
+    /// A number widened to this scalar, R-031.
     Widen(Scalar),
 }
 
@@ -389,6 +391,11 @@ impl Shapes<'_> {
             LayoutKind::Empty => return Shape::Void,
             LayoutKind::Scalar(scalar) => return Shape::Scalar(*scalar),
             LayoutKind::Pointer => return Shape::Pointer,
+            LayoutKind::Lanes(lanes) if !lanes.is_matrix() => return Shape::Vector(*lanes),
+            LayoutKind::Lanes(lanes) => {
+                let columns = 0..u64::from(lanes.columns);
+                columns.map(|column| (column * u64::from(lanes.bytes()), Shape::Vector(lanes.column()))).collect()
+            }
             // Its elements are reached by `meta.element`, never as parts.
             LayoutKind::Storage => Vec::new(),
             LayoutKind::Struct { offsets } => {

@@ -30,11 +30,15 @@
 
 mod calls;
 mod control;
+mod defer;
 mod indexing;
 mod operands;
 mod places;
 mod program;
 mod scalars;
+mod twins;
+mod values;
+mod vectors;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

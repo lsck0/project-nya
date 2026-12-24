@@ -4,6 +4,7 @@
 use super::calls::Receiver;
 use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
+use super::operators::operators_find;
 use super::{Block, BodyChecker, Expression, Place, Statement, Type};
 use crate::database::name_text;
 use crate::diagnostic::{Code, Diagnostic, Span};
@@ -101,6 +102,9 @@ impl BodyChecker<'_> {
         if is_malformed_number(name) && !two_pointers {
             return self.error_place();
         }
+        if let Some(lanes) = object_type.as_lanes(self.db) {
+            return self.swizzle_place(object, lanes, name, span).unwrap_or_else(|| self.error_place());
+        }
         let message = match members_of(self.db, object_type) {
             Members::Error => return self.error_place(),
             Members::Fields(fields) => {
@@ -167,6 +171,9 @@ impl BodyChecker<'_> {
     }
 
     fn index_reached(&mut self, node: NodeIndex, receiver: Receiver, index: &[FoldRef], writing: bool) -> u32 {
+        if let ([index], Some((_, lanes))) = (index, self.lanes_read(self.body.place_types[receiver.place as usize])) {
+            return self.lane_index(node, receiver.place, lanes, *index).unwrap_or_else(|| self.error_place());
+        }
         let checked = self.attached_call("_[_]", receiver, index, writing, self.view.token_span(node));
         let place = self.place_of(checked);
         self.place_through(place)
@@ -273,11 +280,21 @@ impl BodyChecker<'_> {
     }
 
     /// The local, constant or value a place is a part of, or the pointee it is a part of.
-    fn place_root(&self, mut place: u32) -> Place {
-        while let Place::Field { place: object, .. } = self.body.places[place as usize] {
-            place = object;
+    pub(super) fn place_root(&self, mut place: u32) -> Place {
+        loop {
+            match self.body.places[place as usize] {
+                Place::Field { place: object, .. }
+                | Place::Lane { place: object, .. }
+                | Place::Swizzle { place: object, .. } => place = object,
+                root => return root,
+            }
         }
-        self.body.places[place as usize]
+    }
+
+    /// Whether a place is a vector's lane, a swizzle or a matrix's column, which are written and have no address,
+    /// R-045.
+    fn is_lane(&self, place: u32) -> bool {
+        matches!(self.body.places[place as usize], Place::Lane { .. } | Place::Swizzle { .. })
     }
 
     /// Whether an expression is written as a name, in parentheses or not.
@@ -298,15 +315,14 @@ impl BodyChecker<'_> {
         }
         match self.body.expressions[checked as usize] {
             Expression::Read(place) if !matches!(self.place_root(place), Place::Value(_)) => Some(place),
-            // An integer a name gives is a constant's.
-            Expression::Integer(integer) if self.is_name(named) => {
+            // A number a name gives is a constant's.
+            Expression::Integer(number) | Expression::Float(number) if self.is_name(named) => {
                 self.unreached.push(checked);
-                Some(self.place_push(Place::Constant(integer), written))
+                Some(self.place_push(Place::Constant(number), written))
             }
             _ => {
-                let message = "this is a value and no place: a place is a local, a field or what a pointer points to, \
-                               R-113"
-                    .to_owned();
+                let message =
+                    "this is a value and no place: a place is a local, a field or what a pointer points to".to_owned();
                 self.error(Code::PlaceInvalid, message, span, "no place");
                 None
             }
@@ -330,12 +346,22 @@ impl BodyChecker<'_> {
         match self.place_root(place) {
             Place::Local(local) => self.body.locals[local as usize].mutable,
             Place::Pointee(pointer) => self.type_of(pointer).pointee(self.db).is_some_and(|(_, mutable)| mutable),
-            Place::Constant(_) | Place::Value(_) | Place::Field { .. } => false,
+            Place::Constant(_) | Place::Value(_) => false,
+            Place::Field { .. } | Place::Lane { .. } | Place::Swizzle { .. } => panic!("a root is part of no place"),
         }
     }
 
     /// `is_writable`, with an error at `span` for a place that is not.
     fn place_writable(&mut self, place: u32, span: Span) -> bool {
+        if let Place::Swizzle { lanes, .. } = self.body.places[place as usize] {
+            let count =
+                self.body.place_types[place as usize].as_lanes(self.db).map_or(0, |held| usize::from(held.count));
+            if (1..count).any(|index| lanes[..index].contains(&lanes[index])) {
+                let message = "a swizzle that names a lane twice is read and never written".to_owned();
+                self.error(Code::PlaceInvalid, message, span, "a lane named twice");
+                return false;
+            }
+        }
         if self.is_writable(place) {
             return true;
         }
@@ -352,7 +378,7 @@ impl BodyChecker<'_> {
                 format!("{holder} only reads what it points to; writing takes a `*mut` pointer")
             }
             Place::Constant(_) => "a constant is read-only memory".to_owned(),
-            Place::Value(_) | Place::Field { .. } => panic!("a place's root is a local, a pointee or a constant"),
+            _ => panic!("a place's root is a local, a pointee or a constant"),
         };
         let error = Diagnostic::error(Code::PlaceInvalid, message).with_primary(span, "not marked `mut`").with_help(
             "a parameter is never written: a `let mut` holds a copy of it, and a `*mut` writes its caller's",
@@ -371,7 +397,12 @@ impl BodyChecker<'_> {
             return Operand::Negated { operator, number };
         }
         if symbol.bytes().any(|byte| !matches!(byte, b'&' | b'*')) {
-            harness::not_supported("P1a");
+            // Untyped operands alone fold exactly, R-261.
+            if operand.is_literal() {
+                return Operand::Checked(self.untyped_waits(&[operand]));
+            }
+            let checked = self.operand_value(operand, None);
+            return Operand::Checked(self.prefix_operator_check(checked, symbol, operator));
         }
         if symbol.contains("**") {
             let message = "an expression reads through one pointer; bind the inner one to a `let`".to_owned();
@@ -415,6 +446,33 @@ impl BodyChecker<'_> {
         self.error_expression()
     }
 
+    /// A prefix operator that `std` declares, R-192, over the operand `checked` or what it points to, R-283.
+    fn prefix_operator_check(&mut self, checked: u32, symbol: &str, operator: NodeIndex) -> u32 {
+        let written = self.type_of(checked);
+        if written.is_error() {
+            return self.error_expression();
+        }
+        if let Some(checked) = self.lanes_prefix(symbol, checked, operator) {
+            return checked;
+        }
+        let name = format!("{symbol}_");
+        let pointee = written.pointee(self.db).map(|(pointee, _)| pointee);
+        for read in [Some(written), pointee].into_iter().flatten() {
+            let (found, lost) = operators_find(self.db, &name, read, read);
+            if lost || found.mistaken {
+                return self.error_expression();
+            }
+            let (Some((declaration, _)), 1) = (found.first, found.count) else { continue };
+            if read != written {
+                self.body.converted[checked as usize] = read;
+            }
+            self.seen_at(operator).uses(self.view.token_span(operator), Target::Declaration(declaration));
+            return self.operator_call(declaration, vec![checked], self.view.start(operator));
+        }
+        // The other prefix operators of R-116 and a type's own are P2's.
+        self.value_waits("P2")
+    }
+
     /// The pointer to the place `checked`, written as `named` or an operator's result at `span`, names.
     fn address_of(&mut self, checked: u32, named: Option<NodeIndex>, span: Span, mutable: bool) -> u32 {
         if self.type_of(checked).is_never(self.db) {
@@ -424,12 +482,23 @@ impl BodyChecker<'_> {
         if mutable && !self.place_writable(place, span) {
             return self.error_expression();
         }
+        if self.is_lane(place) {
+            let message = "a lane, a swizzle and a matrix's column have no address".to_owned();
+            self.error(Code::PlaceInvalid, message, span, "no address");
+            return self.error_expression();
+        }
         self.address_push(place, mutable)
     }
 
     /// `address_of` for a receiver, whose value without storage a reading pointer may hold for the call.
     pub(super) fn receiver_address(&mut self, receiver: Receiver, mutable: bool) -> u32 {
         if !mutable {
+            if self.is_lane(receiver.place) {
+                // Passed as a value is, R-045.
+                let value = self.place_value(receiver.place);
+                let place = self.place_push(Place::Value(value), self.type_of(value));
+                return self.address_push(place, false);
+            }
             return self.address_push(receiver.place, false);
         }
         let place = if receiver.writing { receiver.place } else { self.receiver_again(receiver) };

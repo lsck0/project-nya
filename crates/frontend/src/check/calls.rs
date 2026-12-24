@@ -169,7 +169,7 @@ impl BodyChecker<'_> {
                 }
                 Callees::Functions(functions)
             }
-            Found::Scalar(_) => {
+            Found::Scalar(_) | Found::Lanes(_) => {
                 let message = format!("`{name}` is a type; a conversion is written `{name}.(value)`");
                 self.error(Code::KindWrong, message, span, "called here");
                 Callees::NoFunction
@@ -254,7 +254,7 @@ impl BodyChecker<'_> {
     }
 
     /// Whether a syntax error could have lost a function attached to the receiver's type under a name.
-    fn attached_lost(&self, receiver: Receiver, name: &str) -> bool {
+    pub(super) fn attached_lost(&self, receiver: Receiver, name: &str) -> bool {
         let is_word = !name.starts_with('_') || name.bytes().all(|byte| byte == b'_' || byte.is_ascii_alphanumeric());
         let name = if is_word { name } else { "_" };
         let declaring = match Owner::of(self.db, self.receiver_base(receiver)) {
@@ -581,7 +581,13 @@ impl BodyChecker<'_> {
                     };
                     (Code::TypeMismatch, format!("expected `{wanted}`, found {found}"), at)
                 }
-                Misfit::Requirement(missed) => (Code::ArgumentsInvalid, format!("this function {missed}"), span),
+                Misfit::Requirement(missed) => {
+                    let named = match queries::declaration_name(self.db, candidate.declaration) {
+                        "" => "this operator".to_owned(),
+                        named => format!("`{named}`"),
+                    };
+                    (Code::ArgumentsInvalid, format!("{named} {missed}"), span)
+                }
             };
             self.error(code, message, at, "called here");
             return;
@@ -812,7 +818,7 @@ impl BodyChecker<'_> {
                     return !is_value;
                 }
                 match name_find(self.db, self.scope_at(node), self.view.token_text(node)) {
-                    Found::Scalar(_) => true,
+                    Found::Scalar(_) | Found::Lanes(_) => true,
                     Found::Declarations(named) => {
                         declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type)
                     }
@@ -882,6 +888,11 @@ impl BodyChecker<'_> {
         callee: NodeIndex,
         site: u32,
     ) -> u32 {
+        // The choice by an argument that only its parameter gives a type is R-282's, P2's.
+        if arguments.iter().any(|&argument| self.takes_its_type(argument)) {
+            self.arguments_alone(arguments, false);
+            return self.value_waits("P2");
+        }
         let values: Vec<Option<u32>> = arguments
             .iter()
             .map(|&argument| (!self.is_literal(argument)).then(|| self.expression_check(argument, None)))

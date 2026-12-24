@@ -56,9 +56,10 @@ impl OperatorMatches {
     }
 }
 
-/// The operators `symbol` over `left` and `right`, or with an empty symbol the conversions into `left` from `right`, and
-/// whether a syntax error could have lost one. They stand in `std/core` for the scalars and in the scope of each declared
-/// type, R-044, a pointer's its pointee's; a foreign scope's operators are P2's, R-192, R-222.
+/// The operators `symbol` over `left` and `right`, with an empty symbol the conversions into `left` from `right`, or
+/// with a prefix one, `-_`, those over the operand given as both, and whether a syntax error could have lost one. They
+/// stand in `std/core` for the scalars and in the scope of each declared type, R-044, a pointer's its pointee's; a
+/// foreign scope's operators are P2's, R-192, R-222.
 pub(super) fn operators_find(db: Db<'_>, symbol: &str, left: Type, right: Type) -> (OperatorMatches, bool) {
     let declaring = |mut operand: Type| {
         while let Some((pointee, _)) = operand.pointee(db) {
@@ -94,7 +95,11 @@ fn outlined_operators_add(
     right: Type,
     found: &mut OperatorMatches,
 ) {
-    let name = if symbol.is_empty() { "_".to_owned() } else { format!("_{symbol}_") };
+    let name = match symbol {
+        "" => "_".to_owned(),
+        prefix if prefix.ends_with('_') => prefix.to_owned(),
+        symbol => format!("_{symbol}_"),
+    };
     let owner = left.owner(db);
     // A conversion is its target's.
     let other = Some(right.owner(db)).filter(|other| !symbol.is_empty() && *other != owner);
@@ -118,7 +123,8 @@ fn operator_key(symbol: &str, first: Type, second: Type) -> u64 {
     hasher.finish()
 }
 
-/// The types an operator is found by: `(left, right)` for a binary operator, `(target, source)` for a conversion.
+/// The types an operator is found by: `(left, right)` for a binary operator, `(target, source)` for a conversion, and
+/// for a prefix one its owner and its operand, which are one type.
 fn operand_types(owner: Type, parameters: &[Type]) -> (Type, Type) {
     match parameters {
         [source] => (owner, *source),
@@ -162,8 +168,9 @@ impl Operators {
             .filter(move |entry| (entry.owner, entry.result, self.parameters(entry)) == (owner, result, parameters))
     }
 
-    /// The operators `symbol` over `left` and `right`, or with an empty symbol the conversions into `left` from
-    /// `right`; a duplicate counts with the first, since its own error is the only one, R-186.
+    /// The operators `symbol` over `left` and `right`, with an empty symbol the conversions into `left` from `right`,
+    /// or with a prefix one, `-_`, those over the operand given as both; a duplicate counts with the first, since its
+    /// own error is the only one, R-186.
     pub fn find(&self, symbol: &str, left: Type, right: Type) -> OperatorMatches {
         let mut matches = OperatorMatches::default();
         for entry in self.of_key(symbol, (left, right)) {
@@ -297,6 +304,17 @@ pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], owner: Owner, name: 
     let named = outlined.iter().copied().filter(|attached| files.contains(&attached.declaration.file(db)));
     found.extend(named.filter(|&attached| is_owners(&written, attached)));
     found
+}
+
+/// Whether the file declaring a type attaches a literal hook to it, `T.(.{ _ })`, R-280.
+pub(super) fn has_literal_hook(db: Db<'_>, declared: Declaration) -> bool {
+    const LITERAL_HOOK: &str = ".{_}";
+    let (file, owner) = (declared.file(db), declaration_name(db, declared));
+    if queries::is_outlined(db, file) {
+        let outlined = queries::outlined_attached(db, Program::get(db), attached_key(owner, LITERAL_HOOK));
+        return outlined.iter().any(|attached| attached.declaration.file(db) == file);
+    }
+    queries::file_attachments(db, file).find(LITERAL_HOOK).any(|(spelled, _)| spelled == owner)
 }
 
 /// The type operators `type.(...)` of `std/core` under a name, R-034.

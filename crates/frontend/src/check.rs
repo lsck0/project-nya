@@ -49,6 +49,8 @@ mod places;
 mod scopes;
 mod signatures;
 mod types;
+mod values;
+mod vectors;
 
 pub(crate) use dump::declaration_item;
 pub use generics::{CompileTimeParameter, Requirement, TypeParameters};
@@ -553,7 +555,8 @@ pub enum Expression {
         callee: u32,
         arguments: [u32; 2],
     },
-    /// A scalar intrinsic over its operands.
+    /// A scalar intrinsic over its operands, or over each lane of vectors and matrices, where a scalar beside them
+    /// stands for every lane, R-045: `==` over whole values is true when it is of every lane, `!=` when it is of any.
     Intrinsic {
         intrinsic: Intrinsic,
         arguments: [u32; 2],
@@ -576,8 +579,30 @@ pub enum Expression {
     Elements {
         elements: [u32; 2],
     },
+    /// A vector or matrix from its lanes: scalars and vectors laid out one after another, a matrix's column by column,
+    /// R-045.
+    Lanes {
+        parts: [u32; 2],
+    },
+    /// An index of any integer type as a `u64` below `count`, trapping `bounds` where it is none, R-045.
+    LaneIndex {
+        index: u32,
+        count: u32,
+    },
+    /// `*` between two matrices or a matrix and a vector, R-045.
+    Product {
+        left: u32,
+        right: u32,
+    },
     /// `meta.dangling`: an aligned pointer nothing reads through, R-277.
     Dangling,
+    /// `meta.zero`: the value whose bytes are all zero, R-117.
+    Zero,
+    /// A `meta.storage` of as many copies of a value, evaluated once, as the integer at `count` says, R-280.
+    Fill {
+        value: u32,
+        count: u32,
+    },
     /// `meta.trap`: its kind and its message in `CheckedBody::text`, R-121.
     Trap {
         kind: TrapKind,
@@ -612,6 +637,10 @@ pub enum Place {
     Pointee(u32),
     /// A struct place's field by its index.
     Field { place: u32, index: u32 },
+    /// A vector's lane or a matrix's column, by the `u64` an expression below their count gives, R-045.
+    Lane { place: u32, index: u32 },
+    /// The lanes a swizzle names, as many as its type has, R-045.
+    Swizzle { place: u32, lanes: [u8; 4] },
     /// The value of an expression that names no storage, held for as long as the place is used.
     Value(u32),
     /// A typed integer constant's bytes in read-only memory, whose address lasts for the whole run, R-113: the index
@@ -643,6 +672,29 @@ pub enum Statement {
     Continue {
         target: u32,
     },
+    /// `defer`: a block that runs where the enclosing one exits, on every path but a trap, last in, first out, R-056.
+    Defer {
+        block: u32,
+        when: DeferWhen,
+    },
+}
+
+/// The exits a deferred block runs at, R-056.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeferWhen {
+    Always,
+    /// `defer(.error)`: a `return` of a value whose `is_failure` is `true`.
+    Error,
+    /// `defer(.success)`: every other exit.
+    Success,
+}
+
+/// Whether a returned value is a failure, for `defer(.error)` and `defer(.success)`: the expression `value`, a `b8`,
+/// once the local holds the value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Failure {
+    pub local: u32,
+    pub value: u32,
 }
 
 /// A block: its statements, a range of `CheckedBody::statements` after the ranges of the blocks inside it, and the
@@ -733,6 +785,8 @@ pub struct CheckedBody {
     pub statements: Vec<Statement>,
     /// The function's own block is the last.
     pub blocks: Vec<Block>,
+    /// Asked at each `return` where a deferred block runs by its answer.
+    pub failure: Option<Failure>,
     pub arms: Vec<Arm>,
     pub patterns: Vec<Pattern>,
     pub guards: Vec<Guard>,
@@ -803,6 +857,8 @@ struct BodyChecker<'checker> {
     joins: Vec<control::Join>,
     /// The loops and labelled blocks around the statement being checked, innermost last.
     open_targets: Vec<control::OpenTarget>,
+    /// Inside a deferred statement, how many targets were open before it, which no jump in it leaves, R-056.
+    deferred_from: Option<usize>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
@@ -820,6 +876,10 @@ struct BodyChecker<'checker> {
     arguments: Vec<Type>,
     /// Each callee's index in `CheckedBody::callees`, by its instance's index.
     callee_indices: BTreeMap<u32, u32>,
+    /// The field's default being checked, none in a function's body.
+    default_open: Option<&'checker literals::OpenDefault<'checker>>,
+    /// The first cycle of defaults that checking it met, R-198.
+    default_needs: Option<Vec<literals::DefaultNeed>>,
 }
 
 /// The constants a function's body declares. The core tree has other nodes than the copy the summary is of, so what is
@@ -1052,6 +1112,7 @@ impl<'checker> BodyChecker<'checker> {
             result,
             joins: Vec::new(),
             open_targets: Vec::new(),
+            deferred_from: None,
             path_ended: false,
             unreached: Vec::new(),
             receivers_written: BTreeSet::new(),
@@ -1061,6 +1122,8 @@ impl<'checker> BodyChecker<'checker> {
             parameters: Vec::new(),
             arguments: Vec::new(),
             callee_indices: BTreeMap::new(),
+            default_open: None,
+            default_needs: None,
         }
     }
 }
@@ -1273,10 +1336,14 @@ impl BodyChecker<'_> {
         {
             harness::not_supported("P6");
         }
-        // A value widening into its place, read through a pointer or not, is R-031's implicit widening, P2's, and P3's
-        // into a float.
+        // A number widens into the place that wants a wider one, R-031.
+        if found.widens_to(expected) {
+            self.body.converted[checked as usize] = expected;
+            return;
+        }
+        // A value widening into its place read through a pointer, or a view of one, is P2's.
         if found.passes_as(self.db, expected) {
-            harness::not_supported(if expected.is_float() { "P3" } else { "P2" });
+            harness::not_supported("P2");
         }
         let mut message = format!("expected `{}`, found `{}`", self.name(expected), self.name(found));
         let string = queries::language_items(self.db).string;

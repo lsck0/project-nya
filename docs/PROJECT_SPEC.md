@@ -154,6 +154,8 @@ crates/
     check/patterns.rs       `switch`: patterns, guards and the check that the arms cover every value
     check/integers.rs       literals, integer types, conversions and operator chains
     check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
+    check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
+    check/vectors.rs        vectors and matrices: their literals, lanes, swizzles and operators, R-045
     check/generics.rs       compile time parameters, the instances of generics and what `requires` asks
     check/input.rs          the lowering's input: shapes, layouts and conversions
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
@@ -186,6 +188,7 @@ crates/
     lower/calls.rs          calls; function values from P3
     lower/control.rs        blocks, statements, `switch` and `loop`
     lower/scalars.rs        constants, scalar intrinsics and conversions
+    lower/vectors.rs        vectors and matrices: lanes through slots, operators column by column, R-045
     lower/program.rs        a checked program's modules, the entry and the trap sites' positions
     codegen_llvm.rs         every mode: a module per file, `-O2` per file for release, ORC under nya run, ThinLTO
                             units, R-069
@@ -1558,6 +1561,7 @@ xtask ci` fails an `#[ignore]` test.
 | `orc_target_process`      | P10        | `std/hot`'s executor, gated by the protocol differential                   |
 | `empty_context`           | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248        |
 | `type_substitution`       | P3         | the interpreter                                                            |
+| `literal_hook_lists`      | P5         | the prelude's `(.{ _ })` hooks run by the interpreter, R-280                |
 | `println_function`        | P5         | R-209's `io.println` and `io.print` macros                                 |
 | `println_write_results`   | P7         | the own exits of `println` and `print` through `context.processes`, R-224, 141 on a broken pipe and 74 on another write failure, and the short-write loop |
 | `emitted_trap_handler`    | P7         | the handler's API: `@crash_handler` and its default in `std`, R-121 |
@@ -8649,6 +8653,43 @@ confirmed it. Requirement ids point to where the rule lives now.
     bytes and which each bench reads twice, and 0.7 and 1.4 million is reading its templates, which every check now
     needs. The rest of the rise, 0.7 million of the first bench, was not broken down. A database reads each of the two
     once, so nothing was cut.
+- 2026-12-23, floats, list literals and untyped literals in the checker, decided by the agent under the principles of
+  R-247 (an intrinsic is its opcode's row), R-280 and R-141. A prefix operator is declared as `f64.(-_)`, the form R-192
+  reads, and a float's intrinsics are the opcode table's `float_` rows, so `f32.add` names nothing. `convert_round`,
+  `convert_truncate` and `convert_saturate` parse now, their public functions staying `std/convert`'s. The implicit
+  widening of R-031 holds for every number type where a place wants the wider one; the operand join stays the
+  resolver's. `Array` attaches its list hook in `std/core`, and until P5 runs hooks the checker fills the storage that
+  is the type's one field, the temporary `literal_hook_lists`. An operator over untyped operands alone folds, R-261,
+  which the constants bring: until then it waits for its phase. A `.{ ... }` or `.name` without an expected type is
+  `TypeUnstated`, and its fix names a type only when exactly one type of the file fits, `suggested`, since the writer
+  may have meant another. Rejected: a fix writing a placeholder `T`, which does not compile, and treating a bare `.{ a,
+  b }` for an array as its fields.
+- 2026-12-23, vectors and matrices in the checker and the lowering, decided by the agent under the principles of R-045
+  (arithmetic is lane by lane under R-116's rules for the lane type) and R-247. An operator over lanes is the intrinsic
+  `std/core` declares for the lane type, applied to each lane, so a vector type has exactly its lane type's operators
+  but the orderings, and `std/core` declares no operator per vector type: 59 of them over up to 14 operators in three
+  operand forms would be over 1 500 declarations every program reads. A matrix takes its scalar on either side, as it
+  takes its vector. The matrix product's order is fixed, since a float sum depends on it: each sum adds its products
+  first to last, rounding every step and never fusing two, so every target gives the same bits. A matrix is an aggregate
+  of its columns in nya IR and a lane is reached through a slot, so the opcode table has no lane row; LLVM's scalar
+  replacement turns the slots into registers. A swizzle of a swizzle names lanes of the first vector, so `v.wzyx.xy =
+  pair` writes. Rejected: an operator declaration per vector type, a generic one over the lane and the count (new syntax
+  for `std/core` alone), lane rows in nya IR (a second way to do what `element` does).
+- 2026-12-23, `defer` in the checker and the lowering, decided by the agent under the principles of R-056 and R-221. A
+  deferred statement is refused a `return` and any `break` or `continue` that would leave it; one of a loop inside it is
+  legal, since the `for` and `while` a deferred block may hold expand to a `loop` with a `break`. Each exit lowers the
+  deferred block once more, so no path carries a flag of which exit it takes. Whether a returned value is a failure is
+  asked once, after the value is built and before any deferred statement runs, and only where a live `defer(.error)` or
+  `defer(.success)` needs it, so no deferred statement can change the answer. The function asked is the return type's
+  own `is_failure`, by the name of the `fallible` language item, whose shape `std/core` declares and `Option` meets.
+  Rejected: a runtime list of deferred blocks (memory and an indirect call on every exit).
+- 2026-12-23, zeros, defaults and bytes in the checker and the lowering, decided by the agent under the principles of
+  R-117, R-331 and R-142 (one cause, one error). A type `meta.zero`, `meta.default` or `meta.bytes` refuses is one error
+  that names the part of it that is the cause and why, not only the type written. An array's repeated default is
+  evaluated once and copied into every element, so a default's cost never grows with the count. Floats and vectors are
+  compared bit for bit with the same functions compiled by the pinned clang at `-O0` without contraction; a NaN's bits
+  are not, since R-042 leaves them open. Rejected: writing an array's default out once for each element (code that grows
+  with the count).
 - 2026-12-24, where `TODO.md` lies, decided by the designer: it moves from the root into `docs/`, beside the specs. The
   gate, the golden document's runner and the checklist read `docs/TODO.md`; the specs, the comments and the entries above
   go on naming it `TODO.md`, the only file of that name.

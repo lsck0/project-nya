@@ -110,7 +110,7 @@ pub(super) enum Operand {
 }
 
 impl Operand {
-    fn is_literal(self) -> bool {
+    pub(super) fn is_literal(self) -> bool {
         matches!(self, Self::Literal(_) | Self::Negated { .. })
     }
 }
@@ -197,6 +197,23 @@ impl<'checker> BodyChecker<'checker> {
             NodeKind::String => false,
             _ => self.is_literal(node),
         }
+    }
+
+    /// `is_untyped` of an operand as folded: an operator's result is, over untyped operands alone.
+    pub(super) fn is_fold_untyped(&self, value: FoldRef) -> bool {
+        let mut waiting = vec![value];
+        while let Some(value) = waiting.pop() {
+            match value.get() {
+                Folded::Absent => {}
+                Folded::Syntax(node) if self.is_untyped(node) => {}
+                Folded::Syntax(_) => return false,
+                Folded::Operator(index) => {
+                    let operator = &self.folded.nodes[index as usize];
+                    waiting.extend([operator.left, operator.right]);
+                }
+            }
+        }
+        true
     }
 
     /// Whether the `switch` is what an `and`, an `or` or a `not` over untyped booleans became: its operands are the
@@ -512,24 +529,20 @@ impl<'checker> BodyChecker<'checker> {
                 self.operator_call(declaration, vec![checked], self.view.start_after(type_node))
             }
             (None, _) if lost || found.mistaken => self.error_expression(),
-            // `noreturn` is every type's, so the target alone chooses, R-282's; the conversions into a float are P3's.
+            // `noreturn` is every type's, so the target alone chooses, R-282's.
             (None, _) if source.is_never(self.db) => harness::not_supported("P2"),
-            (None, _)
-                if target.is_float()
-                    && [source].into_iter().chain(self.operand_reads(source)).any(|read| read.widens_to(target)) =>
-            {
-                harness::not_supported("P3")
-            }
             (None, _) => {
-                let integers = source
-                    .as_scalar()
-                    .zip(target.as_scalar())
-                    .filter(|(from, to)| from.is_integer() && to.is_integer());
-                let message = match integers {
+                let scalars = source.as_scalar().zip(target.as_scalar());
+                let is_number = |scalar: Scalar| scalar.is_integer() || scalar.is_float();
+                let message = match scalars.filter(|&(from, to)| is_number(from) && is_number(to)) {
                     _ if source == target => format!(
                         "no conversion `{0}.(_)` takes `{0}`: the value is one already, and `T.(x)` calls a declared \
                          `T.(_)`",
                         self.name(target)
+                    ),
+                    Some((from, to)) if from.is_float() || to.is_float() => format!(
+                        "`{to}.(_)` takes the number types that widen into `{to}`, and `{from}` does not; \
+                         a conversion that may round or leave the range is a `std/convert` call"
                     ),
                     Some((from, to)) => format!(
                         "`{to}.(_)` takes the integer types that widen into `{to}`, and `{from}` does not; \
@@ -689,6 +702,19 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
+    /// An operator over untyped operands alone, which fold exactly and take their place's type, never `s32` on the way,
+    /// R-261: until they fold it waits, for P3 where one is a float.
+    pub(super) fn untyped_waits(&mut self, operands: &[Operand]) -> u32 {
+        for &operand in operands {
+            self.operand_alone(operand);
+        }
+        let is_float = operands.iter().any(|&operand| match operand {
+            Operand::Literal(node) | Operand::Negated { number: node, .. } => self.is_float_literal(node),
+            Operand::Node(_) | Operand::Checked(_) => false,
+        });
+        self.value_waits(if is_float { "P3" } else { "P2" })
+    }
+
     /// `left op right` through the one operator declaration over the operands' types, a literal taking the other
     /// operand's type, R-261.
     pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
@@ -704,18 +730,13 @@ impl<'checker> BodyChecker<'checker> {
         operator: NodeIndex,
     ) -> u32 {
         if left.is_literal() && right.is_literal() {
-            // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float's
-            // fold is P3's.
-            for literal in [left, right] {
-                self.operand_alone(literal);
-            }
-            let is_float = [left, right].into_iter().any(|literal| match literal {
-                Operand::Literal(node) | Operand::Negated { number: node, .. } => self.is_float_literal(node),
-                Operand::Node(_) | Operand::Checked(_) => false,
-            });
-            return self.value_waits(if is_float { "P3" } else { "P2" });
+            return self.untyped_waits(&[left, right]);
         }
-        let literal_first = left.is_literal() && !right.is_literal();
+        let takes_type = |operand: Operand| match operand {
+            Operand::Node(node) => self.takes_its_type(node),
+            operand => operand.is_literal(),
+        };
+        let literal_first = takes_type(left) && !takes_type(right);
         let (left, right) = if literal_first {
             let right = self.operand_value(right, None);
             let left = self.operand_value(left, Some(self.type_of(right)));
@@ -728,6 +749,9 @@ impl<'checker> BodyChecker<'checker> {
         let (mut left_type, mut right_type) = (self.type_of(left), self.type_of(right));
         if left_type.is_error() || right_type.is_error() {
             return self.error_expression();
+        }
+        if let Some(checked) = self.lanes_operator(symbol, [left, right], operator) {
+            return checked;
         }
         let (mut found, lost) = operators_find(self.db, symbol, left_type, right_type);
         let reads = match found.count {
@@ -754,19 +778,12 @@ impl<'checker> BodyChecker<'checker> {
                 self.operator_call(declaration, vec![left, right], self.view.start(operator))
             }
             (None, _) if lost || found.mistaken => self.error_expression(),
-            // An operand of `noreturn` leaves the choice to the other, R-282's, and the floats' operators are P3's.
+            // An operand of `noreturn` leaves the choice to the other, R-282's.
             (None, _) if left_type.is_never(self.db) || right_type.is_never(self.db) => harness::not_supported("P2"),
-            (None, _)
-                if [left_type, right_type]
-                    .into_iter()
-                    .any(|written| written.is_float() || self.operand_reads(written).any(Type::is_float)) =>
-            {
-                harness::not_supported("P3")
-            }
             (None, _) if let Some(phase) = self.comparison_phase(symbol, left_type, right_type) => {
                 harness::not_supported(phase)
             }
-            // R-031's operand join takes the wider of two integer types when one widens into the other, P2's.
+            // R-031's operand join takes the wider of two number types when one widens into the other, P2's.
             (None, _)
                 if self
                     .operand_pairs(left_type, right_type)
@@ -832,11 +849,24 @@ impl<'checker> BodyChecker<'checker> {
     /// An operand checked: a literal into the number type the other operand has, itself or read through a pointer,
     /// R-283, its default without one, R-261.
     pub(super) fn operand_value(&mut self, operand: Operand, other: Option<Type>) -> u32 {
+        // Beside an operand in error nothing gives a type, and that error is the one.
+        let error = other.filter(|other| other.is_error());
+        let lanes_type = error.or(other.and_then(|other| self.lanes_operand_type(operand, other)));
         match operand {
             Operand::Checked(checked) => checked,
+            Operand::Node(node) if self.view.kind(node) == NodeKind::Literal && self.takes_its_type(node) => {
+                self.expression_check(node, lanes_type)
+            }
+            // `.less` beside a value takes that value's type, whose `==` the shapes of P6 induce, R-237. What it holds
+            // is checked alone.
+            Operand::Node(node) if self.takes_its_type(node) => {
+                let checked = self.expression_check(node, other.map(|_| Type::ERROR));
+                if other.is_none() || error.is_some() { checked } else { self.value_waits("P6") }
+            }
             Operand::Node(node) => self.expression_check(node, None),
             Operand::Literal(_) | Operand::Negated { .. } => {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
+                let read = lanes_type.or(read);
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
                 let is_number = |read: &Type| read.as_scalar().is_some_and(|scalar| scalar != Scalar::B8);
                 let into = read.filter(|read| read.is_error() || is_number(read));

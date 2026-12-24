@@ -176,11 +176,38 @@ pub const PRECEDENCE := meta.precedence_groups(
     right: s128,
 ) -> b8;
 
+// The float operators, IEEE 754, R-116: `+ - * /`, prefix `-`, which flips the sign, and the comparisons, where a NaN
+// is unequal to every value and in order with none. Floats have no `%`.
+@precedence(.add) @intrinsic("f32.float_add") pub const f32.(_ + _): fn(left: f32, right: f32) -> f32;
+@precedence(.add) @intrinsic("f32.float_subtract") pub const f32.(_ - _): fn(left: f32, right: f32) -> f32;
+@precedence(.multiply) @intrinsic("f32.float_multiply") pub const f32.(_ * _): fn(left: f32, right: f32) -> f32;
+@precedence(.multiply) @intrinsic("f32.float_divide") pub const f32.(_ / _): fn(left: f32, right: f32) -> f32;
+@intrinsic("f32.float_negate") pub const f32.(-_): fn(value: f32) -> f32;
+@precedence(.equal) @intrinsic("f32.equal") pub const f32.(_ == _): fn(left: f32, right: f32) -> b8;
+@precedence(.equal) @intrinsic("f32.not_equal") pub const f32.(_ != _): fn(left: f32, right: f32) -> b8;
+@precedence(.compare) @intrinsic("f32.compare_less") pub const f32.(_ < _): fn(left: f32, right: f32) -> b8;
+@precedence(.compare) @intrinsic("f32.compare_less_equal") pub const f32.(_ <= _): fn(left: f32, right: f32) -> b8;
+@precedence(.compare) @intrinsic("f32.compare_greater") pub const f32.(_ > _): fn(left: f32, right: f32) -> b8;
+@precedence(.compare) @intrinsic("f32.compare_greater_equal") pub const f32.(_ >= _): fn(left: f32, right: f32) -> b8;
+
+@precedence(.add) @intrinsic("f64.float_add") pub const f64.(_ + _): fn(left: f64, right: f64) -> f64;
+@precedence(.add) @intrinsic("f64.float_subtract") pub const f64.(_ - _): fn(left: f64, right: f64) -> f64;
+@precedence(.multiply) @intrinsic("f64.float_multiply") pub const f64.(_ * _): fn(left: f64, right: f64) -> f64;
+@precedence(.multiply) @intrinsic("f64.float_divide") pub const f64.(_ / _): fn(left: f64, right: f64) -> f64;
+@intrinsic("f64.float_negate") pub const f64.(-_): fn(value: f64) -> f64;
+@precedence(.equal) @intrinsic("f64.equal") pub const f64.(_ == _): fn(left: f64, right: f64) -> b8;
+@precedence(.equal) @intrinsic("f64.not_equal") pub const f64.(_ != _): fn(left: f64, right: f64) -> b8;
+@precedence(.compare) @intrinsic("f64.compare_less") pub const f64.(_ < _): fn(left: f64, right: f64) -> b8;
+@precedence(.compare) @intrinsic("f64.compare_less_equal") pub const f64.(_ <= _): fn(left: f64, right: f64) -> b8;
+@precedence(.compare) @intrinsic("f64.compare_greater") pub const f64.(_ > _): fn(left: f64, right: f64) -> b8;
+@precedence(.compare) @intrinsic("f64.compare_greater_equal") pub const f64.(_ >= _): fn(left: f64, right: f64) -> b8;
+
 @precedence(.equal) @intrinsic("b8.equal") pub const b8.(_ == _): fn(left: b8, right: b8) -> b8;
 @precedence(.equal) @intrinsic("b8.not_equal") pub const b8.(_ != _): fn(left: b8, right: b8) -> b8;
 
-// `T.(x)` over each integer type that widens into `T`, R-031, R-044: to a wider type of the same signedness, or from an
-// unsigned type to a wider signed one. Every other integer conversion is a `std/convert` call.
+// `T.(x)` over each number type that widens into `T`, R-031, R-044: to a wider integer type of the same signedness,
+// from an unsigned type to a wider signed one, or into a float that holds every value of it. Every other conversion is
+// a `std/convert` call.
 @intrinsic("u8.convert.u16") pub const u16.(_): fn(value: u8) -> u16;
 
 @intrinsic("u8.convert.u32") pub const u32.(_): fn(value: u8) -> u32;
@@ -218,6 +245,17 @@ pub const PRECEDENCE := meta.precedence_groups(
 @intrinsic("s16.convert.s128") pub const s128.(_): fn(value: s16) -> s128;
 @intrinsic("s32.convert.s128") pub const s128.(_): fn(value: s32) -> s128;
 @intrinsic("s64.convert.s128") pub const s128.(_): fn(value: s64) -> s128;
+@intrinsic("u8.convert.f32") pub const f32.(_): fn(value: u8) -> f32;
+@intrinsic("u16.convert.f32") pub const f32.(_): fn(value: u16) -> f32;
+@intrinsic("s8.convert.f32") pub const f32.(_): fn(value: s8) -> f32;
+@intrinsic("s16.convert.f32") pub const f32.(_): fn(value: s16) -> f32;
+@intrinsic("u8.convert.f64") pub const f64.(_): fn(value: u8) -> f64;
+@intrinsic("u16.convert.f64") pub const f64.(_): fn(value: u16) -> f64;
+@intrinsic("u32.convert.f64") pub const f64.(_): fn(value: u32) -> f64;
+@intrinsic("s8.convert.f64") pub const f64.(_): fn(value: s8) -> f64;
+@intrinsic("s16.convert.f64") pub const f64.(_): fn(value: s16) -> f64;
+@intrinsic("s32.convert.f64") pub const f64.(_): fn(value: s32) -> f64;
+@intrinsic("f32.convert.f64") pub const f64.(_): fn(value: f32) -> f64;
 
 // The control forms, R-275: templates over the core `switch` and `loop`, R-267, each body one `quote` a use copies,
 // R-268. An operand of a plain type is evaluated once, where the quote places it; `meta.Code` is lazy, and
@@ -634,9 +672,27 @@ pub const Option := union(T: type) {
     @implicit some: T;
 };
 
+/// The types whose values may be failures, R-056: `defer(.error)` runs where a returned one is, `defer(.success)` at
+/// every other exit.
+pub const Fallible := struct {};
+@lang(.fallible)
+const Fallible.is_failure: fn(value: *Self) -> b8;
+
+pub const Option.is_failure := fn(value: *Option($T)) -> b8 {
+    return switch *value {
+        case .none { true }
+        case .some(_) { false }
+    };
+};
+
 /// `count` values of `T` in the value itself, R-277, which `T[count]` names. Its parameters read as fields.
 pub const Array := struct(T: type, count: u64) {
     items: meta.storage(T, count);
+};
+
+/// The list hook of an array, `.{ 1, 2, 3 }`, R-280, which fills its storage in order.
+pub const Array.(.{ _ }) := fn(T: type, literal: meta.Literal) -> meta.Code {
+    return meta.storage_literal(T, .{ items = literal });
 };
 
 /// A run of `count` values from `start`, which `P`, a `*T` or a `*mut T`, says how to reach, R-277.

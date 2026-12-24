@@ -735,7 +735,7 @@ fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Str
     outcome.map_err(|_| format!("the check crashed under schedule {schedule:?}"))
 }
 
-const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\nconst LIMIT := 7;\n\n\
+const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\nconst meta := scope \"std/meta\";\n\nconst LIMIT := 7;\n\n\
     const Pair := struct {\n    left: u32;\n    right: u64;\n};\n\n\
     const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right + LIMIT;\n};\n\n\
     const wrong := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n\n\
@@ -745,6 +745,9 @@ const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\ncons
     const turns := fn(count: u64) -> u64 {\n    let mut turn: u64 = 0;\n    return block:found {\n        \
     loop limit iterations LIMIT {\n            turn = turn + 1;\n            switch turn {\n                \
     case n if n > count { break found n; }\n                case _ {}\n            }\n        }\n    };\n};\n\n\
+    const mixed := fn(lanes: f32x4, scale: f32) -> f64 {\n    let mut sum: f64 = 0;\n    \
+    defer sum = 0;\n    let turned: f32x2 = .{ scale, lanes.w };\n    let list: f32[2] = .{ 0.5, scale };\n    \
+    let cleared := meta.zero(Pair);\n    sum = (lanes.xy * turned).y + list[cleared.right];\n    return sum;\n};\n\n\
     const main := fn() {\n    const text_same := fn(text: String) -> String {\n        return text;\n    };\n    \
     io.println(text_same(\"hello, world\"));\n};\n";
 

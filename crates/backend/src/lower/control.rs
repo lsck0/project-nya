@@ -4,20 +4,40 @@
 //!
 //! A block of the IR begins only when an edge enters it, so what no path reaches is never lowered, and a construct no
 //! path leaves ends the path it stands on, R-060.
+//!
+//! A `defer` begins a cleanup scope, R-056, and each exit of its block lowers the deferred block once more, its own
+//! expansion, so a deferred statement is evaluated where the exit is and no path carries a flag of which exit it takes.
 
 use std::collections::BTreeSet;
 
-use frontend::check::{Arm, Guard, Pattern, Shape, Statement, Target};
+use frontend::check::{Arm, DeferWhen, Guard, Pattern, Shape, Statement, Target};
 
 use super::{Lowerer, ir_type};
 use crate::ir::opcode::{Opcode, TrapKind};
-use crate::ir::{Class, Label, Type, Value};
+use crate::ir::{Class, CleanupScope, Label, Type, Value};
 
 /// A block named ahead and whether an edge enters it yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Entry {
     label: Label,
     entered: bool,
+    /// The `defer`s live in it, the first so many of those live where an edge to it is made.
+    cleanups: usize,
+}
+
+/// A block that repeats over a number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Counted {
+    entry: Entry,
+    pub(super) value: Value,
+}
+
+/// A live `defer`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Cleanup {
+    scope: CleanupScope,
+    block: u32,
+    when: DeferWhen,
 }
 
 /// Where the paths out of a construct meet, with the value each hands on.
@@ -62,6 +82,15 @@ impl Lowerer<'_, '_> {
     /// A block where it stands and its value, `None` when control never reaches its end; the statements after one that
     /// ended the path never run and are not lowered.
     fn block_run(&mut self, block: u32) -> Option<Value> {
+        let around = self.cleanups.len();
+        let value = self.block_statements(block);
+        let value = value.filter(|_| self.cleanups_run(around, None));
+        self.cleanups.truncate(around);
+        value
+    }
+
+    /// `block_run` up to the block's exit, its `defer`s still live.
+    fn block_statements(&mut self, block: u32) -> Option<Value> {
         let input = self.input;
         let block = input.body.blocks[block as usize];
         for statement in &input.body.statements[block.statements[0] as usize..block.statements[1] as usize] {
@@ -87,16 +116,23 @@ impl Lowerer<'_, '_> {
                 self.assign(place, value);
             }
             Statement::Return(None) => {
-                self.builder.return_value(None);
+                if self.cleanups_run(0, None) {
+                    self.builder.return_value(None);
+                }
             }
             Statement::Return(Some(value)) => {
-                if let Some(value) = self.expression(value) {
+                if let Some(value) = self.expression(value)
+                    && let Some(failed) = self.failure(value)
+                    && self.cleanups_run(0, failed)
+                {
                     self.builder.return_value((value != Value::NONE).then_some(value));
                 }
             }
             Statement::Break { target, value } => {
                 let value = value.map_or(Some(Value::NONE), |value| self.expression(value));
-                if let Some(value) = value {
+                if let Some(value) = value
+                    && self.cleanups_run(self.exit(target).join.entry.cleanups, None)
+                {
                     let mut exit = self.exit(target);
                     self.join_enter(&mut exit.join, value);
                     self.exits[target as usize] = Some(exit);
@@ -104,11 +140,84 @@ impl Lowerer<'_, '_> {
             }
             Statement::Continue { target } => {
                 let mut exit = self.exit(target);
+                if !self.cleanups_run(exit.join.entry.cleanups, None) {
+                    return;
+                }
                 let Some(again) = &mut exit.again else { panic!("the checker lets a `continue` name a loop alone") };
                 self.jump(again);
                 self.exits[target as usize] = Some(exit);
             }
+            Statement::Defer { block, when } => {
+                let scope = self.builder.cleanup_scope_begin();
+                self.cleanups.push(Cleanup { scope, block, when });
+                let mut after = self.entry();
+                self.jump(&mut after);
+                self.entry_begin(after, &[]);
+            }
         }
+    }
+
+    // Deferred blocks.
+
+    /// Runs the deferred blocks of the `defer`s live here past the first `around`, the last one first, on the path that
+    /// leaves them, `failed` whether it returns a failure where one of them asks; `false` when one ended the path. They
+    /// stay live for the other paths.
+    fn cleanups_run(&mut self, around: usize, failed: Option<Value>) -> bool {
+        let live = self.cleanups.clone();
+        while self.cleanups.len() > around && !self.builder.is_terminated() {
+            let Some(cleanup) = self.cleanups.pop() else { break };
+            let label = self.builder.label();
+            self.builder.jump(label.block(), &[]);
+            self.builder.cleanup_begin(cleanup.scope, label, &[]);
+            let asked = failed.filter(|_| cleanup.when != DeferWhen::Always);
+            let Some(failed) = asked else {
+                // No failure leaves the block here, so a `defer(.error)` has nothing to do.
+                if cleanup.when != DeferWhen::Error {
+                    self.deferred_run(cleanup.block);
+                }
+                continue;
+            };
+            let (mut runs, mut after) = (self.entry(), self.entry());
+            let (run, skip) = ((Self::enter(&mut runs), &[][..]), (Self::enter(&mut after), &[][..]));
+            let (then, otherwise) = if cleanup.when == DeferWhen::Error { (run, skip) } else { (skip, run) };
+            self.builder.branch(failed, then, otherwise);
+            self.entry_begin(runs, &[]);
+            self.deferred_run(cleanup.block);
+            if !self.builder.is_terminated() {
+                self.jump(&mut after);
+            }
+            self.entry_begin(after, &[]);
+        }
+        self.cleanups = live;
+        !self.builder.is_terminated()
+    }
+
+    fn deferred_run(&mut self, block: u32) {
+        self.rows_again(|lowerer| {
+            lowerer.block_run(block);
+        });
+    }
+
+    /// Lowers rows that are lowered once more at every exit, whose places are computed anew each time.
+    fn rows_again<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.places_computed.len();
+        let lowered = lower(self);
+        for place in self.places_computed.drain(before..) {
+            self.places[place as usize] = None;
+        }
+        lowered
+    }
+
+    /// Whether a returned value is a failure, as a `b1`, asked before any deferred block runs and only where a live one
+    /// asks it, R-056; `None` when asking ended the path.
+    fn failure(&mut self, value: Value) -> Option<Option<Value>> {
+        let asks = self.cleanups.iter().any(|cleanup| cleanup.when != DeferWhen::Always);
+        let Some(failure) = self.input.body.failure.filter(|_| asks) else { return Some(None) };
+        self.rows_again(|lowerer| {
+            lowerer.local_define(failure.local, value);
+            let failed = lowerer.expression(failure.value)?;
+            Some(Some(lowerer.truth(failed)))
+        })
     }
 
     fn exit(&self, target: u32) -> Exit {
@@ -118,7 +227,29 @@ impl Lowerer<'_, '_> {
     // Edges and joins.
 
     fn entry(&mut self) -> Entry {
-        Entry { label: self.builder.label(), entered: false }
+        Entry { label: self.builder.label(), entered: false, cleanups: self.cleanups.len() }
+    }
+
+    /// Begins a block that repeats over a number, `first` the first time.
+    pub(super) fn count_begin(&mut self, first: Value) -> Counted {
+        let entry = self.entry();
+        self.builder.jump(entry.label.block(), &[first]);
+        self.entry_begin(entry, &[Type::class(Class::U64)]);
+        Counted { entry, value: self.builder.argument(0) }
+    }
+
+    /// Repeats the block over `next` while `more` holds, and goes on after it.
+    pub(super) fn count_end(&mut self, counted: Counted, more: Value, next: Value) {
+        let after = self.entry();
+        self.builder.branch(more, (counted.entry.label.block(), &[next]), (after.label.block(), &[]));
+        self.entry_begin(after, &[]);
+    }
+
+    /// Begins an entry's block, which lies in the innermost scope of the `defer`s live in it.
+    fn entry_begin(&mut self, entry: Entry, arguments: &[Type]) {
+        let innermost = self.cleanups[..entry.cleanups].last().map(|cleanup| cleanup.scope);
+        self.builder.cleanup_scope_set(innermost);
+        self.builder.label_begin(entry.label, arguments);
     }
 
     /// The block word of an edge into `entry`.
@@ -154,7 +285,7 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let is_scalar = join.slot.is_none() && !join.result.is_void();
-        self.builder.label_begin(join.entry.label, if is_scalar { std::slice::from_ref(&join.result) } else { &[] });
+        self.entry_begin(join.entry, if is_scalar { std::slice::from_ref(&join.result) } else { &[] });
         Some(match join.slot {
             Some(slot) => self.builder.load(join.result, slot),
             None if is_scalar => self.builder.argument(0),
@@ -195,7 +326,7 @@ impl Lowerer<'_, '_> {
         let join = self.join_open(Shape::Void);
         let mut head = self.entry();
         self.jump(&mut head);
-        self.builder.label_begin(head.label, &[]);
+        self.entry_begin(head, &[]);
         let again = if remaining.is_some() { self.entry() } else { head };
         self.exits[target as usize] = Some(Exit { join, again: Some(again) });
         let ends = self.block_run(block);
@@ -205,7 +336,7 @@ impl Lowerer<'_, '_> {
             self.jump(&mut again);
         }
         if let Some(remaining) = remaining.filter(|_| again.entered) {
-            self.builder.label_begin(again.label, &[]);
+            self.entry_begin(again, &[]);
             let left = self.builder.load(count, remaining);
             let zero = self.builder.integer(Class::U64, 0);
             let holds = self.builder.compare(Opcode::NotEqual, left, zero);
@@ -256,14 +387,14 @@ impl Lowerer<'_, '_> {
             self.dispatch(&scrutinee, &cases, default, &mut rest);
             for (arm, entry) in arms[start..end].iter().zip(entries) {
                 if entry.entered {
-                    self.builder.label_begin(entry.label, &[]);
+                    self.entry_begin(entry, &[]);
                     self.arm(arm, &scrutinee, &mut join, &mut rest);
                 }
             }
             if !rest.entered {
                 break;
             }
-            self.builder.label_begin(rest.label, &[]);
+            self.entry_begin(rest, &[]);
             if end == arms.len() {
                 let outer = self.builder.site_set(site);
                 self.builder.trap(TrapKind::Tag, None);
@@ -330,7 +461,7 @@ impl Lowerer<'_, '_> {
             if let Some(holds) = holds {
                 let mut then = self.entry();
                 self.builder.branch(holds, (Self::enter(&mut then), &[]), (Self::enter(rest), &[]));
-                self.builder.label_begin(then.label, &[]);
+                self.entry_begin(then, &[]);
             }
             if let Some((pattern, binding, matched)) = bound {
                 self.pattern_bind(pattern, binding, &matched);

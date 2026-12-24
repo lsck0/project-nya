@@ -189,6 +189,15 @@ fn opcode_of(operation: Operation) -> Opcode {
         Operation::CompareGreaterEqual => Opcode::GreaterOrEqual,
         Operation::Convert => Opcode::Convert,
         Operation::ConvertWrap => Opcode::ConvertWrap,
+        Operation::FloatAdd
+        | Operation::FloatSubtract
+        | Operation::FloatMultiply
+        | Operation::FloatDivide
+        | Operation::FloatMultiplyAdd
+        | Operation::FloatNegate
+        | Operation::ConvertRound
+        | Operation::ConvertTruncate
+        | Operation::ConvertSaturate => panic!("a body that awaits a phase has no bytecode"),
     }
 }
 
@@ -272,7 +281,8 @@ struct Compiler<'input> {
 }
 
 /// The phase a body that checked clean waits for before it has bytecode: it holds storage of a counted type, traps by
-/// name or calls an instance with arguments, whose functions the interpreter does not tell apart.
+/// name, computes with floats or vectors, zeroes a value, defers a statement or calls an instance with arguments, whose
+/// functions the interpreter does not tell apart.
 pub fn phase_awaited(db: Db<'_>, input: &FunctionInput) -> Option<&'static str> {
     let is_awaited = |expression: &Expression| {
         matches!(
@@ -282,10 +292,30 @@ pub fn phase_awaited(db: Db<'_>, input: &FunctionInput) -> Option<&'static str> 
                 | Expression::Elements { .. }
                 | Expression::Dangling
                 | Expression::Trap { .. }
-        )
+                | Expression::Lanes { .. }
+                | Expression::LaneIndex { .. }
+                | Expression::Product { .. }
+                | Expression::Zero
+                | Expression::Fill { .. }
+        ) || matches!(expression, Expression::Intrinsic { intrinsic, .. } if intrinsic_awaited(*intrinsic).is_some())
     };
+    let widens_to_float =
+        |conversion: &Conversion| matches!(conversion, Conversion::Widen(scalar) if scalar.is_float());
+    let parts = input.parts.iter().map(|(_, shape)| shape);
+    let mut shapes = input.shapes.iter().chain(&input.places).chain(&input.locals).chain(parts);
     let calls_instance = input.body.callees.iter().any(|callee| !callee.arguments(db).is_empty());
-    (calls_instance || input.body.expressions.iter().any(is_awaited)).then_some("P3")
+    let awaits = calls_instance
+        || input.body.expressions.iter().any(is_awaited)
+        || input.conversions.iter().any(widens_to_float)
+        || shapes.any(|shape| matches!(shape, Shape::Vector(_)))
+        || input.body.statements.iter().any(|statement| matches!(statement, Statement::Defer { .. }));
+    awaits.then_some("P3")
+}
+
+/// The phase an intrinsic without an opcode here waits for: a float's, and a conversion that saturates.
+pub fn intrinsic_awaited(intrinsic: Intrinsic) -> Option<&'static str> {
+    let is_float = intrinsic.operand.is_float() || intrinsic.target.is_float();
+    (is_float || intrinsic.operation == Operation::ConvertSaturate).then_some("P3")
 }
 
 /// The bytecode of a function whose body checked clean and awaits no phase, `phase_awaited`.
@@ -333,7 +363,7 @@ fn contents_find(body: &CheckedBody) -> Vec<Contents> {
         };
         let of_place = |found: &mut Contents, place: u32| match place_root(body, place) {
             Place::Pointee(operand) | Place::Value(operand) => of(found, operand),
-            Place::Local(_) | Place::Constant(_) | Place::Field { .. } => {}
+            _ => {}
         };
         // Every expression of a block is a row before the one the block belongs to.
         let of_block = |found: &mut Contents, block: u32| {
@@ -348,7 +378,7 @@ fn contents_find(body: &CheckedBody) -> Vec<Contents> {
                     Statement::Return(value) | Statement::Break { value, .. } => {
                         value.into_iter().for_each(|value| of(found, value));
                     }
-                    Statement::Continue { .. } => {}
+                    Statement::Defer { .. } | Statement::Continue { .. } => {}
                 }
             }
             value.into_iter().for_each(|value| of(found, value));
@@ -403,6 +433,11 @@ fn contents_find(body: &CheckedBody) -> Vec<Contents> {
             | Expression::BitSet { .. }
             | Expression::Elements { .. }
             | Expression::Dangling
+            | Expression::Lanes { .. }
+            | Expression::LaneIndex { .. }
+            | Expression::Product { .. }
+            | Expression::Zero
+            | Expression::Fill { .. }
             | Expression::Trap { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
         contents.push(found);
@@ -532,6 +567,7 @@ impl Compiler<'_> {
             Shape::Void | Shape::Never => 0,
             Shape::Scalar(scalar) => u64::from(scalar.bits() / 8),
             Shape::Pointer => super::memory::POINTER_BYTES,
+            Shape::Vector(lanes) => u64::from(lanes.bytes()),
             Shape::Aggregate(index) => self.input.aggregates[index as usize].size,
         }
     }
@@ -541,7 +577,7 @@ impl Compiler<'_> {
             Shape::Void | Shape::Never => Class::Nothing,
             Shape::Scalar(scalar) => Class::Scalar((scalar.bits() / 8) as u8),
             Shape::Pointer => Class::Pointer,
-            Shape::Aggregate(_) => Class::Aggregate(self.size(shape)),
+            Shape::Aggregate(_) | Shape::Vector(_) => Class::Aggregate(self.size(shape)),
         }
     }
 
@@ -606,7 +642,7 @@ impl Compiler<'_> {
 
     fn result_holds_pointer(&self) -> bool {
         let holds = |shape: Shape, known: &[bool]| match shape {
-            Shape::Void | Shape::Never | Shape::Scalar(_) => false,
+            Shape::Void | Shape::Never | Shape::Scalar(_) | Shape::Vector(_) => false,
             Shape::Pointer => true,
             Shape::Aggregate(index) => known[index as usize],
         };
@@ -659,6 +695,7 @@ impl Compiler<'_> {
                 self.leave(start);
                 self.back_edge(target);
             }
+            Statement::Defer { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
         self.release(owned);
     }
@@ -723,7 +760,7 @@ impl Compiler<'_> {
             let destination = match self.input.result {
                 Shape::Void | Shape::Never => Destination::Nothing,
                 Shape::Scalar(_) | Shape::Pointer => Destination::Register(RESULT),
-                Shape::Aggregate(_) => Destination::Memory(Address { pointer: RESULT, offset: 0 }),
+                Shape::Aggregate(_) | Shape::Vector(_) => Destination::Memory(Address { pointer: RESULT, offset: 0 }),
             };
             self.evaluate_whole(value, destination);
         }
@@ -782,7 +819,7 @@ impl Compiler<'_> {
             Shape::Pointer => {
                 self.emit_plain(Opcode::StorePointer, pointer, register, offset);
             }
-            Shape::Aggregate(_) => panic!("an aggregate is copied, no register holds one"),
+            Shape::Aggregate(_) | Shape::Vector(_) => panic!("an aggregate is copied, no register holds one"),
         }
     }
 
@@ -874,13 +911,14 @@ impl Compiler<'_> {
                 self.bytes(register, &bytes[..self.size(shape) as usize]);
                 Location::Memory(Address { pointer: register, offset: 0 })
             }
+            Place::Lane { .. } | Place::Swizzle { .. } => panic!("a body that awaits a phase has no bytecode"),
             Place::Value(value) => match self.converted(value) {
                 Shape::Void | Shape::Never => {
                     self.evaluate(value, Destination::Nothing);
                     Location::Nothing
                 }
                 Shape::Scalar(_) | Shape::Pointer => Location::Register(self.operand(value, guarded)),
-                shape @ Shape::Aggregate(_) => {
+                shape @ (Shape::Aggregate(_) | Shape::Vector(_)) => {
                     let storage = self.temporary_register();
                     self.allocate(storage, self.size(shape));
                     let address = Address { pointer: storage, offset: 0 };
@@ -1068,6 +1106,11 @@ impl Compiler<'_> {
             | Expression::BitSet { .. }
             | Expression::Elements { .. }
             | Expression::Dangling
+            | Expression::Lanes { .. }
+            | Expression::LaneIndex { .. }
+            | Expression::Product { .. }
+            | Expression::Zero
+            | Expression::Fill { .. }
             | Expression::Trap { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
     }
@@ -1380,7 +1423,7 @@ impl Compiler<'_> {
             }
             (Expression::Read(place), Shape::Aggregate(_)) if same && !guarded => self.place(place, false),
             (_, Shape::Scalar(_) | Shape::Pointer) => Location::Register(self.operand(expression, guarded)),
-            (_, Shape::Aggregate(_)) => {
+            (_, Shape::Aggregate(_) | Shape::Vector(_)) => {
                 let address = self.storage_for(shape, Destination::Nothing);
                 self.evaluate(expression, Destination::Memory(address));
                 Location::Memory(address)

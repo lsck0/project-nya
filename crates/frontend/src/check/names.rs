@@ -17,7 +17,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::Expansion;
-use crate::lang::Scalar;
+use crate::lang::{self, Lanes, Scalar};
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
 
@@ -166,6 +166,8 @@ pub(crate) enum Found {
     /// A scope no declaration of its own binds: one a directory's scope holds, R-021.
     Scope(ScopeTarget),
     Scalar(Scalar),
+    /// A built-in vector or matrix, R-045.
+    Lanes(Lanes),
     /// A declaration of an imported file that is not `pub`, R-022.
     Private(Declaration),
     /// Nothing; `silent` when a diagnostic elsewhere says why, a syntax error or a failed read that could have lost it
@@ -233,7 +235,7 @@ impl Found {
 }
 
 /// A name in a scope, R-258: the constants of the blocks around it, innermost first, the file's own declarations, then
-/// the prelude's public ones, then the scalars.
+/// the prelude's public ones, then the scalars and the vectors.
 pub(super) fn name_find(db: Db<'_>, scope: Scope, name: &str) -> Found {
     alias_follow(db, name_declared(db, scope, name))
 }
@@ -249,12 +251,13 @@ fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
     let outer = || {
         let core = core.filter(|&core| core != file);
         let public = core.and_then(|core| Named::find(db, core, name, true)).map(Found::Declarations);
-        public.or_else(|| Scalar::from_name(name).map(Found::Scalar))
+        let scalar = || Scalar::from_name(name).map(Found::Scalar);
+        public.or_else(scalar).or_else(|| Lanes::from_name(name).map(Found::Lanes))
     };
     match scope.constants_find(db, name).or_else(|| Named::find(db, file, name, false)) {
         Some(_) if outer().is_some() => Found::Nothing { silent: true },
         Some(own) => Found::Declarations(own),
-        None if Scalar::from_name(name).is_none() && scope.is_local(db, name) => Found::Nothing { silent: true },
+        None if !lang::is_type_name(name) && scope.is_local(db, name) => Found::Nothing { silent: true },
         None => outer().unwrap_or_else(|| Found::Nothing {
             silent: name_lost(db, file, name) || core.is_some_and(|core| name_lost(db, core, name)),
         }),
@@ -1064,8 +1067,8 @@ impl<'checker> BodyChecker<'checker> {
     /// with its type; `None` for a value.
     fn operand_storage(&self, written: Option<NodeIndex>, checked: u32) -> Option<(Place, Vec<(u32, Type)>)> {
         let mut place = match self.body.expressions[checked as usize] {
-            Expression::Integer(integer) if self.is_name(written) => {
-                return Some((Place::Constant(integer), Vec::new()));
+            Expression::Integer(number) | Expression::Float(number) if self.is_name(written) => {
+                return Some((Place::Constant(number), Vec::new()));
             }
             Expression::Read(place) => place,
             _ => return None,
@@ -1077,7 +1080,9 @@ impl<'checker> BodyChecker<'checker> {
         }
         fields.reverse();
         let root = self.body.places[place as usize];
-        (!matches!(root, Place::Value(_))).then_some((root, fields))
+        // A lane has no address to hold, R-045.
+        let is_held = !matches!(root, Place::Value(_) | Place::Lane { .. } | Place::Swizzle { .. });
+        is_held.then_some((root, fields))
     }
 
     /// One use of an operand's name: rows of its own over what `operand_hold` holds, as if the use were written by hand
@@ -1086,7 +1091,10 @@ impl<'checker> BodyChecker<'checker> {
     fn operand_read(&mut self, operand: u32) -> u32 {
         let HeldOperand { root, fields } = self.operands[operand as usize].clone();
         let mut place = match root {
-            OperandRoot::Constant(integer, written) => return self.push(Expression::Integer(integer), written),
+            OperandRoot::Constant(number, written) if written.is_float() => {
+                return self.push(Expression::Float(number), written);
+            }
+            OperandRoot::Constant(number, written) => return self.push(Expression::Integer(number), written),
             OperandRoot::Local(local) => self.local_place(local),
             OperandRoot::Pointee(local) => {
                 let held = self.local_place(local);
@@ -1158,7 +1166,7 @@ impl<'checker> BodyChecker<'checker> {
         let span = self.member_name(node).1;
         let named = match found {
             Found::Declarations(named) => named,
-            Found::Scalar(_) => {
+            Found::Scalar(_) | Found::Lanes(_) => {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, span, "a value goes here");
                 return self.error_expression();

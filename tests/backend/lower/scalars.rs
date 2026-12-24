@@ -328,3 +328,43 @@ fn a_trap_site_is_its_operator_offset_in_the_copy_until_the_driver_places_it() {
     assert_eq!(function.path.map(|path| module.symbols.text(path)).as_deref(), Some("main.nl"));
     assert_eq!(function.hash(&module.symbols), hash, "a site's line is no part of the hash, R-017");
 }
+
+const FLOATS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const report := fn(truth: b8, line: String) {
+    if truth { io.println(line); } else { io.println("WRONG"); io.println(line); }
+};
+
+const apply := fn(zero: f64, one: f64, small: f32, count: u16, big: s32) {
+    let infinity := one / zero;
+    report(infinity > 1.0e300 and infinity == infinity, "infinity");
+    let nan := zero / zero;
+    report(nan != nan and not (nan == nan) and not (nan < one) and not (nan >= one), "nan");
+    let negative := -zero;
+    report(negative == 0.0 and one / negative == -infinity, "negative zero");
+    report(one / -0.0 == -infinity and one / (-(0.0)) == -infinity, "negative zero literal");
+    report(one > zero and zero < one and one >= one and zero <= zero, "compare");
+    let wide: f64 = small;
+    report(wide == 0.10000000149011612, "widened");
+    report(f32.(count) * small == 0.3, "converted");
+    report(f64.(big) - one * 2.0 == -9.0, "from s32");
+    let mut total := small;
+    total += 0.25;
+    total /= 2.0;
+    report(total == 0.175, "assigned");
+};
+
+const main := fn() {
+    apply(0.0, 1.0, 0.1, 3, -7);
+};
+"#;
+
+#[test]
+fn floats_run_as_ieee_754_and_widen_exactly() {
+    let run = source_run("float_operators", FLOATS.as_bytes());
+    let lines =
+        "infinity\nnan\nnegative zero\nnegative zero literal\ncompare\nwidened\nconverted\nfrom s32\nassigned\n";
+    assert_eq!((run.code, run.stdout.as_str()), (0, lines), "{}", run.stderr);
+}

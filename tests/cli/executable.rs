@@ -597,7 +597,7 @@ fn a_form_of_a_later_phase_is_refused_with_its_phase() {
 }
 
 /// A form of a later phase ends the check with its phase wherever the program reaches it: in what a plain function of
-/// `std/` names, a generic one, a constant of its body, the clause of a generic struct, a statement of the body, and the
+/// `std/` names, a generic one, a constant of its body, the clause of a generic struct, a value of the body, and the
 /// same behind a generic function of the program and in the layout of an instance. No query that a form stopped is asked
 /// again by the lowering.
 #[test]
@@ -616,7 +616,7 @@ fn a_form_of_a_later_phase_is_refused_wherever_the_program_reaches_it() {
              let held := Held(T).{ value = value };\n};\n"
                 .to_owned(),
         ),
-        ("statement", "P3", "pub const waits := fn(value: $T) {\n    defer { }\n};\n".to_owned()),
+        ("value", "P3", "pub const waits := fn(value: $T) {\n    let letter := 'a';\n};\n".to_owned()),
     ];
     let in_program = [
         ("own_constant", "P6", format!("const hold := fn(value: $T) {{\n{KIND}    let kind: Kind = .first;\n}};\n")),

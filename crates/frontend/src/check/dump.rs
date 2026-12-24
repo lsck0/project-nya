@@ -25,6 +25,7 @@ fn layout_item(layout: &TypeLayout) -> (Value, String) {
         LayoutKind::Empty
         | LayoutKind::Never
         | LayoutKind::Scalar(_)
+        | LayoutKind::Lanes(_)
         | LayoutKind::Pointer
         | LayoutKind::Storage
         | LayoutKind::Cyclic
@@ -75,6 +76,9 @@ fn body_fields(db: Db<'_>, body: &CheckedBody, fields: &mut Map<String, Value>) 
         "blocks",
         body.blocks.iter().map(|block| json!({ "statements": block.statements, "value": block.value })).collect(),
     );
+    if let Some(failure) = body.failure {
+        rows("failure", vec![json!({ "local": failure.local, "value": failure.value })]);
+    }
     let arms = body.arms.iter().map(|arm| {
         let patterns = &body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
         let patterns: Vec<String> = patterns.iter().map(|pattern| format!("{pattern:?}")).collect();

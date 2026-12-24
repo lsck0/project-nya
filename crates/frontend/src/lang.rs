@@ -176,6 +176,76 @@ impl fmt::Display for Scalar {
     }
 }
 
+/// A built-in vector, or a square matrix as its columns, each a vector of as many lanes, R-045.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Lanes {
+    pub lane: Scalar,
+    pub count: u8,
+    /// 1 for a vector.
+    pub columns: u8,
+}
+const _: () = assert!(size_of::<Lanes>() == 3);
+
+/// The lane counts a vector has.
+const LANE_COUNTS: &[u8] = &[2, 3, 4, 8, 16, 32, 64];
+/// The bytes of the widest vector.
+const VECTOR_BYTES_MAX: u32 = 64;
+
+/// Whether the language itself gives a name to a type, a scalar's or a vector's, which no declaration takes, R-210.
+pub fn is_type_name(name: &str) -> bool {
+    Scalar::from_name(name).is_some() || Lanes::from_name(name).is_some()
+}
+
+impl Lanes {
+    pub const fn vector(lane: Scalar, count: u8) -> Self {
+        Self { lane, count, columns: 1 }
+    }
+
+    /// The type a name of the language names: `f32x3`, or `f32x4x4`, a matrix of an `f32` or `f64`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        // Most names asked for are no type's, and a vector's ends in its count.
+        if !name.ends_with(|last: char| last.is_ascii_digit()) {
+            return None;
+        }
+        let mut parts = name.split('x');
+        let lane = Scalar::from_name(parts.next()?).filter(|&lane| lane != Scalar::B1)?;
+        let mut count_read = || {
+            let written = parts.next()?;
+            LANE_COUNTS.iter().copied().find(|count| count.to_string() == written)
+        };
+        let count = count_read()?;
+        let columns = count_read();
+        let lanes = Self { lane, count, columns: columns.unwrap_or(1) };
+        let is_valid = match columns {
+            None => lanes.bytes() <= VECTOR_BYTES_MAX,
+            Some(columns) => lane.is_float() && columns == count && count <= 4,
+        };
+        // Whatever is left, a third count or one no vector has, names nothing.
+        (is_valid && lanes.to_string() == name).then_some(lanes)
+    }
+
+    pub fn is_matrix(self) -> bool {
+        self.columns > 1
+    }
+
+    /// A matrix's column; a vector's own.
+    pub fn column(self) -> Self {
+        Self { columns: 1, ..self }
+    }
+
+    /// The bytes of a vector or of a column, its size and its alignment, three lanes counted as four.
+    pub fn bytes(self) -> u32 {
+        self.lane.bytes() * u32::from(self.count).next_power_of_two()
+    }
+}
+
+impl fmt::Display for Lanes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}x{}", self.lane, self.count)?;
+        if self.is_matrix() { write!(formatter, "x{}", self.columns) } else { Ok(()) }
+    }
+}
+
 // --------------------------------------------------------------------------------------------- the literal mirror
 
 /// An exact integer as `meta.Integer` holds one, within the 129 bits every integer scalar's values need: a sign and a
@@ -477,8 +547,17 @@ pub enum Operation {
     CompareLessEqual,
     CompareGreater,
     CompareGreaterEqual,
+    FloatAdd,
+    FloatSubtract,
+    FloatMultiply,
+    FloatDivide,
+    FloatMultiplyAdd,
+    FloatNegate,
     Convert,
     ConvertWrap,
+    ConvertRound,
+    ConvertTruncate,
+    ConvertSaturate,
 }
 
 impl Operation {
@@ -497,8 +576,17 @@ impl Operation {
         Self::CompareLessEqual,
         Self::CompareGreater,
         Self::CompareGreaterEqual,
+        Self::FloatAdd,
+        Self::FloatSubtract,
+        Self::FloatMultiply,
+        Self::FloatDivide,
+        Self::FloatMultiplyAdd,
+        Self::FloatNegate,
         Self::Convert,
         Self::ConvertWrap,
+        Self::ConvertRound,
+        Self::ConvertTruncate,
+        Self::ConvertSaturate,
     ];
 
     /// The opcode's name in nya IR's table.
@@ -518,14 +606,26 @@ impl Operation {
             Self::CompareLessEqual => "compare_less_equal",
             Self::CompareGreater => "compare_greater",
             Self::CompareGreaterEqual => "compare_greater_equal",
+            Self::FloatAdd => "float_add",
+            Self::FloatSubtract => "float_subtract",
+            Self::FloatMultiply => "float_multiply",
+            Self::FloatDivide => "float_divide",
+            Self::FloatMultiplyAdd => "float_multiply_add",
+            Self::FloatNegate => "float_negate",
             Self::Convert => "convert",
             Self::ConvertWrap => "convert_wrap",
+            Self::ConvertRound => "convert_round",
+            Self::ConvertTruncate => "convert_truncate",
+            Self::ConvertSaturate => "convert_saturate",
         }
     }
 
     /// Whether the operation takes one operand of one class into another, its name holding both.
     pub fn is_conversion(self) -> bool {
-        matches!(self, Self::Convert | Self::ConvertWrap)
+        matches!(
+            self,
+            Self::Convert | Self::ConvertWrap | Self::ConvertRound | Self::ConvertTruncate | Self::ConvertSaturate
+        )
     }
 
     pub fn is_compare(self) -> bool {
@@ -540,10 +640,54 @@ impl Operation {
         )
     }
 
-    /// Whether the scalar takes the operation: arithmetic, bitwise and order on integers, `==` and `!=` on `b8` too,
-    /// R-030.
+    /// The operands of the operation, each of its operand scalar.
+    pub fn operand_count(self) -> usize {
+        match self {
+            Self::FloatNegate => 1,
+            Self::FloatMultiplyAdd => 3,
+            operation if operation.is_conversion() => 1,
+            _ => 2,
+        }
+    }
+
+    /// Whether the operation is IEEE 754 arithmetic, whose rows the integers have others for.
+    fn is_float_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::FloatAdd
+                | Self::FloatSubtract
+                | Self::FloatMultiply
+                | Self::FloatDivide
+                | Self::FloatMultiplyAdd
+                | Self::FloatNegate
+        )
+    }
+
+    /// Whether the scalar takes the operation, no conversion: arithmetic, bitwise and order on integers, IEEE 754
+    /// arithmetic and order on floats, R-116, `==` and `!=` on `b8` too, R-030.
     fn takes(self, scalar: Scalar) -> bool {
-        scalar.is_integer() || matches!(self, Self::Equal | Self::NotEqual)
+        match self {
+            Self::Equal | Self::NotEqual => true,
+            _ if self.is_compare() => scalar.is_integer() || scalar.is_float(),
+            _ if self.is_float_arithmetic() => scalar.is_float(),
+            _ => scalar.is_integer(),
+        }
+    }
+
+    /// Whether the conversion takes one scalar into another, R-031: `convert` between any two numbers, checked,
+    /// `convert_wrap` into a narrower integer or one of the other signedness, `convert_round` into a float or from one,
+    /// `convert_truncate` from a float into an integer and `convert_saturate` into an integer.
+    fn converts(self, from: Scalar, to: Scalar) -> bool {
+        let numbers = [from, to].iter().all(|scalar| scalar.is_integer() || scalar.is_float());
+        numbers
+            && from != to
+            && match self {
+                Self::ConvertWrap => from.is_integer() && to.is_integer() && to.bits() <= from.bits(),
+                Self::ConvertRound => from.is_float() || to.is_float(),
+                Self::ConvertTruncate => from.is_float() && to.is_integer(),
+                Self::ConvertSaturate => to.is_integer(),
+                _ => self == Self::Convert,
+            }
     }
 }
 
@@ -556,14 +700,11 @@ pub struct Intrinsic {
 }
 
 impl Intrinsic {
-    /// The signature its row gives: two operands of the operand scalar, or one for a conversion, and the result, `b8`
-    /// for a compare, R-030.
+    /// The signature its row gives: its operands, each of the operand scalar, and the result, the target of a
+    /// conversion and `b8` for a compare, R-030.
     pub fn signature(self) -> (Vec<Scalar>, Scalar) {
-        match self.operation {
-            operation if operation.is_conversion() => (vec![self.operand], self.target),
-            operation if operation.is_compare() => (vec![self.operand, self.operand], Scalar::B8),
-            _ => (vec![self.operand, self.operand], self.operand),
-        }
+        let result = if self.operation.is_compare() { Scalar::B8 } else { self.target };
+        (vec![self.operand; self.operation.operand_count()], result)
     }
 }
 
@@ -589,7 +730,7 @@ const FAMILIES: &[(&str, &str)] = &[
 ];
 
 /// The scalar opcodes week 4's intrinsics do not reach yet and the phase each lands: the shifts over R-116's `$U`, the
-/// wrapping and checked rows behind R-116 and R-032, `bit_not` behind `~`, and the lossy conversions of `std/convert`.
+/// wrapping and checked rows behind R-116 and R-032, and `bit_not` behind `~`.
 const OPCODES_LATER: &[(&str, &str)] = &[
     ("add_wrap", "P2"),
     ("subtract_wrap", "P2"),
@@ -602,9 +743,6 @@ const OPCODES_LATER: &[(&str, &str)] = &[
     ("shift_left", "P5"),
     ("shift_right", "P5"),
     ("bit_not", "P2"),
-    ("convert_round", "P3"),
-    ("convert_truncate", "P3"),
-    ("convert_saturate", "P2"),
     ("reduce_and", "P3"),
     ("reduce_or", "P3"),
 ];
@@ -616,19 +754,18 @@ fn later_scalar_phase(name: &str) -> Option<&'static str> {
     SCALARS_LATER.iter().find(|(later, _)| *later == name).map(|(_, phase)| *phase)
 }
 
-/// The phase that brings a type the language names in lowercase, R-210, and the checker does not hold yet: a scalar, a
-/// vector or matrix of one, `f32x3`, `f32x4x4`, R-045, or `char`, R-108. `None` for any other name.
+/// The phase that brings a type the language names in lowercase, R-210, and the checker does not hold yet: `f16` and
+/// its vectors, R-199, or `char`, R-108. `None` for any other name.
 pub fn later_type_phase(name: &str) -> Option<&'static str> {
     if let Some(phase) = later_scalar_phase(name) {
         return Some(phase);
     }
-    let mut parts = name.split('x');
-    let element = parts.next().unwrap_or_default();
-    let counts: Vec<&str> = parts.collect();
-    let is_counted = matches!(counts.len(), 1 | 2)
-        && counts.iter().all(|count| !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()));
-    let is_vector = is_counted && (Scalar::from_name(element).is_some() || later_scalar_phase(element).is_some());
-    (is_vector || name == "char").then_some("P3")
+    // Two bytes a lane, so an `f16` vector has the counts of a `u16` one.
+    let vector_phase = name.split_once('x').and_then(|(lane, count)| {
+        let phase = later_scalar_phase(lane)?;
+        Lanes::from_name(&format!("u16x{count}")).map(|_| phase)
+    });
+    vector_phase.or((name == "char").then_some("P3"))
 }
 
 /// The intrinsic an `@intrinsic("name")` names, R-247.
@@ -640,7 +777,6 @@ pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
     let scalar_of = |part: &str| match Scalar::from_name(part) {
         // `b1`'s operators are `b8`'s, R-115.
         Some(Scalar::B1) => Err(IntrinsicProblem::Later("P2")),
-        Some(scalar) if scalar.is_float() => Err(IntrinsicProblem::Later("P3")),
         Some(scalar) => Ok(scalar),
         None => Err(later_scalar_phase(part).map_or(IntrinsicProblem::Unknown, IntrinsicProblem::Later)),
     };
@@ -660,16 +796,11 @@ pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
         }
         [operand, opcode, target] if opcode.starts_with("convert") => {
             let (operand, target) = (scalar_of(operand)?, scalar_of(target)?);
-            let conversions = [Operation::Convert, Operation::ConvertWrap];
-            let Some(operation) = conversions.into_iter().find(|operation| operation.name() == *opcode) else {
-                let later = OPCODES_LATER.iter().find(|(later, _)| later == opcode);
-                return later.map_or(Err(IntrinsicProblem::Unknown), |(_, phase)| Err(IntrinsicProblem::Later(phase)));
-            };
-            let widens = operation == Operation::ConvertWrap && target.bits() > operand.bits();
-            if !operand.is_integer() || !target.is_integer() || operand == target || widens {
-                return Err(IntrinsicProblem::Unknown);
-            }
-            Ok(Intrinsic { operation, operand, target })
+            let mut conversions = Operation::ALL.iter().copied().filter(|operation| operation.is_conversion());
+            conversions
+                .find(|operation| operation.name() == *opcode && operation.converts(operand, target))
+                .map(|operation| Intrinsic { operation, operand, target })
+                .ok_or(IntrinsicProblem::Unknown)
         }
         _ => Err(IntrinsicProblem::Unknown),
     }
@@ -694,6 +825,18 @@ pub enum Primitive {
     Element,
     /// `meta.dangling(P)`, an aligned pointer that is never read, R-277.
     Dangling,
+    /// `meta.zero(T)`, R-117.
+    Zero,
+    /// `meta.default(T)`, R-117.
+    Default,
+    /// `meta.bytes(&value)`, R-331.
+    Bytes,
+    /// `meta.bytes_mut(&mut value)`, R-331.
+    BytesMut,
+    /// `meta.size_of(T)`, R-330.
+    SizeOf,
+    /// `meta.align_of(T)`, R-330.
+    AlignOf,
     /// `meta.kind(T)`, read by `requires`, R-277.
     Kind,
     /// `meta.trap(kind, message)`, R-121.
@@ -711,6 +854,12 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("storage_literal", Primitive::StorageLiteral),
     ("element", Primitive::Element),
     ("dangling", Primitive::Dangling),
+    ("zero", Primitive::Zero),
+    ("default", Primitive::Default),
+    ("bytes", Primitive::Bytes),
+    ("bytes_mut", Primitive::BytesMut),
+    ("size_of", Primitive::SizeOf),
+    ("align_of", Primitive::AlignOf),
     ("kind", Primitive::Kind),
     ("trap", Primitive::Trap),
     ("Literal", Primitive::Handle),
@@ -875,11 +1024,25 @@ mod tests {
         assert_eq!(intrinsic_parse("u8.convert.u16"), Ok(widen));
         assert_eq!(intrinsic_parse("u8.frobnicate"), Err(IntrinsicProblem::Unknown));
         assert_eq!(intrinsic_parse("u32.shift_left"), Err(IntrinsicProblem::Later("P5")));
-        assert_eq!(intrinsic_parse("f32.float_add"), Err(IntrinsicProblem::Later("P3")));
+        assert_eq!(intrinsic_parse("f32.add"), Err(IntrinsicProblem::Unknown), "a float's row is `float_add`");
+        assert_eq!(intrinsic_parse("u32.float_add"), Err(IntrinsicProblem::Unknown), "no integer takes it");
+        assert_eq!(intrinsic_parse("f64.remainder"), Err(IntrinsicProblem::Unknown), "floats have no `%`, R-116");
+        let signature = |name: &str| intrinsic_parse(name).map(Intrinsic::signature);
+        assert_eq!(signature("f32.float_add"), Ok((vec![Scalar::F32; 2], Scalar::F32)));
+        assert_eq!(signature("f64.float_negate"), Ok((vec![Scalar::F64], Scalar::F64)));
+        assert_eq!(signature("f64.float_multiply_add"), Ok((vec![Scalar::F64; 3], Scalar::F64)));
+        assert_eq!(signature("f64.compare_less"), Ok((vec![Scalar::F64; 2], Scalar::B8)));
         assert_eq!(intrinsic_parse("meta.fields"), Err(IntrinsicProblem::Later("P5")));
         assert_eq!(Primitive::parse("meta.element"), Some(Primitive::Element));
         assert_eq!((Primitive::parse("meta.fields"), Primitive::parse("element")), (None, None));
-        assert_eq!(intrinsic_parse("u8.convert_saturate.u16"), Err(IntrinsicProblem::Later("P2")));
+        assert_eq!(signature("s32.convert.f64"), Ok((vec![Scalar::S32], Scalar::F64)));
+        assert_eq!(signature("f64.convert_truncate.s32"), Ok((vec![Scalar::F64], Scalar::S32)));
+        assert_eq!(signature("f64.convert_round.f32"), Ok((vec![Scalar::F64], Scalar::F32)));
+        assert_eq!(signature("s64.convert_saturate.u16"), Ok((vec![Scalar::S64], Scalar::U16)));
+        for unknown in ["u8.convert_round.u16", "u8.convert_truncate.u16", "u8.convert_saturate.f32", "b8.convert.f32"]
+        {
+            assert_eq!(intrinsic_parse(unknown), Err(IntrinsicProblem::Unknown), "{unknown}");
+        }
         let wrap = Intrinsic { operation: Operation::ConvertWrap, operand: Scalar::S64, target: Scalar::U64 };
         assert_eq!(intrinsic_parse("s64.convert_wrap.u64"), Ok(wrap));
         assert_eq!(intrinsic_parse("s32.convert_wrap.u64"), Err(IntrinsicProblem::Unknown), "it never widens");
@@ -899,11 +1062,47 @@ mod tests {
     }
 
     #[test]
+    fn a_vector_or_matrix_is_named_by_its_lanes() {
+        for (name, bytes, columns) in [
+            ("f32x3", 16, 1),
+            ("u8x64", 64, 1),
+            ("s16x32", 64, 1),
+            ("f64x8", 64, 1),
+            ("u128x3", 64, 1),
+            ("b8x2", 2, 1),
+            ("f32x4x4", 16, 4),
+            ("f64x3x3", 32, 3),
+        ] {
+            let lanes = Lanes::from_name(name).unwrap_or_else(|| panic!("`{name}` is a type"));
+            assert_eq!((lanes.bytes(), lanes.columns, lanes.to_string().as_str()), (bytes, columns, name));
+        }
+        for other in [
+            "u8x128",
+            "u16x64",
+            "u32x1",
+            "f32x5",
+            "f32x03",
+            "f32x",
+            "x3",
+            "u32x4x4",
+            "f32x2x3",
+            "f32x8x8",
+            "b1x8",
+            "f32x4x4x4",
+            "f32",
+            "f32x3x",
+            "f32x4x5",
+        ] {
+            assert_eq!(Lanes::from_name(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn a_type_of_a_later_phase_is_named_with_it() {
-        for later in ["f16", "f32x3", "f32x4x4", "b8x64", "b1x8", "char"] {
+        for later in ["f16", "f16x3", "f16x32", "char"] {
             assert_eq!(later_type_phase(later), Some("P3"), "{later}");
         }
-        for other in ["b1", "f32", "u8", "f32x", "x3", "f32x4x4x4", "f32xa", "max", "Pair"] {
+        for other in ["b1", "f32", "u8", "f32x", "x3", "f32x3", "f16x64", "f16x2x2", "f32xa", "max", "Pair"] {
             assert_eq!(later_type_phase(other), None, "{other}");
         }
     }

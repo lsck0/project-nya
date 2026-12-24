@@ -258,7 +258,8 @@ pub enum Code {
     BlockValueInvalid = 40,
     /// A constant, type, alias or template whose computation needs itself, once per cycle, R-198.
     NeedsItself = 41,
-    /// A `let mut` from an untyped value that states no type, R-210.
+    /// A `let mut` from an untyped value that states no type, R-210, or a `.{ ... }` or `.name` where nothing gives its
+    /// type, R-141.
     TypeUnstated = 42,
     /// A constant, type or alias that needs more than `check::NEEDS_MAX` others in a row, R-198.
     NeedsTooLong = 43,
