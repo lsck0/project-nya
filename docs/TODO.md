@@ -163,6 +163,12 @@ operator whose declaration has a body, and for nothing the grammar already colou
 
 ## Next
 
+- The `expand` fuzz target fails on `std/console/call.nl`, so `cargo xtask fuzz-smoke` and `cargo xtask ci full` do: in
+  core forms `requires not T: Formattable` is `requires switch T: Formattable { ... }`, which does not read back, R-268,
+  R-240. `wip/expand-requires` holds half of the repair, the parentheses around the `switch`.
+- The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
+  the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
+  can read `std/` as documents once a session need not load `std/` anew.
 - The precedence table on the edit path, R-003, R-381: a file that adds, removes or changes an operator or a group
   checks every body of the program again, since `body_check` folds its chains by the whole `precedence_table`. The
   remedy is a query between the table and the body, as `expression_fold` stands between the table and a declaration's
