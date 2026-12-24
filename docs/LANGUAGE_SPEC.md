@@ -588,7 +588,7 @@ const Tile := struct {
     height: u8;
 };
 
-const solid_count := fn(walls: bits.BitSlice) -> u64 {
+const solid_count := fn(walls: bits.BitSlice(*u64)) -> u64 {
     return bits.ones(walls) |> iter.count();
 };
 ```
@@ -660,13 +660,14 @@ const solid_count := fn(walls: bits.BitSlice) -> u64 {
       struct of thirty two switches is four bytes; `b1[N]` is a packed array, indexed by value, R-277, and a struct of
       arrays, R-170, stores a `b1` field as a bit column, so a pass over a million entities reads a flag from 125
       kilobytes. A `b1` has no address: `&` on one is a compile error, it is read and written by value, and a `*mut` to
-      its struct writes it, R-047. So `Slice(*b1)` cannot exist, and a view of bits is `std/bits`'s `BitSlice`, beside
-      the set `BitSet`, each with its own index operators. A `BitSlice` is made by indexing with a range: `Array(b1, N)`
-      attaches the range overload of `(_[_])` returning `bits.BitSlice`, so `flags[..]` and `flags[2 .. 6]` are bit
-      views, as slicing is indexing with a range, R-236, R-278. `std/bits` walks set bits a word at a time,
-      `bits.ones(column)`, so a filter over a flag column skips 64 entities a step. `b8` stays the boolean of
-      parameters, returns and C, R-030. A `b1` widens to `b8` implicitly, R-031, so `if`, `and`, `or` and `not` read it,
-      and a `b8` converts into a `b1` implicitly, R-115.
+      its struct writes it, R-047. So `Slice(*b1)` cannot exist, and a view of bits is `std/bits`'s `BitSlice(P)`, which
+      says whether it writes as a slice does, `BitSlice(*u64)` or `BitSlice(*mut u64)` over its words, beside the set
+      `BitSet`, each with its own index operators. A `BitSlice` is made by indexing with a range: `Array(b1, N)`
+      attaches the range overload of `(_[_])` returning `bits.BitSlice(*u64)`, or `bits.BitSlice(*mut u64)` over a
+      writable array, so `flags[..]` and `flags[2 .. 6]` are bit views, as slicing is indexing with a range, R-236,
+      R-278. `std/bits` walks set bits a word at a time, `bits.ones(column)`, so a filter over a flag column skips 64
+      entities a step. `b8` stays the boolean of parameters, returns and C, R-030. A `b1` widens to `b8` implicitly,
+      R-031, so `if`, `and`, `or` and `not` read it, and a `b8` converts into a `b1` implicitly, R-115.
 
 ### Vectors and matrices
 
@@ -1954,17 +1955,17 @@ warn("low health");
       declaration's, reported once there and at no call; one that only an instance has names the instance, R-143. A trap
       of the default's own operations names the call, R-121. The default belongs to the declaration, not the function
       type, so a function value takes every argument.
-      `site: meta.Location = meta.caller()` is the call site; `!`, error chains and per call site arena attribution use
-      it. An operator function may take defaulted parameters after its operands: an operator use leaves them to their
-      defaults, and a call by name, `(_!)(result)`, may pass them, R-036. A default is part of the signature for R-016,
-      so editing one rechecks the callers. There are no named arguments: a function with many knobs takes an options
-      struct with defaults, R-117. `meta.caller()` stands only as a whole default, and anywhere else it is a compile
-      error. It is the location of the call as written: through `|>` the pipeline step, R-218, for an operator its
-      symbol, for an implicit conversion its wrap site, R-120, the `!` where the conversion serves its early return, and
-      inside a macro's expansion the macro's call, R-255. A defaulted parameter may follow a variadic one, R-209, and is
-      then never passed: `fn(values: ..$Values, site: meta.Location = meta.caller())`. A name in a call's argument list,
-      `greet("ada", greeting = "hi")`, is one error at that name saying nya has no named arguments, with a help
-      suggesting an options struct, R-117.
+      `site: meta.Location = meta.caller()` is the call site, its file, line and column and the function it stands in;
+      `!`, error chains and per call site arena attribution use it. An operator function may take defaulted parameters
+      after its operands: an operator use leaves them to their defaults, and a call by name, `(_!)(result)`, may pass
+      them, R-036. A default is part of the signature for R-016, so editing one rechecks the callers. There are no named
+      arguments: a function with many knobs takes an options struct with defaults, R-117. `meta.caller()` stands only as
+      a whole default, and anywhere else it is a compile error. It is the location of the call as written: through `|>`
+      the pipeline step, R-218, for an operator its symbol, for an implicit conversion its wrap site, R-120, the `!`
+      where the conversion serves its early return, and inside a macro's expansion the macro's call, R-255. A defaulted
+      parameter may follow a variadic one, R-209, and is then never passed: `fn(values: ..$Values, site: meta.Location =
+      meta.caller())`. A name in a call's argument list, `greet("ada", greeting = "hi")`, is one error at that name
+      saying nya has no named arguments, with a help suggesting an options struct, R-117.
 - [ ] ~~**R-203** A parameter marked `@lazy` takes its argument unevaluated.~~ Dropped 2026-12-19: closures bounded by a
       call, `x: meta.Expression`, R-251, and macros, R-255, already delay an argument; `std/log`'s calls are macros
       that skip a dropped record's values, R-265. Since 2026-12-20 a template's operand typed `meta.Code` is lazy,
@@ -2206,8 +2207,7 @@ const Socket.close := fn(socket: *mut Socket) {
       R-221.
 - [ ] ~~**R-062** A type marked `@must_destroy(function)` is moved, never copied, and a path that drops one is a compile
       error.~~ Dropped 2026-12-19: a forgotten destroy and a use after move are found by simulation and the leak
-      checker, R-188, not by the compiler. Nothing destroys a value implicitly at the end of a scope, and
-      `arena.push_destroyed` registers a destroy function to run on an arena's reset.
+      checker, R-188, not by the compiler. Nothing destroys a value implicitly at the end of a scope.
 
 ## Arrays, slices and loops
 
@@ -2680,11 +2680,9 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       R-255, which finds its own holes: `meta.parse_expression` parses one into a typed tree with its byte, and
       `text.holes` splits the text at each. Every `std` literal writes a hole `{expr}` and the literal braces `{{` and
       `}}`, a lone `}` outside a hole being an error at its byte, and each hole is bound as a value, never spliced as
-      text, so a hole cannot inject, R-173, R-174: `sql"..."`, `html"..."` and `f"..."`, R-281, are such macros; `html`
-      is built on `std/xml`, whose `xml.tags(text)` walks a markup text's tags as `xml.Tag`, `.{ name, offset,
-      is_closing, is_void }`. Holes are in v1. An error the function reports points at its byte in the literal. The
-      formatter leaves the text as it is, and the language server colours it by the tree-sitter grammar the function's
-      module names.
+      text, so a hole cannot inject, R-173, R-174: `sql"..."`, `html"..."` and `f"..."`, R-281, are such macros. Holes
+      are in v1. An error the function reports points at its byte in the literal. The formatter leaves the text as it
+      is, and the language server colours it by the tree-sitter grammar the function's module names.
 - [ ] **R-280** A `.{ ... }` literal builds through the expected type's `(.{ _ })` hook, and `T.{ ... }` through
       `T`'s, R-102, a macro given the literal as a `meta.Literal`, R-255. The compiler knows the hook and one
       primitive, `meta.storage_literal(T, literal)`, which builds a `T` from named fields, or a `meta.storage` in order
@@ -2941,14 +2939,13 @@ assert visits == 3;
 assert FRAME_BUDGET_MS > 0;
 
 // Every crash ends in the one `@crash_handler`, plain nya. `std`'s prints the report on the terminal; a program, or an
-// engine it imports, puts its own in its place by marking one, as here. Before it runs, the report, every thread's
-// registers and stack, is captured to a file in every build. A trap a check caught leaves memory sound, so the handler
-// may allocate and format; after a stack overflow, a fault or `out_of_memory` it may not. A trap inside the handler
-// prints and exits.
+// engine it imports, puts its own in its place by marking one, as here. Before it runs, in every build, the trap's
+// kind, place and message are on standard error and the report, every thread's registers and stack, is in a file. A
+// trap a check caught leaves memory sound, so the handler may allocate and format; after a stack overflow, a fault or
+// `out_of_memory` it may not. A trap inside the handler prints and exits.
 @crash_handler
 const crashed := fn(trap: *meta.Trap) -> noreturn {
     if crash.is_sound(trap) {
-        io.eprintln(f"{trap.kind} at {trap.site.file}:{trap.site.line}: {trap.message}");
         io.eprintln(f"please send {trap.report_path}");
     }
     process.exit(101);
@@ -2986,32 +2983,33 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       report by then on preallocated memory and raw system calls, R-208, so no handler can cost a report.
       `crash.is_sound(trap)` is true for a trap a check caught, `memory` included, which leaves memory sound, and false
       for `stack`, `fault` and `out_of_memory`, after which a handler keeps to raw system calls and touches no heap, as
-      the default does. `std`'s default handler writes to the terminal alone: `std` opens no window and starts no
-      process for a crash. On a sound trap it first flushes standard output, so what the program printed before the trap
-      stands ahead of it, in order; on an unsound one, `stack`, `fault` or `out_of_memory`, it drops the buffer and
-      touches no heap. Then it writes to standard error, after any log lines there, R-265, first the line `trap: <kind>
-      at path:line:column`, the path as the file's diagnostics name it and the column the byte column, R-140, of the
-      trap's site, and ends the process with status 101, which no `exit_code` of R-242 uses, so a test and a
-      differential tell a trap from an error return; the lines after the first, R-164's and R-242's, are not fixed: the
-      stack, the locals where R-164 prints them, and the report's path. `nya crash` renders the report whole. A trap's
-      site is the operation as written in the innermost frame outside `std`, as `meta.caller()` gives it, R-063, R-143:
-      an operator's first byte, a compound assignment's `+=` and an index's `[` included; a call's first byte, its
-      callee path's, for the call's own checks, `alias` among them, R-087, R-192, and for a check inside a `std`
-      function it reached, so `math.div_truncate(a, b)` names its `math`; a template's form as written, the `assert` or
-      `while`, for a check the template makes, R-272, R-273, so a failed `assert` names its `assert` keyword and a
-      walk's check its `for`; the call that left the argument out, for a check of a parameter's default itself, R-063, a
-      function that the default calls being a frame of its own. A conversion `T.(x)` is the operator `T.(_)`, R-044, its
-      site the `.` that opens its `.(`, so the two checks of `u8.(Score.(raw))` stand apart; a `limit` trap's site is
-      the operation that passed the bound, R-067: the recursive call for `depth`, the call for `calls`, and the `while`
-      or `loop` word for `iterations`, the line naming the entry's kind. A failed `requires` entry's site is where the
-      check runs and the fault lies, R-240, R-319: the call for an input entry, the `return` statement for an entry
-      naming the return, the writing statement or the outermost bare block for a struct, distinct struct or variable
-      clause, the literal for a build, the conversion into a distinct type and the store for a `*mut` store.
-      `meta.Trap.site` holds that site, and R-242's stack still shows the `std` frames, each marked inlined where it
-      was. A trap inside the handler prints the report and exits with status 70, without running it again. A trap never
-      unwinds, through nya or C frames: a trap inside a C callback symbolizes the C frames in its stack and ends the
-      process, and the one place a sound trap does not end the process is a `testing.boundary` in a `test` or `fuzz`
-      build, R-334.
+      the default does. The capture also writes the trap's line, always and before any handler runs, so a program with a
+      handler of its own prints it too. On a sound trap it first flushes standard output, so what the program printed
+      before the trap stands ahead of it, in order; on an unsound one, `stack`, `fault` or `out_of_memory`, it drops the
+      buffer and touches no heap. Then it writes to standard error, after any log lines there, R-265, first the line
+      `trap: <kind> at path:line:column`, the path as the file's diagnostics name it and the column the byte column,
+      R-140, of the trap's site, then the message. `std`'s default handler writes the rest to the terminal alone, since
+      `std` opens no window and starts no process for a crash, and ends the process with status 101, which no
+      `exit_code` of R-242 uses, so a test and a differential tell a trap from an error return; the lines after the
+      first, R-164's and R-242's, are not fixed: the stack, the locals where R-164 prints them, and the report's path.
+      `nya crash` renders the report whole. A trap's site is the operation as written in the innermost frame outside
+      `std`, as `meta.caller()` gives it, R-063, R-143: an operator's first byte, a compound assignment's `+=` and an
+      index's `[` included; a call's first byte, its callee path's, for the call's own checks, `alias` among them,
+      R-087, R-192, and for a check inside a `std` function it reached, so `math.div_truncate(a, b)` names its `math`; a
+      template's form as written, the `assert` or `while`, for a check the template makes, R-272, R-273, so a failed
+      `assert` names its `assert` keyword and a walk's check its `for`; the call that left the argument out, for a check
+      of a parameter's default itself, R-063, a function that the default calls being a frame of its own. A conversion
+      `T.(x)` is the operator `T.(_)`, R-044, its site the `.` that opens its `.(`, so the two checks of
+      `u8.(Score.(raw))` stand apart; a `limit` trap's site is the operation that passed the bound, R-067: the recursive
+      call for `depth`, the call for `calls`, and the `while` or `loop` word for `iterations`, the line naming the
+      entry's kind. A failed `requires` entry's site is where the check runs and the fault lies, R-240, R-319: the call
+      for an input entry, the `return` statement for an entry naming the return, the writing statement or the outermost
+      bare block for a struct, distinct struct or variable clause, the literal for a build, the conversion into a
+      distinct type and the store for a `*mut` store. `meta.Trap.site` holds that site, and R-242's stack still shows
+      the `std` frames, each marked inlined where it was. A trap inside the handler prints the report and exits with
+      status 70, without running it again. A trap never unwinds, through nya or C frames: a trap inside a C callback
+      symbolizes the C frames in its stack and ends the process, and the one place a sound trap does not end the process
+      is a `testing.boundary` in a `test` or `fuzz` build, R-334.
 - [ ] **R-325** A program's illegal behaviour is this closed list, each with what detects it: an access through a
       pointer whose target's lifetime ended, or outside the provenance it was derived from, R-327, found by
       AddressSanitizer modes, R-188, and the interpreter's reference mode, R-335; a data race on a non-atomic location,
@@ -3924,11 +3922,11 @@ pub const version_get := fn() -> Version {
       differ in width, in being a float or in being a pointer are an error once a program calls both. A C pointer that
       may be null is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. One C symbol may be imported
       under two nya types when both have the same C ABI, as `write` over a `*u8` and over a `*Header`; two that C would
-      pass differently are an error naming both imports. Every `@c_import` is an effect a grant names, `std/crypto`'s
-      excepted, R-130: a module that reaches one is granted its library as `"c/<library>"`, so a simulation lists every
-      C call and swaps or fixes it. An `@c_import` is a constant like any other, so `const world_step :=
-      box2d.b2World_Step;` names the same function, its call the same direct call with the same effect. A symbol a
-      library exports and no header declares is declared by hand where it is used, its types the binding's,
+      pass differently are an error naming both imports. Every `@c_import` is an effect a grant names, those of the
+      `std` modules R-130 lists excepted: a module that reaches one is granted its library as `"c/<library>"`, so a
+      simulation lists every C call and swaps or fixes it. An `@c_import` is a constant like any other, so `const
+      world_step := box2d.b2World_Step;` names the same function, its call the same direct call with the same effect. A
+      symbol a library exports and no header declares is declared by hand where it is used, its types the binding's,
       `@c_import(.{ library = "box3d" }) const b3GetWorldFromId: fn(id: box3d.b3WorldId) -> ?*mut b3World;`, a type no
       header declares `@opaque`; nothing checks such a signature, R-325.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
@@ -3947,32 +3945,32 @@ pub const version_get := fn() -> Version {
       physics.h` writing `vendor/physics.ni`, checked in and reviewed like code, those of the shipped libraries standing
       under the toolchain's `lib/bindings/`, R-403, and `build.c_header(executable, path)` writes the C header of every
       `@c_export` function and its types. A `.ni` may declare `@c_union` untagged unions and `bits(n)` bit fields, and
-      only there: a program reads them through `meta.c_union_read(T, value)` and through accessors the binder generates,
-      so `SDL_Event` binds without a cast. `@c_promoted` before a field, `@c_promoted anonymous_0:
-      ufbx_vec3_anonymous_0;`, makes the members of the type it holds usable as the struct's own, as C does with an
-      anonymous union, so `value.x` is `value.anonymous_0.x`: the same place, for reading, writing and `&`, and through
-      a `@c_union` as unchecked as `meta.c_union_read`. The binder writes it on each anonymous union and struct of C. It
-      stands only in a `.ni`, on a field of a `@c_layout` struct or a `@c_union` whose type is, by value, one of the
-      two, and is an error at the mark elsewhere. A name is looked up among the struct's own fields first, the marked
-      one among them, then among the members of its marked ones, through any depth; two promoted members of one name, or
-      one named as another field, are an error at the later mark. A struct literal and `meta.fields` know the marked
-      field alone. A C callback binds its context where it is registered: `c.callback(function, context)` makes a `c_fn`
-      trampoline that installs that context, from a slot the trampoline owns or C's user data pointer, before the nya
-      body runs, so an audio callback registered inside a simulated block stays simulated. It runs with that context as
-      it is only on the thread that owns it, and nothing is copied there, so what it draws, logs or changes stays. On
-      any other thread, one that C started or another one of the program's, each call gets a fresh context, built from
-      the registered one as `context.for_thread` builds it, R-200, with the same effect tables and registries, and with
-      a `temporary`, an `allocator`, random numbers and log lines of its own, whose memory ends with the call; the
-      thread keeps only the emptied arenas for its next call, so a call every few milliseconds asks the system for
-      nothing. So C may run one callback on several threads at once. `meta.callback` does so at each entry: it compares
-      `context.thread` of the registered context with that of the context in the calling thread's slot, R-315, which is
-      empty on a thread C started, installs that context or a fresh one, and on every way out puts back what the
-      thread's slot, R-315, held before. A `@c_export` function called on a thread that has a context, R-315, runs with
-      it. On a thread with none, one C started, it gets the program's foreign-thread template, which `main` or a
-      `#program.Startup` function sets and a simulation replaces, carrying the effect tables, the `hash_key`, R-226, and
-      `live`, R-432, of the context that set it and no other `with` replacement, R-200; the context is built once per
-      thread, with the guard page and signal stack of R-316, and destroyed by a thread-exit destructor. C's calls are
-      roots of the call graph, R-201.
+      only there: a program reads a union through `meta.c_union_read(T, value)`, so `SDL_Event` is read without a cast,
+      and a bit field by its name, and the binder writes no accessors for either. `@c_promoted` before a field,
+      `@c_promoted anonymous_0: ufbx_vec3_anonymous_0;`, makes the members of the type it holds usable as the struct's
+      own, as C does with an anonymous union, so `value.x` is `value.anonymous_0.x`: the same place, for reading,
+      writing and `&`, and through a `@c_union` as unchecked as `meta.c_union_read`. The binder writes it on each
+      anonymous union and struct of C. It stands only in a `.ni`, on a field of a `@c_layout` struct or a `@c_union`
+      whose type is, by value, one of the two, and is an error at the mark elsewhere. A name is looked up among the
+      struct's own fields first, the marked one among them, then among the members of its marked ones, through any
+      depth; two promoted members of one name, or one named as another field, are an error at the later mark. A struct
+      literal and `meta.fields` know the marked field alone. A C callback binds its context where it is registered:
+      `c.callback(function, context)` makes a `c_fn` trampoline that installs that context, from a slot the trampoline
+      owns or C's user data pointer, before the nya body runs, so an audio callback registered inside a simulated block
+      stays simulated. It runs with that context as it is only on the thread that owns it, and nothing is copied there,
+      so what it draws, logs or changes stays. On any other thread, one that C started or another one of the program's,
+      each call gets a fresh context, built from the registered one as `context.for_thread` builds it, R-200, with the
+      same effect tables and registries, and with a `temporary`, an `allocator`, random numbers and log lines of its
+      own, whose memory ends with the call; the thread keeps only the emptied arenas for its next call, so a call every
+      few milliseconds asks the system for nothing. So C may run one callback on several threads at once.
+      `meta.callback` does so at each entry: it compares `context.thread` of the registered context with that of the
+      context in the calling thread's slot, R-315, which is empty on a thread C started, installs that context or a
+      fresh one, and on every way out puts back what the thread's slot, R-315, held before. A `@c_export` function
+      called on a thread that has a context, R-315, runs with it. On a thread with none, one C started, it gets the
+      program's foreign-thread template, which `main` or a `#program.Startup` function sets and a simulation replaces,
+      carrying the effect tables, the `hash_key`, R-226, and `live`, R-432, of the context that set it and no other
+      `with` replacement, R-200; the context is built once per thread, with the guard page and signal stack of R-316,
+      and destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the build describes the program's C signatures and asks once, before code generation,
       for clang's function info for each C type, R-227, through `clang/CodeGen/CodeGenABITypes.h`, and copies each
@@ -6309,34 +6307,38 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
 
 - [ ] **R-130** A library check, `std/check`, not the language: effects reach the system only through the platform
       modules of `std`, a list the toolchain fixes: `std/file` (`context.files`), `std/net` (`context.network`),
-      `std/clock`, `std/entropy`, `std/thread` (`context.threads`), `std/process` (`context.processes`), `std/terminal`
-      (`context.input` and `context.output`), carrying standard input, output and error whether or not they are a
-      terminal, so a module that calls `io.print`, `io.println`, `io.eprint`, `io.eprintln` or `io.input()` reaches it
-      through `std/io` and is granted it, `std/jit`, R-182, `std/mmio`, R-181, and `std/web`, the DOM and page storage
-      on `wasm64-web`, R-285. The engine, which ships beside `std`, adds `engine/window`, `engine/audio` and
-      `engine/gpu` to the list in P12, each with every scope under its path, a grant naming them so, `"engine/window"`,
-      R-021; `std/gpu`, the shader compiler of R-090 to R-096, has no effect and needs no grant. `std/os/*` is reachable
-      only from them. A grant names only these and C libraries, each as `"c/<library>"`, `build.grant(builder, "src/db",
-      .{ "c/sqlcipher" })`, the effect of a program's own `@c_import`s of that library, R-057, and of its calls into a
-      shipped one, R-403, `"c/sdl"` for `scope "sdl"`. The platform modules are the only `std` modules that reach
-      `@c_import`, `asm` or an intrinsic with an effect, R-247, but for `std/crypto`, which reaches `monocypher` and
-      `tomcrypt`, needs no grant and asks none of its callers, the one exception, which `std/check` holds by name; the
-      shipped bindings are no `std` modules. A grant covers the modules under its path, the longest path winning. A pure
-      module, one granted no platform module, that calls an effect table of the context, R-224, or reaches a platform
-      module through its imports, R-248, is a compile error. So is a module that reaches an `@c_import` of a library its
-      grant does not name as `"c/<library>"`, R-057, a pure module among them, and a module that calls the effect table
-      of a platform module its grant does not name, `context.clock.now()` in a module granted only `std/file`: each
-      table belongs to the platform module this list pairs it with, `context.files` to `std/file`, `context.network` to
-      `std/net`, `context.clock` to `std/clock`, `context.entropy` to `std/entropy`, `context.threads` to `std/thread`,
-      `context.processes` to `std/process`, and `context.input` and `context.output` to `std/terminal`, and to
-      `engine/window` and `engine/audio` beside it. "The core never touches the disk" is an import rule. That it needs
-      nothing more is the acceptance test of R-246, R-247 and R-248. A module granted nothing, `build.grant(builder,
-      "src/simulation", .{})`, is pure, and so is a module no grant covers: least authority by default, with a warning
-      naming the closest grant. A grant error's primary span is the offending expression from its first byte: an import
-      a grant does not allow, `std/os/*` from a module that is not a platform module among them, at its `scope` word; a
-      call of an effect table, `context.clock.now()`, at the call; a grant naming what no grant may name at its string
-      literal; and a call of an `@c_import` function whose library the module's grant lacks at that call, the `build.nl`
-      grant a secondary span, with a certain fix adding the library to it, R-057, R-141.
+      `std/clock`, `std/entropy`, `std/thread` (`context.threads`), `std/process` (`context.processes`), `std/platform`
+      (`context.platform`), which is signals, the keyring, the other programs of the user and what the machine has,
+      `std/terminal` (`context.input` and `context.output`), carrying standard input, output and error whether or not
+      they are a terminal, so a module that calls `io.print`, `io.println`, `io.eprint`, `io.eprintln` or `io.input()`
+      reaches it through `std/io` and is granted it, `std/jit`, R-182, `std/mmio`, R-181, and `std/web`, the DOM and
+      page storage on `wasm64-web`, R-285. The engine, which ships beside `std`, adds `engine/window`, `engine/audio`
+      and `engine/gpu` (`context.gpu`) to the list in P12, each with every scope under its path, a grant naming them so,
+      `"engine/window"`, R-021; `std/gpu`, the shader compiler of R-090 to R-096, has no effect and needs no grant.
+      `std/os/*` is reachable only from them. A grant names only these and C libraries, each as `"c/<library>"`,
+      `build.grant(builder, "src/db", .{ "c/sqlcipher" })`, the effect of a program's own `@c_import`s of that library,
+      R-057, and of its calls into a shipped one, R-403, `"c/sdl"` for `scope "sdl"`. The platform modules are the only
+      `std` modules that reach `@c_import`, `asm` or an intrinsic with an effect, R-247, but for four, whose full list
+      `std/check` holds by name: `std/crypto`, which reaches `monocypher` and `tomcrypt`, and `std/cpu`, which asks the
+      C library and the system about the processor, need no grant and ask none of their callers; `std/db`, which reaches
+      `sqlite`, needs the grant of `std/file`, and `std/http`, which reaches `curl`, that of `std/net`, as the modules
+      that import them do. The shipped bindings are no `std` modules. A grant covers the modules under its path, the
+      longest path winning. A pure module, one granted no platform module, that calls an effect table of the context,
+      R-224, or reaches a platform module through its imports, R-248, is a compile error. So is a module that reaches an
+      `@c_import` of a library its grant does not name as `"c/<library>"`, R-057, a pure module among them, and a module
+      that calls the effect table of a platform module its grant does not name, `context.clock.now()` in a module
+      granted only `std/file`: each table belongs to the platform module this list pairs it with, `context.files` to
+      `std/file`, `context.network` to `std/net`, `context.clock` to `std/clock`, `context.entropy` to `std/entropy`,
+      `context.threads` to `std/thread`, `context.processes` to `std/process`, `context.platform` to `std/platform`,
+      `context.gpu` to `engine/gpu`, and `context.input` and `context.output` to `std/terminal`, and to `engine/window`
+      and `engine/audio` beside it. "The core never touches the disk" is an import rule. That it needs nothing more is
+      the acceptance test of R-246, R-247 and R-248. A module granted nothing, `build.grant(builder, "src/simulation",
+      .{})`, is pure, and so is a module no grant covers: least authority by default, with a warning naming the closest
+      grant. A grant error's primary span is the offending expression from its first byte: an import a grant does not
+      allow, `std/os/*` from a module that is not a platform module among them, at its `scope` word; a call of an effect
+      table, `context.clock.now()`, at the call; a grant naming what no grant may name at its string literal; and a call
+      of an `@c_import` function whose library the module's grant lacks at that call, the `build.nl` grant a secondary
+      span, with a certain fix adding the library to it, R-057, R-141.
 
 - [ ] ~~**R-131** `build.nl` substitutes one module for another with the same exports.~~ Replaced by R-224: the real and
       the simulated platform are two effect tables in the context, swapped by `with`.
@@ -6351,21 +6353,24 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
 - [ ] **R-224** Libraries, `std/context` and `std/sim`, not the language: a program is a function from its inputs to its
       outputs, and every effect is a call through the effect tables in the context: `context.files`, `context.network`,
       `context.clock`, `context.entropy`, `context.input`, `context.output` (the terminal, and the engine's window and
-      audio), `context.threads`, `context.processes` (child processes, signals, exit), and `context.environment`, read
-      only. Every `std/file` call, writes included, crosses `context.files`: `file.read_all(path, memory)` reads a file
-      in one call and returns `Result(Slice(*u8), file.Error)`, `file.write(path, bytes)`, `bytes` a `Slice(*u8)` or a
-      `String` as `File.write` takes, returns `Result(void, file.Error)` and is atomic by default, writing a temporary
-      file in the same directory and renaming it over `path`, the temporary's name unobservable, a path is a UTF-8
-      `String` `file.Directory.open(path)` returns `Result(file.Directory, file.Error)` and its `entries()` yields one
-      `Result(String, file.NotUtf8)` per entry, so a directory entry that is not UTF-8 is an error item, `file.NotUtf8`,
-      holding its `bytes`, and every file error is a variant of `file.Error`, `union { not_found: file.NotFound; failed:
-      file.Failure; }`, each payload a struct of the `path`, the `operation` and the system's code, `file.NotFound`
-      attaching `exit_code` 66 and `file.Failure` 74, R-242. `file.File.open(path)` and `file.File.create(path)` return
-      `Result(file.File, file.Error)`; `File.read_all(memory)` reads the rest of the file into a `Slice(*u8)` from
-      `memory`, returning `Result(Slice(*u8), file.Error)`, a full `memory` failing as `failed`, a `file.Failure` of
-      operation `.read`, so a tool reading too large a file exits 74, `File.write(bytes)` takes a `Slice(*u8)` or a
-      `String` and returns `Result(void, file.Error)`, `File.reader()` is its `io.Reader`, R-317, and `File.close()` is
-      its `#resource.Release`, R-318. `context.random`, R-200, is the seeded generator a simulation replays, and
+      audio), `context.threads`, `context.processes` (child processes, exit), `context.platform` (signals, the keyring,
+      the other programs of the user, what the machine has), `context.gpu`, a field that `engine/gpu` adds, R-200, and
+      `context.environment`, read only. Beside them stands `context.allocating`, an observer of the allocations, which
+      reaches nothing outside the program. Every `std/file` call, writes included, crosses `context.files`:
+      `file.read_all(path, memory)` reads a file in one call and returns `Result(Slice(*u8), file.Error)`,
+      `file.write(path, bytes)`, `bytes` a `Slice(*u8)` or a `String` as `File.write` takes, returns `Result(void,
+      file.Error)` and is atomic by default, writing a temporary file in the same directory and renaming it over `path`,
+      the temporary's name unobservable, a path is a UTF-8 `String` `file.Directory.open(path)` returns
+      `Result(file.Directory, file.Error)` and its `entries()` yields one `Result(String, file.NotUtf8)` per entry, so a
+      directory entry that is not UTF-8 is an error item, `file.NotUtf8`, holding its `bytes`, and every file error is a
+      variant of `file.Error`, `union { not_found: file.NotFound; failed: file.Failure; }`, each payload a struct of the
+      `path`, the `operation` and the system's code, `file.NotFound` attaching `exit_code` 66 and `file.Failure` 74,
+      R-242. `file.File.open(path)` and `file.File.create(path)` return `Result(file.File, file.Error)`;
+      `File.read_all(memory)` reads the rest of the file into a `Slice(*u8)` from `memory`, returning
+      `Result(Slice(*u8), file.Error)`, a full `memory` failing as `failed`, a `file.Failure` of operation `.read`, so a
+      tool reading too large a file exits 74, `File.write(bytes)` takes a `Slice(*u8)` or a `String` and returns
+      `Result(void, file.Error)`, `File.reader()` is its `io.Reader`, R-317, and `File.close()` is its
+      `#resource.Release`, R-318. `context.random`, R-200, is the seeded generator a simulation replays, and
       `context.entropy` the system's randomness that seeds it. Any module the build grants an effect, R-132, calls its
       table directly, `context.clock.now()`; the platform modules of R-130 hold the real tables, so the program's
       effects are its grants. `context.environment` carries the arguments and environment variables the program started
@@ -6795,14 +6800,15 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       points to and no field of the context: `context.logger.levels.set(source)` stores it there, so it holds from then
       on, on every thread. `source` is a level for all, one per named module, or both, `"info,net=debug"`, a module
       being any whole part of a source file's path, the longest that fits winning, and where any part of it does not
-      read, nothing changes. An exporter that wraps a logger holds no level of its own and passes both the set and the
-      read to the one it wraps. A logger's type is `@synchronizes`, R-250, as an effect table's is, so the threads that
-      keep it share it. A test reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the
-      test's context, the capture being the `logger` of the test's own `context.defaults`, R-200, which its own
-      `context.logger` is too, so what its threads log is among them. The last 64 records of each thread stay in a ring
-      the crash report prints, R-208. The program's control socket is the hot reload agent's owner-only, token-checked
-      link, R-353, or, where no agent runs, one the program opens itself, R-436, and `std/log` serves its records there;
-      the list of R-432 is read there through the console's commands.
+      read, nothing changes. At the start of every program `std/log` sets it from the environment variable `NYA_LOG`,
+      where there is one, and one that does not read is a warning. An exporter that wraps a logger holds no level of its
+      own and passes both the set and the read to the one it wraps. A logger's type is `@synchronizes`, R-250, as an
+      effect table's is, so the threads that keep it share it. A test reads the records it logged through
+      `log.captured()`, a `Slice(*log.Record)` of the test's context, the capture being the `logger` of the test's own
+      `context.defaults`, R-200, which its own `context.logger` is too, so what its threads log is among them. The last
+      64 records of each thread stay in a ring the crash report prints, R-208. The program's control socket is the hot
+      reload agent's owner-only, token-checked link, R-353, or, where no agent runs, one the program opens itself,
+      R-436, and `std/log` serves its records there; the list of R-432 is read there through the console's commands.
 - [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
       program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
       timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,
@@ -7049,32 +7055,34 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
       layer may run them in any order or at once. A parallel reduction in `std` splits its input by element count, never
       by thread or processor count, so its result is the same on every machine. That they need nothing more is the
       acceptance test of R-053, R-185 and R-250.
-- [ ] **R-317** Libraries, `std/process` and `std/io`, not the language: a signal never runs nya code except the crash
-      capture of R-208. `std/process` turns signals into `.signal` completions of `std/io`'s completion queue, R-139,
-      which the program reads, through signalfd, a self-pipe or the console control handler posting to the queue, and
-      ignores `SIGPIPE` at startup, so a closed socket is an error value. `io.println(text)` writes `text` and a newline
-      to standard output and `io.print(text)` `text` alone, so a prompt with no newline shows before its answer is read.
-      Both return nothing: standard output is line-buffered on a terminal and block-buffered otherwise, flushed before
-      input is read, at exit and, when a sound trap ends the process, before the trap line, the buffer, which is
-      preallocated, written with a raw `write`, so output printed before such a trap is never lost, while an unsound
-      trap drops the buffer, R-121; a short write is retried until every byte is written, a broken pipe exits 141
-      quietly, any other failed write exits 74 at exit, both exits the two calls' own, through `context.processes`,
-      R-224, and `io.output().write(...)!` is the checked form, `write` taking a `Slice(*u8)` or a `String` as
-      `File.write` does and returning `Result(void, io.Error)`, `io.Error` attaching `exit_code` 74 and its
-      `broken_pipe` variant 141, R-242. `io.eprintln` and `io.eprint` are the same on standard error. `io.Writer` and
-      `io.Reader` hold their buffer: `Reader.line()` returns `Result(?String, union { too_long; failed: io.Failure; })`,
-      a view valid to the next call with its newline stripped, `.none` at the end and `.too_long` past the buffer, and
-      `line_copy(memory)` returns the same result with a line of any length copied into `memory`. `io.input()`'s buffer
-      is 4 KiB. `io.input()` is the `io.Reader` over standard input, which `testing.main`'s `input` feeds;
-      `io.Reader.read(into: Slice(*mut u8)) -> Result(u64, E)` reads up to `into.count` bytes, 0 at the end;
-      `file.File.reader()` is one, and `file.read_all` is built on it. `terminal.color(stream)` decides colour from the
-      flag, `NO_COLOR`, `FORCE_COLOR`, then whether the stream is a terminal, and `process.run(arguments:
-      Slice(*String), options)`, `options` `.{ input, environment, directory }`, takes an argument vector, never a shell
-      string, and returns `Result(.{ exit_code: u8, output: String, error_output: String }, process.Error)`, the result
-      `testing.main` gives, R-009. `fork` is not offered: `std/process` spawns with `posix_spawn` or the platform's
-      equivalent, so no child inherits a half-held lock. `std/io` chooses io_uring, epoll or IOCP at run time with a
-      fallback, since io_uring may be disabled, and the simulation models completions, never a backend. That they need
-      nothing more is the acceptance test of R-224 and R-235.
+- [ ] **R-317** Libraries, `std/platform`, `std/process` and `std/io`, not the language: a signal never runs nya code
+      except the crash capture of R-208. A program that wants signals makes a `signal.Watch`, of `std/platform/signal`,
+      `signal.Watch.create()`, which takes them from the system through signalfd, a self-pipe or the console control
+      handler, and reads them where it stands: `watch.next(timeout) -> ?Signal` waits for the next one, without end when
+      it is given no timeout, and `watch.close()` gives them back. `std/process` ignores `SIGPIPE` at startup, so a
+      closed socket is an error value. `io.println(text)` writes `text` and a newline to standard output and
+      `io.print(text)` `text` alone, so a prompt with no newline shows before its answer is read. Both return nothing:
+      standard output is line-buffered on a terminal and block-buffered otherwise, flushed before input is read, at exit
+      and, when a sound trap ends the process, before the trap line, the buffer, which is preallocated, written with a
+      raw `write`, so output printed before such a trap is never lost, while an unsound trap drops the buffer, R-121; a
+      short write is retried until every byte is written, a broken pipe exits 141 quietly, any other failed write exits
+      74 at exit, both exits the two calls' own, through `context.processes`, R-224, and `io.output().write(...)!` is
+      the checked form, `write` taking a `Slice(*u8)` or a `String` as `File.write` does and returning `Result(void,
+      io.Error)`, `io.Error` attaching `exit_code` 74 and its `broken_pipe` variant 141, R-242. `io.eprintln` and
+      `io.eprint` are the same on standard error. `io.Writer` and `io.Reader` hold their buffer: `Reader.line()` returns
+      `Result(?String, union { too_long; failed: io.Failure; })`, a view valid to the next call with its newline
+      stripped, `.none` at the end and `.too_long` past the buffer, and `line_copy(memory)` returns the same result with
+      a line of any length copied into `memory`. `io.input()`'s buffer is 4 KiB. `io.input()` is the `io.Reader` over
+      standard input, which `testing.main`'s `input` feeds; `io.Reader.read(into: Slice(*mut u8)) -> Result(u64, E)`
+      reads up to `into.count` bytes, 0 at the end; `file.File.reader()` is one, and `file.read_all` is built on it.
+      `terminal.color(stream)` decides colour from the flag, `NO_COLOR`, `FORCE_COLOR`, then whether the stream is a
+      terminal, and `process.run(arguments: Slice(*String), options)`, `options` `.{ input, environment, directory }`,
+      takes an argument vector, never a shell string, and returns `Result(.{ exit_code: u8, output: String,
+      error_output: String }, process.Error)`, the result `testing.main` gives, R-009. `fork` is not offered:
+      `std/process` spawns with `posix_spawn` or the platform's equivalent, so no child inherits a half-held lock.
+      `std/io` chooses io_uring, epoll or IOCP at run time with a fallback, since io_uring may be disabled, and the
+      simulation models completions, never a backend. That they need nothing more is the acceptance test of R-224 and
+      R-235.
 - [ ] **R-372** Libraries, `std/random`, `std/time`, `std/clock`, `std/sim`, `std/math`, `std/bits`, `std/slice` and
       `std/core`, not the language: `std/random`'s generator is ChaCha8Rand, every draw function has a golden stream
       test, `random.create(.{ seed })` makes a `Generator`, drawn by `generator.next(u64)`, `generator.below(n)`,
@@ -7983,31 +7991,32 @@ ns 1 2 096b6a9c12d76735
       field's default; configuration files stay in `std/config`, and `cli.given(&options, .field)` tells a set flag from
       a default. `#cli.Flatten` on a field puts the fields of its struct among the flags around it. One such field gives
       a program the flags a developer wants of any program, `#cli.Flatten diagnostics: cli.Diagnostics;`, and a program
-      without it has none of them and may use their names itself. `cli.Diagnostics` holds four: `log: log.Level =
-      .info`, `-log debug`, the level of R-265, its `environment` `NYA_LOG`; `trace_file: ?String = .none`, `-trace_file
-      run.perfetto-trace`, where the spans the build records, R-134, are written as a Perfetto trace at exit; `seed:
-      ?u64 = .none`, `-seed 7`, the seed of `context.random` in place of a draw from `context.entropy`, R-224, the
-      generator reseeded where it stands; and `replay: ?String = .none`, `-replay <file>`, which reruns a recording as
-      `nya debug -replay` does, without the debugger: `cli.parse` does not return, the program starts again from its
-      entry over the recording, with the recording's arguments and environment, and exits with its status. A recording
-      of another build is refused, naming both build ids, R-165. `cli.parse` puts them into effect before it returns,
-      and `cli.parse_from` only reads them, `options.diagnostics.apply()` doing the rest. Subcommands are a union of
-      structs, dispatched by `switch`. A variant is chosen by its name as the first word, before its own flags, as
-      `nya`'s commands are, R-001; a word naming no variant is a usage error. There are no abbreviations and no
-      auto-correction, only suggestions, and duplicate or reserved names fail the build: a duplicate is two fields whose
-      `#cli.Flag.{ environment }` name the same variable, an error at the second tag, or two flags of one name, which
-      `#cli.Flatten` can bring together, an error at the field it tags, and the reserved names are `help` and
-      `completions`, the parser's own flags, and `version` where R-425 gives a program one, an error at the field name,
-      R-143. `-help`, from the fields' `///` lines, and `-completions <shell>`, its value of the enum `{ bash, zsh,
-      nushell }` in the `-name value` form, print to standard output and exit 0, the latter that shell's one script, any
-      other word being a usage error, exit 64; a usage error prints the closest flag and the usage line to standard
-      error and exits 64 from inside `cli.parse`, which so takes no `!`, R-242, while `cli.parse_from(T, arguments)`,
-      `arguments` a `Slice(*String)` as `context.environment.arguments` is, so `cli.parse(T)` is `cli.parse_from(T,
-      context.environment.arguments)` exiting on its usage error, returns `Result(T, union { usage: cli.Usage; })`,
-      `cli.Usage` the struct of R-426, which attaches `const cli.Usage.exit_code: u8 = 64;`, R-242. A program started
-      with an argument that is not UTF-8 stops before `main` with exit 64. Parsing, help and completions are derived at
-      compile time. That it needs nothing more is the acceptance test of R-170, R-175 and R-243. R-423 to R-429 extend
-      it to the power of Rust's clap.
+      without it has none of them and may use their names itself. `cli.Diagnostics` holds four: `log: ?String = .none`,
+      `-log debug` or `-log info,net=debug`, the levels of R-265 in the form `levels.set` takes, in place of what
+      `NYA_LOG` set; `trace_file: ?String = .none`, `-trace_file run.perfetto-trace`, where the spans the build records,
+      R-134, are written as a Perfetto trace at exit; `seed: ?random.Seed = .none`, `-seed 7`, 256 bits written as a
+      number below 2^64 or as `0x` and 1 to 64 hexadecimal digits, the seed of `context.random` in place of a draw from
+      `context.entropy`, R-224, the generator reseeded where it stands; and `replay: ?String = .none`, `-replay <file>`,
+      which reruns a recording as `nya debug -replay` does, without the debugger: `cli.parse` does not return, the
+      program starts again from its entry over the recording, with the recording's arguments and environment, and exits
+      with its status. A recording of another build is refused, naming both build ids, R-165. `cli.parse` puts them into
+      effect before it returns, and `cli.parse_from` only reads them, `options.diagnostics.apply()` doing the rest.
+      Subcommands are a union of structs, dispatched by `switch`. A variant is chosen by its name as the first word,
+      before its own flags, as `nya`'s commands are, R-001; a word naming no variant is a usage error. There are no
+      abbreviations and no auto-correction, only suggestions, and duplicate or reserved names fail the build: a
+      duplicate is two fields whose `#cli.Flag.{ environment }` name the same variable, an error at the second tag, or
+      two flags of one name, which `#cli.Flatten` can bring together, an error at the field it tags, and the reserved
+      names are `help` and `completions`, the parser's own flags, and `version` where R-425 gives a program one, an
+      error at the field name, R-143. `-help`, from the fields' `///` lines, and `-completions <shell>`, its value of
+      the enum `{ bash, zsh, nushell }` in the `-name value` form, print to standard output and exit 0, the latter that
+      shell's one script, any other word being a usage error, exit 64; a usage error prints the closest flag and the
+      usage line to standard error and exits 64 from inside `cli.parse`, which so takes no `!`, R-242, while
+      `cli.parse_from(T, arguments)`, `arguments` a `Slice(*String)` as `context.environment.arguments` is, so
+      `cli.parse(T)` is `cli.parse_from(T, context.environment.arguments)` exiting on its usage error, returns
+      `Result(T, union { usage: cli.Usage; })`, `cli.Usage` the struct of R-426, which attaches `const
+      cli.Usage.exit_code: u8 = 64;`, R-242. A program started with an argument that is not UTF-8 stops before `main`
+      with exit 64. Parsing, help and completions are derived at compile time. That it needs nothing more is the
+      acceptance test of R-170, R-175 and R-243. R-423 to R-429 extend it to the power of Rust's clap.
 - [ ] **R-423** `std/cli` reads from a field's type what it can. Beside R-178's rules: a `?T` is optional and `.none`
       without a default; an enum takes its value names, lists them in help and completions, and explains them by their
       own `///` lines; a `T[N]` takes the next `N` words at each use, a positional one too, the words after its first
@@ -8060,9 +8069,9 @@ ns 1 2 096b6a9c12d76735
       was not read yet.
 - [ ] **R-428** `cli.Diagnostics`, the one field of R-178 that gives a program its development flags, in detail. `-help`
       lists them under the section `diagnostics`. The seed holds for the calling thread and for those it starts later,
-      R-200, and a run without `-seed` draws a seed of one `u64`, so that every run can be repeated; either goes to the
-      log at `debug`, R-265, and into the crash report, R-208. A level that does not read, a `-trace_file` that does not
-      open and a `-replay` that names no recording are usage errors.
+      R-200, and a run without `-seed` draws a `random.Seed`, 256 bits, so that every run can be repeated; either goes
+      to the log at `debug`, R-265, and into the crash report, R-208. A level that does not read, a `-trace_file` that
+      does not open and a `-replay` that names no recording are usage errors.
 - [ ] **R-429** `cli.form(T, name, documentation)` returns a `cli.Form`, a constant with the `parameters` of one
       command, for a program that reads commands from lines of its own, as `std/console` does. `form.read(T, words)`
       returns `Result(T, union { usage: cli.Usage; })` and never prints, exits, reads the environment or writes
@@ -8100,9 +8109,8 @@ Questions. Deciding one moves it into Decisions, in `PROJECT_SPEC.md`, and into 
 
 - What `build.target` means inside a shader, where `std` tells the two runs apart with `meta.in_shader()`, R-095.
   Options: the CPU target's; or a GPU target of its own inside a shader, naming the stage and the format.
-- The context tables of the engine's GPU device, P12, and `std/jit`, R-224; `std/mmio` has none since 2026-12-20, R-181.
-  Options: one table each, `context.gpu` and `context.jit`, simulated like the others; or folding them into
-  `context.output` and `context.processes`.
+- The context table of `std/jit`, R-224. Options: one of its own, `context.jit`, simulated like the others; or folding
+  it into `context.processes`.
 - How `std`'s own non-platform modules such as `std/log`, `std/cli` and `std/hot` reach effects, R-265, R-178; the
   control socket of `std/log` and `std/hot` is settled, R-353. Options: they join R-130's platform modules; they write
   only through the tables of the platform modules they import; or each takes a grant of its own.
