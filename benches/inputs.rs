@@ -1238,13 +1238,10 @@ const NAMES_ROOT: &[u8] = b"scope scopes;\n\nconst ring := scope \"ring\";\n\
     const .{ shapes = .{ area } } := scope \"parts\";\n\n\
     const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n\n\
     const thrice := fn(side: u32) -> u32 {\n    return twice(side) + parts.shapes.area(side);\n};\n\n\
-    const turns := scope \"std/turns\";\n\n\
-    const first := fn(other: ?u32) -> u32 {\n    return turns.FIRST;\n};\n\n\
+    const same := fn(side: ?u32) -> ?u32 {\n    return side;\n};\n\n\
     const Shade := union { light; dark; };\n\n\
     const is_dark := fn(shade: Shade) -> b8 {\n    return switch shade { case .dark { true } case .light { false } };\n};\n";
 const NAMES_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
-/// A cycle in a file of `std/`, which is looked for from the declaration a program names.
-const NAMES_STD: &[u8] = b"scope turns;\n\npub const FIRST: u32 = SECOND;\nconst SECOND: u32 = FIRST;\n";
 /// The constants of the cycle, more than `frontend::check::NEEDS_MAX`, so the one search for it is measured.
 const NAMES_RING: u64 = 300;
 
@@ -1254,7 +1251,9 @@ const NAMES_LAYERS: u64 = 40;
 const NAMES_LAYER: u64 = 25;
 
 /// Checks what names cost apart from `std/`'s declarations: a file beside a directory's scope, a pattern's aliases, a
-/// body's constant, a union's variants and two files whose constants form one cycle each, R-198, their two errors.
+/// body's constant, a union's variants, an operator attached to a type and a file whose constants form one cycle, R-198,
+/// its one error. A cycle in `std/` is left to `tests/frontend/outline.rs`: a mistake there has the whole program read
+/// a second time, `Database::names_read`, which would hide what names cost.
 pub fn names() {
     let mut ring = String::from("scope ring;\n\n");
     for index in 0..NAMES_RING {
@@ -1264,9 +1263,8 @@ pub fn names() {
         ("/project/scopes.nl", NAMES_ROOT),
         ("/project/ring.nl", ring.as_bytes()),
         ("/project/parts/shapes.nl", NAMES_SHAPES),
-        ("/toolchain/std/turns.nl", NAMES_STD),
     ];
-    names_check(&files, 2);
+    names_check(&files, 1);
 }
 
 /// Checks a file whose types stand in layers, wide and deep, none too far, R-198.
