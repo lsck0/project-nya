@@ -124,7 +124,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | lex and parse    | `file_parse(file)`                   | `SyntaxTree`: token and node arrays, `extra: Vec<u32>`       | per file         |
 | summary          | `file_summary(file)`                 | scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
 | outline          | `file_outline(file)`, `is_outlined(file)` | of a file of `std/` the command does not name: each top level declaration's name, kind and bytes, without a token or a tree | per file |
-| outlined names   | `outline_named(file, key)`, `outlined_attached(program, key)` | the `DeclarationTable` of one name of an outlined file, and what the outlined files attach under one name | per name the program looks up |
+| outlined names   | `outline_keys(file)`, `outline_named(file, key)`, `outlined_attached(program, key)` | the keys of an outlined file's names, which answer for a name it lacks, the `DeclarationTable` of one name, and what the outlined files attach under one name | per file, and per name the program looks up |
 | declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes copied out, position-free, R-381, compared by value | per declaration |
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
 | scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |

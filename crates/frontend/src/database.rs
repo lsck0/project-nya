@@ -426,6 +426,17 @@ pub(crate) fn is_outlined(db: &dyn salsa::Database, file: SourceFile) -> bool {
     file_outline(db, file).is_some()
 }
 
+/// The keys of an outlined file's names, sorted, each once, which no edit inside its declarations changes; `None` for a
+/// file that is read whole. A name it lacks is answered here and makes no `outline_named` of its own.
+#[salsa::tracked(returns(as_deref))]
+pub(crate) fn outline_keys(db: &dyn salsa::Database, file: SourceFile) -> Option<Vec<u64>> {
+    let _span = harness::probe!("outline_keys");
+    let mut keys: Vec<u64> = file_outline(db, file)?.entries.iter().map(|entry| entry.key).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    Some(keys)
+}
+
 /// The declarations of one name of an outlined file, by its `outline::name_key`: the part of `scope_declarations` a
 /// lookup needs, position-free as that is.
 #[salsa::tracked(returns(clone))]
@@ -490,9 +501,11 @@ pub(crate) fn outline_text(db: &dyn salsa::Database, file: SourceFile, range: [u
 
 /// The table in which a name of a file's scope is looked up: the whole scope's, or an outlined file's of the name alone.
 pub(crate) fn names_of(db: &dyn salsa::Database, file: SourceFile, name: &str) -> Arc<DeclarationTable> {
-    match is_outlined(db, file) {
-        true => outline_named(db, file, outline::name_key([name.as_bytes()])),
-        false => scope_declarations(db, file),
+    let Some(keys) = outline_keys(db, file) else { return scope_declarations(db, file) };
+    let key = outline::name_key([name.as_bytes()]);
+    match keys.binary_search(&key) {
+        Ok(_) => outline_named(db, file, key),
+        Err(_) => Arc::default(),
     }
 }
 

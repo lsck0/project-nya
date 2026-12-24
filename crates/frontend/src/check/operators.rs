@@ -313,7 +313,9 @@ pub(super) fn type_operators(db: Db<'_>, core: SourceFile, name: &str) -> Vec<De
 
 /// `outlined_attached`'s body.
 pub(crate) fn outlined_attached_build(db: Db<'_>, key: u64) -> Vec<Attached> {
-    let files = program_files(db).iter().filter(|&&file| queries::is_outlined(db, file));
+    let declares =
+        |file: SourceFile| queries::outline_keys(db, file).is_some_and(|keys| keys.binary_search(&key).is_ok());
+    let files = program_files(db).iter().filter(|&&file| declares(file));
     let tables = files.map(|&file| queries::outline_named(db, file, key));
     let functions = tables.flat_map(|table| {
         let functions = table.entries.iter().filter(|entry| entry.kind == DeclarationKind::Function);
