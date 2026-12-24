@@ -743,7 +743,8 @@ impl<'shapes> Shapes<'shapes> {
 
 /// The pairs of `@c_import` declarations the program calls that give one C function two signatures as machine code
 /// types them, each number's width and kind and each pointer: the first of the function in the order of `instances`,
-/// the bodies the program reads, and, after it, every one that differs from it.
+/// the bodies the program reads, and, after it, every one that differs from it. A call on a side that never runs
+/// counts, since that side is checked as any other, R-197.
 pub(crate) fn c_imports_clashing(db: Db<'_>, instances: &[Instance]) -> Vec<(Declaration, Declaration)> {
     let mut called: BTreeSet<u32> = instances
         .iter()

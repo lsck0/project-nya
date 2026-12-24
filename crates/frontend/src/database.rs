@@ -2018,6 +2018,12 @@ impl Database {
         expand::expanded_build(self, declaration)
     }
 
+    /// The body code is generated for: `instance_check`'s without the arms that never run, R-197, and the callees that
+    /// only those name.
+    pub fn instance_live(&self, instance: Instance) -> Arc<CheckedBody> {
+        self.asked(|database| live_body(database, instance))
+    }
+
     pub fn instance_check(&self, instance: Instance) -> Arc<CheckedBody> {
         answer_or_raise(self.instance_check_or_phase(instance))
     }
