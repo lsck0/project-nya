@@ -76,6 +76,7 @@ fn a_mistake_in_a_constant_or_a_type_of_std_is_reported_where_a_program_reads_it
             "Left :=",
         ),
         ("pub const Held := struct { count: u32 = true; };\n", "Held", "N0009", "Held :="),
+        ("pub const Held := struct { count: u32 = LIMIT; };\nconst LIMIT: u32 = ABSENT;\n", "Held", "N0008", "ABSENT"),
     ] {
         let (platform, text) = platform_with_io(declarations);
         let (_, exit, diagnostics) = check_run(&platform, program_calling("println").as_bytes());

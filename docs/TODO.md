@@ -222,6 +222,9 @@ nothing the grammar already colours.
   program holds it, and shows no note for a form that only a generic instance of `std/` reaches, or that only the body of
   another file meets. `nya check` names the phase. The remedy is a note at the declaration whose part was passed over,
   which `Database::names_diagnostics` knows at that point.
+- A field's default of a later phase in a struct of `std/`: a file read whole is refused with the phase, and one read by
+  its outline passes until a literal takes the default, whose body then names the phase, so nothing wrong lowers.
+  `Database::names_diagnostics` has the phase in `CheckedBody::waits_for` and drops it.
 - Three tests of `tests/frontend/exact.rs`, on the branch `wip/exact-tests`, for the next change of tests alone:
   `a_malformed_literal_is_named_at_its_first_wrong_byte_with_its_fix`, R-262,
   `an_operator_over_two_untyped_literals_waits_for_folding`, R-261, and `a_boolean_constant_checks_and_is_used_by_name`,

@@ -1767,6 +1767,16 @@ impl Database {
         found.range((file, 0)..=(file, u64::MAX)).map(|&(_, key)| key).collect()
     }
 
+    /// The check of a constant or a type of an outlined file, which finds a cycle, R-198, and a field's wrong default,
+    /// R-049; `None` for a function, whose body is checked where the program reaches it, `outlined_functions`.
+    fn constant_or_type_check(&self, declaration: Declaration) -> Option<Arc<CheckedBody>> {
+        let signature = self.part_ask(|| self.declaration_signature(declaration))?;
+        if signature.function().is_some() {
+            return None;
+        }
+        self.part_ask(|| self.body_check(declaration))
+    }
+
     /// The names a database of the same files finds in an outlined file when nothing else was asked of it.
     fn names_read(&self, file: SourceFile) -> BTreeSet<u64> {
         let read = self.outlined_held(
@@ -1781,7 +1791,7 @@ impl Database {
     }
 
     /// The names found in every outlined file, by file and key, once all the program reads has been asked for: what its
-    /// queries looked up and what the signatures of that name in turn.
+    /// queries looked up and what the signatures, the constants and the types of that name in turn.
     fn names_find(&self) -> BTreeSet<(u32, u64)> {
         self.program_ask();
         let mut known: BTreeSet<(u32, u64)> = BTreeSet::new();
@@ -1794,7 +1804,8 @@ impl Database {
                 let named: SourceFile = salsa::plumbing::FromId::from_id(salsa::Id::from_index(id));
                 let outline = self.file_outline(named);
                 for entry in outline.iter().flat_map(|outline| outline.named(key)) {
-                    self.part_ask(|| self.declaration_signature(outline_declaration(self, named, entry)));
+                    // It reads the signature of each, and by the check alone what a field's default names.
+                    self.constant_or_type_check(outline_declaration(self, named, entry));
                 }
             }
             known = found;
@@ -1859,13 +1870,9 @@ impl Database {
                 }
                 if let Some(signature) = self.part_ask(|| self.declaration_signature(declaration)) {
                     diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
-                    // A constant's and a type's own mistakes, such as a cycle, R-198; a function's body is reported
-                    // where the program reaches it, `outlined_functions`.
-                    if signature.function().is_none()
-                        && let Some(body) = self.part_ask(|| self.body_check(declaration))
-                    {
-                        diagnostics.extend(self.diagnostics_move(declaration, body.diagnostics.iter()));
-                    }
+                }
+                if let Some(body) = self.constant_or_type_check(declaration) {
+                    diagnostics.extend(self.diagnostics_move(declaration, body.diagnostics.iter()));
                 }
                 if !entry.operator {
                     diagnostics.extend(self.part_ask(|| self.duplicate_diagnostic(declaration)).flatten());
