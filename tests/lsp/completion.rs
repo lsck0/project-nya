@@ -303,6 +303,65 @@ fn a_bindings_names_never_hide_those_of_std_and_the_project() {
     assert!(items.len() < 400, "an answer has a bound: {}", items.len());
 }
 
+/// One file for the simulated toolchain, `std/walls.nl`.
+fn shipped_write(platform: &Platform, path: &str, text: &str) {
+    let place = Path::new(SESSION_STD_PATH).with_file_name("").join(path);
+    platform.files.write(&place, text.as_bytes()).expect("the simulated file system writes");
+}
+
+/// A file of the scope `scope` whose public constants are `names`.
+fn constants_file(scope: &str, names: impl IntoIterator<Item = String>) -> String {
+    let constants = names.into_iter().map(|name| format!("pub const {name} := 1;\n"));
+    format!("scope {scope};\n\n{}", constants.collect::<String>())
+}
+
+/// A name's origin weighs more than its length: each name here is shorter than the one before it.
+#[test]
+fn the_projects_names_stand_before_what_it_imports_and_that_before_the_toolchains() {
+    let own = constants_file("own", ["printing_of_the_project".to_owned()]);
+    let platform = toolchain_platform(&[], &[("own.nl", &own)]);
+    for (path, name) in [("std/walls.nl", "printwa"), ("engine/walls.nl", "printw"), ("bindings/walls.ni", "print")] {
+        shipped_write(&platform, path, &constants_file("walls", [name.to_owned()]));
+    }
+    let (_, items) = completed_with(&platform, "prin");
+    let offered = labels(&items);
+    let place = |name: &str| offered.iter().position(|label| *label == name);
+    let places = ["printing_of_the_project", "println", "printwa", "printw"].map(place);
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{offered:?}");
+    let bound = items.iter().position(|item| is_from(item, "print", "walls"));
+    assert!(bound > places[3], "a binding's name stands last: {offered:?}");
+    let (_, items) = completed_with(&platform, "print");
+    let exact = items.iter().position(|item| is_from(item, "print", "walls"));
+    assert!(
+        exact.is_some() && exact < items.iter().position(|item| item["label"] == "println"),
+        "the whole name stands first"
+    );
+}
+
+#[test]
+fn the_toolchains_names_never_hide_the_projects() {
+    let own = constants_file("own", ["ZEBRA_OF_THE_PROJECT".to_owned()]);
+    let platform = toolchain_platform(&[], &[("own.nl", &own)]);
+    shipped_write(&platform, "std/walls.nl", &constants_file("walls", (0..300).map(|number| format!("ZE{number}"))));
+    let (_, items) = completed_with(&platform, "ZE");
+    from(&items, "ZEBRA_OF_THE_PROJECT", "own");
+    assert_eq!(items.iter().filter(|item| item["labelDetails"]["description"] == "std/walls").count(), 99);
+}
+
+#[test]
+fn scopes_leave_most_places_to_names() {
+    let scope = |number: usize| {
+        let name = format!("zebra_{number}");
+        (format!("{name}.nl"), constants_file(&name, ["A".into()]))
+    };
+    let mut files: Vec<(String, String)> = (0..150).map(scope).collect();
+    files.push(("own.nl".into(), constants_file("own", (0..60).map(|number| format!("zebu_{number}")))));
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+    let (_, items) = completed_with(&toolchain_platform(&[], &files), "zeb");
+    let count = |start: &str| labels(&items).iter().filter(|label| label.starts_with(start)).count();
+    assert_eq!((count("zebra_"), count("zebu_")), (20, 60));
+}
+
 #[test]
 fn an_imports_path_offers_the_bindings_and_the_engine() {
     let platform = toolchain_platform(SHIPPED, &[]);

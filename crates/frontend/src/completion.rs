@@ -31,12 +31,15 @@ use crate::database::{
 };
 use crate::editor::{ImportEdit, documentation_above, import_edit, import_of, token_at, type_spelled};
 use crate::lang::Scalar;
-use crate::loader::{INTERFACE_EXTENSION, import_text};
+use crate::loader::{ENGINE_DIRECTORY, Layout, import_text};
 use crate::query::{self, NameGap};
 use crate::syntax::{TokenIndex, TokenKind, Tokens};
 
 /// The names of scopes not imported that one answer offers; a longer prefix finds the others.
 const OUTSIDE_NAMES_MAX: usize = 100;
+
+/// How many of these may be the scopes themselves.
+const OUTSIDE_SCOPES_MAX: usize = 20;
 
 /// What an item is, which an editor shows as an icon.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -492,7 +495,7 @@ impl Completing<'_> {
         let scopes = public_names_find(self.database, self.file, &outside, is_offered, is_kind_wanted);
         let mut accesses: BTreeMap<usize, Option<ScopeAccess>> = BTreeMap::new();
         for chosen in outside_names_choose(&scopes, &self.prefix) {
-            let scope = &scopes[chosen.scope];
+            let scope = &scopes[chosen.scope].scope;
             let access = accesses
                 .entry(chosen.scope)
                 .or_insert_with(|| ScopeAccess::find(self.database, self.file, scope, Some(self.name_start)));
@@ -634,17 +637,54 @@ fn starts_as(name: &str, prefix: &str) -> bool {
 
 // ----------------------------------------------------------------------------------------------------- other scopes
 
-/// The scopes other than the file's own and the prelude, by path, each with the public names that `is_name_wanted` and
-/// `is_kind_wanted` accept. One without any stands there where its own name is wanted and it has a public name.
+/// Where another scope comes from, the likeliest first. A binding stands last, whose thousands of names would leave no
+/// room for the others.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    Project,
+    /// The file imports it.
+    Imported,
+    Std,
+    Engine,
+    Binding,
+}
+
+impl Origin {
+    fn of_file(layout: &Layout, path: &Path, is_imported: bool) -> Self {
+        if path.starts_with(layout.bindings()) {
+            return if is_imported { Self::Imported } else { Self::Binding };
+        }
+        match layout.toolchain_path(path) {
+            None => Self::Project,
+            Some(_) if is_imported => Self::Imported,
+            Some(shipped) if shipped.directory == ENGINE_DIRECTORY => Self::Engine,
+            Some(_) => Self::Std,
+        }
+    }
+}
+
+/// A scope with those of its public names that are wanted.
+struct FoundScope {
+    scope: OutsideScope,
+    origin: Origin,
+    is_imported: bool,
+}
+
+const _: () = assert!(size_of::<FoundScope>() == 80);
+
+/// The scopes other than the file's own and the prelude that an import reaches, by path, each with the public names
+/// that `is_name_wanted` and `is_kind_wanted` accept. One without any stands there where its own name is wanted and it
+/// has a public name.
 fn public_names_find(
     database: &Database,
     file: SourceFile,
     outside: &[Arc<OutsideScope>],
     is_name_wanted: impl Fn(&str) -> bool,
     is_kind_wanted: impl Fn(DeclarationKind) -> bool,
-) -> Vec<OutsideScope> {
+) -> Vec<FoundScope> {
+    let layout = database.layout();
     let prelude = check::prelude(database);
-    let mut scopes: Vec<OutsideScope> = Vec::new();
+    let mut scopes: Vec<FoundScope> = Vec::new();
     for &held in database.files() {
         if held == file || Some(held) == prelude {
             continue;
@@ -664,19 +704,26 @@ fn public_names_find(
             names.extend(wanted.map(|meant| OutsideName { name: entry.name.to_owned(), kind: meant.kind }));
         }
         let stated = database.file_head(held).scope_name;
-        if !names.is_empty() || (!is_empty && is_name_wanted(&stated)) {
-            scopes.push(OutsideScope { path: database.path(held).to_path_buf(), stated, names });
+        let path = database.path(held);
+        let is_wanted = !names.is_empty() || (!is_empty && is_name_wanted(&stated));
+        if is_wanted && import_text(layout, path).is_some() {
+            let is_imported = import_of(database, file, held).is_some();
+            let origin = Origin::of_file(layout, path, is_imported);
+            let scope = OutsideScope { path: path.to_path_buf(), stated, names };
+            scopes.push(FoundScope { scope, origin, is_imported });
         }
     }
     for scope in outside {
         let names = scope.names.iter().filter(|named| is_name_wanted(&named.name) && is_kind_wanted(named.kind));
         let names: Vec<OutsideName> = names.cloned().collect();
         let is_wanted = !names.is_empty() || (!scope.names.is_empty() && is_name_wanted(&scope.stated));
-        if is_wanted && database.file(&scope.path).is_none() {
-            scopes.push(OutsideScope { path: scope.path.clone(), stated: scope.stated.clone(), names });
+        if is_wanted && database.file(&scope.path).is_none() && import_text(layout, &scope.path).is_some() {
+            let origin = Origin::of_file(layout, &scope.path, false);
+            let scope = OutsideScope { path: scope.path.clone(), stated: scope.stated.clone(), names };
+            scopes.push(FoundScope { scope, origin, is_imported: false });
         }
     }
-    scopes.sort_by(|left, right| left.path.cmp(&right.path));
+    scopes.sort_by(|left, right| left.scope.path.cmp(&right.scope.path));
     scopes
 }
 
@@ -689,41 +736,46 @@ struct OutsideChoice<'scopes> {
 
 const _: () = assert!(size_of::<OutsideChoice<'_>>() == 16);
 
-/// How well a name that starts as `prefix` matches it, the best first: in the case it was written in, then the shorter
-/// name, which `prefix` says more of.
+/// How well a name that starts as `prefix` fits, the best first: the whole name, then by where it comes from, then in
+/// the case it was written in, then the shorter one, which `prefix` says more of.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct MatchQuality<'name> {
+    is_longer: bool,
+    origin: Origin,
     differs_in_case: bool,
     length: usize,
     name: &'name str,
 }
 
 impl<'name> MatchQuality<'name> {
-    fn of_name(name: &'name str, prefix: &str) -> Self {
-        Self { differs_in_case: !name.starts_with(prefix), length: name.len(), name }
+    fn of_name(name: &'name str, origin: Origin, prefix: &str) -> Self {
+        Self { is_longer: name != prefix, origin, differs_in_case: !name.starts_with(prefix), length: name.len(), name }
     }
 }
 
-/// The names one answer offers for `prefix`, the best match first. The scopes themselves are taken first and the names
-/// of a C library's binding last, whose thousands would leave no room for the others.
-fn outside_names_choose<'scopes>(scopes: &'scopes [OutsideScope], prefix: &str) -> Vec<OutsideChoice<'scopes>> {
+/// The scopes and the names one answer offers for `prefix`, the best match first. The scopes, of which one letter may
+/// find a hundred, have a part of the places.
+fn outside_names_choose<'scopes>(scopes: &'scopes [FoundScope], prefix: &str) -> Vec<OutsideChoice<'scopes>> {
     let quality = |choice: &OutsideChoice<'scopes>| {
-        let name = choice.name.map_or(scopes[choice.scope].stated.as_str(), |named| named.name.as_str());
-        MatchQuality::of_name(name, prefix)
+        let found = &scopes[choice.scope];
+        let name = choice.name.map_or(found.scope.stated.as_str(), |named| named.name.as_str());
+        MatchQuality::of_name(name, found.origin, prefix)
     };
     let mut choices = Vec::new();
-    for (position, scope) in scopes.iter().enumerate() {
-        if starts_as(&scope.stated, prefix) {
+    let mut names = Vec::new();
+    for (position, found) in scopes.iter().enumerate() {
+        if !found.is_imported && starts_as(&found.scope.stated, prefix) {
             choices.push(OutsideChoice { scope: position, name: None });
         }
-        choices.extend(scope.names.iter().map(|name| OutsideChoice { scope: position, name: Some(name) }));
+        names.extend(found.scope.names.iter().map(|name| OutsideChoice { scope: position, name: Some(name) }));
     }
-    let is_binding = |scope: usize| scopes[scope].path.extension().is_some_and(|kind| kind == INTERFACE_EXTENSION);
-    let is_binding_name = |choice: &OutsideChoice<'_>| choice.name.is_some() && is_binding(choice.scope);
-    choices.sort_by_cached_key(|choice| (choice.name.is_some(), is_binding_name(choice), quality(choice)));
+    choices.sort_by_cached_key(quality);
+    choices.truncate(OUTSIDE_SCOPES_MAX);
+    names.sort_by_cached_key(quality);
     // A function's overloads are one name.
-    choices.dedup_by_key(|choice| (choice.scope, choice.name.map(|named| &named.name)));
-    choices.truncate(OUTSIDE_NAMES_MAX);
+    names.dedup_by_key(|choice| (choice.scope, choice.name.map(|named| &named.name)));
+    names.truncate(OUTSIDE_NAMES_MAX - choices.len());
+    choices.extend(names);
     choices.sort_by_cached_key(quality);
     choices
 }
@@ -793,7 +845,7 @@ const _: () = assert!(size_of::<NameFix>() == 104);
 pub fn name_fixes(database: &Database, file: SourceFile, name: &str, outside: &[Arc<OutsideScope>]) -> Vec<NameFix> {
     let scopes = public_names_find(database, file, outside, |other| other == name, |_| true);
     let mut fixes = Vec::new();
-    for scope in scopes.iter().filter(|scope| !scope.names.is_empty()) {
+    for FoundScope { scope, .. } in scopes.iter().filter(|found| !found.scope.names.is_empty()) {
         if let Some(access) = ScopeAccess::find(database, file, scope, None) {
             let text = format!("{}.{name}", access.name);
             fixes.push(NameFix { path: access.path, import: access.import, text });

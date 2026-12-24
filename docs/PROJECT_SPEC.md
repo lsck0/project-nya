@@ -8848,8 +8848,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   action and as the path of an import, and a scope the file does not import by its own name too. Decided by the agent
   under the principles of R-438 and R-021: a binding's file for one platform is no scope of its own; a file that the
   project and the toolchain both hold, as in this repository, is read and offered once; a scope whose import would be
-  R-021's error, since the project's root has the name too, is not offered, nor is one without a public name. SDL alone
-  has 2,797 names, so of the 100 names of other scopes in one answer a binding's take only the places the others leave,
-  and the best match stands first: in the case as written, then the shorter. A request reads a file larger than its 256
-  KiB, `sdl.ni` with its 334 KB, only when it read no other. Rejected: a bound per scope, which hides names of a scope
-  while places are free, and a larger bound, which every keystroke would send.
+  R-021's error, since the project's root has the name too, is not offered, nor is one without a public name. One answer
+  offers 100 of the names of other scopes and says that it is incomplete. `std` has 274 names that start with `S` and
+  are shorter than a project's `STOP_SIGNAL`, SDL has 2,797, so where a name comes from weighs more than its length: the
+  whole name as written, then the project's, then those of what the file imports, `std`'s, the engine's and last the
+  bindings', and among these the case as written, then the shorter. Of the 100 at most 20 are scopes themselves, since
+  one `s` finds 83 in `std/` and `engine/`. A request reads a file larger than its 256 KiB, `sdl.ni` with its 334 KB,
+  only when it read no other. Rejected: a bound per scope, which hides names of a scope while places are free, and a
+  larger bound, which every keystroke would send.

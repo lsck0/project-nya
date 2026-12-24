@@ -167,6 +167,8 @@ The server alone could do, after this landed and in this order:
 - An alias in a binding or another file the program does not hold, `SDL_InitFlags := Uint32`, is offered as a value and
   not where a type goes until the file imports its scope: the index reads one file at a time and does not know what an
   alias means.
+- The error for a project's own `engine.nl` or `sdl.nl` beside an import of the toolchain's, `N0030`, stays in an open
+  server after that file is gone until an import changes: `unfiled_naming` looks at the toolchain's places alone.
 - A file changed on disk by another program, for a client that registers no watcher, Neovim on Linux among them: a save
   looks again at the files some program holds, `files_on_disk`, but the index of public names, R-438, lists a directory
   once, so a file no program holds keeps its old names, and a new one has none, until the server starts again. Reading

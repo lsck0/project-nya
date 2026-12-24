@@ -5913,12 +5913,14 @@ help: a function with a similar name exists
       directories, and none that the project's root has a scope of its own for, whose import would be R-021's error. A
       scope the file does not import is offered by its own name too, `sdl`, and accepting it adds the import alone. A
       name that is not `pub` is never offered, nor a scope the file imports already, whose names are written through
-      that import. One answer holds a part of what there is, the best match first, and a binding's names, thousands of
-      them, never take the place of the others'. The import, `const list := scope "std/list";`, takes its place by path
-      among the imports at the top of the file, or stands under the scope line; its name is the one the scope states,
-      R-238, with its directory's before it where the file has that name or cannot declare it, a directory left out
-      whose name makes no identifier. While the index of these names is still being filled, a completion says that it is
-      incomplete, and a client asks again as the name grows.
+      that import. One answer holds a part of what there is and then says that it is incomplete, so that the next letter
+      asks again. The whole name stands first, then the project's names, then those of the scopes the file imports,
+      `std`'s, the engine's and the bindings', so that the toolchain's thousands never take the place of the project's;
+      the scopes themselves have a small part of the places. The import, `const list := scope "std/list";`, takes its
+      place by path among the imports at the top of the file, or stands under the scope line; its name is the one the
+      scope states, R-238, with its directory's before it where the file has that name or cannot declare it, a directory
+      left out whose name makes no identifier. While the index of these names is still being filled, a completion says
+      that it is incomplete, and a client asks again as the name grows.
 - [ ] **R-439** What the server says of a place. Hover shows a declaration as it is written, without a function's body,
       its `///` text, a constant's value, a type's size and alignment, and where it is declared; of any other expression
       its type. Completion offers, where a value goes, the names in scope, the keywords and the prelude's forms; after
