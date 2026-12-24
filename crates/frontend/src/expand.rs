@@ -2479,8 +2479,8 @@ fn let_misplaced(tree: &SyntaxTree, entry: Piece) -> Option<NodeIndex> {
     slots.find(|&node| tree.kind(node) == NodeKind::LetOperand).filter(|_| entry.to != entry.from + 1)
 }
 
-/// Whether an entry of a clause is a membership test `T: Shape`, a `not` before it or none. The test is no boolean
-/// expression, R-084, so the template of `not` does not take it and the entry stays as written.
+/// Whether an entry of a clause is a membership test `T: Shape`, a `not` before it or none. The parser reads the test
+/// as an entry alone, not where the template of `not` would put it, so the entry stays as written.
 fn is_membership(tree: &SyntaxTree, entry: Piece) -> bool {
     let last = if entry.to == 0 { Some(entry.node) } else { tree.slot(entry.node, entry.to as usize - 1) };
     last.is_some_and(|node| tree.kind(node) == NodeKind::Named)

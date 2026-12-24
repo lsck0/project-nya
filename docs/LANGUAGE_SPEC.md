@@ -4165,31 +4165,35 @@ requires T: Ordered
       `certain` edit, R-141, the failure prints, so a `std` operator states its own fix: `Option.or` requires
       `meta.require(T != noreturn, ...)`, and `String`'s integer `(_[_])` is an overload whose entry is always false.
 - [ ] **R-084** A parameter states only its type, `T: type` or a binding `$T` inside a parameter's type, and `requires`
-      lists what must hold of the parameters, R-240: shapes, a type meeting several joined by `+`,
-      `T: Ordered + Hashable`, R-223, and predicates over values, `count > 0 and count <= capacity`, R-154, the entries
-      joined by `and`; an entry `T: S` is a membership test, the one entry form that is not a boolean expression, `S`
-      being any compile time expression naming a shape, a shape of another scope read through that scope's binding,
-      `requires M: types.Functor`, R-238. Every entry must hold, and a failed check names the entry. A binding `$T`
-      stands inside a parameter's type, or in the result type when no parameter binds it; then the expected type at the
-      call binds it, and a call with none is an error naming `T`. A `T: type` parameter is always a compile time
-      parameter: a call names an instance, and a compile time call memoizes per instance, R-289. A call binds its
-      parameters from the arguments that are not untyped literals, left to right, a postponed function literal once the
-      earlier arguments leave it one type, R-313, then from the expected type, then types its untyped literals against
-      the bound parameters, defaulting what stays unbound, R-261. A postponed literal whose parameter types still hold a
-      variable after the typed arguments and the expected type waits until the untyped literals bind or default it. A
-      body is checked once at its definition against what its shapes grant, a function over an instance of a generic
-      whose declaration carries `requires`, a `distinct` among them, assuming those entries, so `Total.combine` over
-      `Total := distinct(T: type) T requires T: Addable` adds without restating them, and a call is checked by
-      membership alone, an error naming the shape and the missing field or function. A body that walks a type's fields,
-      `unroll for field in meta.fields(T)`, is checked again for each instance, and its errors name the instance; such
-      an error stands at the code in the body that fails, naming the instance, and only a failed `requires` entry stands
-      at the call, R-143. Resolution in a body checked at its definition is final: in a body generic over
-      `T: Formattable`, `print(value)` resolves once to the generic `print`, never per instance to a concrete
-      `print(u8)` when `T` is `u8`. Only the copies of an `unroll for` body and the arms of a compile time branch over
-      `T` resolve per instance. A body whose parameters carry no shapes is checked per instance, `body_check(instance)`,
-      and once at the definition for what needs no `T`: names, arity, literal types. With shapes the definition check is
-      the whole check, but for those copies and arms, and instances only lay out. `type` grants copying, `size_of` and
-      passing on, for every type but a `@link_sized` one, which has no size, R-041.
+      lists what must hold of the parameters, R-240: shapes, a type meeting several joined by `+`, `T: Ordered +
+      Hashable`, R-223, and predicates over values, `count > 0 and count <= capacity`, R-154, the entries joined by
+      `and`. The clause is one boolean expression, and a membership test `T: S` is a boolean in it like any other, true
+      when `T` meets the shape, so `not`, `and`, `or` and parentheses combine it: `not T: Formattable`, and `(T: Numeric
+      or T == b8)`, two alternatives, the `or` in parentheses as R-240 has it. `S` is any compile time expression naming
+      a shape; it ends at an `and` or an `or`, so one that holds either stands in parentheses. A shape of another scope
+      is read through that scope's binding, `requires M: types.Functor`, R-238. Every entry must hold, and a failed
+      check names the entry. A binding `$T` stands inside a parameter's type, or in the result type when no parameter
+      binds it; then the expected type at the call binds it, and a call with none is an error naming `T`. A `T: type`
+      parameter is always a compile time parameter: a call names an instance, and a compile time call memoizes per
+      instance, R-289. A call binds its parameters from the arguments that are not untyped literals, left to right, a
+      postponed function literal once the earlier arguments leave it one type, R-313, then from the expected type, then
+      types its untyped literals against the bound parameters, defaulting what stays unbound, R-261. A postponed literal
+      whose parameter types still hold a variable after the typed arguments and the expected type waits until the
+      untyped literals bind or default it. A body is checked once at its definition against what its shapes grant, those
+      of the tests joined by `and` at the top of the clause, since one under `not` or `or` does not hold for every
+      instance and grants nothing. A function over an instance of a generic whose declaration carries `requires`, a
+      `distinct` among them, assumes those entries, so `Total.combine` over `Total := distinct(T: type) T requires T:
+      Addable` adds without restating them, and a call is checked by membership alone, an error naming the shape and the
+      missing field or function. A body that walks a type's fields, `unroll for field in meta.fields(T)`, is checked
+      again for each instance, and its errors name the instance; such an error stands at the code in the body that
+      fails, naming the instance, and only a failed `requires` entry stands at the call, R-143. Resolution in a body
+      checked at its definition is final: in a body generic over `T: Formattable`, `print(value)` resolves once to the
+      generic `print`, never per instance to a concrete `print(u8)` when `T` is `u8`. Only the copies of an `unroll for`
+      body and the arms of a compile time branch over `T` resolve per instance. A body whose parameters carry no shapes
+      is checked per instance, `body_check(instance)`, and once at the definition for what needs no `T`: names, arity,
+      literal types. With shapes the definition check is the whole check, but for those copies and arms, and instances
+      only lay out. `type` grants copying, `size_of` and passing on, for every type but a `@link_sized` one, which has
+      no size, R-041.
 - [ ] **R-085** A generic function is instantiated once per distinct layout, not per distinct type: instances whose
       compile time arguments differ only in phantom parameters, R-048, or in types of the same layout share one body,
       but only when they also agree in every attached function, operator and default the checked body resolved through

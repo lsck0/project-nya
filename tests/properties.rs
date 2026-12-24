@@ -2096,7 +2096,7 @@ fn expand_puts_a_form_of_a_requires_clause_in_parentheses() {
     }
 }
 
-/// A membership test is no boolean expression, R-084, so a `not` before one is no use of its template.
+/// The parser reads a membership test as an entry of a clause alone, so a `not` before one is no use of its template.
 #[test]
 fn expand_leaves_a_negated_membership_test_as_written() {
     for condition in ["not T: Formattable", "T != void and not T: Formattable"] {

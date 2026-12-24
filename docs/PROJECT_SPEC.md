@@ -8797,3 +8797,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   the same deferred statement, also when the program writes it; one that would leave the statement for a loop around it
   is an error, with a label too. This supersedes R-056's refusal of every `break` and `continue` there, which refused a
   `for` and a `while` as well, since both expand to a `loop` with a `break`.
+- 2026-12-24, a membership test in a `requires` clause, decided by the designer: `requires not T: Shape` is allowed,
+  since "requirements are arbitrary Boolean statements and not being of a type is a valid one". R-084 no longer calls
+  `T: Shape` the one entry form that is no boolean expression: it is a boolean like any other. It answers the question
+  the entry on a form in a `requires` clause left open. Two rules that follow are decided by the agent, under the
+  principles of R-084 and R-240. A body may use only what holds for every instance, so a test joined by `and` at the top
+  of the clause grants its shape and one under `not` or `or` grants nothing. The shape after `T:` ends at an `and` or an
+  `or`, so `(T: Numeric or T == b8)` is two alternatives and a shape expression that holds either word stands in
+  parentheses. R-240 stands: an `or` is written inside parentheses, so a failure names one entry. The parser does not
+  read a test inside parentheses yet, `docs/TODO.md`.
