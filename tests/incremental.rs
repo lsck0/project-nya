@@ -538,6 +538,69 @@ fn an_operator_of_a_file_a_body_does_not_reach_executes_no_body_check() {
     );
 }
 
+/// A body that names `lone.nl`, a file whose import of `extra.nl` comes and goes, and nothing `extra.nl` declares.
+const SUM_MAIN: &str = "scope main;
+
+const lone := scope \"lone\";
+
+const sum := fn(left: u32, right: u32) -> u32 {
+    return left + right * 2;
+};
+";
+/// A file of `std/` with a language item, a precedence group and an operator in it.
+const DECLARING_EXTRA: &str = "scope extra;
+
+const meta := scope \"std/meta\";
+
+const GROUPS := meta.precedence_groups(.{ .merge = .{ lower_than = .{ .add } } });
+
+@lang(.error)
+pub const Error := struct {};
+
+@precedence(.merge)
+pub const (_ <|> _) := fn(left: u32, right: u32) -> u32 {
+    return left;
+};
+";
+
+/// A file that joins the program with a language item, a group and an operator, leaves it and comes back checks no body
+/// and no signature that names none of them, though every answer over the whole program changes each time.
+#[test]
+fn a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operators() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let write = |path: &str, text: &str| {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    };
+    let with_extra = format!("{LONE}\nconst extra := scope \"std/extra\";\n");
+    write(CORE_PATH, include_str!("../std/core.nl"));
+    write("/toolchain/std/meta.nl", include_str!("../std/meta.nl"));
+    write(EXTRA_PATH, DECLARING_EXTRA);
+    write(LONE_PATH, &with_extra);
+    write(MAIN_PATH, SUM_MAIN);
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let executor = SimulatedExecutor::new(Seed(0));
+    let mut loaded = loader::load(&platform, &executor, layout, Path::new(MAIN_PATH));
+    let main_check = |loaded: &Loaded| {
+        let main = loaded.database.file(Path::new(MAIN_PATH)).expect("main.nl is loaded");
+        assert_eq!(loaded.file_check(main).0, [], "main.nl is clean");
+    };
+    loaded.database.precedence_hold();
+    main_check(&loaded);
+
+    for (text, holds_extra) in [(LONE, false), (&with_extra, true), (LONE, false), (&with_extra, true)] {
+        let queries = ["language_items", "precedence_table", "declaration_signature", "body_check"];
+        let counts = database_executions_of(&queries, || {
+            let edited = SourceText::read(text.as_bytes().to_vec());
+            loaded.database.apply_edit(&[PathBuf::from(LONE_PATH)], vec![edited]);
+            loaded.refresh(&platform, &executor);
+            loaded.database.precedence_hold();
+            main_check(&loaded);
+        });
+        assert_eq!(loaded.database.file(Path::new(EXTRA_PATH)).is_some(), holds_extra);
+        assert_eq!(queries.map(|query| counts[query]), [1, 1, 0, 0], "with extra.nl: {holds_extra}");
+    }
+}
+
 /// A form is found without asking what a syntax error may have lost, so an error in one signature expands no other
 /// declaration again.
 #[test]

@@ -139,6 +139,8 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | imports          | `import_graph(program)`              | edge list, cycles allowed, R-024, unused imports, R-124      | whole, cheap     |
 | file precedence  | `file_precedence(file)`              | the file's group literals and operators' `@precedence`, syntax only | per file  |
 | precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |
+| precedence of a copy | `precedence_part(program, operators)` | the part of that table that a copy's operators name, nothing where one is undeclared | per set of operators |
+| language items   | `language_items(program)`, `language_item(program, name)`, `is_language_item(declaration)` | the `@lang` marks of `std`, R-401, and one item and one declaration of them, which is all that a check asks | whole, then per name and per declaration |
 | fold             | `expression_fold(declaration)`       | folded chains, matched shapes, adjacency errors              | per declaration  |
 | signatures       | `declaration_signature(declaration)` | parameter and return `TypeId`s, defaults, `requires`, `limit`| per declaration  |
 | shapes           | `shape_requirement(declaration)`     | the first attached declaration without a value that makes a struct a shape, R-223, so a literal of it is an error | per declared type |
@@ -465,18 +467,18 @@ body's operators and conversions are looked up in `file_operators(file)` of `std
 operands' types, from names alone, so that a use reads the signatures of its own symbol's and owners' operators and
 needs no constant that another one names, and what is attached to a type in `file_attachments(file)` of the same scopes
 and, by name, in `outlined_attached` of `std/`, never in an index of the program. A body's chains fold by
-`precedence_table(program)`, which reads every file, so a program that stays open for edits holds what each file
-declares of precedence as one input of high durability: `precedence_hold` writes it between the load and the first
-check, and `apply_edit` writes it again only when an edited file's `file_precedence` differs from the held one. A load
-of a held program takes the files that left out of it and reads those it adds in its jobs, and the `precedence_hold`
-after it adds them. A body edit then visits the table's memo and no file's, and a memo of `std` that folds a chain
-verifies in O(1) after a project edit. Without the hold, as in a command that checks once, the table asks each file's
-query and holds the same. The scheduler asks the edited files' declaration queries and, through its reverse index of
-`callees` and resolutions, the dependants of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach
-every declaration and run off the edit path. The trace counter `schedule.asked` counts the declarations the scheduler
-asks, so a revision's work reads from it beside the query spans. Measured 2026-12-22 at 100k declarations: a body edit's
-own queries revalidate in 0.21 to 0.26 ms, a whole-program root in 243 to 287 ms (design repo:
-`notes/2026-12-22-spikes/salsa.md`).
+`precedence_part` of the operators they name, which asks `precedence_table(program)`, which reads every file, so a
+program that stays open for edits holds what each file declares of precedence as one input of high durability:
+`precedence_hold` writes it between the load and the first check, and `apply_edit` writes it again only when an edited
+file's `file_precedence` differs from the held one. A load of a held program takes the files that left out of it and
+reads those it adds in its jobs, and the `precedence_hold` after it adds them. A body edit then visits the table's memo
+and no file's, and a memo of `std` that folds a chain verifies in O(1) after a project edit. Without the hold, as in a
+command that checks once, the table asks each file's query and holds the same. The scheduler asks the edited files'
+declaration queries and, through its reverse index of `callees` and resolutions, the dependants of a changed summary;
+`call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off the edit path. The trace counter
+`schedule.asked` counts the declarations the scheduler asks, so a revision's work reads from it beside the query spans.
+Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a whole-program root
+in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
 
 A program pays for what it uses of `std/`, not for what `std/` holds. `file_outline` reads a file of `std/` in one pass
 over its bytes, a bit per byte and class in blocks of 64, into 40 bytes per declaration: its name, kind and place. A

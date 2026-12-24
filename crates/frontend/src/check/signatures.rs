@@ -599,7 +599,7 @@ impl SignatureReader<'_> {
             declared == Type::scalar(Scalar::U8).pointer_to(self.db, false)
                 || declared
                     .as_named(self.db)
-                    .is_some_and(|named| queries::language_items(self.db).string == Some(named))
+                    .is_some_and(|named| queries::language_item(self.db, "string") == Some(named))
         });
         match declared {
             Some(declared) if !fits => self.literal_refuse("a string literal", declared, span),
@@ -852,7 +852,7 @@ impl SignatureReader<'_> {
     /// R-257.
     fn is_undeclared_bang(&self, children: &[NodeIndex]) -> bool {
         let [_, operator, _] = *children else { return false };
-        self.view.token_text(operator) == "!" && !queries::precedence_table(self.db).declares("!", Fixity::Infix)
+        self.view.token_text(operator) == "!" && !precedence::is_declared(self.db, "!", Fixity::Infix)
     }
 
     /// `$T` or `$count` in a parameter's or the result's type, which declares a compile time parameter at its first
@@ -1116,7 +1116,7 @@ impl SignatureReader<'_> {
             return Type::ERROR;
         }
         let span = self.view.token_span(node);
-        if name == "?_" && queries::language_items(self.db).option.is_none() && !prelude_broken(self.db) {
+        if name == "?_" && queries::language_item(self.db, "option").is_none() && !prelude_broken(self.db) {
             let message = "`?T` is an `Option(T)`, and `std/core.nl` marks no `@lang(.option)`".to_owned();
             self.error(Code::LanguageItemInvalid, message, span, "an option");
             return Type::ERROR;
@@ -1525,7 +1525,7 @@ impl SignatureReader<'_> {
     /// `?*T`, R-254, and returns them, `void` or `noreturn`; an aggregate argument or result needs R-303's
     /// classification, P3's.
     fn c_import_types_check(&self, parameters: &[Type], result: Type) {
-        let items = queries::language_items(self.db);
+        let is_item = |named, name| queries::language_item(self.db, name) == Some(named);
         let crosses = |written: Type| {
             written.is_error()
                 || written.is_pointer(self.db)
@@ -1534,9 +1534,7 @@ impl SignatureReader<'_> {
         };
         let returns = |written: Type| {
             crosses(written)
-                || written
-                    .as_named(self.db)
-                    .is_some_and(|named| Some(named) == items.void || Some(named) == items.noreturn)
+                || written.as_named(self.db).is_some_and(|named| is_item(named, "void") || is_item(named, "noreturn"))
         };
         if !parameters.iter().all(|&parameter| crosses(parameter)) || !returns(result) {
             harness::not_supported("P3");
@@ -1545,7 +1543,7 @@ impl SignatureReader<'_> {
 
     /// `void`, the result of a function that names none, R-401.
     fn void_type(&mut self, at: NodeIndex) -> Type {
-        match queries::language_items(self.db).void {
+        match queries::language_item(self.db, "void") {
             Some(void) => Type::named(self.db, void),
             None if prelude_broken(self.db) => Type::ERROR,
             None => {
@@ -1866,7 +1864,7 @@ pub(super) fn signature_copy_read<'read>(
     }
     let scope = Scope::of(db, declaration);
     let has_chains = syntax.tree.kinds.contains(&NodeKind::Chain);
-    let folded = has_chains.then(|| precedence::chains_fold(syntax, &queries::precedence_table(db)));
+    let folded = has_chains.then(|| precedence::copy_chains_fold(db, syntax));
     let mut reader = SignatureReader::new(db, scope, view, &[], seen);
     reader.declaration = Some(declaration);
     reader.folded = folded.as_ref();
@@ -2500,7 +2498,7 @@ impl SignatureReader<'_> {
         kind: &SignatureKind,
     ) -> Option<&'static str> {
         let span = self.view.token_span(mark);
-        let first = queries::language_items(self.db).first(row.name);
+        let first = queries::language_item(self.db, row.name);
         if let Some(first) = first.filter(|&first| first != declaration) {
             let message = format!("a second declaration of the language item `{}`", row.name);
             let mut diagnostic =

@@ -96,7 +96,7 @@ impl BodyChecker<'_> {
     fn struct_literal(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         let stated = self.view.slot(node, 0).map(|type_node| self.type_read(type_node));
         let Some(written) = stated.or(expected) else { return self.literal_untyped(node) };
-        if queries::language_items(self.db).first("literal_struct").is_none() {
+        if queries::language_item(self.db, "literal_struct").is_none() {
             if !super::prelude_broken(self.db) {
                 let message = "a literal `.{ ... }` calls the literal hook of its type, and `std/core.nl` marks no \
                                `@lang(.literal_struct)`";
@@ -188,7 +188,8 @@ impl BodyChecker<'_> {
     /// both are names of fields, as in `.{ start, count }`.
     fn is_slice_list(&self, written: Type, fields: &[FieldSignature], items: &[Item]) -> bool {
         let Some((declaration, _)) = written.as_declared(self.db) else { return false };
-        if queries::language_items(self.db).slice != Some(declaration) || items.iter().any(|item| item.name.is_some()) {
+        if queries::language_item(self.db, "slice") != Some(declaration) || items.iter().any(|item| item.name.is_some())
+        {
             return false;
         }
         let is_field = |item: &Item| {
@@ -278,11 +279,11 @@ impl BodyChecker<'_> {
         if items.is_empty()
             && let Some((declaration, arguments)) = written.as_declared(self.db)
         {
-            let language_items = queries::language_items(self.db);
-            if [language_items.string, language_items.slice].contains(&Some(declaration)) {
+            let is_item = |name| queries::language_item(self.db, name) == Some(declaration);
+            if is_item("string") || is_item("slice") {
                 return self.default_value(node, written);
             }
-            if language_items.option == Some(declaration)
+            if is_item("option")
                 && let [payload] = arguments.to_vec(self.db)[..]
             {
                 return self.optional_default(node, written, payload);
@@ -378,7 +379,7 @@ impl BodyChecker<'_> {
     /// Where a `..` stands alone among the items of a literal that is no list; in a list it is the full range, R-278.
     fn pattern_rest(&self, items: &[Item], written: Type) -> Option<Span> {
         let declared = written.as_declared(self.db).map(|(declaration, _)| declaration);
-        let is_slice = declared.is_some() && declared == queries::language_items(self.db).slice;
+        let is_slice = declared.is_some() && declared == queries::language_item(self.db, "slice");
         if (is_slice || self.list_storage(written).is_some()) && items.iter().all(|item| item.name.is_none()) {
             return None;
         }
@@ -797,7 +798,7 @@ pub(super) fn default_check(
     let Some(expanded) = expand::expanded_build(db, declaration) else {
         return (body, DefaultCheck::Failed(None), Vec::new());
     };
-    let folded = precedence::chains_fold(&expanded.syntax, &queries::precedence_table(db));
+    let folded = precedence::copy_chains_fold(db, &expanded.syntax);
     let view = View::core(&expanded);
     let fields = view
         .declaration()

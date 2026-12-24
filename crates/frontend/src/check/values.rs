@@ -130,18 +130,18 @@ impl BodyChecker<'_> {
             self.body.diagnostics.push(error);
             return self.error_expression();
         }
-        let items = queries::language_items(self.db);
         let declared = written.as_declared(self.db).map(|(declaration, _)| declaration);
-        if declared.is_some() && declared == items.option {
+        let is_item = |name| declared.is_some() && declared == queries::language_item(self.db, name);
+        if is_item("option") {
             return self
                 .push(Expression::Variant { index: self.option_variant(written, false), payload: None }, written);
         }
-        if declared.is_some() && declared == items.string {
+        if is_item("string") {
             let end = self.body.text.len() as u32;
             return self.push(Expression::Text { start: end, end }, written);
         }
         // The empty slice starts at `meta.dangling`, R-277.
-        if declared.is_some() && declared == items.slice {
+        if is_item("slice") {
             return self.empty_slice(written);
         }
         if let Some(storage) = self.list_storage(written) {
@@ -203,9 +203,9 @@ impl BodyChecker<'_> {
 
     /// Whether a type declares a default, R-237, so that its zero bytes are not it.
     fn is_default_declared(&self, written: Type) -> bool {
-        let items = queries::language_items(self.db);
         let declared = written.as_declared(self.db).map(|(declaration, _)| declaration);
-        if declared.is_some() && (declared == items.option || declared == items.string || declared == items.slice) {
+        let is_item = |name| declared.is_some() && declared == queries::language_item(self.db, name);
+        if ["option", "string", "slice"].into_iter().any(is_item) {
             return true;
         }
         if let Some(storage) = self.list_storage(written) {
@@ -270,7 +270,7 @@ impl BodyChecker<'_> {
 
     /// `Slice` over a pointer to bytes, or `None` and an error at `node` where the prelude marks none.
     pub(super) fn byte_slice(&mut self, byte_pointer: Type, node: NodeIndex) -> Option<Type> {
-        let Some(slice) = queries::language_items(self.db).slice else {
+        let Some(slice) = queries::language_item(self.db, "slice") else {
             let message = "a view of bytes is a `Slice`, and `std/core.nl` marks no `@lang(.slice)`".to_owned();
             self.error(Code::LanguageItemInvalid, message, self.view.span(node), "a view");
             return None;

@@ -60,7 +60,7 @@ impl BodyChecker<'_> {
     /// `None` for any type but a `Branch`.
     fn branch_types(&self, result_type: Type) -> Option<BranchTypes> {
         let (declaration, arguments) = result_type.as_declared(self.db)?;
-        if queries::language_items(self.db).first("branch") != Some(declaration) {
+        if queries::language_item(self.db, "branch") != Some(declaration) {
             return None;
         }
         let [value, residual] = arguments.to_vec(self.db)[..] else { return None };

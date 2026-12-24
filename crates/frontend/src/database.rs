@@ -493,6 +493,8 @@ macro_rules! queries_asked {
 
 queries_asked! {
     language_items = language_items_or_phase() -> Arc<LanguageItems>;
+    language_item_of = language_item_or_phase(program: Program, name: &'static str) -> Option<Declaration>;
+    is_language_item = is_language_item_or_phase(declaration: Declaration) -> bool;
     declaration_signature = declaration_signature_or_phase(declaration: Declaration) -> Arc<Signature>;
     shape_requirement = shape_requirement_or_phase(shape: Declaration) -> Option<Declaration>;
     type_parameters = type_parameters_or_phase(declaration: Declaration) -> Arc<TypeParameters>;
@@ -548,6 +550,7 @@ queries_asked! {
     file_operators = file_operators_or_phase(file: SourceFile) -> Arc<Operators>;
     file_precedence = file_precedence_or_phase(file: SourceFile) -> Arc<FilePrecedence>;
     precedence_table = precedence_table_or_phase() -> Arc<PrecedenceTable>;
+    precedence_part = precedence_part_or_phase(_program: Program, operators: Vec<u64>) -> Option<Arc<PrecedenceTable>>;
     expression_fold = expression_fold_or_phase(declaration: Declaration) -> Arc<FoldedChains>;
     declaration_names = declaration_names_or_phase(declaration: Declaration) -> Arc<DeclarationNames>;
     evaluation = evaluation_or_phase(invocation: Invocation) -> Arc<Evaluation>;
@@ -981,6 +984,30 @@ fn language_items_or_phase(db: &dyn salsa::Database) -> Kept<Arc<LanguageItems>>
     answer_or_phase(|| Arc::new(check::language_items_build(db)))
 }
 
+/// The declaration of one language item, a query of its own per name, so a file of `std` that joins the program or
+/// leaves it, with items of its own, executes nothing past this for a query that asks an item it leaves as it was.
+#[salsa::tracked(returns(copy))]
+fn language_item_or_phase(
+    db: &dyn salsa::Database,
+    _program: Program,
+    name: &'static str,
+) -> Kept<Option<Declaration>> {
+    let _span = harness::probe!("language_item");
+    answer_or_phase(|| language_items(db).first(name))
+}
+
+/// `language_item_or_phase` as other code asks it.
+pub(crate) fn language_item(db: &dyn salsa::Database, name: &'static str) -> Option<Declaration> {
+    language_item_of(db, Program::get(db), name)
+}
+
+/// Whether a declaration is any language item, a query of its own as `language_item_or_phase` is.
+#[salsa::tracked(returns(copy))]
+fn is_language_item_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<bool> {
+    let _span = harness::probe!("is_language_item");
+    answer_or_phase(|| language_items(db).holds(declaration))
+}
+
 /// Reads the declaration's `signature_syntax`, the `scope_declarations` of the scopes its names reach, the language
 /// items and the signatures of the imports and constants it names, nothing positioned, R-381. A constant on a cycle
 /// has the error's signature, wherever the cycle was entered, and its `body_check` says so, R-198.
@@ -1238,7 +1265,20 @@ fn precedence_table_or_phase(db: &dyn salsa::Database) -> Kept<Arc<PrecedenceTab
     answer_or_phase(|| Arc::new(precedence::precedence_table_build(db)))
 }
 
-/// The declaration's operator chains folded by the table, R-269; none once its file no longer declares it.
+/// What the table says of a few operators, a query of its own per set of them, so an operator or a group that joins the
+/// program or leaves it executes nothing past this for the chains that name none of it.
+#[salsa::tracked(returns(clone))]
+fn precedence_part_or_phase(
+    db: &dyn salsa::Database,
+    _program: Program,
+    operators: Vec<u64>,
+) -> Kept<Option<Arc<PrecedenceTable>>> {
+    let _span = harness::probe!("precedence_part");
+    answer_or_phase(|| precedence_table(db).part(&operators).map(Arc::new))
+}
+
+/// The declaration's operator chains folded by the table, R-269; none once its file no longer declares it. It reads the
+/// whole table, since what reads this query is executed again only where the declaration's own fold changed.
 #[salsa::tracked(returns(clone))]
 fn expression_fold_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<FoldedChains>> {
     let _span = harness::probe!("expression_fold");
@@ -1961,8 +2001,8 @@ impl Database {
         ShippedLibraries::get(self).set_names(self).with_durability(Durability::HIGH).to(names);
     }
 
-    pub fn language_items(&self) -> Arc<LanguageItems> {
-        self.asked(|database| language_items(database))
+    pub fn language_item(&self, name: &'static str) -> Option<Declaration> {
+        self.asked(|database| language_item(database, name))
     }
 
     pub fn declaration_signature(&self, declaration: Declaration) -> Arc<Signature> {
@@ -3758,7 +3798,8 @@ mod tests {
         let visited = memos_visited(&files, &["/std/core.nl"], &edited, ask, ask);
         let count = |query: &str| visited.iter().filter(|key| key.starts_with(&format!("{query}_or_phase("))).count();
         assert_eq!(count("file_parse"), 0, "apply_edit parsed main.nl, and nothing reads a std tree: {visited:?}");
-        assert_eq!(count("language_items"), 1, "verified once, by itself: {visited:?}");
+        assert_eq!(count("language_item"), 1, "the one item it names, verified by itself: {visited:?}");
+        assert_eq!(count("language_items"), 0, "nor all of std's items: {visited:?}");
         assert_eq!(count("prelude"), 1, "verified once, by itself: {visited:?}");
         // A std signature or body verified by its inputs visits its syntax: main.nl's one signature is alone here.
         assert_eq!(count("signature_syntax"), 1, "no std signature's input is visited: {visited:?}");

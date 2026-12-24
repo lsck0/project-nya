@@ -14,7 +14,7 @@ use harness::intern::NameId;
 use super::memory::{Object, Pointer, Value};
 use super::{Cause, type_reaches};
 use crate::check::{Db, FieldSignature, Members, Type, TypeKey, VariantSignature, members_of};
-use crate::database::{Declaration, language_items, name_intern, name_text};
+use crate::database::{Declaration, language_item, name_intern, name_text};
 use crate::lang::{Lanes, Scalar};
 use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET, LayoutKind, type_layout};
 
@@ -74,7 +74,7 @@ fn parts_check(db: Db<'_>, written: Type, value: &Value) -> Result<Vec<FloatRun>
     let mut check = PartsCheck {
         db,
         value,
-        slice: language_items(db).slice,
+        slice: language_item(db, "slice"),
         visited: BTreeMap::new(),
         path_steps: Vec::new(),
         waiting: vec![WaitingPlace { written, object: 0, offset: 0, path_step: PATH_STEP_NONE }],

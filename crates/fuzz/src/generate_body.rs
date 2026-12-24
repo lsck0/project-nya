@@ -33,7 +33,7 @@ pub struct Rows {
 impl Rows {
     /// A body whose first locals are parameters of these types.
     pub fn new(database: &Database, parameters: &[Type]) -> Self {
-        let void = Type::named(database, database.language_items().void.expect("the prelude marks `void`"));
+        let void = Type::named(database, database.language_item("void").expect("the prelude marks `void`"));
         let mut rows = Self { body: CheckedBody::default(), void };
         for &parameter in parameters {
             rows.local(parameter, false);

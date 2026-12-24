@@ -155,7 +155,7 @@ impl<'checker> BodyChecker<'checker> {
             match self.view.kind(node) {
                 NodeKind::Boolean => return Some(Type::scalar(Scalar::B8)),
                 NodeKind::String => {
-                    let string = queries::language_items(self.db).string;
+                    let string = queries::language_item(self.db, "string");
                     return string.map(|string| Type::named(self.db, string));
                 }
                 NodeKind::Paren => return self.literal_default(self.view.slot(node, 0)?),
@@ -324,7 +324,7 @@ impl<'checker> BodyChecker<'checker> {
         if expected == Some(byte_pointer) {
             return self.push(expression, byte_pointer);
         }
-        let Some(string) = queries::language_items(self.db).string else {
+        let Some(string) = queries::language_item(self.db, "string") else {
             if prelude_broken(self.db) {
                 return self.error_expression();
             }
@@ -412,7 +412,7 @@ impl<'checker> BodyChecker<'checker> {
         if let Folded::Syntax(node) = at.get() {
             match self.view.kind(node) {
                 NodeKind::String => {
-                    let string = queries::language_items(self.db).string;
+                    let string = queries::language_item(self.db, "string");
                     return parameter == Type::scalar(Scalar::U8).pointer_to(self.db, false)
                         || string.is_some() && parameter.as_named(self.db) == string;
                 }
@@ -843,7 +843,7 @@ impl<'checker> BodyChecker<'checker> {
         if !is_equality && !matches!(symbol, "<" | "<=" | ">" | ">=") {
             return None;
         }
-        let string = queries::language_items(self.db).string;
+        let string = queries::language_item(self.db, "string");
         let same = self.operand_pairs(left, right).into_iter().filter(|(left, right)| left == right);
         same.filter_map(|(written, _)| written.as_named(self.db)).find_map(|declaration| {
             if string == Some(declaration) {

@@ -263,24 +263,21 @@ pub fn declaration_kind(db: Db<'_>, declaration: Declaration) -> Option<Declarat
 
 // ------------------------------------------------------------------------------------------------- language items
 
-/// The language items, R-401, each the first `std` declaration its `@lang` mark names; later rows land with their
-/// phases.
+/// The language items, R-401; later rows land with their phases.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct LanguageItems {
-    pub void: Option<Declaration>,
-    pub noreturn: Option<Declaration>,
-    pub string: Option<Declaration>,
-    /// `Option(T)`, which `?T` names, R-034.
-    pub option: Option<Declaration>,
-    /// `Slice(P)`, whose writing form passes as its reading one, R-283.
-    pub slice: Option<Declaration>,
     /// Every marked `std` declaration with its row's name, in file and source order.
     pub marked: Vec<(&'static str, Declaration)>,
 }
 
 impl LanguageItems {
-    fn first(&self, name: &str) -> Option<Declaration> {
+    /// The item of a row: the first `std` declaration its `@lang` mark names.
+    pub(crate) fn first(&self, name: &str) -> Option<Declaration> {
         self.marked.iter().find(|(row, _)| *row == name).map(|(_, declaration)| *declaration)
+    }
+
+    pub(crate) fn holds(&self, declaration: Declaration) -> bool {
+        self.marked.iter().any(|&(_, marked)| marked == declaration)
     }
 }
 
@@ -309,11 +306,6 @@ pub(crate) fn language_items_build(db: Db<'_>) -> LanguageItems {
             }
         }
     }
-    items.void = items.first("void");
-    items.noreturn = items.first("noreturn");
-    items.string = items.first("string");
-    items.option = items.first("option");
-    items.slice = items.first("slice");
     items
 }
 
@@ -1289,7 +1281,7 @@ fn body_copy_read<'read>(
     }
     let constants = BodyConstants::within(view, block, declaration, syntax, constants);
     // Its diagnostics are the copy's, which `Database::file_fold_diagnostics` gives, or a template's.
-    let folded = precedence::chains_fold(&expanded.syntax, &queries::precedence_table(db));
+    let folded = precedence::copy_chains_fold(db, &expanded.syntax);
     let scope = Scope::around(db, declaration);
     let mut checker = BodyChecker::new(db, instance, scope, view, &folded, function.result, seen);
     checker.constants = constants;
@@ -1351,7 +1343,7 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
             SignatureKind::Constant(declared) => declared,
             _ => Type::ERROR,
         });
-    let folded = precedence::chains_fold(&expanded.syntax, &queries::precedence_table(db));
+    let folded = precedence::copy_chains_fold(db, &expanded.syntax);
     let holder = Instance::of(db, declaration);
     let mut checker = BodyChecker::new(db, holder, Scope::of(db, declaration), view, &folded, Type::ERROR, seen);
     checker.in_constant = true;
@@ -1497,12 +1489,12 @@ impl BodyChecker<'_> {
 
     /// `void`, `None` when the prelude marks none.
     fn void(&self) -> Option<Type> {
-        queries::language_items(self.db).void.map(|void| Type::named(self.db, void))
+        queries::language_item(self.db, "void").map(|void| Type::named(self.db, void))
     }
 
     /// `noreturn`, `None` when the prelude marks none.
     fn noreturn(&self) -> Option<Type> {
-        queries::language_items(self.db).noreturn.map(|noreturn| Type::named(self.db, noreturn))
+        queries::language_item(self.db, "noreturn").map(|noreturn| Type::named(self.db, noreturn))
     }
 
     /// A type written in the body, its diagnostics the body's.
@@ -1680,7 +1672,7 @@ impl BodyChecker<'_> {
             harness::not_supported(phase);
         }
         let mut message = format!("expected `{}`, found `{}`", self.name(expected), self.name(found));
-        let string = queries::language_items(self.db).string;
+        let string = queries::language_item(self.db, "string");
         if expected == Type::scalar(Scalar::U8).pointer_to(self.db, false)
             && string.is_some()
             && found.as_named(self.db) == string

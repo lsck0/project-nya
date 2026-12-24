@@ -593,7 +593,7 @@ pub(super) fn adapter_body_build(db: Db<'_>, adapter: Instance) -> CheckedBody {
     let declaration_start = 0;
     let result = adapter_expression_push(&mut body, call, function.result, declaration_start);
 
-    let void = queries::language_items(db).void;
+    let void = queries::language_item(db, "void");
     let is_void = void.is_some() && function.result.as_named(db) == void;
     let returns_value = !is_void && !function.result.is_never(db);
     let statement = if returns_value { Statement::Return(Some(result)) } else { Statement::Expression(result) };

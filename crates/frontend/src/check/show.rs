@@ -194,7 +194,7 @@ impl ValueFormatter<'_> {
     /// A `String`'s text in quotes, `None` for any other type.
     fn string_format(&self, written: Type, address: ValueAddress) -> Option<String> {
         let (declaration, _) = written.as_declared(self.db)?;
-        if queries::language_items(self.db).string != Some(declaration) {
+        if queries::language_item(self.db, "string") != Some(declaration) {
             return None;
         }
         // `start` and `count`, R-104.

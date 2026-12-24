@@ -394,7 +394,7 @@ pub(super) fn entry_body(db: Db<'_>, instance: Instance) -> CheckedBody {
         return CheckedBody::refused(Vec::new());
     };
 
-    let folded = precedence::chains_fold(&expanded.syntax, &queries::precedence_table(db));
+    let folded = precedence::copy_chains_fold(db, &expanded.syntax);
     let boolean = Type::scalar(Scalar::B8);
     let mut checker = BodyChecker::new(db, instance, Scope::of(db, holder), view, &folded, boolean, Seen::NOTHING);
     checker.in_constant = true;

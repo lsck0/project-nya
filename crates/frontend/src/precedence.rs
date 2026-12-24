@@ -8,7 +8,10 @@
 //!    1. `TableBuilder::groups_join` collects the groups.
 //!    2. `TableBuilder::relations_join` orders each group beside each other one.
 //!    3. `TableBuilder::symbols_join` gives each operator symbol its one group.
-//! 3. `chains_fold` folds each chain of a declaration by that table: `items_read` reads its operands and operators,
+//! 3. `copy_chains_fold` finds the part of the table that a copy folds by: `operators_named` reads the operators its
+//!    chains name and `PrecedenceTable::part` takes their groups, so a copy is folded again only where one of them
+//!    changed.
+//! 4. `chains_fold` folds each chain of the copy by that part: `items_read` reads its operands and operators,
 //!    `ChainFolder::items_fold` builds the tree, and `ChainFolder::stop_report` words the one error of a chain that
 //!    does not fold.
 //!
@@ -813,8 +816,38 @@ impl PrecedenceTable {
         }
     }
 
+    /// The table with these operators alone, each as `symbol_key` writes it, their groups in the table's order. `None`
+    /// where nothing declares one: what its error says is read from the whole table. The part of one set of operators
+    /// is the same whatever else a program declares.
+    pub(crate) fn part(&self, operators: &[u64]) -> Option<Self> {
+        let groups: Vec<GroupId> =
+            operators.iter().map(|&operator| self.symbol_slot_find(operator)).collect::<Option<_>>()?;
+        let mut declared: Vec<usize> = groups.iter().filter_map(|group| group.index()).collect();
+        declared.sort_unstable();
+        declared.dedup();
+
+        let mut part = Self::default();
+        for &index in &declared {
+            let scope = text_push(&mut part.text, self.range_text(self.groups[index].scope));
+            let name = text_push(&mut part.text, self.range_text(self.groups[index].name));
+            part.groups.push(Group { name, scope });
+        }
+
+        let built_in = (0..GroupId::DECLARED_START as u32).map(GroupId);
+        let kept: Vec<GroupId> = built_in.chain(declared.iter().map(|&index| GroupId::declared(index))).collect();
+        part.order_width = kept.len();
+        part.orders = kept.iter().flat_map(|&left| kept.iter().map(move |&right| self.order(left, right))).collect();
+
+        part.symbols = symbols_empty(operators.len());
+        for (&operator, &group) in operators.iter().zip(&groups) {
+            let place = kept.iter().position(|&kept| kept == group).expect("the group of each operator is kept");
+            part.symbol_add(operator, GroupId(place as u32));
+        }
+        Some(part)
+    }
+
     /// Whether the language or a scope declares the symbol in this fixity.
-    pub(crate) fn declares(&self, symbol: &str, fixity: Fixity) -> bool {
+    fn declares(&self, symbol: &str, fixity: Fixity) -> bool {
         self.symbol_find(symbol.as_bytes(), 0..symbol.len(), fixity).is_some()
     }
 
@@ -851,22 +884,26 @@ impl PrecedenceTable {
 
     /// Fills the symbol slots; of two entries of one symbol and fixity the first stands.
     fn symbols_fill(&mut self, entries: &[SymbolEntry<'_>]) {
-        let empty = SymbolSlot { key: 0, group: GroupId::UNKNOWN };
-        let slot_count = (4 * entries.len()).next_power_of_two();
-        self.symbols = vec![empty; slot_count];
+        self.symbols = symbols_empty(entries.len());
         for entry in entries {
             let Some(key) = symbol_key(entry.symbol.as_bytes(), 0..entry.symbol.len(), entry.fixity) else {
                 let symbol = text_push(&mut self.text, entry.symbol);
                 self.symbols_long.push(LongSymbol { symbol, fixity: entry.fixity, group: entry.group });
                 continue;
             };
-            let mut index = symbol_slot(key, slot_count);
-            while self.symbols[index].key != 0 && self.symbols[index].key != key {
-                index = (index + 1) & (slot_count - 1);
-            }
-            if self.symbols[index].key == 0 {
-                self.symbols[index] = SymbolSlot { key, group: entry.group };
-            }
+            self.symbol_add(key, entry.group);
+        }
+    }
+
+    /// Fills the first free slot for a key that no slot holds yet.
+    fn symbol_add(&mut self, key: u64, group: GroupId) {
+        let slot_count = self.symbols.len();
+        let mut index = symbol_slot(key, slot_count);
+        while self.symbols[index].key != 0 && self.symbols[index].key != key {
+            index = (index + 1) & (slot_count - 1);
+        }
+        if self.symbols[index].key == 0 {
+            self.symbols[index] = SymbolSlot { key, group };
         }
     }
 
@@ -886,6 +923,11 @@ impl PrecedenceTable {
             _ => "an unknown group".to_owned(),
         }
     }
+}
+
+/// The empty slots of a table of `count` symbols.
+fn symbols_empty(count: usize) -> Vec<SymbolSlot> {
+    vec![SymbolSlot { key: 0, group: GroupId::UNKNOWN }; (4 * count).next_power_of_two()]
 }
 
 /// The first of `count` slots, a power of two, to look for a key at: the high bits of the product, which every bit of
@@ -1728,6 +1770,35 @@ fn entries_to_fold<'syntax>(view: CopyView<'syntax>, condition: NodeIndex) -> im
     entries.filter(move |entry| entry.len() > 1 && !entry.iter().any(|&child| is_word(child, "is")))
 }
 
+/// Folds the chains of a copy by the part of the program's table that its operators name, or by the whole table where
+/// nothing declares one of them.
+pub(crate) fn copy_chains_fold(db: Db<'_>, syntax: &DeclarationSyntax) -> FoldedChains {
+    if !syntax.tree.kinds.contains(&NodeKind::Chain) {
+        return FoldedChains::default();
+    }
+    let part = operators_named(syntax).and_then(|operators| queries::precedence_part(db, Program::get(db), operators));
+    let table = part.unwrap_or_else(|| queries::precedence_table(db));
+    chains_fold(syntax, &table)
+}
+
+/// The operators of a copy, each once as `symbol_key` writes it, sorted; `None` where one is too long for a key.
+fn operators_named(syntax: &DeclarationSyntax) -> Option<Vec<u64>> {
+    let view = CopyView::new(syntax);
+    let nodes = (0..syntax.tree.kinds.len() as u32).map(NodeIndex);
+    let operators = nodes.filter_map(|node| operator_read(view, node));
+    let keys = operators.map(|(range, fixity)| symbol_key(view.source, range, fixity));
+    let mut keys = keys.collect::<Option<Vec<u64>>>()?;
+    keys.sort_unstable();
+    keys.dedup();
+    Some(keys)
+}
+
+/// Whether the program declares a symbol of at most `SYMBOL_KEY_BYTES` bytes in this fixity.
+pub(crate) fn is_declared(db: Db<'_>, symbol: &str, fixity: Fixity) -> bool {
+    let operator = symbol_key(symbol.as_bytes(), 0..symbol.len(), fixity).expect("the symbol fits a key");
+    queries::precedence_part(db, Program::get(db), vec![operator]).is_some()
+}
+
 /// `expression_fold`'s body: every chain of the copy folded by the table, nested chains each on its own, and of a
 /// `requires` clause each entry.
 ///
@@ -1794,22 +1865,23 @@ fn items_read<'syntax>(
 }
 
 fn chain_item_read(view: CopyView<'_>, table: &PrecedenceTable, node: NodeIndex) -> ChainItem {
+    let Some((range, fixity)) = operator_read(view, node) else {
+        return ChainItem { node, group: GroupId::TIGHTEST, fixity: Fixity::Nullary };
+    };
+    ChainItem { node, group: table.symbol_group(view.source, range, fixity), fixity }
+}
+
+/// Where an operator's symbol stands in the copy, and its fixity; `None` for an operand, a nullary operator among them.
+fn operator_read(view: CopyView<'_>, node: NodeIndex) -> Option<(Range<usize>, Fixity)> {
     let tree = view.tree;
-    let operand = ChainItem { node, group: GroupId::TIGHTEST, fixity: Fixity::Nullary };
     if tree.kind(node) != NodeKind::Operator {
-        return operand;
+        return None;
     }
     let fixity = Fixity::from_word(tree.data(node)[0]);
     let token = tree.main_token(node).0 as usize;
     // `Eof` ends the tokens, so an operator's token has one after it.
-    let Some(&[start, end]) = tree.tokens.starts.get(token..).and_then(|starts| starts.first_chunk::<2>()) else {
-        return operand;
-    };
-    if fixity == Fixity::Nullary {
-        return operand;
-    }
-    let group = table.symbol_group(view.source, start as usize..end as usize, fixity);
-    ChainItem { node, group, fixity }
+    let &[start, end] = tree.tokens.starts.get(token..)?.first_chunk::<2>()?;
+    (fixity != Fixity::Nullary).then_some((start as usize..end as usize, fixity))
 }
 
 impl<'fold> ChainFolder<'fold> {

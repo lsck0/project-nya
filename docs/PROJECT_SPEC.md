@@ -9305,3 +9305,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   backend inlines it as any direct call. Rejected: the environment as an ordinary first parameter for direct calls (a
   second function for each literal that is also a value of the run), and a pointer to every captured local (a capture
   without `mut` is the value at the literal, R-053).
+- 2026-12-24, a check asks of the program's tables what it names alone, decided by the agent under the principles of
+  R-003 and R-381. `language_items` and `precedence_table` answer for the whole program, and a memo that asked one was
+  executed again whenever any of it changed, also when the program came back to the answer that the memo had seen, since
+  salsa compares revisions there and not values. A small program checked between two that hold all of `std` made the
+  second execute 14,186 queries instead of 5,987. `language_item(program, name)`, `is_language_item(declaration)` and
+  `precedence_part(program, operators)` now stand between: a file that joins or leaves executes these again and what
+  reads one whose answer changed. The part numbers its groups in the table's order and holds no other group, so it is
+  equal wherever the operators are declared alike. Operators that nothing declares are folded by the whole table, whose
+  symbols the error reads. `expression_fold` still reads the whole table, since its own answer is compared before what
+  reads it is executed. Rejected: such a fold for each checked body, which keeps the expanded copy twice or expands it
+  twice.

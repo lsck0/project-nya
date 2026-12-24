@@ -492,7 +492,7 @@ impl Type {
     /// The `T` of a `?T`, the `option` item over it, R-120; `None` for any other type.
     pub fn optional_payload(self, db: Db<'_>) -> Option<Type> {
         let TypeKey::Instance { declaration, arguments } = self.key(db) else { return None };
-        if queries::language_items(db).option != Some(*declaration) {
+        if queries::language_item(db, "option") != Some(*declaration) {
             return None;
         }
         match arguments.to_vec(db).as_slice() {
@@ -547,7 +547,9 @@ impl Type {
     pub fn narrowed(self, db: Db<'_>) -> Option<Type> {
         match *self.key(db) {
             TypeKey::Pointer { pointee, mutable: true } => Some(pointee.pointer_to(db, false)),
-            TypeKey::Instance { declaration, arguments } if queries::language_items(db).slice == Some(declaration) => {
+            TypeKey::Instance { declaration, arguments }
+                if queries::language_item(db, "slice") == Some(declaration) =>
+            {
                 let pointer = arguments.types(db).next()?;
                 Some(Self::declared(db, declaration, &[pointer.narrowed(db)?]))
             }
@@ -695,9 +697,8 @@ pub fn type_name(db: Db<'_>, written: Type) -> String {
 /// have two symbols.
 pub fn type_symbol(db: Db<'_>, written: Type) -> String {
     let declared = |declaration: Declaration| {
-        let items = queries::language_items(db);
         let name = declaration_name(db, declaration);
-        match [items.void, items.noreturn].contains(&Some(declaration)) {
+        match ["void", "noreturn"].iter().any(|item| queries::language_item(db, item) == Some(declaration)) {
             true => name.to_owned(),
             false => path_named(db, declaration, name),
         }

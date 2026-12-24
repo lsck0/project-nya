@@ -86,7 +86,7 @@ impl BodyChecker<'_> {
 
     /// `Option(wanted)`, the type of what `meta.tag_find` gives, or the error of a `std/core.nl` without `Option`.
     fn tag_option_type(&mut self, wanted: Type, tag: NodeIndex) -> Option<Type> {
-        let Some(option) = queries::language_items(self.db).option else {
+        let Some(option) = queries::language_item(self.db, "option") else {
             let message = "a tag that may be missing is an `Option`, and `std/core.nl` marks no `@lang(.option)`";
             self.error(Code::LanguageItemInvalid, message.to_owned(), self.view.span(tag), "a tag");
             return None;

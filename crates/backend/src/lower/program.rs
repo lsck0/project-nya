@@ -24,7 +24,7 @@ fn is_entry(database: &Database, declaration: Declaration) -> bool {
             let result = function.result.as_named(database);
             function.implementation == Implementation::Body
                 && function.parameters.is_empty()
-                && result.is_some_and(|result| Some(result) == database.language_items().void)
+                && result.is_some_and(|result| Some(result) == database.language_item("void"))
         })
 }
 

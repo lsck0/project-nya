@@ -451,7 +451,7 @@ impl BodyChecker<'_> {
     /// Asks whether a value of the function's return type is a failure, through the function of the `fallible` item.
     fn failure_check(&mut self, condition: NodeIndex) {
         let span = self.view.span(condition);
-        let Some(item) = queries::language_items(self.db).first("fallible") else {
+        let Some(item) = queries::language_item(self.db, "fallible") else {
             if !prelude_broken(self.db) {
                 let message = "`defer` asks a returned value whether it failed, and `std/core.nl` marks no \
                                `@lang(.fallible)`";

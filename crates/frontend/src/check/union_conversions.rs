@@ -191,7 +191,7 @@ impl<'checker> BodyChecker<'checker> {
 
     fn is_option(&self, candidate: Type) -> bool {
         let Some((declaration, _)) = candidate.as_declared(self.db) else { return false };
-        queries::language_items(self.db).option == Some(declaration)
+        queries::language_item(self.db, "option") == Some(declaration)
     }
 
     /// The plan for a value where `wanted` stands. A value nothing in `wanted` takes is built as `wanted`, which
@@ -239,7 +239,7 @@ impl<'checker> BodyChecker<'checker> {
             UntypedValue::Number(_) => is_number(candidate),
             UntypedValue::Text => {
                 let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
-                let string = queries::language_items(self.db).string;
+                let string = queries::language_item(self.db, "string");
                 candidate == byte_pointer || string.is_some() && candidate.as_named(self.db) == string
             }
             UntypedValue::StructLiteral(_) => {
@@ -292,7 +292,7 @@ impl<'checker> BodyChecker<'checker> {
             return count.as_value(self.db) == Some(value_count as u64);
         }
         let Some((declaration, _)) = candidate.as_declared(self.db) else { return false };
-        queries::language_items(self.db).slice == Some(declaration)
+        queries::language_item(self.db, "slice") == Some(declaration)
     }
 
     /// Puts the plan's variants around a value built as its type.
@@ -436,7 +436,7 @@ pub(super) fn is_error_of_result(db: Db<'_>, holder: Type, variant: &VariantSign
 }
 
 fn is_result(db: Db<'_>, declaration: Declaration) -> bool {
-    queries::language_items(db).first("result") == Some(declaration)
+    queries::language_item(db, "result") == Some(declaration)
 }
 
 // ------------------------------------------------------------------------------------- values that have a type

@@ -183,7 +183,7 @@ pub(super) fn variant_index(db: Db<'_>, union: Type, variants: &[VariantSignatur
 /// Whether the language knows the type by its mark, as it does `String` and `Slice(P)`: no pattern names its fields.
 fn is_language_item(db: Db<'_>, written: Type) -> bool {
     let Some((declaration, _)) = written.as_declared(db) else { return false };
-    queries::language_items(db).marked.iter().any(|&(_, marked)| marked == declaration)
+    queries::is_language_item(db, declaration)
 }
 
 impl BodyChecker<'_> {

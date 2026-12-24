@@ -177,7 +177,7 @@ impl<'database> Membership<'database> {
             }
             SignatureKind::Boolean(_) => wanted == Type::scalar(lang::Scalar::B8),
             SignatureKind::Text { declared, .. } => {
-                let string = || queries::language_items(self.db).string.map(|string| Type::named(self.db, string));
+                let string = || queries::language_item(self.db, "string").map(|string| Type::named(self.db, string));
                 declared.or_else(string) == Some(wanted)
             }
             SignatureKind::Constant(own) => *own == wanted,

@@ -278,13 +278,6 @@ waits for that.
 - The end of a crash's echo in the language server: `Shared::read` gives up after `READS_MAX` echoes, and no test holds
   that since a form of a later phase gives none. A fault at the probe of a query crashes each input of it on its own,
   so a test needs one input that two steps of a check at different places ask.
-- The precedence table on the edit path, R-003, R-381: a file that adds, removes or changes an operator or a group
-  checks every body of the program again, since `body_check` folds its chains by the whole `precedence_table`. The
-  remedy is a query between the table and the body, as `expression_fold` stands between the table and a declaration's
-  written chains: it folds the chains of the declaration's core forms, and a body is checked again only where its own
-  fold changed. A test beside `an_operator_of_a_file_a_body_does_not_reach_executes_no_body_check` in
-  `tests/incremental.rs` adds a free operator with a group to a file no body reaches and expects no `body_check`. The
-  query must not expand a body twice, so the `check` and `expand` counts are measured with it.
 - The trap report, R-121, on the targets this machine does not run: `aarch64` and `riscv64` Linux, Android and Windows.
   Not run: no program of theirs has trapped. A test reads the records in the objects of `aarch64` Linux and of both
   Windows rows; `ld.lld` put Windows' `.nyatr$a`, `.nyatr$m` and `.nyatr$z` in order in a link made by hand, with a stub
