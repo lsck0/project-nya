@@ -82,8 +82,8 @@ impl SourceText {
 
 /// A source file, the input whose id is the table's `FileId`, keyed by its path, COMPILER_SPEC, Interned ids. salsa
 /// 0.29's input takes no `id =`, so it holds salsa's 8-byte id, its generation always 0, since inputs are never
-/// deleted. The path is of `HIGH` durability whatever the text's, since it is never written again and `std`'s queries
-/// read every path of the program to find `std`'s files.
+/// deleted. The path is of `NEVER_CHANGE` durability whatever the text's, since it is never written again and `std`'s
+/// queries read every path of the program to find `std`'s files.
 #[salsa::input(debug)]
 pub struct SourceFile {
     #[returns(ref)]
@@ -141,8 +141,9 @@ const _: () = assert!(size_of::<EmbeddedFile>() == 8);
 const _: () = assert!(size_of::<ScopeTarget>() == 12);
 
 /// The program's file set and the directories its imports read, each sorted by path, the one input whole-program
-/// queries read, and the layout its imports resolve under, set once. All of it is of `HIGH` durability: every lookup in
-/// the prelude reads it, and an edit of a file's text never writes it.
+/// queries read, and the layout its imports resolve under, set once and so of `NEVER_CHANGE` durability. The rest but
+/// the embedded files is of `HIGH` durability: every lookup in the prelude reads it, and an edit of a file's text never
+/// writes it.
 #[salsa::input(singleton, debug)]
 pub struct Program {
     #[returns(ref)]
@@ -295,7 +296,9 @@ const _: () = assert!(size_of::<TemplateCopyId>() == 4);
 const _: () = assert!(size_of::<Instance>() == 4);
 
 /// The names every declaration's key holds, interned once per database, COMPILER_SPEC, Interned ids and arenas; set
-/// once by `Database::new` and never written again, so no query reading it ever re-executes for it.
+/// once by `Database::new` and never written again, so no query reading it ever re-executes for it. It is of
+/// `NEVER_CHANGE` durability, whose reads salsa does not record: a query reads its names and types more often than
+/// anything else.
 #[salsa::input(singleton)]
 struct Names {
     #[returns(ref)]
@@ -1880,11 +1883,16 @@ impl Database {
             Self { storage, cache_hits: Arc::default(), files_left: Arc::default(), outlined: Arc::default() };
         let _program = Program::builder(Vec::new(), Vec::new(), Vec::new(), layout, Vec::new())
             .durability(Durability::HIGH)
+            .layout_durability(Durability::NEVER_CHANGE)
             .new(&database);
-        let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
-        let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
-        let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
-        let _noted = NameLedger::builder(Arc::default(), 0).durability(Durability::HIGH).new(&database);
+        let _names = Names::builder(Arc::default()).durability(Durability::NEVER_CHANGE).new(&database);
+        let _types =
+            Types::builder(Arc::new(check::type_pool_new())).durability(Durability::NEVER_CHANGE).new(&database);
+        let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::NEVER_CHANGE).new(&database);
+        let _noted = NameLedger::builder(Arc::default(), 0)
+            .durability(Durability::HIGH)
+            .noted_durability(Durability::NEVER_CHANGE)
+            .new(&database);
         let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
         let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
         let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
@@ -2795,8 +2803,12 @@ impl Database {
         let directories: BTreeMap<&PathBuf, SourceDirectory> = listed
             .keys()
             .map(|path| {
-                let added =
-                    || SourceDirectory::builder(path.clone(), Vec::new()).durability(Durability::HIGH).new(self);
+                let added = || {
+                    SourceDirectory::builder(path.clone(), Vec::new())
+                        .durability(Durability::HIGH)
+                        .path_durability(Durability::NEVER_CHANGE)
+                        .new(self)
+                };
                 (path, known.get(path).copied().unwrap_or_else(added))
             })
             .collect();
@@ -2827,7 +2839,9 @@ impl Database {
                 Some(file) => {
                     file.set_content(self).to(content);
                 }
-                None => added.push(EmbeddedFile::new(self, key, content)),
+                None => {
+                    added.push(EmbeddedFile::builder(key, content).key_durability(Durability::NEVER_CHANGE).new(self))
+                }
             }
         }
         if added.is_empty() {
@@ -2957,8 +2971,8 @@ impl Database {
     /// The one write path, for the driver, the language server and hot reload alike: sets each path's text, adding
     /// the paths the program does not hold, the last text winning for a path given twice. A text equal to the held
     /// one writes nothing. A text's durability is high for the toolchain's `std/`, medium for `vendor/` and low for
-    /// the project, every path's and the file set's high, so a query over `std` alone verifies in O(1) after a
-    /// project edit.
+    /// the project, the file set's high, and a path is never written again, so a query over `std` alone verifies in O(1)
+    /// after a project edit.
     pub fn apply_edit(&mut self, paths: &[PathBuf], texts: Vec<SourceText>) -> Edit {
         let _span = harness::probe!("apply_edit", paths.len() as u64);
         assert_eq!(paths.len(), texts.len(), "apply_edit takes one text per path");
@@ -2990,7 +3004,7 @@ impl Database {
                     return file;
                 }
                 SourceFile::builder(path.clone(), text)
-                    .path_durability(Durability::HIGH)
+                    .path_durability(Durability::NEVER_CHANGE)
                     .text_durability(durability)
                     .new(self)
             })

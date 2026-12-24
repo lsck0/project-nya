@@ -416,10 +416,11 @@ for the compiler's own builds is untested.
 
 Salsa inputs are `SourceFile { path, text }`, `EmbeddedFile { key, content }` for R-105, the calling directory and the
 path as written with the bytes or why there are none, `BuildOptions` and the `Program` file set. A text's durability is
-high for `std`, medium for `vendor/` and low for project files, and high for every path and for the file set, which an
-edit of a text never writes and a lookup in `std` reads, so a query whose texts are all `std`'s is verified in O(1)
-after a project edit; a query over the whole program still visits each `std` memo once. rust-analyzer paid 300 ms per
-edit before it had durability.
+high for `std`, medium for `vendor/` and low for project files, and high for the file set, which an edit of a text
+never writes and a lookup in `std` reads, so a query whose texts are all `std`'s is verified in O(1) after a project
+edit. What is never written again, every path, the layout, the name interner and the type pool, is of `NEVER_CHANGE`
+durability, whose reads salsa does not record. A query over the whole program still visits each `std` memo once.
+rust-analyzer paid 300 ms per edit before it had durability.
 
 There are no textual includes: each file, `.ni` included, parses once. Signatures are explicit and inference stays
 inside a body, so a body checks on its own once the signatures it calls are known, and recursion needs no fixed point.

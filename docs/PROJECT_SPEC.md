@@ -9189,3 +9189,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   does not read is `N0002`, and one that takes a body's text past the 4 GiB its offsets reach is `N0025`, each at the
   path. Rejected: a check of the path's text alone, which a link passes, and a read from inside the checker, a query
   with an effect.
+- 2026-12-24, the durability of inputs that are never written again, decided by the agent under the principles of
+  COMPILER_SPEC, Incremental model and queries. The name interner, the type pool, the counters of `TreeLedger` and
+  `NameLedger`, the program's layout, the path of a file and of a directory and the key of an embedded file are set
+  once, so they are of salsa's `NEVER_CHANGE` durability instead of `HIGH`: salsa then records no edge for a read of
+  them, and setting one again would panic. Of the 197,064 reads the queries of the `constants` row recorded, 128,039
+  were such ones. Rejected: reading the pool outside salsa, which would need a second way to reach the database's state.
