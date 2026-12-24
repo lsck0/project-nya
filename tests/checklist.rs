@@ -445,8 +445,10 @@ const ROWS_PER_BYTE: &[&str] = &["outline", "query"];
 fn bench_check_fails_a_planted_regression_of_a_row_per_byte() {
     let platform = Platform::real();
     let measured = cargo_run(&platform, &["xtask", "bench"]);
-    assert_eq!(measured.code, Some(0), "cargo xtask bench: {}", String::from_utf8_lossy(&measured.stderr));
+    let stderr = String::from_utf8_lossy(&measured.stderr);
+    let code = measured.code;
     let measured = String::from_utf8_lossy(&measured.stdout).into_owned();
+    assert_eq!(code, Some(0), "cargo xtask bench: {measured}{stderr}");
     let rate_measured = |name: &str| {
         let line = measured.lines().find_map(|line| line.strip_prefix(&format!("bench {name} instructions ")));
         let count = line.and_then(|line| line.split_whitespace().next()).expect("cargo xtask bench reports the row");
