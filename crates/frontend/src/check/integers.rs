@@ -832,6 +832,12 @@ impl<'checker> BodyChecker<'checker> {
             Operand::Node(node) if self.view.kind(node) == NodeKind::Literal && self.takes_its_type(node) => {
                 self.expression_check(node, lanes_type)
             }
+            // `.none` beside a `?*T` takes its type, over which no operator is declared, R-110: the choice says so.
+            Operand::Node(node)
+                if self.takes_its_type(node) && other.is_some_and(|other| other.is_optional_pointer(self.db)) =>
+            {
+                self.expression_check(node, other)
+            }
             // `.less` beside a value takes that value's type, whose `==` the shapes of P6 induce, R-237. What it holds
             // is checked alone.
             Operand::Node(node) if self.takes_its_type(node) => {

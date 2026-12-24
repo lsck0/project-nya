@@ -337,3 +337,11 @@ fn an_optional_pointer_is_one_pointer_and_every_other_optional_has_a_tag() {
     };
     assert_eq!([size("A"), size("B"), size("C"), size("D"), size("List")], [8, 8, 16, 16, 16]);
 }
+
+#[test]
+fn an_optional_pointer_beside_none_has_no_operator_on_either_side() {
+    let same = "takes `Option(*u32)` and `Option(*u32)`";
+    refuses("const f := fn(p: ?*u32) -> b8 { return p == .none; };", "N0015", same);
+    refuses("const f := fn(p: ?*u32) -> b8 { return .none != p; };", "N0015", same);
+    refuses("const f := fn(p: ?*u32) -> b8 { return p == (.none); };", "N0015", same);
+}
