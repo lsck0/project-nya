@@ -222,6 +222,9 @@ nothing the grammar already colours.
 - The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
   the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
   can read `std/` as documents once a session need not load `std/` anew.
+- The end of a crash's echo in the language server: `Shared::read` gives up after `READS_MAX` echoes, and no test holds
+  that since a form of a later phase gives none. A fault at the probe of a query crashes each input of it on its own,
+  so a test needs one input that two steps of a check at different places ask.
 - The precedence table on the edit path, R-003, R-381: a file that adds, removes or changes an operator or a group
   checks every body of the program again, since `body_check` folds its chains by the whole `precedence_table`. The
   remedy is a query between the table and the body, as `expression_fold` stands between the table and a declaration's
