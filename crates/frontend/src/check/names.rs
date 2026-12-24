@@ -197,6 +197,14 @@ impl Found {
         }
     }
 
+    /// Every declaration this is, the overloads of a function each; none for what is no declaration.
+    pub(super) fn declarations(&self) -> Vec<Declaration> {
+        match self {
+            Self::Declarations(named) => named.entries().map(|entry| entry.declaration).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether a syntax error stands in the declaration this means, so it may not be what the text says.
     pub(super) fn is_faulty(&self) -> bool {
         matches!(self, Self::Declarations(named) if named.first_entry().faulty)

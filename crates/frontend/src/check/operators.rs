@@ -306,6 +306,16 @@ pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], owner: Owner, name: 
     found
 }
 
+/// The functions that the files read whole attach to any type under `name`.
+pub(super) fn attached_named(db: Db<'_>, name: &str) -> Vec<Declaration> {
+    let mut named = Vec::new();
+    for &file in Program::get(db).files(db).iter().filter(|&&file| !queries::is_outlined(db, file)) {
+        let attachments = queries::file_attachments(db, file);
+        named.extend(attachments.find(name).map(|(_, attached)| attached.declaration));
+    }
+    named
+}
+
 /// Whether the file declaring a type attaches a literal hook to it, `T.(.{ _ })`, R-280.
 pub(super) fn has_literal_hook(db: Db<'_>, declared: Declaration) -> bool {
     const LITERAL_HOOK: &str = ".{_}";

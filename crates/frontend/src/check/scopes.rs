@@ -13,6 +13,7 @@ use super::names::{
     Named, Scope, first_names, import_split, member_name, member_owner, path_names, path_walk, scope_bound,
     target_walk, type_members,
 };
+use super::operators::attached_named;
 use super::{
     Db, FunctionSignature, INSTANCE_DEPTH_MAX, Implementation, Members, NEEDS_MAX, SignatureKind, Type, TypeKey, View,
     binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, layout, members_of, prelude,
@@ -487,24 +488,57 @@ fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let mut named: Vec<Use> = Vec::new();
     let mut open: Vec<NodeIndex> = [view.slot(node, 2), view.slot(node, 1)].into_iter().flatten().collect();
     while let Some(node) = open.pop() {
-        let Some(path) = path_names(&view, node) else {
-            let parts = match view.kind(node) {
-                NodeKind::Literal => literal_parts(&view, node),
-                _ => view.children(node),
-            };
-            open.extend(parts.into_iter().rev());
-            continue;
-        };
-        let texts: Vec<&str> = path.iter().map(|(text, _)| *text).collect();
-        for (step, (_, span)) in path_walk(db, scope, &texts).steps.into_iter().zip(path) {
+        for (found, span) in declarations_found(db, &view, scope, node) {
             // No declaration of `std` needs one of the program.
-            let Some(step) = step.filter(|step| !queries::is_outlined(db, step.file(db))) else { continue };
-            if named.iter().all(|&(known, _)| known != step) {
-                named.push((step, Span { file: declaration_file_id(declaration), ..span }));
+            if !queries::is_outlined(db, found.file(db)) && named.iter().all(|&(known, _)| known != found) {
+                named.push((found, Span { file: declaration_file_id(declaration), ..span }));
             }
         }
+        let parts = match view.kind(node) {
+            NodeKind::Literal => literal_parts(&view, node),
+            // A parameter without a name stands as its type alone.
+            NodeKind::Parameter => {
+                let written = view.slot(node, 1).or_else(|| view.slot(node, 0));
+                [written, view.slot(node, 2)].into_iter().flatten().collect()
+            }
+            NodeKind::Member if path_names(&view, node).is_some() => continue,
+            _ => view.children(node),
+        };
+        open.extend(parts.into_iter().rev());
     }
     named
+}
+
+/// The declarations that a name or `object.name` may find, each with its place: what each name of a path declares,
+/// every overload of its last, and where the last is looked up in the type of a value, every function attached under
+/// it.
+fn declarations_found(db: Db<'_>, view: &View<'_>, scope: Scope, node: NodeIndex) -> Vec<Use> {
+    if !matches!(view.kind(node), NodeKind::Identifier | NodeKind::Member) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    if let Some(path) = path_names(view, node) {
+        let texts: Vec<&str> = path.iter().map(|(text, _)| *text).collect();
+        let walk = path_walk(db, scope, &texts);
+        for (step, (_, span)) in walk.steps.iter().zip(&path) {
+            found.extend(step.map(|step| (step, *span)));
+        }
+        let last = path.len() - 1;
+        if let Some(declared) = walk.steps.get(last).copied().flatten() {
+            // An alias is followed by its own names.
+            if walk.found.declaration() == Some(declared) {
+                let (_, span) = path[last];
+                found.extend(walk.found.declarations().into_iter().map(|overload| (overload, span)));
+            }
+            return found;
+        }
+    }
+    if view.kind(node) == NodeKind::Member {
+        let name = view.tree.last_token(node);
+        let text = std::str::from_utf8(view.tree.tokens.text(name, view.source)).unwrap_or_default();
+        found.extend(attached_named(db, text).into_iter().map(|attached| (attached, view.place(name))));
+    }
+    found
 }
 
 /// The paths of a constant's value that its signature reads, in source order. Without a declared type its type is its
@@ -700,28 +734,34 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 
 /// The error of a cycle that the reading of a signature met and `needs_too_long` did not foresee, since it leads
 /// through a type: a count of a constant's type, a field's type, a function's result. The declaration with the smallest
-/// stable key of those on it reports it, by the shortest way of names back to itself, whatever query met it first;
-/// where the names do not lead back, each reports itself.
+/// stable key of those on it reports it, by the shortest way of names back to itself, whatever query met it first.
+/// Where the names do not lead back, as through an operator, it reports itself unless they lead to another that does.
 pub(super) fn signature_cycle_diagnostic(db: Db<'_>, declaration: Declaration) -> Option<Diagnostic> {
     let graph = NeedsGraph::build(db, vec![declaration], Needs::Named);
-    let knots = graph.knots(&(0..graph.declarations.len() as u32).collect::<Vec<u32>>());
+    let members: Vec<u32> = (0..graph.declarations.len() as u32).collect();
+    let is_met = |member: &u32| {
+        let member = graph.declarations[*member as usize];
+        queries::declaration_signature(db, member).is_cyclic && !queries::needs_too_long(db, member)
+    };
+    let knots = graph.knots(&members);
     let Some(knot) = knots.into_iter().find(|knot| knot.contains(&0)) else {
+        if members.iter().skip(1).any(is_met) {
+            return None;
+        }
         let name = declaration_name(db, declaration);
         let span = declaration_name_span(db, declaration)?;
         let message = format!("`{name}` needs itself to be computed");
         let error = Diagnostic::error(Code::NeedsItself, message);
         return Some(error.with_primary(Span { file: FileId(0), ..span }, "its type needs its own value"));
     };
-    let is_met = |member: &u32| {
-        let member = graph.declarations[*member as usize];
-        queries::declaration_signature(db, member).is_cyclic && !queries::needs_too_long(db, member)
-    };
-    let first =
-        knot.iter().copied().filter(is_met).min_by_key(|&member| stable_key(db, graph.declarations[member as usize]));
+    let met: Vec<u32> = knot.iter().copied().filter(is_met).collect();
+    let first = met.iter().copied().min_by_key(|&member| stable_key(db, graph.declarations[member as usize]));
     if first != Some(0) {
         return None;
     }
-    let way = graph.ways_back(0, &knot).into_iter().min_by_key(Vec::len)?;
+    // A name that is not needed may lead back too, so a way through declarations that met the cycle comes first.
+    let way_through = |members: &[u32]| graph.ways_back(0, members).into_iter().min_by_key(Vec::len);
+    let way = way_through(&met).or_else(|| way_through(&knot))?;
     let steps: Vec<Step> = way.into_iter().map(|(index, place)| (graph.declarations[index as usize], place)).collect();
     Some(cycle_diagnostic(db, &steps, Needs::Named))
 }
@@ -838,11 +878,11 @@ impl NeedsGraph {
         knots
     }
 
-    /// The shortest way from `start` through each of its uses back to it, within `knot`: of two as short, the one
-    /// whose first use that differs stands earlier.
-    fn ways_back(&self, start: u32, knot: &[u32]) -> Vec<Vec<(u32, u32)>> {
-        let mut needed_by: BTreeMap<u32, Vec<u32>> = knot.iter().map(|&member| (member, Vec::new())).collect();
-        for &member in knot {
+    /// The shortest way from `start` through each of its uses back to it, within `members`: of two as short, the
+    /// one whose first use that differs stands earlier.
+    fn ways_back(&self, start: u32, members: &[u32]) -> Vec<Vec<(u32, u32)>> {
+        let mut needed_by: BTreeMap<u32, Vec<u32>> = members.iter().map(|&member| (member, Vec::new())).collect();
+        for &member in members {
             for need in self.needs_of(member) {
                 if let Some(users) = needed_by.get_mut(need) {
                     users.push(member);
@@ -861,7 +901,7 @@ impl NeedsGraph {
         }
         let mut ways = Vec::new();
         for (place, first) in (0..).zip(self.needs_of(start)) {
-            if !needed_by.contains_key(first) {
+            if !distances.contains_key(first) {
                 continue;
             }
             let (mut way, mut at) = (vec![(start, place)], *first);

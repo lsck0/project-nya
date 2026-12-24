@@ -157,6 +157,23 @@ fn a_count_that_reads_what_it_counts_is_one_cycle() {
              const N := taken(&LIST);",
             &["`N` needs `taken`", "`taken` needs `N`"][..],
         ),
+        (
+            "const S := struct { k: u64; };\nconst S.taken := fn(value: S, list: *u8[N]) -> u64 {\n    \
+             return 2;\n};\nconst HELD := S.{ k = 1 };\nconst LIST: u8[2] = .{ 1, 2 };\n\
+             const N := HELD.taken(&LIST);",
+            &["`N` needs `S.taken`", "`S.taken` needs `N`"][..],
+        ),
+        (
+            "const taken := fn(value: u32) -> u64 {\n    return 1;\n};\nconst taken := fn(list: *u8[N]) -> u64 {\n    \
+             return 2;\n};\nconst LIST: u8[2] = .{ 1, 2 };\nconst N := taken(&LIST);",
+            &["`N` needs `taken`", "`taken` needs `N`"][..],
+        ),
+        // No name leads to the operator, so the constant that uses it says that it needs itself.
+        (
+            "const S := struct { k: u64; };\nconst S.(_ + _) := fn(left: S, right: u8[N]) -> u64 {\n    \
+             return 2;\n};\nconst HELD := S.{ k = 1 };\nconst LIST: u8[2] = .{ 1, 2 };\nconst N := HELD + LIST;",
+            &["`N` needs itself to be computed"][..],
+        ),
         // The function comes first in the order of keys and has no body.
         (
             "@c_import const a_read: fn(list: *u8[size]) -> u64;\nconst LIST: u8[2] = .{ 1, 2 };\n\
@@ -192,6 +209,31 @@ fn a_name_that_is_not_needed_closes_no_cycle() {
 }
 
 /// Neither the order of the declarations nor what an edit left in the memos decides anything about a cycle's one error.
+#[test]
+fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
+    let cyclic = "scope main;\n\nconst LIST: u8[N + A] = .{};\nconst N := LIST.count;\nconst A := LIST.count;\n";
+    let main = PathBuf::from("/project/main.nl");
+    let messages_after = |asked: Option<usize>| {
+        let platform = platform_with_std(Seed(0));
+        platform.files.write(&main, cyclic.as_bytes()).expect("a write");
+        let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+        let loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main);
+        let file = loaded.database.file(&main).expect("main.nl is loaded");
+        let declared = loaded.database.declarations_placed(file);
+        assert_eq!(declared.len(), 3);
+        if let Some(asked) = asked {
+            loaded.database.declaration_signature(declared[asked].declaration);
+        }
+        let (diagnostics, _) = loaded.file_check(file);
+        diagnostics.iter().map(|error| format!("{:?} {}", error.code, error.message)).collect::<Vec<String>>()
+    };
+    let expected = messages_after(None);
+    assert_eq!(expected.len(), 1, "{expected:?}");
+    for asked in 0..3 {
+        assert_eq!(messages_after(Some(asked)), expected, "declaration {asked} first");
+    }
+}
+
 #[test]
 fn a_cycle_through_a_type_reports_the_same_after_each_edit() {
     let cyclic = "scope main;\n\nconst N := LIST.count;\nconst LIST: u8[N] = .{ 1, 2 };\n";
