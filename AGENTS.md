@@ -69,6 +69,9 @@ what the session did under `## Last stop`.
 A reviewer's brief is the diff, the R-ids it serves with their text, and this file, nothing else; it answers `PASS`
 or `FAIL`, each finding a `file:line` and the rule it breaks.
 
+What the designer calls a goal is a goal. Everything else they state is a hard requirement: code that breaks one does
+not land, and one that no test holds yet is reported to them at once, never left among the open tests in silence.
+
 Implementation makes no decisions. Where a spec is silent, unclear or contradicted by a measurement, that is a spec
 gap:
 
@@ -88,6 +91,10 @@ write `## Last stop` and stop.
 A stage, crate or pass is not done, and `cargo xtask ci` fails it, until it has all of these, R-378:
 
 - Data-oriented layout: flat arrays indexed by `u32` ids, no per-node boxes, element sizes fixed by const asserts.
+- No allocation per item: memory is reserved up front in arenas, and a stage's allocator calls do not grow with its
+  input. No `Vec`, `Box`, `String` or `Arc` made per node, function, name or type. Work runs in batches over a file's
+  arrays, on all threads, laid out for the 64 byte cache line. A reviewer answers FAIL to a change that adds a per-item
+  allocation or a serial loop over bodies, and names the count or the cycles per line it measured.
 - A `divan` benchmark in `benches/<name>.rs` and a `gungraun` instruction-count gate in `benches/<name>_ir.rs`, run at
   one thread, with its budget in `benches/budgets.toml`.
 - Unit, property and simulation tests, a simulation test running the stage over the simulated `FileSystem` and
