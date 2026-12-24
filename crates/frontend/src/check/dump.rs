@@ -1,8 +1,10 @@
-//! What `-compiler_dump check` shows of a declaration, R-378: its signature, a declared type's layout, and its body's
-//! rows, each as the checker holds it beside the types a row's index finds in the parallel arrays.
+//! What `-compiler_dump check` shows of a declaration, R-378: its signature, a declared type's layout, a constant's
+//! value, a tag's among them, and its body's rows, each as the checker holds it beside the types a row's index finds in
+//! the parallel arrays.
 
 use serde_json::{Map, Value, json};
 
+use super::show::constant_value_format;
 use super::{CheckedBody, Db, SITE_NONE, SignatureKind, Target, Type, function_symbol, type_name};
 use crate::database::{self as queries, Declaration, Instance, declaration_name};
 use crate::layout::{LayoutKind, TypeLayout, type_layout};
@@ -121,6 +123,10 @@ pub(crate) fn declaration_item(db: Db<'_>, declaration: Declaration) -> (Map<Str
         let (layout, layout_line) = layout_item(&type_layout(db, Type::named(db, declaration)));
         fields.insert("layout".to_owned(), layout);
         line.push_str(&layout_line);
+    }
+    if let Some(value) = constant_value_format(db, declaration) {
+        line.push_str(&format!(" value {value}"));
+        fields.insert("value".to_owned(), value.into());
     }
     if !body.blocks.is_empty() {
         body_fields(db, &body, &mut fields);

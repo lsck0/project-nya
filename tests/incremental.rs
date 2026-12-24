@@ -22,8 +22,8 @@ use harness::log::Level;
 use harness::sim::{Faults, Platform, Seed};
 use harness::trace::{EventKind, SessionOptions, session_begin};
 use session::{
-    MAIN_PATH, PAST_DECLARATION_SYNTAX, QUERIES, Reported, Session, body_edit_executions, check_run, executions,
-    executions_added, lsp_session, platform_with,
+    MAIN_PATH, PAST_DECLARATION_SYNTAX, QUERIES, Reported, STD_PATH, Session, body_edit_executions, check_run,
+    executions, executions_added, lsp_session, platform_with,
 };
 
 const SHAPES_PATH: &str = "/project/shapes.nl";
@@ -671,4 +671,58 @@ fn a_directory_s_edit_executes_what_names_that_directory_alone() {
     assert_eq!(removed, ([0, 0, 3, 1, 0, 0, 1], none.clone()), "`height` is checked");
     let unchanged = counted(&|| {});
     assert_eq!(unchanged, ([0; 7], none), "a refresh that finds nothing new executes nothing");
+}
+
+const TAGGED: &str = "scope main;
+
+const Bounds := struct {
+    maximum: u32;
+};
+
+pub const Square := struct {
+    #Bounds.{ maximum = 1 }
+    side: u32;
+};
+
+#Bounds.{ maximum = 2 }
+pub const side := fn(length: u32) -> u32 {
+    return length;
+};
+
+const twice := fn(square: Square) -> u32 {
+    return side(square.side) + side(square.side);
+};
+";
+
+/// How often each query a tag has executes for one edit of `TAGGED`, all of them asked before and after: its body, its
+/// value, and every signature and body check of the file.
+fn tag_executions(from: &str, to: &str) -> [usize; 4] {
+    let platform = platform_with(Seed(0), &[(MAIN_PATH, TAGGED)]);
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
+    let main = loaded.files[0].file;
+    let ask = |database: &Database| {
+        for declaration in database.declarations(main) {
+            database.declaration_signature(declaration);
+            database.body_check(declaration);
+            database.declaration_item(declaration);
+        }
+    };
+    ask(&loaded.database);
+    let edited = TAGGED.replacen(from, to, 1);
+    assert_ne!(edited, TAGGED);
+    let queries = ["constant_body", "constant_value", "declaration_signature", "body_check"];
+    let counts = database_executions_of(&queries, || {
+        main_edit(&mut loaded, &edited);
+        ask(&loaded.database);
+    });
+    queries.map(|query| counts[query])
+}
+
+/// A tag's edit reaches the tag and the declaration whose text holds it, and nothing that names that declaration.
+#[test]
+fn an_edit_in_a_tag_evaluates_that_tag_alone() {
+    assert_eq!(tag_executions("scope main;\n", "scope main;\n\n// an inserted line\n"), [0, 0, 0, 0]);
+    assert_eq!(tag_executions("maximum = 1", "maximum = 7"), [1, 1, 2, 1], "the tag and `Square`");
+    assert_eq!(tag_executions("maximum = 2", "maximum = 7"), [1, 1, 2, 2], "the tag and `side`");
 }

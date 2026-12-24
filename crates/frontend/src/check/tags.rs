@@ -1,0 +1,119 @@
+//! Tags, R-073: the value a `#` gives, and `meta.tag_find`, which reads one back.
+//!
+//! A tag goes through the steps of a constant without a name:
+//! 1. `database::declaration_tags_collect` finds the tags in a declaration's syntax, and `body_summary` keeps each as a
+//!    declaration of its own.
+//! 2. `tag_value_check` checks what stands behind the `#` and gives the tag its type.
+//! 3. `database::constant_value` evaluates it, as it does every constant.
+//! 4. `tag_find_call_check` turns `meta.tag_find(T, Tag)` into a read of the first tag of that type.
+
+use super::generics::{Members, members_of};
+use super::{BodyChecker, Db, Expression, Type, declaration_kind};
+use crate::database::{self as queries, Declaration, DeclarationKind, TAG_NAME_START};
+use crate::diagnostic::{Code, Diagnostic};
+use crate::syntax::NodeIndex;
+
+impl BodyChecker<'_> {
+    /// A tag's value, any struct value, R-073: an expression of one, a struct's bare name for the literal that leaves
+    /// every field to its default, or a function's for a call without arguments, `#test`.
+    pub(super) fn tag_value_check(&mut self, node: NodeIndex) -> u32 {
+        let value = match self.path_declaration_kind(node) {
+            Some(DeclarationKind::Type) => self.tag_from_type_name(node),
+            Some(DeclarationKind::Function) => self.call_with_arguments_check(node, &[], node, None),
+            _ => self.expression_check(node, None),
+        };
+        let written = self.type_of(value);
+        if written.is_error() || self.is_struct(written) {
+            return value;
+        }
+        self.tag_not_struct_report(node, written)
+    }
+
+    /// The kind of the declaration a path names, `None` for any other expression.
+    fn path_declaration_kind(&self, node: NodeIndex) -> Option<DeclarationKind> {
+        let (names, walk) = self.path_find(node)?;
+        // A longer path goes on into a value's members.
+        if walk.steps.len() < names.len() {
+            return None;
+        }
+        declaration_kind(self.db, walk.found.declaration()?)
+    }
+
+    fn tag_from_type_name(&mut self, node: NodeIndex) -> u32 {
+        let written = self.type_read(node);
+        if written.is_error() {
+            return self.error_expression();
+        }
+        if !self.is_struct(written) {
+            return self.tag_not_struct_report(node, written);
+        }
+        self.struct_of_defaults_check(node, written)
+    }
+
+    fn is_struct(&self, written: Type) -> bool {
+        written.as_declared(self.db).is_some()
+            && matches!(members_of(self.db, written), Members::Fields(_) | Members::Error)
+    }
+
+    fn tag_not_struct_report(&mut self, node: NodeIndex, written: Type) -> u32 {
+        let message = format!("a tag is a struct value, and this is of type `{}`", self.name(written));
+        let error = Diagnostic::error(Code::KindWrong, message)
+            .with_primary(self.view.span(node), "no struct value")
+            .with_help(
+                "declare a struct that says what the tag means, and write its literal, `#Bounds.{ maximum = 1 }`",
+            );
+        self.body.diagnostics.push(error);
+        self.error_expression()
+    }
+
+    /// `meta.tag_find(T, Tag)`, R-175: the value of the first tag of type `Tag` before the declaration of `T`, `.none`
+    /// without one. A type the language declares carries none, nor does a pointer to a tagged one.
+    pub(super) fn tag_find_call_check(&mut self, target: NodeIndex, tag: NodeIndex) -> u32 {
+        let site = self.view.start(tag);
+        let (target, wanted) = (self.type_read(target), self.type_read(tag));
+        if target.is_error() || wanted.is_error() {
+            return self.error_expression();
+        }
+        if !self.is_struct(wanted) {
+            return self.tag_not_struct_report(tag, wanted);
+        }
+        let Some(result) = self.tag_option_type(wanted, tag) else { return self.error_expression() };
+        let Ok(found) = self.tag_of_type_find(target, wanted) else { return self.error_expression() };
+        let payload = found.map(|tag| self.constant_read_push(tag, wanted, site));
+        let index = self.option_variant(result, payload.is_some());
+        self.push(Expression::Variant { index, payload }, result)
+    }
+
+    /// `Option(wanted)`, the type of what `meta.tag_find` gives, or the error of a `std/core.nl` without `Option`.
+    fn tag_option_type(&mut self, wanted: Type, tag: NodeIndex) -> Option<Type> {
+        let Some(option) = queries::language_items(self.db).option else {
+            let message = "a tag that may be missing is an `Option`, and `std/core.nl` marks no `@lang(.option)`";
+            self.error(Code::LanguageItemInvalid, message.to_owned(), self.view.span(tag), "a tag");
+            return None;
+        };
+        Some(Type::declared(self.db, option, &[wanted]))
+    }
+
+    /// The first tag of type `wanted` before the declaration of `target`.
+    fn tag_of_type_find(&self, target: Type, wanted: Type) -> Result<Option<Declaration>, TagInError> {
+        let Some((declaration, _)) = target.as_declared(self.db) else { return Ok(None) };
+        for tag in declaration_tags(self.db, declaration) {
+            match queries::declaration_signature(self.db, tag).constant() {
+                Some(written) if written == wanted => return Ok(Some(tag)),
+                Some(_) => {}
+                None => return Err(TagInError),
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// A tag in error, which may be the one asked for; its own error is the report.
+struct TagInError;
+
+/// The tags before the declaration itself, in source order.
+pub(super) fn declaration_tags(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
+    let names = queries::body_declarations(db, declaration).names.clone();
+    let own = names.named(&TAG_NAME_START.to_string());
+    own.map(|position| names.ordered(position).declaration).collect()
+}

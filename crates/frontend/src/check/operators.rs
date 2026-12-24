@@ -15,7 +15,7 @@ use super::{
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Expands, NameEntry, Program, ScopeTarget, SourceFile,
 };
-use crate::outline::name_key;
+use crate::outline::{Outline, OutlineEntry, name_key};
 use crate::syntax::NodeKind;
 
 /// An operator or conversion that a file declares, `T.(_ + _)` or `T.(_)`, by what its name says: its symbol, a range
@@ -75,33 +75,46 @@ pub(super) fn operators_find(db: Db<'_>, symbol: &str, left: Type, right: Type) 
         if queries::is_outlined(db, file) {
             continue;
         }
-        operators_add(db, file, symbol, left, right, &mut found);
+        let add = |operator, result| found.add(operator, result);
+        let is_mistaken = whole_operators_visit(db, file, symbol, left, right, add);
+        found.mistaken |= is_mistaken;
     }
-    outlined_operators_add(db, &files, symbol, left, right, &mut found);
+    let add = |operator, result| found.add(operator, result);
+    let is_mistaken = outlined_operators_visit(db, &files, symbol, left, right, add);
+    found.mistaken |= is_mistaken;
     let lost = found.count == 0 && files.iter().any(|&file| name_lost(db, file, "_"));
     (found, lost)
 }
 
-/// The operators of the key that a file read whole declares. A duplicate counts with the first, since its own error is
-/// the only one, R-186.
-fn operators_add(db: Db<'_>, file: SourceFile, symbol: &str, left: Type, right: Type, found: &mut OperatorMatches) {
+/// Gives `visit` the operators of the key that a file read whole declares, each with its result, and says whether one
+/// needs itself. A duplicate counts with the first, since its own error is the only one, R-186.
+fn whole_operators_visit(
+    db: Db<'_>,
+    file: SourceFile,
+    symbol: &str,
+    left: Type,
+    right: Type,
+    mut visit: impl FnMut(Declaration, Type),
+) -> bool {
     // A conversion is its target's.
     let owners = match symbol {
         "" => vec![owner_of_operand(db, left)],
         _ => vec![owner_of_operand(db, left), owner_of_operand(db, right)],
     };
+    let mut is_mistaken = false;
     let mut matching: Vec<Arc<Signature>> = Vec::new();
     for declaration in queries::file_operators(db, file).named(symbol, &owners) {
         let signature = queries::declaration_signature(db, declaration);
-        found.mistaken |= signature.is_cyclic;
+        is_mistaken |= signature.is_cyclic;
         let SignatureKind::Operator(operator) = &signature.kind else { continue };
         let is_duplicate = matching.iter().any(|earlier| is_alike(earlier, operator));
         if operand_types(operator.owner, &operator.function.parameters) != (left, right) || is_duplicate {
             continue;
         }
-        found.add(declaration, operator.function.result);
+        visit(declaration, operator.function.result);
         matching.push(signature);
     }
+    is_mistaken
 }
 
 /// The owner of what is attached to an operand's type, or to what it points to.
@@ -121,20 +134,48 @@ pub(super) fn is_alike(signature: &Signature, operator: &OperatorSignature) -> b
         && other.function.result == operator.function.result
 }
 
-/// The operators of the key that an outlined one of `files` attaches to a type of either operand.
-fn outlined_operators_add(
+/// Each operator of the key that one of `files` declares, with what it gives.
+pub(super) struct DeclaredOperators {
+    pub(super) operators: Vec<(Declaration, Type)>,
+    /// Whether an error of its own or a syntax error could hide one, so that none of the key is no second error, R-380.
+    pub(super) is_uncertain: bool,
+}
+
+/// The operators `operators_find` counts, of `files` alone.
+pub(super) fn operators_in(
     db: Db<'_>,
     files: &[SourceFile],
     symbol: &str,
     left: Type,
     right: Type,
-    found: &mut OperatorMatches,
-) {
+) -> DeclaredOperators {
+    let mut operators = Vec::new();
+    let mut add = |operator, result| operators.push((operator, result));
+    let mut is_mistaken = false;
+    for &file in files.iter().filter(|&&file| !queries::is_outlined(db, file)) {
+        is_mistaken |= whole_operators_visit(db, file, symbol, left, right, &mut add);
+    }
+    is_mistaken |= outlined_operators_visit(db, files, symbol, left, right, add);
+    let is_uncertain = is_mistaken || files.iter().any(|&file| name_lost(db, file, "_"));
+    DeclaredOperators { operators, is_uncertain }
+}
+
+/// Gives `visit` the operators of the key that an outlined one of `files` attaches to a type of either operand, each
+/// with its result, and says whether one under the name has an error of its own.
+fn outlined_operators_visit(
+    db: Db<'_>,
+    files: &[SourceFile],
+    symbol: &str,
+    left: Type,
+    right: Type,
+    mut visit: impl FnMut(Declaration, Type),
+) -> bool {
     let name = match symbol {
         "" => "_".to_owned(),
         prefix if prefix.ends_with('_') => prefix.to_owned(),
         symbol => format!("_{symbol}_"),
     };
+    let mut is_mistaken = false;
     let owner = left.owner(db);
     // A conversion is its target's.
     let other = Some(right.owner(db)).filter(|other| !symbol.is_empty() && *other != owner);
@@ -142,13 +183,14 @@ fn outlined_operators_add(
         let outlined = queries::outlined_attached(db, Program::get(db), attached_key(&owner, &name));
         for attached in outlined.iter().filter(|attached| files.contains(&attached.declaration.file(db))) {
             let signature = queries::declaration_signature(db, attached.declaration);
-            found.mistaken |= signature.is_mistaken();
+            is_mistaken |= signature.is_mistaken();
             let SignatureKind::Operator(OperatorSignature { owner, function, .. }) = &signature.kind else { continue };
             if operand_types(*owner, &function.parameters) == (left, right) {
-                found.add(attached.declaration, function.result);
+                visit(attached.declaration, function.result);
             }
         }
     }
+    is_mistaken
 }
 
 /// The types an operator is found by: `(left, right)` for a binary operator, `(target, source)` for a conversion, and
@@ -213,6 +255,8 @@ const _: () = assert!(size_of::<AttachmentEntry>() == 24);
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Attachments {
     entries: Vec<AttachmentEntry>,
+    /// The entries by their owner's spelling, those of one in the order of `entries`.
+    by_owner: Vec<u32>,
     text: String,
 }
 
@@ -226,6 +270,15 @@ impl Attachments {
         let start = self.entries.partition_point(|entry| self.text_of(entry.name) < name);
         let count = self.entries[start..].partition_point(|entry| self.text_of(entry.name) == name);
         self.entries[start..start + count].iter().map(|entry| (self.text_of(entry.owner), entry.attached))
+    }
+
+    /// What is attached to the owner spelled `owner`, each with its name.
+    fn of_owner(&self, owner: &str) -> impl Iterator<Item = (&str, Attached)> {
+        let owner_of = |index: u32| self.text_of(self.entries[index as usize].owner);
+        let start = self.by_owner.partition_point(|&index| owner_of(index) < owner);
+        let count = self.by_owner[start..].partition_point(|&index| owner_of(index) == owner);
+        let entries = self.by_owner[start..start + count].iter().map(|&index| &self.entries[index as usize]);
+        entries.map(|entry| (self.text_of(entry.name), entry.attached))
     }
 }
 
@@ -364,28 +417,58 @@ pub(crate) fn outlined_attached_build(db: Db<'_>, key: u64) -> Vec<Attached> {
     functions.collect()
 }
 
+/// The entries of an outlined file for what it attaches to the type spelled `owner`, in source order.
+fn outlined_of_owner<'outline>(
+    db: Db<'_>,
+    file: SourceFile,
+    outline: &'outline Outline,
+    owner: &str,
+    kind: DeclarationKind,
+) -> impl Iterator<Item = &'outline OutlineEntry> {
+    outline.entries.iter().filter(move |entry| {
+        (entry.owner_end - entry.name[0]) as usize == owner.len()
+            && entry.kind == kind
+            && queries::outline_text(db, file, [entry.name[0], entry.owner_end]) == owner
+    })
+}
+
 /// `shape_functions`' body: what the shape's own file attaches to it, each with the name `attached_find` takes.
 pub(crate) fn shape_functions_build(db: Db<'_>, shape: Declaration) -> Vec<(Declaration, String)> {
     let file: SourceFile = shape.file(db);
     let owner = queries::declaration_name(db, shape);
     let Some(outline) = queries::file_outline(db, file) else {
         let attachments = queries::file_attachments(db, file);
-        let of_shape = attachments.entries.iter().filter(|entry| attachments.text_of(entry.owner) == owner);
-        return of_shape
-            .map(|entry| (entry.attached.declaration, attachments.text_of(entry.name).to_owned()))
-            .collect();
+        let of_shape = attachments.of_owner(owner);
+        return of_shape.map(|(name, attached)| (attached.declaration, name.to_owned())).collect();
     };
-    let of_shape = outline.entries.iter().filter(|entry| {
-        (entry.owner_end - entry.name[0]) as usize == owner.len()
-            && entry.kind == DeclarationKind::Function
-            && queries::outline_text(db, file, [entry.name[0], entry.owner_end]) == owner
-    });
-    of_shape
+    outlined_of_owner(db, file, &outline, owner, DeclarationKind::Function)
         .map(|entry| {
             let written = queries::outline_text(db, file, [entry.owner_end + 1, entry.name[1]]);
             let name = if entry.operator { operator_name_key(written) } else { written.to_owned() };
             queries::name_note(db, file, entry.key);
             (queries::outline_declaration(db, file, entry), name)
+        })
+        .collect()
+}
+
+/// The constants and types that the shape's own file attaches to it, in source order, each with its name after the `.`.
+pub(super) fn shape_constants(db: Db<'_>, shape: Declaration) -> Vec<(Declaration, String)> {
+    let file = shape.file(db);
+    let owner = queries::declaration_name(db, shape);
+    let named = |constant: Declaration| {
+        let name = queries::declaration_name(db, constant).strip_prefix(owner)?.strip_prefix('.')?;
+        Some((constant, name.to_owned()))
+    };
+    let Some(outline) = queries::file_outline(db, file) else {
+        let names = queries::scope_declarations(db, file);
+        let attached = names.attached_to(owner).into_iter();
+        let constants = attached.filter(|entry| entry.kind == DeclarationKind::Constant);
+        return constants.filter_map(|entry| named(entry.declaration)).collect();
+    };
+    outlined_of_owner(db, file, &outline, owner, DeclarationKind::Constant)
+        .filter_map(|entry| {
+            queries::name_note(db, file, entry.key);
+            named(queries::outline_declaration(db, file, entry))
         })
         .collect()
 }
@@ -426,6 +509,9 @@ pub(crate) fn attachments_build(db: Db<'_>, file: SourceFile) -> Attachments {
         let (name, owner) = (push(&name), push(&owner));
         attachments.entries.push(AttachmentEntry { owner, name, attached: Attached { declaration, public } });
     }
+    let mut by_owner: Vec<u32> = (0..attachments.entries.len() as u32).collect();
+    by_owner.sort_by_key(|&index| attachments.text_of(attachments.entries[index as usize].owner));
+    attachments.by_owner = by_owner;
     attachments
 }
 

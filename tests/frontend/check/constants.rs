@@ -424,8 +424,6 @@ fn a_constant_that_is_a_type_waits_for_its_phase() {
         "const MAYBE := ?*mut Point;",
         "const ROWS := u64[4][4];",
         "const WORDS := Slice(*u8);",
-        "const Point.Item := u32;",
-        "const Point.Whole := Line;",
         "const Box := struct(K: type) {\n    held: K;\n};\nconst Box.Item := *K;\nconst Box.Part := K;",
         "const f := fn(value: $T) -> u64 {\n    const SIZE := size(T);\n    return SIZE;\n};\n\
          const size := fn(count: u64) -> u64 {\n    return count;\n};",
@@ -447,6 +445,43 @@ fn a_constant_that_is_a_tuple_waits_for_its_phase() {
     for rest in ["const PAIR := (1, 2);", "const PAIR: (u32, u64) = (1, 2);", "const PAIR := (*u8, u32);"] {
         let (code, errors) = check_error_text(&platform, format!("{TYPES}{rest}\n").as_bytes());
         assert_eq!((code, errors), (2, "nya check: not supported yet: P6\n".to_owned()), "{rest}");
+    }
+}
+
+/// A constant attached to a type whose value is the path of a type is that type, R-185, R-223: by its own path and
+/// through a parameter it takes what that type takes and refuses the rest.
+#[test]
+fn a_constant_attached_to_a_type_that_names_a_type_is_that_type() {
+    let attached = "const Point.Item := u32;
+const Point.Whole := Line;
+const item_same := fn(owner: $T, item: T.Item) -> T.Item { return item; };
+const whole_same := fn(owner: $T, whole: T.Whole) -> T.Whole { return whole; };
+";
+    let used = |statement: &str| {
+        rest_run(&format!("{attached}const used := fn(point: Point, line: Line) {{\n    {statement}\n}};\n"))
+    };
+    for statement in [
+        "let item: Point.Item = 7;\n    let number: u32 = item;",
+        "let number: u32 = item_same(point, point.x);",
+        "let whole: Point.Whole = line;\n    let same: Line = whole;\n    let x: u32 = whole.from.x;",
+        "let whole: Point.Whole = .{ from = point, to = point };",
+        "let same: Line = whole_same(point, line);",
+    ] {
+        let (code, diagnostics) = used(statement);
+        assert_eq!((code, diagnostics), (0, vec![]), "{statement}");
+    }
+    for (statement, found) in [
+        ("let item: Point.Item = true;", "b8"),
+        ("let item: Point.Item = line;", "Line"),
+        ("let same := item_same(point, line);", "Line"),
+        ("let whole: Point.Whole = point;", "Point"),
+        ("let same := whole_same(point, point);", "Point"),
+        ("let wrong: Point = whole_same(point, line);", "Line"),
+    ] {
+        let (code, diagnostics) = used(statement);
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0009".to_owned(), 24)]), "{statement}");
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(&format!("found `{found}`")), "{statement}: {message}");
     }
 }
 

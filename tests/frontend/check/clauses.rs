@@ -1,0 +1,401 @@
+//! The entries of a `requires` that are expressions, R-082, R-052: evaluated for each instance, with the error at the
+//! call or the type that names one an entry does not hold for.
+
+use std::path::Path;
+
+use harness::sim::Seed;
+
+use super::super::check::{STD_PATH, check_run, codes_and_lines, platform_with_std};
+
+const DECLARATIONS: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const LIMIT: u64 = 64;
+
+const is_power_of_two := fn(value: u64) -> b8 {
+    return value != 0 and (value & (value - 1)) == 0;
+};
+
+const Ring := struct(T: type, capacity: u64) {
+    first: T;
+} requires capacity > 0 and capacity <= LIMIT;
+
+const Table := struct(slots: u64) {
+    count: u32;
+} requires is_power_of_two(slots) and not (slots == 2 or slots == 4);
+
+const small := fn(value: $T) -> u64 requires meta.size_of(T) <= 8 {
+    return meta.size_of(T);
+};
+
+const same := fn(left: $T, right: $U) -> b8 requires T == U {
+    return true;
+};
+
+const NARROW := \"pass a pointer to it\";
+
+const register := fn(value: $T) requires meta.require(meta.size_of(T) <= 8, \"a wide value takes two registers\") {};
+const named := fn(value: $T) requires T != b1 and meta.require(meta.size_of(T) <= 8, NARROW) {};
+const trapping := fn(value: $T) requires 8 / (meta.size_of(T) - 4) > 0 {};
+
+";
+
+/// An error's line within the checked body, counted from 1, its message and its help.
+type Found = (u64, String, Vec<String>);
+
+/// The exit code and each error of `main` with the given body.
+fn body_check(body: &str) -> (u8, Vec<Found>) {
+    let source = format!("{DECLARATIONS}const main := fn() {{\n{body}}};\n");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    let line_before = DECLARATIONS.lines().count() as u64 + 1;
+    let lines = codes_and_lines(&diagnostics).into_iter().map(|(_, line)| line.saturating_sub(line_before));
+    let texts = diagnostics.iter().map(|diagnostic| {
+        let notes = diagnostic["notes"].as_array().cloned().unwrap_or_default();
+        let helps = notes.iter().filter(|note| note["kind"] == "help").filter_map(|note| note["text"].as_str());
+        (diagnostic["message"].as_str().unwrap_or_default().to_owned(), helps.map(str::to_owned).collect())
+    });
+    (code, lines.zip(texts).map(|(line, (message, helps))| (line, message, helps)).collect())
+}
+
+/// The messages of a scope checked alone.
+fn scope_check(declarations: &str) -> Vec<String> {
+    let source = format!("scope main;\n\n{declarations}");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_ne!(code, 2, "a form no phase supports yet: {declarations}");
+    diagnostics.iter().map(|diagnostic| diagnostic["message"].as_str().unwrap_or_default().to_owned()).collect()
+}
+
+#[test]
+fn an_entry_that_holds_lets_the_instance_through() {
+    let (code, found) = body_check(
+        "    let ring: Ring(u32, 64) = .{ first = 1 };
+    let table: Table(8) = .{ count = 0 };
+    let size := small(ring.first);
+    let equal := same(size, size);
+    register(size);
+    named(size);
+",
+    );
+    assert_eq!((code, found.len()), (0, 0), "{found:?}");
+}
+
+#[test]
+fn an_entry_that_fails_is_one_error_that_names_it_alone() {
+    let refused = [
+        ("let ring: Ring(u32, 0) = .{ first = 1 };", "`Ring` requires `capacity > 0`, which is false here"),
+        ("let ring: Ring(u32, 65) = .{ first = 1 };", "`Ring` requires `capacity <= LIMIT`, which is false here"),
+        ("let table: Table(6) = .{ count = 0 };", "requires `is_power_of_two(slots)`, which is false here"),
+        ("let table: Table(4) = .{ count = 0 };", "requires `not (slots == 2 or slots == 4)`, which is false here"),
+        ("let size := small(wide);", "`small` requires `meta.size_of(T) <= 8`, which is false here"),
+        ("let equal := same(wide, narrow);", "`same` requires `T == U`, which is false here"),
+        ("trapping(narrow);", "which has no value: it traps with"),
+    ];
+    for (statement, wanted) in refused {
+        let body = format!("    let wide: u128 = 1;\n    let narrow: u32 = 1;\n    {statement}\n");
+        let (code, found) = body_check(&body);
+        assert_eq!((code, found.len()), (1, 1), "{statement}: {found:?}");
+        let (line, message, helps) = &found[0];
+        assert_eq!((*line, helps.len()), (3, 0), "{statement}: {found:?}");
+        assert!(message.contains(wanted), "{statement}: {message}");
+    }
+}
+
+#[test]
+fn a_failed_require_prints_its_help() {
+    let calls = [("register(wide);", "a wide value takes two registers"), ("named(wide);", "pass a pointer to it")];
+    for (call, help) in calls {
+        let (code, found) = body_check(&format!("    let wide: u128 = 1;\n    {call}\n"));
+        assert_eq!((code, found.len()), (1, 1), "{call}: {found:?}");
+        assert_eq!((found[0].0, found[0].2.as_slice()), (2, &[help.to_owned()][..]), "{call}: {found:?}");
+    }
+}
+
+#[test]
+fn a_require_outside_a_clause_is_an_error() {
+    let (code, found) = body_check("    let held := meta.require(true, \"no\");\n");
+    assert_eq!((code, found.len()), (1, 1), "{found:?}");
+    assert!(found[0].1.contains("an entry of a `requires` clause"), "{found:?}");
+}
+
+const TEXELS: &str = "const is_texel := fn(T: type) -> b8 {
+    return is_sampled(T) or T == u32;
+};
+
+const is_sampled := fn(T: type) -> b8 {
+    return T == f32 or T == f32x4;
+};
+
+const Image := struct(Texel: type) { texel: Texel; } requires is_texel(Texel);
+
+const sampled := fn(image: *Image($Texel)) -> Texel requires is_sampled(Texel) {
+    return image.texel;
+};
+
+const image_of := fn(texel: $T) -> Image(T) {
+    return .{ texel = texel };
+};
+
+const count_of := fn(T: type, count: u32) -> u32 requires T != b1 {
+    return if T == u32 { count } else { 0 };
+};
+
+";
+
+#[test]
+fn an_entry_calls_a_function_of_types() {
+    let programs = [
+        "const main := fn(image: Image(f32x4), depth: Image(f32)) {
+    let color := sampled(&image);
+    let near := sampled(&depth);
+};",
+        "const main := fn(counts: Image(u32)) {
+    let made := image_of(counts.texel);
+};",
+        "const main := fn() {
+    let counted := count_of(u32, 3) + count_of(f32, 3);
+};",
+    ];
+    for program in programs {
+        assert_eq!(scope_check(&format!("{TEXELS}{program}\n")), Vec::<String>::new(), "{program}");
+    }
+}
+
+#[test]
+fn a_function_of_types_that_denies_an_entry_is_one_error_at_the_call_or_the_type() {
+    let refused = [
+        (
+            "const main := fn(image: *Image(u32)) { let mixed := sampled(image); };",
+            "`sampled` requires `is_sampled(Texel)`, which is false here",
+        ),
+        ("const main := fn(image: *Image(u8)) {};", "`Image` requires `is_texel(Texel)`, which is false here"),
+        (
+            "const main := fn(small: u8) { let made := image_of(small); };",
+            "`image_of` requires `is_texel(Texel)`, which is false here",
+        ),
+        ("const main := fn() { let counted := count_of(b1, 3); };", "`count_of` requires `T != b1`"),
+        ("const main := fn() { let counted := count_of(u32); };", "this function takes 2 arguments, given 1"),
+        ("const main := fn() { let counted := count_of(); };", "this function takes 2 arguments, given 0"),
+        ("const twice := fn(T: type, T: type) -> b8 { return true; };", "already has a parameter `T`"),
+    ];
+    for (program, wanted) in refused {
+        let found = scope_check(&format!("{TEXELS}{program}\n"));
+        assert_eq!(found.len(), 1, "{program}: {found:?}");
+        assert!(found[0].contains(wanted), "{program}: {found:?}");
+    }
+}
+
+/// What no argument changes is checked where the clause stands, R-084, and a call adds no second error, R-380.
+#[test]
+fn an_entry_in_error_for_every_instance_is_one_error_where_it_is_written() {
+    let refused = [
+        ("missing(T)", "missing"),
+        ("missing(1) and meta.size_of(T) > 0", "missing"),
+        ("meta.size_of(T)", "expected `b8`"),
+        ("meta.size_of(T, T) > 0", "arguments"),
+        ("meta.size_of(T) > true", "b8"),
+        ("is_wide(T, 3)", "this function takes 1 arguments, given 2"),
+        ("wide_count(T)", "expected `b8`"),
+        ("T", "`T` is a type, used as a value"),
+    ];
+    let calls = ["", "    f(true);\n", "    f(true);\n    f(1);\n"];
+    for (entry, wanted) in refused {
+        for call in calls {
+            let found = scope_check(&format!(
+                "const meta := scope \"std/meta\";
+const is_wide := fn(T: type) -> b8 {{ return meta.size_of(T) > 8; }};
+const wide_count := fn(T: type) -> u64 {{ return meta.size_of(T); }};
+const f := fn(value: $T) requires {entry} {{}};
+const main := fn() {{
+{call}}};
+"
+            ));
+            assert_eq!(found.len(), 1, "{entry} with {call:?}: {found:?}");
+            assert!(found[0].contains(wanted), "{entry} with {call:?}: {found:?}");
+        }
+    }
+}
+
+#[test]
+fn an_entry_of_a_type_is_checked_where_it_is_written() {
+    let refused = [
+        ("struct(T: type, count: u64) { first: T; } requires count", "expected `b8`"),
+        ("struct(T: type, count: u64) { first: T; } requires count > missing", "missing"),
+        ("union(T: type) { one: T; } requires missing(T)", "missing"),
+    ];
+    for (declared, wanted) in refused {
+        let found = scope_check(&format!("const Held := {declared};\n"));
+        assert_eq!(found.len(), 1, "{declared}: {found:?}");
+        assert!(found[0].contains(wanted), "{declared}: {found:?}");
+    }
+}
+
+#[test]
+fn an_entry_in_error_for_one_argument_is_the_error_of_the_call() {
+    let declarations = "const Metal := struct { mass: u32; };
+const Metal.density: u32 = 8;
+const Air := struct { mass: u32; };
+const sink := fn(value: $T) requires T.density > 1 {};
+";
+    let call = |name: &str| {
+        scope_check(&format!(
+            "{declarations}const main := fn() {{\n    let value: {name} = .{{ mass = 1 }};\n    sink(value);\n}};\n"
+        ))
+    };
+    assert_eq!(call("Metal"), Vec::<String>::new());
+    let found = call("Air");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("which is in error") && found[0].contains("density"), "{found:?}");
+}
+
+/// `most` calls what only `most` allows, so neither has an answer: an error, and no endless check.
+#[test]
+fn an_entry_that_evaluates_the_body_around_its_call_is_an_error() {
+    let found = scope_check(
+        "const most := fn() -> u64 {
+    shifted(true);
+    return 32;
+};
+const shifted := fn(value: $T) requires most() > 8 {};
+const main := fn() {
+    let held := most();
+};
+",
+    );
+    let expected = "`most` needs itself to be computed: `most` needs `shifted`, `shifted` needs `most`";
+    assert_eq!(found, [expected], "{found:?}");
+}
+
+/// An entry whose error stands elsewhere, where its operators are folded or at a constant it names, adds none, R-380.
+#[test]
+fn an_entry_whose_error_stands_elsewhere_adds_none_at_the_call() {
+    let programs = [
+        (
+            "const meta := scope \"std/meta\";
+const f := fn(value: $T) requires meta.size_of(T) & 1 == 0 {};",
+            "f(true);",
+            "&",
+        ),
+        (
+            "const LIMIT := 1 + missing;
+const Ring := struct(T: type, capacity: u64) { first: T; } requires capacity <= LIMIT;",
+            "let ring: Ring(u32, 4) = .{ first = 1 };",
+            "missing",
+        ),
+        (
+            "const is_even := fn(value: u64) -> b8 { return missing; };
+const Table := struct(slots: u64) { count: u32; } requires is_even(slots);",
+            "let table: Table(8) = .{ count = 0 };",
+            "missing",
+        ),
+        (
+            "const LIMIT: u64 = missing;
+const Table := struct(slots: u64) { count: u32; } requires slots <= LIMIT;",
+            "let table: Table(8) = .{ count = 0 };",
+            "missing",
+        ),
+    ];
+    for (declarations, statement, wanted) in programs {
+        for body in ["", statement] {
+            let found = scope_check(&format!("{declarations}\nconst main := fn() {{\n    {body}\n}};\n"));
+            assert_eq!(found.len(), 1, "{declarations} with {body:?}: {found:?}");
+            assert!(found[0].contains(wanted), "{declarations} with {body:?}: {found:?}");
+        }
+    }
+}
+
+/// No body calls `is_wide`, so the error at the call says what is wrong in it.
+#[test]
+fn a_function_of_types_in_error_that_only_a_clause_calls_is_named_with_its_error() {
+    let declarations = "const is_wide := fn(T: type) -> b8 { return missing; };
+const Held := struct(T: type) { first: T; } requires is_wide(T);
+const f := fn(value: $T) requires is_wide(T) {};
+";
+    for statement in ["f(true);", "let held: Held(u32) = .{ first = 1 };"] {
+        let found = scope_check(&format!("{declarations}const main := fn() {{\n    {statement}\n}};\n"));
+        assert_eq!(found.len(), 1, "{statement}: {found:?}");
+        assert!(found[0].contains("`is_wide` is in error: no value named `missing`"), "{statement}: {found:?}");
+    }
+}
+
+#[test]
+fn an_entry_past_its_budget_and_a_misplaced_require_name_no_requirement_id() {
+    let endless = scope_check(
+        "const turned := fn(value: u64) -> b8 {
+    let mut count := value;
+    while true { count = count + 1; }
+    return count == 0;
+};
+const Table := struct(slots: u64) { count: u32; } requires turned(slots);
+const main := fn() {
+    let table: Table(8) = .{ count = 0 };
+};
+",
+    );
+    assert_eq!(endless.len(), 1, "{endless:?}");
+    assert!(endless[0].ends_with("which has no value: it passes what one evaluation may take"), "{endless:?}");
+    let (_, misplaced) = body_check("    let held := meta.require(true, \"no\");\n");
+    assert_eq!(misplaced.len(), 1, "{misplaced:?}");
+    assert!(misplaced[0].1.ends_with("and stands nowhere else"), "{misplaced:?}");
+}
+
+/// `nya check` itself reports a mistake in a clause, whether or not anything calls the function, R-084.
+#[test]
+fn the_command_reports_a_mistake_in_a_clause_at_its_line() {
+    for call in ["", "f(true);"] {
+        let source = format!(
+            "scope main;\n\nconst f := fn(value: $T) requires missing(T) {{}};\nconst main := fn() {{\n    {call}\n}};\n"
+        );
+        let platform = platform_with_std(Seed(0));
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{call:?}: {diagnostics:?}");
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("no function named `missing`"), "{call:?}: {message}");
+        assert_eq!(diagnostics[0]["spans"][0]["line"], 3, "{call:?}: {diagnostics:?}");
+    }
+}
+
+/// A clause of a file read name by name is checked once where the program names its function, and not at all elsewhere.
+#[test]
+fn a_mistake_in_a_clause_of_std_is_one_error_where_the_program_names_it() {
+    let core_path = Path::new(STD_PATH).join("core.nl");
+    let platform = platform_with_std(Seed(0));
+    let mut core = platform.files.read(&core_path).expect("std/core.nl reads");
+    let line = core.iter().filter(|&&byte| byte == b'\n').count() as u64 + 2;
+    core.extend_from_slice(b"\npub const asked := fn(value: $T) -> T requires missing(T) { return value; };\n");
+    platform.files.write(&core_path, &core).expect("the simulated file system writes");
+    let check = |body: &str| {
+        let source = format!("scope main;\n\nconst main := fn() {{\n{body}}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        (code, diagnostics)
+    };
+    let (code, unnamed) = check("");
+    assert_eq!((code, unnamed.len()), (0, 0), "{unnamed:?}");
+    for body in ["    let one := asked(true);\n", "    let one := asked(true);\n    let two := asked(one);\n"] {
+        let (code, found) = check(body);
+        assert_eq!((code, found.len()), (1, 1), "{body}: {found:?}");
+        let span = &found[0]["spans"][0];
+        assert_eq!((span["file"].as_str(), span["line"].as_u64()), (core_path.to_str(), Some(line)), "{found:?}");
+    }
+}
+
+/// What a field asks of its constructor's parameters is answered in an instance, which nothing asks yet: a refusal,
+/// whether or not the argument would do.
+#[test]
+fn a_field_that_asks_something_of_a_type_parameter_waits_for_its_phase() {
+    let declared = [
+        "const Held := struct(T: type) { first: T.Item; };",
+        "const Held := struct(T: type) { first: *T.Item; };",
+        "const Held := union(T: type) { first: T.Item; };",
+        "const Wide := struct(T: type) { first: T; } requires is_wide(T);
+const Held := struct(T: type) { first: Wide(T); };",
+    ];
+    for declaration in declared {
+        let source = format!(
+            "scope main;\n\nconst is_wide := fn(T: type) -> b8 {{ return T == u64; }};\n{declaration}\n\
+             const main := fn(held: *Held(b8)) {{}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(code, 2, "{declaration}: {diagnostics:?}");
+    }
+}

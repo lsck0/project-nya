@@ -8,7 +8,9 @@ use super::names::Scope;
 use super::operators::has_literal_hook;
 use super::patterns::variant_index;
 use super::values::is_cyclic;
-use super::{BodyChecker, CheckedBody, Expression, FieldSignature, SignatureKind, Type, TypeKey, View};
+use super::{
+    BodyChecker, CheckedBody, Expression, FieldSignature, SignatureKind, Type, TypeKey, View, declaration_name_span,
+};
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, declaration_file_id, declaration_name, name_text,
 };
@@ -102,7 +104,29 @@ impl BodyChecker<'_> {
             }
             return self.error_expression();
         }
+        if let Some(error) = self.shape_value_error(node, written) {
+            self.body.diagnostics.push(error);
+            for item in self.literal_items(node) {
+                self.fold_check(item.value, Some(Type::ERROR));
+            }
+            return self.error_expression();
+        }
         self.struct_check(node, written)
+    }
+
+    /// The error of a value of a shape, which has none, R-223: it names the declaration without its value, since
+    /// a forgotten value makes a shape of any struct.
+    pub(super) fn shape_value_error(&self, node: NodeIndex, written: Type) -> Option<Diagnostic> {
+        let (shape, _) = written.as_declared(self.db)?;
+        let requirement = queries::shape_requirement(self.db, shape)?;
+        let shape = declaration_name(self.db, shape);
+        let message = format!("`{shape}` is a shape, which has no values");
+        let error =
+            Diagnostic::error(Code::KindWrong, message).with_primary(self.view.span(node), "a value of a shape");
+        Some(match declaration_name_span(self.db, requirement) {
+            Some(span) => error.with_secondary(span, format!("without a value, so `{shape}` requires it of others")),
+            None => error,
+        })
     }
 
     /// The error of a `.{ ... }` where no type is expected, R-102: its fix writes the type before a literal of named
@@ -208,6 +232,15 @@ impl BodyChecker<'_> {
     /// default, each value of its field's type, in written order, R-326. A mistake in the names gives no value.
     fn struct_check(&mut self, node: NodeIndex, written: Type) -> u32 {
         let items = self.literal_items(node);
+        self.struct_fields_check(node, items, written)
+    }
+
+    /// A struct that leaves every field to its default, written as the type's bare name, a tag's, R-073.
+    pub(super) fn struct_of_defaults_check(&mut self, node: NodeIndex, written: Type) -> u32 {
+        self.struct_fields_check(node, Vec::new(), written)
+    }
+
+    fn struct_fields_check(&mut self, node: NodeIndex, items: Vec<Item>, written: Type) -> u32 {
         // A default of a type that holds itself would build one more of it without end.
         if is_cyclic(self.db, written) {
             for item in items {
@@ -581,9 +614,14 @@ impl BodyChecker<'_> {
         span: Span,
     ) -> u32 {
         let takes = match primitive {
-            Primitive::Element | Primitive::StorageLiteral | Primitive::Trap => 2,
+            Primitive::Element | Primitive::StorageLiteral | Primitive::Trap | Primitive::TagFind => 2,
             Primitive::StorageBit => 2,
             Primitive::StorageBitSet => 3,
+            Primitive::Require => {
+                let message = "`meta.require` is an entry of a `requires` clause, and stands nowhere else";
+                self.error(Code::KindWrong, message.to_owned(), span, "in a body");
+                return self.error_expression();
+            }
             Primitive::StorageStart
             | Primitive::Dangling
             | Primitive::Zero
@@ -683,6 +721,7 @@ impl BodyChecker<'_> {
             (Primitive::SizeOf, [written]) => self.layout_check(*written, true),
             (Primitive::AlignOf, [written]) => self.layout_check(*written, false),
             (Primitive::StorageLiteral, [written, literal]) => self.storage_literal(*written, *literal),
+            (Primitive::TagFind, [target, tag]) => self.tag_find_call_check(*target, *tag),
             (Primitive::Trap, [kind, message]) => self.trap_check(*kind, *message, node),
             _ => panic!("a primitive's arguments are counted above"),
         }

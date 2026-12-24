@@ -916,6 +916,28 @@ their variants, and the wraps of R-120. What stays open:
   stands in and silences only the names its statement could have declared, overloads among them, a later phase's form
   refused only once no file has an error, paths and the file set at `HIGH` durability, operators looked up per file,
   an import's path decoded and its error at the literal; PROJECT_SPEC, Decisions.
+- 2026-12-23, entries of `requires` as constants the declaration holds, and attached constants without a value as
+  requirements whatever their type; PROJECT_SPEC, Decisions. Open on this ground until the later forms land: a generic
+  body is checked in its instances alone, not once at its definition against what its `requires` grants, R-084, gate
+  tests `r084_generic_body_checked_at_its_definition_without_instances`,
+  `r084_shaped_body_checked_once_at_its_definition_against_what_its_shapes_grant` and
+  `r084_resolution_in_a_shaped_body_is_final`, though a clause itself is checked where it is written; a body that a type
+  meets through an attachment of its own scope, not `pub`, is checked in the body's file, which does not see that
+  attachment, so the error stands in the instance, R-222, for `T.bits` and `T.Item` as for a function; a field or
+  variant of a type constructor typed `T.Item`, or by another constructor over `T` whose clause is evaluated, `struct(T:
+  type) { image: Image(T); }`, is "not supported yet: P5" until each instance of the constructor is asked, after the
+  signatures, whether its argument has the `Item` and meets the clause, with an error naming the field and the place
+  that wrote the instance; a clause there that is `T != b1` or `meta.kind(T) is .pointer` is still not asked of the
+  instance, so a wrong argument passes; tags of an outlined file of `std/` are checked only where the file is read
+  whole; a function of types in error that both a clause and a body call has its error twice, in it and at the call
+  whose clause asks, since `program_instances` does not walk clauses, R-380; an entry over run time values, R-240, a
+  shape on a type's own parameters or on a type attached to `Self`, a type attached to a constructor by its parameter,
+  `const Mapped.Item := B;`, a negated membership test, `not T: Shape`, the clause of a function without a body, a
+  requirement's as `Traversable.traverse` has one, R-256, and an argument typed `T.Item` before the one that binds `T`
+  are "not supported yet: P5"; an attached type written out, `u32[4]`, is read as a value and so is an error.
+- 2026-12-23, tags. Open until reflection reads them: `meta.tag_find` on fields and parameters, `meta.tagged`,
+  `tag_span`, and a tag type's `check` and `label`; a tag on a `let` in a body, on an enum value and on a generic's or
+  lambda's parameter is "not supported yet: P5", and `#test(...)` over parameters with defaults waits for those.
 
 ## Files of `std/` with mistakes
 

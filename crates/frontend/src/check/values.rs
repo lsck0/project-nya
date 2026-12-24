@@ -32,6 +32,10 @@ pub(super) fn is_cyclic(db: Db<'_>, written: Type) -> bool {
 
 /// Why `written` has no zero, R-117's table, `None` when it has one.
 fn zero_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
+    let declared = written.as_declared(db).map(|(declaration, _)| declaration);
+    if declared.is_some_and(|declaration| queries::shape_requirement(db, declaration).is_some()) {
+        return Some(Refusal::new(written, "is a shape, which has no values"));
+    }
     match *written.key(db) {
         TypeKey::Pointer { .. } | TypeKey::Function { .. } => Some(Refusal::new(written, "is never null")),
         TypeKey::Storage { element, .. } => zero_refusal(db, element),
@@ -98,6 +102,10 @@ impl BodyChecker<'_> {
         if written.is_error() || is_cyclic(self.db, written) {
             return self.error_expression();
         }
+        if let Some(error) = self.shape_value_error(node, written) {
+            self.body.diagnostics.push(error);
+            return self.error_expression();
+        }
         match zero_refusal(self.db, written) {
             Some(refusal) => self.refuse(node, written, "has no zero", refusal),
             None => self.push(Expression::Zero, written),
@@ -116,6 +124,10 @@ impl BodyChecker<'_> {
     /// The default of `written`, or the error at `node` that it has neither a default nor a zero.
     pub(super) fn default_value(&mut self, node: NodeIndex, written: Type) -> u32 {
         if is_cyclic(self.db, written) {
+            return self.error_expression();
+        }
+        if let Some(error) = self.shape_value_error(node, written) {
+            self.body.diagnostics.push(error);
             return self.error_expression();
         }
         let items = queries::language_items(self.db);
@@ -218,7 +230,7 @@ impl BodyChecker<'_> {
     }
 
     /// The index of an optional's variant with or without a payload.
-    fn option_variant(&self, written: Type, has_payload: bool) -> u32 {
+    pub(super) fn option_variant(&self, written: Type, has_payload: bool) -> u32 {
         let Members::Variants(variants) = members_of(self.db, written) else { return 0 };
         variants.iter().position(|variant| variant.payload.is_some() == has_payload).unwrap_or(0) as u32
     }
@@ -264,7 +276,7 @@ impl BodyChecker<'_> {
     pub(super) fn layout_check(&mut self, node: NodeIndex, is_size: bool) -> u32 {
         let written = self.type_read(node);
         if written.is_error() {
-            return self.error_expression();
+            return self.value_unknown(Type::scalar(Scalar::U64));
         }
         let layout = type_layout(self.db, written);
         if layout.kind == LayoutKind::Cyclic {

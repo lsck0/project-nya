@@ -19,7 +19,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::generics::{Members, instance_function, members_of};
-use super::names::{Found, path_names};
+use super::names::{Found, PathName, path_names};
 use super::signatures::{FieldSignature, FunctionSignature, SignatureReader};
 use super::{
     CheckedBody, Db, Expression, Implementation, Mark, Place, Target, Type, TypeKey, declaration_name_span, layout,
@@ -212,8 +212,9 @@ impl SignatureReader<'_> {
         let annotations = self.view.slot(node, 0).map(|list| self.view.children(list)).unwrap_or_default();
         let mut first = None;
         for annotation in annotations {
+            // A tag is a constant of its own, R-073.
             if self.view.kind(annotation) != NodeKind::Mark {
-                harness::not_supported("P6");
+                continue;
             }
             let Some(written) = mark_read(&self.view, annotation) else { continue };
             let Some(mark) = self.shader_mark_read(&written) else { continue };
@@ -238,7 +239,7 @@ impl SignatureReader<'_> {
             self.mark_error(unknown, self.view.token_span(written.node), "unknown mark");
             return None;
         };
-        let (name, name_span) = names[names.len() - 1];
+        let PathName { text: name, span: name_span } = names[names.len() - 1];
         let found = self.path_find(&names, "mark")?;
         if let Found::Mark(mark) = found {
             return Some(mark);

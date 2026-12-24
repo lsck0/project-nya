@@ -49,9 +49,9 @@ pub use crate::summary::{
     SyntaxFault,
 };
 pub(crate) use crate::summary::{
-    EditedDeclaration, aliases_of, body_summary_build, constants_within, declaration_edited, declaration_expands,
-    declaration_node, path_tokens, pattern_bindings, signature_of, subtree_copy, summary_build, text_push,
-    text_summary, tree_of, value_names,
+    EditedDeclaration, TAG_NAME_START, aliases_of, body_summary_build, constants_within, declaration_edited,
+    declaration_expands, declaration_node, path_tokens, pattern_bindings, signature_of, subtree_copy, summary_build,
+    text_push, text_summary, tree_of, value_names,
 };
 use crate::syntax::{SyntaxTree, statement_parse};
 
@@ -449,6 +449,7 @@ macro_rules! queries_asked {
 queries_asked! {
     language_items = language_items_or_phase() -> Arc<LanguageItems>;
     declaration_signature = declaration_signature_or_phase(declaration: Declaration) -> Arc<Signature>;
+    shape_requirement = shape_requirement_or_phase(shape: Declaration) -> Option<Declaration>;
     type_parameters = type_parameters_or_phase(declaration: Declaration) -> Arc<TypeParameters>;
     declaration_layout = declaration_layout_or_phase(instance: Instance) -> Arc<TypeLayout>;
     template_table = template_table_or_phase(file: SourceFile) -> Arc<TemplateTable>;
@@ -722,9 +723,10 @@ pub(crate) fn file_head(db: &dyn salsa::Database, file: SourceFile) -> FileHead 
     }
 }
 
-/// The constants a function's body or a constant's value declares, R-050, R-210, with their positions in the function's
-/// copy: `file_summary`'s twin one scope further in. Asked only of a function whose `DeclarationEntry::has_constants`
-/// says it has any.
+/// What a declaration declares inside itself, with positions in its copy, `file_summary`'s twin one scope further in:
+/// the constants of a function's body or a constant's value, R-050, R-210, and the tags before the declaration and in
+/// its signature, R-073, each a constant that no name in the source finds. Asked only of a declaration whose
+/// `DeclarationEntry::holds_declarations` says it has any.
 #[salsa::tracked(returns(clone))]
 fn body_summary_or_phase(db: &dyn salsa::Database, function: Declaration) -> Kept<Arc<BodySummary>> {
     let _span = harness::probe!("body_summary");
@@ -767,8 +769,7 @@ fn declaration_syntax_or_phase(
     let _span = harness::probe!("declaration_syntax");
     answer_or_phase(|| {
         if let Some(owner) = declaration.owner(db) {
-            // The body of a list's constant is positioned in the copy of what holds the list.
-            if check::is_list_constant(db, declaration) {
+            if check::is_held_constant(db, declaration) {
                 return declaration_syntax(db, owner);
             }
             let summary = body_summary(db, owner);
@@ -974,6 +975,13 @@ fn outlined_attached_or_phase(db: &dyn salsa::Database, program: Program, key: u
     answer_or_phase(|| Arc::new(check::outlined_attached_build(db, key)))
 }
 
+/// The first attached declaration without a value that makes a struct a shape, R-223; `None` for one with values.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn shape_requirement_or_phase(db: &dyn salsa::Database, shape: Declaration) -> Kept<Option<Declaration>> {
+    let _span = harness::probe!("shape_requirement");
+    answer_or_phase(|| check::shape_requirement_build(db, shape))
+}
+
 /// The functions the file of a shape attaches to it, what it requires of a type among them, R-223, by name.
 #[salsa::tracked(returns(clone))]
 fn shape_functions_or_phase(db: &dyn salsa::Database, shape: Declaration) -> Kept<Arc<Vec<(Declaration, String)>>> {
@@ -1176,6 +1184,7 @@ fn expression_fold_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
     })
 }
 
+/// An instance's check meets itself where a constant it reads or a `requires` of what it calls evaluates it, R-198.
 #[salsa::tracked(returns(clone), cycle_result = body_check_cyclic)]
 pub(crate) fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<CheckedBody>> {
     let _span = harness::probe!("body_check");
@@ -1426,8 +1435,8 @@ pub struct PlacedDeclaration {
     pub imports: bool,
     /// `DeclarationEntry::is_bodiless`, false for a function of an outlined file.
     pub is_bodiless: bool,
-    /// `DeclarationEntry::has_constants`, true where the text of an outlined file's spells a `const`.
-    pub has_constants: bool,
+    /// `DeclarationEntry::holds_declarations`, true where the text of an outlined file's spells a `const` or a tag.
+    pub holds_declarations: bool,
     /// `DeclarationEntry::has_chains`, true in an outlined file.
     pub has_chains: bool,
 }
@@ -1445,7 +1454,7 @@ impl PlacedDeclaration {
             kind: entry.kind,
             imports: summary.text_of(entry.target).starts_with('"'),
             is_bodiless: entry.is_bodiless,
-            has_constants: entry.has_constants,
+            holds_declarations: entry.holds_declarations,
             has_chains: entry.has_chains,
         }
     }
@@ -1453,7 +1462,11 @@ impl PlacedDeclaration {
     /// The declaration of an outline's entry, which is not parsed.
     pub(crate) fn outlined(db: &dyn salsa::Database, file: SourceFile, entry: &OutlineEntry) -> Self {
         let [start, end] = entry.span;
-        let behind_name = file.text(db).bytes().get(entry.name[1] as usize..end as usize).unwrap_or_default();
+        let bytes = file.text(db).bytes();
+        let text = bytes.get(start as usize..end as usize).unwrap_or_default();
+        let behind_name = bytes.get(entry.name[1] as usize..end as usize).unwrap_or_default();
+        let has_constants = matches!(entry.kind, DeclarationKind::Function | DeclarationKind::Constant)
+            && behind_name.windows(b"const".len()).any(|word| word == b"const");
         Self {
             declaration: outline_declaration(db, file, entry),
             start,
@@ -1461,8 +1474,7 @@ impl PlacedDeclaration {
             kind: entry.kind,
             imports: entry.kind == DeclarationKind::Import,
             is_bodiless: false,
-            has_constants: matches!(entry.kind, DeclarationKind::Function | DeclarationKind::Constant)
-                && behind_name.windows(b"const".len()).any(|word| word == b"const"),
+            holds_declarations: has_constants || text.contains(&b'#'),
             has_chains: true,
         }
     }
@@ -1498,7 +1510,7 @@ pub(crate) fn declarations_within(
         open.push(of_scope);
         while let Some(placed) = open.pop() {
             found.push(placed);
-            if placed.has_constants {
+            if placed.holds_declarations {
                 let body = body_summary(db, placed.declaration);
                 let inner = (0..body.names.entries.len()).rev();
                 open.extend(inner.map(|index| PlacedDeclaration::of(&body.names, index, placed.start)));
@@ -1528,6 +1540,7 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()>
             scope_diagnostics(db, file);
             for placed in declarations_placed(db, file) {
                 let signature = declaration_signature(db, placed.declaration);
+                check::clause_diagnostics(db, placed.declaration, &signature);
                 if !placed.is_bodiless || signature.is_cyclic {
                     body_check(db, Instance::of(db, placed.declaration));
                 }
@@ -2048,6 +2061,7 @@ impl Database {
             self.part_ask(|| scope_diagnostics(self, file).len());
             for declaration in self.declarations(file) {
                 self.answer_ask(|| self.declaration_signature_or_phase(declaration));
+                self.part_ask(|| self.clause_diagnostics(declaration));
                 self.answer_ask(|| self.instance_check_or_phase(Instance::of(self, declaration)));
             }
         }
@@ -2131,7 +2145,7 @@ impl Database {
     }
 
     /// The names found in every outlined file, once all the program reads has been asked for: what its queries looked up
-    /// and what the signatures, the constants and the types of that name in turn; then their mistakes.
+    /// and what the signatures, their clauses, the constants and the types of that name in turn; then their mistakes.
     fn names_find(&self) -> NamesFound {
         let _span = harness::probe!("names_find");
         self.program_ask();
@@ -2148,6 +2162,7 @@ impl Database {
                     let declaration = outline_declaration(self, file, entry);
                     // It reads the signature of each, and it alone what a field's default names.
                     self.part_ask(|| check::constant_or_type_diagnostics(self, declaration));
+                    self.part_ask(|| self.clause_diagnostics(declaration));
                 }
             }
             keys = noted;
@@ -2195,9 +2210,9 @@ impl Database {
             .collect()
     }
 
-    /// Checks names of one outlined file, by file and key: their signatures and the constants and types among them, the
-    /// file's own report where one does not parse. A form of a later phase stops the one part that holds it, and hides
-    /// no mistake of another name.
+    /// Checks names of one outlined file, by file and key: their signatures and clauses and the constants and types
+    /// among them, the file's own report where one does not parse. A form of a later phase stops the one part that
+    /// holds it, and hides no mistake of another name.
     fn names_check(&self, file: SourceFile, outline: &Outline, names: &[(u32, u64)]) -> NamesChecked {
         let mut diagnostics = Vec::new();
         let mut is_whole = true;
@@ -2211,6 +2226,10 @@ impl Database {
                     Some(signature) => {
                         diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
                     }
+                    None => is_whole = false,
+                }
+                match self.part_ask(|| self.clause_diagnostics(declaration)) {
+                    Some(clause) => diagnostics.extend(self.diagnostics_move(declaration, clause.iter())),
                     None => is_whole = false,
                 }
                 // A cycle, R-198, and a field's wrong default, R-049; a function's body is `outlined_functions`' part.
@@ -2282,12 +2301,20 @@ impl Database {
         check::shader_input_build(self, entry)
     }
 
-    /// The declaration's diagnostics from its signature and its body, moved from its copy into its file.
+    /// The errors within the declaration's `requires`, R-084, positioned in its copy.
+    fn clause_diagnostics(&self, declaration: Declaration) -> Vec<Diagnostic> {
+        check::clause_diagnostics(self, declaration, &self.declaration_signature(declaration))
+    }
+
+    /// The declaration's diagnostics from its signature, its clause and its body, moved from its copy into its file.
     pub fn declaration_diagnostics(&self, declaration: Declaration) -> Vec<Diagnostic> {
         let signature = self.declaration_signature(declaration);
         let body = self.body_diagnostics(Instance::of(self, declaration), &self.body_check(declaration));
+        let mut clause = self.clause_diagnostics(declaration);
+        // What a body without compile time parameters shares with its clause, an error of its expansion, once.
+        clause.retain(|diagnostic| !body.contains(diagnostic));
         let entry = self.entry_diagnostics(declaration);
-        let found = signature.diagnostics.iter().chain(&body).chain(entry.iter());
+        let found = signature.diagnostics.iter().chain(&clause).chain(&body).chain(entry.iter());
         self.diagnostics_move(declaration, found)
     }
 
@@ -2523,6 +2550,10 @@ impl Database {
                 is_cyclic = signature.is_cyclic;
                 signature.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect()
             })?;
+            step_run(start, &mut |database| {
+                let clause = database.clause_diagnostics(declaration);
+                clause.iter().map(|found| database.diagnostic_moved(found, start)).collect()
+            })?;
             // The check of a body reports a signature that needs itself, that of a function without a body too.
             if is_bodiless && !is_cyclic {
                 continue;
@@ -2562,7 +2593,8 @@ impl Database {
         }
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         // Each name a scope pattern binds reads the statement's own parts, and the chains of a function in a body stand in
-        // its own copy and in that of the function around it: one mistake is one error, R-142.
+        // its own copy and in that of the function around it, and a body shares the errors of its expansion with its
+        // clause: one mistake is one error, R-142.
         let mut distinct: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
         for diagnostic in diagnostics {
             let start = diagnostic.primary().map(|label| label.span.start);
@@ -2607,7 +2639,7 @@ impl Database {
     /// Where the declaration's copy starts in its file.
     pub fn declaration_start(&self, declaration: Declaration) -> Option<u32> {
         match declaration.owner(self) {
-            Some(owner) if check::is_list_constant(self, declaration) => self.declaration_start(owner),
+            Some(owner) if check::is_held_constant(self, declaration) => self.declaration_start(owner),
             Some(owner) => {
                 let start = body_summary(self, owner).names.declared(declaration)?.start;
                 Some(self.declaration_start(owner)? + start)

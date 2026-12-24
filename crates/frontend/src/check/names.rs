@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::generics;
+use super::generics::{self, Members, members_of};
 use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scopes::{self, signature_told};
@@ -341,7 +341,7 @@ pub(crate) fn scope_bound(db: Db<'_>, entry: &NameEntry) -> Option<Option<ScopeT
             _ => Some(None),
         },
         DeclarationKind::Alias => queries::alias_target(db, entry.declaration).scope(db),
-        DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Type => None,
+        DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Type | DeclarationKind::Tag => None,
     }
 }
 
@@ -485,6 +485,114 @@ fn scalar_member(db: Db<'_>, file: SourceFile, owner: Scalar, name: &str) -> Fou
     }
 }
 
+/// The constant or type `name` attached to a type, an alias followed to what it names, as the file `asking` sees it,
+/// one that is not `pub` being private to its own, R-222.
+pub(super) fn type_constant_seen(db: Db<'_>, asking: SourceFile, owner: Type, name: &str) -> Found {
+    let found = match (owner.as_scalar(), owner.as_declared(db)) {
+        (Some(scalar), _) => scalar_member(db, asking, scalar, name),
+        (None, Some((declaration, _))) => {
+            let member = type_member(db, asking, declaration, name, &|alias| Some(queries::alias_target(db, alias)));
+            member.unwrap_or(Found::Nothing { silent: true })
+        }
+        (None, None) => Found::Nothing { silent: owner.is_error() },
+    };
+    alias_follow(db, found)
+}
+
+/// The attachment `name` of a type that none of `files` sees, R-222; `None` for one that a file sees and where the type
+/// has none.
+pub(super) fn attachment_unseen(db: Db<'_>, files: &[SourceFile], owner: Type, name: &str) -> Option<Declaration> {
+    let mut unseen = None;
+    for &file in files {
+        let Found::Private(declaration) = type_constant_seen(db, file, owner, name) else { return None };
+        unseen = Some(declaration);
+    }
+    unseen
+}
+
+/// The type attached to a type as `name`, R-223, a built-in vector's `Lane` the language's own; `None` for one that
+/// attaches no such type. It is found whoever asks: `attachment_unseen` says whether they may name it.
+pub(super) fn type_member_find(db: Db<'_>, owner: Type, name: &str) -> Option<Type> {
+    if let Some(lanes) = owner.as_lanes(db) {
+        return (lanes.columns == 1 && name == "Lane").then(|| Type::scalar(lanes.lane));
+    }
+    let declaring = owner.as_declared(db).map(|(declaration, _)| declaration.file(db)).or_else(|| prelude(db))?;
+    attached_type(db, type_constant_seen(db, declaring, owner, name).declaration()?)
+}
+
+/// Where the path that is an attached constant's value leads.
+enum AttachedPath {
+    Type(Type),
+    /// To another constant, or with `is_member` to a member of one.
+    Constant {
+        constant: Declaration,
+        is_member: bool,
+    },
+}
+
+/// The type that an attached constant names by a path, `const Countdown.Item := u32;`, or by that of another such
+/// constant, `const Outer.Item := Inner.Item;`, read from syntax alone, so a signature may ask while another is read;
+/// `None` for a constant that is a value and for one that needs itself, which its own check reports, R-198.
+pub(super) fn attached_type(db: Db<'_>, constant: Declaration) -> Option<Type> {
+    let mut followed = vec![constant];
+    let mut names_member = false;
+    let mut constant = constant;
+    loop {
+        match attached_path(db, constant)? {
+            // A type attached to an attached type, `const Outer.Item := Inner.Item.Part;`.
+            AttachedPath::Type(_) if names_member => harness::not_supported("P5"),
+            AttachedPath::Type(written) => return Some(written),
+            AttachedPath::Constant { constant: next, is_member } => {
+                if followed.contains(&next) {
+                    return None;
+                }
+                followed.push(next);
+                names_member |= is_member;
+                constant = next;
+            }
+        }
+    }
+}
+
+/// Where the value of an attached constant leads; `None` for one that is no path or leads to neither a type nor a
+/// constant.
+fn attached_path(db: Db<'_>, constant: Declaration) -> Option<AttachedPath> {
+    let syntax = queries::signature_syntax(db, constant)?;
+    let view = View::new(&syntax);
+    let node = view.declaration()?;
+    let name = view.slot(node, 0).filter(|&name| view.kind(name) == NodeKind::Member)?;
+    let has_declared_type = view.slot(node, 1).is_some();
+    if has_declared_type {
+        return None;
+    }
+    let scope = Scope::of(db, constant);
+    let owner = path_names(&view, name)?;
+    let value = path_names(&view, view.slot(node, 2)?)?;
+    let texts = path_texts(&value);
+    // A constructor's names the constructor's own parameters, `const Mapped.Item := B;`.
+    if let Some(constructor) = path_walk(db, scope, &[owner[0].text]).found.declaration() {
+        let parameters = &queries::type_parameters(db, constructor).parameters;
+        if parameters.iter().any(|parameter| name_text(db, parameter.name) == texts[0]) {
+            harness::not_supported("P5");
+        }
+    }
+    let walk = path_walk(db, scope, &texts);
+    let is_whole = walk.steps.len() == texts.len();
+    match walk.found {
+        Found::Scalar(scalar) if is_whole => Some(AttachedPath::Type(Type::scalar(scalar))),
+        Found::Lanes(lanes) if is_whole => Some(AttachedPath::Type(Type::lanes(db, lanes))),
+        Found::Declarations(named) => match declaration_kind(db, named.first())? {
+            DeclarationKind::Constant => Some(AttachedPath::Constant { constant: named.first(), is_member: !is_whole }),
+            DeclarationKind::Type if is_whole => {
+                let is_generic = !queries::type_parameters(db, named.first()).parameters.is_empty();
+                (!is_generic).then(|| AttachedPath::Type(Type::named(db, named.first())))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The names of a path from a scope, its first found as `name_find` finds one.
 pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
     let first = names.first().map_or(Found::Nothing { silent: true }, |name| name_declared(db, scope, name));
@@ -585,11 +693,10 @@ pub(super) fn macros_seen(
 ) {
     for call in expansion.uses.iter().map(|used| used.piece.node).filter(|&it| written.kind(it) == NodeKind::Call) {
         let Some(path) = written.slot(call, 0).and_then(|callee| path_names(written, callee)) else { continue };
-        let names: Vec<&str> = path.iter().map(|&(name, _)| name).collect();
-        let walk = path_walk(db, Scope::around(db, declaration), &names);
-        path_seen(db, seen, path.iter().map(|&(_, span)| span), &walk);
-        if let (Some(&(_, span)), Some(named)) = (path.last(), walk.found.declaration()) {
-            seen.uses(span, Target::Declaration(named));
+        let walk = path_walk(db, Scope::around(db, declaration), &path_texts(&path));
+        path_seen(db, seen, path.iter().map(|name| name.span), &walk);
+        if let (Some(last), Some(named)) = (path.last(), walk.found.declaration()) {
+            seen.uses(last.span, Target::Declaration(named));
         }
     }
 }
@@ -755,10 +862,10 @@ pub(super) fn first_names(db: Db<'_>, alias: Declaration) -> Vec<Declaration> {
 }
 
 /// The names of `name` or `scope.name` with their spans, R-143; `None` for any other expression.
-pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Option<Vec<(&'syntax str, Span)>> {
+pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Option<Vec<PathName<'syntax>>> {
     let name = |token: TokenIndex| {
         let text = std::str::from_utf8(view.tree.tokens.text(token, view.source)).unwrap_or_default();
-        (text, view.place(token))
+        PathName { text, span: view.place(token) }
     };
     // Most paths are one name, which needs no walk.
     if view.kind(node) == NodeKind::Identifier {
@@ -766,6 +873,17 @@ pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Opti
         return (view.tree.tokens.kind(token) == TokenKind::Identifier).then(|| vec![name(token)]);
     }
     queries::path_tokens(view.tree, node).map(|tokens| tokens.into_iter().map(name).collect())
+}
+
+/// A name of a path as it is written.
+#[derive(Clone, Copy)]
+pub(super) struct PathName<'syntax> {
+    pub(super) text: &'syntax str,
+    pub(super) span: Span,
+}
+
+pub(super) fn path_texts<'syntax>(names: &[PathName<'syntax>]) -> Vec<&'syntax str> {
+    names.iter().map(|name| name.text).collect()
 }
 
 /// What a name bound in a body stands for.
@@ -1229,9 +1347,34 @@ impl<'checker> BodyChecker<'checker> {
     /// The argument a compile time parameter in scope has in the instance being checked, R-051, and whether it is a
     /// value.
     pub(super) fn parameter_find(&self, node: NodeIndex) -> Option<(Type, bool)> {
-        let name = self.view.token_text(node);
+        self.parameter_named(self.view.token_text(node))
+    }
+
+    fn parameter_named(&self, name: &str) -> Option<(Type, bool)> {
         let index = self.parameters.iter().position(|parameter| name_text(self.db, parameter.name) == name)?;
         Some((*self.arguments.get(index)?, self.parameters[index].is_value))
+    }
+
+    /// The type argument `object` names, the `T` of `T.zero`, or one attached to it, the `T.Item` of `T.Item.zero`;
+    /// `None` for anything else.
+    pub(super) fn type_argument_find(&self, object: NodeIndex) -> Option<Type> {
+        if self.view.kind(object) == NodeKind::Member {
+            let owner = self.type_argument_find(self.view.slot(object, 0)?)?;
+            if owner.is_error() {
+                return Some(Type::ERROR);
+            }
+            let name = self.member_name(object).0;
+            // One this file does not see is reported where the path is read as a value.
+            if attachment_unseen(self.db, &[self.scope.file], owner, name).is_some() {
+                return None;
+            }
+            return type_member_find(self.db, owner, name);
+        }
+        if self.view.kind(object) != NodeKind::Identifier || self.local_find(object).is_some() {
+            return None;
+        }
+        let (argument, is_value) = self.parameter_find(object)?;
+        (!is_value).then_some(argument)
     }
 
     pub(super) fn identifier_check(&mut self, node: NodeIndex) -> u32 {
@@ -1251,6 +1394,9 @@ impl<'checker> BodyChecker<'checker> {
             return self.push(Expression::Read(place), local_type);
         }
         if let Some((argument, is_value)) = self.parameter_find(node) {
+            if is_value && argument.is_error() {
+                return self.value_unknown(Type::scalar(Scalar::U64));
+            }
             let Some(value) = argument.as_value(self.db).filter(|_| is_value) else {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, self.view.token_span(node), "a value goes here");
@@ -1308,11 +1454,7 @@ impl<'checker> BodyChecker<'checker> {
             }
             SignatureKind::Boolean(truth) => self.push(Expression::Boolean(*truth), Type::scalar(Scalar::B8)),
             SignatureKind::Text { bytes, declared } => self.text_into(bytes, node, *declared),
-            &SignatureKind::Constant(written) => {
-                let callee = self.callee_index(Instance::of(self.db, named.first()));
-                let place = self.named_place(callee, written, span.start);
-                self.push_at(Expression::Read(place), written, span.start)
-            }
+            &SignatureKind::Constant(written) => self.constant_read_push(named.first(), written, span.start),
             SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Attached(_) => {
                 self.value_waits("P3")
             }
@@ -1325,8 +1467,15 @@ impl<'checker> BodyChecker<'checker> {
                 self.error(Code::KindWrong, message, span, "only a call of it expands");
                 self.error_expression()
             }
-            SignatureKind::Primitive(_) | SignatureKind::TypeFunction | SignatureKind::Hook => self.value_waits("P5"),
-            SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Skipped => {
+            SignatureKind::Primitive(_)
+            | SignatureKind::TypeFunction
+            | SignatureKind::Hook
+            | SignatureKind::RequiredConstant(_)
+            | SignatureKind::RequiredType => self.value_waits("P5"),
+            SignatureKind::Struct(_)
+            | SignatureKind::Union(_)
+            | SignatureKind::AttachedType(_)
+            | SignatureKind::Skipped => {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, span, "a value goes here");
                 self.error_expression()
@@ -1339,23 +1488,29 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// The names of the path a node writes and how far it leads; `None` for one whose first name is a local and for any
-    /// other expression.
-    fn path_follow(&self, node: NodeIndex) -> Option<(Vec<(&'checker str, Span)>, Walk)> {
+    /// A read of a constant whose value a body gives, at the byte `site` of the copy.
+    pub(super) fn constant_read_push(&mut self, constant: Declaration, written: Type, site: u32) -> u32 {
+        let callee = self.callee_index(Instance::of(self.db, constant));
+        let place = self.named_place(callee, written, site);
+        self.push_at(Expression::Read(place), written, site)
+    }
+
+    /// The names of the path a node writes and how far it leads; `None` for one whose first name is a local or a
+    /// compile time parameter and for any other expression.
+    fn path_follow(&self, node: NodeIndex) -> Option<(Vec<PathName<'checker>>, Walk)> {
         let names = path_names(&self.view, node).filter(|_| self.local_find(node).is_none())?;
         let is_parameter = |name: &str| self.parameters.iter().any(|found| name_text(self.db, found.name) == name);
-        if is_parameter(names[0].0) {
+        if is_parameter(names[0].text) {
             return None;
         }
-        let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
-        let walk = path_walk(self.db, self.scope_at(node), &texts);
+        let walk = path_walk(self.db, self.scope_at(node), &path_texts(&names));
         Some((names, walk))
     }
 
     /// `path_follow`, its names recorded.
-    pub(super) fn path_find(&self, node: NodeIndex) -> Option<(Vec<(&'checker str, Span)>, Walk)> {
+    pub(super) fn path_find(&self, node: NodeIndex) -> Option<(Vec<PathName<'checker>>, Walk)> {
         let (names, walk) = self.path_follow(node)?;
-        path_seen(self.db, self.seen_at(node), names.iter().map(|(_, span)| *span), &walk);
+        path_seen(self.db, self.seen_at(node), names.iter().map(|name| name.span), &walk);
         Some((names, walk))
     }
 
@@ -1371,7 +1526,7 @@ impl<'checker> BodyChecker<'checker> {
             self.value_waits("P3");
             return Some(Found::Nothing { silent: true });
         }
-        let (name, span) = names[walk.steps.len().saturating_sub(1)];
+        let PathName { text: name, span } = names[walk.steps.len().saturating_sub(1)];
         let error = walk.found.missing(self.db, "scope or value", name, span)?;
         self.body.diagnostics.push(error);
         Some(Found::Nothing { silent: true })
@@ -1385,16 +1540,21 @@ impl<'checker> BodyChecker<'checker> {
 
     /// Whether a member writes a variant through its union, `Shape.circle`, which R-118 brings at P3.
     pub(super) fn names_variant(&self, member: NodeIndex) -> bool {
+        // `T.dark`, of the type a parameter stands for in this instance.
+        if let Some(argument) = self.view.slot(member, 0).and_then(|object| self.type_argument_find(object)) {
+            let name = self.member_name(member).0;
+            let Members::Variants(variants) = members_of(self.db, argument) else { return false };
+            return variants.iter().any(|variant| name_text(self.db, variant.name) == name);
+        }
         self.path_follow(member).is_some_and(|(names, _)| self.path_names_variant(member, &names))
     }
 
     /// Whether the last name of a path is a variant of the union that the names before it lead to.
-    fn path_names_variant(&self, node: NodeIndex, names: &[(&str, Span)]) -> bool {
-        let Some(((variant, _), union)) = names.split_last() else { return false };
-        let union: Vec<&str> = union.iter().map(|(name, _)| *name).collect();
-        let walk = path_walk(self.db, self.scope_at(node), &union);
+    fn path_names_variant(&self, node: NodeIndex, names: &[PathName<'_>]) -> bool {
+        let Some((variant, union)) = names.split_last() else { return false };
+        let walk = path_walk(self.db, self.scope_at(node), &path_texts(union));
         walk.steps.len() == union.len()
-            && walk.found.declaration().is_some_and(|union| variant_find(self.db, union, variant).is_some())
+            && walk.found.declaration().is_some_and(|union| variant_find(self.db, union, variant.text).is_some())
     }
 
     /// The name after a member's `.`, which R-143 points at, or any other node's last token, and its span.

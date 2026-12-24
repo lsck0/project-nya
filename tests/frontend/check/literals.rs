@@ -105,6 +105,15 @@ fn a_variant_through_its_type_waits_for_its_phase() {
         let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{statement}");
     }
+    for statement in ["let shade := T.dark;", "let shade := T.light(3);", "let make: fn(payload: u32) -> T = T.light;"]
+    {
+        let source = format!(
+            "{TYPES}const g := fn(value: $T) {{\n    {statement}\n}};\nconst f := fn(shade: Shade) {{\n    \
+             g(shade);\n}};\n"
+        );
+        let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{statement}");
+    }
     for (statement, message) in [
         ("let depth := Shade.pale.depth();", "no scope or value named `pale`"),
         ("let shade := Shade.pale;", "no value named `pale`"),

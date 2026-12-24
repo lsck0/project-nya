@@ -726,7 +726,7 @@ pub fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
 
 /// Whether every operator chain of a declaration folded into a tree.
 fn chains_fold(folded: &FoldedChains) -> bool {
-    folded.chains.iter().all(|chain| chain.root.is_some())
+    folded.chains.iter().chain(&folded.entries).all(|chain| chain.root.is_some())
 }
 
 /// The input as `CHECK_PATH` beside the files of the checkout's `std/` it reaches, loaded.
@@ -819,7 +819,7 @@ fn loaded_check(
         let declaration = placed.declaration;
         if let Some(folded) = supported_run(|| database.expression_fold(declaration)) {
             let name = database.declaration_key(declaration).name;
-            let holds_chain = !folded.chains.is_empty();
+            let holds_chain = !(folded.chains.is_empty() && folded.entries.is_empty());
             assert_eq!(placed.has_chains, holds_chain, "`{name}` is marked by whether it holds an operator chain");
             // The check of a body says nothing of a chain without a tree, so another report must stand for it.
             assert!(chains_fold(&folded) || reported, "`{name}` holds a chain that does not fold and nothing says so");

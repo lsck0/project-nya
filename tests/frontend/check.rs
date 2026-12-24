@@ -13,6 +13,7 @@
 //! helpers the other parts share, `nya run`'s among them.
 
 mod calls;
+mod clauses;
 mod constants;
 mod control;
 mod coverage;
@@ -30,8 +31,10 @@ mod patterns;
 mod places;
 mod scopes;
 mod shaders;
+mod shapes;
 mod signatures;
 mod slices;
+mod tags;
 mod tuples;
 mod types;
 mod union_conversions;

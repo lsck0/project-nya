@@ -36,6 +36,8 @@ pub enum DeclarationKind {
     /// Another name of what a name finds, without a type of its own: `const area := geometry.area;`, or a name of a
     /// scope pattern, `const .{ area } := geometry;`, R-021.
     Alias,
+    /// A tag's value, R-073, which its declaration holds.
+    Tag,
 }
 
 impl DeclarationKind {
@@ -46,6 +48,7 @@ impl DeclarationKind {
             Self::Type => "type",
             Self::Import => "import",
             Self::Alias => "alias",
+            Self::Tag => "tag",
         }
     }
 }
@@ -138,9 +141,9 @@ pub struct DeclarationEntry {
     pub public: bool,
     /// Whether it is a function written by its type alone, `const write: fn(...);`, which has no body to check.
     pub is_bodiless: bool,
-    /// Whether it is a function whose body declares constants, which `body_summary` then holds, and holds no syntax
-    /// error, which skips the body with them.
-    pub has_constants: bool,
+    /// Whether `body_summary` holds declarations of its own, the constants its body declares or tags, and it holds no
+    /// syntax error, which skips them.
+    pub holds_declarations: bool,
     /// Whether an operator chain stands in it, which `expression_fold` folds.
     pub has_chains: bool,
     pub fault: SyntaxFault,
@@ -265,13 +268,23 @@ impl DeclarationTable {
         start..start + count
     }
 
+    /// The entries of the names attached to `owner`, `Owner.name`, in source order.
+    pub fn attached_to(&self, owner: &str) -> Vec<&NameEntry> {
+        let prefix = format!("{owner}.");
+        let start = self.order.partition_point(|&index| self.name_of(index) < prefix.as_str());
+        let count = self.order[start..].partition_point(|&index| self.name_of(index).starts_with(&prefix));
+        let mut indices = self.order[start..start + count].to_vec();
+        indices.sort_unstable();
+        indices.into_iter().map(|index| &self.entries[index as usize]).collect()
+    }
+
     /// The entry at a position of `order`.
     pub fn ordered(&self, position: usize) -> &NameEntry {
         &self.entries[self.order[position] as usize]
     }
 }
 
-/// The parent of a body's outermost block.
+/// The parent of a body's outermost block, and the block of a tag, which sees the names around its declaration.
 pub const BLOCK_NONE: u32 = u32::MAX;
 
 /// A block of a function's body that declares constants, by its node in the function's copy, and the nearest such block
@@ -282,12 +295,13 @@ pub struct ConstantBlock {
     pub parent: u32,
 }
 
-/// The constants of a function's body, those of a function inside it left to its own summary: a summary whose nodes and
-/// positions are the function's copy's, and the block each stands in.
+/// The tags of a declaration, which stand in no block, and the constants of a function's body, those of a function
+/// inside it left to its own summary: a summary whose nodes and positions are the declaration's copy's, and the block
+/// each constant stands in.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct BodySummary {
     pub names: FileSummary,
-    /// The index in `blocks` of each entry's block.
+    /// The index in `blocks` of each entry's block, `BLOCK_NONE` for a tag.
     pub entry_blocks: Vec<u32>,
     /// In source order, so a block before the blocks inside it.
     pub blocks: Vec<ConstantBlock>,
@@ -448,11 +462,6 @@ pub struct FileSummary {
 }
 
 impl FileSummary {
-    /// Each declaration and whether its body declares constants.
-    pub fn declared_constants(&self) -> impl Iterator<Item = (Declaration, bool)> {
-        self.declarations.iter().zip(&self.entries).map(|(&declaration, entry)| (declaration, entry.has_constants))
-    }
-
     pub fn text_of(&self, range: [u32; 2]) -> &str {
         self.text.get(range[0] as usize..range[1] as usize).unwrap_or_default()
     }
@@ -578,7 +587,7 @@ pub(crate) fn declaration_edited(
     let syntax = subtree_copy(&tree, text.bytes(), entry.node, None);
     let constants = body_summary_build(&syntax);
     let is_as_held = constants.entry_blocks == body_summary(db, declaration).entry_blocks;
-    let constants = (entry.has_constants && is_as_held).then(|| Arc::new(constants));
+    let constants = (entry.holds_declarations && is_as_held).then(|| Arc::new(constants));
     Some(EditedDeclaration { declaration, start: entry.start, syntax, constants })
 }
 
@@ -747,25 +756,114 @@ pub(crate) fn declaration_expands(tree: &SyntaxTree, source: &[u8], declaration:
     }
 }
 
-/// The xxh3-128 of a function's significant tokens, kinds and texts, its body's left out, so neither whitespace,
-/// comments, positions nor a body edit change it.
-fn signature_hash(tree: &SyntaxTree, source: &[u8], statement: NodeIndex, body: Option<NodeIndex>) -> u128 {
-    let skipped = body.map_or(0..0, |body| tree.main_token(body).0..tree.last_token(body).0 + 1);
+/// What the name of a tag in its declaration's `body_summary` starts with, which no other name does: the declaration's
+/// own tag is `#`, a field's or variant's `#volume`, a parameter's `#(volume)` and the result's `#->`.
+pub(crate) const TAG_NAME_START: char = '#';
+
+/// A tag and the name its declaration's summary knows it by.
+struct NamedTag {
+    node: NodeIndex,
+    name: String,
+}
+
+const _: () = assert!(size_of::<NamedTag>() == 32);
+
+/// The tags of a declaration in source order: its own, then those of its parameters and its result or of its fields or
+/// variants, R-073.
+fn declaration_tags_collect(tree: &SyntaxTree, source: &[u8], statement: NodeIndex) -> Vec<NamedTag> {
+    let mut tags = annotation_tags_collect(tree, statement, &TAG_NAME_START.to_string());
+    let Some(declaration) = declaration_node(tree, statement) else { return tags };
+    let is_function = |node: &NodeIndex| tree.kind(*node) == NodeKind::Function;
+    let declared_type = tree.slot(declaration, 1);
+    let value = tree.slot(declaration, 2);
+    if let Some(function) = value.filter(is_function).or(declared_type.filter(is_function)) {
+        tags.extend(signature_tags_collect(tree, source, function));
+    } else if let Some(value) = value {
+        tags.extend(member_tags_collect(tree, source, value));
+    }
+    tags
+}
+
+fn signature_tags_collect(tree: &SyntaxTree, source: &[u8], function: NodeIndex) -> Vec<NamedTag> {
+    let mut tags = Vec::new();
+    for parameter in tree.slot(function, 1).into_iter().flat_map(|list| tree.children(list)) {
+        let name = format!("{TAG_NAME_START}({})", item_name(tree, source, parameter));
+        tags.extend(annotation_tags_collect(tree, parameter, &name));
+    }
+    let Some(result) = tree.slot(function, 2) else { return tags };
+    // The type of a result with a name, R-319.
+    let result_type = if tree.kind(result) == NodeKind::Named { tree.slot(result, 1) } else { Some(result) };
+    if let Some(result_type) = result_type {
+        tags.extend(annotation_tags_collect(tree, result_type, &format!("{TAG_NAME_START}->")));
+    }
+    tags
+}
+
+/// The tags of a struct's fields, a union's variants or an enum's values.
+fn member_tags_collect(tree: &SyntaxTree, source: &[u8], value: NodeIndex) -> Vec<NamedTag> {
+    if !matches!(tree.kind(value), NodeKind::Struct | NodeKind::Union | NodeKind::Enum) {
+        return Vec::new();
+    }
+    let mut tags = Vec::new();
+    for member in tree.slot(value, 2).into_iter().flat_map(|list| tree.children(list)) {
+        let name = format!("{TAG_NAME_START}{}", item_name(tree, source, member));
+        tags.extend(annotation_tags_collect(tree, member, &name));
+    }
+    tags
+}
+
+/// The name of a parameter or a member behind its marks and tags, empty for one without.
+fn item_name(tree: &SyntaxTree, source: &[u8], annotated: NodeIndex) -> String {
+    let item = if tree.kind(annotated) == NodeKind::Annotated { tree.slot(annotated, 1) } else { Some(annotated) };
+    let Some(name) = item.and_then(|item| tree.slot(item, 0)) else { return String::new() };
+    String::from_utf8_lossy(tree.tokens.text(tree.last_token(name), source)).into_owned()
+}
+
+/// The tags among the annotations before an item, all of one name.
+fn annotation_tags_collect(tree: &SyntaxTree, annotated: NodeIndex, name: &str) -> Vec<NamedTag> {
+    if tree.kind(annotated) != NodeKind::Annotated {
+        return Vec::new();
+    }
+    let annotations = tree.slot(annotated, 0).into_iter().flat_map(|list| tree.children(list));
+    let tags = annotations.filter(|&annotation| tree.kind(annotation) == NodeKind::Tag);
+    tags.map(|node| NamedTag { node, name: name.to_owned() }).collect()
+}
+
+/// The xxh3-128 of a function's significant tokens, kinds and texts, its body's and its tags' left out, so neither
+/// whitespace, comments, positions, a body edit nor a tag's, R-073, change it.
+fn signature_hash(
+    tree: &SyntaxTree,
+    source: &[u8],
+    statement: NodeIndex,
+    body: Option<NodeIndex>,
+    tags: &[NamedTag],
+) -> u128 {
     // One run of bytes hashed at once, which costs a fraction of a hasher fed three pieces for each token.
+    let body_token_count = body.map_or(0, |body| tree.last_token(body).0 + 1 - tree.main_token(body).0);
+    let token_count = tree.last_token(statement).0 + 1 - tree.main_token(statement).0 - body_token_count;
     let text_bytes = tree.byte_range(statement).len() - body.map_or(0, |body| tree.byte_range(body).len());
-    let token_count = (tree.last_token(statement).0 + 1 - tree.main_token(statement).0) as usize - skipped.len();
-    let mut significant: Vec<u8> = Vec::with_capacity(text_bytes + 5 * token_count);
-    for index in tree.main_token(statement).0..=tree.last_token(statement).0 {
-        let kind = tree.tokens.kind(TokenIndex(index));
-        if skipped.contains(&index) || kind.is_trivia() {
+    let mut significant: Vec<u8> = Vec::with_capacity(text_bytes + 5 * token_count as usize);
+    let mut start = tree.main_token(statement).0;
+    // In source order, a signature's tags before its body.
+    for left_out in tags.iter().map(|tag| tag.node).chain(body) {
+        significant_push(&mut significant, tree, source, start..tree.main_token(left_out).0);
+        start = tree.last_token(left_out).0 + 1;
+    }
+    significant_push(&mut significant, tree, source, start..tree.last_token(statement).0 + 1);
+    xxhash_rust::xxh3::xxh3_128(&significant)
+}
+
+fn significant_push(significant: &mut Vec<u8>, tree: &SyntaxTree, source: &[u8], tokens: Range<u32>) {
+    for token in tokens.map(TokenIndex) {
+        let kind = tree.tokens.kind(token);
+        if kind.is_trivia() {
             continue;
         }
-        let text = tree.tokens.text(TokenIndex(index), source);
+        let text = tree.tokens.text(token, source);
         significant.push(kind as u8);
         significant.extend_from_slice(&(text.len() as u32).to_le_bytes());
         significant.extend_from_slice(text);
     }
-    xxhash_rust::xxh3::xxh3_128(&significant)
 }
 
 pub(crate) fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
@@ -783,6 +881,13 @@ type Ordinals<'source> = BTreeMap<(Cow<'source, str>, u128), u32>;
 struct TokensFound {
     faults: Vec<u32>,
     chains: Vec<u32>,
+}
+
+impl TokensFound {
+    fn has_chain(&self, first: u32, last: u32) -> bool {
+        let next = self.chains.partition_point(|&chain| chain < first);
+        self.chains.get(next).is_some_and(|&chain| chain <= last)
+    }
 }
 
 /// Adds the declaration `statement` holds to a summary, or each name its scope pattern binds, in source order;
@@ -803,12 +908,11 @@ fn entry_push<'source>(
     let is_bodiless = kind == DeclarationKind::Function && tree.slot(declaration, 2).is_none();
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
     let fault = fault_within(&found.faults, first, last, body_tokens(tree, body));
-    let chains = &found.chains;
-    let has_chains = chains.get(chains.partition_point(|&chain| chain < first)).is_some_and(|&chain| chain <= last);
+    let has_chains = found.has_chain(first, last);
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
     let expands = declaration_expands(tree, source, declaration);
     let mut push =
-        |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, has_constants| {
+        |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, holds_declarations| {
             let written = match tree.slot(declaration, 0).filter(|_| by_name && name_text.is_empty()) {
                 Some(name) => source.get(tree.byte_range(name).start as usize..tree.byte_range(name).end as usize),
                 None => Some(name_text.as_bytes()),
@@ -831,16 +935,23 @@ fn entry_push<'source>(
                 kind,
                 public,
                 is_bodiless,
-                has_constants,
+                holds_declarations,
                 has_chains,
                 fault,
                 expands,
             });
             *ordinal += 1;
         };
+    let tags = match token_within(tree, statement, TokenKind::Hash) {
+        true => declaration_tags_collect(tree, source, statement),
+        false => Vec::new(),
+    };
+    let holds_tags = fault == SyntaxFault::None && !tags.is_empty();
     let aliases = aliases_of(tree, source, declaration);
     for (binding, alias) in aliases.iter().enumerate() {
-        push(name_of(alias.name), (&alias.target, binding as u32), DeclarationKind::Alias, 0, false);
+        // The names of one scope pattern stand in one copy, whose tags the first of them holds.
+        let is_holder = binding == 0 && holds_tags;
+        push(name_of(alias.name), (&alias.target, binding as u32), DeclarationKind::Alias, 0, is_holder);
     }
     if !aliases.is_empty() {
         return;
@@ -853,23 +964,69 @@ fn entry_push<'source>(
             Cow::Owned(texts.collect::<Vec<_>>().join("."))
         }
     });
-    let signature = if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
+    let signature = match kind {
+        DeclarationKind::Function => signature_hash(tree, source, statement, body, &tags),
+        _ => 0,
+    };
     let declaring = body.or(value_of_constant(tree, declaration));
     let has_constants = fault == SyntaxFault::None && declaring.is_some_and(|node| constants_within(tree, node));
-    push(name.unwrap_or_default(), ("", 0), kind, signature, has_constants);
+    push(name.unwrap_or_default(), ("", 0), kind, signature, has_constants || holds_tags);
+}
+
+/// Adds a tag to its declaration's summary, an entry without a pattern, an alias or a signature.
+fn tag_entry_push(
+    summary: &mut FileSummary,
+    ordinals: &mut Ordinals<'_>,
+    tree: &SyntaxTree,
+    found: &TokensFound,
+    tag: NamedTag,
+) {
+    let name = text_push(&mut summary.text, &tag.name);
+    let ordinal = ordinals.entry((tag.name.into(), 0)).or_insert(0);
+    summary.entries.push(DeclarationEntry {
+        node: tag.node,
+        name,
+        target: [name[1]; 2],
+        binding: 0,
+        ordinal: *ordinal,
+        signature: [0; 2],
+        start: tree.byte_range(tag.node).start,
+        kind: DeclarationKind::Tag,
+        public: false,
+        is_bodiless: false,
+        holds_declarations: false,
+        has_chains: found.has_chain(tree.main_token(tag.node).0, tree.last_token(tag.node).0),
+        fault: SyntaxFault::None,
+        expands: Expands::No,
+    });
+    *ordinal += 1;
 }
 
 /// Whether a `const` stands among a node's tokens.
 pub(crate) fn constants_within(tree: &SyntaxTree, node: NodeIndex) -> bool {
-    let (first, last) = (tree.main_token(node).0 as usize, tree.last_token(node).0 as usize);
-    tree.tokens.kinds.get(first..=last).is_some_and(|kinds| kinds.contains(&TokenKind::Const))
+    token_within(tree, node, TokenKind::Const)
 }
 
-/// The constants of a function's body or a constant's value from its copy, their declarations not yet interned. A
-/// function written inside the body keeps its own, and those of a scope literal are its members.
+fn token_within(tree: &SyntaxTree, node: NodeIndex, kind: TokenKind) -> bool {
+    let (first, last) = (tree.main_token(node).0 as usize, tree.last_token(node).0 as usize);
+    tree.tokens.kinds.get(first..=last).is_some_and(|kinds| kinds.contains(&kind))
+}
+
+/// The tags of a declaration and the constants of a function's body or a constant's value, from its copy, their
+/// declarations not yet interned. A function written inside the body keeps its own, and those of a scope literal are its
+/// members.
 pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let (tree, source) = (&syntax.tree, syntax.source.as_slice());
     let mut summary = BodySummary::default();
+    let mut ordinals = Ordinals::new();
+    // A body and a tag are read only when the declaration holds no syntax error.
+    let found = TokensFound { faults: Vec::new(), chains: chain_tokens(tree, source) };
+    if token_within(tree, SyntaxTree::ROOT, TokenKind::Hash) {
+        for tag in declaration_tags_collect(tree, source, SyntaxTree::ROOT) {
+            tag_entry_push(&mut summary.names, &mut ordinals, tree, &found, tag);
+        }
+        summary.entry_blocks.resize(summary.names.entries.len(), BLOCK_NONE);
+    }
     let body = declaration_node(tree, SyntaxTree::ROOT)
         .and_then(|declaration| declaration_shape(tree, declaration).1.or(value_of_constant(tree, declaration)));
     let mut constants: Vec<(NodeIndex, u32)> = Vec::new();
@@ -899,9 +1056,6 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
         stack[children..].reverse();
     }
     constants.sort_unstable_by_key(|&(node, _)| tree.main_token(node).0);
-    let mut ordinals = Ordinals::new();
-    // A body is read only when it holds no syntax error.
-    let found = TokensFound { faults: Vec::new(), chains: chain_tokens(tree) };
     let mut uses: Vec<([u32; 2], TokenIndex, bool)> = Vec::new();
     for (node, block) in constants {
         let first = summary.names.entries.len() as u32;
@@ -1078,14 +1232,15 @@ fn constant_paths(tree: &SyntaxTree, constant: NodeIndex) -> Vec<(NodeIndex, boo
 }
 
 /// The main token of each operator chain of a tree that folds, in source order.
-fn chain_tokens(tree: &SyntaxTree) -> Vec<u32> {
-    let chains = tree.kinds.iter().zip(&tree.main_token).filter(|&(&kind, _)| kind == NodeKind::Chain);
-    let mut tokens: Vec<u32> = chains.map(|(_, &token)| token).collect();
-    if tokens.is_empty() {
-        return tokens;
+fn chain_tokens(tree: &SyntaxTree, source: &[u8]) -> Vec<u32> {
+    let nodes = tree.kinds.iter().enumerate().filter(|&(_, &kind)| kind == NodeKind::Chain);
+    let mut chains: Vec<NodeIndex> = nodes.map(|(index, _)| NodeIndex(index as u32)).collect();
+    if chains.is_empty() {
+        return Vec::new();
     }
     let clauses = RequiresClauses::of(tree);
-    tokens.retain(|&token| !clauses.contain(TokenIndex(token)));
+    chains.retain(|&chain| clauses.chain_folds(tree, source, chain));
+    let mut tokens: Vec<u32> = chains.into_iter().map(|chain| tree.main_token(chain).0).collect();
     tokens.sort_unstable();
     tokens
 }
@@ -1261,7 +1416,7 @@ fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], lost: &mut NamesLost) 
 pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary {
     let mut summary = FileSummary::default();
     let mut ordinals = Ordinals::new();
-    let found = TokensFound { faults: fault_tokens(tree), chains: chain_tokens(tree) };
+    let found = TokensFound { faults: fault_tokens(tree), chains: chain_tokens(tree, source) };
     for statement in tree.children(SyntaxTree::ROOT) {
         if tree.kind(statement) == NodeKind::ScopeLine {
             if let Some(name) = tree.slot(statement, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier) {

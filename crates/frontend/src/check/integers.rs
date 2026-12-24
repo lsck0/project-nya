@@ -692,6 +692,22 @@ impl<'checker> BodyChecker<'checker> {
         matches!(operand, Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_))
     }
 
+    /// `T == void` or `T != b1`: a comparison of two types, known where the instance is, R-160; `None` for values.
+    fn types_compared(&mut self, left: Operand, right: Operand, symbol: &str) -> Option<u32> {
+        let Operand::Node(left) = left else { return None };
+        let Operand::Node(right) = right else { return None };
+        if !matches!(symbol, "==" | "!=") || !self.names_type(left) || !self.names_type(right) {
+            return None;
+        }
+        let left = self.type_read(left);
+        let right = self.type_read(right);
+        if left.is_error() || right.is_error() {
+            return Some(self.value_unknown(Type::scalar(Scalar::B8)));
+        }
+        let holds = (left == right) == (symbol == "==");
+        Some(self.push(Expression::Boolean(holds), Type::scalar(Scalar::B8)))
+    }
+
     /// `left symbol right` through the one operator declaration over the operands' types, `symbol` also the one before
     /// the `=` of a compound assignment, R-116: a literal takes the other operand's type, and both their defaults when
     /// both are literals, R-261.
@@ -702,6 +718,9 @@ impl<'checker> BodyChecker<'checker> {
         symbol: &str,
         operator: NodeIndex,
     ) -> u32 {
+        if let Some(compared) = self.types_compared(left, right, symbol) {
+            return compared;
+        }
         let takes_type = |operand: Operand| match operand {
             Operand::Node(node) => self.takes_its_type(node),
             operand => self.is_untyped_operand(operand),

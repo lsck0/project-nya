@@ -6,18 +6,19 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::names::{Scope, name_declared, path_names, path_walk};
-use super::operators::{attached_in, operator_name_key, operators_find, type_operators};
+use super::clauses::{Asks, Requirement, TypeRule, requirements_read};
+use super::names::{Scope, name_declared};
+use super::operators::{operator_name_key, type_operators};
 use super::signatures::SignatureReader;
 use super::{
-    CheckedBody, Db, FieldSignature, FunctionSignature, Implementation, Owner, SignatureKind, Type, TypeKey,
-    VariantSignature, View, declaration_kind, file_broken, prelude, program_files, type_name,
+    CheckedBody, Db, FieldSignature, FunctionSignature, SignatureKind, Type, TypeKey, VariantSignature, View,
+    declaration_kind, file_broken, prelude, program_files, type_name,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_name, instance_index, name_intern,
     name_text,
 };
-use crate::lang::Scalar;
+use crate::diagnostic::Diagnostic;
 use crate::query::Seen;
 use crate::syntax::{NodeIndex, NodeKind};
 use harness::intern::NameId;
@@ -30,33 +31,12 @@ pub struct CompileTimeParameter {
 }
 const _: () = assert!(size_of::<CompileTimeParameter>() == 8);
 
-/// An entry of `requires` over one parameter, with its text for the error that names it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Requirement {
-    pub parameter: u32,
-    pub rule: Rule,
-    pub text: NameId,
-}
-
-/// What an entry of `requires` asks of its parameter.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Rule {
-    /// `meta.kind(T) is .pointer`.
-    Pointer,
-    /// `meta.kind(T) is .union`.
-    Union,
-    /// `T: Shape`, R-223.
-    Shape(Declaration),
-    /// `T != b1`, by the scalar.
-    Not(Scalar),
-}
-const _: () = assert!(size_of::<Requirement>() == 16);
-
-/// A struct's or union's compile time parameters and what they require.
+/// A struct's or union's compile time parameters and what they require, with the errors in its clause.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct TypeParameters {
     pub parameters: Vec<CompileTimeParameter>,
     pub requirements: Vec<Requirement>,
+    pub diagnostics: Vec<Diagnostic>,
     /// Its declaration does not parse, which has its own error, so how many it takes is not known.
     pub is_unparsed: bool,
 }
@@ -94,162 +74,21 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
         found.parameters.push(CompileTimeParameter { name: name_intern(db, view.token_text(name)), is_value });
     }
     if let Some(requires) = view.slot(value, 3) {
-        found.requirements = requirements_read(db, Scope::of(db, declaration), &view, requires, &found.parameters);
+        // A clause on `Self` includes another shape, R-223.
+        let self_parameter = CompileTimeParameter { name: name_intern(db, "Self"), is_value: false };
+        let subjects: Vec<CompileTimeParameter> = found.parameters.iter().copied().chain([self_parameter]).collect();
+        found.requirements = requirements_read(db, declaration, &view, requires, &subjects, &mut found.diagnostics);
         // A shape's members are signatures, which a type read inside one cannot wait on.
-        if found.requirements.iter().any(|requirement| matches!(requirement.rule, Rule::Shape(_))) {
+        let self_type = Type::parameter(db, found.parameters.len() as u32);
+        let asks_shape_of_parameter = |requirement: &Requirement| match requirement.asks {
+            Asks::OfType { subject, rule: TypeRule::Shape(_) } => !subject.all_parts(db).contains(&self_type),
+            _ => false,
+        };
+        if found.requirements.iter().any(asks_shape_of_parameter) {
             harness::not_supported("P5");
         }
     }
     found
-}
-
-/// The entries of a `requires`: `T: Shape`, `T != b1`, `meta.kind(T) is .pointer` and `is .union`, over one parameter
-/// each; any other clause is evaluated from P5, R-082.
-pub(super) fn requirements_read(
-    db: Db<'_>,
-    scope: Scope,
-    view: &View<'_>,
-    requires: NodeIndex,
-    parameters: &[CompileTimeParameter],
-) -> Vec<Requirement> {
-    let parameter_of = |node: NodeIndex| {
-        let name = view.text(node);
-        parameters.iter().position(|parameter| name_text(db, parameter.name) == name).map(|index| index as u32)
-    };
-    let read = |entry: &[NodeIndex]| {
-        let (start, end) = (view.tree.byte_range(*entry.first()?).start, view.tree.byte_range(*entry.last()?).end);
-        let bytes = view.source.get(start as usize..end as usize).unwrap_or_default();
-        let text = name_intern(db, std::str::from_utf8(bytes).unwrap_or_default().trim());
-        let (subject, rule) = match *entry {
-            [entry] if view.kind(entry) == NodeKind::Named => {
-                (view.slot(entry, 0)?, Rule::Shape(shape_find(db, scope, view, view.slot(entry, 1)?)?))
-            }
-            [subject, operator, scalar] if view.token_text(operator) == "!=" => {
-                (subject, Rule::Not(Scalar::from_name(view.text(scalar))?))
-            }
-            [kind, is, named] => {
-                let argument = view.slot(kind, 1).map(|list| view.children(list)).unwrap_or_default();
-                let [subject] = argument.as_slice() else { return None };
-                let is_kind = view.kind(kind) == NodeKind::Call
-                    && view.slot(kind, 0).is_some_and(|callee| view.text(callee) == "meta.kind")
-                    && view.token_text(is) == "is";
-                let rule = match view.enum_name(named).filter(|_| is_kind)? {
-                    "pointer" => Rule::Pointer,
-                    "union" => Rule::Union,
-                    _ => return None,
-                };
-                (*subject, rule)
-            }
-            _ => return None,
-        };
-        Some(Requirement { parameter: parameter_of(subject)?, rule, text })
-    };
-    let Some(condition) = view.slot(requires, 0) else { return Vec::new() };
-    let items = if view.kind(condition) == NodeKind::Chain { view.children(condition) } else { vec![condition] };
-    items
-        .split(|&item| view.kind(item) == NodeKind::Operator && view.token_text(item) == "and")
-        .map(|entry| read(entry).unwrap_or_else(|| harness::not_supported("P5")))
-        .collect()
-}
-
-/// The shape that `Shape` or `scope.Shape` names.
-fn shape_find(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> Option<Declaration> {
-    let names: Vec<&str> = path_names(view, written)?.into_iter().map(|(name, _)| name).collect();
-    let walk = path_walk(db, scope, &names);
-    if walk.steps.len() != names.len() {
-        return None;
-    }
-    walk.found.declaration()
-}
-
-/// The first of the requirements the arguments do not meet, as an error writes it.
-pub(super) fn requirement_missed(db: Db<'_>, requirements: &[Requirement], arguments: &[Type]) -> Option<String> {
-    requirements.iter().find_map(|requirement| {
-        let argument = *arguments.get(requirement.parameter as usize)?;
-        let meets = argument.is_error()
-            || match requirement.rule {
-                Rule::Pointer => argument.is_pointer(db) || matches!(argument.key(db), TypeKey::Parameter(_)),
-                Rule::Union => {
-                    matches!(members_of(db, argument), Members::Variants(_) | Members::Error)
-                        || matches!(argument.key(db), TypeKey::Parameter(_))
-                }
-                Rule::Shape(shape) => shape_meets(db, argument, shape),
-                Rule::Not(scalar) => argument != Type::scalar(scalar),
-            };
-        (!meets).then(|| {
-            format!("requires `{}`, which `{}` does not meet", name_text(db, requirement.text), type_name(db, argument))
-        })
-    })
-}
-
-/// Whether a type has every function a shape requires, R-223, each with the shape's `Self` read as the type; a mistaken
-/// signature on either side has its own error and is no second one here, R-380. A shape with fields is P5's.
-fn shape_meets(db: Db<'_>, written: Type, shape: Declaration) -> bool {
-    let signature = queries::declaration_signature(db, shape);
-    match &signature.kind {
-        SignatureKind::Struct(fields) if fields.is_empty() && signature.parameters.is_empty() => {}
-        SignatureKind::Error => return true,
-        _ => harness::not_supported("P5"),
-    }
-    let functions = queries::shape_functions(db, shape);
-    let mut required = functions.iter().filter_map(|(declaration, name)| {
-        let signature = queries::declaration_signature(db, *declaration);
-        let function = signature.function().filter(|_| !signature.is_mistaken())?;
-        (function.implementation == Implementation::Requirement)
-            .then(|| (name, function_substitute(db, function, &[written])))
-    });
-    // Only the scope of the type, `std/core` for a scalar, and the shape's make it a member, R-222.
-    let owner = Owner::of(db, written);
-    let declaring = match owner {
-        Some(Owner::Declared(declared)) => Some(declared.file(db)),
-        _ => prelude(db),
-    };
-    let mut files = vec![shape.file(db)];
-    files.extend(declaring.filter(|&file| file != shape.file(db)));
-    required.all(|(name, wanted)| {
-        let operator = name.strip_prefix('_').and_then(|rest| rest.strip_suffix('_'));
-        if let (Some(operator), [left, right]) = (operator, wanted.parameters.as_slice()) {
-            let (found, lost) = operators_find(db, operator, *left, *right);
-            return lost || found.mistaken || found.first.is_some_and(|(_, result)| result == wanted.result);
-        }
-        let own = owner.map(|owner| attached_in(db, &files, owner, name)).unwrap_or_default();
-        if own.is_empty() {
-            return is_induced(db, shape, &wanted);
-        }
-        own.into_iter().any(|entry| function_provides(db, entry.declaration, &wanted))
-    })
-}
-
-/// Whether an `induced` function of the shape gives a function it requires. One without a `requires` is induced over
-/// the parts of a type, which no phase before P6 reads, so it gives nothing yet.
-fn is_induced(db: Db<'_>, shape: Declaration, wanted: &FunctionSignature) -> bool {
-    let induced = attached_in(db, &[shape.file(db)], Owner::Declared(shape), "induced");
-    induced.into_iter().any(|entry| {
-        let has_clause = !queries::declaration_signature(db, entry.declaration).requirements.is_empty();
-        has_clause && function_provides(db, entry.declaration, wanted)
-    })
-}
-
-/// Whether a function with a body has the wanted signature; a mistaken one, whose error stands where it is declared,
-/// counts as one that has. A type constructor's function serves each of its types, `Range.walk` a `Range(u64)`.
-fn function_provides(db: Db<'_>, declaration: Declaration, wanted: &FunctionSignature) -> bool {
-    let signature = queries::declaration_signature(db, declaration);
-    if signature.is_mistaken() {
-        return true;
-    }
-    let Some(function) = signature.function() else { return false };
-    if function.implementation == Implementation::Requirement || function.parameters.len() != wanted.parameters.len() {
-        return false;
-    }
-    let mut bound: Vec<Option<Type>> = vec![None; signature.parameters.len()];
-    let pairs = function.parameters.iter().zip(&wanted.parameters).chain([(&function.result, &wanted.result)]);
-    for (pattern, given) in pairs {
-        if !pattern.bind(db, *given, &mut bound) {
-            return false;
-        }
-    }
-    let Some(arguments) = bound.into_iter().collect::<Option<Vec<Type>>>() else { return false };
-    requirement_missed(db, &signature.requirements, &arguments).is_none()
 }
 
 /// A function's signature with its parameters replaced by an instance's arguments.

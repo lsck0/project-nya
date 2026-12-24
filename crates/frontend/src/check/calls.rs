@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use harness::intern::NameId;
 
-use super::generics::{Members, function_substitute, instance_function, members_of, pattern_name, requirement_missed};
+use super::clauses::{Missed, open_requirement_missed, requirement_missed};
+use super::generics::{Members, function_substitute, instance_function, members_of, pattern_name};
 use super::names::{Found, name_find, path_names};
 use super::operators::attached_find;
 use super::places::is_malformed_number;
@@ -16,7 +17,7 @@ use super::{
     declaration_kind, declaration_span, name_lost, prelude, prelude_broken,
 };
 use crate::database::{self as queries, Declaration, DeclarationKind, Instance, declaration_name, instance_index};
-use crate::diagnostic::{Code, Label, Span};
+use crate::diagnostic::{Code, Diagnostic, Label, Span};
 use crate::lang::Scalar;
 use crate::precedence::FoldRef;
 use crate::query::Target;
@@ -78,6 +79,8 @@ pub(super) struct Candidate {
 /// A call's arguments with the value of each that is checked before the choice, `None` for an untyped one.
 #[derive(Clone, Copy)]
 struct Given<'given> {
+    /// The types it gives the parameters written `T: type`, R-084.
+    types: &'given [Type],
     nodes: &'given [FoldRef],
     values: &'given [Option<u32>],
 }
@@ -97,12 +100,18 @@ struct Fit {
     form: ReceiverForm,
 }
 
+/// The arguments of a call: the types it gives, and what it gives at run time.
+struct CallArguments {
+    types: Vec<Type>,
+    values: Vec<FoldRef>,
+}
+
 /// Why a candidate does not take a call's arguments.
 enum Misfit {
     Count,
     /// An argument that its parameter does not take, by its index.
     Argument(usize),
-    Requirement(String),
+    Requirement(Missed),
 }
 
 impl BodyChecker<'_> {
@@ -145,6 +154,10 @@ impl BodyChecker<'_> {
                     // A name its scope does not hold may be one that this file attaches.
                     Some(Found::Nothing { silent: false }) | None if self.names_type(object) => {
                         let attached = self.type_functions(object, name);
+                        if attached.is_empty() && self.names_variant(callee) {
+                            self.value_waits("P3");
+                            return Callees::Unknown;
+                        }
                         if attached.is_empty() {
                             let message = format!("nothing named `{name}` is attached to `{}`", self.view.text(object));
                             self.error(Code::NameUnknown, message, span, "not found");
@@ -208,6 +221,11 @@ impl BodyChecker<'_> {
 
     /// The functions attached to the type a node names, `Range.walk` or `u8.offset`; none for any other node.
     fn type_functions(&self, object: NodeIndex, name: &str) -> Vec<Declaration> {
+        if let Some(argument) = self.type_argument_find(object) {
+            let owner = Owner::of(self.db, argument);
+            let candidates = owner.map(|owner| self.attached_candidates(owner, name)).unwrap_or_default();
+            return candidates.into_iter().map(|candidate| candidate.declaration).collect();
+        }
         let text = self.view.token_text(object);
         if self.view.kind(object) != NodeKind::Identifier || self.parameter_find(object).is_some() {
             return Vec::new();
@@ -242,7 +260,8 @@ impl BodyChecker<'_> {
             let signature = queries::declaration_signature(self.db, declaration);
             let told = |signature: &Signature| {
                 let function = signature.function()?;
-                Some((function.parameters.clone(), function.result, signature.requirements.clone()))
+                let types = signature.type_arguments.clone();
+                Some((types, function.parameters.clone(), function.result, signature.requirements.clone()))
             };
             let own = told(&signature);
             if own.is_none() || !candidates.iter().any(|earlier| told(&earlier.signature) == own) {
@@ -295,14 +314,12 @@ impl BodyChecker<'_> {
     /// when no overload takes it, R-236. `node` is the expression it returns from, `span` its operator.
     pub(super) fn residual_convert_call(&mut self, residual: u32, node: NodeIndex, span: Span) -> Option<u32> {
         let candidates = self.type_candidates(self.result, "from_residual");
-        let (values, nodes) = ([Some(residual)], [FoldRef::syntax(node)]);
+        let given = Given { types: &[], nodes: &[FoldRef::syntax(node)], values: &[Some(residual)] };
         let expected = Some(self.result);
-        let takes =
-            |candidate: &Candidate| self.candidate_fit(&candidate.signature, None, &values, &nodes, expected).is_ok();
+        let takes = |candidate: &Candidate| self.candidate_fit(candidate, None, given, expected).is_ok();
         if !candidates.iter().any(takes) {
             return None;
         }
-        let given = Given { nodes: &nodes, values: &values };
         let site = CallSite { named: node, span, trap: span.start };
         Some(self.values_call(&candidates, None, given, expected, site))
     }
@@ -429,14 +446,18 @@ impl BodyChecker<'_> {
     /// result, then a literal binds the default of R-261 where nothing else did.
     fn candidate_fit(
         &self,
-        signature: &Signature,
+        candidate: &Candidate,
         receiver: Option<Receiver>,
-        values: &[Option<u32>],
-        nodes: &[FoldRef],
+        given: Given<'_>,
         expected: Option<Type>,
     ) -> Result<(Vec<Type>, bool, ReceiverForm), Misfit> {
+        let Given { types, nodes, values } = given;
+        let signature = &candidate.signature;
         let Some(function) = signature.function() else { return Err(Misfit::Count) };
         let mut bound: Vec<Option<Type>> = vec![None; signature.parameters.len()];
+        for (argument, &written) in signature.type_arguments.iter().zip(types) {
+            bound[argument.parameter as usize] = Some(written);
+        }
         let mut parameters = function.parameters.as_slice();
         let (mut exact, mut form) = (true, ReceiverForm::Value);
         if let Some(receiver) = receiver {
@@ -493,7 +514,11 @@ impl BodyChecker<'_> {
                 return Err(Misfit::Argument(index + shift));
             }
         }
-        match requirement_missed(self.db, &signature.requirements, &arguments) {
+        let clause_file = candidate.declaration.file(self.db);
+        let files = [self.scope.file, clause_file];
+        let missed = requirement_missed(self.db, files, &signature.requirements, &arguments)
+            .or_else(|| open_requirement_missed(self.db, files, function, &arguments));
+        match missed {
             Some(missed) => Err(Misfit::Requirement(missed)),
             None => Ok((arguments, exact, form)),
         }
@@ -508,6 +533,10 @@ impl BodyChecker<'_> {
     /// Whether an argument without a type of its own may take one: a literal by R-261, a boolean by R-115, and `.{ ... }`
     /// or `.name` any declared type and any union written in place, whose own check follows.
     fn untyped_fits(&self, argument: FoldRef, parameter: Type) -> bool {
+        // A parameter typed `T.Item` whose `T` attaches none, which the clauses report.
+        if parameter.is_error() {
+            return true;
+        }
         // The default of a literal is what its class takes first, a float's too, R-261.
         if self.literal_default(argument) == Some(parameter) {
             return true;
@@ -528,6 +557,52 @@ impl BodyChecker<'_> {
         self.is_literal(argument) || self.node_named(argument).is_some_and(takes_type)
     }
 
+    /// Reads the types a call gives the `T: type` parameters of its candidates, which stand `receiver_count` places
+    /// further left among the written arguments than among the parameters; `None` once a mistake is reported.
+    fn type_arguments_read(
+        &mut self,
+        candidates: &[Candidate],
+        receiver_count: usize,
+        arguments: &[FoldRef],
+        span: Span,
+    ) -> Option<CallArguments> {
+        let mut read = CallArguments { types: Vec::new(), values: arguments.to_vec() };
+        let Some(first) = candidates.first().map(|candidate| Arc::clone(&candidate.signature)) else {
+            return Some(read);
+        };
+        let positions = |signature: &Signature| -> Vec<usize> {
+            let places = signature.type_arguments.iter().map(|argument| argument.position as usize);
+            // A function whose receiver would be a type is attached to `type`, P5's.
+            let place = |position: usize| position.checked_sub(receiver_count);
+            places.map(|position| place(position).unwrap_or_else(|| harness::not_supported("P5"))).collect()
+        };
+        let types = positions(&first);
+        // The choice among overloads that take their types at other places is R-186's, P2's.
+        if candidates.iter().any(|candidate| positions(&candidate.signature) != types) {
+            harness::not_supported("P2");
+        }
+        if types.last().is_some_and(|&last| last >= arguments.len()) {
+            let run_time_count = first.function().map_or(0, |function| function.parameters.len());
+            let taken = types.len() + run_time_count.saturating_sub(receiver_count);
+            let message = format!("this function takes {taken} arguments, given {}", arguments.len());
+            self.error(Code::ArgumentsInvalid, message, span, "called here");
+            self.folds_alone(arguments);
+            return None;
+        }
+        for &position in &types {
+            let Some(node) = self.node_named(arguments[position]) else { harness::not_supported("P5") };
+            read.types.push(self.type_read(node));
+        }
+        for &position in types.iter().rev() {
+            read.values.remove(position);
+        }
+        if read.types.iter().any(|written| written.is_error()) {
+            self.folds_alone(&read.values);
+            return None;
+        }
+        Some(read)
+    }
+
     /// A call of the one candidate that takes the arguments, generic ones instantiated, R-051, R-186. Every value is
     /// checked once, before the choice, and each untyped argument into its parameter's type after it.
     fn candidates_call(
@@ -538,6 +613,19 @@ impl BodyChecker<'_> {
         expected: Option<Type>,
         site: CallSite,
     ) -> u32 {
+        let receiver_count = usize::from(receiver.is_some());
+        let diagnostics_before = self.body.diagnostics.len();
+        let written = self.type_arguments_read(candidates, receiver_count, arguments, site.span);
+        let Some(CallArguments { types, values: arguments }) = written else {
+            let is_silent = self.body.diagnostics.len() == diagnostics_before;
+            return match candidates {
+                [only] if is_silent && self.checks_definition() => {
+                    self.call_unknown(&only.signature, receiver_count + arguments.len(), site.span)
+                }
+                _ => self.error_expression(),
+            };
+        };
+        let arguments = arguments.as_slice();
         let values: Vec<Option<u32>> = arguments
             .iter()
             .map(|&argument| (!self.is_untyped_argument(argument)).then(|| self.fold_check(argument, None)))
@@ -552,7 +640,13 @@ impl BodyChecker<'_> {
         if candidates.iter().any(|candidate| candidate.signature.function().is_none()) {
             return self.error_expression();
         }
-        self.values_call(candidates, receiver, Given { nodes: arguments, values: &values }, expected, site)
+        self.values_call(
+            candidates,
+            receiver,
+            Given { types: &types, nodes: arguments, values: &values },
+            expected,
+            site,
+        )
     }
 
     /// `candidates_call` of arguments whose values are checked, `None` for each untyped one.
@@ -564,12 +658,12 @@ impl BodyChecker<'_> {
         expected: Option<Type>,
         site: CallSite,
     ) -> u32 {
-        let Given { nodes: arguments, values } = given;
+        let Given { nodes: arguments, values, .. } = given;
         let first = receiver.map(|(receiver, _)| receiver);
         let mut fits = Vec::new();
         let mut misfits = Vec::new();
         for (index, candidate) in candidates.iter().enumerate() {
-            match self.candidate_fit(&candidate.signature, first, values, arguments, expected) {
+            match self.candidate_fit(candidate, first, given, expected) {
                 Ok((arguments, exact, form)) => fits.push(Fit { candidate: index, arguments, exact, form }),
                 Err(misfit) => misfits.push(misfit),
             }
@@ -629,6 +723,21 @@ impl BodyChecker<'_> {
         self.call_push(instance, &function, checked, site.trap)
     }
 
+    /// A call over a type that only an instance knows, judged by its count of arguments and its result's type.
+    fn call_unknown(&mut self, signature: &Signature, given: usize, span: Span) -> u32 {
+        let Some(function) = signature.function() else { return self.error_expression() };
+        let taken = signature.type_arguments.len() + function.parameters.len();
+        if given != taken {
+            let message = format!("this function takes {taken} arguments, given {given}");
+            self.error(Code::ArgumentsInvalid, message, span, "called here");
+            return self.error_expression();
+        }
+        if function.result.is_generic(self.db) {
+            return self.error_expression();
+        }
+        self.value_unknown(function.result)
+    }
+
     fn receiver_type(&self, receiver: Receiver) -> Type {
         self.body.place_types[receiver.place as usize]
     }
@@ -674,8 +783,10 @@ impl BodyChecker<'_> {
             let shift = usize::from(receiver.is_some());
             let (code, message, at) = match misfit {
                 Misfit::Count => {
-                    let takes = function.parameters.len() - shift.min(function.parameters.len());
-                    let message = format!("this function takes {takes} arguments, given {}", arguments.len());
+                    let types = candidate.signature.type_arguments.len();
+                    let takes = types + function.parameters.len() - shift.min(function.parameters.len());
+                    let given = types + arguments.len();
+                    let message = format!("this function takes {takes} arguments, given {given}");
                     (Code::ArgumentsInvalid, message, span)
                 }
                 Misfit::Argument(index) => {
@@ -705,10 +816,18 @@ impl BodyChecker<'_> {
                         "" => "this operator".to_owned(),
                         named => format!("`{named}`"),
                     };
-                    (Code::ArgumentsInvalid, format!("{named} {missed}"), span)
+                    (Code::ArgumentsInvalid, format!("{named} {}", missed.message), span)
                 }
             };
-            self.error(code, message, at, "called here");
+            let error = Diagnostic::error(code, message).with_primary(at, "called here");
+            let help = match misfit {
+                Misfit::Requirement(missed) => missed.help.clone(),
+                Misfit::Count | Misfit::Argument(_) => None,
+            };
+            self.body.diagnostics.push(match help {
+                Some(help) => error.with_help(help),
+                None => error,
+            });
             return;
         }
         let given: Vec<String> = values.iter().map(|value| given(self, value)).collect();
@@ -774,6 +893,17 @@ impl BodyChecker<'_> {
     pub(super) fn call_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         let Some(callee) = self.view.slot(node, 0) else { return self.error_expression() };
         let arguments = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
+        self.call_with_arguments_check(callee, &arguments, node, expected)
+    }
+
+    /// A call of `callee` over `arguments`, written as `node`.
+    pub(super) fn call_with_arguments_check(
+        &mut self,
+        callee: NodeIndex,
+        arguments: &[NodeIndex],
+        node: NodeIndex,
+        expected: Option<Type>,
+    ) -> u32 {
         let operands: Vec<FoldRef> = arguments.iter().copied().map(FoldRef::syntax).collect();
         let functions = match self.callees_find(callee) {
             Callees::Functions(functions) => functions,
@@ -783,8 +913,8 @@ impl BodyChecker<'_> {
                 let writing = self.is_writable(receiver.place);
                 return self.attached_call(name, receiver, &operands, writing, span);
             }
-            Callees::Unknown => return self.arguments_alone(&arguments, true),
-            Callees::NoFunction => return self.arguments_alone(&arguments, false),
+            Callees::Unknown => return self.arguments_alone(arguments, true),
+            Callees::NoFunction => return self.arguments_alone(arguments, false),
         };
         let candidates = self.candidates_of(functions.into_iter());
         let site = CallSite { named: callee, span: self.callee_span(callee), trap: self.view.start(node) };
@@ -792,7 +922,7 @@ impl BodyChecker<'_> {
             && let SignatureKind::Primitive(primitive) = signature.kind
         {
             self.seen_at(callee).uses(site.span, Target::Declaration(*declaration));
-            return self.primitive_call(primitive, &arguments, node, site.span);
+            return self.primitive_call(primitive, arguments, node, site.span);
         }
         let mut signatures: Vec<(Declaration, FunctionSignature)> = Vec::with_capacity(candidates.len());
         for candidate in &candidates {
@@ -801,7 +931,7 @@ impl BodyChecker<'_> {
                 if queries::is_macro(self.db, candidate.declaration) && !self.view.is_incomplete() {
                     self.value_waits("P5");
                 }
-                return self.arguments_alone(&arguments, true);
+                return self.arguments_alone(arguments, true);
             };
             signatures.push((candidate.declaration, function.clone()));
         }
@@ -809,8 +939,8 @@ impl BodyChecker<'_> {
         let is_generic = candidates.iter().any(|candidate| !candidate.signature.parameters.is_empty());
         let called = match signatures.as_slice() {
             _ if is_generic => self.candidates_call(&candidates, None, &operands, expected, site),
-            [(declaration, function)] => self.function_call(*declaration, function, &arguments, site),
-            _ => self.overload_call(&signatures, &arguments, callee, site.trap),
+            [(declaration, function)] => self.function_call(*declaration, function, arguments, site),
+            _ => self.overload_call(&signatures, arguments, callee, site.trap),
         };
         // A call of `noreturn` ends the path whatever its arguments are, so a wrong one misses no `return`, R-380. With
         // no overload chosen, one of `noreturn` may have been meant.
@@ -927,7 +1057,7 @@ impl BodyChecker<'_> {
     }
 
     /// Whether a node writes a type: a type's name, its constructor over arguments, or either beside `*`, `?` or `[n]`.
-    fn names_type(&self, node: NodeIndex) -> bool {
+    pub(super) fn names_type(&self, node: NodeIndex) -> bool {
         match self.view.kind(node) {
             NodeKind::Identifier => {
                 if self.local_find(node).is_some() {
@@ -944,6 +1074,7 @@ impl BodyChecker<'_> {
                     Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Nothing { .. } => false,
                 }
             }
+            NodeKind::Member => self.type_argument_find(node).is_some(),
             NodeKind::Call | NodeKind::Index => {
                 self.view.slot(node, 0).is_some_and(|constructor| self.names_type(constructor))
             }
@@ -977,10 +1108,12 @@ impl BodyChecker<'_> {
         self.error_expression()
     }
 
-    /// `arguments_alone` of operands, which name no types.
+    /// `arguments_alone` of operands.
     fn folds_alone(&mut self, arguments: &[FoldRef]) -> u32 {
         for &argument in arguments {
-            self.fold_alone(argument);
+            if !self.node_named(argument).is_some_and(|node| self.names_type(node)) {
+                self.fold_alone(argument);
+            }
         }
         self.error_expression()
     }

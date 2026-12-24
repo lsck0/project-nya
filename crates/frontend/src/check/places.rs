@@ -4,7 +4,7 @@
 use super::calls::Receiver;
 use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
-use super::names::Found;
+use super::names::{Found, type_constant_seen};
 use super::operators::operators_find;
 use super::{Block, BodyChecker, Expression, Place, SITE_NONE, Statement, Type};
 use crate::database::name_text;
@@ -91,7 +91,10 @@ impl BodyChecker<'_> {
     fn member_place(&mut self, node: NodeIndex, writing: bool) -> u32 {
         let Some(object) = self.view.slot(node, 0) else { return self.error_place() };
         let (name, span) = self.member_name(node);
-        if let Some(found) = self.member_named(node) {
+        // `T.zero`, a constant of the type a parameter stands for in this instance.
+        let argument = self.type_argument_find(object);
+        let of_argument = argument.map(|argument| type_constant_seen(self.db, self.scope.file, argument, name));
+        if let Some(found) = of_argument.or_else(|| self.member_named(node)) {
             if found == (Found::Nothing { silent: false }) && self.names_variant(node) {
                 let waiting = self.value_waits("P3");
                 return self.place_of(waiting);

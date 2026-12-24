@@ -37,6 +37,7 @@ use crate::query::{LocalInScope, Seen};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 mod calls;
+mod clauses;
 mod control;
 mod coverage;
 mod dump;
@@ -52,16 +53,21 @@ mod patterns;
 mod places;
 mod scopes;
 mod shaders;
+mod shapes;
+mod show;
 mod signatures;
 mod slices;
+mod tags;
 mod tuples;
 mod types;
 mod union_conversions;
 mod values;
 mod vectors;
 
+pub use clauses::Requirement;
+pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dump::declaration_item;
-pub use generics::{CompileTimeParameter, Requirement, TypeParameters};
+pub use generics::{CompileTimeParameter, TypeParameters};
 pub(crate) use generics::{
     INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, program_instances_build, type_parameters_build,
 };
@@ -87,12 +93,12 @@ pub(crate) use scopes::{
 };
 pub(crate) use shaders::shader_diagnostics_build;
 pub use shaders::{SampledTexture, ShaderMark, ShaderSignature, ShaderStage, texture_of};
+pub(crate) use shapes::shape_requirement_build;
 pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
-    SignatureKind, VariantSignature,
+    SignatureKind, TypeArgument, VariantSignature,
 };
 pub(crate) use signatures::{c_symbol_written, import_literal_error, signature_build};
-pub(crate) use slices::is_list_constant;
 pub(crate) use types::type_text;
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 
@@ -443,6 +449,33 @@ impl<'syntax> View<'syntax> {
         if self.kind(node) == NodeKind::Annotated { self.slot(node, 1) } else { Some(node) }
     }
 
+    /// What stands behind a node's tags alone, itself without any; a mark there is a later phase's.
+    fn without_tags(&self, node: NodeIndex) -> NodeIndex {
+        if self.kind(node) != NodeKind::Annotated {
+            return node;
+        }
+        if self.annotations(node).iter().any(|&annotation| self.kind(annotation) != NodeKind::Tag) {
+            harness::not_supported("P5");
+        }
+        self.unmarked(node).unwrap_or(node)
+    }
+
+    /// Whether a tag stands before what the node declares.
+    fn is_tagged(&self, node: NodeIndex) -> bool {
+        self.kind(node) == NodeKind::Annotated
+            && self.annotations(node).iter().any(|&annotation| self.kind(annotation) == NodeKind::Tag)
+    }
+
+    /// The marks and tags of an `Annotated` node.
+    fn annotations(&self, node: NodeIndex) -> Vec<NodeIndex> {
+        self.slot(node, 0).map(|list| self.children(list)).unwrap_or_default()
+    }
+
+    /// The value of a tag's copy, `None` for any other declaration's.
+    fn tag_value_node(&self) -> Option<NodeIndex> {
+        self.slot(SyntaxTree::ROOT, 0).filter(|_| self.kind(SyntaxTree::ROOT) == NodeKind::Tag)
+    }
+
     /// The declaration node under the copy's root, `Annotated` unwrapped.
     fn declaration(&self) -> Option<NodeIndex> {
         match self.kind(SyntaxTree::ROOT) {
@@ -485,7 +518,7 @@ struct BindingSpans {
 fn binding_spans(db: Db<'_>, view: &View<'_>, node: NodeIndex, declaration: Declaration) -> Option<BindingSpans> {
     let name = view.slot(node, 0)?;
     let base: Vec<Span> = match view.slot(node, 2).and_then(|value| names::path_names(view, value)) {
-        Some(path) => path.into_iter().map(|(_, span)| span).collect(),
+        Some(path) => path.iter().map(|name| name.span).collect(),
         None => Vec::new(),
     };
     if view.kind(name) != NodeKind::Literal {
@@ -508,7 +541,7 @@ struct Mark<'syntax> {
 }
 const _: () = assert!(size_of::<Mark<'_>>() == 56);
 
-/// The marks before the copy's declaration, in source order; a tag ends the run, P6's.
+/// The marks before the copy's declaration, in source order; a tag is a declaration of its own, `body_summary`'s.
 fn marks<'syntax>(view: &View<'syntax>) -> Vec<Mark<'syntax>> {
     if view.kind(SyntaxTree::ROOT) != NodeKind::Annotated {
         return Vec::new();
@@ -516,8 +549,8 @@ fn marks<'syntax>(view: &View<'syntax>) -> Vec<Mark<'syntax>> {
     let Some(annotations) = view.slot(SyntaxTree::ROOT, 0) else { return Vec::new() };
     let mut found = Vec::new();
     for node in view.children(annotations) {
-        if view.kind(node) != NodeKind::Mark {
-            harness::not_supported("P6");
+        if view.kind(node) == NodeKind::Tag {
+            continue;
         }
         found.extend(mark_read(view, node));
     }
@@ -1013,9 +1046,32 @@ fn type_body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
     literals::defaults_check(db, declaration)
 }
 
-/// Whether a declaration is a constant whose value a body gives, one a list makes among them.
+/// A constant that no node of its holder's copy stands for alone. Its body is positioned in that copy.
+#[derive(Clone, Copy)]
+enum HeldConstant {
+    /// Of a list, `.{ 1, 2 }`.
+    List,
+    /// Of an entry of a `requires`.
+    Entry,
+}
+
+/// Which held constant a declaration is, by its name; `None` for a declaration that a node stands for.
+fn held_constant_find(db: Db<'_>, declaration: Declaration) -> Option<HeldConstant> {
+    declaration.owner(db)?;
+    match declaration_name(db, declaration) {
+        slices::LIST_CONSTANT_NAME => Some(HeldConstant::List),
+        clauses::ENTRY_NAME => Some(HeldConstant::Entry),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_held_constant(db: Db<'_>, declaration: Declaration) -> bool {
+    held_constant_find(db, declaration).is_some()
+}
+
+/// Whether a declaration is a constant whose value a body gives, a held one among them.
 pub(crate) fn is_constant(db: Db<'_>, declaration: Declaration) -> bool {
-    is_list_constant(db, declaration) || queries::declaration_signature(db, declaration).constant().is_some()
+    is_held_constant(db, declaration) || queries::declaration_signature(db, declaration).constant().is_some()
 }
 
 /// Whether a declaration has one body, a function's without compile time parameters or a constant's.
@@ -1027,10 +1083,11 @@ pub(crate) fn declares_body(db: Db<'_>, declaration: Declaration) -> bool {
 /// The type of a constant whose value a body gives, `None` for any other declaration.
 pub(crate) fn constant_type(db: Db<'_>, constant: Instance) -> Option<Type> {
     let declaration = constant.declaration(db);
-    if is_list_constant(db, declaration) {
-        return Some(queries::body_check(db, constant).result());
+    match held_constant_find(db, declaration) {
+        Some(HeldConstant::List) => Some(queries::body_check(db, constant).result()),
+        Some(HeldConstant::Entry) => Some(Type::scalar(Scalar::B8)),
+        None => queries::declaration_signature(db, declaration).constant(),
     }
-    queries::declaration_signature(db, declaration).constant()
 }
 
 /// The error of a function whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330, at its name in its copy.
@@ -1060,7 +1117,13 @@ fn too_large(db: Db<'_>, declaration: Declaration, written: &str) -> Option<Diag
 /// `body_check`'s body: an instance's function body, when it has one, a declared type's layout, or the cycle a constant
 /// or an alias is on, R-198. A generic function without its arguments has no body of its own: each instance is checked.
 pub(crate) fn body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
-    let signature = queries::declaration_signature(db, instance.declaration(db));
+    let declaration = instance.declaration(db);
+    match held_constant_find(db, declaration) {
+        Some(HeldConstant::List) => return slices::list_constant_body(db, instance),
+        Some(HeldConstant::Entry) => return clauses::entry_body(db, instance),
+        None => {}
+    }
+    let signature = queries::declaration_signature(db, declaration);
     body_read(db, instance, &signature, Seen::NOTHING)
 }
 
@@ -1090,9 +1153,6 @@ pub(crate) fn constant_or_type_diagnostics(db: Db<'_>, declaration: Declaration)
 /// declaration whose signature needs itself; `None` for any other declaration.
 fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature) -> Option<CheckedBody> {
     let declaration = instance.declaration(db);
-    if slices::is_list_constant(db, declaration) {
-        return Some(slices::list_constant_body(db, instance));
-    }
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return Some(type_body_build(db, instance));
     }
@@ -1133,7 +1193,12 @@ fn body_read<'read>(db: Db<'read>, instance: Instance, signature: &Signature, se
         names::macros_seen(db, declaration, &expansion, &View::new(&syntax), seen);
     }
     let constants = || Some(queries::body_summary(db, declaration));
-    let checked = CheckedFunction { instance, parameters: &signature.parameters, signature: &function };
+    let checked = CheckedFunction {
+        instance,
+        parameters: &signature.parameters,
+        type_arguments: &signature.type_arguments,
+        signature: &function,
+    };
     body_copy_read(db, checked, &syntax, &expansion, constants, seen)
 }
 
@@ -1158,16 +1223,18 @@ pub(crate) fn declaration_copy_read(
         return None;
     }
     let expansion = expand::copy_expansion_build(db, declaration.file(db), syntax);
-    let checked = CheckedFunction { instance: Instance::of(db, declaration), parameters: &[], signature: function };
+    let instance = Instance::of(db, declaration);
+    let checked = CheckedFunction { instance, parameters: &[], type_arguments: &[], signature: function };
     body_copy_read(db, checked, syntax, &expansion, || constants, seen).waits_for
 }
 
-/// The function whose body is checked: its instance, the compile time parameters it declares and its signature with
-/// the instance's arguments in their place.
+/// The function whose body is checked: its instance, the compile time parameters it declares, those a call gives as an
+/// argument among them, and its signature with the instance's arguments in their place.
 #[derive(Clone, Copy)]
 struct CheckedFunction<'checked> {
     instance: Instance,
     parameters: &'checked [CompileTimeParameter],
+    type_arguments: &'checked [TypeArgument],
     signature: &'checked FunctionSignature,
 }
 
@@ -1180,7 +1247,7 @@ fn body_copy_read<'read>(
     constants: impl FnOnce() -> Option<Arc<BodySummary>>,
     seen: Seen<'read>,
 ) -> CheckedBody {
-    let CheckedFunction { instance, parameters, signature: function } = checked;
+    let CheckedFunction { instance, parameters, type_arguments, signature: function } = checked;
     let declaration = instance.declaration(db);
     let expanded = expand::copy_expanded_build(db, declaration.file(db), syntax, expansion);
     if expanded.is_cut {
@@ -1208,7 +1275,11 @@ fn body_copy_read<'read>(
     checker.body.diagnostics.clone_from(&expanded.diagnostics);
     checker.parameters = parameters.to_vec();
     checker.arguments.clone_from(instance.arguments(db));
-    let parameter_nodes = checker.view.slot(literal, 1).map(|list| checker.view.children(list)).unwrap_or_default();
+    let mut parameter_nodes = checker.view.slot(literal, 1).map(|list| checker.view.children(list)).unwrap_or_default();
+    // A `T: type` is no value of the body, so what is left stands beside the run time parameters.
+    for argument in type_arguments.iter().rev() {
+        parameter_nodes.remove(argument.position as usize);
+    }
     for (index, parameter_type) in function.parameters.iter().enumerate() {
         checker.body.locals.push(Local { local_type: *parameter_type, mutable: false, addressed: false });
         let parameter = parameter_nodes.get(index).and_then(|&parameter| checker.view.unmarked(parameter));
@@ -1241,7 +1312,8 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
     }
     let view = View::core(&expanded);
     let node = view.declaration();
-    let Some(value) = node.and_then(|node| view.slot(node, 2)) else {
+    let tag = view.tag_value_node();
+    let Some(value) = tag.or(node.and_then(|node| view.slot(node, 2))) else {
         return CheckedBody::refused(Vec::new());
     };
     let declared =
@@ -1256,7 +1328,10 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
     checker.constants =
         BodyConstants::within(view, value, declaration, &syntax, || Some(queries::body_summary(db, declaration)));
     checker.body.diagnostics.clone_from(&expanded.diagnostics);
-    let value = checker.expression_check(value, declared);
+    let value = match tag {
+        Some(value) => checker.tag_value_check(value),
+        None => checker.expression_check(value, declared),
+    };
     let statements = [checker.body.statements.len() as u32; 2];
     checker.body.blocks.push(Block { statements, value: Some(value) });
     let result = declared.unwrap_or(checker.body.result());
@@ -1369,6 +1444,20 @@ impl BodyChecker<'_> {
 
     fn error_expression(&mut self) -> u32 {
         self.push(Expression::Error, Type::ERROR)
+    }
+
+    /// Whether this checks an entry of a `requires` where it is written, each argument of the instance the error type,
+    /// R-084: what follows from an argument alone waits for the instances.
+    fn checks_definition(&self) -> bool {
+        self.arguments.contains(&Type::ERROR)
+    }
+
+    /// A value whose type is known though an argument it needs is not, so that its place still judges the type.
+    fn value_unknown(&mut self, written: Type) -> u32 {
+        if !self.checks_definition() {
+            return self.error_expression();
+        }
+        self.push(Expression::Error, written)
     }
 
     fn type_of(&self, expression: u32) -> Type {

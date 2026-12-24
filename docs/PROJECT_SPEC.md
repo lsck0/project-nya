@@ -163,9 +163,13 @@ crates/
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
     check/vectors.rs        vectors and matrices: their literals, lanes, swizzles and operators, R-045
     check/shaders.rs        `@shader` entries, the `@gpu` marks and what the code an entry reaches may hold, R-091
-    check/generics.rs       compile time parameters, the instances of generics and what `requires` asks
+    check/generics.rs       compile time parameters and the instances of generics
+    check/clauses.rs        `requires` clauses: what the entries ask, and those evaluated for each instance, R-082
+    check/shapes.rs         shapes: whether a type has the fields, functions and constants one asks for, R-223
     check/input.rs          the lowering's input: shapes, layouts and conversions
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
+    check/show.rs           a constant's value as the literal that gives it, for the dump
+    check/tags.rs           tags: the value behind a `#`, and `meta.tag_find`, which reads one, R-073, R-175
     exact.rs                exact literal arithmetic: big integers, rationals, correctly rounded floats, R-262, R-310
     resolve.rs              two-pass overload and return-type resolution, R-186, R-282
     lang.rs                 language items: the `@lang` table, its checks and native implementations, R-401
@@ -9116,3 +9120,56 @@ confirmed it. Requirement ids point to where the rule lives now.
   its pointer is, so a `*mut` in one and an ended pointer are errors that name `.some` in their path. `?fn(...)` carries
   a tag, since R-254 gives the null address to `?*T` and `?c_fn(...)` alone. `==` over a `?*T` is an error whose help is
   the pattern, R-110. Rejected: reading the variant's name wherever a pattern is lowered (each walk would ask again).
+- 2026-12-23, a tag as a constant of the declaration that holds it, decided by the agent under the principles of R-073
+  (a tag is a struct value and changes nothing by itself), R-175 and R-381. A tag before a declaration, a field, a
+  variant, a parameter or a return type is a constant without a name that the declaration holds, so it has the
+  checking, the evaluation, its budget, the one report `N0048` and the dump every constant has, and no second
+  mechanism. Nothing names it and a declaration's signature hash leaves it out, so an edit of a tag checks that tag
+  and what it stands before again and nothing that uses it. The bare name of a struct stands for the literal that
+  leaves every field to its default, as a function's stands for a call without arguments, `#test`; a value of any
+  other type is an error at the tag. Tags of one type may stand more than once before one thing, and `meta.tag_find`
+  gives the first; a tag type that wants one says so in its `check`. `meta.tag_find` of a type reads the tags before
+  the type's declaration, a generic's at every argument, and not those of its members, whose `meta.fields` comes with
+  reflection. A tag before an alias describes the alias, so `meta.tag_find` of the alias, which is the type it names,
+  does not give it; one before a scope pattern is held once, by the pattern's first name. A tag that reads the tags it
+  is one of needs itself, `N0041`. Rejected: tags as rows of the declaration's signature (each edit of one would check
+  every user of the declaration again).
+- 2026-12-23, which attached constants a shape requires, the designer's: an attached constant without a value, which
+  its scope gives no value either, is a requirement whatever its type, so `const Integer.bits: u32;` is one, R-223,
+  R-256. Reverses, for constants, that an attachment without a value is a requirement exactly when it mentions `Self`,
+  C5. Known cost: a value forgotten on an ordinary struct makes the struct a shape, and the error comes only where the
+  struct is used as a value. Two details decided by the agent under the principles of R-142 (an error stands at its
+  cause) and R-256: attached functions keep the rule, a requirement exactly when the type mentions `Self` and otherwise
+  a forward declaration that needs its body, since a function can nearly always mention `Self` and a constant like
+  `bits: u32` cannot; and the error at a value of a shape names the declaration without its value. Only a struct holds
+  requirements, so a constant without a value on any other type is an error at its name. Rejected: one rule for both (a
+  method whose body was forgotten would turn its struct into a shape with no error at the method).
+- 2026-12-23, how an entry of `requires` that is an expression is evaluated, decided by the agent under the principles
+  of R-082, R-070 and R-080 (one budget and one answer for each evaluation) and R-142. Each such entry is a constant
+  without a name, of type `b8`, that the declaration with the clause holds, one for each instance, so it has the
+  checking, the evaluation and the budget every constant has. The clause's top level `and`s part the entries and are no
+  operators, so an error names the one entry that fails, `requires `capacity > 0`, which is false here`, at the call or
+  the type that names the instance, with the help of a `meta.require`. An entry that does not check, or that traps or
+  passes its budget, is that same one error and says so. A clause that evaluates the body around its own call is a cycle
+  like any other, `N0041`, which names each step, R-198. `T == void` compares two types and is known in each instance.
+  Rejected: the whole clause as one constant (its failure could not name the entry), a second evaluator for clauses.
+- 2026-12-23, a type attached to a type, decided by the agent under the principles of R-185, R-223 and R-084. `T.Item`
+  in a signature stays a type of its own until `T` has its argument, and is then what the argument attaches, so a clause
+  may ask about it, `T.Item: Float`, and a parameter, a result and a local may have it. A type that attaches none is one
+  error at the call, naming the type and the member, whether a shape asks for it or the signature alone does. The `Lane`
+  of a built-in vector is the language's own, as the vector is. An attached constant whose value is the path of a type
+  is that type. Rejected: binding `T` from an argument typed `T.Item` (many types attach the same `Item`).
+- 2026-12-23, where an attachment that is not `pub` counts for a shape, decided by the agent under the principles of
+  R-022 and R-222 (a name counts where it is seen). It counts for a clause that stands in the attachment's own scope,
+  whoever calls, and for a call or a type written there, whatever scope the clause stands in. So `std/core` slices by
+  its own shape `Slicing`, whose `within` no other scope sees, and a program's call takes a range. Rejected: the
+  caller's scope alone (every private shape of a library would have to be `pub`), the clause's alone (a scope could not
+  use its own private attachment with a library's shape).
+- 2026-12-24, who sees an attachment that is not `pub` through a parameter, decided by the agent under the principles of
+  R-022, R-222 and R-380. `T.limit` and `T.Item` in a body or an evaluated entry of `requires` are read as the scope the
+  text stands in sees them, whoever calls, so a clause in the attachment's own scope sees it. `T.Item` in a signature,
+  or as what a clause asks about, `T.Item: Float`, counts where the caller or the signature's scope sees it, as for a
+  shape. A type attached by the path of another attached type, `const Outer.Item := Inner.Item;`, is that type, and
+  one that needs itself is the error of R-198. A function of types that is in error and that a clause calls has its
+  error in that of the call, since no file reports an instance that only a clause reaches. Rejected: an entry evaluated
+  as the caller sees it (one instance would have two values).

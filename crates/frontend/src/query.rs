@@ -319,7 +319,7 @@ impl Holder {
             }
             None => placed_before(database, &database.file_summary(file), 0, offset)?,
         };
-        while found.has_constants {
+        while found.holds_declarations {
             let body = body_summary(database, found.declaration);
             let Some(inner) = placed_before(database, &body.names, found.start, offset) else { break };
             let length = database.declaration_syntax(inner.declaration)?.source.len() as u32;

@@ -839,6 +839,10 @@ pub enum Primitive {
     AlignOf,
     /// `meta.kind(T)`, read by `requires`, R-277.
     Kind,
+    /// `meta.tag_find(T, Tag)`, R-175.
+    TagFind,
+    /// `meta.require(condition, help)`, an entry of a `requires` with the help its failure prints, R-082.
+    Require,
     /// `meta.trap(kind, message)`, R-121.
     Trap,
     /// A type whose values exist at compile time alone, `meta.Code` and its like.
@@ -861,6 +865,8 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("size_of", Primitive::SizeOf),
     ("align_of", Primitive::AlignOf),
     ("kind", Primitive::Kind),
+    ("tag_find", Primitive::TagFind),
+    ("require", Primitive::Require),
     ("trap", Primitive::Trap),
     ("Literal", Primitive::Handle),
     ("Code", Primitive::Handle),

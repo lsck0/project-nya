@@ -8,7 +8,7 @@
 //!    1. `TableBuilder::groups_join` collects the groups.
 //!    2. `TableBuilder::relations_join` orders each group beside each other one.
 //!    3. `TableBuilder::symbols_join` gives each operator symbol its one group.
-//! 3. `chains_fold` folds each chain of a declaration by that table: `chain_items` reads its operands and operators,
+//! 3. `chains_fold` folds each chain of a declaration by that table: `items_read` reads its operands and operators,
 //!    `ChainFolder::items_fold` builds the tree, and `ChainFolder::stop_report` words the one error of a chain that
 //!    does not fold.
 //!
@@ -16,7 +16,7 @@
 
 use std::cell::{Cell, LazyCell};
 use std::collections::BTreeMap;
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 use std::sync::Arc;
 
 use harness::log::Level;
@@ -1520,7 +1520,10 @@ pub struct FoldedChains {
     pub chains: Vec<FoldedChain>,
     /// The chains' trees one after another, each in post-order, its root last.
     pub nodes: Vec<FoldNode>,
-    /// At most one per chain, positioned in the copy.
+    /// The entries of `requires` clauses that are operators over operands, each a run of its clause's chain, by its
+    /// first node: an `and` between two entries is no operator, R-240.
+    pub entries: Vec<FoldedChain>,
+    /// At most one per chain and per entry, positioned in the copy.
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -1529,6 +1532,11 @@ impl FoldedChains {
     pub fn root(&self, chain: NodeIndex) -> Option<FoldRef> {
         let found = self.chains.binary_search_by_key(&chain, |folded| folded.chain).ok()?;
         self.chains[found].root
+    }
+
+    /// The root of the tree a clause's entry folded into, by the entry's first node; `None` when it did not.
+    pub fn entry_root(&self, first: NodeIndex) -> Option<FoldRef> {
+        self.entries.iter().find(|folded| folded.chain == first)?.root
     }
 
     /// The bytes a tree spans in the copy, its operators included.
@@ -1679,28 +1687,48 @@ struct ChainFolder<'fold> {
     folded: FoldedChains,
 }
 
-/// The `requires` clauses of a tree in source order, one within another left out. Their chains are read as conditions
-/// and never fold.
-pub(crate) struct RequiresClauses(Vec<RangeInclusive<TokenIndex>>);
+/// The chains of a tree's `requires` clauses that are not one operator tree each.
+pub(crate) struct RequiresClauses {
+    /// The clauses' whole conditions, whose entries an `and` joins and which fold each on its own, R-240.
+    conditions: Vec<NodeIndex>,
+    /// The shapes an entry joins by `+`, `T: Ordered + Hashable`, which are names and no operands.
+    shapes: Vec<NodeIndex>,
+}
 
 impl RequiresClauses {
     pub(crate) fn of(tree: &SyntaxTree) -> Self {
         let nodes = tree.kinds.iter().enumerate().filter(|&(_, &kind)| kind == NodeKind::Requires);
-        let clauses = nodes.map(|(index, _)| NodeIndex(index as u32));
-        let mut ranges: Vec<_> = clauses.map(|clause| tree.main_token(clause)..=tree.last_token(clause)).collect();
-        ranges.sort_unstable_by_key(|clause| *clause.start());
-        ranges.dedup_by(|inner, outer| inner.start() <= outer.end());
-        Self(ranges)
+        let conditions: Vec<NodeIndex> = nodes.filter_map(|(index, _)| tree.slot(NodeIndex(index as u32), 0)).collect();
+        let entries = conditions.iter().flat_map(|&condition| match tree.kind(condition) {
+            NodeKind::Chain => tree.children(condition).collect(),
+            _ => vec![condition],
+        });
+        let named = entries.filter(|&entry| tree.kind(entry) == NodeKind::Named);
+        let shapes = named.filter_map(|entry| tree.slot(entry, 1)).collect();
+        Self { conditions, shapes }
     }
 
-    pub(crate) fn contain(&self, token: TokenIndex) -> bool {
-        let started = self.0.partition_point(|clause| *clause.start() <= token);
-        self.0[..started].last().is_some_and(|clause| token <= *clause.end())
+    /// Whether `expression_fold` folds a chain, a condition when it folds one of its entries.
+    pub(crate) fn chain_folds(&self, tree: &SyntaxTree, source: &[u8], chain: NodeIndex) -> bool {
+        if self.conditions.contains(&chain) {
+            return entries_to_fold(CopyView { tree, source }, chain).next().is_some();
+        }
+        !self.shapes.contains(&chain)
     }
 }
 
-/// `expression_fold`'s body: every chain of the copy folded by the table, nested chains each on its own. A `requires`
-/// clause has none: its entries are read by their shape until P5 evaluates them, R-051.
+/// The entries of a clause's condition that are operators over operands, each a run of the condition's children. An
+/// entry with an `is`, `meta.kind(T) is .pointer`, asks for a pattern and is read by its shape.
+fn entries_to_fold<'syntax>(view: CopyView<'syntax>, condition: NodeIndex) -> impl Iterator<Item = &'syntax [u32]> {
+    let is_word = move |child: u32, word: &str| {
+        view.tree.kind(NodeIndex(child)) == NodeKind::Operator && view.first_text(NodeIndex(child)) == word
+    };
+    let entries = chain_children(view.tree, condition).split(move |&child| is_word(child, "and"));
+    entries.filter(move |entry| entry.len() > 1 && !entry.iter().any(|&child| is_word(child, "is")))
+}
+
+/// `expression_fold`'s body: every chain of the copy folded by the table, nested chains each on its own, and of a
+/// `requires` clause each entry.
 ///
 /// The fold is precedence climbing with an explicit stack over a partial order, one comparison per operator pushed and
 /// one per operator popped, so a chain of any length folds in linear time and without recursion. The trees are
@@ -1725,6 +1753,7 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
         folded: FoldedChains {
             chains: Vec::with_capacity(chain_count),
             nodes: Vec::with_capacity(operator_count),
+            entries: Vec::new(),
             diagnostics: Vec::new(),
         },
     };
@@ -1733,16 +1762,12 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
         nodes.map(|(index, _)| NodeIndex(index as u32))
     };
     let clauses = RequiresClauses::of(&syntax.tree);
-    for chain in of_kind(NodeKind::Chain).filter(|&chain| !clauses.contain(syntax.tree.main_token(chain))) {
-        let nodes_before = folder.folded.nodes.len();
-        let root = match folder.items_fold(chain_items(view, table, chain)) {
-            Ok(root) => Some(root),
-            Err(stop) => {
-                folder.stop_report(chain, stop);
-                folder.folded.nodes.truncate(nodes_before);
-                None
-            }
-        };
+    for chain in of_kind(NodeKind::Chain).filter(|chain| !clauses.shapes.contains(chain)) {
+        if clauses.conditions.contains(&chain) {
+            folder.clause_fold(chain);
+            continue;
+        }
+        let root = folder.run_fold(chain, items_read(view, table, chain_children(&syntax.tree, chain)));
         folder.folded.chains.push(FoldedChain { chain, root });
     }
     harness::counter!("fold.chains", folder.folded.chains.len() as u64);
@@ -1751,14 +1776,17 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
     folder.folded
 }
 
-/// A chain's children as the fold reads them.
-fn chain_items<'syntax>(
+fn chain_children(tree: &SyntaxTree, chain: NodeIndex) -> &[u32] {
+    let [start, end] = tree.data(chain);
+    tree.extra.get(start as usize..end as usize).unwrap_or_default()
+}
+
+/// A chain's children, or a run of them, as the fold reads them.
+fn items_read<'syntax>(
     view: CopyView<'syntax>,
     table: &'syntax PrecedenceTable,
-    chain: NodeIndex,
-) -> impl Iterator<Item = ChainItem> + 'syntax {
-    let [start, end] = view.tree.data(chain);
-    let children = view.tree.extra.get(start as usize..end as usize).unwrap_or_default();
+    children: &'syntax [u32],
+) -> impl Iterator<Item = ChainItem> + Clone + 'syntax {
     children.iter().map(move |&child| chain_item_read(view, table, NodeIndex(child)))
 }
 
@@ -1782,6 +1810,28 @@ fn chain_item_read(view: CopyView<'_>, table: &PrecedenceTable, node: NodeIndex)
 }
 
 impl<'fold> ChainFolder<'fold> {
+    /// Folds a chain, or a run of one, reporting why it does not.
+    fn run_fold(&mut self, chain: NodeIndex, items: impl Iterator<Item = ChainItem> + Clone) -> Option<FoldRef> {
+        let nodes_before = self.folded.nodes.len();
+        match self.items_fold(items.clone()) {
+            Ok(root) => Some(root),
+            Err(stop) => {
+                self.stop_report(chain, &items.collect::<Vec<ChainItem>>(), stop);
+                self.folded.nodes.truncate(nodes_before);
+                None
+            }
+        }
+    }
+
+    /// Folds each entry of a clause that is an operator over operands.
+    fn clause_fold(&mut self, condition: NodeIndex) {
+        let (view, table) = (self.view, self.table);
+        for entry in entries_to_fold(view, condition) {
+            let root = self.run_fold(condition, items_read(view, table, entry));
+            self.folded.entries.push(FoldedChain { chain: NodeIndex(entry[0]), root });
+        }
+    }
+
     /// Folds a chain's items, appending its operators in post-order.
     fn items_fold(&mut self, items: impl Iterator<Item = ChainItem>) -> Result<FoldRef, FoldStop> {
         self.open_operators.clear();
@@ -1901,20 +1951,19 @@ impl<'fold> ChainFolder<'fold> {
     }
 
     /// Gives a chain that did not fold its one diagnostic, or none where another says why.
-    fn stop_report(&mut self, chain: NodeIndex, stop: FoldStop) {
-        let items: Vec<ChainItem> = chain_items(self.view, self.table, chain).collect();
+    fn stop_report(&mut self, chain: NodeIndex, items: &[ChainItem], stop: FoldStop) {
         let position = |node: NodeIndex| items.iter().position(|item| item.node == node).unwrap_or(0);
         let diagnostic = match stop {
             FoldStop::Reported => return,
-            FoldStop::Undeclared(operator) => self.error_undeclared(chain, &items, position(operator)),
+            FoldStop::Undeclared(operator) => self.error_undeclared(chain, items, position(operator)),
             FoldStop::NoChain(operator) => self.error_no_chain(operator),
             FoldStop::Unrelated { open, next, folded } => {
-                let grouped = self.grouped_extent(&items, position(next.operator), folded);
+                let grouped = self.grouped_extent(items, position(next.operator), folded);
                 self.error_unrelated(open, next, grouped)
             }
             FoldStop::Exposed { unary, tighter, folded } => {
-                let is_certain = self.is_extent_certain(&items, position(unary.operator));
-                let grouped = self.grouped_extent(&items, position(unary.operator), folded);
+                let is_certain = self.is_extent_certain(items, position(unary.operator));
+                let grouped = self.grouped_extent(items, position(unary.operator), folded);
                 self.error_exposed(unary, tighter, is_certain, grouped)
             }
         };

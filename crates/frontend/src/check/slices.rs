@@ -14,18 +14,14 @@ use std::sync::Arc;
 
 use super::literals::Item;
 use super::{Block, BodyChecker, CheckedBody, Db, Expression, Type, control, sizes_checked};
-use crate::database::{self as queries, Declaration, Instance, declaration_name, name_intern};
+use crate::database::{self as queries, Declaration, Instance, name_intern};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::precedence::Folded;
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// The name of a list's constant, which no name in the source finds and a message shows.
-const LIST_CONSTANT_NAME: &str = ".{ ... }";
-
-pub(crate) fn is_list_constant(db: Db<'_>, declaration: Declaration) -> bool {
-    declaration.owner(db).is_some() && declaration_name(db, declaration) == LIST_CONSTANT_NAME
-}
+pub(super) const LIST_CONSTANT_NAME: &str = ".{ ... }";
 
 /// The constant of the list at `index` among those of its holder's body.
 fn list_constant(db: Db<'_>, holder: Instance, index: usize) -> Instance {

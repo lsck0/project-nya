@@ -138,7 +138,8 @@ fn a_shape_induced_over_unions_takes_each_union_and_the_types_that_attach_its_fu
     }
     for error in ["u8", "Plain", "Silent"] {
         let source = format!("{PROPAGATING}const f := fn(failure: *mut {error}) {{ taken(failure); }};");
-        refuses(&source, "N0012", &format!("requires `E: Propagating`, which `{error}` does not meet"));
+        let message = format!("requires `E: Propagating`; `{error}` does not meet `Propagating`: missing `propagated`");
+        refuses(&source, "N0012", &message);
     }
 }
 

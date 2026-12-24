@@ -9,15 +9,17 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::clauses::evaluated_nodes;
 use super::names::{
-    Named, Scope, first_names, import_split, member_name, member_owner, path_names, path_walk, scope_bound,
+    Named, Scope, first_names, import_split, member_name, member_owner, path_names, path_texts, path_walk, scope_bound,
     target_walk, type_members,
 };
 use super::operators::attached_named;
+use super::tags::declaration_tags;
 use super::{
-    Db, FunctionSignature, INSTANCE_DEPTH_MAX, Implementation, Members, NEEDS_MAX, SignatureKind, Type, TypeKey, View,
-    binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, layout, members_of, prelude,
-    program_files, scope_path,
+    Db, FunctionSignature, INSTANCE_DEPTH_MAX, Implementation, Members, NEEDS_MAX, SignatureKind, Type, TypeArgument,
+    TypeKey, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, layout,
+    members_of, prelude, program_files, scope_path,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, Instance,
@@ -28,7 +30,7 @@ use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::interpret::Cause;
 use crate::lang;
 use crate::loader::{self, INDEX_FILE};
-use crate::syntax::{NodeIndex, NodeKind};
+use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 
 // --------------------------------------------------------------------------------------------- imports and directories
 
@@ -314,14 +316,25 @@ fn twice_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) -> Option<Diagn
     Some(shadowing(db, message, span, first.declaration))
 }
 
-/// What tells a declaration from another of its name, by overload, R-186, and by symbol, R-025: a function's parameters
-/// and result, and nothing any other declaration has. `None` where the signature or one of those types is in error,
-/// what a syntax error stands in without a word here, R-380, which equals no other.
-pub(super) fn signature_told(db: Db<'_>, declaration: Declaration) -> Option<Option<(Vec<Type>, Type)>> {
+/// What `signature_told` gives of a function.
+#[derive(PartialEq, Eq)]
+pub(super) struct Told {
+    type_arguments: Vec<TypeArgument>,
+    parameters: Vec<Type>,
+    result: Type,
+}
+
+/// What tells a declaration from another of its name, by overload, R-186, and by symbol, R-025: the types a function
+/// takes as arguments, its parameters and its result, and nothing any other declaration has. `None` where the signature
+/// or one of those types is in error, what a syntax error stands in without a word here, R-380, which equals no other.
+pub(super) fn signature_told(db: Db<'_>, declaration: Declaration) -> Option<Option<Told>> {
     let signature = queries::declaration_signature(db, declaration);
-    let told = signature.function().map(|function| (function.parameters.clone(), function.result));
-    let is_error =
-        told.as_ref().is_some_and(|(parameters, result)| result.is_error() || parameters.contains(&Type::ERROR));
+    let told = signature.function().map(|function| Told {
+        type_arguments: signature.type_arguments.clone(),
+        parameters: function.parameters.clone(),
+        result: function.result,
+    });
+    let is_error = told.as_ref().is_some_and(|told| told.result.is_error() || told.parameters.contains(&Type::ERROR));
     let is_error = is_error || signature.kind == SignatureKind::Error;
     (signature.diagnostics.is_empty() && !is_error).then_some(told)
 }
@@ -373,9 +386,8 @@ fn held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> 
 fn generic_held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, instance: NodeIndex) -> Option<Vec<NodeIndex>> {
     let callee = view.slot(instance, 0)?;
     let path = path_names(view, callee)?;
-    let names: Vec<&str> = path.iter().map(|(name, _)| *name).collect();
     let mut parts = vec![callee];
-    let Some(generic) = path_walk(db, scope, &names).found.declaration() else { return Some(parts) };
+    let Some(generic) = path_walk(db, scope, &path_texts(&path)).found.declaration() else { return Some(parts) };
     let held = held_parameters(db, generic);
     let arguments = view.slot(instance, 1).map(|list| view.children(list)).unwrap_or_default();
     for (index, argument) in arguments.into_iter().enumerate() {
@@ -437,8 +449,8 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     };
     let mut path_add = |node: NodeIndex| {
         if let Some(path) = path_names(&view, node) {
-            let texts: Vec<&str> = path.iter().map(|(text, _)| *text).collect();
-            add(path_walk(db, scope, &texts).steps, path.into_iter().map(|(_, span)| span).collect());
+            let spans = path.iter().map(|name| name.span).collect();
+            add(path_walk(db, scope, &path_texts(&path)).steps, spans);
         }
     };
     let value = view.slot(node, 2);
@@ -465,25 +477,43 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
                 }
             }
         }
-        DeclarationKind::Function | DeclarationKind::Import => {}
+        DeclarationKind::Function | DeclarationKind::Import | DeclarationKind::Tag => {}
     }
     uses
 }
 
-/// Every declaration of the program that a declaration names in its signature, a constant's value or a function's body,
-/// each once: all that its check may read, and some it does not, as a type behind a pointer.
+/// Every declaration of the program that a declaration names in its signature, a constant's value, a tag's or a
+/// function's body, each once: all that its check may read, and some it does not, as a type behind a pointer.
 fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let syntax = queries::declaration_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
     let Some(syntax) = syntax else { return Vec::new() };
     let view = View::new(&syntax);
-    let Some(node) = view.declaration() else { return Vec::new() };
+    let open: Vec<NodeIndex> = if let Some(value) = view.tag_value_node() {
+        vec![value]
+    } else if let Some(node) = view.declaration() {
+        [view.slot(node, 2), view.slot(node, 1)].into_iter().flatten().collect()
+    } else {
+        return Vec::new();
+    };
+    names_within(db, declaration, &view, open)
+}
+
+/// `declaration_names`' of the entries of a function's `requires` that a call evaluates, R-084.
+fn clause_names(db: Db<'_>, function: Declaration) -> Vec<Declaration> {
+    let Some(syntax) = queries::declaration_syntax(db, function) else { return Vec::new() };
+    let view = View::new(&syntax);
+    let nodes = evaluated_nodes(db, function, &view);
+    names_within(db, function, &view, nodes).into_iter().map(|(named, _)| named).collect()
+}
+
+/// Every declaration of the program that the nodes of a declaration's copy name, the last node first, each once.
+fn names_within(db: Db<'_>, declaration: Declaration, view: &View<'_>, mut open: Vec<NodeIndex>) -> Vec<Use> {
     let scope = Scope::of(db, declaration);
     // A function that calls itself needs nothing of itself to be checked.
     let is_function = declaration_kind(db, declaration) == Some(DeclarationKind::Function);
     let mut named: Vec<Use> = Vec::new();
-    let mut open: Vec<NodeIndex> = [view.slot(node, 2), view.slot(node, 1)].into_iter().flatten().collect();
     while let Some(node) = open.pop() {
-        for (found, span) in declarations_found(db, &view, scope, node) {
+        for (found, span) in declarations_found(db, view, scope, node) {
             // No declaration of `std` needs one of the program.
             if queries::is_outlined(db, found.file(db)) || is_function && found == declaration {
                 continue;
@@ -493,13 +523,13 @@ fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
             }
         }
         let parts = match view.kind(node) {
-            NodeKind::Literal => literal_parts(&view, node),
+            NodeKind::Literal => literal_parts(view, node),
             // A parameter without a name stands as its type alone.
             NodeKind::Parameter => {
                 let written = view.slot(node, 1).or_else(|| view.slot(node, 0));
                 [written, view.slot(node, 2)].into_iter().flatten().collect()
             }
-            NodeKind::Member if path_names(&view, node).is_some() => continue,
+            NodeKind::Member if path_names(view, node).is_some() => continue,
             _ => view.children(node),
         };
         open.extend(parts.into_iter().rev());
@@ -516,16 +546,15 @@ fn declarations_found(db: Db<'_>, view: &View<'_>, scope: Scope, node: NodeIndex
     }
     let mut found = Vec::new();
     if let Some(path) = path_names(view, node) {
-        let texts: Vec<&str> = path.iter().map(|(text, _)| *text).collect();
-        let walk = path_walk(db, scope, &texts);
-        for (step, (_, span)) in walk.steps.iter().zip(&path) {
-            found.extend(step.map(|step| (step, *span)));
+        let walk = path_walk(db, scope, &path_texts(&path));
+        for (step, name) in walk.steps.iter().zip(&path) {
+            found.extend(step.map(|step| (step, name.span)));
         }
         let last = path.len() - 1;
         if let Some(declared) = walk.steps.get(last).copied().flatten() {
             // An alias is followed by its own names.
             if walk.found.declaration() == Some(declared) {
-                let (_, span) = path[last];
+                let span = path[last].span;
                 found.extend(walk.found.declarations().into_iter().map(|overload| (overload, span)));
             }
             return found;
@@ -537,6 +566,13 @@ fn declarations_found(db: Db<'_>, view: &View<'_>, scope: Scope, node: NodeIndex
         found.extend(attached_named(db, text).into_iter().map(|attached| (attached, view.place(name))));
     }
     found
+}
+
+/// `declaration_names`' and the tags before the declaration, each used where it stands.
+fn declaration_names_and_tags(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
+    let mut uses = declaration_names(db, declaration);
+    uses.extend(declaration_tags(db, declaration).into_iter().filter_map(|tag| Some((tag, tag_span(db, tag)?))));
+    uses
 }
 
 /// The paths of a constant's value that its signature reads, in source order. Without a declared type its type is its
@@ -618,6 +654,8 @@ pub(crate) enum Needs {
     FirstNames,
     /// `declaration_names`', which explain a cycle that was met and foresee none.
     Named,
+    /// `Named`'s and the tags before a declaration, which `meta.tag_find` reads and no name finds.
+    NamedAndTags,
 }
 const _: () = assert!(size_of::<Needs>() == 1);
 
@@ -634,6 +672,9 @@ fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Arc<Vec<Decla
         }
         Needs::FirstNames => Arc::default(),
         Needs::Named => Arc::new(declaration_names(db, declaration).into_iter().map(|(step, _)| step).collect()),
+        Needs::NamedAndTags => {
+            Arc::new(declaration_names_and_tags(db, declaration).into_iter().map(|(step, _)| step).collect())
+        }
     }
 }
 
@@ -739,14 +780,16 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 /// 1. `around` is what the names lead to from the instance and back. In it a declaration met a cycle when its
 ///    signature, its body or its value did. Where the names lead back through such declarations alone, the smallest of
 ///    them by its stable key whose signature or body is cyclic reports the shortest way. Functions that call each other
-///    need nothing of each other to be checked, so a way through functions alone is none.
+///    need nothing of each other to be checked, so a way through functions alone is none, unless one of its uses stands
+///    in a `requires` that a call evaluates, R-084.
 /// 2. Any other leaves it to such a cycle in `around`. Where there is none, a name on the way met no cycle, as a
 ///    function that only passes a call on, and the smallest cyclic one of `around` reports the shortest way.
 /// 3. Where no name leads back, as through an operator, it leaves the report to a cyclic one its names lead to, and
 ///    says that it needs itself where there is none.
 ///
 /// The way starts at its step with the smallest key, R-198, which may be another than who reports it. A cycle through
-/// values alone is `constants_failed`'s.
+/// values alone is `constants_failed`'s. No name leads to a tag, which `meta.tag_find` reads, so where a cycle met a tag
+/// the ways lead through tags too, and a tag alone reports it: each constant on it is on the tag's cycle, R-380.
 pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Option<Diagnostic> {
     // One that waits for a later phase met no cycle.
     let is_body_cyclic =
@@ -755,12 +798,25 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
         return None;
     }
     let declaration = instance.declaration(db);
-    let graph = NeedsGraph::build(db, vec![declaration], Needs::Named);
+    let with_tags = NeedsGraph::build(db, vec![declaration], Needs::NamedAndTags);
+    let is_cyclic_tag = |member: Declaration| is_tag(db, member) && is_body_cyclic(Instance::of(db, member));
+    let is_through_tag =
+        with_tags.knot_of_start().into_iter().any(|member| is_cyclic_tag(with_tags.declarations[member as usize]));
+    if is_through_tag && !is_tag(db, declaration) {
+        return None;
+    }
+    let (graph, needs) = match is_through_tag {
+        true => (with_tags, Needs::NamedAndTags),
+        false => (NeedsGraph::build(db, vec![declaration], Needs::Named), Needs::Named),
+    };
     let declared = |member: u32| graph.declarations[member as usize];
     let named: Vec<u32> = (0..graph.declarations.len() as u32).collect();
-    let is_reporting = |&member: &u32| member == 0 || is_body_cyclic(Instance::of(db, declared(member)));
+    let is_reporting = |&member: &u32| match is_through_tag {
+        true => is_cyclic_tag(declared(member)),
+        false => member == 0 || is_body_cyclic(Instance::of(db, declared(member))),
+    };
     let reporting: Vec<u32> = named.iter().copied().filter(is_reporting).collect();
-    let around = graph.knots(&named).into_iter().find(|knot| knot.contains(&0)).unwrap_or_else(|| vec![0]);
+    let around = graph.knot_of_start();
     let is_another_around = reporting.iter().any(|member| *member != 0 && around.contains(member));
     // No other declaration knows of an instance with arguments.
     if !instance.arguments(db).is_empty() && is_another_around {
@@ -772,17 +828,25 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
         let reporters = reporting.iter().copied().filter(|member| members.contains(member));
         reporters.min_by_key(|&member| stable_key(db, declared(member))) == Some(0)
     };
-    let is_no_function = |member: u32| declaration_kind(db, declared(member)) != Some(DeclarationKind::Function);
+    let is_function = |member: u32| declaration_kind(db, declared(member)) == Some(DeclarationKind::Function);
+    let functions = around.iter().copied().filter(|&member| is_function(member));
+    let named_in_clause: BTreeMap<u32, Vec<Declaration>> =
+        functions.map(|member| (member, clause_names(db, declared(member)))).collect();
+    // A constant and a type need what they name, a function only what its clause does.
+    let is_needing =
+        |member: u32, need: u32| named_in_clause.get(&member).is_none_or(|names| names.contains(&declared(need)));
     let cycle_through = |members: &[u32]| {
-        let way = graph.way_back_through(0, members, is_no_function)?;
+        let way = graph.way_back_through(0, members, is_needing)?;
         let mut steps: Vec<Step> = way.into_iter().map(|(member, place)| (declared(member), place)).collect();
         let first = (0..steps.len()).min_by_key(|&index| stable_key(db, steps[index].0))?;
         steps.rotate_left(first);
-        Some(cycle_diagnostic(db, declaration, &steps, Needs::Named))
+        Some(cycle_diagnostic(db, declaration, &steps, needs))
     };
     let mut knots = graph.knots(&met);
     knots.retain(|knot| {
-        knot.iter().any(|member| reporting.contains(member)) && knot.iter().any(|&member| is_no_function(member))
+        let needs_within = |member: u32| graph.needs_of(member).iter().copied().filter(|need| knot.contains(need));
+        knot.iter().any(|member| reporting.contains(member))
+            && knot.iter().any(|&member| needs_within(member).any(|need| is_needing(member, need)))
     });
     if let Some(knot) = knots.iter().find(|knot| knot.contains(&0)) {
         return if is_smallest_of(knot) { cycle_through(knot) } else { None };
@@ -797,10 +861,22 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
     if leads_to_another {
         return None;
     }
-    let name = declaration_name(db, declaration);
-    let span = declaration_name_span(db, declaration)?;
-    let error = Diagnostic::error(Code::NeedsItself, format!("`{name}` needs itself to be computed"));
-    Some(error.with_primary(Span { file: FileId(0), ..span }, "its type or its body needs its own value"))
+    let message = format!("{} needs itself to be computed", step_text(db, declaration));
+    let (span, label) = match is_tag(db, declaration) {
+        true => (tag_span(db, declaration)?, "its value needs itself"),
+        false => (declaration_name_span(db, declaration)?, "its type or its body needs its own value"),
+    };
+    Some(Diagnostic::error(Code::NeedsItself, message).with_primary(Span { file: FileId(0), ..span }, label))
+}
+
+fn is_tag(db: Db<'_>, declaration: Declaration) -> bool {
+    declaration_kind(db, declaration) == Some(DeclarationKind::Tag)
+}
+
+/// The whole of a tag, `#` and value.
+fn tag_span(db: Db<'_>, tag: Declaration) -> Option<Span> {
+    let syntax = queries::declaration_syntax(db, tag)?;
+    Some(Span { file: declaration_file_id(tag), ..View::new(&syntax).span(SyntaxTree::ROOT) })
 }
 
 /// Whether the evaluation of a constant met itself, which says nothing of one that only reads such a constant.
@@ -816,9 +892,24 @@ fn is_value_cyclic(db: Db<'_>, constant: Declaration) -> bool {
 }
 
 /// What orders declarations the same way whatever query asks.
-fn stable_key(db: Db<'_>, declaration: Declaration) -> (&Path, &str, u128, u32) {
-    let name = declaration_name(db, declaration);
-    (declaration.file(db).path(db), name, declaration.signature(db), declaration.ordinal(db))
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct StableKey<'db> {
+    path: &'db Path,
+    name: &'db str,
+    signature: u128,
+    ordinal: u32,
+    /// The key of the declaration it stands in, which alone tells the tags of two declarations apart.
+    owner: Option<Box<StableKey<'db>>>,
+}
+
+fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> {
+    StableKey {
+        path: declaration.file(db).path(db),
+        name: declaration_name(db, declaration),
+        signature: declaration.signature(db),
+        ordinal: declaration.ordinal(db),
+        owner: declaration.owner(db).map(|owner| Box::new(stable_key(db, owner))),
+    }
 }
 
 /// Constants, aliases and types with their needs as indices into the list, the aliases alone with `Needs::FirstNames`.
@@ -927,6 +1018,12 @@ impl NeedsGraph {
         knots
     }
 
+    /// What the declaration the graph was built from leads to and back from, itself alone where nothing leads back.
+    fn knot_of_start(&self) -> Vec<u32> {
+        let members: Vec<u32> = (0..self.declarations.len() as u32).collect();
+        self.knots(&members).into_iter().find(|knot| knot.contains(&0)).unwrap_or_else(|| vec![0])
+    }
+
     /// The shortest way from `start` through each of its uses back to it, within `members`: of two as short, the
     /// one whose first use that differs stands earlier.
     fn ways_back(&self, start: u32, members: &[u32]) -> Vec<Vec<(u32, u32)>> {
@@ -966,14 +1063,14 @@ impl NeedsGraph {
         ways
     }
 
-    /// The shortest way from `start` back to it within `members` that passes a declaration `is_needed` holds for: of
-    /// two as short, the one whose first use that differs stands earlier. Where that way meets a declaration twice, it
-    /// is the part between, which passes such a one and may not pass `start`.
+    /// The shortest way from `start` back to it within `members` with a use `is_needing` holds for, asked of who names
+    /// and what is named: of two as short, the one whose first use that differs stands earlier. Where that way meets a
+    /// declaration twice, it is the part between, which has such a use and may not pass `start`.
     fn way_back_through(
         &self,
         start: u32,
         members: &[u32],
-        is_needed: impl Fn(u32) -> bool,
+        is_needing: impl Fn(u32, u32) -> bool,
     ) -> Option<Vec<(u32, u32)>> {
         /// A declaration the search came to, by which use of which other one.
         struct Reached {
@@ -983,19 +1080,22 @@ impl NeedsGraph {
             place: u32,
         }
         let members: BTreeSet<u32> = members.iter().copied().collect();
-        // The first is `start`, its own user. A declaration is met twice at most, before and after a needed one.
-        let mut reached = vec![Reached { member: start, has_passed: is_needed(start), user: 0, place: 0 }];
-        let mut met = BTreeSet::from([(start, reached[0].has_passed)]);
+        // The first is `start`, its own user. A declaration is met twice at most, before and after such a use.
+        let mut reached = vec![Reached { member: start, has_passed: false, user: 0, place: 0 }];
+        let mut met = BTreeSet::from([(start, false)]);
         let mut looked = 0;
         let (last, place) = 'search: loop {
             let user = reached.get(looked)?;
             let (member, has_passed) = (user.member, user.has_passed);
             for (place, &need) in (0..).zip(self.needs_of(member)) {
+                if !members.contains(&need) {
+                    continue;
+                }
+                let has_passed = has_passed || is_needing(member, need);
                 if need == start && has_passed {
                     break 'search (looked, place);
                 }
-                let has_passed = has_passed || members.contains(&need) && is_needed(need);
-                if members.contains(&need) && met.insert((need, has_passed)) {
+                if met.insert((need, has_passed)) {
                     reached.push(Reached { member: need, has_passed, user: looked, place });
                 }
             }
@@ -1051,20 +1151,26 @@ fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
     cycles
 }
 
+/// How an error names a step of a cycle.
+fn step_text(db: Db<'_>, step: Declaration) -> String {
+    match step.owner(db).filter(|_| is_tag(db, step)) {
+        Some(owner) => format!("the tag of `{}`", declaration_name(db, owner)),
+        None => format!("`{}`", declaration_name(db, step)),
+    }
+}
+
 /// A cycle's error, reported for its first step: the primary span is the use through which that one needs the next,
 /// each other step's use a secondary one.
 fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_followed: Needs) -> Diagnostic {
     let uses_of = |step: Declaration| match needs_followed {
         Needs::Named => declaration_names(db, step),
+        Needs::NamedAndTags => declaration_names_and_tags(db, step),
         Needs::All | Needs::FirstNames => declaration_uses(db, step),
     };
-    let name = |step: usize| declaration_name(db, steps[step % steps.len()].0);
-    let needs: Vec<String> =
-        (0..steps.len()).map(|step| format!("`{}` needs `{}`", name(step), name(step + 1))).collect();
-    let mut error = Diagnostic::error(
-        Code::NeedsItself,
-        format!("`{}` needs itself to be computed: {}", name(0), needs.join(", ")),
-    );
+    let name = |step: usize| step_text(db, steps[step % steps.len()].0);
+    let needs: Vec<String> = (0..steps.len()).map(|step| format!("{} needs {}", name(step), name(step + 1))).collect();
+    let mut error =
+        Diagnostic::error(Code::NeedsItself, format!("{} needs itself to be computed: {}", name(0), needs.join(", ")));
     for (index, (&(step, place), need)) in steps.iter().zip(&needs).enumerate() {
         let Some(&(_, span)) = uses_of(step).get(place as usize) else { continue };
         // The reporter's own copy is the one that the diagnostic is reported for.
@@ -1076,6 +1182,9 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
     }
     if steps.iter().all(|&(step, _)| declaration_kind(db, step) == Some(DeclarationKind::Type)) {
         return error.with_note("a field holds its type's bytes; a pointer to the type, `*T`, needs none of them");
+    }
+    if steps.iter().any(|&(step, _)| is_tag(db, step)) {
+        return error.with_note("`meta.tag_find` reads the tags before the type it is given");
     }
     error
 }

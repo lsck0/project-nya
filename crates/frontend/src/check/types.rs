@@ -4,6 +4,7 @@
 
 use harness::intern::{NameId, TypeId, TypePool};
 
+use super::names::type_member_find;
 use super::{Db, SignatureKind, VariantSignature, path_named};
 use crate::database::{self as queries, Declaration, declaration_name, declaration_signature, name_text, type_pool};
 use crate::lang::{Lanes, Scalar};
@@ -70,6 +71,12 @@ pub enum TypeKey {
     Storage {
         element: Type,
         count: Type,
+    },
+    /// `T.Item`, the type its owner attaches as `name`, R-223, while the owner names a parameter: no type outside a
+    /// signature.
+    Member {
+        owner: Type,
+        name: NameId,
     },
 }
 
@@ -188,6 +195,15 @@ impl Type {
         Some(variants.types(db).map(of).collect())
     }
 
+    /// `T.Item`: the type attached to `owner`, or the member itself while `owner` is generic; the error type for one
+    /// the owner does not attach, which the caller reports.
+    pub fn member(db: Db<'_>, owner: Type, name: NameId) -> Self {
+        if owner.is_generic(db) {
+            return Self::of(db, TypeKey::Member { owner, name });
+        }
+        type_member_find(db, owner, name_text(db, name)).unwrap_or(Self::ERROR)
+    }
+
     pub fn key(self, db: Db<'_>) -> &TypeKey {
         type_pool(db).key(self.0)
     }
@@ -287,13 +303,14 @@ impl Type {
             TypeKey::Function { parameters, result } => (parameters, [Some(result), None]),
             TypeKey::Instance { arguments: parts, .. } | TypeKey::Tuple(parts) => (parts, [None; 2]),
             TypeKey::Storage { element, count } => (TypeList::EMPTY, [Some(element), Some(count)]),
+            TypeKey::Member { owner, .. } => (TypeList::EMPTY, [Some(owner), None]),
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
         };
         list.types(db).chain(rest.into_iter().flatten())
     }
 
     /// The type and all it is written over, outermost first, up to `TYPE_PARTS_MAX` and one more.
-    fn all_parts(self, db: Db<'_>) -> Vec<Type> {
+    pub(super) fn all_parts(self, db: Db<'_>) -> Vec<Type> {
         let mut found = vec![self];
         let mut next = 0;
         while next < found.len() && found.len() <= TYPE_PARTS_MAX {
@@ -355,6 +372,7 @@ impl Type {
             TypeKey::Tuple(parts) => Self::tuple(db, &list(parts)),
             TypeKey::Instance { declaration, arguments } => Self::declared(db, declaration, &list(arguments)),
             TypeKey::Storage { element, count } => Self::storage(db, of(element), of(count)),
+            TypeKey::Member { owner, name } => Self::member(db, of(owner), name),
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
         }
     }
@@ -367,6 +385,17 @@ impl Type {
                 Some(slot) => *slot.get_or_insert(given) == given,
                 None => false,
             };
+        }
+        if let TypeKey::Member { .. } = self.key(db) {
+            let argument =
+                |(index, known): (usize, &Option<Type>)| known.unwrap_or_else(|| Self::parameter(db, index as u32));
+            let known: Vec<Type> = bound.iter().enumerate().map(argument).collect();
+            let wanted = self.substitute(db, &known);
+            // An argument before the one that binds the member's owner.
+            if wanted.is_generic(db) {
+                harness::not_supported("P5");
+            }
+            return wanted.is_error() || wanted == given;
         }
         if self == given {
             return true;
@@ -486,6 +515,13 @@ impl Type {
         }
     }
 
+    /// What a value of this type stands as without a conversion of its bits, R-283: itself, narrowed, or read through
+    /// its pointer.
+    pub(super) fn readings(self, db: Db<'_>) -> impl Iterator<Item = Type> {
+        let pointee = self.pointee(db).map(|(pointee, _)| pointee);
+        [Some(self), self.narrowed(db), pointee].into_iter().flatten()
+    }
+
     /// Whether this narrows to `to`.
     pub fn narrows_to(self, db: Db<'_>, to: Type) -> bool {
         self.narrowed(db) == Some(to)
@@ -502,6 +538,8 @@ impl Type {
 /// What `type_text` has still to write, the next part last.
 enum TypePart {
     Text(&'static str),
+    /// The name of a type attached to the one before it, with its `.`.
+    Member(NameId),
     /// A type under so many others.
     Type(Type, u32),
 }
@@ -525,6 +563,11 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
         let (written, depth) = match part {
             TypePart::Text(part) => {
                 text.push_str(part);
+                continue;
+            }
+            TypePart::Member(name) => {
+                text.push('.');
+                text.push_str(name_text(db, name));
                 continue;
             }
             TypePart::Type(_, depth) if depth >= depth_max => {
@@ -581,6 +624,9 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
                 text.push_str("meta.storage(");
                 parts.push(TypePart::Text(")"));
                 type_list_push(&mut parts, &[*element, *count], depth);
+            }
+            TypeKey::Member { owner, name } => {
+                parts.extend([TypePart::Member(*name), TypePart::Type(*owner, depth)]);
             }
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
         }

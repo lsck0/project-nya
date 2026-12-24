@@ -142,7 +142,9 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
         }
         TypeKey::Tuple(_) => Arc::new(members_layout(db, &members_of(db, written))),
         // A generic declaration's own types have no layout: its instances' have.
-        TypeKey::Error | TypeKey::Parameter(_) | TypeKey::Value(_) => Arc::new(TypeLayout::of(0, 1, LayoutKind::Empty)),
+        TypeKey::Error | TypeKey::Parameter(_) | TypeKey::Value(_) | TypeKey::Member { .. } => {
+            Arc::new(TypeLayout::of(0, 1, LayoutKind::Empty))
+        }
         TypeKey::Scalar(scalar) => {
             let bytes = scalar.bytes();
             Arc::new(TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Scalar(*scalar)))

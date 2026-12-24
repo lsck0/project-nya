@@ -619,7 +619,7 @@ fn value_described(database: &Database, file: SourceFile, named: &NamedDeclarati
 
 fn item_kind(kind: DeclarationKind) -> ItemKind {
     match kind {
-        DeclarationKind::Constant | DeclarationKind::Alias => ItemKind::Constant,
+        DeclarationKind::Constant | DeclarationKind::Alias | DeclarationKind::Tag => ItemKind::Constant,
         DeclarationKind::Function => ItemKind::Function,
         DeclarationKind::Type => ItemKind::Type,
         DeclarationKind::Import => ItemKind::Scope,

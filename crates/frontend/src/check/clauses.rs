@@ -1,0 +1,548 @@
+//! `requires` clauses, R-082, R-084: what the entries of one ask, read once from the declaration, and the entries that
+//! are expressions, checked and evaluated for each instance.
+//!
+//! 1. `requirements_read` splits a clause at its `and`s and reads each entry. A shape, `T != b1`, `meta.kind(T) is
+//!    .pointer` and `is .union` are `TypeRule`s over one parameter; every other entry is evaluated.
+//! 2. An evaluated entry is a constant without a name that the declaration holds, of type `b8`, one for each instance,
+//!    so it has the checking, the evaluation and the budget every constant has, R-070, R-080. `entry_body` checks it.
+//! 3. `clause_diagnostics` checks each evaluated entry once where it is written, with no argument known.
+//! 4. `requirement_missed` asks where a call or a type names an instance, `entry_failure` for the value of an evaluated
+//!    entry.
+
+use std::sync::Arc;
+
+use super::generics::{CompileTimeParameter, INSTANCE_DEPTH_MAX};
+use super::names::{Found, PathName, Scope, attachment_unseen, path_names, path_texts, path_walk};
+use super::shapes::Membership;
+use super::{
+    Block, BodyChecker, CheckedBody, Db, FunctionSignature, Signature, SignatureKind, Type, TypeKey, View, scope_name,
+    type_name,
+};
+use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_intern, name_text};
+use crate::diagnostic::{Code, Diagnostic};
+use crate::expand;
+use crate::interpret::{Cause, Failure};
+use crate::lang::{self, Primitive, Scalar};
+use crate::precedence;
+use crate::query::Seen;
+use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
+use harness::intern::NameId;
+
+/// The name of an evaluated entry, which no name in the source finds and a message shows.
+pub(super) const ENTRY_NAME: &str = "requires";
+
+/// An entry of `requires` with its text for the error that names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Requirement {
+    pub asks: Asks,
+    pub text: NameId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asks {
+    /// A rule over a parameter or a type attached to one, `V` or `V.Lane`.
+    OfType { subject: Type, rule: TypeRule },
+    /// Any other expression over the parameters, `count > 0`, by the constant it is.
+    Evaluated(Declaration),
+}
+
+/// What an entry of `requires` asks of one type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TypeRule {
+    /// `meta.kind(T) is .pointer`.
+    Pointer,
+    /// `meta.kind(T) is .union`.
+    Union,
+    /// `T: Shape` or `T.Item: Shape`, R-223.
+    Shape(Declaration),
+    /// `T != b1`, by the scalar.
+    Not(Scalar),
+}
+const _: () = assert!(size_of::<Requirement>() == 16);
+
+/// The place of `Self` among a shape's compile time parameters, R-223: after its own, of which it has none before P6.
+pub(super) const SELF_PARAMETER: u32 = 0;
+
+/// Why arguments do not meet a clause: the text that stands after the name of what asks, and the author's own help.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Missed {
+    pub message: String,
+    pub help: Option<String>,
+}
+
+/// The first of the requirements the arguments do not meet, as the file that names the instance and the clause's own
+/// file see the attachments, R-222.
+pub(super) fn requirement_missed(
+    db: Db<'_>,
+    files: [SourceFile; 2],
+    requirements: &[Requirement],
+    arguments: &[Type],
+) -> Option<Missed> {
+    Membership::new(db, files).requirement_missed(requirements, arguments)
+}
+
+/// The first requirement that a type in the generic `signature` misses once `arguments` stand in it, as `Image(T)`
+/// does for a `T` that is no texel: the signature itself left it open. `files` are the caller's and the signature's
+/// own.
+pub(super) fn open_requirement_missed(
+    db: Db<'_>,
+    files: [SourceFile; 2],
+    signature: &FunctionSignature,
+    arguments: &[Type],
+) -> Option<Missed> {
+    let written = signature.parameters.iter().chain([&signature.result]);
+    let open = written.flat_map(|written| written.all_parts(db)).filter(|part| part.is_generic(db));
+    open.into_iter().find_map(|part| {
+        if let Some(message) = member_missing(db, files, part, arguments) {
+            return Some(Missed { message, help: None });
+        }
+        let (declaration, given) = part.as_declared(db)?;
+        let head = queries::type_parameters(db, declaration);
+        if head.requirements.is_empty() {
+            return None;
+        }
+        let given: Vec<Type> = given.types(db).map(|given| given.substitute(db, arguments)).collect();
+        requirement_missed(db, [files[0], declaration.file(db)], &head.requirements, &given)
+    })
+}
+
+/// Refuses the type of a constructor's field or variant that asks something of the constructor's parameters,
+/// `struct(T: type) { first: T.Item; }` and `struct(T: type) { image: Image(T); }`: only the constructor's instance
+/// answers it, and nothing asks there before P5.
+pub(super) fn member_type_refuse(db: Db<'_>, written: Type) {
+    for part in written.all_parts(db) {
+        if matches!(part.key(db), TypeKey::Member { .. }) {
+            harness::not_supported("P5");
+        }
+        let Some((declaration, _)) = part.as_declared(db).filter(|_| part.is_generic(db)) else { continue };
+        let requirements = &queries::type_parameters(db, declaration).requirements;
+        if requirements.iter().any(|requirement| matches!(requirement.asks, Asks::Evaluated(_))) {
+            harness::not_supported("P5");
+        }
+    }
+}
+
+/// The type `T.Item` that the argument for `T` does not attach, or attaches where none of `files` sees it, R-222, in
+/// `T.Item.Part` the outermost of the two; `None` for any other type and an argument in error.
+pub(super) fn member_missing(db: Db<'_>, files: [SourceFile; 2], written: Type, arguments: &[Type]) -> Option<String> {
+    let TypeKey::Member { owner, name } = *written.key(db) else { return None };
+    if let Some(message) = member_missing(db, files, owner, arguments) {
+        return Some(message);
+    }
+    let owner = owner.substitute(db, arguments);
+    if owner.is_error() {
+        return None;
+    }
+    let (member_name, owner_name) = (name_text(db, name), type_name(db, owner));
+    if Type::member(db, owner, name).is_error() {
+        return Some(format!("needs a type `{member_name}` that `{owner_name}` does not attach"));
+    }
+    let unseen = attachment_unseen(db, &files, owner, member_name)?;
+    let scope = scope_name(db, unseen.file(db));
+    Some(format!("needs the type `{member_name}` of `{owner_name}`, which is not `pub` in `{scope}`"))
+}
+
+// ---------------------------------------------------------------------------------------------------- reading a clause
+
+/// The entries of a `requires` of `declaration`, an entry of several shapes, `T: Ordered + Hashable`, as one for each.
+pub(super) fn requirements_read(
+    db: Db<'_>,
+    declaration: Declaration,
+    view: &View<'_>,
+    requires: NodeIndex,
+    parameters: &[CompileTimeParameter],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<Requirement> {
+    let scope = Scope::of(db, declaration);
+    let run_time = run_time_names(view);
+    let mut requirements = Vec::new();
+    for (ordinal, entry) in clause_entries(view, requires).iter().enumerate() {
+        let text = entry_text(db, view, entry);
+        if let Some((subject, rules)) = parameter_rules_read(db, scope, view, entry, diagnostics) {
+            // A clause over a value, `value != 0`.
+            let subject = subject_read(db, view, subject, parameters).unwrap_or_else(|| harness::not_supported("P5"));
+            let asks = rules.into_iter().map(|rule| Asks::OfType { subject, rule });
+            requirements.extend(asks.map(|asks| Requirement { asks, text }));
+            continue;
+        }
+        // An entry over run time values is checked where they are known, R-240.
+        if entry_names_any(view, entry, &run_time) {
+            harness::not_supported("P5");
+        }
+        let asks = Asks::Evaluated(entry_constant(db, declaration, ordinal));
+        requirements.push(Requirement { asks, text });
+    }
+    requirements
+}
+
+/// The type parameter an entry is about, or a type attached to one, `V.Lane`; `None` for anything else.
+fn subject_read(db: Db<'_>, view: &View<'_>, subject: NodeIndex, parameters: &[CompileTimeParameter]) -> Option<Type> {
+    let names = path_names(view, subject)?;
+    let (parameter, members) = names.split_first()?;
+    let index = parameters.iter().position(|known| !known.is_value && name_text(db, known.name) == parameter.text)?;
+    let of_parameter = Type::parameter(db, index as u32);
+    Some(members.iter().fold(of_parameter, |owner, name| Type::member(db, owner, name_intern(db, name.text))))
+}
+
+/// The nodes of each entry of a clause, which `and` joins, R-240: one operand or a run of operands and operators.
+fn clause_entries(view: &View<'_>, requires: NodeIndex) -> Vec<Vec<NodeIndex>> {
+    let Some(condition) = view.slot(requires, 0) else { return Vec::new() };
+    if view.kind(condition) != NodeKind::Chain {
+        return vec![vec![condition]];
+    }
+    let is_and = |&item: &NodeIndex| view.kind(item) == NodeKind::Operator && view.token_text(item) == "and";
+    view.children(condition).split(is_and).map(<[NodeIndex]>::to_vec).collect()
+}
+
+/// An entry as its author wrote it.
+fn entry_text(db: Db<'_>, view: &View<'_>, entry: &[NodeIndex]) -> NameId {
+    let (Some(&first), Some(&last)) = (entry.first(), entry.last()) else { return name_intern(db, "") };
+    let (start, end) = (view.tree.byte_range(first).start, view.tree.byte_range(last).end);
+    let bytes = view.source.get(start as usize..end as usize).unwrap_or_default();
+    name_intern(db, std::str::from_utf8(bytes).unwrap_or_default().trim())
+}
+
+/// The names a clause may read whose values run time gives, R-240: a function's inputs and its named result, a struct's
+/// fields and `Self`.
+fn run_time_names<'syntax>(view: &View<'syntax>) -> Vec<&'syntax str> {
+    let Some(holder) = clause_holder(view) else { return Vec::new() };
+    let named = |list: Option<NodeIndex>| {
+        let items = list.map(|list| view.children(list)).unwrap_or_default();
+        let items = items.into_iter().map(|item| view.without_tags(item));
+        // A `T: type` is known at compile time.
+        let at_run_time = items.filter(|&item| view.slot(item, 1).is_none_or(|kind| view.text(kind) != "type"));
+        let names = at_run_time.filter_map(|item| view.slot(item, 0));
+        names.filter(|&name| view.kind(name) == NodeKind::Identifier).map(|name| view.token_text(name))
+    };
+    if view.kind(holder) != NodeKind::Function {
+        return named(view.slot(holder, 2)).chain(["Self"]).collect();
+    }
+    let result = view.slot(holder, 2).filter(|&result| view.kind(result) == NodeKind::Named);
+    let result_name = result.and_then(|result| view.slot(result, 0)).map(|name| view.token_text(name));
+    named(view.slot(holder, 1)).chain(result_name).collect()
+}
+
+/// Whether an entry names one of `names`, a name after a `.` being a member's.
+fn entry_names_any(view: &View<'_>, entry: &[NodeIndex], names: &[&str]) -> bool {
+    let (Some(&first), Some(&last)) = (entry.first(), entry.last()) else { return false };
+    let tokens = &view.tree.tokens;
+    let from = tokens.starts.partition_point(|&start| start < view.tree.byte_range(first).start) as u32;
+    let mut follows_dot = false;
+    for token in (from..=view.tree.last_token(last).0).map(TokenIndex) {
+        let kind = tokens.kind(token);
+        if kind.is_trivia() {
+            continue;
+        }
+        let text = std::str::from_utf8(tokens.text(token, view.source)).unwrap_or_default();
+        if !follows_dot && kind == TokenKind::Identifier && names.contains(&text) {
+            return true;
+        }
+        follows_dot = kind == TokenKind::Dot;
+    }
+    false
+}
+
+/// What an entry over one parameter is about and what it asks: `T: Shape`, `T != b1`, `meta.kind(T) is .pointer` or
+/// `is .union`; `None` for an entry to evaluate.
+fn parameter_rules_read(
+    db: Db<'_>,
+    scope: Scope,
+    view: &View<'_>,
+    entry: &[NodeIndex],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<(NodeIndex, Vec<TypeRule>)> {
+    match *entry {
+        [entry] if view.kind(entry) == NodeKind::Named => {
+            let shapes = view.slot(entry, 1).and_then(|shapes| shapes_read(db, scope, view, shapes, diagnostics));
+            // A shape over arguments, `Sized(4)`.
+            let Some((subject, shapes)) = view.slot(entry, 0).zip(shapes) else { harness::not_supported("P6") };
+            Some((subject, shapes))
+        }
+        // `not T: Shape`, a boolean like any other, R-084.
+        [.., test] if view.kind(test) == NodeKind::Named => harness::not_supported("P5"),
+        [subject, operator, scalar] if view.token_text(operator) == "!=" => {
+            Some((subject, vec![TypeRule::Not(Scalar::from_name(view.text(scalar))?)]))
+        }
+        [kind, is, wanted] if view.token_text(is) == "is" => {
+            let argument = view.slot(kind, 1).map(|list| view.children(list)).unwrap_or_default();
+            let is_kind = view.kind(kind) == NodeKind::Call
+                && view.slot(kind, 0).is_some_and(|callee| view.text(callee) == "meta.kind");
+            let [subject] = *argument else { harness::not_supported("P6") };
+            match view.enum_name(wanted).filter(|_| is_kind) {
+                Some("pointer") => Some((subject, vec![TypeRule::Pointer])),
+                Some("union") => Some((subject, vec![TypeRule::Union])),
+                _ => harness::not_supported("P6"),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The shapes after an entry's `:`, one or several joined by `+`, a name that is none reported and left out; `None` for
+/// what is no name, `Sized(4)`.
+fn shapes_read(
+    db: Db<'_>,
+    scope: Scope,
+    view: &View<'_>,
+    shapes: NodeIndex,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Vec<TypeRule>> {
+    let items = if view.kind(shapes) == NodeKind::Chain { view.children(shapes) } else { vec![shapes] };
+    let mut rules = Vec::new();
+    for shape in items.split(|&item| view.kind(item) == NodeKind::Operator && view.token_text(item) == "+") {
+        let [shape] = *shape else { return None };
+        rules.extend(shape_find(db, scope, &path_names(view, shape)?, diagnostics).map(TypeRule::Shape));
+    }
+    Some(rules)
+}
+
+/// The struct a shape's name or path means; `None` for one in error, reported here unless its error stands elsewhere.
+fn shape_find(
+    db: Db<'_>,
+    scope: Scope,
+    names: &[PathName<'_>],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Declaration> {
+    let walk = path_walk(db, scope, &path_texts(names));
+    let PathName { text: name, span } = names[walk.steps.len().saturating_sub(1)];
+    let is_whole = walk.steps.len() == names.len();
+    if let Some(error) = walk.found.missing(db, if is_whole { "shape" } else { "scope" }, name, span) {
+        diagnostics.push(error);
+        return None;
+    }
+    if walk.found == (Found::Nothing { silent: true }) {
+        return None;
+    }
+    let shape = walk.found.declaration().filter(|&shape| is_whole && is_struct(db, shape));
+    if shape.is_none() {
+        let error = Diagnostic::error(Code::KindWrong, format!("`{name}` is no shape"));
+        diagnostics.push(error.with_primary(span, "a struct goes here"));
+    }
+    shape
+}
+
+/// Whether a declaration is a struct, by its syntax: its signature may wait on the one that asks.
+pub(super) fn is_struct(db: Db<'_>, declaration: Declaration) -> bool {
+    let Some(syntax) = queries::signature_syntax(db, declaration) else { return false };
+    let view = View::new(&syntax);
+    let value = view.declaration().and_then(|node| view.slot(node, 2));
+    value.is_some_and(|value| view.kind(value) == NodeKind::Struct)
+}
+
+// --------------------------------------------------------------------------------------------------- evaluated entries
+
+/// The constant an entry is, by its place in the clause of the declaration that holds it.
+fn entry_constant(db: Db<'_>, holder: Declaration, ordinal: usize) -> Declaration {
+    Declaration::new(db, holder.file(db), Some(holder), name_intern(db, ENTRY_NAME), 0, ordinal as u32)
+}
+
+/// The arguments of a call of `meta.require`; `None` for any other node.
+fn require_arguments(db: Db<'_>, scope: Scope, view: &View<'_>, call: NodeIndex) -> Option<Vec<NodeIndex>> {
+    if view.kind(call) != NodeKind::Call {
+        return None;
+    }
+    let callee = path_find(db, scope, view, view.slot(call, 0)?)?;
+    let is_require = queries::declaration_signature(db, callee).kind == SignatureKind::Primitive(Primitive::Require);
+    is_require.then(|| view.slot(call, 1).map(|list| view.children(list)).unwrap_or_default())
+}
+
+/// The declaration a path names, `None` for one that ends early or finds none.
+fn path_find(db: Db<'_>, scope: Scope, view: &View<'_>, path: NodeIndex) -> Option<Declaration> {
+    let names = path_names(view, path)?;
+    let walk = path_walk(db, scope, &path_texts(&names));
+    walk.found.declaration().filter(|_| walk.steps.len() == names.len())
+}
+
+/// What the clause of a declaration stands on: its function, struct or union. The clause of a function without a body,
+/// which stands on its type, waits for P5, as `function_read` says.
+fn clause_holder(view: &View<'_>) -> Option<NodeIndex> {
+    let node = view.declaration()?;
+    let holder = view.slot(node, 2)?;
+    matches!(view.kind(holder), NodeKind::Function | NodeKind::Struct | NodeKind::Union).then_some(holder)
+}
+
+fn clause_node(view: &View<'_>) -> Option<NodeIndex> {
+    view.slot(clause_holder(view)?, 3)
+}
+
+/// The nodes of a function's copy that the evaluated entries of its clause are.
+pub(super) fn evaluated_nodes(db: Db<'_>, function: Declaration, view: &View<'_>) -> Vec<NodeIndex> {
+    let Ok(signature) = queries::declaration_signature_or_phase(db, function) else { return Vec::new() };
+    let entries = clause_node(view).map(|clause| clause_entries(view, clause)).unwrap_or_default();
+    let evaluated = signature.requirements.iter().filter_map(|requirement| match requirement.asks {
+        Asks::Evaluated(constant) => entries.get(constant.ordinal(db) as usize),
+        Asks::OfType { .. } => None,
+    });
+    evaluated.flatten().copied().collect()
+}
+
+/// The checked body of an evaluated entry for one instance, whose value is the entry's; refused once an edit removed
+/// the entry.
+pub(super) fn entry_body(db: Db<'_>, instance: Instance) -> CheckedBody {
+    let constant = instance.declaration(db);
+    let holder = constant.owner(db).expect("an entry has the declaration its clause stands on");
+    let Some(expanded) = expand::expanded_build(db, holder) else { return CheckedBody::refused(Vec::new()) };
+    // They are the holder's own, which its file reports.
+    if expanded.is_cut || !expanded.diagnostics.is_empty() {
+        return CheckedBody::refused(expanded.diagnostics);
+    }
+    let view = View::core(&expanded);
+    let entries = clause_node(&view).map(|clause| clause_entries(&view, clause)).unwrap_or_default();
+    let Some(entry) = entries.get(constant.ordinal(db) as usize) else {
+        return CheckedBody::refused(Vec::new());
+    };
+
+    let folded = precedence::chains_fold(&expanded.syntax, &queries::precedence_table(db));
+    let boolean = Type::scalar(Scalar::B8);
+    let mut checker = BodyChecker::new(db, instance, Scope::of(db, holder), view, &folded, boolean, Seen::NOTHING);
+    checker.in_constant = true;
+    checker.parameters.clone_from(&queries::declaration_signature(db, holder).parameters);
+    checker.arguments.clone_from(instance.arguments(db));
+    let value = checker.entry_check(entry);
+    // A body names the phase it waits for in the program's own report, and an entry has none.
+    if let Some(phase) = checker.body.waits_for {
+        harness::not_supported(phase);
+    }
+
+    let statements = [checker.body.statements.len() as u32; 2];
+    checker.body.blocks.push(Block { statements, value: Some(value) });
+    checker.body
+}
+
+impl BodyChecker<'_> {
+    fn entry_check(&mut self, entry: &[NodeIndex]) -> u32 {
+        let boolean = Some(Type::scalar(Scalar::B8));
+        let [first, ..] = *entry else { return self.error_expression() };
+        if entry.len() > 1 {
+            return match self.folded.entry_root(first) {
+                Some(root) => self.fold_check(root, boolean),
+                // The fold's own diagnostic says why, R-380.
+                None => self.error_expression(),
+            };
+        }
+        let Some(arguments) = require_arguments(self.db, self.scope, &self.view, first) else {
+            return self.expression_check(first, boolean);
+        };
+        match *arguments {
+            [condition, _help] => self.expression_check(condition, boolean),
+            // The edit is a `meta.Edit`, which quotes give.
+            [_, _, _edit] => harness::not_supported("P7"),
+            _ => {
+                let message = format!("`meta.require` takes a condition and its help, given {}", arguments.len());
+                self.error(Code::ArgumentsInvalid, message, self.view.span(first), "called here");
+                self.error_expression()
+            }
+        }
+    }
+}
+
+/// The body of an evaluated entry where it is written, each argument the error type, so what is wrong in it is wrong
+/// for every instance, R-084.
+fn definition_body(db: Db<'_>, constant: Declaration) -> Arc<CheckedBody> {
+    let holder = constant.owner(db).expect("an entry has the declaration its clause stands on");
+    let count = queries::declaration_signature(db, holder).parameters.len();
+    queries::body_check(db, Instance::new(db, constant, vec![Type::ERROR; count]))
+}
+
+/// The errors of a declaration's clause that no argument changes, a name nothing declares or an entry that is no `b8`,
+/// each once and in its copy; what depends on an argument is the error of the call or the type that gives it.
+pub(crate) fn clause_diagnostics(db: Db<'_>, declaration: Declaration, signature: &Signature) -> Vec<Diagnostic> {
+    let head;
+    let requirements = match signature.kind {
+        SignatureKind::Struct(_) | SignatureKind::Union(_) => {
+            head = queries::type_parameters(db, declaration);
+            &head.requirements
+        }
+        _ => &signature.requirements,
+    };
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    for requirement in requirements {
+        let Asks::Evaluated(constant) = requirement.asks else { continue };
+        for diagnostic in &definition_body(db, constant).diagnostics {
+            if !diagnostics.contains(diagnostic) {
+                diagnostics.push(diagnostic.clone());
+            }
+        }
+    }
+    diagnostics
+}
+
+/// Why an evaluated entry does not hold for the arguments; `None` for one that does, for arguments in error or not
+/// known yet, and for an entry whose error stands elsewhere, where it is written or at a declaration it names, R-380.
+pub(super) fn entry_failure(db: Db<'_>, constant: Declaration, arguments: &[Type]) -> Option<String> {
+    if arguments.iter().any(|argument| argument.is_error() || argument.is_generic(db)) {
+        return None;
+    }
+    // An entry whose check needs the clause over an ever larger type, R-311.
+    if arguments.iter().any(|argument| argument.nests_past(db, INSTANCE_DEPTH_MAX)) {
+        harness::not_supported("P5");
+    }
+    let instance = Instance::new(db, constant, arguments.to_vec());
+    let body = queries::body_check(db, instance);
+    if !body.is_clean() {
+        // An error that `clause_diagnostics` gives.
+        if !definition_body(db, constant).diagnostics.is_empty() {
+            return None;
+        }
+        if body.is_cyclic {
+            return Some(", which is in error: it needs itself".to_owned());
+        }
+        let reason = &body.diagnostics.first()?.message;
+        return Some(format!(", which is in error: {reason}"));
+    }
+    match &queries::constant_value(db, instance).outcome {
+        Ok(value) if value.bytes().first() == Some(&1) => None,
+        Ok(_) => Some(", which is false here".to_owned()),
+        Err(failure) => Some(format!(", which has no value: {}", failure_text(db, failure)?)),
+    }
+}
+
+/// Why an entry has no value; `None` where a declaration in error is the cause and has the report.
+fn failure_text(db: Db<'_>, failure: &Failure) -> Option<String> {
+    let text = match failure.cause {
+        Cause::Broken(broken) => return broken_text(db, broken),
+        Cause::Trap(kind) => format!("it traps with `{}`", kind.name()),
+        Cause::Exceeded(_) => "it passes what one evaluation may take".to_owned(),
+        Cause::Unreachable(function) => {
+            format!("`{}` cannot run at compile time", declaration_name(db, function.declaration(db)))
+        }
+        Cause::NeedsItself => "it needs itself".to_owned(),
+        Cause::Awaits(phase) => harness::not_supported(phase),
+        Cause::Dangling(_) | Cause::Writable(_) | Cause::Unevaluated(_) => {
+            panic!("an entry's value is a boolean, evaluated with the constants it reads")
+        }
+    };
+    Some(text)
+}
+
+/// The error of a function or constant that an entry needs, for the entry's own error to carry; `None` where the file
+/// that declares it reports it, R-380. No file reports an instance or a declaration of an outlined file that only a
+/// clause reaches, since `program_instances` walks what bodies name.
+fn broken_text(db: Db<'_>, broken: Instance) -> Option<String> {
+    let declaration = broken.declaration(db);
+    if broken.arguments(db).is_empty() && !queries::is_outlined(db, declaration.file(db)) {
+        return None;
+    }
+    let body = queries::body_check(db, broken);
+    let reason = &body.diagnostics.first()?.message;
+    Some(format!("`{}` is in error: {reason}", declaration_name(db, declaration)))
+}
+
+/// The help of an entry `meta.require(condition, help)`, R-082, a literal or a constant's name.
+pub(super) fn entry_help(db: Db<'_>, constant: Declaration) -> Option<String> {
+    let holder = constant.owner(db)?;
+    let syntax = queries::declaration_syntax(db, holder)?;
+    let view = View::new(&syntax);
+    let entries = clause_entries(&view, clause_node(&view)?);
+    let [call] = *entries.get(constant.ordinal(db) as usize)?.as_slice() else { return None };
+    let scope = Scope::of(db, holder);
+    let help = require_arguments(db, scope, &view, call)?.get(1).copied()?;
+    if view.kind(help) == NodeKind::String {
+        let bytes = lang::string_decode(view.token_bytes(help)).ok()?;
+        return Some(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    match &queries::declaration_signature(db, path_find(db, scope, &view, help)?).kind {
+        SignatureKind::Text { bytes, .. } => Some(String::from_utf8_lossy(bytes).into_owned()),
+        _ => None,
+    }
+}

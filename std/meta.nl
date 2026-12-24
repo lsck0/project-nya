@@ -35,5 +35,9 @@ pub const storage_bit_set: fn(storage: *mut storage(b1, $count), index: u64, val
 @intrinsic("meta.align_of") pub const align_of: fn(T: type) -> u64;
 /// What kind of type `T` is, R-160.
 @intrinsic("meta.kind") pub const kind: fn(T: type) -> Kind;
+/// The value of the first tag of type `Tag` before the declaration of `T`, `.none` without one, R-175.
+@intrinsic("meta.tag_find") pub const tag_find: fn(T: type, Tag: type) -> Option(Tag);
+/// An entry of a `requires` that holds when `condition` does, whose failure prints `help`, R-082.
+@intrinsic("meta.require") pub const require: fn(condition: b8, help: String) -> b8;
 /// Ends the thread's run with a kind of R-121 and a message.
 @intrinsic("meta.trap", .{ effect = true }) pub const trap: fn(kind: TrapKind, message: String) -> noreturn;

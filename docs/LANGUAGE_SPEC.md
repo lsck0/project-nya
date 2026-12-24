@@ -1264,41 +1264,45 @@ const Point.compare := Ordered.lexicographic(Point);
       `fn(item: *mut T)` never meets `fn(item: *Self)`, which would let a generic body holding a `*T` write through it,
       R-047; a result is covariant only in that a returned `*mut T` meets a required `*T`. A requirement generic in
       `$R`, `from_residual: fn(residual: $R) -> Self`, is met by the member's overloads together, R-186, R-236, checked
-      once per residual a `!` or `?` hands it. An attachment declared without a value is a requirement exactly when its
-      type mentions `Self`, or is `type` on a shape, an associated type, and a forward declaration otherwise, wherever
-      it stands, R-256; a struct holding a requirement is a shape and never a value. One declared with a body is a
-      default, as in a Haskell type class. Only the scope that declares a struct gives it bodiless functions or
-      defaults. A member's own attachment wins; otherwise a default of a shape the type is a member of supplies the
-      function, found through the index below, for a concrete type wherever its membership counts, R-222, and in a
-      generic body only from the shapes its `requires` names, the shapes in the subject's declaring scope tried before
-      those in the caller's, so a program's shape defaulting `map` leaves `.map` on a `std` `Monad` alone. Two such
-      defaults at one step are an error at each use that needs the function, naming both, never at the declarations,
-      R-186: a type meeting two shapes that both default `(_ < _)` errors at every `<` on it. `nya check` reports each
-      type that meets two shapes defaulting one name as a `note` diagnostic, its message `<type> meets <ShapeA> and
-      <ShapeB>, which both default <name>`, the two defaults its secondary spans, which leaves the exit code unchanged,
-      under `+strict` too, and `std` adds a default to a name another of its shapes already defaults only in a breaking
-      release. The checker finds a default through an index from each attached name and operator to the shapes that
-      default it, and membership is a memoized query per type and shape, so an operator on a concrete type never scans
-      every shape. Only attached functions count, operators among them, never a free function that happens to take the
-      type, so a type is a member only where its declaring scope or the shape's attached on purpose, R-222, and
-      membership is checked at compile time without the type declaring it. A shape includes another by a clause on
-      itself, `const Monoid := struct {} requires Self: Semigroup;`, and then requires and defaults all the other's
-      names without restating them; a shape whose requirements include another's, written or so included, lies below it,
-      so shapes form an inclusion order with `type` on top. A shape requires an associated type as an attached type
-      constant, R-185, `const Foldable.Item: type;`, read in its requirements as `Self.Item` and met by the member's
-      attachment, `const Countdown.Item := u32;`, where a type constructor's attached constant names the constructor's
-      parameters, `const Mapped.Item := B;`. `std/core` declares `Equatable`, `Ordered`, `Hashable`, `Addable`,
-      `Numeric`, `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, R-310, `Vector`,
-      `Enumeration`, `Structure` and `Sized(bytes)` this way, each requiring what the table below lists: `Ordered`
-      requires `compare: fn(left: *Self, right: *Self) -> Order` and supplies `(_ < _)`, `(_ <= _)`, `(_ > _)` and `(_
-      >= _)` as defaults, `std` attaches `compare` to every integer, and `Integer` is the types `std` attaches the
-      integer operations to. A float is neither `Equatable`, `Ordered` nor `Hashable`, though it keeps the comparison
-      operators, R-110: `f32.total_order` is IEEE 754's total order, and `Ordered.total(f32)` is the distinct `f32`
-      ordered by it, declared `pub distinct`, R-044, so any module converts a run time `f32` into it, which attaches its
-      own `(_ == _)`, `(_ < _)`, `(_ <= _)`, `(_ > _)` and `(_ >= _)` from `total_order`, R-033, never the IEEE ones of
-      `f32` nor `Ordered`'s defaults, so `-0.0` and `0.0` differ and a NaN equals itself. A program declares its own
-      shapes the same way. A shape whose defaults reach each other without a requirement between them is a compile error
-      at the shape, naming the cycle, since every type would meet it and recurse.
+      once per residual a `!` or `?` hands it. An attached function declared without a body is a requirement exactly
+      when its type mentions `Self`, and a forward declaration otherwise, R-256. A constant attached to a struct without
+      a value, and given none elsewhere in its scope, is a requirement whatever its type, `const Integer.bits: u32;`
+      and an associated type among them; one given a value there is a forward declaration. The two differ because a
+      function can nearly always mention `Self`, so a forgotten body is an error at its declaration, while a constant
+      like `bits: u32` cannot. Either stands anywhere in its scope. A struct holding a requirement is a shape and never
+      a value, and the error at a value of one names the declaration without its value, since a forgotten value makes a
+      shape of any struct. One declared with a body is a default, as in a Haskell type class. Only the scope that
+      declares a struct gives it bodiless functions or defaults. A member's own attachment wins; otherwise a default of
+      a shape the type is a member of supplies the function, found through the index below, for a concrete type wherever
+      its membership counts, R-222, and in a generic body only from the shapes its `requires` names, the shapes in the
+      subject's declaring scope tried before those in the caller's, so a program's shape defaulting `map` leaves `.map`
+      on a `std` `Monad` alone. Two such defaults at one step are an error at each use that needs the function, naming
+      both, never at the declarations, R-186: a type meeting two shapes that both default `(_ < _)` errors at every `<`
+      on it. `nya check` reports each type that meets two shapes defaulting one name as a `note` diagnostic, its message
+      `<type> meets <ShapeA> and <ShapeB>, which both default <name>`, the two defaults its secondary spans, which
+      leaves the exit code unchanged, under `+strict` too, and `std` adds a default to a name another of its shapes
+      already defaults only in a breaking release. The checker finds a default through an index from each attached name
+      and operator to the shapes that default it, and membership is a memoized query per type and shape, so an operator
+      on a concrete type never scans every shape. Only attached functions count, operators among them, never a free
+      function that happens to take the type, so a type is a member only where its declaring scope or the shape's
+      attached on purpose, R-222, and membership is checked at compile time without the type declaring it. A shape
+      includes another by a clause on itself, `const Monoid := struct {} requires Self: Semigroup;`, and then requires
+      and defaults all the other's names without restating them; a shape whose requirements include another's, written
+      or so included, lies below it, so shapes form an inclusion order with `type` on top. A shape requires an
+      associated type as an attached type constant, R-185, `const Foldable.Item: type;`, read in its requirements as
+      `Self.Item` and met by the member's attachment, `const Countdown.Item := u32;`, where a type constructor's
+      attached constant names the constructor's parameters, `const Mapped.Item := B;`. `std/core` declares `Equatable`,
+      `Ordered`, `Hashable`, `Addable`, `Numeric`, `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`,
+      `FloatLiteral`, R-310, `Vector`, `Enumeration`, `Structure` and `Sized(bytes)` this way, each requiring what the
+      table below lists: `Ordered` requires `compare: fn(left: *Self, right: *Self) -> Order` and supplies `(_ < _)`,
+      `(_ <= _)`, `(_ > _)` and `(_ >= _)` as defaults, `std` attaches `compare` to every integer, and `Integer` is the
+      types `std` attaches the integer operations to. A float is neither `Equatable`, `Ordered` nor `Hashable`, though
+      it keeps the comparison operators, R-110: `f32.total_order` is IEEE 754's total order, and `Ordered.total(f32)` is
+      the distinct `f32` ordered by it, declared `pub distinct`, R-044, so any module converts a run time `f32` into it,
+      which attaches its own `(_ == _)`, `(_ < _)`, `(_ <= _)`, `(_ > _)` and `(_ >= _)` from `total_order`, R-033,
+      never the IEEE ones of `f32` nor `Ordered`'s defaults, so `-0.0` and `0.0` differ and a NaN equals itself. A
+      program declares its own shapes the same way. A shape whose defaults reach each other without a requirement
+      between them is a compile error at the shape, naming the cycle, since every type would meet it and recurse.
 
 | shape                  | requires                                                                                           | members                                                                     |
 | :--------------------- | :------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------- |
@@ -1798,15 +1802,16 @@ const main: fn() -> Result(void, error.Error);
       forward declaration after the first definition is an error whose fix moves it into the header block, R-141. A
       function body has no header block. Order is never the reason, since resolution has no order, R-198; the list is
       there to be read, the way a C header opens with what a file provides. A forward declaration without its definition
-      is an error naming it. Defaults stand only on the definition: a forward declaration is a type, and a function type
-      has none, R-063. A default written in a forward declaration, or in any function type, is a compile error at its
-      `=`, whose `certain` fix removes it from the type, R-141. `requires` and `limit` stay with the definition, but a
-      shape requirement may carry a `requires` clause, `Traversable.traverse`'s `requires F: Applicative`, which a
-      member's own clause may weaken and never strengthen. A header block that names a function names every overload of
-      it, R-186, so a definition no header line matches is an error naming the closest, and the header line it names is
-      not reported again as a forward declaration without its definition, R-142, and the list cannot go stale. The
-      declaration form stands in a `.ni` file, R-086, and at the top of a scope. A forward declaration standing after a
-      definition or without one, and a definition no header line matches, are errors at its declared name.
+      is an error naming it, but for an attached constant, which is then a requirement, R-223. Defaults stand only on
+      the definition: a forward declaration is a type, and a function type has none, R-063. A default written in a
+      forward declaration, or in any function type, is a compile error at its `=`, whose `certain` fix removes it from
+      the type, R-141. `requires` and `limit` stay with the definition, but a shape requirement may carry a `requires`
+      clause, `Traversable.traverse`'s `requires F: Applicative`, which a member's own clause may weaken and never
+      strengthen. A header block that names a function names every overload of it, R-186, so a definition no header line
+      matches is an error naming the closest, and the header line it names is not reported again as a forward
+      declaration without its definition, R-142, and the list cannot go stale. The declaration form stands in a `.ni`
+      file, R-086, and at the top of a scope. A forward declaration standing after a definition or without one, and a
+      definition no header line matches, are errors at its declared name.
 
 - [ ] ~~**R-119** No variable lives at the top level.~~ Replaced by R-210, which keeps file scopes to `const` and
       says what a function sees.
@@ -1860,7 +1865,7 @@ const InputAction.display_name := fn(action: InputAction) -> String {
       One rule covers every block: a block used as a value ends in a bare value, and a function body never does. The
       branches of an `if` or `switch` used as a value, R-061, and a capture block, R-066, are blocks used as values; the
       one-expression function literal of R-219 has no block, its expression being the value. A constant declared with a
-      type and no value is a requirement of a shape when its type mentions `Self`, R-223,
+      type and no value is a requirement of a shape when R-223 says so,
       `const Writer.write: fn(writer: *mut Self, data: Slice(*u8)) -> s64;`, an `@c_import`, R-057, and otherwise a
       forward declaration, R-256. A function type may leave out its parameter names, `fn(Hero) -> Result(void, E)`. The
       return may carry a name for the clause, `-> root: u64`, R-319, which the body never sees.
@@ -3077,18 +3082,19 @@ let port := u16.parse(text)!;
       an immutable local, a call result or a place with no address, has its primary span on the receiver, the value the
       error names, R-282.
 - [ ] **R-222** A `pub` attachment from the scope that declares a type goes wherever the type goes. A non-`pub` one is
-      seen only where the declaring scope's non-`pub` names are, R-022, and makes the type meet a shape only there. One
-      from any other scope, a foreign attachment, is seen only in that scope and in the scopes that import it directly,
-      an import that counts as used, R-124, never further, so two libraries attaching to one type never meet unless one
-      scope imports both, and there a call both answer is an error naming both. The declaring scope's attachments and
-      operators always win: another scope attaching a name the type already has is an error at the attachment. A foreign
-      attachment serves calls, `velocity.length()`, and never makes a type meet a shape, R-223, or an induced one,
-      R-237: membership comes only from attachments in the type's declaring scope or in the shape's, `std` for the
-      built-in types. To give a foreign type a membership, a scope wraps it in a `distinct`, which inherits the base's
-      attachments, R-033, and attaches there. So membership is the same in every scope outside the declaring one,
-      coherence is local, and `Map(Point, u32)` hashes one way in the whole program with no program-wide check. Go to
-      definition lands on the attachment, and `nya query symbols '<Type>.*'` lists every attachment of a type, each one
-      a symbol, R-340. Replaces the `@extension` mark: attaching is the one form.
+      seen only where the declaring scope's non-`pub` names are, R-022, and makes the type meet a shape only there, for
+      a clause that stands there and for a call or a type written there. One from any other scope, a foreign attachment,
+      is seen only in that scope and in the scopes that import it directly, an import that counts as used, R-124, never
+      further, so two libraries attaching to one type never meet unless one scope imports both, and there a call both
+      answer is an error naming both. The declaring scope's attachments and operators always win: another scope
+      attaching a name the type already has is an error at the attachment. A foreign attachment serves calls,
+      `velocity.length()`, and never makes a type meet a shape, R-223, or an induced one, R-237: membership comes only
+      from attachments in the type's declaring scope or in the shape's, `std` for the built-in types. To give a foreign
+      type a membership, a scope wraps it in a `distinct`, which inherits the base's attachments, R-033, and attaches
+      there. So membership is the same in every scope outside the declaring one, coherence is local, and `Map(Point,
+      u32)` hashes one way in the whole program with no program-wide check. Go to definition lands on the attachment,
+      and `nya query symbols '<Type>.*'` lists every attachment of a type, each one a symbol, R-340. Replaces the
+      `@extension` mark: attaching is the one form.
 
 ### Overloading
 
@@ -4390,12 +4396,13 @@ const COMMANDS := meta.tagged(Command);
       The list holds only what the compiler acts on. `#` tags a declaration with data: any struct value, `#Bounds.{
       minimum = 0, maximum = 1 }`, a typed literal, R-102, R-280, a constant, `#context.State`, or a compile time call
       returning one, `#test(.{ cases = 2000, seed = 7 })`, a function whose parameters all have defaults standing bare,
-      `#test`. The compiler keeps a tag with its target and `meta.tagged` collects it, R-175; a tag changes nothing by
-      itself, and a library reads it. Tests, benchmarks, invariants and expected traps are such tags, `#test`, `#bench`,
-      `#invariant` and `#traps(.bounds)`, of `std/test` and `std/bench`, which `std/core` gives every file, R-258. A tag
-      type marks the fields that identify a declaration it tags with `#tag.Key`, R-064, `tag` being the prelude's scope
-      of the tags a tag type itself takes, R-258. A mark with arguments has one form, `@mark(arguments)`,
-      `@deprecated("use window.create")`. A misspelt mark or tag is an undefined name.
+      `#test`, and so a struct whose fields all have them. The compiler keeps a tag with its target and `meta.tagged`
+      collects it, R-175; a tag changes nothing by itself, and a library reads it. Tests, benchmarks, invariants and
+      expected traps are such tags, `#test`, `#bench`, `#invariant` and `#traps(.bounds)`, of `std/test` and
+      `std/bench`, which `std/core` gives every file, R-258. A tag type marks the fields that identify a declaration it
+      tags with `#tag.Key`, R-064, `tag` being the prelude's scope of the tags a tag type itself takes, R-258. A mark
+      with arguments has one form, `@mark(arguments)`, `@deprecated("use window.create")`. A misspelt mark or tag is an
+      undefined name.
 - [ ] **R-391** A library check, `std/check`, not the language: `#pure`, a `std/core` tag, says a function's result
       depends only on its arguments and it changes nothing the caller can see, by the rule a clause follows, R-240. A
       `#pure` function takes no `*mut` parameter or capture, writes no context field and reads none but its allocators,
