@@ -446,17 +446,9 @@ fn definition_body(db: Db<'_>, constant: Declaration) -> Arc<CheckedBody> {
 
 /// The errors of a declaration's clause that no argument changes, a name nothing declares or an entry that is no `b8`,
 /// each once and in its copy; what depends on an argument is the error of the call or the type that gives it.
-pub(crate) fn clause_diagnostics(db: Db<'_>, declaration: Declaration, signature: &Signature) -> Vec<Diagnostic> {
-    let head;
-    let requirements = match signature.kind {
-        SignatureKind::Struct(_) | SignatureKind::Union(_) => {
-            head = queries::type_parameters(db, declaration);
-            &head.requirements
-        }
-        _ => &signature.requirements,
-    };
+pub(crate) fn clause_diagnostics(db: Db<'_>, signature: &Signature) -> Vec<Diagnostic> {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    for requirement in requirements {
+    for requirement in &signature.requirements {
         let Asks::Evaluated(constant) = requirement.asks else { continue };
         for diagnostic in &definition_body(db, constant).diagnostics {
             if !diagnostics.contains(diagnostic) {

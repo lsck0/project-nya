@@ -1540,7 +1540,7 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()>
             scope_diagnostics(db, file);
             for placed in declarations_placed(db, file) {
                 let signature = declaration_signature(db, placed.declaration);
-                check::clause_diagnostics(db, placed.declaration, &signature);
+                check::clause_diagnostics(db, &signature);
                 if !placed.is_bodiless || signature.is_cyclic {
                     body_check(db, Instance::of(db, placed.declaration));
                 }
@@ -2160,9 +2160,11 @@ impl Database {
                 let outline = self.file_outline(file);
                 for entry in outline.iter().flat_map(|outline| outline.named(key)) {
                     let declaration = outline_declaration(self, file, entry);
-                    // It reads the signature of each, and it alone what a field's default names.
-                    self.part_ask(|| check::constant_or_type_diagnostics(self, declaration));
-                    self.part_ask(|| self.clause_diagnostics(declaration));
+                    let signature = self.answer_ask(|| self.declaration_signature_or_phase(declaration));
+                    let Some(signature) = signature else { continue };
+                    // It alone reads what a field's default names.
+                    self.part_ask(|| check::constant_or_type_diagnostics(self, declaration, &signature));
+                    self.part_ask(|| check::clause_diagnostics(self, &signature));
                 }
             }
             keys = noted;
@@ -2225,16 +2227,15 @@ impl Database {
                 match self.answer_ask(|| self.declaration_signature_or_phase(declaration)) {
                     Some(signature) => {
                         diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
+                        let clause = self.part_ask(|| check::clause_diagnostics(self, &signature));
+                        // A cycle, R-198, and a field's wrong default, R-049; a function's body is
+                        // `outlined_functions`' part.
+                        let own = self.part_ask(|| check::constant_or_type_diagnostics(self, declaration, &signature));
+                        is_whole &= clause.is_some() && own.is_some();
+                        for found in [clause, own].iter().flatten() {
+                            diagnostics.extend(self.diagnostics_move(declaration, found.iter()));
+                        }
                     }
-                    None => is_whole = false,
-                }
-                match self.part_ask(|| self.clause_diagnostics(declaration)) {
-                    Some(clause) => diagnostics.extend(self.diagnostics_move(declaration, clause.iter())),
-                    None => is_whole = false,
-                }
-                // A cycle, R-198, and a field's wrong default, R-049; a function's body is `outlined_functions`' part.
-                match self.part_ask(|| check::constant_or_type_diagnostics(self, declaration)) {
-                    Some(own) => diagnostics.extend(self.diagnostics_move(declaration, own.iter())),
                     None => is_whole = false,
                 }
                 if !entry.operator {
@@ -2303,7 +2304,7 @@ impl Database {
 
     /// The errors within the declaration's `requires`, R-084, positioned in its copy.
     fn clause_diagnostics(&self, declaration: Declaration) -> Vec<Diagnostic> {
-        check::clause_diagnostics(self, declaration, &self.declaration_signature(declaration))
+        check::clause_diagnostics(self, &self.declaration_signature(declaration))
     }
 
     /// The declaration's diagnostics from its signature, its clause and its body, moved from its copy into its file.

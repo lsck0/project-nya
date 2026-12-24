@@ -1138,10 +1138,13 @@ pub(crate) fn declaration_read(db: Db<'_>, declaration: Declaration, seen: Seen<
 
 /// The mistakes a declaration of an outlined file has beside its signature's: a constant's, an alias's or a type's own,
 /// and none for a function, whose body is checked where the program reaches it. No `body_check`, which counts those.
-pub(crate) fn constant_or_type_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
-    let signature = queries::declaration_signature(db, declaration);
+pub(crate) fn constant_or_type_diagnostics(
+    db: Db<'_>,
+    declaration: Declaration,
+    signature: &Signature,
+) -> Vec<Diagnostic> {
     let instance = Instance::of(db, declaration);
-    let Some(checked) = constant_or_type_check(db, instance, &signature) else { return Vec::new() };
+    let Some(checked) = constant_or_type_check(db, instance, signature) else { return Vec::new() };
     let mut diagnostics = checked.diagnostics;
     if checked.is_cyclic {
         diagnostics.extend(instance_cycle_diagnostic(db, instance));
