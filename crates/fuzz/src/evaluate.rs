@@ -9,8 +9,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use frontend::database::{Database, DeclarationSyntax, SourceFile};
-use frontend::diagnostic::{Code, Diagnostic, FileId, Span};
-use frontend::expand::Expanded;
+use frontend::diagnostic::{Code, Diagnostic, FileId, Severity, Span};
+use frontend::expand::{Expanded, Use};
 use frontend::loader::Loaded;
 use frontend::syntax::{self, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 use harness::sim::splitmix64_next;
@@ -154,6 +154,8 @@ struct Evaluator<'run> {
     /// The expansion of a body in core forms, `None` for one as written.
     core: Option<&'run Expanded>,
     constants: &'run BTreeMap<String, i64>,
+    /// The uses the expansion replaces, the calls of macros among them.
+    uses: &'run [Use],
     /// Whether the program declares `USER_FORMS`.
     user_forms: bool,
     seed: u64,
@@ -168,11 +170,12 @@ struct Evaluator<'run> {
 }
 
 /// Runs a declaration's function body, as written or, with `core`, in core forms, over the file's integer constants;
-/// `user_forms` when the program declares `USER_FORMS`.
+/// `uses` what the expansion replaces, `user_forms` when the program declares `USER_FORMS`.
 pub fn body_run(
     syntax: &DeclarationSyntax,
     core: Option<&Expanded>,
     constants: &BTreeMap<String, i64>,
+    uses: &[Use],
     user_forms: bool,
     seed: u64,
 ) -> Run {
@@ -182,6 +185,7 @@ pub fn body_run(
         source: &syntax.source,
         core,
         constants,
+        uses,
         user_forms,
         seed,
         locals: Vec::new(),
@@ -327,6 +331,10 @@ impl Evaluator<'_> {
     }
 
     fn call_run(&mut self, node: NodeIndex) -> Answer {
+        // As written, a macro's call stands for code that only its expansion knows.
+        if self.core.is_none() && self.uses.iter().any(|found| found.piece.node == node) {
+            return Err(Stop::Unsupported("a macro's call"));
+        }
         let (Some(callee), Some(list)) = (self.tree.slot(node, 0), self.tree.slot(node, 1)) else {
             return Err(Stop::Unsupported("a call"));
         };
@@ -905,21 +913,18 @@ pub(crate) fn expand_loaded_compare(loaded: &Loaded, source: &[u8]) -> Result<Ex
         for discarded in (0..core.tree.count()).map(NodeIndex).filter_map(|node| discarded_block(&core.tree, node)) {
             core_text[discarded.end as usize - 1] = b' ';
         }
-        let text = [b"scope main;\n\n", core_text.as_slice(), b"\n"].concat();
+        let text = file_of(&core_text);
         if core.tree.kinds.contains(&NodeKind::Form) && !quoted {
             return Err(format!("a form is left: {}", String::from_utf8_lossy(&text)));
         }
         // The core nests deeper than the parser reads, `expand::CORE_NESTING_MAX`.
         let parsed = syntax::parse(&text, FileId(0), "main");
         if !parsed.diagnostics.iter().any(|diagnostic| diagnostic.code == Code::NestingTooDeep) {
-            if parsed.has_errors() {
-                let first = parsed.diagnostics.first().and_then(|diagnostic| Some((diagnostic, diagnostic.primary()?)));
-                let first = first.map(|(diagnostic, label)| {
-                    let rest = &text[label.span.start as usize..];
-                    format!("{} at {:?}", diagnostic.message, String::from_utf8_lossy(&rest[..rest.len().min(60)]))
-                });
-                let first = first.unwrap_or_default();
-                return Err(format!("the core does not parse, {first}: {}", String::from_utf8_lossy(&text)));
+            if let Some(error) = error_not_written(&parsed, &written.source) {
+                let start = error.primary().map_or(0, |label| label.span.start as usize);
+                let rest = String::from_utf8_lossy(&text[start..text.len().min(start + 60)]);
+                let text = String::from_utf8_lossy(&text);
+                return Err(format!("the core does not parse, {} at {rest:?}: {text}", error.message));
             }
             let read = parsed.slot(SyntaxTree::ROOT, 1).unwrap_or(SyntaxTree::ROOT);
             if let Some(problem) = subtrees_differ((&core.tree, SyntaxTree::ROOT), (&parsed, read)) {
@@ -927,14 +932,14 @@ pub(crate) fn expand_loaded_compare(loaded: &Loaded, source: &[u8]) -> Result<Ex
             }
         }
         for seed in 0..RUNS {
-            let as_written = body_run(&written, None, &constants, user_forms, seed);
+            let as_written = body_run(&written, None, &constants, &expansion.uses, user_forms, seed);
             if matches!(as_written.end, Stop::Unsupported(_)) {
                 if as_written.end != Stop::Unsupported(NO_BODY) {
                     unread = Some(as_written.end);
                 }
                 break;
             }
-            let in_core = body_run(core, Some(&expanded), &constants, user_forms, seed);
+            let in_core = body_run(core, Some(&expanded), &constants, &expansion.uses, user_forms, seed);
             if matches!(as_written.end, Stop::Wrong(_)) {
                 if !in_core.calls.starts_with(&as_written.calls) {
                     let text = String::from_utf8_lossy(&text);
@@ -968,6 +973,24 @@ pub struct ExpandCounts {
     pub else_ends: u64,
     pub forms: BTreeSet<String>,
     pub unread: Option<Stop>,
+}
+
+/// The text of a file of one declaration.
+fn file_of(declaration: &[u8]) -> Vec<u8> {
+    [b"scope main;\n\n", declaration, b"\n"].concat()
+}
+
+/// The first syntax error of a core text that the declaration as written has not. A missing `;` and a malformed literal
+/// leave their declaration whole, `SyntaxFault::None`, so it expands and its core has them too.
+fn error_not_written<'core>(core: &'core SyntaxTree, written: &[u8]) -> Option<&'core Diagnostic> {
+    if !core.has_errors() {
+        return None;
+    }
+    let mended_by = |error: &Diagnostic| error.edits.iter().map(|edit| edit.text.clone()).collect::<Vec<_>>();
+    let as_written = syntax::parse(&file_of(written), FileId(0), "main").diagnostics;
+    let is_written =
+        |error: &Diagnostic| as_written.iter().any(|own| own.code == error.code && mended_by(own) == mended_by(error));
+    core.diagnostics.iter().find(|error| error.severity == Severity::Error && !is_written(error))
 }
 
 /// The bytes of a statement that ends in a block and keeps its `;`, which the core tree alone has: the value of what

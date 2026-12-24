@@ -15,7 +15,7 @@ fn run(body: &str) -> Run {
     let edit = database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![SourceText::read(source.into_bytes())]);
     let declaration = database.file_summary(edit.added[0]).declarations[0];
     let syntax = database.declaration_syntax(declaration).unwrap_or_else(|| panic!("{body} has a copy"));
-    body_run(&syntax, None, &BTreeMap::from([("LEVEL".to_owned(), 3)]), false, 0)
+    body_run(&syntax, None, &BTreeMap::from([("LEVEL".to_owned(), 3)]), &[], false, 0)
 }
 
 /// The integers `body` hands to `use`, in order, and how it ended.

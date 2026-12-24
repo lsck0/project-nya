@@ -2106,6 +2106,137 @@ fn expand_leaves_a_negated_membership_test_as_written() {
     }
 }
 
+/// A missing `;` and a malformed literal leave their declaration whole, so it expands and its core has them as the source
+/// does: that is no fault of the expansion.
+#[test]
+fn expand_keeps_the_errors_a_declaration_is_whole_with() {
+    for body in ["if b(1) { return n(2) }", "let x := b(1) and b(2)\n use(3);", "if b(1) { use(0x); }"] {
+        let source = format!("scope main;\n\nconst main := fn() {{ {body} }};\n");
+        let counts = expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{body}: {broken}"));
+        assert_eq!(counts.uses, 1, "{body}");
+    }
+}
+
+/// What a form expands to reads back wherever the parser takes the form: every place of an expression in the grammar,
+/// each with every form that has a value.
+#[test]
+fn expand_reads_back_in_every_place_of_an_expression() {
+    let forms = [
+        "not b(1)",
+        "b(1) and b(2)",
+        "b(1) or b(2)",
+        "if b(1) { 1 } else { 2 }",
+        "if b(1) and b(2) { 1 } else { 2 }",
+        "if let .some(x) := o() { x } else { 2 }",
+        "if let .some(x) := o() and x > 1 { x } else { 2 }",
+        "weigh (n(1)) against (n(2))",
+        "late n(1) past b(2)",
+        "last (n(1))",
+        "quiet { 3 }",
+        "sum(1)",
+        "chosen(1)",
+    ];
+    let failures: Vec<String> = EXPRESSION_PLACES
+        .iter()
+        .flat_map(|place| {
+            let mut taken = 0;
+            let mut failures = Vec::new();
+            for form in forms.iter().flat_map(|form| [(*form).to_owned(), format!("({form})")]) {
+                let source = format!("scope main;\n\n{USER_FORMS}{MACROS}{}\n", place.replace('@', &form));
+                if parse(source.as_bytes(), FileId(0), "main").has_errors() {
+                    continue;
+                }
+                match expand_compare(source.as_bytes()) {
+                    Ok(counts) => taken += u64::from(counts.uses > 0),
+                    Err(broken) => failures.push(format!("{form} in {place}: {broken}")),
+                }
+            }
+            if taken == 0 && failures.is_empty() {
+                failures.push(format!("no form expands in {place}"));
+            }
+            failures
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+const MACROS: &str = "const sum := fn(value: u32) -> meta.Code {
+    return quote { $value + 1 };
+};
+const chosen := fn(value: u32) -> meta.Code {
+    return quote { switch $value { case 1 { 2 } case _ { 3 } } };
+};
+";
+
+/// Every place the grammar has an expression in, `@` standing for it.
+const EXPRESSION_PLACES: [&str; 65] = [
+    "const main := @;",
+    "const main: @ = 1;",
+    "const main: Array(u32, @) = 1;",
+    "const main := fn(value: u32 = @) {};",
+    "const main := fn(value: @) {};",
+    "const main := fn(value: Array(u32, @)) {};",
+    "const main := fn() -> @ {};",
+    "const main := fn() -> Array(u32, @) {};",
+    "const main := fn() -> (value: @, other: u32) {};",
+    "const main := fn() limit depth @ {};",
+    "const main := fn() limit calls 3 and depth @ {};",
+    "const main := fn() limit depth 1 + @ {};",
+    "const main := fn(value: $T) requires @ {};",
+    "const main := fn(value: $T) requires T != void and @ {};",
+    "const main := fn(value: $T) requires @ and T != void {};",
+    "const main := fn(value: $T) requires T: @ {};",
+    "const main := fn(value: $T) requires T: @ and T != void {};",
+    "const main := fn(value: $T) requires (T != void or @) {};",
+    "const main := fn(value: $T) requires 1 == @ {};",
+    "const main := fn(value: $T) requires T: Array(u32, @) {};",
+    "const main := struct { field: u32 = @; };",
+    "const main := struct { field: @; };",
+    "const main := struct { field: Array(u32, @); };",
+    "const main := struct(T: type) { field: T; } requires @;",
+    "const main := enum { one = @; };",
+    "const main := distinct @;",
+    "const main := distinct u32 requires @;",
+    "const main := fn() { @; };",
+    "const main := fn() -> u32 { @ };",
+    "const main := fn() { let x := @; };",
+    "const main := fn() { let x: @ = 1; };",
+    "const main := fn() { let x := 1 requires @; };",
+    "const main := fn() { let mut x := 1; x = @; };",
+    "const main := fn() { let mut x := 1; x += @; };",
+    "const main := fn() { return @; };",
+    "const main := fn() { block:a { break a @; } };",
+    "const main := fn() { defer @; };",
+    "const main := fn() { let .some(x) := @ else { return; }; };",
+    "const main := fn() { if @ { use(1); } };",
+    "const main := fn() { if b(1) and @ { use(1); } };",
+    "const main := fn() { if let .some(x) := @ { use(x); } };",
+    "const main := fn() { if let .some(x) := o() and @ { use(x); } };",
+    "const main := fn() { while @ { use(1); } };",
+    "const main := fn() { while b(1) limit iterations @ { use(1); } };",
+    "const main := fn() { loop limit iterations @ { use(1); } };",
+    "const main := fn() { for x in @ { use(x); } };",
+    "const main := fn() { for x in 0..@ { use(x); } };",
+    "const main := fn() { switch @ { case 1 { use(1); } case _ {} } };",
+    "const main := fn() { switch n(1) { case x if @ { use(1); } case _ {} } };",
+    "const main := fn() { unless @ { use(1); } };",
+    "const main := fn() { either b(1) { use(1); } or_else @ };",
+    "const main := fn() { use(@); };",
+    "const main := fn() { use((1, @)); };",
+    "const main := fn() { use(.{ value = @ }); };",
+    "const main := fn() { use(u32.(@)); };",
+    "const main := fn() { use(a[@]); };",
+    "const main := fn() { use(a[1..@]); };",
+    "const main := fn() { use(@ + 1); };",
+    "const main := fn() { use(1 + @); };",
+    "const main := fn() { use(@ == 1); };",
+    "const main := fn() { use(1 == @); };",
+    "const main := fn() { use(-@); };",
+    "const main := fn() { use(@.field); };",
+    "const main := fn() { use(@(1)); };",
+    "const main := fn() { use(@[1]); };",
+];
+
 /// A chain nests one core level per operand, which the parser's own bound of 256 does not read back.
 #[test]
 fn expand_compare_holds_a_core_deeper_than_the_parser_reads() {

@@ -8808,3 +8808,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   `or`, so `(T: Numeric or T == b8)` is two alternatives and a shape expression that holds either word stands in
   parentheses. R-240 stands: an `or` is written inside parentheses, so a failure names one entry. The parser does not
   read a test inside parentheses yet, `docs/TODO.md`.
+- 2026-12-24, a form where the parser reads operands alone, decided by the agent under the principles of R-268 and
+  R-240, extending the entry on a form in a `requires` clause: what a use expands to stands in parentheses as the bound
+  of a `limit` too, as the type of a declaration, a field or a parameter, as a function's result and as the type of a
+  `distinct`. Braces would begin the body or the members that follow there, so the core text did not read back. The
+  property test `expand_reads_back_in_every_place_of_an_expression` holds every form with a value to it in each place
+  the grammar has an expression in, and found these. The `expand` fuzz target takes a syntax error of the core text
+  where the declaration as written has the same one: a missing `;` and a malformed literal leave a declaration whole, so
+  it expands with them. Its trees must still agree. A call of a macro ends the run of a body as written, since the
+  reference evaluator took it for a call of a function.

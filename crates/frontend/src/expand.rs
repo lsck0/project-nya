@@ -1201,6 +1201,18 @@ fn binds_tight(kind: NodeKind) -> bool {
     )
 }
 
+/// Whether the parser reads operands alone where `node` stands below `around`, no form that ends in a block: braces there
+/// would begin the body or members that follow. These are the entries of a clause, the shape after `T:` and every type.
+fn holds_operands_alone(tree: &SyntaxTree, around: NodeIndex, node: NodeIndex) -> bool {
+    let is_slot = |slot| tree.slot(around, slot) == Some(node);
+    match tree.kind(around) {
+        NodeKind::Requires | NodeKind::Limit | NodeKind::Named => true,
+        NodeKind::Declaration | NodeKind::Field | NodeKind::Parameter | NodeKind::Distinct => is_slot(1),
+        NodeKind::Function => is_slot(2),
+        _ => false,
+    }
+}
+
 /// Whether the node is a whole entry of its chain, between `and`s alone, by the tokens beside it.
 fn is_entry(tree: &SyntaxTree, chain: NodeIndex, node: NodeIndex) -> bool {
     let kind = |&token: &u32| tree.tokens.kind(TokenIndex(token));
@@ -3391,8 +3403,7 @@ impl<'syntax> Writer<'syntax> {
     }
 
     /// Whether what stands for a use needs parentheses where the use stood: what a macro returns as an operand of what
-    /// binds tighter, and any use that is an entry of a `requires` clause or the shape in one, `T: Shape`, whose braces
-    /// would begin the function's body.
+    /// binds tighter, and any use where the parser reads operands alone, `holds_operands_alone`.
     fn needs_parentheses(&self, copy: &TemplateCopy, root: NodeIndex, used: NodeIndex) -> bool {
         let is_single = matches!(
             copy.template.syntax.tree.kind(root),
@@ -3411,11 +3422,9 @@ impl<'syntax> Writer<'syntax> {
             return false;
         }
         let tree = &self.syntax.tree;
-        let around = tree.kind(NodeIndex(self.scratch.runs.parents[used.0 as usize]));
-        match around {
-            NodeKind::Requires | NodeKind::Named => true,
-            _ => tree.kind(used) == NodeKind::Call && binds_tight(around),
-        }
+        let around = NodeIndex(self.scratch.runs.parents[used.0 as usize]);
+        let is_macro = tree.kind(used) == NodeKind::Call;
+        holds_operands_alone(tree, around, used) || is_macro && binds_tight(tree.kind(around))
     }
 
     /// The expansion at the piece, or the piece as written.
@@ -4166,6 +4175,18 @@ mod tests {
         assert_eq!(
             core("while a limit iterations 8 and calls 3 { b(); }"),
             "loop limit iterations 8 and calls 3 { switch a { case true { b(); } case false { break; } } }"
+        );
+    }
+
+    #[test]
+    fn a_form_stands_in_parentheses_where_operands_alone_are_read() {
+        let form = "(switch a { case true { false } case false { true } })";
+        assert_eq!(core("loop limit iterations not a { b(); }"), format!("loop limit iterations {form} {{ b(); }}"));
+        assert_eq!(core("let x: not a = 1;"), format!("let x: {form} = 1;"));
+        assert_eq!(core("const X := struct { y: not a; };"), format!("const X := struct {{ y: {form}; }};"));
+        assert_eq!(
+            core("const X := fn(y: not a) -> not a {};"),
+            format!("const X := fn( y: {form}, ) -> {form} {{}};")
         );
     }
 
