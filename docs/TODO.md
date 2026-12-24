@@ -2104,6 +2104,36 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Last stop
 
+2026-12-24: stopped at the designer's word, the week's quota being used up. Everything written is committed and pushed;
+what is not on `master` lies on the branches below, and no agent or build runs. The work goes on in this order:
+
+1. `wip/lib-folder` (ca04a6878, over this file's parent): `std/`, `engine/` and `bindings/` move into `lib/`, the one
+   folder the compiler, the language server and an installation know, and `NYA_LIB` replaces `NYA_STD`, the designer's
+   order of 2026-12-24. Reviewed, PASS. Open: the `cli` and simulation suites against the parent, the bench rows, its
+   gate.
+2. `wip/missing-semicolon` (b55df33a0, over 10356c6f6): a body whose last line misses its `;` is told so with the fix,
+   and one that misses `return` too. The frontend suite fails in the tests open on `master` alone. Open: clippy, a
+   review, its gate.
+3. The triangle, a program that draws in an SDL window with its shaders written in nya, ordered by the designer on
+   2026-12-24, before the wrap-up. `examples/triangle/main.nl` stands on `wip/triangle-sdl` with its SDL parts declared
+   by hand; with SPIR-V put in through `file.embed` it ran offscreen on lavapipe without a validation message, and its
+   shaders' pixels were read back. No one has seen it in a window. It waits for two branches, none of the three
+   reviewed:
+   - `wip/triangle-spirv` (f0379a305): `gpu.spirv(entry)` as constant bytes. Its author was stopped before a report.
+   - `wip/triangle-std-by-need` (33c29ee8d): `scope "std/gpu"` and `scope "std/math"` read by need. The last commit is
+     unfinished work, not built since.
+4. `scope "sdl"`: `wip/triangle-sdl` (791fc9a71) checks of the binding what a program names; `@c_layout`, `@c_union`,
+   `@opaque` and the C number types are its last commit, unfinished and not built since. It needs the enums.
+5. The enums, ported now by the designer's decision: `wip/p6-enums-t38` (8af2d1a1f, over `wip/lib-folder` without its
+   last commit) is the port in the middle of its conflicts, not built. The old branch is `wip/p6-enums` (17c0162b5).
+6. The wrap-up: `cargo xtask ci full` on a quiet machine, the mechanical commits, `noreturn` to `never`, typed literals
+   and `docs/`, `tests/`, `fuzz/`, `benches/` split by part, the Plan's entry for C linking on x86_64 Linux ahead of
+   P8, the finished branches and worktrees removed. Then a full audit, read only, and its report to the designer with
+   the plan of the next run.
+
+Parked until the next run: `wip/p2-resolver`, `wip/std-prelude-2`, `wip/p5-char-t33`, `wip/requires-or`,
+`wip/p5-format-land` and `wip/p5-format-scalars`, each with its entry above.
+
 2026-12-23: `nya bind` on `wip/p8-bind`, ahead of P8: `crates/nya_native/src/clang.{rs,cpp}`,
 `crates/backend/src/bind.rs`, `crates/cli/src/bind_command.rs`, `bindings/sdl.ni` with `sdl.inline.c`, and
 `tests/backend/bind.rs`, clang agreeing with every layout of SDL3, ufbx and Box3D on `x86_64-linux`. Open: the other
