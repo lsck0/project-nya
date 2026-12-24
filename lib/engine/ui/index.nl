@@ -1874,7 +1874,7 @@ pub const Interface.split := fn(
     $second: fn(interface: *mut Interface(State, presenter)),
     site: meta.Location = meta.caller(),
 )
-requires options.direction == .row or options.direction == .column
+requires (options.direction == .row or options.direction == .column)
 {
     let outer: Panel = .{
         direction = options.direction,
@@ -2082,7 +2082,7 @@ pub const Interface.list_begin := fn(
     rows: List,
     site: meta.Location = meta.caller(),
 ) -> ?Range(u64)
-requires rows.row_height > 0.0 or rows.row_tops.count == rows.count + 1
+requires (rows.row_height > 0.0 or rows.row_tops.count == rows.count + 1)
 {
     return if interface.list_panel_begin(id, &rows, site) { .some(interface.list_rows_begin(&rows)) } else { .none };
 };
@@ -2125,7 +2125,7 @@ pub const Interface.list := fn(
     $row: fn(interface: *mut Interface(State, presenter), index: u64),
     site: meta.Location = meta.caller(),
 )
-requires rows.row_height > 0.0 or rows.row_tops.count == rows.count + 1
+requires (rows.row_height > 0.0 or rows.row_tops.count == rows.count + 1)
 {
     if not interface.list_panel_begin(id, &rows, site) {
         return;

@@ -311,7 +311,7 @@ const error_widened := fn(U: type, failure: *$T, site: meta.Location) -> U {
 
 /// The type both become: the one the other converts into. `requires` refuses two that do not meet.
 pub const join := fn(A: type, B: type) -> type
-requires converts(A, B) or converts(B, A)
+requires (converts(A, B) or converts(B, A))
 {
     return if converts(A, B) { B } else { A };
 };
@@ -503,7 +503,7 @@ pub const Semigroup.(_ <> _) := fn(left: Self, right: Self) -> Self {
 
 /// Part by part, so a struct of `Sum`s combines, R-237.
 pub const Semigroup.induced := fn(left: $T, right: T) -> T
-requires meta.kind(T) is .struct or meta.kind(T) is .tuple
+requires (meta.kind(T) is .struct or meta.kind(T) is .tuple)
 {
     return built(
         T,
@@ -519,7 +519,7 @@ pub const Monoid := struct {} requires Self: Semigroup;
 pub const Monoid.empty: fn() -> Self;
 
 pub const Monoid.induced := fn() -> $T
-requires meta.kind(T) is .struct or meta.kind(T) is .tuple
+requires (meta.kind(T) is .struct or meta.kind(T) is .tuple)
 {
     return built(T, fn($index) meta.fields(T)[index].type.empty());
 };

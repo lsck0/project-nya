@@ -514,7 +514,7 @@ pub const handler_add := fn(
     options: HandlerOptions = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(HandlerId, arena.OutOfMemory)
-requires not is_frame_point(kind) or options.when is .arrival
+requires (not is_frame_point(kind) or options.when is .arrival)
 {
     let events := &mut context.events;
     let id := HandlerId.(events.next_id);

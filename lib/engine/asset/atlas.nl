@@ -133,7 +133,7 @@ pub const Atlas := struct {
 
 /// The images on one, what is free being transparent.
 pub const compose := fn(images: Slice(*png.Image), options: Options, memory: *mut arena.Arena) -> Result(Atlas, Error)
-requires not options.extrudes or options.padding > 0
+requires (not options.extrudes or options.padding > 0)
 {
     let sizes := memory.push_uninitialized(u32x2, images.count)!;
     for (index, part) in images |> iter.enumerate() {

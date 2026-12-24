@@ -168,7 +168,7 @@ pub const exact := fn(T: type, value: $S) -> T {
 /// the low bits. A distinct `T` whose clause refuses the result traps with kind `predicate`, here and in the two below:
 /// what comes from outside takes `checked`.
 pub const truncate := fn(T: type, value: $S) -> T
-requires is_float(S) or not is_float(T)
+requires (is_float(S) or not is_float(T))
 {
     if S == T {
         return value;
@@ -195,7 +195,7 @@ requires is_float(S) or not is_float(T)
 /// To the nearest value, a half to the even one, trapping with kind `overflow` on what an integer target cannot hold.
 /// Into a float a value past its range is an infinity.
 pub const round_nearest := fn(T: type, value: $S) -> T
-requires is_float(S) or is_float(T)
+requires (is_float(S) or is_float(T))
 {
     if S == T {
         return value;

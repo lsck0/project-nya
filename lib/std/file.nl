@@ -509,7 +509,7 @@ pub const File.open := fn(
     options: OpenOptions = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(File, Error)
-requires options.access != .read or not (options.truncates or options.appends)
+requires (options.access != .read or not (options.truncates or options.appends))
 {
     loop limit none {
         let call := call_begin(.open, path);
@@ -808,7 +808,7 @@ pub const WriteOptions := struct {
     takes_over: b8 = false;
     /// Of the file that is taken over.
     permissions: ?u16 = .none;
-} requires permissions is .none or (takes_over and is_private == false);
+} requires (permissions is .none or (takes_over and is_private == false));
 
 /// Replaces the whole of `path` in one step: a reader, a crash and a power cut find the old file or the new one, never a
 /// part. The owner, the group and the permissions of the old one stay unless `is_private` is set, but for setuid, setgid

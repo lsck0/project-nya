@@ -126,7 +126,7 @@ pub const Interface.number_input := fn(
     options: NumberInput = .{},
     site: meta.Location = meta.caller(),
 ) -> b8
-requires meta.kind(T) is .integer or meta.kind(T) is .float
+requires (meta.kind(T) is .integer or meta.kind(T) is .float)
 {
     let mut number := convert.round_nearest(f64, *value);
     // A 64 bit integer past 2^53 that nobody touched keeps the digits an `f64` has no room for.

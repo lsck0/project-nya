@@ -79,7 +79,7 @@ pub const Response.document := fn(
     media_type: message.MediaType,
     $secrets: serde.Secrets = .refused,
 ) -> Result(void, ResponseError)
-requires media_type == .json or media_type == .nya
+requires (media_type == .json or media_type == .nya)
 {
     @trace("http.serialize") {
         let mut out := text.Buffer.create_capped(response.memory, response.body_bytes_max);
@@ -281,7 +281,7 @@ pub const Response.head := fn(
     memory: *mut arena.Arena,
     options: HeadOptions,
 ) -> Result(String, arena.OutOfMemory)
-requires options.upgrade is .none or options.status == .switching_protocols or options.status == .upgrade_required
+requires (options.upgrade is .none or options.status == .switching_protocols or options.status == .upgrade_required)
 {
     let status := options.status;
     let mut out := text.Buffer.create(memory);

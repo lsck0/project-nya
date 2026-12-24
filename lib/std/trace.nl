@@ -455,7 +455,7 @@ pub const counter_add := fn(name: String, value: f64) {
 /// `flow_end` with the same name and number.
 @trace(false)
 pub const flow_add := fn(kind: EventKind, name: String, number: u64)
-requires kind == .flow_begin or kind == .flow_end
+requires (kind == .flow_begin or kind == .flow_end)
 {
     if is_capturing() {
         let profiler := context.profiler;

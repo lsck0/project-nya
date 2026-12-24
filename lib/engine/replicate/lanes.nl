@@ -324,7 +324,7 @@ const turn_read := fn(lane: s64) -> math.Quaternion {
 
 /// Writes how `lanes` differ from `from`, which is empty for "from nothing".
 pub const delta_write := fn(out: *mut wire.Writer, from: Slice(*s64), lanes: Slice(*s64))
-requires from.count == 0 or from.count == lanes.count
+requires (from.count == 0 or from.count == lanes.count)
 {
     for index in 0 .. lanes.count {
         out.signed(lanes[index] -% (if from.count == 0 { 0 } else { from[index] }));
@@ -332,7 +332,7 @@ requires from.count == 0 or from.count == lanes.count
 };
 
 pub const delta_read := fn(reader: *mut wire.Reader, from: Slice(*s64), lanes: Slice(*mut s64))
-requires from.count == 0 or from.count == lanes.count
+requires (from.count == 0 or from.count == lanes.count)
 {
     for index in 0 .. lanes.count {
         lanes[index] = reader.signed() +% (if from.count == 0 { 0 } else { from[index] });

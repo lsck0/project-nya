@@ -64,7 +64,7 @@ pub const Item := struct {
     submenu: ?*Menu = .none;
     is_checked: b8 = false;
     is_disabled: b8 = false;
-} requires (submenu is .none) or (shortcut is .none);
+} requires ((submenu is .none) or (shortcut is .none));
 
 pub const Menu := struct {
     label: String;

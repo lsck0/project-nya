@@ -620,7 +620,7 @@ requires meta.kind(T) is .union
 
 /// A variant without a payload is a command without flags, and the external one describes nothing.
 const payload_describe := fn(T: type, head: Node) -> Node
-requires T == void or T == Slice(*String)
+requires (T == void or T == Slice(*String))
 {
     return head;
 };

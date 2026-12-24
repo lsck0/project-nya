@@ -219,7 +219,7 @@ pub const Points.nearest := fn(points: *Points, x: f64) -> ?u64 {
 };
 
 pub const Series.recent := fn(series: *Series) -> Points
-requires series.places.count == 0 or series.places.count == series.values.count
+requires (series.places.count == 0 or series.places.count == series.values.count)
 {
     let start := math.subtract_saturate(series.values.count, POINTS_MAX);
     let places := if series.places.count == 0 { series.places } else { series.places[start..] };

@@ -27,7 +27,7 @@ pub const Achievement := struct(Id: type, T: type) {
     /// Whether players see it only once they have it.
     is_hidden: b8 = false;
     icon: String = "";
-} requires unlock is .some(_) or goal is .some(_);
+} requires (unlock is .some(_) or goal is .some(_));
 
 pub const Achievements := struct(Id: type, T: type) {
     all: Slice(*Achievement(Id, T));

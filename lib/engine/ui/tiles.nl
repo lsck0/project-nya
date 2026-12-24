@@ -328,7 +328,7 @@ pub const Tiles.is_viewport := fn(tiles: *Tiles, view: u32) -> b8 {
 
 /// Lets `pane` fill the whole room, or gives the room back to the tree with `.none`.
 pub const Tiles.maximize_set := fn(tiles: *mut Tiles, pane: ?u64)
-requires (pane is .none) or tiles.is_pane(pane.or(0))
+requires ((pane is .none) or tiles.is_pane(pane.or(0)))
 {
     if let .some(index) := pane {
         tiles.maximized = .some(convert.exact(u8, index));

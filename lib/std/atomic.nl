@@ -80,7 +80,7 @@ pub const Atomic := struct(T: type) {
 
 @trace(false)
 pub const Atomic.load := fn(cell: *Atomic($T), $ordering: Ordering) -> T
-requires ordering == .relaxed or ordering == .acquire or ordering == .sequential
+requires (ordering == .relaxed or ordering == .acquire or ordering == .sequential)
 {
     if CROSSES {
         let mut older := atomic_load(&cell.value, .relaxed);
@@ -93,7 +93,7 @@ requires ordering == .relaxed or ordering == .acquire or ordering == .sequential
 
 @trace(false)
 pub const Atomic.store := fn(cell: *Atomic($T), value: T, $ordering: Ordering)
-requires ordering == .relaxed or ordering == .release or ordering == .sequential
+requires (ordering == .relaxed or ordering == .release or ordering == .sequential)
 {
     if CROSSES {
         _ = crossed(cell, .store, ordering);
@@ -153,7 +153,7 @@ pub const Atomic.compare_exchange := fn(
     $success: Ordering,
     $failure: Ordering = strongest_failure(success),
 ) -> Result(T, T)
-requires failure == .relaxed or failure == .acquire or failure == .sequential
+requires (failure == .relaxed or failure == .acquire or failure == .sequential)
 {
     if CROSSES {
         _ = crossed(cell, .compare_exchange, success);
@@ -171,7 +171,7 @@ pub const Atomic.compare_exchange_weak := fn(
     $success: Ordering,
     $failure: Ordering = strongest_failure(success),
 ) -> Result(T, T)
-requires failure == .relaxed or failure == .acquire or failure == .sequential
+requires (failure == .relaxed or failure == .acquire or failure == .sequential)
 {
     if CROSSES and crossed(cell, .compare_exchange_weak, success) is .fails {
         return .error(atomic_load(&cell.value, failure));
