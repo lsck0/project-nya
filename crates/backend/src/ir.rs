@@ -423,7 +423,8 @@ impl<'symbols> Data<'symbols> {
         let (count, rest) = rest.split_first_chunk::<4>()?;
         let relocations_bytes = u32::from_le_bytes(*count) as usize * DataRelocation::RECORD_BYTES;
         let (relocations, bytes) = rest.split_at_checked(relocations_bytes)?;
-        Some(Self { hash: *hash, align: u32::from_le_bytes(*align), bytes, relocations: relocations.as_chunks().0 })
+        let (relocations, _) = relocations.as_chunks();
+        Some(Self { hash: *hash, align: u32::from_le_bytes(*align), bytes, relocations })
     }
 
     pub fn relocations(&self) -> impl Iterator<Item = DataRelocation> + use<'symbols> {
@@ -3365,6 +3366,59 @@ mod tests {
         assert_eq!(constant.byte(8), Some(5));
         assert_eq!(constant.byte(16), None);
         assert_eq!(module_verify(&module_of(function, symbols)), Ok(()));
+    }
+
+    /// The verdict on a module whose symbols are a function, a block of data, the block under test and one more
+    /// function.
+    fn data_verified(record_of: impl Fn(&Symbols) -> Vec<u8>) -> Result<(), VerifyError> {
+        let symbols_with = |record: &[u8]| {
+            let mut symbols = Symbols::default();
+            symbols.add(SymbolKind::Function, b"unit.f");
+            let earlier = symbols.data_record(1, &[1, 2], &[]);
+            symbols.add(SymbolKind::Data, &earlier);
+            symbols.add(SymbolKind::Data, record);
+            symbols.add(SymbolKind::Function, b"unit.g");
+            symbols
+        };
+        // A hash reads what the targets hold, which is the same whatever stands at the index of the block itself.
+        let symbols = symbols_with(&record_of(&symbols_with(b"")));
+        let mut builder = FunctionBuilder::new(SymbolIndex(0), &[], Type::VOID);
+        builder.return_value(None);
+        module_verify(&module_of(builder.finish(), symbols))
+    }
+
+    #[test]
+    fn verifier_rejects_a_block_of_data_that_breaks_a_rule() {
+        let to = |offset: u32, addend: i64, target: u32| DataRelocation {
+            offset,
+            addend,
+            symbol: Some(SymbolIndex(target)),
+        };
+        let refuse = |case: &str, verdict: Result<(), VerifyError>| {
+            let error = verdict.expect_err(case);
+            assert!(error.rule.contains("a block of data"), "{case}: {error}");
+        };
+        let zeros = [0; 16];
+        let right = |symbols: &Symbols| symbols.data_record(8, &zeros, &[to(0, 0, 0), to(8, 1, 1)]);
+        assert_eq!(data_verified(right), Ok(()));
+        let hash_changed = |symbols: &Symbols| {
+            let mut record = right(symbols);
+            record[0] ^= 1;
+            record
+        };
+        refuse("another hash", data_verified(hash_changed));
+        refuse("a record cut short", data_verified(|symbols| right(symbols)[..20].to_vec()));
+        refuse("an alignment of 3", data_verified(|symbols| symbols.data_record(3, &zeros, &[])));
+        let slot_written = [0, 0, 0, 0, 0, 0, 0, 1];
+        for (case, bytes, relocations) in [
+            ("a later target", &zeros[..], vec![to(0, 0, 3)]),
+            ("a slot that holds a number", &slot_written[..], vec![to(0, 0, 1)]),
+            ("a slot past the end", &zeros[..], vec![to(12, 0, 1)]),
+            ("slots that overlap", &zeros[..], vec![to(0, 0, 1), to(4, 0, 1)]),
+            ("a place within a function", &zeros[..], vec![to(0, 1, 0)]),
+        ] {
+            refuse(case, data_verified(|symbols| symbols.data_record(8, bytes, &relocations)));
+        }
     }
 
     #[test]
