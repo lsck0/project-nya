@@ -5,15 +5,16 @@ goes through a per-thread `context`, so a test swaps the context for a simulated
 its seed. It is a small procedural language of scopes, functions, types and values, every one a first class value,
 written in a data-oriented style: plain structs, functions over batches of them, sized scalars, arenas, errors as values
 and explicit cleanup. It compiles fast and patches a running program on every edit. One language writes the program,
-its build, its scripts, its data files and its shaders. Its first large program is the nyangine engine, ported from C,
-which then becomes its standard library.
+its build, its scripts, its data files and its shaders. Its first large program is the nyangine engine, ported from C:
+its general modules become the standard library and the rest ships beside it as the engine.
 
 nya's design is three files, one requirement id space across them: `LANGUAGE_SPEC.md`, how the language and its
 `nya` command work; `COMPILER_SPEC.md`, how the compiler is built; `PROJECT_SPEC.md`, how the project is worked on,
 its conventions, layout, plan and the dated log of every decision. A requirement lives in the file of what it binds:
 how the compiler is built is in `COMPILER_SPEC.md`, everything a program or its author meets is here. A section named in
 one file may live in another; its name is unique across the three. The conventions every change follows are How to use
-these documents, in `PROJECT_SPEC.md`. The whole language in one tour is `examples/overview.nl`.
+these documents, in `PROJECT_SPEC.md`. The whole language in one tour will be `examples/overview.nl`, which the designer
+brings before P6, What is reused.
 
 ## Purpose and principles
 
@@ -33,11 +34,12 @@ guarantees says what a green run means. Any function tagged `#test` is a test, a
 An operating system, a web browser or a web application running in one, written in nya, is technically possible,
 R-180 to R-182, R-285, but none is a goal yet. Targets are 64-bit only.
 
-The end state is one project. First the compiler is written, then nyangine is ported to it. The engine already holds the
-knowledge, the patterns and the code, so the port translates it canonically, one C form to one nya form, and runs its
-tests until they pass, R-190, R-191. nyangine's general modules become the standard library, and the engine ships with
-the compiler beside it, as Jai ships its modules, all one project. The port writes each engine module anew in nya; the C
-nyangine, built in its own repository, is the oracle whose outputs per seed the ported modules must equal, R-191.
+The end state is one project. The compiler is written and nyangine is ported to it, the port's modules written ahead of
+the compiler since 2026-12-23 and counted as ported only at their phases, How a module moves. The engine already holds
+the knowledge, the patterns and the code, so the port translates it canonically, one C form to one nya form, and runs
+its tests until they pass, R-190, R-191. nyangine's general modules become the standard library, and the engine ships
+with the compiler beside it, as Jai ships its modules, all one project. The port writes each engine module anew in nya;
+the C nyangine, built in its own repository, is the oracle whose outputs per seed the ported modules must equal, R-191.
 
 ### Principles
 
@@ -393,17 +395,19 @@ const main := fn() {
       `assert`, `todo` and `with`, R-267, R-275; `not`, R-101, `tail`, R-390, `unreachable` and `unimplemented`, R-216;
       `void`, `noreturn`, R-060, R-115, `Option`, `Result`, `Branch := union(T: type, R: type) { proceed: T; stop: R;
       }`, `Order := enum u8 { less; equal; greater; }` with its values, `String`, `char`, R-108, `Array`, `Slice`,
-      `Range`, `RangeInclusive` and `OneOf`, R-120, R-277; `c_int`, `c_long`, `c_ulong` and `c_char`, R-304; `literal`,
-      R-310; the shapes `Equatable`, `Ordered`, `Hashable`, `Fallible`, `Addable`, `Numeric`, `Integer`, `Signed`,
-      `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, `Vector`, `Enumeration`, `Structure`, `Sized(bytes)`,
-      `Sendable`, `Formattable`, `Parseable`, `Defaultable` and `Plain`, R-223, R-237, R-331, while `Propagating` is
-      `std/error`'s and `Serializable` `std/serde`'s; the shorthands `?T`, `T[N]` and `T[]`, the last naming
-      `std/list`'s `DynamicArray` without an import; `f"..."`, R-281, and `widen`, the one implicit conversion, R-279;
-      the scalar operators and the precedence groups, R-269; the tags `test`, `bench`, `invariant`, `traps`, `pure`,
-      R-391, and `realtime`, R-433, and the scopes `tag`, `resource` and `program` of `#tag.Key`, `#resource.Release`,
-      R-318, `#program.Startup` and `#program.Shutdown`, R-206, R-064, R-073, so a constant named `tag` is the shadowing
-      error below, while a local may be named so; the attachments that give `?`, `!`, `..`, `..=`, indexing and `for`,
-      R-036, R-059, R-236, R-278; the free `(_ in _)` over a slice, which requires `Equatable`, R-192; and the free `(_
+      `Range`, `RangeInclusive`, `RangeFrom` and `RangeFull`, R-278, `SliceWalk` and `RangeInclusiveWalk`, what a `for`
+      walks a slice and an inclusive range with, and `OneOf`, R-120, R-277; `c_int`, `c_long`, `c_ulong` and `c_char`,
+      R-304; `literal`, R-310; the shapes `Equatable`, `Ordered`, `Hashable`, `Fallible`, `Addable`, `Numeric`,
+      `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, `Vector`, `Enumeration`, `Structure`,
+      `Sized(bytes)`, `Sendable`, `Formattable`, `Parseable`, `Defaultable` and `Plain`, R-223, R-237, R-331, while
+      `Propagating` is `std/error`'s and `Serializable` `std/serde`'s; the shorthands `?T`, `T[N]` and `T[]`, the last
+      naming `std/list`'s `DynamicArray` without an import; `f"..."`, R-281, and `widen`, the one implicit conversion,
+      R-279; the scalar operators and the precedence groups, R-269; the tags `test`, `bench`, `invariant`, `traps`,
+      `pure`, R-391, and `realtime`, R-433, and the scopes `tag`, `resource` and `program` of `#tag.Key`,
+      `#resource.Release`, R-318, `#program.Startup` and `#program.Shutdown`, R-206, R-064, R-073, so a constant named
+      `tag` is the shadowing error below, while a local may be named so; the attachments that give `?`, `!`, `..`,
+      `..=`, indexing and `for`, R-036, R-059, R-236, R-278; the free `(_ in _)` over a slice, which requires
+      `Equatable`, R-192; and the free `(_
       |> _)` macro, R-218. The rest of `std` is imported: `std/list`, `std/bits`, `std/hash`, `std/random`,
       `std/slice`'s algorithms and the other data structures. The list is `std/core`'s `pub` declarations, the loader
       knowing only the path, `nya doc` documents it, and no library adds to it. `Self` is no declaration: it names the
@@ -957,19 +961,18 @@ let (width, height) := wheel.bounds();
       `String` ends in exactly one `case _ { ... }` arm. There is no `default`. A `case _` the other arms leave
       unreachable over such a type is required and never an error. `switch` is core, R-267, and an expression, R-061.
       The coverage check counts the matrix rows it visits against a fixed budget of 10,000,000 rows, rustc's default
-      pattern complexity limit, recorded with the `check` stage's row of `benches/budgets.toml`, and a `switch` past it,
-      as a generated table may be,
-      is an error at the `switch`, "`switch` needs more than 10000000 coverage rows". Coverage and reachability are
-      judged once at the definition, `noreturn` payloads left out, R-215, so an arm that is dead for one instance of a
-      generic body, the error arm of a `Result(T, E)` with `E = noreturn`, is never an error, and in a copy checked per
-      instance, R-084, an unreachable arm never errors. A variant with an empty payload is unreachable only in a
-      `switch` on the value itself. Behind a pointer, wherever it comes from and however deep the variant lies there,
-      its arm may be written and is never required, since memory from C may hold what the program never builds. A
-      `switch` that such a value reaches without an arm for it traps with kind `tag`, R-121, in every build, and so does
-      a pattern that reads the payload, which has no bytes: `_` and a name take it. A value no arm covers
-      is one error at the `switch`, its primary span the `switch` keyword, naming the first such value as a pattern, `_`
-      for what stands behind a pointer inside it and for what is left once its text passes 400 bytes, and each arm no
-      value reaches is one error, its primary span that arm's `case`. Values are ordered as the check walks
+      pattern complexity limit, the constant `ROWS_MAX` of `crates/frontend/src/check/coverage.rs`, and a `switch` past
+      it, as a generated table may be, is an error at the `switch`, "`switch` needs more than 10000000 coverage rows".
+      Coverage and reachability are judged once at the definition, `noreturn` payloads left out, R-215, so an arm that
+      is dead for one instance of a generic body, the error arm of a `Result(T, E)` with `E = noreturn`, is never an
+      error, and in a copy checked per instance, R-084, an unreachable arm never errors. A variant with an empty payload
+      is unreachable only in a `switch` on the value itself. Behind a pointer, wherever it comes from and however deep
+      the variant lies there, its arm may be written and is never required, since memory from C may hold what the
+      program never builds. A `switch` that such a value reaches without an arm for it traps with kind `tag`, R-121, in
+      every build, and so does a pattern that reads the payload, which has no bytes: `_` and a name take it. A value no
+      arm covers is one error at the `switch`, its primary span the `switch` keyword, naming the first such value as a
+      pattern, `_` for what stands behind a pointer inside it and for what is left once its text passes 400 bytes, and
+      each arm no value reaches is one error, its primary span that arm's `case`. Values are ordered as the check walks
       them: `false` before `true`, an enum's values, a union's variants and a struct's fields in declaration order, an
       integer's values ascending, a tuple's or a struct's parts lexicographically with the first part slowest; of a
       `char`, a `String` or an open enum only the values a pattern names count, ascending by code point or by bytes, or
@@ -1313,7 +1316,7 @@ const Point.compare := Ordered.lexicographic(Point);
 | :--------------------- | :------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------- |
 | `Addable`              | `(_ + _)` and `(_ - _)` over `Self`                                                                | every `Numeric` type and every vector but the `b8` and `f16` ones           |
 | `Numeric`              | includes `Addable`; `(_ * _)`, the four comparisons as operators, and the constants `zero` and `one` | every integer and float type and their non-predicated distincts, R-154      |
-| `Integer`              | includes `Numeric`, `Equatable`, `Ordered`, `Hashable` and `IntegerLiteral`; `minimum`, `maximum` and `bits`; never `/` or `%`, R-116 | `u8` to `u128`, `s8` to `s128` and their non-predicated distincts, so signed types are members, R-116 |
+| `Integer`              | includes `Numeric`, `Equatable`, `Ordered`, `Hashable` and `IntegerLiteral`; `minimum`, `maximum` and `bits`; `offset: fn(value: Self) -> u64`, the index a value stands for, R-278; never `/` or `%`, R-116 | `u8` to `u128`, `s8` to `s128` and their non-predicated distincts, so signed types are members, R-116 |
 | `Signed`               | includes `Integer`; prefix `(-_)`                                                                 | the signed integers                                                         |
 | `Unsigned`             | includes `Integer`; `(_ / _)`, `(_ % _)`, `(_ & _)`, `(_ \| _)`, `(_ ^ _)`, `(~_)`, and `(_ << _)` and `(_ >> _)` over `$U: Unsigned` | the unsigned integers |
 | `Float`                | includes `Numeric`, `IntegerLiteral` and `FloatLiteral`; `(_ / _)` and prefix `(-_)`               | every float type but `f16`, R-199                                           |
@@ -1652,7 +1655,7 @@ const threads_tour := fn() -> Result(void, error.Error) {
 - [ ] **R-235** Threads share a value only through a type in the induced shape `Sendable`, R-250, whose shared members
       are the types marked `@synchronizes`. The mutex, `thread.Mutex(T)`, and the channel are a library, `std/thread`,
       not the language, and `Atomic(T)` is `std/atomic`'s, R-202, each marked `@synchronizes`. Locking, unlocking and
-      every atomic operation are crossings of `context.threads`, R-224, so `std/schedule` decides their interleaving
+      every atomic operation are crossings of `context.threads`, R-224, so `std/sim/schedule` decides their interleaving
       under simulation. A mutex is read and written only inside `mutex.locked(fn[...](value: *mut T) { ... })`. Keeping
       the pointer past the literal is a bug the race detector of R-297 finds, not one the checker rejects. Disjoint
       slices of one array may go to different jobs, `slice.split_at_mut`, without a lock.
@@ -1673,12 +1676,12 @@ const threads_tour := fn() -> Result(void, error.Error) {
       and orders nothing, as in C++20, a failure ordering on `compare_exchange` that defaults to the strongest one legal
       for its success ordering, and `compare_exchange_weak`, which may fail spuriously and under simulation fails on a
       seeded share of calls. Both are `compare_exchange(expected: T, desired: T, success: Ordering, failure: Ordering)
-      -> Result(T, T)`, `failure` defaulted as above, giving `.ok(previous)` when they store and `.error(actual)` when
-      they do not, as Rust's do; the spurious share is a `std/sim` option given as a number, 1 in 8 by default. Under
-      `std/schedule`, every thread blocked with no pending timer is the finding "deadlock", printed with every thread's
-      stack as a finding of R-336, beside R-314's "no progress"; a thread locking a `Mutex` it already holds is the same
-      finding at once. `Atomic(T)` over `std/mmio` memory is a compile error, since device memory is volatile only,
-      R-181: device memory is a `mmio.Register(T)`, made by `mmio.at(T, address)`, and an `Atomic(T)` placed in a
+      -> Result(T, T)`, `failure` defaulted as above, giving `.value(previous)` when they store and `.error(actual)`
+      when they do not, as Rust's do; the spurious share is a `std/sim` option given as a number, 1 in 8 by default.
+      Under `std/sim/schedule`, every thread blocked with no pending timer is the finding "deadlock", printed with every
+      thread's stack as a finding of R-336, beside R-314's "no progress"; a thread locking a `Mutex` it already holds is
+      the same finding at once. `Atomic(T)` over `std/mmio` memory is a compile error, since device memory is volatile
+      only, R-181: device memory is a `mmio.Register(T)`, made by `mmio.at(T, address)`, and an `Atomic(T)` placed in a
       `Register` or built from its pointer is the error, reported at the `Atomic` instantiation. An ordering an
       operation cannot take, `load` with `.release` or `.acquire_release` and `store` with `.acquire` or
       `.acquire_release`, is a compile error at the ordering argument, which is always a constant enum literal, "`load`
@@ -1807,16 +1810,16 @@ const main: fn() -> Result(void, error.Error);
       forward declaration after the first definition is an error whose fix moves it into the header block, R-141. A
       function body has no header block. Order is never the reason, since resolution has no order, R-198; the list is
       there to be read, the way a C header opens with what a file provides. A forward declaration without its definition
-      is an error naming it, but for an attached constant, which is then a requirement, R-223. Defaults stand only on
-      the definition: a forward declaration is a type, and a function type has none, R-063. A default written in a
-      forward declaration, or in any function type, is a compile error at its `=`, whose `certain` fix removes it from
-      the type, R-141. `requires` and `limit` stay with the definition, but a shape requirement may carry a `requires`
-      clause, `Traversable.traverse`'s `requires F: Applicative`, which a member's own clause may weaken and never
-      strengthen. A header block that names a function names every overload of it, R-186, so a definition no header line
-      matches is an error naming the closest, and the header line it names is not reported again as a forward
-      declaration without its definition, R-142, and the list cannot go stale. The declaration form stands in a `.ni`
-      file, R-086, and at the top of a scope. A forward declaration standing after a definition or without one, and a
-      definition no header line matches, are errors at its declared name.
+      is an error naming it, but for a constant attached to a struct, which is then a requirement, R-223; on any other
+      type it stays the error. Defaults stand only on the definition: a forward declaration is a type, and a function
+      type has none, R-063. A default written in a forward declaration, or in any function type, is a compile error at
+      its `=`, whose `certain` fix removes it from the type, R-141. `requires` and `limit` stay with the definition, but
+      a shape requirement may carry a `requires` clause, `Traversable.traverse`'s `requires F: Applicative`, which a
+      member's own clause may weaken and never strengthen. A header block that names a function names every overload of
+      it, R-186, so a definition no header line matches is an error naming the closest, and the header line it names is
+      not reported again as a forward declaration without its definition, R-142, and the list cannot go stale. The
+      declaration form stands in a `.ni` file, R-086, and at the top of a scope. A forward declaration standing after a
+      definition or without one, and a definition no header line matches, are errors at its declared name.
 
 - [ ] ~~**R-119** No variable lives at the top level.~~ Replaced by R-210, which keeps file scopes to `const` and
       says what a function sees.
@@ -2245,17 +2248,18 @@ pub const Slice := struct(P: type) {
 
 // Any integer indexes; a negative one fails the bound like one past the end.
 pub const Array.(_[_]) := fn(array: *Array($T, $count), index: $I) -> *T
-requires I: Integer
+requires T != b1 and I: Integer
 {
-    let at := convert.checked(u64, index).or(count);
-    if at >= count {
-        meta.trap(.bounds, f"index {index} past count {count}");
+    let at := index.offset();
+    switch at < count {
+        case true {}
+        case false { meta.trap(.bounds, "index out of bounds"); }
     }
     return meta.element(meta.storage_start(&array.items), at);
 };
 
 pub const Array.(_[_]) := fn(array: *mut Array($T, $count), index: $I) -> *mut T
-requires I: Integer
+requires T != b1 and I: Integer
 { ... };
 
 @precedence(.range)
@@ -2331,16 +2335,18 @@ requires T: Addable
       `std/core`'s index operators take any integer type, `$I: Integer`: the bound `0 <= i and i < count` lowers to one
       unsigned compare after a sign extension, and a negative index fails it as one past the end does, so `for i in 0..4
       { xs[i] }` and `grid[y][x]` over `s32` coordinates need no conversion. `std/core` declares `(_ .. _) := fn(start:
-      $T, end: T) -> Range(T) requires T: Addable`, the open forms `(_ ..)`, `(.. _)` and `(..)`, the last a
-      `RangeFull`, which indexes and does not walk, and `(_ ..= _)`, a `RangeInclusive(T)` whose end is in it, so
-      `0..=255` fits a `u8`, all in the `range` group, R-269; float and vector ranges are bounds, `math.remap(x, 0..1,
-      -60..0)`, and slicing is indexing with a range of an integer type, R-236. Start, end and range share one `T`, and
-      bare literals are `s32`, R-261, only when nothing else decides, so `0..fixed.count` is a `Range(u64)` and `0..4` a
-      `Range(s32)`. `values[..]`, `values[1..]`, `values[..3]` and `values[1..3]` are ordinary index calls, bounds
-      checked, R-121. A range whose start is past its end traps with kind `bounds` when it indexes, `values[3..2]` and
-      `values[3..=2]` alike, and gives nothing when it is walked. `values[0..=-1]` is such a range; an empty run is
-      `values[start..start]`. `Range(T)` and `RangeInclusive(T)` take any `T`; the operators that build them state what
-      they need, so a library builds a range of its own type with its own `(_ .. _)`, R-379.
+      $T, end: T) -> Range(T) requires T: Addable`, the open forms `(_ ..)`, a `RangeFrom(T)`, which holds a start alone
+      and walks until its type has no next value, an `overflow` trap, `(.. _)`, a `Range(T)` from 0 and so over an
+      `Integer` alone, and `(..)`, a `RangeFull`, which indexes and does not walk, and `(_ ..= _)`, a
+      `RangeInclusive(T)` whose end is in it, so `0..=255` fits a `u8`, all in the `range` group, R-269; float and
+      vector ranges are bounds, `math.remap(x, 0..1, -60..0)`, and slicing is indexing with a range of an integer type,
+      R-236. Start, end and range share one `T`, and bare literals are `s32`, R-261, only when nothing else decides, so
+      `0..fixed.count` is a `Range(u64)` and `0..4` a `Range(s32)`. `values[..]`, `values[1..]`, `values[..3]` and
+      `values[1..3]` are ordinary index calls, bounds checked, R-121. A range whose start is past its end traps with
+      kind `bounds` when it indexes, `values[3..2]` and `values[3..=2]` alike, and gives nothing when it is walked.
+      `values[0..=-1]` is such a range; an empty run is `values[start..start]`. `Range(T)` and `RangeInclusive(T)` take
+      any `T`; the operators that build them state what they need, so a library builds a range of its own type with its
+      own `(_ .. _)`, R-379.
 
 ### Loops, iterators and pipelines
 
@@ -2415,10 +2421,11 @@ let nodes := root.walk() |> iter.count();
       label, `for:outer _ in 0..n`. A bare `break` and `continue` act on the innermost loop. A `while` has no loop
       variable and is named only by a label, `while:retry pending > 0`, and so is a `while let`, whose label stands
       before its `let`, `while:jobs let .some(job) := queue.next()`. The forms are the templates `(for:_ _ in _ {_})`,
-      `(while:_ _ {_})`, `(while:_ _ limit _ {_})`, `(while:_ let _ := _ {_})` and `(while:_ let _ := _ limit _ {_})`
-      over a labelled `loop`, R-284, R-275; a tuple binding labels nothing. A template names its loop by the label it
-      was given, `loop:$label { ... }`, the operand after the `:` of its pattern, typed `meta.Code`, R-268; a `$` label
-      stands only inside a `quote` and is an error anywhere else.
+      `(while:_ _ {_})`, `(while:_ _ limit _ {_})`, `(while:_ let _ := _ {_})` and `(while:_ let _ := _ limit _ {_})`,
+      and each `while` form with a guard, `(while:_ _ and _ {_})` and `(while:_ let _ := _ and _ {_})`, with and without
+      a `limit`, over a labelled `loop`, R-284, R-275; a tuple binding labels nothing. A template names its loop by the
+      label it was given, `loop:$label { ... }`, the operand after the `:` of its pattern, typed `meta.Code`, R-268; a
+      `$` label stands only inside a `quote` and is an error anywhere else.
 - [ ] **R-231** Containers offer `retain(fn(entry) -> b8)`, which drops the entries the predicate rejects in one pass,
       and the body of a walk over a handle pool, R-187, may free any value of it, the one the walk is on included: the
       free takes effect at once, and the slot is not reused before the walk moves on or ends. Removing from any other
@@ -2455,27 +2462,28 @@ let nodes := root.walk() |> iter.count();
       tuple `(a, b)` and stops at the shorter; `windows(n)` and `chunks(n)` yield `Slice(*T)`, the last chunk shorter;
       `step(n)` yields every `n`th entry from the first; `scan(start, fn(state: *mut S, entry) -> ?U)` yields until the
       function gives `.none`; `flat_map(fn(entry) -> W)` takes a `W` that attaches `walk`; and `filter_map(fn(entry) ->
-      ?U)` keeps the payloads. The consumers too: `fold`, `iter.fold(walk: $W, initial: $A, $step: fn(total: A, item:
-      W.Item) -> A) -> A`, called `lanes.fold(u32.(0), fn(total, lane) total + lane)`; `reduce(fn(total, entry) -> T) ->
-      ?T`, `.none` for an empty walk; `min_by(fn(entry) -> K)` and `max_by(fn(entry) -> K)` over an `Ordered` key,
-      R-110, each returning `?T`, the first of equal keys; `first()` and `last()`, each a `?T`, `.none` for an empty
-      walk; and `for_each(fn(entry))`. `counts(memory) -> Result(map.Map(T, u64), arena.OutOfMemory)` is keyed by the
-      entry and `group(memory, fn(entry) -> K) -> Result(map.Map(K, Slice(*T)), arena.OutOfMemory)` groups in first-seen
-      order, which `map.Map` keeps, R-226; each is read by `m[k]`, a `?V`, R-193. Every function argument is a `$`
-      function literal, R-053, instantiated in place even when it captures run time locals,
-      `iter.filter(fn[threshold](entity) entity.health > threshold)`: no closure object, no indirect call, no
-      allocation, and the debugger steps into the literal as into a loop body. Nothing runs until a consumer or a `for`
-      pulls, and the adapters hold no memory of their own. Every adapter that holds a walk attaches `end`, R-194, and
-      hands it on to that walk, and a consumer ends the walk it was given by value. An adapter's walk outlives the call
-      that makes it, so an argument whose `walk` takes its own address, an array, a `list.DynamicArray` or a map, is
-      passed as `&value` or as a slice, `lanes[..] |> iter.map(...)`; by value it is an error at the call that says so,
-      and so is such a container returned by the function of `flat_map`, which returns a slice, a pointer or a walk. The
-      same holds for `find`, `first`, `last`, `min`, `max`, `min_by` and `max_by`, which return an entry, and not for a
-      consumer that returns no part of the walk. A pipeline pulls what the hand-written loop does: `take(n)` pulls
-      exactly `n` entries and never asks for one more, `take_while` pulls one past the last entry it keeps, `find`,
-      `any` and `position` stop at the first match and `all` at the first failure, so a counting `map` shows it. Every
-      walk and adapter attaches `Item`, the type its `next` yields, R-223, so `std/types`' `Foldable` and `types.fold`
-      name it as `W.Item`. That it needs nothing more is the acceptance test of R-053, R-185 and R-194.
+      ?U)` keeps the payloads. The consumers too: `fold`, `iter.fold(walked: $T, initial: $A, $combine: fn(total: A,
+      item: ItemOf(T)) -> A) -> A`, `ItemOf(T)` being the `Item` of the iterator that `T`'s `walk` returns, called
+      `lanes[..] |> iter.fold(u32.(0), fn(total, lane) total + lane)`; `reduce(fn(total, entry) -> T) -> ?T`, `.none`
+      for an empty walk; `min_by(fn(entry) -> K)` and `max_by(fn(entry) -> K)` over an `Ordered` key, R-110, each
+      returning `?T`, the first of equal keys; `first()` and `last()`, each a `?T`, `.none` for an empty walk; and
+      `for_each(fn(entry))`. `counts(memory) -> Result(map.Map(T, u64), arena.OutOfMemory)` is keyed by the entry and
+      `group(memory, fn(entry) -> K) -> Result(map.Map(K, Slice(*T)), arena.OutOfMemory)` groups in first-seen order,
+      which `map.Map` keeps, R-226; each is read by `m[k]`, a `?V`, R-193. Every function argument is a `$` function
+      literal, R-053, instantiated in place even when it captures run time locals, `iter.filter(fn[threshold](entity)
+      entity.health > threshold)`: no closure object, no indirect call, no allocation, and the debugger steps into the
+      literal as into a loop body. Nothing runs until a consumer or a `for` pulls, and the adapters hold no memory of
+      their own. Every adapter that holds a walk attaches `end`, R-194, and hands it on to that walk, and a consumer
+      ends the walk it was given by value. An adapter's walk outlives the call that makes it, so an argument whose
+      `walk` takes its own address, an array, a `list.DynamicArray` or a map, is passed as `&value` or as a slice,
+      `lanes[..] |> iter.map(...)`; by value it is an error at the call that says so, and so is such a container
+      returned by the function of `flat_map`, which returns a slice, a pointer or a walk. The same holds for `find`,
+      `first`, `last`, `min`, `max`, `min_by` and `max_by`, which return an entry, and not for a consumer that returns
+      no part of the walk. A pipeline pulls what the hand-written loop does: `take(n)` pulls exactly `n` entries and
+      never asks for one more, `take_while` pulls one past the last entry it keeps, `find`, `any` and `position` stop at
+      the first match and `all` at the first failure, so a counting `map` shows it. Every walk and adapter attaches
+      `Item`, the type its `next` yields, R-223, so `std/types`' `Foldable` and `types.fold` name it as `W.Item`. That
+      it needs nothing more is the acceptance test of R-053, R-185 and R-194.
 - [ ] **R-218** A library, `std/core`, not the language: `|>` is the free operator `(_ |> _)`, a macro written in nya,
       R-192, R-255, and `value |> f(arguments)` expands to `f(value, arguments)`: a pipeline reads left to right through
       functions of any module, `entities |> iter.filter(fn(entity) entity.health > 0) |> iter.count()`. The symbol is
@@ -2489,23 +2497,24 @@ let nodes := root.walk() |> iter.count();
       parameter takes a value, R-217. A pipeline is unwrapped whole, `(rows |> iter.collect(memory))!`, R-036. A call of
       an attached function, R-185, is the same call where the function's module declares the type. That it needs nothing
       more is the acceptance test of R-192 and R-255.
-- [ ] **R-275** `if`, `while`, `for`, `unroll for`, `and` and `or` are `std/core` templates, R-268, over the core
-      `switch` and `loop`, R-267, never compiler forms: `(if _ {_})`, `(if _ {_} else _)`, whose `else _` takes a block
-      or another `if`, R-061, so `else if` is an `if` in the other arm; `if let` and its let-chain,
-      `(if let _ := _ and _ {_} else _)`, or `(if _ and _ {_} else _)` where a condition stands before the first
-      `let`, one `switch` arm with a guard, R-276, and `while let` and `(while _ and _ {_})`, the same inside a `loop`;
-      `(while _ limit _ {_})` and `(while _ {_})`, which hands `limit none` on, R-067, each with a labelled
+- [ ] **R-275** `if`, `while`, `for`, `unroll for`, `let ... else`, `and`, `or` and `not` are `std/core` templates,
+      R-268, over the core `switch` and `loop`, R-267, never compiler forms: `(if _ {_})`, `(if _ {_} else _)`, whose
+      `else _` takes a block or another `if`, R-061, so `else if` is an `if` in the other arm; `if let` and its
+      let-chain, `(if let _ := _ and _ {_} else _)`, or `(if _ and _ {_} else _)` where a condition stands before the
+      first `let`, one `switch` arm with a guard, R-276, and `while let` and `(while _ and _ {_})`, the same inside a
+      `loop`; `(while _ limit _ {_})` and `(while _ {_})`, which hands `limit none` on, R-067, each with a labelled
       form, R-230, `(while _ {_})` being `fn($condition: meta.Code, $body: meta.LoopBody) -> meta.Code`, so its
       condition is lazy and runs on every iteration, unlike `if`'s; `(for _ in _ {_})` and `(for:_ _ in _ {_})` over
       `walk`, R-059, R-230, whose loop gets a fresh label and, for a binding of one name, that name as a second label;
-      `(_ and _)` and `(_ or _)`, whose left operand is eager and right lazy, so the right runs only when needed, R-101.
-      A `for` over a value known at compile time stays a run time loop. `(unroll for _ in _ {_})` is a macro that
-      unrolls a walk known at compile time into one copy of the body per element, each type-checked for its own element,
-      so a walk over `meta.fields(T)` may meet a new type each time, R-075. Each copy is a core labelled block, R-284:
-      `continue` leaves the copy and `break` leaves them all. The macro walks with `loop`, never with `for`, ends the
-      walk after its last entry as `for` does, R-194, and no macro is overloaded, R-255. These use only `switch` and
-      `loop`, and `for` one `defer`, which ends its walk, R-194; the rest of the prelude uses them freely, and a
-      definition whose expansion needs itself is a cycle error, R-198.
+      `(_ and _)` and `(_ or _)`, whose left operand is eager and right lazy, so the right runs only when needed, R-101;
+      `(not _)`, R-101; and `(let _ := _ else {_})`, one `switch` whose other arm ends the path, R-212. A `for` over a
+      value known at compile time stays a run time loop. `(unroll for _ in _ {_})` is a macro that unrolls a walk known
+      at compile time into one copy of the body per element, each type-checked for its own element, so a walk over
+      `meta.fields(T)` may meet a new type each time, R-075. Each copy is a core labelled block, R-284: `continue`
+      leaves the copy and `break` leaves them all. The macro walks with `loop`, never with `for`, ends the walk after
+      its last entry as `for` does, R-194, and no macro is overloaded, R-255. These use only `switch` and `loop`, and
+      `for` one `defer`, which ends its walk, R-194; the rest of the prelude uses them freely, and a definition whose
+      expansion needs itself is a cycle error, R-198.
 
 ## Expressions and literals
 
@@ -2543,9 +2552,9 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       overload that fits, R-186. It takes a distinct type wherever it would take the base, in any module, R-033, R-044,
       so `Money(Euro).(250) * 2` is a `Money(Euro)`, and the distinct type's `requires` clause is checked on it while
       compiling, so `let t: Celsius = 200;` is a compile error where `Celsius` requires `value <= 60`, R-154. A `$T`
-      binds in R-084's order, an untyped literal given for it last and its default only after that, so
-      `lanes.fold(u32.(0), fn(total, lane) total + lane)` folds in `u32`, and with a bare `0` the accumulator is `s32`.
-      In a generic body a literal takes a `T` only through `IntegerLiteral` or `FloatLiteral`, R-310. A literal its type
+      binds in R-084's order, an untyped literal given for it last and its default only after that, so `lanes[..] |>
+      iter.fold(u32.(0), fn(total, lane) total + lane)` folds in `u32`, and with a bare `0` the accumulator is `s32`. In
+      a generic body a literal takes a `T` only through `IntegerLiteral` or `FloatLiteral`, R-310. A literal its type
       cannot hold exactly is a compile error, except a decimal float into a binary float type, which rounds, R-262, and
       an integral float literal takes an integer type when it is exact, `const NS: u64 = 1e9;`. Where nothing gives a
       type, an integer is `s32`, a float is `f64` and a character `char`, R-100, so `for _ in 0..4` walks `s32` and
@@ -4541,14 +4550,14 @@ the debug info locates from it. The debugger replays a recorded run, R-163, R-16
 - [ ] **R-242** Errors and traps carry traces in every build, release included. The language gives the sites: where an
       `error.Error` was created, through `meta.caller()`, R-063, and every `!` it passes, through `Propagating`, R-036.
       The trace ring is a library, `std/error`, not the language: it records them in a per-thread ring of 4096 sites
-      that never allocates. The error holds the index and generation of its first site, so it stays two words wide, and
-      a trace that later errors overwrote before it printed says how many sites it lost. The stack walk is the
-      toolchain's: a trap prints the stack of the failing thread, every frame with its function, file, line and column,
-      an inlined frame marked as inlined, an expansion's code at the lines of R-273, and a C frame symbolized from the
-      platform's debug info; a release build keeps the line tables and frame pointers for this, R-134, and moves only
-      the locals of R-162 to its separate debug file, R-208. A job or thread continues its trace with the stack that
-      submitted or started it, recorded at submission, so a trap on a worker shows who queued the work. Error traces,
-      stack traces, compile time call stacks, failed tests and failed `requires` entries print one frame a line,
+      that never allocates. The error's trace handle, `error.Trace`, holds the index and generation of its first site,
+      two `u32`, and a trace that later errors overwrote before it printed says how many sites it lost. The stack walk
+      is the toolchain's: a trap prints the stack of the failing thread, every frame with its function, file, line and
+      column, an inlined frame marked as inlined, an expansion's code at the lines of R-273, and a C frame symbolized
+      from the platform's debug info; a release build keeps the line tables and frame pointers for this, R-134, and
+      moves only the locals of R-162 to its separate debug file, R-208. A job or thread continues its trace with the
+      stack that submitted or started it, recorded at submission, so a trap on a worker shows who queued the work. Error
+      traces, stack traces, compile time call stacks, failed tests and failed `requires` entries print one frame a line,
       `path:line:column function`, innermost first, which editors and the terminal open as links.
       `result.context(f"...")` writes a note into the ring and keeps the error type, or, on an error that carries no
       trace handle, a `const`-bound union, R-213, converts it to `error.Error` there, the wrap site that starts its
@@ -6484,18 +6493,18 @@ const party_is_whole := fn() {
       standard error holds the assert's trap line of R-121, then
       `invariant <stable symbol> failed, seed 0x<16 hex digits>`, the seed of `context.random` in the form R-338's
       `repro` uses, then the frames of R-242.
-- [ ] **R-314** A library, `std/sim` with `std/schedule`, not the language: simulated threads are OS threads passed one
-      baton, so exactly one runs at a time on every host without stack switching. The running thread yields at every
-      crossing and, through the instrumentation of R-297, at a seeded share of its shared loads and stores, so a spin on
-      a plain flag still yields. The scheduler is PCT with the depth the test's options give, 3 by default. The virtual
-      clock advances to the next timer when every thread is blocked, and by a seeded step at each clock read, so a
-      timeout fires in virtual time; the wall clock jumps backwards only as an injected fault, and the monotonic clock
-      never does. Each simulated thread has a step budget, the seeded option `sim.Options.thread_step_budget`, R-332,
-      and passing it is the finding "thread made no progress" with its stack, never a hang. A processor count of 1 is a
-      seeded option like any other, and every `std` job system makes progress under it. A trap inside an `#invariant` or
-      a check during `sim.run` is a failure with its seed and step, reported as a check failure is, not a crash: each
-      step's checks run under a `testing.boundary`, R-334. Simulation runs where the capability table's `simulation`
-      column says yes, R-308. That it needs nothing more is the acceptance test of R-224, R-235 and R-264.
+- [ ] **R-314** A library, `std/sim`, not the language: simulated threads are OS threads passed one baton, so exactly
+      one runs at a time on every host without stack switching. The running thread yields at every crossing and, through
+      the instrumentation of R-297, at a seeded share of its shared loads and stores, so a spin on a plain flag still
+      yields. The scheduler is PCT with the depth the test's options give, 3 by default. The virtual clock advances to
+      the next timer when every thread is blocked, and by a seeded step at each clock read, so a timeout fires in
+      virtual time; the wall clock jumps backwards only as an injected fault, and the monotonic clock never does. Each
+      simulated thread has a step budget, the seeded option `sim.Options.thread_step_budget`, R-332, and passing it is
+      the finding "thread made no progress" with its stack, never a hang. A processor count of 1 is a seeded option like
+      any other, and every `std` job system makes progress under it. A trap inside an `#invariant` or a check during
+      `sim.run` is a failure with its seed and step, reported as a check failure is, not a crash: each step's checks run
+      under a `testing.boundary`, R-334. Simulation runs where the capability table's `simulation` column says yes,
+      R-308. That it needs nothing more is the acceptance test of R-224, R-235 and R-264.
 
 ### What a passing run guarantees
 
