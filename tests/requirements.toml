@@ -141,7 +141,7 @@ tests = [
     { test = "tests/frontend/cache.rs::r017_key_holds_the_instrumentation", phase = "P7" },
     { test = "tests/frontend/cache.rs::r017_key_holds_the_target", phase = "P8" },
     { test = "tests/frontend/cache.rs::r017_compile_time_results_keyed_by_arguments_and_inputs", phase = "P4" },
-    { test = "tests/frontend/cache.rs::r017_cached_constant_charges_its_recorded_steps_and_bytes", phase = "P4" },
+    { test = "tests/frontend/cache.rs::r017_cached_constant_charges_its_recorded_steps_and_bytes", phase = "P4", slow_while_open = true },
     { test = "tests/frontend/cache.rs::r017_embedded_file_hashed_at_first_read_and_change_warns_stale", phase = "P5" },
 ]
 

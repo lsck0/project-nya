@@ -9079,10 +9079,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   count (`hot_reload` waits for `nya watch`).
 - 2026-12-24, a limit for an open test that runs for minutes, decided by the agent under the principles of Development:
   `cargo xtask ci fast` stops a listed test marked `slow_while_open = true` after 60 s and counts it open. The occasion
-  is `r080_memo_hit_charges_the_steps_of_its_first_evaluation`, which takes over 7 minutes once constants are evaluated,
-  up to R-080's 10^9 steps, and which every run before a commit would wait for. The mark stands in
-  `tests/requirements.toml`, since nothing else there tells an open test from one of the current phase that passes and
-  takes minutes, as `r378_bench_check_fails_planted_regression` does. What it costs: a marked test that passes only past
-  the limit, and is broken later, is found by `cargo xtask ci full` and not before each commit. Rejected: the limit for
-  every test whose phase has not passed (it would stop tests that pass today), and stopping the test inside the process
-  it shares with others (their results would be lost with it).
+  is two tests that search R-080's budget of 10^9 steps once constants are evaluated,
+  `r080_memo_hit_charges_the_steps_of_its_first_evaluation` in over 7 minutes and
+  `r017_cached_constant_charges_its_recorded_steps_and_bytes` in over 8, and for which every run before a commit would
+  wait. The mark stands in `tests/requirements.toml`, since nothing else there tells an open test from one of the
+  current phase that passes and takes minutes, as `r378_bench_check_fails_planted_regression` does. What it costs: a
+  marked test that passes only past the limit, and is broken later, is found by `cargo xtask ci full` and not before
+  each commit. Rejected: the limit for every test whose phase has not passed (it would stop tests that pass today), and
+  stopping the test inside the process it shares with others (their results would be lost with it).
