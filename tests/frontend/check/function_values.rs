@@ -261,6 +261,12 @@ fn a_dollar_parameter_is_used_as_a_function() {
     }
 }
 
+#[test]
+fn a_dollar_parameter_is_declared_once() {
+    let source = "scope main;\nconst apply := fn($step: fn(value: u32), $step: fn(value: u32)) {};\n";
+    assert_eq!(checked(source), [(Code::NameTaken.to_string(), 2)]);
+}
+
 /// The one error stands at the declaration, and what its certain fix writes is no error, R-051.
 #[test]
 fn a_type_parameter_marked_with_a_dollar_is_one_error() {

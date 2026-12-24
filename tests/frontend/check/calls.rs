@@ -302,3 +302,11 @@ fn a_direct_a_method_and_a_generic_call_convert_their_arguments_alike() {
         }
     }
 }
+
+/// A `$T` is bound by the first argument that names it and by equality, R-051, so the second one never widens into it.
+#[test]
+fn an_argument_never_widens_into_a_type_another_one_binds() {
+    assert_eq!(converted_call("pair(number, number)"), (0, Vec::new(), String::new()));
+    let refused = (1, vec![Code::TypeMismatch.to_string()], String::new());
+    assert_eq!(converted_call("pair(number, n)"), refused);
+}
