@@ -440,6 +440,11 @@ tests = [
 tests = [
     { test = "tests/frontend/check.rs::r063_trailing_defaults_are_left_out_and_resolve_where_declared", phase = "P2" },
     { test = "tests/frontend/check.rs::r063_caller_default_is_the_call_the_operator_or_the_wrap_site", phase = "P2" },
+    { test = "tests/frontend/check/calls.rs::r063_a_mistake_in_a_default_is_the_declarations_alone", phase = "P2" },
+    { test = "tests/frontend/check/calls.rs::r063_a_call_gives_from_the_plain_parameters_to_every_one", phase = "P2" },
+    { test = "tests/frontend/check/calls.rs::r063_a_default_sees_the_names_of_its_own_scope_and_none_of_the_callers", phase = "P2" },
+    { test = "tests/backend/lower/calls.rs::r063_a_default_is_evaluated_after_the_arguments_and_reads_each_once", phase = "P2" },
+    { test = "tests/backend/lower/calls.rs::r063_a_trap_in_a_default_names_the_call", phase = "P2" },
 ]
 
 [R-064]

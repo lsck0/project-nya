@@ -3,7 +3,9 @@
 use backend::ir::module_verify;
 use harness::sim::{Random, SeededTest, seeded_run};
 
-use super::{HELLO_OUTPUT, database_with, exiting, module_run, printing, program_module, root_function, source_run};
+use super::{
+    HELLO_OUTPUT, assert_traps, database_with, exiting, module_run, printing, program_module, root_function, source_run,
+};
 
 #[test]
 fn a_string_result_reaches_its_caller_through_its_slot() {
@@ -278,4 +280,82 @@ fn recursive_functions_and_aggregates_through_calls_give_their_values() {
     let run = source_run("calls_recursion", RECURSION_SOURCE.as_bytes());
     assert_eq!((run.code, run.stderr.as_str()), (0, ""), "{}", run.stdout);
     assert_eq!(run.stdout, "2432902008176640000\n6765\n0\n16\n32\n12\n1\n9\n12\n");
+}
+
+/// Defaults, R-063: `told` prints what it is given, so the output is the order of evaluation.
+const DEFAULTS_SOURCE: &str = "const told := fn(value: s32) -> s32 {
+    digit_print(value);
+    return value;
+};
+
+const sum := fn(first: s32, second: s32 = told(first + 1), third: s32 = told(second + 1)) -> s32 {
+    return first + second + third;
+};
+
+const bump := fn(count: *mut s32) -> s32 {
+    *count = *count + 1;
+    return *count;
+};
+
+const kept := fn(first: s32, second: s32, third: s32 = first, fourth: s32 = first + third) -> s32 {
+    return third + fourth;
+};
+
+const Bag := struct {
+    size: s32;
+};
+
+const SIZE_MAX: s32 = 9;
+
+const Bag.fill := fn(bag: *mut Bag, by: s32 = SIZE_MAX - bag.size) -> s32 {
+    bag.size = bag.size + by;
+    return by;
+};
+
+const same := fn(value: $T, other: T = value) -> T {
+    return other;
+};
+
+const line_end := fn() {
+    let printed := putchar(10);
+};
+
+const main := fn() {
+    digit_print(sum(told(1)));
+    line_end();
+    digit_print(sum(told(0), told(3)));
+    line_end();
+    digit_print(sum(told(1), 2, 3));
+    line_end();
+    let mut count: s32 = 1;
+    digit_print(kept(count, bump(&mut count)));
+    digit_print(count);
+    line_end();
+    let mut bag: Bag = .{ size = 2 };
+    digit_print(bag.fill(3));
+    digit_print(bag.fill());
+    digit_print(bag.fill());
+    digit_print(bag.size);
+    line_end();
+    let wide: s16 = 5;
+    digit_print(same(told(4)));
+    digit_print(same(told(4), 6));
+    let widened := same(wide);
+    digit_print(s32.(widened - 5));
+    line_end();
+};
+";
+
+#[test]
+fn r063_a_default_is_evaluated_after_the_arguments_and_reads_each_once() {
+    assert_eq!(printed("calls_defaults", DEFAULTS_SOURCE), "1236\n0347\n16\n32\n3409\n44460\n");
+}
+
+#[test]
+fn r063_a_trap_in_a_default_names_the_call() {
+    let source = "const share := fn(count: u32, each: u32 = 9 / count) -> u32 {\n    return each;\n};\n\n\
+        const main := fn() {\n    let none: u32 = 0;\n    let each := share(none);\n};\n";
+    let source = printing(source);
+    let run = source_run("calls_default_trap", &source);
+    assert_traps(&run, &source, "division", "let each := share(none);", "share(none)");
 }

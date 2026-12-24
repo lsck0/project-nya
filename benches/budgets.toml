@@ -658,6 +658,11 @@ rename_candidate_rate = 0.0
 "tests/fuzz/targets.rs::r271_hygiene_target_finds_a_planted_capture_of_a_caller_name" = "3572aad1ea09be35e8719cfb1ccf38e6"
 
 [gate.P2.tests]
+"tests/backend/lower/calls.rs::r063_a_default_is_evaluated_after_the_arguments_and_reads_each_once" = "24928c0e4914db6fdf69869bd05412a1"
+"tests/backend/lower/calls.rs::r063_a_trap_in_a_default_names_the_call" = "e7b25617f7d5235225a917a2f8b12a9b"
+"tests/frontend/check/calls.rs::r063_a_call_gives_from_the_plain_parameters_to_every_one" = "dbaa94c184b5219c4520fe75aab2bb21"
+"tests/frontend/check/calls.rs::r063_a_default_sees_the_names_of_its_own_scope_and_none_of_the_callers" = "8ccc983e4a215647ef925b5f8b2b3665"
+"tests/frontend/check/calls.rs::r063_a_mistake_in_a_default_is_the_declarations_alone" = "a65a62f30e25722f25c6b093eeaaa7a2"
 "tests/lsp/hints.rs::r437_what_waits_for_a_later_phase_has_no_hint" = "07a196fedecf8d5eca6bbb2d9bb176f7"
 "tests/lsp/hints.rs::r437_an_edit_brings_the_import_its_type_needs" = "70574d81729a219b46e925996bfb499d"
 "tests/lsp/hints.rs::r437_an_argument_written_with_its_name_has_no_hint" = "f17f04175a5d5eba0d74b3fc49673225"

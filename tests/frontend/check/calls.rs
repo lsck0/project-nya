@@ -149,3 +149,42 @@ fn a_c_import_of_128_bits_waits_for_the_c_abi() {
     let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source);
     assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "R-303 classifies it");
 }
+
+#[test]
+fn r063_a_mistake_in_a_default_is_the_declarations_alone() {
+    let source = |default: &str| {
+        format!(
+            "scope main;\n\nconst f := fn(value: u32, other: u32 = {default}, last: u32 = 1) -> u32 {{\n    \
+             return other;\n}};\n\nconst g := fn() -> u32 {{\n    return f(1) + f(2) + f(3, 4);\n}};\n"
+        )
+    };
+    assert_eq!(checked(&source("value")), [], "a parameter before it");
+    for (default, code) in [("missing", "N0008"), ("last", "N0008"), ("other", "N0008"), ("\"text\"", "N0009")] {
+        assert_eq!(checked(&source(default)), [(code.to_owned(), 3)], "{default}: one error, and none at a call");
+    }
+}
+
+#[test]
+fn r063_a_call_gives_from_the_plain_parameters_to_every_one() {
+    let source = |call: &str| {
+        format!(
+            "scope main;\n\nconst f := fn(value: u32, other: u32 = 1, last: u32 = 2) -> u32 {{\n    \
+             return value;\n}};\n\nconst g := fn() -> u32 {{\n    return {call};\n}};\n"
+        )
+    };
+    for call in ["f(1)", "f(1, 2)", "f(1, 2, 3)"] {
+        assert_eq!(checked(&source(call)), [], "{call}");
+    }
+    for call in ["f()", "f(1, 2, 3, 4)"] {
+        assert_eq!(checked(&source(call)), [("N0012".to_owned(), 8)], "{call}");
+    }
+}
+
+#[test]
+fn r063_a_default_sees_the_names_of_its_own_scope_and_none_of_the_callers() {
+    let source = "scope main;\n\nconst LIMIT: u32 = 1;\n\nconst f := fn(value: u32 = LIMIT) -> u32 {\n    \
+                  return value;\n};\n\nconst g := fn() -> u32 {\n    let hidden: u32 = 2;\n    return f() + hidden;\n};\n";
+    assert_eq!(checked(source), []);
+    let caller = source.replace("value: u32 = LIMIT", "value: u32 = hidden");
+    assert_eq!(checked(&caller), [("N0008".to_owned(), 5)], "a local of a caller is no name of the default");
+}
