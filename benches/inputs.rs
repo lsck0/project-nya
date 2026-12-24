@@ -1290,7 +1290,11 @@ const NAMES_ROOT: &[u8] = b"scope scopes;\n\nconst ring := scope \"ring\";\n\
     const thrice := fn(side: u32) -> u32 {\n    return twice(side) + parts.shapes.area(side);\n};\n\n\
     const same := fn(side: ?u32) -> ?u32 {\n    return side;\n};\n\n\
     const Shade := union { light; dark; };\n\n\
-    const is_dark := fn(shade: Shade) -> b8 {\n    return switch shade { case .dark { true } case .light { false } };\n};\n";
+    const is_dark := fn(shade: Shade) -> b8 {\n    \
+    return switch shade { case .dark { true } case .light { false } };\n};\n\n\
+    const Square := struct { side: u32; };\n\n\
+    const square_area := fn(side: u32) -> u32 {\n    \
+    let square := Square.{ side = side };\n    return area(square.side);\n};\n";
 const NAMES_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
 /// The constants of the cycle, more than `frontend::check::NEEDS_MAX`, so the one search for it is measured.
 const NAMES_RING: u64 = 300;
@@ -1301,9 +1305,10 @@ const NAMES_LAYERS: u64 = 40;
 const NAMES_LAYER: u64 = 25;
 
 /// Checks what names cost apart from `std/`'s declarations: a file beside a directory's scope, a pattern's aliases, a
-/// body's constant, a union's variants, an operator attached to a type and a file whose constants form one cycle, R-198,
-/// its one error. A cycle in `std/` is left to `tests/frontend/outline.rs`: a mistake there has the whole program read
-/// a second time, `Database::names_read`, which would hide what names cost.
+/// body's constant, a union's variants, an operator attached to a type, a value of a struct, which may be no shape,
+/// R-223, and a file whose constants form one cycle, R-198, its one error. A cycle in `std/` is left to
+/// `tests/frontend/outline.rs`: a mistake there has the whole program read a second time, `Database::names_read`, which
+/// would hide what names cost.
 pub fn names() {
     let mut ring = String::from("scope ring;\n\n");
     for index in 0..NAMES_RING {
@@ -1488,11 +1493,14 @@ const CONSTANT_ROUNDS: u64 = 64;
 const ROUND_CONSTANTS: u64 = 5;
 
 /// A round calls a function, builds a struct with a default of its own, an array, a pointer into it and a list for a
-/// slice, and a function reads them.
+/// slice, and a function reads them. One array's count is a constant that a function gives, evaluated uncounted with
+/// the signature it stands in.
 static CONSTANTS: LazyLock<String> = LazyLock::new(|| {
     let mut source = "scope main;\n\nconst twice := fn(value: u32) -> u32 {\n    return value * 2;\n};\n\n\
         const Row := struct {\n    size: u32 = twice(4);\n    name: String = \"row\";\n};\n\n\
-        const LAST_0: *Row = &ROW_0;\nconst ROW_0: Row = .{};\n"
+        const LAST_0: *Row = &ROW_0;\nconst ROW_0: Row = .{};\n\n\
+        const pair := fn() -> u64 {\n    return 2;\n};\n\n\
+        const COUNT: u64 = pair();\nconst COUNTED: u32[COUNT] = .{ 1, 2 };\n"
         .to_owned();
     for round in 1..=CONSTANT_ROUNDS {
         let before = round - 1;
