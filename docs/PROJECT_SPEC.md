@@ -2041,7 +2041,7 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   holes`, lists each with its type, scope, predicates and reaching tests, and a release build refuses holes. The human
   writes types and tests; an implementer, possibly an AI, fills the bodies. Rejected: `unreachable`-style traps without
   listing (no context for the implementer), holes as compile errors (the program could not run its tests while
-  incomplete).
+  incomplete). Since 2026-12-24: a body that is only a hole is written `{ todo; }`, the language, twelve answers.
 - 2026-12-18, by the agent: a coherence pass after the first decision deck, `notes/2026-12-18-coherence-pass/audit.md`,
   fixed wording and consistency across captures, R-120, R-009, R-197, R-186, `in`, compound assignment, vector
   broadcast, flags, `meta.TrapKind`, `f16`, constructed types, presenters, startup order, `&CONSTANT`, `_` parameters,
@@ -3845,9 +3845,9 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   `let c: char = 65;` is an error, R-100; `char` is a language item, 26 in all, R-401. A stored count is a field, a
   computed one a call, R-277, R-392. `meta.require` and `from_residual` have signatures, R-034, R-035, R-082; arena
   creation, `text.from_utf8`, `text.from_c`, `meta.values`, `duration.seconds`, `context.profiler.spans` and
-  `xml.tags` are typed, R-037, R-107, R-134, R-188, R-195, R-372. The highlight query has one home,
-  `editors/nvim/queries/nya/`, R-007, R-402. The overview renames its copy of `Option` and `Result` and marks the
-  engine modules it sketches.
+  `xml.tags` are typed, R-037, R-107, R-134, R-188, R-195, R-372. Since 2026-12-24: `xml.tags` and `std/xml` are gone,
+  the library, twelve answers. The highlight query has one home, `editors/nvim/queries/nya/`, R-007, R-402. The overview
+  renames its copy of `Option` and `Result` and marks the engine modules it sketches.
 - 2026-12-22, the final review, round 2: compiler and project, the designer taking the reviewers' recommendations:
   `round2-start.md` and `round2-build.md` of `notes/2026-12-22-final-review/` applied to COMPILER_SPEC, PROJECT_SPEC and
   `AGENTS.md`. A phase's gate tests are committed open with the public API they call, each body `not supported yet:
@@ -4749,7 +4749,8 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   `tests/backend/main.rs`'s `source_run`, in process as P1a's are, so neither tier spawns `$NYA_BIN`. P1b's harness
   column and exit criterion already hold the first port probe, so its requirements column names it too, `R-191 (the
   first probe)`, the rest staying at P11 and P12, and the probe's gate test is P1b's. Rejected: holding the four R-277
-  clauses at P1b (their tests could only fail on the missing form, never on the clause).
+  clauses at P1b (their tests could only fail on the missing form, never on the clause). Since 2026-12-24: the probe
+  stands at P5, plan and gates, five answers.
 
 - 2026-12-22, P3's illegal behaviour fixtures and the trap kind the reference mode reports, decided by the agent, under
   the principles of R-121, R-188, R-325, R-335 and R-349: an access outside its provenance, one past the end and a step
@@ -4810,7 +4811,8 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   together cover every one the edge-value corpus names, so a generator of trivial programs fails it. R-289's property
   test and R-290's fuzz target read the compiler's own constants, through `nya check -compiler_dump constant`, on the
   compile time execution branch, one gate test per clause. The edge-value corpus's memory programs run over locals;
-  the `push_uninitialized` slots join them once `std/arena`'s P3 shape is decided, TODO.md, Questions.
+  the `push_uninitialized` slots join them once `std/arena`'s P3 shape is decided, TODO.md, Questions. Since 2026-12-24:
+  `std/arena`'s first part and these slots are P5's, plan and gates, five answers.
 
 - 2026-12-22, P3's trace names, decided by the agent under the principles of R-378, R-347, R-390 and COMPILER_SPEC,
   Tracing and The interpreter: the interpreter counts the deepest its frame stack grew as `interpret.frames_peak`, and
@@ -4863,7 +4865,7 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   vector shifts entry, a lane's division by zero now the P3 trap. Phases. Rejected: the R-ids whole at P3 (the gate
   could not pass before P10), the features they need pulled into P3 (a reorder of five phases), tests of later clauses
   left unlisted (an untraced test). Since 2026-12-23: R-035, R-036 and what they need of R-253 close at P5, what moves
-  between P5 and P6.
+  between P5 and P6. Since 2026-12-24: checked math closes at P5 with them, plan and gates, five answers.
 
 - 2026-12-22, `io.print_line`'s write failures, by the designer: all of them land at P7 with R-178's exit codes, E1,
   I3's quiet exit 141 on a broken pipe and 74 on another write failure, and the loop that retries a short write, so
@@ -5131,7 +5133,8 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   fact would unwrap it), `meta.signature` for parameter tags (R-160's signature lands at P10), entries as
   `Slice(*meta.Expression)` (a pointer to a tree the compiler holds adds a read and no meaning), `meta.Operator` as a
   plain `std/meta` enum (the compiler builds its values, R-247's rule for handles), the stale-set error at the reader
-  (the read was valid when it ran; the late scope is what breaks the rule).
+  (the read was valid when it ran; the late scope is what breaks the rule). Since 2026-12-22: the name is
+  `padding_after`, confirmed 2026-12-24, the compiler and its tools, seven answers.
 
 - 2026-12-22, P5's gate tests of scopes, `.ni` files, header blocks and the message loop, decided by the agent under the
   principles of R-260, R-245, R-025, R-223 and Development's gate-test rules. R-086 splits: a `.ni`'s enums arrive with
@@ -5241,12 +5244,13 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   entries and `meta.uses` giving `meta.Use`, R-175, COMPILER_SPEC's `meta` types; `enum_make` and `union_make` over
   names and fields, R-170; `serde.nc_write` into a `text.Buffer`, `serde.Error`'s variants, a compile time failure at
   the file's offset, and `serde.json_parse` and `json_write`, R-177; `cli.Flag.environment`, `parse_from` over
-  `Slice(*String)` and exit 64 on an argument that is not UTF-8, R-178. Left without a case by their own recommendation:
-  the struct-of-arrays column, decided with the receiver's open question, R-379; `std/platform`'s names, proposed at
-  P8's start, R-308; `std/thread` and `std/io`'s queue, cancellation and reduction names, proposed in a Decisions entry
-  before P9's gate tests, R-139; the workflow signatures beyond `Run` and `Queue.push`, which the designer states before
-  P7's cases name them, R-224; R-173, R-174 and R-176 until each module is written. Rejected: the designer spelling each
-  name (the recommendations reuse forms the specs already have) and dropping the cases that call them.
+  `Slice(*String)` and exit 64 on an argument that is not UTF-8, R-178. Since 2026-12-24: signals come through
+  `signal.Watch`, the library, twelve answers. Left without a case by their own recommendation: the struct-of-arrays
+  column, decided with the receiver's open question, R-379; `std/platform`'s names, proposed at P8's start, R-308;
+  `std/thread` and `std/io`'s queue, cancellation and reduction names, proposed in a Decisions entry before P9's gate
+  tests, R-139; the workflow signatures beyond `Run` and `Queue.push`, which the designer states before P7's cases name
+  them, R-224; R-173, R-174 and R-176 until each module is written. Rejected: the designer spelling each name (the
+  recommendations reuse forms the specs already have) and dropping the cases that call them.
 
 - 2026-12-22, where an error's primary span starts, by the designer: R-143 states after its first sentence that an
   error's primary span starts at the first byte of the token its message is about: the unresolved or misused name, for a
@@ -5301,10 +5305,11 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   R-206's leak is `leak: thread <name> not joined` with its stack, the status unchanged, and a changed startup function
   under `nya watch` is `watch: startup function <symbol> changed, not rerun; restart to apply` with a `watch` event;
   R-352 fixes the `watch` event's JSON, each symbol an object of `name`, `file` and `line`, the human line rendered from
-  it. R-279's missing-import message, R-311's instantiation chain and R-178's `-help`, usage and chain texts stay the
-  renderer's or the library's; R-297's race finding compares exit 1, an empty `stdout:` and an empty `diagnostics:`
-  until R-297 lands at P9. Rejected: the designer wording each text (the golden decision already rejects comparing nya's
-  wording per case) and cases never comparing a message (a quoted text and a program's own report are behaviour).
+  it. Since 2026-12-24: the first field is `symbol`, the compiler and its tools, seven answers. R-279's missing-import
+  message, R-311's instantiation chain and R-178's `-help`, usage and chain texts stay the renderer's or the library's;
+  R-297's race finding compares exit 1, an empty `stdout:` and an empty `diagnostics:` until R-297 lands at P9.
+  Rejected: the designer wording each text (the golden decision already rejects comparing nya's wording per case) and
+  cases never comparing a message (a quoted text and a program's own report are behaviour).
 
 - 2026-12-22, the language and library rules the specs left open, by the designer: each gap's recommendation is
   requirement text. A check over branches never reports the branch a template writes over its eager condition operand,
@@ -5440,15 +5445,16 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
 
 - 2026-12-22, what stderr holds when a program traps or `main` returns an error, by the designer: on a sound trap,
   `crash.is_sound`, `std`'s default handler flushes standard output first, and on an unsound one, `stack`, `fault` or
-  `out_of_memory`, drops the buffer; then it writes the trap line as standard error's first line, R-121. A `main`
-  returning an error flushes standard output and writes the chain's head, `error: <variant name> at path:line:column`,
-  at the site where the error was created, the innermost frame outside `std`, then one line per note and the frames, one
-  per `!` the error passed, R-242. Only those first lines are fixed: a golden case compares the leading lines of its
-  `stderr:` section, and a closing `| ...` line, added to the golden format, PROJECT_SPEC, Development, and to
-  `tests/golden.rs`, accepts any further lines; `| ...` anywhere else is a malformed line. Rejected: trap and
-  failing-main cases leaving stderr out (the line is the machine-readable result tests and differentials compare), the
-  designer fixing the whole text (the frames stay open), and stderr holding only the trap line (R-164's and R-242's
-  lines then have nowhere on a pipe).
+  `out_of_memory`, drops the buffer; then it writes the trap line as standard error's first line, R-121. Since
+  2026-12-24: the capture writes the trap line, before any handler, the library, twelve answers. A `main` returning an
+  error flushes standard output and writes the chain's head, `error: <variant name> at path:line:column`, at the site
+  where the error was created, the innermost frame outside `std`, then one line per note and the frames, one per `!` the
+  error passed, R-242. Only those first lines are fixed: a golden case compares the leading lines of its `stderr:`
+  section, and a closing `| ...` line, added to the golden format, PROJECT_SPEC, Development, and to `tests/golden.rs`,
+  accepts any further lines; `| ...` anywhere else is a malformed line. Rejected: trap and failing-main cases leaving
+  stderr out (the line is the machine-readable result tests and differentials compare), the designer fixing the whole
+  text (the frames stay open), and stderr holding only the trap line (R-164's and R-242's lines then have nowhere on a
+  pipe).
 
 - 2026-12-22, spec texts that contradict each other, by the designer: each gap keeps its recommended reading and the
   other text is rewritten. `<` over two float vectors is a compile error: `std/core` attaches the six comparisons to
@@ -5487,7 +5493,8 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   R-036 for the `Result` and `!` it uses; `s17_pointer_order_across_allocations` and
   `s17_pointer_order_within_allocation` move to P3 naming R-247; `s22_r001_fix_misspelt_name` moves to P2;
   `s32_html_literal_builds_safe_text` and `s32_string_as_sql_query_is_error` are added as `phase: std`. Rejected:
-  leaving a part in no row or two (a case's phase is then not fixed).
+  leaving a part in no row or two (a case's phase is then not fixed). Since 2026-12-24: that part of R-188 is P5's, plan
+  and gates, five answers.
 - 2026-12-22, the parser's edges, decided by the agent under the principles of R-007, R-027, R-067, R-238, R-257, R-269,
   R-270, R-309 and COMPILER_SPEC's data layout, the parser never failing and one mistake giving one diagnostic: nodes
   are stored children first, the root reserved at index 0, each with its first and last significant token in the columns
@@ -6180,7 +6187,8 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   included, is decided by the agent, under the principles of R-121. No golden case changes. Rejected: an inclusive range
   that is empty one step below its start (the only spelling of an empty inclusive run, and reachable for signed indices
   alone). The gate test `r278_range_literals_take_one_type_from_their_operands` held `let all: Range(u64) = ..;` and
-  holds `let all: RangeFull = ..;` by the same ruling.
+  holds `let all: RangeFull = ..;` by the same ruling. Since 2026-12-24: the designer has confirmed the name, the
+  compiler and its tools, seven answers.
 
 - 2026-12-23, the full range in the gate test `r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix`,
   decided by the agent under the coordinator's rule that a test program which breaks a decided rule is changed. Its
@@ -9302,9 +9310,11 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   argument and makes no further instance. Used in any other place, `let kept := step;`, it is a function value of two
   words. The key is the function's whole instance, so a literal in a generic function has room there for the arguments
   of the functions around it, R-210. A literal's declaration is R-065's, its place in the body that holds it, never its
-  line, while the question on R-065 against R-289 is open. A function's name binds after the other arguments, R-313; a
-  function value of the run is an error, since its code is not known. Rejected: the parameter left out of the
-  instance's signature (a literal's captures pass there), and a copy of the callee for each call (R-053 shares it).
+  line, while the question on R-065 against R-289 is open. Since 2026-12-24: an instance made for a closure is named by
+  the call and the constant that hold the literal, with its captures, the language, twelve answers. A function's name
+  binds after the other arguments, R-313; a function value of the run is an error, since its code is not known.
+  Rejected: the parameter left out of the instance's signature (a literal's captures pass there), and a copy of the
+  callee for each call (R-053 shares it).
 - 2026-12-23, a literal's captures, decided by the agent under the principles of R-053 (a capture is read and written as
   the caller's own local, a closure's environment lives as long as the call) and R-311. A literal with captures is a
   function of its own like any other, declared under the name `fn`, R-065, with one compile time argument for each
@@ -9375,3 +9385,97 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   libraries, SQLite and Lua, since without it every program that uses these libraries needs a `cc` line written by hand.
   Linking for every other target stays in P8. After it all work goes to the compiler. None of it begins before the open
   branches have landed, the wrap-up and the audit are done and the designer has seen the plan.
+- 2026-12-24, plan and gates, five answers, decided by the designer, who took the recommended answer to each question
+  put to him, "take all 36 as recommended":
+  - A clause's phase. A clause whose mechanism lands in a later phase than its requirement's row always moves to that
+    phase, and the agent writes the dated entry, How to use these documents. The order of the phases stays the
+    designer's. Rejected: a question for each clause (many were open at once, and each had the same answer). Moved by
+    it, by the agent: to P5 checked math, R-032, `Option._?` and `Result._!` inlined at `-O2`, R-069, what R-056 says of
+    `!`, `?`, `from_residual`, `with` and a `Result`'s `defer(.error)`, `std/arena`'s first part, R-188, with the
+    clauses of R-070, R-107, R-112, R-327 to R-329, R-335 and R-349 that stand on it, since every push returns a
+    `Result`; to P6 a failure dropped with `_ =`, R-056, `text.cut`, whose tuple is R-213's, `Hashable` and the induced
+    `==` of R-108 and R-110; to P7 what R-193, R-194, R-217 and R-231 say of `std/map` and `std/set`, and the counts of
+    holes and allowlists, R-341; to P9 what R-194 and R-231 say of a handle pool; to P10 the trace of R-036 and R-253
+    and the debugger's steps of R-217. The probe of an arena and a pool stays at P3, the one probe its oracle has to run
+    there.
+  - `std/geometry`, by the agent under the first answer: P7, beside `std/math` in row 12, from whose component of
+    nyangine it is written. It imports `std/arena` and `std/list`, both P5, and `std/live`, R-432 at P7, and closes when
+    `nya test` runs its tests. The module table named it and no row gave it a phase.
+  - A gate's CPU hours, for each of P1a to P4, are what its first green `cargo xtask ci full` measured. Rejected: a
+    figure now (nothing measured stands behind it).
+  - `nya-sim` is written before P0's gate runs, since the documents name it as the replay of a simulation and `cargo
+    xtask ci full` skips its step until it stands. Rejected: with P2's session seeds.
+  - The port probe of `random.Nyangine`, R-191, moves from P1b to P5, since the generator needs `*%`, the shifts and
+    their vectors, and R-190's table gains the two rows it lacks, a prefixed family of functions as attached functions
+    and `(u8 buffer[], u64 size)` as `Slice(*mut u8)`. Rejected: the probe at P1b with the operators pulled forward
+    (three phase placements reversed for one file).
+  - The last spike of P3, `first_light` on `wasm64-web` in two browsers, is a gate test, with the browsers pinned in the
+    devenv. Rejected: a dated measurement (an exit criterion passes or fails).
+- 2026-12-24, the language, twelve answers, decided by the designer, who took the recommended answer to each question
+  put to him, "take all 36 as recommended":
+  - A `scope` parameter is written `s: scope`, and `$s: scope` is an error as `$T: type` is, since both are known at
+    compile time without `$`, R-051, R-238. Rejected: both forms (two spellings of one parameter).
+  - `some` is the first variant of `Option` and so tag 0, so zero bytes never read as `.none`, R-034, R-266. Rejected:
+    `none` first, with R-266's promise dropped.
+  - A body that is only a hole is written `{ todo; }`, R-216, R-050. Rejected: a bare `todo` after the return type (a
+    new form for one word).
+  - Arrays and slices are no iterators: they can be walked, and each iterator type attaches its own `walk`, as `std`
+    does, R-194. Rejected: `std/core` giving every type with `next` a `walk`.
+  - `nya format` writes a range spaced, `1 .. 3`, as every infix operator, R-004, R-257. All of `lib/` is written so, on
+    about 3,000 lines. Rejected: `1..3` kept touching (an exception for one operator).
+  - A lone `}` in an f-string is an error, and `}}` writes `}`, R-281. Rejected: a lone `}` as text.
+  - `0XFF` and `1E9` are errors with a fix, R-262, R-141, which spells its prefixes and its exponent in lowercase.
+    Rejected: taking them and writing them in lowercase.
+  - One C symbol may be imported under two nya types where both have the same C ABI, and is else an error that names
+    both, R-057, R-325. Rejected: one import for each symbol (`write` takes any pointer).
+  - `convert.round_nearest` of a finite `f32` past the range of `f16` traps, R-031, while NaN and the infinities pass.
+    Rejected: an infinity, as the library gives today.
+  - The symbol of an instance made for a closure is named by the call and the constant that hold the literal, with its
+    captures, R-065, R-289, so it is stable when the literal moves. Rejected: the literal's place in the source.
+  - The path of a vendored file carries the prefix `vendor:` in a symbol, R-025, so `github.com/x/y` and a project's own
+    `github/com/x/y` differ. Rejected: an error on a clash.
+  - That a tag has moved upstream is noticed by a fresh clone, which uses the network anyway, R-286. Rejected: by `nya
+    update` alone.
+- 2026-12-24, the library, twelve answers, decided by the designer, who took the recommended answer to each question put
+  to him, "take all 36 as recommended":
+  - `bits.BitSlice` says whether it writes, `BitSlice(*u64)` and `BitSlice(*mut u64)`, as a `Slice` does, R-239.
+    Rejected: one plain type.
+  - `std/db` needs the grant of files and `std/http` that of the network although they call C themselves, R-130, R-132,
+    and `std/check` holds the whole list of `std` modules that import C. Rejected: no grant (a program would reach a
+    file or a server ungranted).
+  - `std/platform`, the keyring, signals and sockets, is an effect a module must be granted, and `context.platform`
+    stands in the list of effect tables, R-130, R-224. Rejected: no grant (a pure module could read the keyring).
+  - A program receives signals through `signal.Watch`, R-317. Rejected: completions of an I/O queue, which does not
+    exist.
+  - `cli.Diagnostics` takes log levels for single modules beside the general one, and a seed of 256 bits, R-178, R-265,
+    R-428. Rejected: one level and a `u64`.
+  - The GPU has a context table of its own, `context.gpu`, as the engine is written, R-224. Rejected: none (the device
+    could not be simulated as the other effects are).
+  - The capture writes the `trap:` line, always and before any handler runs, so a program with its own `@crash_handler`
+    prints it too, R-121. Rejected: `std`'s default handler alone.
+  - An error's trace names functions, and `meta.Location` gains the function, R-242. Rejected: `path:line:column` alone.
+  - An arena runs no destroy function on its reset, and the sentence on `arena.push_destroyed` goes, R-188. Rejected:
+    writing that function.
+  - There is no `std/xml` and no `xml.tags`, R-195: `html` stands without them, and their places in the layout and the
+    module table go. Rejected: `std/xml` at P5.
+  - `std/parse` gets its row in the layout and lands at P7, with R-375, R-376 and R-216, which use its parsers.
+    Rejected: taking the parsers out of those texts.
+  - `nya bind` writes no accessors for a C union, R-227, R-304: `@c_promoted` and `meta.c_union_read` are the two ways.
+    Rejected: accessors as a third.
+- 2026-12-24, the compiler and its tools, seven answers, decided by the designer, who took the recommended answer to
+  each question put to him, "take all 36 as recommended":
+  - The session that counts `function_code` once for a body edit, R-381, is one that lowers, and in `nya lsp` the count
+    is 0. Rejected: the language server lowering too (work no editor asks for).
+  - A hot reload waits for every running thread, those of `thread.start` and `thread.group` included, R-019. Rejected:
+    the main thread and the workers of `std/job` alone (another thread could call old and new code in one run).
+  - Compile time code counts something in the trust section by `meta.Diagnostic.trust(span, kind, message)`, R-341.
+    Rejected: a severity argument.
+  - The editor marks an early return by an inlay hint at `!` and `?`, a third kind beside the two of R-437, R-036.
+    Rejected: a semantic token.
+  - A diagnostic that `nya check` never gives is tested by a `<code>.command` file beside its golden, R-145. Rejected: a
+    list of exempt codes.
+  - Names confirmed: `field.padding_after`, R-072; `symbol` in the `watch` event, R-352; `RangeFull`, R-278;
+    `c_fn(fn(...) -> R)` and its optional form, R-201, R-304; that `?fn(...)` keeps its tag, R-254; and that `requires
+    T: Integer` stands without P6's shapes, R-223.
+  - A literal macro reads a `meta.Literal` with the fields R-249 names, and `text.holes` and `meta.parse_expression` for
+    the holes, R-195. Rejected: waiting until P5 writes one.
