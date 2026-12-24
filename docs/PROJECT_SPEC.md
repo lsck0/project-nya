@@ -2209,10 +2209,11 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   not its own compiler).
 - 2026-12-19: code is small and organized from day one. Code shrinks by structure, never by dropping a feature or
   readability; every file has one place in the layout and one job, with no `util`, `misc` or `common` file, and tests
-  mirror the source tree. The layout is fixed from the first commit, a new file gets its row in the tree first, and
-  `AGENTS.md` carries the map. Each compiler component has a line budget checked in CI beside the speed budgets, and
-  exceeding one fails until a dated decision raises it; the numbers are set below, Line budgets. Rejected: line counts
-  only reported (a budget nobody enforces grows), budgets per file (moves code between files instead of removing it).
+  mirror the source tree. The layout is fixed from the first commit, a new file gets its row in the tree first, and File
+  system structure is the map, which `AGENTS.md` points to. Each compiler component has a line budget checked in CI
+  beside the speed budgets, and exceeding one fails until a dated decision raises it; the numbers are set below, Line
+  budgets. Rejected: line counts only reported (a budget nobody enforces grows), budgets per file (moves code between
+  files instead of removing it).
 
 - 2026-12-19: the compiler checks only syntactic and semantic correctness: parsing, names, types, overload resolution,
   shapes and `requires` as type contracts, exhaustiveness. Every other class of bug, leaks, forgotten destroys, use
@@ -2755,8 +2756,9 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   13. `nya` honours git's `url.<base>.insteadOf`, so a project mirrors every dependency on its own forge, R-286.
       Rejected: a mirror setting of nya's own (git's already exists).
   14. `gix` fetches one commit, shallow; `nya` writes the tree, `.gitmodules` and the gitlink itself in
-      `crates/frontend/src/checkout.rs`, R-292, about 1k more lines under scopes, modules and packages, a raise of
-      that budget still to be made in Line budgets. Rejected: waiting for gix's checkout and submodule editing.
+      `crates/frontend/src/checkout.rs`, R-292, about 1k more lines under scopes, modules and packages, a raise of that
+      budget made the same day, line budgets after the research. Rejected: waiting for gix's checkout and submodule
+      editing.
   15. A checkout runs no hook, follows no nested submodule and refuses escaping symlinks, `..`, carriage returns,
       `.git` components and case-fold collisions, the shapes of CVE-2024-32002 and CVE-2025-48384; SHA-256
       repositories are a diagnostic in v1, R-292.
@@ -3006,10 +3008,10 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
     a recording ends at the first `nya watch` patch; `context.entropy` is recorded; the wall clock jumps back only as
     a fault; processor count 1 is a seeded option; relaxed atomics on `wasm64-web` are sequentially consistent,
     R-121, R-181, R-202, R-206, R-207, R-208, R-091, R-165, R-227, R-297, R-314. Since 2026-12-23: the error buffer is a
-    compute shader's alone, shaders and SDL's GPU API. The compiler grows by about 3.5k lines, not yet in Line budgets:
-    the LLVM backend 1.5k (alias scopes, the sanitizer and race passes, the context parameter and callback trampolines,
-    the control register assert), IR and lowering 0.5k (folding default context fields), debug info 0.5k (tags, the wasm
-    shadow record) and the debug adapter 1k (`nya crash`).
+    compute shader's alone, shaders and SDL's GPU API. The compiler grows by about 3.5k lines, in Line budgets since the
+    same day, line budgets after the research: the LLVM backend 1.5k (alias scopes, the sanitizer and race passes, the
+    context parameter and callback trampolines, the control register assert), IR and lowering 0.5k (folding default
+    context fields), debug info 0.5k (tags, the wasm shadow record) and the debug adapter 1k (`nya crash`).
 
 - 2026-12-20, compile time and incremental research: the agent proposed these in
   `notes/2026-12-20-comptime-incremental-risks/RESEARCH.md`, its "Decisions to take now" and "Niche cases to
@@ -3108,13 +3110,13 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
       `build.nl` keyed twice, R-197; `file.embed` hashed once per build, R-017; macro depth 64 and a double splice on
       hover, R-274, R-255; a second `add_scope` of one path and transitive pending imports, R-260; a thread holding a
       patch pending named after a second, R-019; a shader pipeline failing validation keeping the old, R-097; a native
-      and interpreted disagreement evicting the entry, R-274. The compiler grows by about 6k lines, not yet in Line
-      budgets: the interpreter and memory 1.5k (canonical encoding, interning walk, budget charging, cancellation),
-      checker 0.6k (dead-branch rule, tagged-set rules, frame estimate), message loop 0.8k (pending rule,
-      subscriptions, stale-set check), native compile time execution 0.9k (step counter, guarded thread, keys),
-      language server 0.5k (speculative completion, active target, `+all_targets`), LLVM backend and ORC 1.2k
-      (FastISel-shaped lowering, fallback counter, trampolines, batch registration, jitdump) and hot reload 0.4k;
-      TPDE, if the gate forces it, adds its shim on top.
+      and interpreted disagreement evicting the entry, R-274. The compiler grows by about 6k lines, in Line budgets
+      since the same day, line budgets after the research: the interpreter and memory 1.5k (canonical encoding,
+      interning walk, budget charging, cancellation), checker 0.6k (dead-branch rule, tagged-set rules, frame estimate),
+      message loop 0.8k (pending rule, subscriptions, stale-set check), native compile time execution 0.9k (step
+      counter, guarded thread, keys), language server 0.5k (speculative completion, active target, `+all_targets`), LLVM
+      backend and ORC 1.2k (FastISel-shaped lowering, fallback counter, trampolines, batch registration, jitdump) and
+      hot reload 0.4k; TPDE, if the gate forces it, adds its shim on top.
 - 2026-12-20, line budgets after the research: the compiler's total rises from 110.5k to 130k, Line budgets, for the
   five research entries above. Their agents estimated about 19.5k extra lines. Per component: compile time interpreter,
   memory, message loop and native compile time execution +3.5k; LLVM backend +3.5k (ORC, alias scopes, sanitizer and
@@ -4504,7 +4506,7 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   path's failure, `EIO` or a short read of half its bytes, for any test that needs one path to fail. A candidate of
   R-140 is one line, the name as the reader would write it at the use, its scope's binding in front, then `: ` and its
   type in source syntax, `report.shout: fn(text: String) -> u32`, which pastes as a declaration's head. R-309's pass
-  rate budget is `[diagnostics.mutation] pass_rate_min` in `benches/budgets.toml`, and the suite logs both rates, in
+  rate budget is `[diagnostics] one_mutation_pass_rate` in `benches/budgets.toml`, and the suite logs both rates, in
   basis points, as `diagnostics.mutation_rates` on every run. Two names equally close to a misspelt one give a
   `suggested` edit each and no `certain` one, since the fix is not certain. `./ci` runs `$NYA_BIN check +strict` over
   `examples/` and `std/`, the repository's nya sources, as a step whose failure counts, R-144. The language server
@@ -4925,7 +4927,8 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   tier's tests that spawn it, each a seeded test whose failure prints its replay line, `-replay <seed>` the one flag the
   command table names, so no flag is added; the release build of the step stays so that line replays the shipped build.
   A file under `tests/` that spawns `nya-sim` belongs to the full tier, as the tier check already holds. Rejected: a
-  `nya-sim -seeds <n>` run (a public flag the specs do not name, a second budget beside the tests' own).
+  `nya-sim -seeds <n>` run (a public flag the specs do not name, a second budget beside the tests' own). `nya-sim` is
+  not built yet: `cargo xtask ci full` prints `ci: skip nya-sim` until `crates/cli/src/bin/nya-sim.rs` stands.
 
 - 2026-12-22, the removed modes in P1a's gate tests, by the designer, as the removed modes entry above: the P1a gate
   tests that landed beside it naming `seeds_nightly` or `CiMode` are edited the same way and rehashed,
@@ -9318,9 +9321,10 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   symbols the error reads. `expression_fold` still reads the whole table, since its own answer is compared before what
   reads it is executed. Rejected: such a fold for each checked body, which keeps the expanded copy twice or expands it
   twice.
-- 2026-12-24, no core dumps of the tests' programs, decided by the agent, under the principles of R-121 and R-337, that
-  a trap ends a program by its signal, and of Development, that a test changes nothing the product does. The programs
-  crash on purpose, about 19,000 times a day, and bury a real crash of the machine. It concerns the tests only:
+- 2026-12-24, no core dumps of the tests' programs, decided by the agent, under the principle of Development that a test
+  changes nothing the product does. A trap whose line nya's handler writes ends the program with status 101, R-121, and
+  leaves no dump; a program that ends by its signal does, as one without that handler or with `SIGILL` blocked. The
+  programs crash on purpose, about 19,000 times a day, and bury a real crash of the machine. It concerns the tests only:
   `tests/process.rs` starts `nya` and the programs it built through `prlimit --core=1`, and what they start inherits the
   limit; `nya run` by hand is as before. The compiler that runs inside a test's own process still dumps, and a `nya`
   that crashes under a test shows it in the test's output. Measured with one trap program under systemd-coredump: no
