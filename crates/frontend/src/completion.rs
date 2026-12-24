@@ -1049,8 +1049,13 @@ fn signature_described(
     name: &str,
 ) -> Option<SignatureDescribed> {
     let signature = supported(|| database.declaration_signature(function)).ok()?;
-    let signature = signature.function()?;
+    let type_arguments = &signature.type_arguments;
     // A part the checker does not read yet, or one in error, would make the whole a guess.
+    if !signature.diagnostics.is_empty() {
+        return None;
+    }
+    let names = &signature.parameters;
+    let signature = signature.function()?;
     if signature.parameters.iter().chain([&signature.result]).any(|written| written.is_error()) {
         return None;
     }
@@ -1061,6 +1066,11 @@ fn signature_described(
     for (&name, &parameter) in signature.names.iter().zip(&signature.parameters) {
         let written = written_of(parameter);
         parameters.push(ParameterDescribed { name: name_text(database, name).to_owned(), written });
+    }
+    // Each `T: type` in its place, which the ones before it have filled up to it.
+    for argument in type_arguments {
+        let name = name_text(database, names[argument.parameter as usize].name).to_owned();
+        parameters.insert(argument.position as usize, ParameterDescribed { name, written: "type".to_owned() });
     }
     let start = database.declaration_start(function);
     let documentation =

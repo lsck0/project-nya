@@ -25,7 +25,7 @@ use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SyntaxFault,
     declaration_name, name_intern, name_text,
 };
-use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::exact::{FoldValue, Number};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, Operation, Primitive, Scalar};
 use crate::precedence::{self, FoldedChains};
@@ -1382,6 +1382,9 @@ impl SignatureReader<'_> {
             harness::not_supported("P5");
         }
         let text = self.view.token_text(name);
+        if self.view.kind(name) == NodeKind::CompileTime {
+            self.type_parameter_dollar_report(name, text);
+        }
         if self.parameter_find(text).is_some() {
             let message = format!("this function already has a parameter `{text}`");
             self.error(Code::NameTaken, message, self.view.token_span(name), "named twice");
@@ -1389,6 +1392,18 @@ impl SignatureReader<'_> {
         self.type_arguments.push(TypeArgument { position, parameter: self.parameters.len() as u32 });
         self.parameters.push(CompileTimeParameter { name: name_intern(self.db, text), is_value: false });
         true
+    }
+
+    /// The error of `$T: type`, R-051, whose parameter is known at compile time without the `$`.
+    fn type_parameter_dollar_report(&mut self, name: NodeIndex, text: &str) {
+        let written = self.view.span(name);
+        let dollar = Span { end: written.start + 1, ..written };
+        let message = format!("`{text}: type` is known at compile time without a `$`");
+        let error = Diagnostic::error(Code::UnexpectedToken, message)
+            .with_primary(dollar, "not needed")
+            .with_help("drop the `$`")
+            .with_edit(Applicability::Certain, dollar, "");
+        self.diagnostics.push(error);
     }
 
     /// A `@c_import` crosses the C boundary with scalars and pointers alone at P0, R-057, one that may be null as a

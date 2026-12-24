@@ -308,6 +308,11 @@ fn a_generic_declaration_answers_with_its_parameters_names() {
 
     let help = ask(GENERIC, byte(GENERIC, "same(count)", "(") + 1, "textDocument/signatureHelp");
     assert_eq!(help["signatures"][0]["label"], "same(value: $T) -> $T");
+    let typed = GENERIC.replace("fn(value: $T) -> T", "fn(first: u8, T: type, value: T) -> T");
+    let typed = typed.replace("same(count)", "same(1, u64, count)");
+    let help = ask(&typed, byte(&typed, "same(1, u64", "u64"), "textDocument/signatureHelp");
+    assert_eq!(help["signatures"][0]["label"], "same(first: u8, T: type, value: $T) -> $T");
+    assert_eq!(help["activeParameter"], 1, "{help}");
     let members = ask(GENERIC, byte(GENERIC, "held.count", ".") + 1, "textDocument/completion");
     assert_eq!(labels(&members), [("start", "*u8"), ("count", "u64")]);
     let names = GENERIC.replace("return same(count)", "return sam");
