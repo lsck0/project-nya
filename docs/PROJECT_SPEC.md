@@ -6142,12 +6142,12 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-24, the budget of `[stage.query]` is 653 instructions per byte of `std/`, decided by the designer, in place of
   a total of 18,414,664. The bench asks the names and types of every declaration of `std/`, so it grows with `std/`, and
   no program pays for it. Counted on 2026-12-24: 17,814,955 on master, 18,642,686 for the code that reads `std/`
-  declaration by declaration over master's `std/core`, 26,047,801 over the one with slices and ranges. The bench
-  read 28,212 bytes on master and reads 40,809 with them, so that is 631 instructions per byte and 638. 653 over the
-  28,212 bytes is as strict as the total was. Accepted with it: a byte of a comment counts as any other, so long comments in `std/` buy some room.
-  Rejected: a higher total (the next addition to `std/core` asks for it again) and a budget per declaration
-  (declarations differ in size: with slices the cost of one rose by 4.2%, that of a byte by 1.1%). Every other row keeps
-  its total. COMPILER_SPEC, Benchmarks and budgets.
+  declaration by declaration over master's `std/core`, 26,047,801 over the one with slices and ranges. The bench read
+  28,212 bytes on master and reads 40,809 with them, so that is 631 instructions per byte and 638. 653 over the 28,212
+  bytes is as strict as the total was. Accepted with it: a byte of a comment counts as any other, so long comments in
+  `std/` buy some room. Rejected: a higher total (the next addition to `std/core` asks for it again) and a budget per
+  declaration (declarations differ in size: with slices the cost of one rose by 4.2%, that of a byte by 1.1%). Every
+  other row keeps its total. COMPILER_SPEC, Benchmarks and budgets.
 - 2026-12-23, a build checks the declarations of `std/` its program reaches, decided by the designer for functions and
   extended by the designer on 2026-12-24 to every declaration, types and constants among them, and to syntax errors. A
   program's own files are always checked whole; a declaration of `std/` is checked once the program reaches it; `nya
