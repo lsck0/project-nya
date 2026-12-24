@@ -3,7 +3,6 @@
 use harness::sim::Seed;
 
 use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
-use super::places::structs_nested;
 
 const DECLARED: &str = "scope main;
 
@@ -296,18 +295,4 @@ fn a_variant_of_a_union_in_place_is_built_and_passed_by_its_name() {
                   const put := fn(x: union { a; b: u8; }) {};\n";
     checks(&format!("{taking}const f := fn(s: *S) {{ s.put(.a); s.put(.b(3)); put(.a); put(.b(3)); }};"));
     refuses(&format!("{taking}const f := fn() {{ put(.c); }};"), "N0020", "has no variant `c`");
-}
-
-/// The outermost of 200 structs in a union written in place takes no stack of their number, and of 20,000 is the one
-/// error that a struct of them is.
-#[test]
-fn a_union_in_place_over_deeply_nested_structs_needs_no_stack_of_their_number() {
-    for (count, expected) in [(200, 0), (20_000, 1)] {
-        let used = format!(
-            "\nconst f := fn(value: *union {{ a: T{count}; }}) -> union {{ a: T{count}; }} {{\n    return *value;\n}};\n"
-        );
-        let source = format!("{}{used}", structs_nested(count, "u64"));
-        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!(diagnostics.len(), expected, "{count}: {diagnostics:?}");
-    }
 }

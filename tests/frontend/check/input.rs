@@ -4,6 +4,7 @@ use frontend::check::{Conversion, Shape};
 use frontend::lang::Scalar;
 
 use super::super::database::{database_of, declared};
+use super::places::structs_nested;
 
 const TYPES: &str = "scope main;\n\nconst Inner := struct { byte: u8; word: u32; };\n\n\
                      const Outer := struct { inner: Inner; pointer: *Outer; };\n\n";
@@ -20,6 +21,17 @@ fn an_aggregate_s_layout_follows_those_of_the_aggregates_it_holds() {
     assert_eq!(parts, [(0, Shape::Aggregate(0)), (8, Shape::Pointer)]);
     let places: Vec<Shape> = input.places.clone();
     assert_eq!(places, [Shape::Aggregate(1), Shape::Aggregate(0), Shape::Scalar(Scalar::U32)]);
+}
+
+/// The layouts of the deepest types a program may hold, `NEEDS_MAX`, inside a union written in place.
+#[test]
+fn a_union_in_place_has_a_layout_after_those_of_the_structs_nested_in_it() {
+    let source = "\nconst f := fn(value: *union { a: T250; }) -> union { a: T250; } {\n    return *value;\n};\n";
+    let database = database_of(&format!("{}{source}", structs_nested(250, "u64")));
+    let input = database.function_input(declared(&database, "f")).expect("f checks clean");
+    assert_eq!(input.result, Shape::Aggregate(251));
+    let parts = input.aggregate_parts(&input.aggregates[251]);
+    assert_eq!(parts, [(0, Shape::Scalar(Scalar::U8)), (8, Shape::Aggregate(250))]);
 }
 
 #[test]

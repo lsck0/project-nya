@@ -319,14 +319,6 @@ struct Shapes<'shapes> {
 impl Shapes<'_> {
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
     fn shape(&mut self, written: Type) -> Shape {
-        // A union written in place is added after its payloads, each of which may nest as deep.
-        if !self.known.contains_key(&written.index()) {
-            for variant in written.union_variants(self.db).into_iter().flatten() {
-                if let Some(payload) = variant.payload {
-                    self.shape(payload);
-                }
-            }
-        }
         if written.as_declared(self.db).is_none() || self.known.contains_key(&written.index()) {
             return self.shape_with_parts(written);
         }
