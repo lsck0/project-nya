@@ -1117,10 +1117,10 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
       are members, so the ring of R-242 records each `!` a failure passes. `Result`'s `(_?)` drops the error and stops
       with a `void` residual, so in a function returning `?T` it returns `.none`, R-034. A program's own type attaches
       its own `(_!)` and propagates the same way. At compile time, in a constant's initializer, a `!` or `?` on a
-      failure fails the build with its trace. The language server marks every early return. The backend keeps the
-      proceeding path hot and moves the stopping path out of line. A `Result` whose error is neither a union,
-      `error.Error` nor `noreturn` takes no `!`, an error at the `!` naming the type, since only those lie in R-253's
-      lattice.
+      failure fails the build with its trace. The language server marks every early return with an inlay hint, R-437.
+      The backend keeps the proceeding path hot and moves the stopping path out of line. A `Result` whose error is
+      neither a union, `error.Error` nor `noreturn` takes no `!`, an error at the `!` naming the type, since only those
+      lie in R-253's lattice.
 - [ ] **R-253** A function lists exactly the errors it can return: in
       `Result(T, union { not_found: String; denied; parse: Span; })` the error is an anonymous error union, its variants
       named and each with an optional payload, R-211. Such unions are structural: two with the same variants are one
@@ -2677,12 +2677,15 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       passes it whole. A `name"text"` whose `name` has more than one declaration is an error at the literal's name,
       naming every declaration, R-186, R-255. `name` is any compile time function in scope of its `$text`, which returns
       the literal's value, a value, a type or a function, so `re"..."` is a library, or a macro taking a `meta.Literal`,
-      R-255, which finds its own holes: `meta.parse_expression` parses one into a typed tree with its byte, and
-      `text.holes` splits the text at each. Every `std` literal writes a hole `{expr}` and the literal braces `{{` and
-      `}}`, a lone `}` outside a hole being an error at its byte, and each hole is bound as a value, never spliced as
-      text, so a hole cannot inject, R-173, R-174: `sql"..."`, `html"..."` and `f"..."`, R-281, are such macros. Holes
-      are in v1. An error the function reports points at its byte in the literal. The formatter leaves the text as it
-      is, and the language server colours it by the tree-sitter grammar the function's module names.
+      R-255, which finds its own holes. The literal holds its raw `text`, its `span` and the fields R-249 names,
+      `is_list`, `elements` and `fields`. `text.holes(literal.text)` walks its holes, each a `text.Hole`, `.{ offset:
+      u64, text: String }`, the byte its `{` stands at and the code between its braces, and
+      `meta.parse_expression(literal, start, end)` parses the code between two bytes of the text into a typed tree that
+      keeps its place in the literal. Every `std` literal writes a hole `{expr}` and the literal braces `{{` and `}}`, a
+      lone `}` outside a hole being an error at its byte, and each hole is bound as a value, never spliced as text, so a
+      hole cannot inject, R-173, R-174: `sql"..."`, `html"..."` and `f"..."`, R-281, are such macros. Holes are in v1.
+      An error the function reports points at its byte in the literal. The formatter leaves the text as it is, and the
+      language server colours it by the tree-sitter grammar the function's module names.
 - [ ] **R-280** A `.{ ... }` literal builds through the expected type's `(.{ _ })` hook, and `T.{ ... }` through
       `T`'s, R-102, a macro given the literal as a `meta.Literal`, R-255. The compiler knows the hook and one
       primitive, `meta.storage_literal(T, literal)`, which builds a `T` from named fields, or a `meta.storage` in order
@@ -4812,8 +4815,9 @@ const layering_check := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
 ```
 
 - [ ] **R-245** A diagnostic from compile time code is `meta.Diagnostic`, R-140, with severity, code, spans and edits;
-      `meta.Diagnostic.error(span, message)` and `meta.Diagnostic.warning(span, message)` make one of either severity.
-      Its span is any `meta.Span`: a declaration's, a use's from `meta.uses(declaration)`, which takes a
+      `meta.Diagnostic.error(span, message)` and `meta.Diagnostic.warning(span, message)` make one of either severity,
+      and `meta.Diagnostic.trust(span, kind, message)` one that only adds to the count `kind` of the trust section,
+      R-341. Its span is any `meta.Span`: a declaration's, a use's from `meta.uses(declaration)`, which takes a
       `meta.Declaration` and yields one record per use, its `.span` the use's name as written, as `checked.calls` gives
       each call's `.span`, or a byte of a `$` string argument. Every check returns its findings as
       `Slice(*meta.Diagnostic)`, a tag's `check`, R-175, and a `@check` function, R-246, alike. Both are handlers over
@@ -5939,11 +5943,13 @@ help: a function with a similar name exists
 - [ ] **R-144** Warnings never stop a build, in any mode, and fail `nya check +strict`, which CI runs. Each warning is
       silenced only by the explicit form it asks for, such as `limit none`, never by a pragma.
 - [ ] **R-145** Every diagnostic code has a golden test under `tests/diagnostics/` holding the source and the rendered
-      output, `-format human` without colour, and a change to a rendering is a reviewed diff. A code is `N` and four
-      digits, allocated in order of first use from `N0001`, the missing scope line, whose primary span is the file's
-      first token that is not a comment, the code standing where the scope line belongs, or the file's end when there is
-      none, R-143, and never reused; the table in `crates/frontend/src/diagnostic.rs` holds every code, and
-      `nya explain +list` is generated from it.
+      output, `-format human` without colour, and a change to a rendering is a reviewed diff. A golden is rendered by
+      `nya check`. Beside one whose code only another command gives stands `<code>.command`, which names that command
+      and how each process it starts ends, and beside one whose code needs a failing read `<code>.read_fails`, which
+      names the reads that fail. A code is `N` and four digits, allocated in order of first use from `N0001`, the
+      missing scope line, whose primary span is the file's first token that is not a comment, the code standing where
+      the scope line belongs, or the file's end when there is none, R-143, and never reused; the table in
+      `crates/frontend/src/diagnostic.rs` holds every code, and `nya explain +list` is generated from it.
 - [ ] **R-309** "As good as Rust's", R-140, is measured: a generator takes valid programs and applies one seeded
       mutation, a rename, a deleted token, two swapped arguments or a changed type, and a case passes when exactly one
       diagnostic comes out, its primary span overlaps the mutated bytes, and where the mutation has a certain fix,
@@ -5955,16 +5961,17 @@ help: a function with a similar name exists
 - [ ] **R-146** After `value.` the language server completes the fields of the value's type, a distinct type's being its
       base's, R-033, then every function attached to it, R-185, whose receiver takes that value, one value or a batch,
       R-186, inherited ones included, R-033.
-- [ ] **R-437** The language server shows inlay type hints: after the name of a `let` without a written type, `let x :=
-      ...`, of a name a pattern binds and of a loop's variable, its type, `: u64`. There is none where the text names
-      the type already: a value written `T.{ ... }`, `T.(value)` or as a string or boolean literal. A second kind stands
-      before a call's argument, the parameter's name, `amount:`, but where the argument is written with it, `amount =
-      3`, or is a name or a member of that name, or the parameter has none. Each kind is on by default and switched off
-      by itself, `types` and `arguments` under `nya.hints` in the client's settings. A type is written as that file
-      would write it; a hint leads to the declaration of the type, and one after a `let` is usable as an edit that
-      writes the type, `let x: u64 = ...`, with the import that needs, R-438, and carries no edit where the file cannot
-      name the type. Only the range the client shows is answered. A type or a call the checker cannot tell yet has no
-      hint, never a guess.
+- [ ] **R-437** The language server shows inlay hints: after the name of a `let` without a written type, `let x := ...`,
+      of a name a pattern binds and of a loop's variable, its type, `: u64`. There is none where the text names the type
+      already: a value written `T.{ ... }`, `T.(value)` or as a string or boolean literal. A second kind stands before a
+      call's argument, the parameter's name, `amount:`, but where the argument is written with it, `amount = 3`, or is a
+      name or a member of that name, or the parameter has none. A third kind marks each `!` and `?` that may return
+      early, R-036, `returns` behind the operator. Each kind is on by default and switched off by itself, `types`,
+      `arguments` and `returns` under `nya.hints` in the client's settings. A type is written as that file would write
+      it; a hint leads to the declaration of the type, and one after a `let` is usable as an edit that writes the type,
+      `let x: u64 = ...`, with the import that needs, R-438, and carries no edit where the file cannot name the type.
+      Only the range the client shows is answered. A type or a call the checker cannot tell yet has no hint, never a
+      guess.
 - [ ] **R-438** The language server imports by itself. Completion offers the public names of scopes the file does not
       import, each naming its scope beside its label, and accepting one writes `scope.name` and adds the scope's import;
       the prelude's names, which every file sees, R-258, are offered as they are and never with an import. The same is a
@@ -6116,10 +6123,11 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
       function updates every caller and every stored value at once, at a
       safe point, the call `hot.safe_point()` that the program's loop makes between frames and every worker of a
       `thread.group` or a pool makes between jobs, never in the middle of one: a patch applies once every running thread
-      has reached one; a thread that never reaches one holds the patch pending, and `nya watch` names it after one
-      second. Code a frame still runs stays mapped until that frame returns. Every ahead of time build calls
-      directly. A function value in a constant is stored as its stable symbol and lowered to the slot index here and to
-      an address in an ahead of time build, R-290, and a `c_fn` is a fixed trampoline through its slot, R-201.
+      has reached one, the main thread, those of `thread.start` and `thread.group` and the workers of a pool alike; a
+      thread that never reaches one holds the patch pending, and `nya watch` names it after one second. Code a frame
+      still runs stays mapped until that frame returns. Every ahead of time build calls directly. A function value in a
+      constant is stored as its stable symbol and lowered to the slot index here and to an address in an ahead of time
+      build, R-290, and a `c_fn` is a fixed trampoline through its slot, R-201.
 - [ ] **R-029** Under `nya watch`, a change no patch can carry, a changed layout of a type live data uses, a changed
       signature while a thread still runs a caller's old code, R-018, or a changed `main`, reruns `main` in the same
       process at the next safe point, R-019, with the context kept: its allocator, arenas, platform handles, window and
@@ -6574,7 +6582,8 @@ it shows, what it does not, and what it trusts, so a person or an agent reading 
       grants, 1 c_import (unchanged)`, and in full, one line per kind, naming what rose, when one did, so a pass bought
       by weakening shows. The compiler counts holes, `limit none`, clauses turned off, grants and `@c_import`s;
       `std/test`, `std/check` and `std/bench` add their own counts as `meta.Diagnostic`s of severity `trust`, R-245,
-      from a `@check`, R-246, so the summary reads no `std` tag.
+      `meta.Diagnostic.trust(span, kind, message)`, whose `kind` is the key above it counts under, from a `@check`,
+      R-246, so the summary reads no `std` tag.
 
 ## Tests, fuzzing and benchmarks
 

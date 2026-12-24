@@ -486,16 +486,16 @@ per line, a 2.2 GB peak to about 1.7 GB.
       `declaration_syntax` holds the copy and `signature_syntax` the copy with its body removed;
       `declaration_signature` reads only `signature_syntax`, which a body edit leaves equal, so salsa backdates it.
       The query-counter live invariant of the simulated session suite, Live invariants, is its test: a body edit
-      executes `body_check` and `function_code` once each, and once more for each function whose body holds the edited
-      one, whose text it is part of or, for an index operator of `std` and what it calls there, whose code it is part
-      of, and `declaration_signature` never, and an inserted line above
-      a declaration executes none of its queries past `declaration_syntax`. P0 for the counters, week 4 for the
-      invariant over `declaration_syntax`, P2 for every query. Measured 2026-12-22 (design repo: `experiments/mini-b/`):
-      absolute token ranges in a declaration's syntax made one inserted line re-run 60 of 60 bodies, and only the query
-      counters showed it. Measured again 2026-12-22 with the two queries (design repo: `experiments/mini-d/`): a body
-      edit ran 0 signatures, 1 body and 1 `function_ir`; blank lines and a comment above every declaration ran none and
-      left every IR hash equal; one signature part and one body part in a single query cannot backdate apart, since
-      salsa compares a whole result.
+      executes `body_check` once and, in a session that lowers, `nya watch` or a build, `function_code` once, in `nya
+      lsp` never, and both once more for each function whose body holds the edited one, whose text it is part of or, for
+      an index operator of `std` and what it calls there, whose code it is part of, and `declaration_signature` never,
+      and an inserted line above a declaration executes none of its queries past `declaration_syntax`. P0 for the
+      counters, week 4 for the invariant over `declaration_syntax`, P2 for every query. Measured 2026-12-22 (design
+      repo: `experiments/mini-b/`): absolute token ranges in a declaration's syntax made one inserted line re-run 60 of
+      60 bodies, and only the query counters showed it. Measured again 2026-12-22 with the two queries (design repo:
+      `experiments/mini-d/`): a body edit ran 0 signatures, 1 body and 1 `function_ir`; blank lines and a comment above
+      every declaration ran none and left every IR hash equal; one signature part and one body part in a single query
+      cannot backdate apart, since salsa compares a whole result.
 
 Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query: a
 body's operators and conversions are looked up in `file_operators(file)` of `std/core` and of the scopes declaring its
@@ -1714,13 +1714,13 @@ parameters is the context, R-200, so what survives a reload is exactly what the 
 4. ORC's executor maps fresh pages read-write, copies, applies relocations against the call table and the data table,
    then maps them read-execute. Windows uses `VirtualProtect`;
    `aarch64` flushes the instruction cache and `riscv64` runs `fence.i` on every hart that may run the code.
-5. Once every running thread has reached `hot.safe_point()`, the main loop between frames and each worker between
-   jobs, the agent swaps every pending slot with release stores, all patches of one revision at once; pending
-   revisions coalesce, so only the newest is applied. A function value stored in data is a slot index, so it follows
-   the swap, R-019. A changed signature patches the function and every caller in one revision, since a caller's old
-   code calling the new slot passes the old arguments; if the safe point's frame-pointer walk, 6, finds a return
-   address inside a caller's old code, the revision is not applied and `main` reruns with the context kept, R-029,
-   the event naming the caller.
+5. Once every running thread has reached `hot.safe_point()`, the main loop between frames, each worker between jobs and
+   a thread of `thread.start` in its own loop, the agent swaps every pending slot with release stores, all patches of
+   one revision at once; pending revisions coalesce, so only the newest is applied. A function value stored in data is a
+   slot index, so it follows the swap, R-019. A changed signature patches the function and every caller in one revision,
+   since a caller's old code calling the new slot passes the old arguments; if the safe point's frame-pointer walk, 6,
+   finds a return address inside a caller's old code, the revision is not applied and `main` reruns with the context
+   kept, R-029, the event naming the caller.
 6. Old code is freed once a frame-pointer walk of every thread at a later safe point finds no return address inside it,
    R-019. Every build keeps frame pointers, Backends, linking and targets.
 7. A changed layout used by live data reruns `main` with the context kept, carrying `context.state` over field by field,
@@ -1986,7 +1986,8 @@ Live invariants run after every simulated step:
 - The incremental answer equals a fresh database built from the same files: diagnostics, hover types, IR hashes,
   constant values.
 - A body edit executes no query outside that body's instance and its file's `file_summary` and `declaration_syntax`,
-  counted per query kind: `body_check` and `function_code` once each, `declaration_signature` never, R-381.
+  counted per query kind: `body_check` once, `function_code` once in a session that lowers and never in `nya lsp`,
+  `declaration_signature` never, R-381.
 - Messages leave the reorder buffer in canonical order, R-260.
 - Every request is answered once; no job outlives its revision.
 - The executable hash is equal across seeds and thread counts.
@@ -2171,10 +2172,11 @@ executors that agree on it.
 `cargo test` builds and runs every example and compares its output; formats every file and checks nothing changes;
 checks that parse, format, parse gives the same tree and that `nya format` is idempotent; and parses every file with the
 tree-sitter grammar, `cargo xtask ci` having checked the pinned CLI first. Every diagnostic code has a golden test,
-R-145. From P8 on every example builds for every target and runs through each runner the CI host has, R-012, R-287. From
-P10 on every shader in the examples runs on the CPU against expected output, R-095. From P7 on `nya test` runs the
-language's own test suite written in nya. Each property and simulation runs in `cargo test` with a fixed seed budget, a
-property in `cargo xtask ci fast` and `cargo xtask ci full`, a simulation in `cargo xtask ci full`, in release.
+rendered by `nya check` or by the command its `<code>.command` file names, R-145. From P8 on every example builds for
+every target and runs through each runner the CI host has, R-012, R-287. From P10 on every shader in the examples runs
+on the CPU against expected output, R-095. From P7 on `nya test` runs the language's own test suite written in nya. Each
+property and simulation runs in `cargo test` with a fixed seed budget, a property in `cargo xtask ci fast` and `cargo
+xtask ci full`, a simulation in `cargo xtask ci full`, in release.
 
 ### The crash funnel
 
