@@ -2452,6 +2452,8 @@ struct BlockArgument {
     slot: Option<ArgumentId>,
 }
 
+const _: () = assert!(size_of::<BlockArgument>() == 12);
+
 /// The wrapped result of an exact row and an `i1`, one per lane, true when the exact result does not fit.
 struct CheckedResult {
     wrapped: ValueId,
