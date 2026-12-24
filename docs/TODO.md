@@ -732,6 +732,11 @@ their variants, and the wraps of R-120. What stays open:
   each early return, R-036.
 - An `induced` without a `requires`, over the parts of a type, R-237.
 
+A phase that `language_items` keeps, `crates/frontend/src/database.rs`: no test holds it since tags are built, R-073,
+because no form is left that stops that query. `an_edit_of_a_form_of_a_later_phase_is_noticed_by_all_that_read_it` and
+`a_form_of_a_later_phase_runs_no_query_twice_for_one_input` stop the signature of `void` in its place. The first form
+that can stop the query again gets a row in both.
+
 ## Spec gaps decided by the agent
 
 - 2026-12-23, P3's values in the checker: floats, list literals and untyped literals; vectors and matrices as their lane

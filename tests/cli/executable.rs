@@ -739,8 +739,9 @@ fn a_form_of_a_later_phase_is_refused_wherever_the_program_reaches_it() {
         ("constant", "P6", format!("pub const waits := fn(value: $T) {{\n{KIND}    let kind: Kind = .first;\n}};\n")),
         (
             "clause",
-            "P5",
-            "const Held := struct(T: type) { value: T; } requires 1 < 2;\npub const waits := fn(value: $T) {\n    \
+            "P7",
+            "const meta := scope \"std/meta\";\nconst Held := struct(T: type) { value: T; } \
+             requires meta.require(1 < 2, \"held\", 3);\npub const waits := fn(value: $T) {\n    \
              let held := Held(T).{ value = value };\n};\n"
                 .to_owned(),
         ),
@@ -763,6 +764,18 @@ fn a_form_of_a_later_phase_is_refused_wherever_the_program_reaches_it() {
         let calls = "const go := fn(flag: b1) { hold(flag); };\n\nconst main := fn() { };\n";
         assert_later_phase(name, phase, "", &format!("scope main;\n\n{declared}\n{calls}"));
     }
+}
+
+/// A clause that names no parameter is evaluated, R-084: one that holds lets the program build and run.
+#[test]
+fn r084_a_clause_without_a_parameter_that_holds_builds_and_runs() {
+    let source = "scope main;\n\nconst io := scope \"std/io\";\n\n\
+                  const Held := struct(T: type) { value: T; } requires 1 < 2;\n\
+                  const hold := fn(value: $T) requires 1 < 2 {\n    let held := Held(T).{ value = value };\n    \
+                  io.println(held.value);\n};\n\n\
+                  const main := fn() {\n    hold(\"held\");\n};\n";
+    let run = program_run("clause_without_a_parameter", source);
+    assert_eq!((run.code, run.stdout.as_str(), run.summary_exit_code), (Some(0), "held\n", Some(0)));
 }
 
 /// Asserts that `nya check` of `source`, over a `std/` whose `io` ends with `added`, says that `phase` brings a form.
