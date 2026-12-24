@@ -717,25 +717,38 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
 /// Whether more than `NEEDS_MAX` needs follow each other from the declaration on, as they do without end before a
 /// cycle. The answer depends on the declarations alone, never on the query that asks.
 pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
-    let (mut level, mut met) = (vec![declaration], 0);
-    for _ in 0..NEEDS_NEAR {
-        met += level.len();
-        if met > NEEDS_NEAR_MET {
-            break;
-        }
-        let lists: Vec<Arc<Vec<Declaration>>> = level.iter().map(|&step| needs_of(db, step, needs)).collect();
-        let mut seen: BTreeSet<u32> = BTreeSet::new();
-        let next = lists.iter().flat_map(|list| list.iter().copied());
-        level = next.filter(|&step| seen.insert(declaration_index(step))).collect();
-        if level.is_empty() {
-            return false;
-        }
+    if needs_end_near(db, declaration, needs) {
+        return false;
     }
     let index = declaration_index(declaration);
     match queries::is_outlined(db, declaration.file(db)) {
         true => runs_past(&NeedsGraph::build(db, vec![declaration], needs)).contains(&index),
         false => queries::needs_past(db, Program::get(db), needs).contains(&index),
     }
+}
+
+/// Whether every run of needs from the declaration on ends within `NEEDS_NEAR` steps and `NEEDS_NEAR_MET` declarations.
+fn needs_end_near(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
+    // Every level met so far, one after the other, each declaration once in its level; the last starts at `level_start`.
+    let (mut met, mut level_start) = (vec![declaration], 0);
+    for _ in 0..NEEDS_NEAR {
+        let level_end = met.len();
+        for user in level_start..level_end {
+            for &need in needs_of(db, met[user], needs).iter() {
+                if !met[level_end..].contains(&need) {
+                    met.push(need);
+                }
+                if met.len() > NEEDS_NEAR_MET {
+                    return false;
+                }
+            }
+        }
+        if met.len() == level_end {
+            return true;
+        }
+        level_start = level_end;
+    }
+    false
 }
 
 /// `needs_too_long`'s body.
