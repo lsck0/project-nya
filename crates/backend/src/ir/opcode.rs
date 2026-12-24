@@ -364,6 +364,7 @@ impl Opcode {
     }
 
     /// Stops at a row whose phase has not landed.
+    #[track_caller]
     pub fn not_supported(self) -> ! {
         let phase = self.phase().unwrap_or_else(|| panic!("`{self}` is a landed row"));
         harness::not_supported(phase)

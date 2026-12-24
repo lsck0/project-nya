@@ -1815,6 +1815,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
     }
 
     /// Stops at what a later phase brings; a template's quote is read on, whose declaration then reports the phase.
+    #[track_caller]
     fn waits(&mut self, phase: &'static str) {
         if !matches!(self.reading, Reading::Quote(_)) {
             harness::not_supported(phase);

@@ -974,8 +974,8 @@ impl FunctionBuilder {
     pub fn widened_from(&self, value: Value) -> Option<Value> {
         let widening = self.function.instruction(value.as_instruction()?)?;
         let narrow = Value(widening.operands[0]);
-        let is_widened = widening.opcode == Opcode::Convert
-            && self.function.value_type(narrow).is_some_and(|narrow| narrow == Type::class(Class::B1));
+        let is_truth = self.function.value_type(narrow) == Some(Type::class(Class::B1));
+        let is_widened = widening.opcode == Opcode::Convert && is_truth;
         is_widened.then_some(narrow)
     }
 

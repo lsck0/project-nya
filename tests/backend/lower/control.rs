@@ -59,20 +59,26 @@ fn an_operand_that_never_returns_ends_the_path_before_the_row_that_takes_it() {
     }
 }
 
-/// A comparison gives a `b1` that is widened to the `b8` of its type; the branch reads the `b1` and compares no second
-/// time, while a `b8` from elsewhere is compared with zero.
+/// A comparison gives a `b1` that is widened to the `b8` of its type; a branch reads the `b1` and compares no second
+/// time, in a later block too, while a `b8` from elsewhere is compared with zero.
 #[test]
 fn a_branch_on_a_comparison_takes_the_comparisons_own_truth() {
     let declarations = "const compared := fn(value: s32) -> s32 {\n    if value < 9 {\n        return 42;\n    }\n    \
                         return 7;\n};\n\n\
+                        const kept := fn(value: s32) -> s32 {\n    let less := value < 9;\n    if value == 1 {\n        \
+                        return 1;\n    }\n    if less {\n        return 0;\n    }\n    return 7;\n};\n\n\
                         const held := fn(value: b8) -> s32 {\n    if value {\n        return 0;\n    }\n    \
                         return 7;\n};\n";
-    let source = exiting(declarations, "    exit(compared(3) + held(true));\n");
+    let source = exiting(declarations, "    exit(compared(3) + kept(3) + held(true));\n");
     let module = program_module(&database_with(source.as_bytes()), "lower_branch_on_comparison");
     assert_eq!(module_verify(&module), Ok(()));
-    for (name, compares) in [("compared", vec![Opcode::CompareLess]), ("held", vec![Opcode::NotEqual])] {
+    for (name, compares) in [
+        ("compared", vec![Opcode::CompareLess]),
+        ("kept", vec![Opcode::CompareLess, Opcode::Equal]),
+        ("held", vec![Opcode::NotEqual]),
+    ] {
         let function = root_function(&module, name);
-        let is_compare = |opcode: &Opcode| matches!(opcode, Opcode::CompareLess | Opcode::NotEqual);
+        let is_compare = |opcode: &Opcode| matches!(opcode, Opcode::CompareLess | Opcode::Equal | Opcode::NotEqual);
         let opcodes = function.instructions.iter().map(|instruction| instruction.opcode);
         assert_eq!(opcodes.filter(is_compare).collect::<Vec<Opcode>>(), compares, "{name}");
     }
