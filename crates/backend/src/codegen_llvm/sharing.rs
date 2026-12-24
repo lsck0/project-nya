@@ -5,12 +5,12 @@
 //!
 //! 1. `names_collect` lists the definitions other modules may name by their names' hashes.
 //! 2. `symbols_resolve` finds the definition each symbol of each module names.
-//! 3. `part_reach` follows the names in a part's code to the definitions it copies and those it calls elsewhere, those
-//!    that its copies name included.
+//! 3. `part_reach` follows the names in a part's code and in its constants' data to the definitions it copies and
+//!    those it calls elsewhere, those that its copies name included.
 //! 4. `uses_merge` joins what all parts do with each definition, the one step that is serial.
 //! 5. `part_sharing` gives a part its copies and the linkage of each function of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use harness::crash::PanicRecord;
@@ -19,7 +19,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use super::{CodegenError, CodegenOptions, ModulePart, OrderedModule, STD_COPIED_INSTRUCTIONS_MAX, module_parts};
 use crate::ir::opcode::Opcode;
-use crate::ir::{IrFunction, Module, SymbolIndex, SymbolKind, YIELD_SYMBOL};
+use crate::ir::{IrFunction, Module, SymbolIndex, SymbolKind, Symbols, YIELD_SYMBOL};
 
 /// What the symbols of `std`'s functions begin with, R-025.
 const STD_PREFIX: &[u8] = b"std.";
@@ -228,18 +228,21 @@ struct Reach {
     called: BTreeSet<FunctionPlace>,
 }
 
-/// Follows the names in the part's code, and in the code of what it copies.
+/// Follows the names in the part's code and its constants' data, and in those of what it copies.
 fn part_reach(program: &Program, part: &ModulePart) -> Reach {
     let module = part.module_index;
     let own: BTreeSet<u32> = part.functions().iter().copied().collect();
     let mut reach = Reach::default();
+    // A block of data is a symbol of the module that names it.
+    let mut blocks_met: BTreeMap<u32, BTreeSet<SymbolIndex>> = BTreeMap::new();
     let mut waiting: Vec<FunctionPlace> = own.iter().map(|&function| FunctionPlace { module, function }).collect();
     while let Some(naming) = waiting.pop() {
         let Some(function) = program.function(naming) else { continue };
-        let symbols = &program.symbols[naming.module as usize];
-        function_names(function, |named| {
+        let symbols = &program.modules[naming.module as usize].module.symbols;
+        let places = &program.symbols[naming.module as usize];
+        function_names(function, symbols, blocks_met.entry(naming.module).or_default(), |named| {
             let place = match named {
-                Named::Symbol(symbol) => symbols.get(symbol.0 as usize).copied().flatten(),
+                Named::Symbol(symbol) => places.get(symbol.0 as usize).copied().flatten(),
                 Named::Yield => program.yield_function,
             };
             let Some(place) = place else { return };
@@ -263,8 +266,14 @@ enum Named {
     Yield,
 }
 
-/// Calls `found` with what the function's calls, constants and yields name.
-fn function_names(function: &IrFunction, mut found: impl FnMut(Named)) {
+/// Calls `found` with what the function's calls, constants and yields name, and with what the blocks of data its
+/// constants name point to, none of `blocks_met` followed again.
+fn function_names(
+    function: &IrFunction,
+    symbols: &Symbols,
+    blocks_met: &mut BTreeSet<SymbolIndex>,
+    mut found: impl FnMut(Named),
+) {
     for instruction in &function.instructions {
         match instruction.opcode {
             Opcode::Call | Opcode::TailCall => found(Named::Symbol(SymbolIndex(instruction.operands[0]))),
@@ -272,7 +281,7 @@ fn function_names(function: &IrFunction, mut found: impl FnMut(Named)) {
             Opcode::Const => {
                 let Some(constant) = function.constant(instruction.operands[0]) else { continue };
                 for (_, symbol) in constant.relocation_pairs() {
-                    found(Named::Symbol(symbol));
+                    symbols.names_through_data(symbol, blocks_met, |named| found(Named::Symbol(named)));
                 }
             }
             _ => {}

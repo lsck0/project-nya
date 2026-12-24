@@ -508,6 +508,29 @@ impl Symbols {
         Data::read(self.symbol_bytes(symbol))
     }
 
+    /// Calls `found` with the symbol, or with those a block of data names, through every block it points into. `met`
+    /// holds the blocks followed before, which are not followed again.
+    pub fn names_through_data(
+        &self,
+        symbol: SymbolIndex,
+        met: &mut BTreeSet<SymbolIndex>,
+        mut found: impl FnMut(SymbolIndex),
+    ) {
+        if self.data(symbol).is_none() {
+            return found(symbol);
+        }
+        let mut waiting = vec![symbol];
+        while let Some(symbol) = waiting.pop() {
+            match self.data(symbol) {
+                Some(data) if met.insert(symbol) => {
+                    waiting.extend(data.relocations().filter_map(|relocation| relocation.symbol));
+                }
+                Some(_) => {}
+                None => found(symbol),
+            }
+        }
+    }
+
     /// Whether a data symbol's record is one `data_record` writes: its relocations fill zeroed pointers of its bytes in
     /// order, each naming the start of a function, or any distance from this block or an earlier one.
     fn data_is_valid(&self, index: SymbolIndex) -> bool {

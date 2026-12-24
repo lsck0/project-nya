@@ -319,15 +319,19 @@ fn import_signature_record<Signature>(
     signatures.insert(name.into(), ImportSignature { signature, agreed: true });
 }
 
-/// The names of the nya functions a module's constants hold the address of.
+/// The names of the nya functions a module's constants and their data hold the address of.
 fn functions_addressed(module: &Module) -> BTreeSet<&[u8]> {
+    let symbols = &module.symbols;
     let mut names = BTreeSet::new();
+    let mut blocks_met = BTreeSet::new();
     for function in &module.functions {
         let constants = function.instructions.iter().filter(|instruction| instruction.opcode == Opcode::Const);
         for constant in constants.filter_map(|instruction| function.constant(instruction.operands[0])) {
             for (_, symbol) in constant.relocation_pairs() {
-                let symbol = module.symbols.get(symbol).filter(|symbol| symbol.kind == SymbolKind::Function);
-                names.extend(symbol.map(|symbol| module.symbols.symbol_bytes(symbol)));
+                symbols.names_through_data(symbol, &mut blocks_met, |named| {
+                    let named = symbols.get(named).filter(|named| named.kind == SymbolKind::Function);
+                    names.extend(named.map(|named| symbols.symbol_bytes(named)));
+                });
             }
         }
     }

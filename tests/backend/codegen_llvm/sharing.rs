@@ -5,11 +5,13 @@ use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
 use backend::ir::opcode::Opcode;
-use backend::ir::{Class, FunctionBuilder, IrFunction, Module, SymbolKind, Symbols, Type, YIELD_SYMBOL};
+use backend::ir::{
+    Class, DataRelocation, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, YIELD_SYMBOL,
+};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::sim::{Platform, Seed};
 
-use super::{CALLEE_SYMBOL, elf_symbols, holder_module};
+use super::{CALLEE_SYMBOL, elf_symbols, holder_module, options_for};
 use crate::{executable_run, program_build, program_source};
 
 /// Another file's functions: one that traps in reach of the inliner, and one past the size a module copies.
@@ -104,6 +106,15 @@ fn module_of(name: &str, is_entry: bool, function: impl FnOnce(&mut Symbols) -> 
     Arc::new(Module { name: name.to_owned(), symbols, functions, entry: is_entry.then_some(0) })
 }
 
+/// A block of data that holds the address of `target`, eight bytes after `mark`.
+fn data_pointing_to(symbols: &mut Symbols, mark: u8, target: SymbolIndex) -> SymbolIndex {
+    let mut bytes = [0; 16];
+    bytes[0] = mark;
+    let relocation = DataRelocation { offset: 8, addend: 0, symbol: Some(target) };
+    let record = symbols.data_record(8, &bytes, &[relocation]);
+    symbols.add(SymbolKind::Data, &record)
+}
+
 /// A function of a `u32` that adds seven to it `additions` times.
 fn sevens_function(symbols: &mut Symbols, symbol: &[u8], additions: usize) -> IrFunction {
     let u32_type = Type::class(Class::U32);
@@ -126,6 +137,90 @@ fn texts_before_passes(modules: Vec<Arc<Module>>, options: CodegenOptions) -> Ve
 }
 
 const LARGE_SYMBOL: &[u8] = b"steps.large(u32) -> u32";
+const SMALL_SYMBOL: &[u8] = b"small.small(u32) -> u32";
+
+/// A constant's data names a function through a block it points into, R-070, and no instruction names either.
+#[test]
+fn a_function_named_by_a_constants_data_alone_is_in_reach_of_its_module() {
+    let main = module_of("main", true, |symbols| {
+        let mut builder =
+            FunctionBuilder::new(symbols.add(SymbolKind::Function, b"main.main() -> void"), &[], Type::VOID);
+        for name in [LARGE_SYMBOL, SMALL_SYMBOL] {
+            let function = symbols.add(SymbolKind::Function, name);
+            let inner = data_pointing_to(symbols, 1, function);
+            let outer = data_pointing_to(symbols, 2, inner);
+            builder.address(outer);
+        }
+        builder.return_value(None);
+        builder.finish()
+    });
+    let steps = module_of("steps", false, |symbols| sevens_function(symbols, LARGE_SYMBOL, 64));
+    let small = module_of("small", false, |symbols| sevens_function(symbols, SMALL_SYMBOL, 1));
+    let texts = texts_before_passes(vec![main, steps, small], CodegenOptions::release());
+    let large = definition(&texts[1], "steps.large(").expect("its module defines it");
+    assert!(large.starts_with("define i32 "), "main's data names it from outside: {large}");
+    let copy = definition(&texts[0], "small.small(").expect("main copies the small one");
+    assert!(copy.starts_with("define linkonce_odr i32 "), "{copy}");
+}
+
+/// `debug` copies the small functions of `std` alone, and what their data names is another module's.
+#[test]
+fn a_function_named_by_the_data_of_a_copied_function_is_in_reach_of_the_copy() {
+    const TABLE_SYMBOL: &[u8] = b"std.table.table() -> *u8";
+    const NAMED_SYMBOL: &[u8] = b"std.named.named(u32) -> u32";
+    let main = module_of("main", true, |symbols| {
+        let function = symbols.add(SymbolKind::Function, b"main.main() -> void");
+        let table = symbols.add(SymbolKind::Function, TABLE_SYMBOL);
+        let mut builder = FunctionBuilder::new(function, &[], Type::VOID);
+        builder.call(table, Type::class(Class::Pointer), &[]);
+        builder.return_value(None);
+        builder.finish()
+    });
+    let table = module_of("table", false, |symbols| {
+        let function = symbols.add(SymbolKind::Function, TABLE_SYMBOL);
+        let [large, named] = [LARGE_SYMBOL, NAMED_SYMBOL].map(|name| symbols.add(SymbolKind::Function, name));
+        let inner = data_pointing_to(symbols, 1, named);
+        let outer = data_pointing_to(symbols, 2, inner);
+        let to_large = data_pointing_to(symbols, 3, large);
+        let mut builder = FunctionBuilder::new(function, &[], Type::class(Class::Pointer));
+        builder.address(to_large);
+        let address = builder.address(outer);
+        builder.return_value(Some(address));
+        builder.finish()
+    });
+    let steps = module_of("steps", false, |symbols| sevens_function(symbols, LARGE_SYMBOL, 64));
+    let named = module_of("named", false, |symbols| sevens_function(symbols, NAMED_SYMBOL, 1));
+    let modules = vec![main, table, steps, named];
+    for options in [CodegenOptions::host(), CodegenOptions::release()] {
+        let texts = texts_before_passes(modules.clone(), options);
+        let copy = definition(&texts[0], "std.named.named(").expect("main copies what its copy's data names");
+        assert!(copy.starts_with("define linkonce_odr i32 "), "{copy}");
+        let large = definition(&texts[2], "steps.large(").expect("its module defines it");
+        assert!(large.starts_with("define i32 "), "two modules name it from outside: {large}");
+    }
+}
+
+/// An address says nothing of a function's type, and the module writes it before the call that does.
+#[test]
+fn a_function_named_by_data_is_declared_as_its_calls_call_it() {
+    let main = module_of("main", true, |symbols| {
+        let function = symbols.add(SymbolKind::Function, b"main.main() -> void");
+        let large = symbols.add(SymbolKind::Function, LARGE_SYMBOL);
+        let data = data_pointing_to(symbols, 1, large);
+        let u32_type = Type::class(Class::U32);
+        let mut builder = FunctionBuilder::new(function, &[], Type::VOID);
+        builder.address(data);
+        let seven = builder.integer(Class::U32, 7);
+        builder.call(large, u32_type, &[seven]);
+        builder.return_value(None);
+        builder.finish()
+    });
+    let steps = module_of("steps", false, |symbols| sevens_function(symbols, LARGE_SYMBOL, 64));
+    for options in [CodegenOptions::release(), options_for("wasm64-unknown-unknown")] {
+        let texts = texts_before_passes(vec![main.clone(), steps.clone()], options);
+        assert!(texts[0].contains("declare i32 @\"steps.large(u32) -> u32\"(ptr, i32)"), "{}", texts[0]);
+    }
+}
 
 /// The blocks of data of two modules have the same index in each one's symbols.
 #[test]
