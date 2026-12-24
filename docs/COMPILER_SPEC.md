@@ -19,6 +19,30 @@ tree of boxed nodes, `src/database.rs` with two salsa queries, `file_parse` and 
 throughout: the compiler is built the way a nya program is. It is fast, simulated with seeds and faults, traced,
 benchmarked against budgets and fuzzed from its first query on, and its data is laid out as arrays, not graphs.
 
+## Which parts stand
+
+This document describes the whole compiler, in the present tense, the parts not written yet among them. The table says
+which stand on 2026-12-24. A part that is not in it stands for the forms of the phases worked on so far, and a row
+leaves the table in the change that lands its part. PROJECT_SPEC, Phases, says what each phase closes, and a form of a
+later phase is a reported error, Failure modes.
+
+| part | stands today | what is missing, and its phase |
+| :--- | :----------- | :----------------------------- |
+| simulation driver | `cli::run` over the simulated platform, in the tests | the `nya-sim` binary and the `simulation` feature, P0, before its gate run; until then `cargo xtask ci full` skips that step, and a failure replays through `NYA_SEED` or `-compiler_seed` |
+| injected faults | slow, failing and short reads, missing files, failed output writes, and a panic at a named probe | each other row of the fault table, with its mechanism |
+| schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
+| live invariants | the properties the seeded suites check | the `invariant!` macro |
+| parallel stages | parsing and code generation run in jobs | checking, hashing, lowering and constants, still on one thread, though R-015 asks for body checks in parallel from P2 |
+| `nya doc` | the command's row | `crates/documentation`, P2 |
+| caches on disk | none, objects written under `out/cache/` for the link alone | the machine code cache of R-017, mapped by `memmap2`, P4 |
+| ORC and hot reload | none, `nya run` building ahead of time | ORC under `nya run`, tier-up, the watcher, the agent `std/hot` and `nya watch`, P4 |
+| macros, reflection, the message loop | templates, and constants through the interpreter | macros that run code and their host process, `meta` handles, `build.nl`, `BuildOptions`, `call_graph`, `tagged`, git imports, P5 |
+| linking and targets | the system `cc` links for the host | lld inside `nya`, the other targets' links and runners, P8 |
+| `release` | LLVM `-O2` with one module per file | codegen units and ThinLTO, P10 |
+| shaders | the SPIR-V backend over nya IR, called by tests and the fuzz target | shader entries in `nya build`, `gpu.spirv`, `-compiler_dump spirv`, P10 |
+| debugging | none beyond the trap's own line | debug info, the stack trace, crash reports, the debug adapter, record and replay, P10 |
+| crates and commands of Dependencies | those in `Cargo.toml` | `notify`, `notify-debouncer-full` and `memmap2`, P4; `gix`, `rustls` and `rustls-platform-verifier`, P5; `object` and `aws-lc-rs`, P8; `bytemuck`, `arbitrary` and `cargo xtask coverage`, with their first use |
+
 ## Decisions at a glance
 
 | decision                | choice                                                                                | status          |
