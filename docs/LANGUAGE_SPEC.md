@@ -6179,8 +6179,8 @@ it. The port writes each engine module anew in nya in this repository, by a tabl
 a C form without a row is a missing language feature. The table grows as the port meets forms it does not hold yet, and
 a row added is a language decision. The C nyangine stays in its own repository, built by its own `./build`: a reference
 to read and an oracle to run, whose tests and headless gnyame give the per-seed outputs the port must equal. No C of the
-engine is imported, linked or built here. The port does not wait for the compiler to finish: from P1b on, the gates of
-P1b, P3, P6 and P9 each port one real nyangine file by this table and match its C twin, so a form the table lacks shows
+engine is imported, linked or built here. The port does not wait for the compiler to finish: from P3 on, the gates of
+P3, P5, P6 and P9 each port one real nyangine file by this table and match its C twin, so a form the table lacks shows
 up in the phase that needs it, not at P11.
 
 | nyangine C                                       | nya                                                             |
@@ -6204,6 +6204,8 @@ up in the phase that needs it, not at P11.
 | `#if NYA_WITH_<NAME>` components                 | nothing: always compiled, the unreached dropped, R-197          |
 | the crash funnel                                 | `@crash_handler`, R-121                                         |
 | a function over the entity struct                | an attached function, one value or batch, R-185, R-186          |
+| a prefixed function family, `nya_rng_`           | functions attached to the type, R-185                           |
+| `(u8 buffer[], u64 size)`, a buffer and its size | one `Slice(*mut u8)`, R-047, R-190                              |
 | overloaded C functions                           | overloads of one name, R-186, R-205                             |
 | a designated initializer call                    | a function taking an options struct with defaults, R-117, R-205 |
 | a C function with a defaulted trailing argument  | a trailing default, R-063                                       |
@@ -6251,7 +6253,7 @@ const effect_apply := fn(name: String, entity: *mut Entity) {
       so ports run in parallel, each file against its C twin. `std`'s generator is ChaCha8Rand and its maps iterate in
       insertion order, R-226, while the C nyangine has its own generator and map order, so an oracle run draws from
       `random.Nyangine`, a nyangine-compatible generator `std/random` keeps for this alone, set with `with
-      context.random`, and compares maps as sets of entries. The gates of P1b, P3, P6 and P9 each port one real nyangine
+      context.random`, and compares maps as sets of entries. The gates of P3, P5, P6 and P9 each port one real nyangine
       file as a probe and compare it with its C twin for 100 seeds, Plan.
 - [ ] **R-196** The port has no preprocessor and no build script beside `build.nl`. The ported engine builds through its
       metaprogram `build.nl`, run by `nya build`, R-008; nyangine's `./build` and `nyangine-build` stay with the C
