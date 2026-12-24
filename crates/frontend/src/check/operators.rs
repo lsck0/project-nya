@@ -2,42 +2,40 @@
 //! attached functions, R-185. Those of an outlined file of `std/` are in no index: a use looks its own up by name, so
 //! none is read before a program names it.
 
-use std::hash::{Hash as _, Hasher as _};
+use std::sync::Arc;
 
 use super::generics::attached_name;
-use super::names::{member_table, type_members};
+use super::names::{Found, Scope, member_table, path_walk, type_members};
 use super::scopes::import_scope;
+use super::signatures::operator_written;
 use super::{
-    Db, OperatorSignature, Owner, SignatureKind, Type, View, declaration_name, name_lost, prelude, program_files,
+    Db, OperatorSignature, Owner, Signature, SignatureKind, Type, View, declaration_kind, declaration_name, name_lost,
+    prelude, program_files,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, Expands, NameEntry, Program, ScopeTarget, SourceFile, name_text,
+    self as queries, Declaration, DeclarationKind, Expands, NameEntry, Program, ScopeTarget, SourceFile,
 };
 use crate::outline::name_key;
+use crate::syntax::NodeKind;
 
-/// An operator declaration of a file, `T.(_ + _)` or `T.(_)`, for the checker's overload choice: its symbol and
-/// parameter types as ranges of `Operators::text` and `Operators::types`.
+/// An operator or conversion that a file declares, `T.(_ + _)` or `T.(_)`, by what its name says: its symbol, a range
+/// of `Operators::text`, and its owner, `None` where the name alone does not tell it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct OperatorEntry {
     pub declaration: Declaration,
-    pub owner: Type,
-    pub result: Type,
+    owner: Option<Owner>,
     symbol: [u32; 2],
-    parameters: [u32; 2],
 }
-const _: () = assert!(size_of::<OperatorEntry>() == 28);
+const _: () = assert!(size_of::<OperatorEntry>() == 20);
 
-/// Every operator declaration of one file, in source order, and an index by key, a binary operator's symbol and operand
-/// types, a conversion's target and source, so the checker finds an operator use's candidates by binary search.
+/// Every operator and conversion of one file, from names alone, sorted by symbol, those of one symbol in source order.
+/// A use reads the signatures of the operators it may mean and of no other, since another one may need the constant
+/// that the use stands in, R-198.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Operators {
     pub entries: Vec<OperatorEntry>,
     /// The symbols, one after another.
     text: String,
-    /// The parameter types, one list after another.
-    types: Vec<Type>,
-    /// Each entry's key hash and index, sorted, so the entries of one key come in source order.
-    keys: Vec<(u64, u32)>,
 }
 
 /// The operators of a key: the first found with what it gives, how many there are, and whether one of an outlined file
@@ -77,13 +75,50 @@ pub(super) fn operators_find(db: Db<'_>, symbol: &str, left: Type, right: Type) 
         if queries::is_outlined(db, file) {
             continue;
         }
-        let matches = queries::file_operators(db, file).find(symbol, left, right);
-        found.count += matches.count;
-        found.first = found.first.or(matches.first);
+        operators_add(db, file, symbol, left, right, &mut found);
     }
     outlined_operators_add(db, &files, symbol, left, right, &mut found);
     let lost = found.count == 0 && files.iter().any(|&file| name_lost(db, file, "_"));
     (found, lost)
+}
+
+/// The operators of the key that a file read whole declares. A duplicate counts with the first, since its own error is
+/// the only one, R-186.
+fn operators_add(db: Db<'_>, file: SourceFile, symbol: &str, left: Type, right: Type, found: &mut OperatorMatches) {
+    // A conversion is its target's.
+    let owners = match symbol {
+        "" => vec![owner_of_operand(db, left)],
+        _ => vec![owner_of_operand(db, left), owner_of_operand(db, right)],
+    };
+    let mut matching: Vec<Arc<Signature>> = Vec::new();
+    for declaration in queries::file_operators(db, file).named(symbol, &owners) {
+        let signature = queries::declaration_signature(db, declaration);
+        found.mistaken |= signature.is_cyclic;
+        let SignatureKind::Operator(operator) = &signature.kind else { continue };
+        let is_duplicate = matching.iter().any(|earlier| is_alike(earlier, operator));
+        if operand_types(operator.owner, &operator.function.parameters) != (left, right) || is_duplicate {
+            continue;
+        }
+        found.add(declaration, operator.function.result);
+        matching.push(signature);
+    }
+}
+
+/// The owner of what is attached to an operand's type, or to what it points to.
+fn owner_of_operand(db: Db<'_>, mut operand: Type) -> Option<Owner> {
+    while let Some((pointee, _)) = operand.pointee(db) {
+        operand = pointee;
+    }
+    Owner::of(db, operand)
+}
+
+/// Whether `signature` is an operator of the owner, the parameters and the result of `operator`, so that no use tells
+/// two of one symbol apart, R-186.
+pub(super) fn is_alike(signature: &Signature, operator: &OperatorSignature) -> bool {
+    let SignatureKind::Operator(other) = &signature.kind else { return false };
+    other.owner == operator.owner
+        && other.function.parameters == operator.function.parameters
+        && other.function.result == operator.function.result
 }
 
 /// The operators of the key that an outlined one of `files` attaches to a type of either operand.
@@ -116,13 +151,6 @@ fn outlined_operators_add(
     }
 }
 
-/// The hash of an operator's key; a conversion's symbol is empty, its operands its target and source.
-fn operator_key(symbol: &str, first: Type, second: Type) -> u64 {
-    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
-    (symbol, first, second).hash(&mut hasher);
-    hasher.finish()
-}
-
 /// The types an operator is found by: `(left, right)` for a binary operator, `(target, source)` for a conversion, and
 /// for a prefix one its owner and its operand, which are one type.
 fn operand_types(owner: Type, parameters: &[Type]) -> (Type, Type) {
@@ -134,53 +162,31 @@ fn operand_types(owner: Type, parameters: &[Type]) -> (Type, Type) {
 }
 
 impl Operators {
-    pub fn symbol(&self, entry: &OperatorEntry) -> &str {
+    fn symbol(&self, entry: &OperatorEntry) -> &str {
         &self.text[entry.symbol[0] as usize..entry.symbol[1] as usize]
     }
 
-    pub fn parameters(&self, entry: &OperatorEntry) -> &[Type] {
-        &self.types[entry.parameters[0] as usize..entry.parameters[1] as usize]
+    /// The operators of `symbol` that one of `owners` may own, in source order.
+    pub(super) fn named(&self, symbol: &str, owners: &[Option<Owner>]) -> Vec<Declaration> {
+        let start = self.entries.partition_point(|entry| self.symbol(entry) < symbol);
+        let of_symbol = self.entries[start..].iter().take_while(|entry| self.symbol(entry) == symbol);
+        let owned = of_symbol.filter(|entry| entry.owner.is_none() || owners.contains(&entry.owner));
+        owned.map(|entry| entry.declaration).collect()
     }
+}
 
-    fn key(&self, entry: &OperatorEntry) -> (Type, Type) {
-        operand_types(entry.owner, self.parameters(entry))
+/// The type that an owner's spelling names where `declaration` stands, from names alone; `None` where it takes a
+/// signature to tell.
+fn owner_named(db: Db<'_>, declaration: Declaration, spelled: &str) -> Option<Owner> {
+    if spelled.is_empty() {
+        return Some(Owner::Free);
     }
-
-    /// The operators of `symbol` over the types `operand_types` gives, in source order.
-    fn of_key(&self, symbol: &str, operands: (Type, Type)) -> impl Iterator<Item = &OperatorEntry> {
-        let key = operator_key(symbol, operands.0, operands.1);
-        let start = self.keys.partition_point(|&(hash, _)| hash < key);
-        let run = self.keys[start..].iter().take_while(move |&&(hash, _)| hash == key);
-        run.map(|&(_, index)| &self.entries[index as usize])
-            .filter(move |entry| self.symbol(entry) == symbol && self.key(entry) == operands)
-    }
-
-    /// The operators and conversions of the file no use tells from one declared there with the symbol, the owner and
-    /// the types given, itself among them, R-186, in source order.
-    pub fn alike(
-        &self,
-        symbol: &str,
-        owner: Type,
-        parameters: &[Type],
-        result: Type,
-    ) -> impl Iterator<Item = &OperatorEntry> {
-        self.of_key(symbol, operand_types(owner, parameters))
-            .filter(move |entry| (entry.owner, entry.result, self.parameters(entry)) == (owner, result, parameters))
-    }
-
-    /// The operators `symbol` over `left` and `right`, with an empty symbol the conversions into `left` from `right`,
-    /// or with a prefix one, `-_`, those over the operand given as both; a duplicate counts with the first, since its
-    /// own error is the only one, R-186.
-    pub fn find(&self, symbol: &str, left: Type, right: Type) -> OperatorMatches {
-        let mut matches = OperatorMatches::default();
-        for entry in self.of_key(symbol, (left, right)) {
-            let mut alike = self.alike(symbol, entry.owner, self.parameters(entry), entry.result);
-            if alike.next().is_some_and(|first| first.declaration != entry.declaration) {
-                continue;
-            }
-            matches.add(entry.declaration, entry.result);
+    match path_walk(db, Scope::of(db, declaration), &[spelled]).found {
+        Found::Scalar(scalar) => Some(Owner::Scalar(scalar)),
+        found => {
+            let owner = found.declaration()?;
+            (declaration_kind(db, owner) == Some(DeclarationKind::Type)).then_some(Owner::Declared(owner))
         }
-        matches
     }
 }
 
@@ -288,6 +294,10 @@ pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], owner: Owner, name: 
         Owner::Declared(declared) => declaration_name(db, declared).to_owned(),
     };
     let is_owners = |spelled: &str, attached: Attached| {
+        // The signature of another type's function may need the constant that asks, R-198.
+        if spelled != written && owner_named(db, attached.declaration, spelled).is_some_and(|named| named != owner) {
+            return false;
+        }
         let signature = queries::declaration_signature(db, attached.declaration);
         match &signature.kind {
             SignatureKind::Attached(found) => found.owner == owner,
@@ -419,39 +429,34 @@ pub(crate) fn attachments_build(db: Db<'_>, file: SourceFile) -> Attachments {
     attachments
 }
 
-/// Every operator declaration of a file, in source order.
+/// `file_operators`' body.
 pub(crate) fn operators_build(db: Db<'_>, file: SourceFile) -> Operators {
-    let mut operators = Operators::default();
+    let mut found: Vec<(String, Option<Owner>, Declaration)> = Vec::new();
     let names = queries::scope_declarations(db, file);
     // A function without a name is an operator, whose name is its pattern.
     let unnamed = |entry: &&NameEntry| entry.kind == DeclarationKind::Function && entry.name[0] == entry.name[1];
     for entry in names.entries.iter().filter(unnamed) {
-        let signature = queries::declaration_signature(db, entry.declaration);
-        let SignatureKind::Operator(operator) = &signature.kind else { continue };
-        let symbol = name_text(db, operator.operator);
-        let symbol_start = operators.text.len() as u32;
-        operators.text.push_str(symbol);
-        let parameters_start = operators.types.len() as u32;
-        operators.types.extend_from_slice(&operator.function.parameters);
-        operators.entries.push(OperatorEntry {
-            declaration: entry.declaration,
-            owner: operator.owner,
-            result: operator.function.result,
-            symbol: [symbol_start, operators.text.len() as u32],
-            parameters: [parameters_start, operators.types.len() as u32],
-        });
+        let Some(syntax) = queries::signature_syntax(db, entry.declaration) else { continue };
+        let view = View::new(&syntax);
+        let Some(name) = view.declaration().and_then(|node| view.slot(node, 0)) else { continue };
+        let symbol = match view.kind(name) {
+            NodeKind::Convert => Some(""),
+            NodeKind::MemberOperator => operator_written(&view, name),
+            _ => None,
+        };
+        let Some(symbol) = symbol else { continue };
+        let spelled = view.slot(name, 0).filter(|&owner| view.kind(owner) == NodeKind::Identifier);
+        let owner = spelled.and_then(|owner| owner_named(db, entry.declaration, view.token_text(owner)));
+        found.push((symbol.to_owned(), owner, entry.declaration));
     }
-    let mut keys: Vec<(u64, u32)> = operators
-        .entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let (first, second) = operators.key(entry);
-            (operator_key(operators.symbol(entry), first, second), index as u32)
-        })
-        .collect();
-    keys.sort_unstable();
-    operators.keys = keys;
+    found.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut operators = Operators::default();
+    for (symbol, owner, declaration) in found {
+        let start = operators.text.len() as u32;
+        operators.text.push_str(&symbol);
+        let symbol = [start, operators.text.len() as u32];
+        operators.entries.push(OperatorEntry { declaration, owner, symbol });
+    }
     operators
 }
 
@@ -483,8 +488,12 @@ mod tests {
         assert!(!queries::is_outlined(&loaded.database, core), "the command names the file, so it is read whole");
         let operators = queries::file_operators(&loaded.database, core);
         assert!(operators.entries.len() > 100, "std/core read whole holds its operators: {}", operators.entries.len());
-        for entry in operators.entries.iter().filter(|entry| operators.parameters(entry).len() == 2) {
-            assert!(operators.parameters(entry).contains(&entry.owner), "{}: {entry:?}", operators.symbol(entry));
+        for entry in &operators.entries {
+            let signature = queries::declaration_signature(&loaded.database, entry.declaration);
+            let SignatureKind::Operator(operator) = &signature.kind else { continue };
+            if let parameters @ [_, _] = operator.function.parameters.as_slice() {
+                assert!(parameters.contains(&operator.owner), "{}: {entry:?}", operators.symbol(entry));
+            }
         }
     }
 }

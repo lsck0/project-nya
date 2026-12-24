@@ -1435,7 +1435,7 @@ impl SignatureReader<'_> {
 
 /// The operator between the blanks of `Owner.(_ + _)`, or a prefix one with its blank, the `-_` of `Owner.(-_)`; `None`
 /// for any other form.
-fn operator_written<'syntax>(view: &View<'syntax>, name: NodeIndex) -> Option<&'syntax str> {
+pub(super) fn operator_written<'syntax>(view: &View<'syntax>, name: NodeIndex) -> Option<&'syntax str> {
     let form = view.slot(name, 1).map_or("", |node| view.text(node));
     let words: Vec<&str> = form.trim().trim_start_matches('(').trim_end_matches(')').split_whitespace().collect();
     match words.as_slice() {

@@ -76,8 +76,9 @@ pub(crate) use operators::{attachments_build, operators_build, outlined_attached
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
     Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build, import_scope,
-    import_scope_find, imported_files, is_name_of_every_file, name_diagnostics, needs_past_build, needs_too_long_build,
-    outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
+    import_scope_find, imported_files, instance_cycle_diagnostic, is_name_of_every_file, name_diagnostics,
+    needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics,
+    scope_paths_build,
 };
 pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
@@ -826,6 +827,8 @@ pub struct CheckedBody {
     /// The phase of the first value the body cannot check yet, each such value an `Expression::Error`, so the body
     /// never lowers: the driver refuses a program without an error with it, `Database::phase_awaited`.
     pub waits_for: Option<&'static str>,
+    /// Whether the check of the body or of its signature met itself, `scopes::instance_cycle_diagnostic`.
+    pub is_cyclic: bool,
 }
 
 impl CheckedBody {
@@ -1051,8 +1054,13 @@ pub(crate) fn declaration_read(db: Db<'_>, declaration: Declaration, seen: Seen<
 /// and none for a function, whose body is checked where the program reaches it. No `body_check`, which counts those.
 pub(crate) fn constant_or_type_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
     let signature = queries::declaration_signature(db, declaration);
-    let checked = constant_or_type_check(db, Instance::of(db, declaration), &signature);
-    checked.map_or_else(Vec::new, |checked| checked.diagnostics)
+    let instance = Instance::of(db, declaration);
+    let Some(checked) = constant_or_type_check(db, instance, &signature) else { return Vec::new() };
+    let mut diagnostics = checked.diagnostics;
+    if checked.is_cyclic {
+        diagnostics.extend(instance_cycle_diagnostic(db, instance));
+    }
+    diagnostics
 }
 
 /// The check of a declared type, of a constant or an alias that needs too much, itself among it, R-198, or of any
@@ -1067,14 +1075,12 @@ fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature)
     }
     let is_computed = signature.function().is_none()
         && matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
-    let diagnostics = if is_computed && queries::needs_too_long(db, declaration) {
-        scopes::needs_diagnostics(db, declaration)
-    } else if signature.is_cyclic {
-        scopes::signature_cycle_diagnostic(db, declaration).into_iter().collect()
-    } else {
-        return None;
-    };
-    Some(if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) })
+    if is_computed && queries::needs_too_long(db, declaration) {
+        let diagnostics = scopes::needs_diagnostics(db, declaration);
+        return Some(if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) });
+    }
+    // Who asks for the check of a body has the cycle reported, `Database::body_diagnostics`.
+    signature.is_cyclic.then(|| CheckedBody { is_cyclic: true, ..CheckedBody::refused(Vec::new()) })
 }
 
 fn body_read<'read>(db: Db<'read>, instance: Instance, signature: &Signature, seen: Seen<'read>) -> CheckedBody {

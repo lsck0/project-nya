@@ -454,19 +454,21 @@ per line, a 2.2 GB peak to about 1.7 GB.
 
 Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query: a
 body's operators and conversions are looked up in `file_operators(file)` of `std/core` and of the scopes declaring its
-operands' types, and what is attached to a type in `file_attachments(file)` of the same scopes and, by name, in
-`outlined_attached` of `std/`, never in an index of the program. A body's chains fold by `precedence_table(program)`,
-which reads every file, so a program that stays open for edits holds what each file declares of precedence as one input
-of high durability: `precedence_hold` writes it between the load and the first check, and `apply_edit` writes it again
-only when an edited file's `file_precedence` differs from the held one. A load of a held program takes the files that
-left out of it and reads those it adds in its jobs, and the `precedence_hold` after it adds them. A body edit then
-visits the table's memo and no file's, and a memo of `std` that folds a chain verifies in O(1) after a project edit.
-Without the hold, as in a command that checks once, the table asks each file's query and holds the same. The scheduler
-asks the edited files' declaration queries and, through its reverse index of `callees` and resolutions, the dependants
-of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off the edit
-path. The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads from it
-beside the query spans. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26
-ms, a whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
+operands' types, from names alone, so that a use reads the signatures of its own symbol's and owners' operators and
+needs no constant that another one names, and what is attached to a type in `file_attachments(file)` of the same scopes
+and, by name, in `outlined_attached` of `std/`, never in an index of the program. A body's chains fold by
+`precedence_table(program)`, which reads every file, so a program that stays open for edits holds what each file
+declares of precedence as one input of high durability: `precedence_hold` writes it between the load and the first
+check, and `apply_edit` writes it again only when an edited file's `file_precedence` differs from the held one. A load
+of a held program takes the files that left out of it and reads those it adds in its jobs, and the `precedence_hold`
+after it adds them. A body edit then visits the table's memo and no file's, and a memo of `std` that folds a chain
+verifies in O(1) after a project edit. Without the hold, as in a command that checks once, the table asks each file's
+query and holds the same. The scheduler asks the edited files' declaration queries and, through its reverse index of
+`callees` and resolutions, the dependants of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach
+every declaration and run off the edit path. The trace counter `schedule.asked` counts the declarations the scheduler
+asks, so a revision's work reads from it beside the query spans. Measured 2026-12-22 at 100k declarations: a body edit's
+own queries revalidate in 0.21 to 0.26 ms, a whole-program root in 243 to 287 ms (design repo:
+`notes/2026-12-22-spikes/salsa.md`).
 
 A program pays for what it uses of `std/`, not for what `std/` holds. `file_outline` reads a file of `std/` in one pass
 over its bytes, a bit per byte and class in blocks of 64, into 40 bytes per declaration: its name, kind and place. A
@@ -508,17 +510,17 @@ Inferred error unions, `Result(T, _)`, R-253, are a finite lattice. `error_sets(
 components of the call graph, Tarjan over per-instance `callees`, and one `component_error_set(component)` query
 iterates each component to its fixed point; salsa's `cycle_fn` is not used, since its fixed point is quadratic in a
 component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms for the same chain without its back
-edge. Every query that may cycle as an error, `constant_value`, `declaration_signature`, `type_layout` and `expansion`
-among them, declares `cycle_result`, salsa's immediate fallback, which becomes the diagnostic of R-198; a cycle salsa
-does not handle would panic. Name and type resolution read a declaration's kind, type, function, constant or import,
-from its file's summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it.
-Every query user text reaches is acyclic by construction or declares `cycle_result`, and the `check` fuzz target gates
-it: measured 2026-12-22, it found that panic in 30 s where the kind came from the signature (design repo:
-`experiments/mini-a/`). The fallback reads `salsa::Backtrace::capture()` for the steps and maps each id to its stable
-key; the cycles of constants through their values have their steps from the suspended evaluations instead,
-`constants_failed`, which asks for no constant that needs itself. Which query meets a cycle first depends on thread
-timing, so the diagnostic is rotated to start at the step with the smallest stable key and reported once per cycle, from
-whichever query found it, R-198.
+edge. Every query that may cycle as an error, `constant_value`, `declaration_signature`, `body_check`,
+`function_bytecode`, `declaration_lowers`, `type_layout` and `expansion` among them, declares `cycle_result`, salsa's
+immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does not handle would panic. Name and type
+resolution read a declaration's kind, type, function, constant or import, from its file's summary, never from its
+signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is acyclic
+by construction or declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found that
+panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The fallback reads
+`salsa::Backtrace::capture()` for the steps and maps each id to its stable key; the cycles of constants through their
+values have their steps from the suspended evaluations instead, `constants_failed`, which asks for no constant that
+needs itself. Which query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at the
+step with the smallest stable key and reported once per cycle, from whichever query found it, R-198.
 
 The machine code cache, R-017, keys on the hash of the function's nya IR, which already contains the bodies it inlines,
 plus target and compiler version. A fresh process reads `out/cache/` and skips every unchanged function. Constant

@@ -20,8 +20,8 @@ use super::{
     program_files, scope_path,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, NameEntry,
-    Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault, declaration_file_id, declaration_index,
+    self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, Instance,
+    NameEntry, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault, declaration_file_id, declaration_index,
     declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
@@ -477,20 +477,25 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     uses
 }
 
-/// Every declaration of the program that a declaration names in its signature or a constant's value, each once: all its
-/// signature may read, and some it does not, as a type behind a pointer.
+/// Every declaration of the program that a declaration names in its signature, a constant's value or a function's body,
+/// each once: all that its check may read, and some it does not, as a type behind a pointer.
 fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
-    let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
+    let syntax = queries::declaration_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
     let Some(syntax) = syntax else { return Vec::new() };
     let view = View::new(&syntax);
     let Some(node) = view.declaration() else { return Vec::new() };
     let scope = Scope::of(db, declaration);
+    // A function that calls itself needs nothing of itself to be checked.
+    let is_function = declaration_kind(db, declaration) == Some(DeclarationKind::Function);
     let mut named: Vec<Use> = Vec::new();
     let mut open: Vec<NodeIndex> = [view.slot(node, 2), view.slot(node, 1)].into_iter().flatten().collect();
     while let Some(node) = open.pop() {
         for (found, span) in declarations_found(db, &view, scope, node) {
             // No declaration of `std` needs one of the program.
-            if !queries::is_outlined(db, found.file(db)) && named.iter().all(|&(known, _)| known != found) {
+            if queries::is_outlined(db, found.file(db)) || is_function && found == declaration {
+                continue;
+            }
+            if named.iter().all(|&(known, _)| known != found) {
                 named.push((found, Span { file: declaration_file_id(declaration), ..span }));
             }
         }
@@ -732,38 +737,56 @@ type Step = (Declaration, u32);
 /// The cycles by the declaration each starts at, its index the key.
 pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 
-/// The error of a cycle that the reading of a signature met and `needs_too_long` did not foresee, since it leads
-/// through a type: a count of a constant's type, a field's type, a function's result. The declaration with the smallest
-/// stable key of those on it reports it, by the shortest way of names back to itself, whatever query met it first.
-/// Where the names do not lead back, as through an operator, it reports itself unless they lead to another that does.
-pub(super) fn signature_cycle_diagnostic(db: Db<'_>, declaration: Declaration) -> Option<Diagnostic> {
-    let graph = NeedsGraph::build(db, vec![declaration], Needs::Named);
-    let members: Vec<u32> = (0..graph.declarations.len() as u32).collect();
-    let is_met = |member: &u32| {
-        let member = graph.declarations[*member as usize];
-        queries::declaration_signature(db, member).is_cyclic && !queries::needs_too_long(db, member)
-    };
-    let knots = graph.knots(&members);
-    let Some(knot) = knots.into_iter().find(|knot| knot.contains(&0)) else {
-        if members.iter().skip(1).any(is_met) {
-            return None;
-        }
-        let name = declaration_name(db, declaration);
-        let span = declaration_name_span(db, declaration)?;
-        let message = format!("`{name}` needs itself to be computed");
-        let error = Diagnostic::error(Code::NeedsItself, message);
-        return Some(error.with_primary(Span { file: FileId(0), ..span }, "its type needs its own value"));
-    };
-    let met: Vec<u32> = knot.iter().copied().filter(is_met).collect();
-    let first = met.iter().copied().min_by_key(|&member| stable_key(db, graph.declarations[member as usize]));
-    if first != Some(0) {
+/// The error of a cycle that the reading of a signature or a body met and `needs_too_long` did not foresee, since it
+/// leads through a type: a count of a constant's type, a field's type, a function's result, an array in the function
+/// that computes its count. `None` for an instance on no such cycle and for one that leaves the report to another, so
+/// that a cycle is reported once, whatever query met it first:
+///
+/// 1. Where the names lead back through declarations that met a cycle, the one of them with the smallest stable key
+///    reports it, by the shortest way.
+/// 2. Any other leaves it to those its names lead to. Where they lead only back to it, through names that met no cycle,
+///    the one with the smallest key reports it.
+/// 3. Where no name leads back, as through an operator, it says that it needs itself.
+pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Option<Diagnostic> {
+    // One that waits for a later phase met no cycle.
+    let is_met = |instance: Instance| queries::body_check_or_phase(db, instance).is_ok_and(|body| body.is_cyclic);
+    if !is_met(instance) {
         return None;
     }
-    // A name that is not needed may lead back too, so a way through declarations that met the cycle comes first.
-    let way_through = |members: &[u32]| graph.ways_back(0, members).into_iter().min_by_key(Vec::len);
-    let way = way_through(&met).or_else(|| way_through(&knot))?;
-    let steps: Vec<Step> = way.into_iter().map(|(index, place)| (graph.declarations[index as usize], place)).collect();
-    Some(cycle_diagnostic(db, &steps, Needs::Named))
+    let declaration = instance.declaration(db);
+    let graph = NeedsGraph::build(db, vec![declaration], Needs::Named);
+    let named: Vec<u32> = (0..graph.declarations.len() as u32).collect();
+    let is_member_met = |member: &u32| *member == 0 || is_met(Instance::of(db, graph.declarations[*member as usize]));
+    let met: Vec<u32> = named.iter().copied().filter(is_member_met).collect();
+    // No other declaration knows of an instance with arguments.
+    if !instance.arguments(db).is_empty() && met.len() > 1 {
+        return None;
+    }
+    let is_smallest = |members: &[u32]| {
+        let key = |&member: &u32| stable_key(db, graph.declarations[member as usize]);
+        members.iter().copied().min_by_key(key) == Some(0)
+    };
+    let cycle_through = |members: &[u32]| {
+        let way = graph.ways_back(0, members).into_iter().min_by_key(Vec::len)?;
+        let step = |(member, place): (u32, u32)| (graph.declarations[member as usize], place);
+        let steps: Vec<Step> = way.into_iter().map(step).collect();
+        Some(cycle_diagnostic(db, &steps, Needs::Named))
+    };
+    let knots = graph.knots(&met);
+    if let Some(knot) = knots.iter().find(|knot| knot.contains(&0)) {
+        return is_smallest(knot).then(|| cycle_through(knot)).flatten();
+    }
+    let around = graph.knots(&named).into_iter().find(|knot| knot.contains(&0)).unwrap_or_else(|| vec![0]);
+    if !knots.is_empty() || met.iter().any(|member| !around.contains(member)) || !is_smallest(&met) {
+        return None;
+    }
+    if let Some(cycle) = cycle_through(&around) {
+        return Some(cycle);
+    }
+    let name = declaration_name(db, declaration);
+    let span = declaration_name_span(db, declaration)?;
+    let error = Diagnostic::error(Code::NeedsItself, format!("`{name}` needs itself to be computed"));
+    Some(error.with_primary(Span { file: FileId(0), ..span }, "its type or its body needs its own value"))
 }
 
 /// What orders declarations the same way whatever query asks.

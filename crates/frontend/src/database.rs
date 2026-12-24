@@ -828,7 +828,7 @@ pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Decla
 }
 
 #[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
-fn declaration_signature_or_phase(
+pub(crate) fn declaration_signature_or_phase(
     db: &dyn salsa::Database,
     declaration: Declaration,
 ) -> Result<Arc<Signature>, &'static str> {
@@ -1146,9 +1146,9 @@ fn expansion_or_phase(
     })
 }
 
-/// The operator declarations of one file and their index: a use reads those of `std/core` and of the scopes declaring
-/// its operands' types, never the program's, so the edit path asks no whole-program query, COMPILER_SPEC, Incremental
-/// model and queries.
+/// The operator declarations of one file by symbol and owner, from names alone, so that it needs no constant, R-198: a
+/// use reads those of `std/core` and of the scopes declaring its operands' types, never the program's, so the edit path
+/// asks no whole-program query, COMPILER_SPEC, Incremental model and queries.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn file_operators(db: &dyn salsa::Database, file: SourceFile) -> Arc<Operators> {
     let _span = harness::probe!("file_operators");
@@ -1186,10 +1186,13 @@ pub(crate) fn body_check(db: &dyn salsa::Database, instance: Instance) -> Arc<Ch
     answer_or_raise(body_check_or_phase(db, instance))
 }
 
-#[salsa::tracked(returns(clone))]
-fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<Arc<CheckedBody>, &'static str> {
+#[salsa::tracked(returns(clone), cycle_result = body_check_cyclic)]
+pub(crate) fn body_check_or_phase(
+    db: &dyn salsa::Database,
+    instance: Instance,
+) -> Result<Arc<CheckedBody>, &'static str> {
     let _span = harness::probe!("body_check");
-    answer_or_phase(db, || {
+    cyclic_answer_or_phase(db, || {
         let body = check::body_build(db, instance);
         harness::counter!("check.expressions", body.expressions.len() as u64);
         harness::counter!("check.blocks", body.blocks.len() as u64);
@@ -1199,6 +1202,15 @@ fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<A
         harness::counter!("check.targets", body.targets.len() as u64);
         Arc::new(body)
     })
+}
+
+/// A body that a constant it reads needs in turn, as `u8[N]` in the function that computes `N`, R-198.
+fn body_check_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _instance: Instance,
+) -> Result<Arc<CheckedBody>, &'static str> {
+    Ok(Arc::new(CheckedBody { is_cyclic: true, ..CheckedBody::refused(Vec::new()) }))
 }
 
 /// The body of a constant whose value is no number, boolean, string or name, R-070. A constant without a type takes it
@@ -1236,11 +1248,23 @@ pub(crate) fn declaration_names(db: &dyn salsa::Database, declaration: Declarati
 
 /// Whether a declaration of a file that parsed may lower: it duplicates none above it. A query of its own, so another
 /// declaration's new name or signature executes no `function_code` but its dependants'.
-#[salsa::tracked(returns(copy))]
 pub(crate) fn declaration_lowers(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    answer_or_raise(declaration_lowers_or_phase(db, declaration))
+}
+
+#[salsa::tracked(returns(copy), cycle_result = declaration_lowers_cyclic)]
+fn declaration_lowers_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Result<bool, &'static str> {
     let _span = harness::probe!("declaration_lowers");
-    let _passing = PhasePassing;
-    check::function_duplicated(db, declaration).is_none()
+    cyclic_answer_or_phase(db, || check::function_duplicated(db, declaration).is_none())
+}
+
+/// A function above it of its name may need a constant that it computes, R-198.
+fn declaration_lowers_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _declaration: Declaration,
+) -> Result<bool, &'static str> {
+    Ok(false)
 }
 
 /// An invocation's id, its index in its interner as a declaration's is.
@@ -1270,10 +1294,25 @@ pub struct Invocation {
 }
 
 /// What a function is to the interpreter: the bytecode of its body, position-free as the body is.
-#[salsa::tracked(returns(clone))]
 pub(crate) fn function_bytecode(db: &dyn salsa::Database, instance: Instance) -> interpret::Code {
+    answer_or_raise(function_bytecode_or_phase(db, instance))
+}
+
+#[salsa::tracked(returns(clone), cycle_result = function_bytecode_cyclic)]
+fn function_bytecode_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<interpret::Code, &'static str> {
     let _span = harness::probe!("function_bytecode");
-    let _passing = PhasePassing;
+    cyclic_answer_or_phase(db, || function_bytecode_build(db, instance))
+}
+
+fn function_bytecode_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _instance: Instance,
+) -> Result<interpret::Code, &'static str> {
+    Ok(interpret::Code::Broken)
+}
+
+fn function_bytecode_build(db: &dyn salsa::Database, instance: Instance) -> interpret::Code {
     let signature = declaration_signature(db, instance.declaration(db));
     match signature.function().map(|function| &function.implementation) {
         Some(check::Implementation::CImport { .. }) => interpret::Code::Foreign,
@@ -2291,8 +2330,18 @@ impl Database {
     /// The declaration's diagnostics from its signature and its body, moved from its copy into its file.
     pub fn declaration_diagnostics(&self, declaration: Declaration) -> Vec<Diagnostic> {
         let signature = self.declaration_signature(declaration);
-        let body = self.body_check(declaration);
-        self.diagnostics_move(declaration, signature.diagnostics.iter().chain(&body.diagnostics))
+        let body = self.body_diagnostics(Instance::of(self, declaration), &self.body_check(declaration));
+        self.diagnostics_move(declaration, signature.diagnostics.iter().chain(&body))
+    }
+
+    /// The diagnostics of an instance's body in its copy, and that of the cycle it is on, R-198. No query finds the
+    /// cycle, since that asks for the bodies on it, which would close one more.
+    fn body_diagnostics(&self, instance: Instance, body: &CheckedBody) -> Vec<Diagnostic> {
+        let mut diagnostics = body.diagnostics.clone();
+        if body.is_cyclic {
+            diagnostics.extend(self.asked(|database| check::instance_cycle_diagnostic(database, instance)));
+        }
+        diagnostics
     }
 
     /// The error of an import declaration's path literal that does not decode, R-106, a pattern's import among them.
@@ -2361,7 +2410,7 @@ impl Database {
                 continue;
             }
             let Some(body) = self.answer_ask(|| self.instance_check_or_phase(instance)) else { continue };
-            for diagnostic in self.diagnostics_move(declaration, body.diagnostics.iter()) {
+            for diagnostic in self.diagnostics_move(declaration, self.body_diagnostics(instance, &body).iter()) {
                 let known = diagnostics.iter().any(|known| {
                     known.code == diagnostic.code
                         && known.primary().map(|label| label.span) == diagnostic.primary().map(|label| label.span)
@@ -2491,7 +2540,8 @@ impl Database {
             for instance in instances {
                 step_run(0, &mut |database| {
                     let body = database.instance_check(instance);
-                    let found = database.diagnostics_move(instance.declaration(database), body.diagnostics.iter());
+                    let found = database.body_diagnostics(instance, &body);
+                    let found = database.diagnostics_move(instance.declaration(database), found.iter());
                     StepFound { diagnostics: found, waits_for: body.waits_for }
                 })?;
             }
@@ -2509,7 +2559,8 @@ impl Database {
             }
             step_run(start, &mut |database| {
                 let body = database.body_check(declaration);
-                let found = body.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect();
+                let found = database.body_diagnostics(Instance::of(database, declaration), &body);
+                let found = found.iter().map(|found| database.diagnostic_moved(found, start)).collect();
                 StepFound { diagnostics: found, waits_for: body.waits_for }
             })?;
         }

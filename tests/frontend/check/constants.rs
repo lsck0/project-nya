@@ -168,12 +168,17 @@ fn a_count_that_reads_what_it_counts_is_one_cycle() {
              return 2;\n};\nconst LIST: u8[2] = .{ 1, 2 };\nconst N := taken(&LIST);",
             &["`N` needs `taken`", "`taken` needs `N`"][..],
         ),
-        // No name leads to the operator, so the constant that uses it says that it needs itself.
+        // No name leads to the conversion, so the constant that uses it says that it needs itself.
         (
-            "const S := struct { k: u64; };\nconst S.(_ + _) := fn(left: S, right: u8[N]) -> u64 {\n    \
-             return 2;\n};\nconst HELD := S.{ k = 1 };\nconst LIST: u8[2] = .{ 1, 2 };\nconst N := HELD + LIST;",
+            "const S := struct { k: u64; };\nconst S.(_) := fn(list: u8[N]) -> S {\n    return .{ k = 2 };\n};\n\
+             const LIST: u8[2] = .{ 1, 2 };\nconst N := S.(LIST).k;",
             &["`N` needs itself to be computed"][..],
         ),
+        (
+            "const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\nconst N: u64 = f();",
+            &["`f` needs `N`", "`N` needs `f`"][..],
+        ),
+        ("const N: u64 = {\n    let list: u8[N] = .{ 1, 2 };\n    2\n};", &["`N` needs `N`"][..]),
         // The function comes first in the order of keys and has no body.
         (
             "@c_import const a_read: fn(list: *u8[size]) -> u64;\nconst LIST: u8[2] = .{ 1, 2 };\n\
@@ -208,32 +213,63 @@ fn a_name_that_is_not_needed_closes_no_cycle() {
     assert_eq!((code, diagnostics.len()), (2, 0), "{diagnostics:?}");
 }
 
-/// Neither the order of the declarations nor what an edit left in the memos decides anything about a cycle's one error.
+/// Which signature or body is asked for first decides nothing about a cycle's one error, and what another type's
+/// conversion or function of the same name needs closes none.
 #[test]
 fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
-    let cyclic = "scope main;\n\nconst LIST: u8[N + A] = .{};\nconst N := LIST.count;\nconst A := LIST.count;\n";
-    let main = PathBuf::from("/project/main.nl");
-    let messages_after = |asked: Option<usize>| {
-        let platform = platform_with_std(Seed(0));
-        platform.files.write(&main, cyclic.as_bytes()).expect("a write");
-        let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
-        let loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main);
-        let file = loaded.database.file(&main).expect("main.nl is loaded");
-        let declared = loaded.database.declarations_placed(file);
-        assert_eq!(declared.len(), 3);
-        if let Some(asked) = asked {
-            loaded.database.declaration_signature(declared[asked].declaration);
+    for (rest, errors) in [
+        ("const LIST: u8[N + A] = .{};\nconst N := LIST.count;\nconst A := LIST.count;", 1),
+        ("const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\nconst N: u64 = f();", 1),
+        ("const N: u64 = {\n    let list: u8[N] = .{ 1, 2 };\n    2\n};", 1),
+        (
+            "const taken := fn(list: *u8[N]) -> u64 {\n    return 1;\n};\nconst taken := fn(value: u64) -> u64 {\n    \
+             return value;\n};\nconst N: u64 = taken(2);",
+            1,
+        ),
+        (
+            "const S := struct { k: u64; };\nconst T := struct { k: u64; };\n\
+             const same := fn(value: u64) -> u64 {\n    return S.(value).k;\n};\n\
+             const T.(_) := fn(list: u8[N]) -> T {\n    return .{ k = 2 };\n};\n\
+             const S.(_) := fn(value: u64) -> S {\n    return .{ k = value };\n};\nconst N: u64 = same(2);",
+            0,
+        ),
+        (
+            "const S := struct { k: u64; };\nconst T := struct { k: u64; };\n\
+             const T.taken := fn(value: T, list: *u8[N]) -> u64 {\n    return 2;\n};\n\
+             const S.taken := fn(value: S) -> u64 {\n    return value.k;\n};\n\
+             const HELD := S.{ k = 2 };\nconst N: u64 = HELD.taken();",
+            0,
+        ),
+    ] {
+        let main = PathBuf::from("/project/main.nl");
+        let messages_after = |asked: Option<(usize, bool)>| {
+            let platform = platform_with_std(Seed(0));
+            platform.files.write(&main, format!("scope main;\n\n{rest}\n").as_bytes()).expect("a write");
+            let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+            let loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main);
+            let file = loaded.database.file(&main).expect("main.nl is loaded");
+            let declared = loaded.database.declarations_placed(file);
+            if let Some((index, is_body)) = asked {
+                let declaration = declared[index].declaration;
+                match is_body {
+                    true => drop(loaded.database.body_check(declaration)),
+                    false => drop(loaded.database.declaration_signature(declaration)),
+                }
+            }
+            let (diagnostics, waits_for) = loaded.file_check(file);
+            assert!(waits_for.is_none(), "{rest}");
+            let messages = diagnostics.iter().map(|error| format!("{:?} {}", error.code, error.message));
+            (messages.collect::<Vec<String>>(), declared.len())
+        };
+        let (expected, declared) = messages_after(None);
+        assert_eq!(expected.len(), errors, "{rest}: {expected:?}");
+        for asked in (0..declared).flat_map(|index| [(index, false), (index, true)]) {
+            assert_eq!(messages_after(Some(asked)).0, expected, "{rest}: {asked:?} first");
         }
-        let (diagnostics, _) = loaded.file_check(file);
-        diagnostics.iter().map(|error| format!("{:?} {}", error.code, error.message)).collect::<Vec<String>>()
-    };
-    let expected = messages_after(None);
-    assert_eq!(expected.len(), 1, "{expected:?}");
-    for asked in 0..3 {
-        assert_eq!(messages_after(Some(asked)), expected, "declaration {asked} first");
     }
 }
 
+/// Neither the order of the declarations nor what an edit left in the memos decides anything about a cycle's one error.
 #[test]
 fn a_cycle_through_a_type_reports_the_same_after_each_edit() {
     let cyclic = "scope main;\n\nconst N := LIST.count;\nconst LIST: u8[N] = .{ 1, 2 };\n";

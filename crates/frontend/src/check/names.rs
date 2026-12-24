@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scopes::{self, signature_told};
 use super::{
-    BodyChecker, BodyConstants, Db, Expression, Implementation, Local, NEEDS_MAX, Place, SignatureKind, Statement,
-    Type, View, name_lost, prelude,
+    BodyChecker, BodyConstants, Db, Expression, Implementation, Local, NEEDS_MAX, Owner, Place, SignatureKind,
+    Statement, Type, View, name_lost, prelude,
 };
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name};
 use crate::database::{
@@ -853,13 +854,15 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
             let signature = queries::declaration_signature(db, declaration);
             let SignatureKind::Operator(operator) = &signature.kind else { return None };
             let operators = queries::file_operators(db, declaration.file(db));
-            let (symbol, function) = (name_text(db, operator.operator), &operator.function);
-            let alike = operators.alike(symbol, operator.owner, &function.parameters, function.result);
-            let mut above = alike.map(|entry| entry.declaration).take_while(|&other| other != declaration).peekable();
+            let named = operators.named(name_text(db, operator.operator), &[Owner::of(db, operator.owner)]);
+            let mut above = named.into_iter().take_while(|&other| other != declaration).peekable();
             // One alone has no other to equal, as below.
             above.peek()?;
             known(declaration)?;
-            return above.find(|&other| known(other).is_some());
+            let is_duplicated = |other: Declaration| {
+                is_alike(&queries::declaration_signature(db, other), operator) && known(other).is_some()
+            };
+            return above.find(|&other| is_duplicated(other));
         }
         _ if name.contains('.') => {
             let (_, member) = name.rsplit_once('.')?;
