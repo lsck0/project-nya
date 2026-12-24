@@ -197,10 +197,13 @@ impl PartsCheck<'_> {
                     self.part_wait(place, PathPart::Name(field.name), field.field_type, offset);
                 }
             }
-            Members::Variants(variants) => {
-                let LayoutKind::Union { tag, payload_offset } = &layout.kind else { return Ok(()) };
-                self.union_visit(place, &variants, *tag, *payload_offset);
-            }
+            Members::Variants(variants) => match &layout.kind {
+                LayoutKind::Union { tag, payload_offset } => {
+                    self.union_visit(place, &variants, *tag, *payload_offset);
+                }
+                LayoutKind::Pointer => self.optional_pointer_visit(place, &variants),
+                _ => {}
+            },
             _ => {}
         }
         Ok(())
@@ -262,6 +265,18 @@ impl PartsCheck<'_> {
         let Some(variant) = variants.get(variant_index) else { return };
         let Some(payload) = variant.payload else { return };
         self.part_wait(place, PathPart::Name(variant.name), payload, payload_offset);
+    }
+
+    /// Lets wait the pointer that a `?*T` is, none for the null address, R-254.
+    fn optional_pointer_visit(&mut self, place: WaitingPlace, variants: &[VariantSignature]) {
+        if self.pointer_find(place).is_none() {
+            return;
+        }
+        for variant in variants {
+            if let Some(payload) = variant.payload {
+                self.part_wait(place, PathPart::Name(variant.name), payload, 0);
+            }
+        }
     }
 
     fn object(&self, place: WaitingPlace) -> &Object {

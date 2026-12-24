@@ -49,6 +49,49 @@ fn a_value_that_points_where_no_constant_may_names_the_path() {
     assert_eq!(messages, expected.iter().map(|text| (Code::EvaluationFailed, text.as_str())).collect::<Vec<_>>());
 }
 
+/// A `?*T` is followed as any pointer is, R-254, R-290, wherever a constant holds it: one to storage that ended and a
+/// `*mut` are errors at their path, and an absent one, even of a `?*mut T`, leads nowhere.
+#[test]
+fn an_optional_pointer_no_constant_may_hold_names_its_path_in_every_holder() {
+    let types = "const Reading := struct { target: ?*u64; };\n\n\
+                 const Writing := struct { target: ?*mut u64; };\n\n\
+                 const Paired := struct { pair: (u32, ?*u64); };\n\n\
+                 const Choice := union { reading: ?*u64; writing: ?*mut u64; };\n\n";
+    let absent = program(&format!(
+        "{types}const lone: ?*u64 = .none;\n\nconst nested: ??*u64 = .some(.none);\n\n\
+         const reading: Reading = .{{ target = .none }};\n\nconst writing: Writing = .{{ target = .none }};\n\n\
+         const paired: Paired = .{{ pair = (1, .none) }};\n\nconst choice: Choice = .writing(.none);\n"
+    ));
+    assert_eq!(reported(&absent), []);
+    assert_eq!(value(&absent, "lone").bytes(), [0; 8]);
+    assert_eq!(value(&absent, "nested").bytes()[0], 1, "`.some(.none)` keeps its tag");
+    assert_eq!(value(&absent, "choice").bytes()[0], 1);
+
+    let holders = [
+        ("?*u64", "&cell", ".some", false),
+        ("??*u64", ".some(.some(&cell))", ".some.some", false),
+        ("Reading", ".{ target = &cell }", ".target.some", false),
+        ("Paired", ".{ pair = (1, &cell) }", ".pair.1.some", false),
+        ("Choice", ".reading(&cell)", ".reading.some", false),
+        ("?*mut u64", "&mut cell", ".some", true),
+        ("Writing", ".{ target = &mut cell }", ".target.some", true),
+        ("Choice", ".writing(&mut cell)", ".writing.some", true),
+    ];
+    for (holder, built, path, is_writing) in holders {
+        let database = program(&format!(
+            "{types}const build := fn() -> {holder} {{\n    let mut cell: u64 = 3;\n    return {built};\n}};\n\n\
+             const held: {holder} = build();\n"
+        ));
+        let expected = match is_writing {
+            true => format!("`held{path}` is a `*mut`, through which nothing may write a constant"),
+            false => format!("`held{path}` points into storage that ended or to none, which no constant keeps"),
+        };
+        let found: Vec<(Code, String)> =
+            reported(&database).into_iter().map(|found| (found.code, found.message)).collect();
+        assert_eq!(found, [(Code::EvaluationFailed, expected)], "{holder} = {built}");
+    }
+}
+
 /// Two constants of one name in two functions are told apart by the functions, so their cycle has one report.
 #[test]
 fn a_cycle_of_constants_with_one_name_is_reported_once() {

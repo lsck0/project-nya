@@ -106,6 +106,41 @@ fn elements_without_bytes_evaluate() {
     assert!(value(&database, "rows").bytes().is_empty());
 }
 
+/// A `?*T` is built, matched and bound while compiling, R-254, through each value that holds one.
+#[test]
+fn an_optional_pointer_is_its_pointer_while_compiling() {
+    let database = program(
+        "const Chain := struct { value: u32; next: ?*Chain; };\n\n\
+         const last: Chain = .{ value = 3, next = .none };\n\n\
+         const head: Chain = .{ value = 4, next = &last };\n\n\
+         const next_value := fn(chain: *Chain) -> u32 {\n    \
+         return switch chain.next {\n        case .some(next) { next.value }\n        case .none { 0 }\n    };\n};\n\n\
+         const depth := fn(target: ??*u32) -> u32 {\n    return switch target {\n        case .none { 7 }\n        \
+         case .some(inner) { switch inner { case .none { 8 } case .some(pointer) { *pointer } } }\n    };\n};\n\n\
+         const nine: u32 = 9;\n\n\
+         const found: u32[5] = .{\n    next_value(&head), next_value(&last), depth(.none), depth(.some(.none)),\n    \
+         depth(.some(&nine)),\n};\n",
+    );
+    assert_eq!(reported(&database), []);
+    assert_eq!(value(&database, "found").bytes(), [3u32, 0, 7, 8, 9].map(u32::to_le_bytes).concat());
+    assert_eq!(value(&database, "head").objects()[0].pointers, [Pointer { offset: 8, target: 0, object: 1 }]);
+}
+
+/// `meta.zero` of a `?*T` is `.none`, R-117, R-266, and one value has one encoding, R-289, also as a field.
+#[test]
+fn the_zero_of_an_optional_pointer_is_its_none() {
+    let database = program(
+        "const meta := scope \"std/meta\";\n\nconst Walk := struct { pending: ?*u32; count: u64; };\n\n\
+         const zeroed: ?*u32 = meta.zero(?*u32);\n\nconst absent: ?*u32 = .none;\n\n\
+         const zeroed_walk: Walk = meta.zero(Walk);\n\n\
+         const absent_walk: Walk = .{ pending = .none, count = 0 };\n",
+    );
+    assert_eq!(reported(&database), []);
+    let encoded = |name: &str| value(&database, name).encode(|_| panic!("no value here holds a function"));
+    assert_eq!(encoded("zeroed"), encoded("absent"));
+    assert_eq!(encoded("zeroed_walk"), encoded("absent_walk"));
+}
+
 /// An edit runs the evaluations again that read what it changed, and no other, R-381.
 #[test]
 fn an_edit_evaluates_only_the_constants_it_reaches() {

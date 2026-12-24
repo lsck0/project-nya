@@ -9110,3 +9110,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   tests that pass beside a failing one run together once more without it, so each run paid for it twice: the target took
   1,048 s of 2,311 s. Every push stays guarded by it. Rejected: leaving it to `cargo xtask ci full` alone, and stopping
   it, since it passes.
+- 2026-12-24, the form of `?*T`, decided by the agent under the principles of R-254, R-266 and R-290. The `option` item
+  declares `none` before `some`, so the null address is variant 0 and a pattern over a `?*T` compares variants as over
+  any union; an item in the other order is an error at its declaration. A value of a `?*T` in a constant is followed as
+  its pointer is, so a `*mut` in one and an ended pointer are errors that name `.some` in their path. `?fn(...)` carries
+  a tag, since R-254 gives the null address to `?*T` and `?c_fn(...)` alone. `==` over a `?*T` is an error whose help is
+  the pattern, R-110. Rejected: reading the variant's name wherever a pattern is lowered (each walk would ask again).

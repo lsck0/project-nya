@@ -710,10 +710,6 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   one write goes through `(_[_] = _)`. The way agreed: the receiver's address, reached to be written, and the index each
   go into a local, both calls read these locals, and a conversion stands after the read, since the two overloads may
   take different types. The rows this adds count in `rows_extra`, or `rows_complete_assert` stops a debug build.
-- `meta.zero(?*T)` and `.none` are one value, R-117, and encode differently, R-289, while `layout.rs` lays `?*T` out as
-  a tag and a pointer: `parts_zero` in `crates/frontend/src/interpret/bytecode.rs` writes both, `.none` the tag alone.
-  The one-pointer layout of R-254, on `wip/p3-optional-pointers`, ends it; a test there compares the two, also as a
-  field.
 
 `Result`, `!` and `?`, P5, R-035 and R-036:
 `Result` and `Branch` in `std/core`, `!` returning the error and `?` dropping it, unions written in place and widened by
