@@ -1106,12 +1106,17 @@ fn fault_tokens(tree: &SyntaxTree) -> Vec<u32> {
     let words = declarations.map(|declaration| tree.main_token(declaration));
     faults.extend(words.filter(|&word| tree.tokens.kind(word) == TokenKind::Let).map(|word| word.0));
     faults.sort_unstable();
-    // The last tokens of the top level statements that ended whole, a declaration at its `;` alone, a scope
+    // A body left open ends at the file's last token, which may be the `;` of a statement in it.
+    let ends_within = |statement: NodeIndex| {
+        let value = tree.child_last(declaration_node(tree, statement).unwrap_or(statement));
+        value.is_some_and(|value| tree.last_token(value) == tree.last_token(statement))
+    };
+    // The last tokens of the top level statements that ended whole, a declaration at its own `;` alone, a scope
     // line at its marks too.
     let whole: Vec<u32> = tree
         .children(SyntaxTree::ROOT)
         .filter(|&statement| match tree.tokens.kind(tree.last_token(statement)) {
-            TokenKind::Semicolon => true,
+            TokenKind::Semicolon => !ends_within(statement),
             TokenKind::BraceClose => declaration_node(tree, statement).is_none(),
             _ => tree.kind(statement) == NodeKind::ScopeLine,
         })

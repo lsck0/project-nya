@@ -2096,6 +2096,17 @@ fn expand_puts_a_form_of_a_requires_clause_in_parentheses() {
     }
 }
 
+/// A body without its `}` swallowed the declarations below it, so the forms in it are not expanded: what stands behind
+/// them is not known. The fuzz target `expand` found the first.
+#[test]
+fn expand_leaves_a_body_left_open_alone() {
+    for body in ["if a {\n        return;", "if a {\n        return;g;", "if a {\n        return;\n    }"] {
+        let source = format!("scope main;\n\nconst open := fn(a: bool) {{\n    {body}\n\nconst last := 1;\n");
+        let counts = expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{body}: {broken}"));
+        assert_eq!(counts.uses, 0, "{body}");
+    }
+}
+
 /// The parser reads a membership test as an entry of a clause alone, so a `not` before one is no use of its template.
 #[test]
 fn expand_leaves_a_negated_membership_test_as_written() {

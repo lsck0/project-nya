@@ -17362,6 +17362,20 @@ fn a_name_a_faulty_body_uses_is_still_missed_in_another() {
     assert_eq!(converted, [], "a conversion is swallowed too");
 }
 
+/// A body without its `}` runs to the end of the file, whose last `;` is a statement's in it and not its declaration's.
+#[test]
+fn a_body_left_open_loses_the_names_it_swallowed() {
+    for (body, open) in [("return;", 1), ("if true {\n        return;", 2)] {
+        let source = format!(
+            "scope main;\n\nconst first := fn() -> u32 {{\n    return LIMIT;\n}};\n\nconst second := fn() {{\n    \
+             {body}\n\nconst LIMIT: u32 = 2;\n"
+        );
+        let found = check_alone(&source);
+        assert!(found.iter().all(|(code, _)| code == "N0003"), "`LIMIT` is swallowed, {open} open: {found:?}");
+        assert!(!found.is_empty(), "the missing `}}` is reported, {open} open");
+    }
+}
+
 #[test]
 fn a_form_of_a_later_phase_hides_no_error() {
     let syntax = "const a := fn() -> u32 {\n    return 1 +;\n};\n\n";
