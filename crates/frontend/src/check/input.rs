@@ -307,8 +307,8 @@ struct Shapes<'shapes> {
     db: Db<'shapes>,
     aggregates: Vec<AggregateLayout>,
     parts: Vec<(u64, Shape)>,
-    /// Each aggregate's index, by its type's index.
-    known: BTreeMap<u32, u32>,
+    /// The shape of each aggregate whose layout is added and of each struct and union of no bytes, by its type's index.
+    known: BTreeMap<u32, Shape>,
     /// Whether every type met has a size; the declaration of one without reports it, R-198, R-330, and a type that is
     /// an error, reported where it is written or by its file's own syntax errors, has none.
     sized: bool,
@@ -328,6 +328,10 @@ impl Shapes<'_> {
                 open.pop();
                 if !open.is_empty() {
                     self.shape_with_parts(next);
+                }
+                // A type without a size gets no layout, so what holds it would ask for it again and again.
+                if !self.sized {
+                    return Shape::Void;
                 }
             } else {
                 open.extend(held.into_iter().rev());
@@ -365,8 +369,8 @@ impl Shapes<'_> {
         if matches!(written.key(self.db), TypeKey::Pointer { .. } | TypeKey::Function { .. }) {
             return Shape::Pointer;
         }
-        if let Some(&index) = self.known.get(&written.index()) {
-            return Shape::Aggregate(index);
+        if let Some(&shape) = self.known.get(&written.index()) {
+            return shape;
         }
         if let Some((declaration, _)) = written.as_declared(self.db) {
             let signature = queries::declaration_signature(self.db, declaration);
@@ -405,6 +409,7 @@ impl Shapes<'_> {
         };
         // After its parts are read, one of which may be an error.
         if layout.size == 0 {
+            self.known.insert(written.index(), Shape::Void);
             return Shape::Void;
         }
         let start = self.parts.len() as u32;
@@ -415,7 +420,7 @@ impl Shapes<'_> {
             parts: [start, self.parts.len() as u32],
             size: layout.size,
         });
-        self.known.insert(written.index(), index);
+        self.known.insert(written.index(), Shape::Aggregate(index));
         Shape::Aggregate(index)
     }
 

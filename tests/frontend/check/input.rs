@@ -35,3 +35,21 @@ fn a_body_in_error_has_no_input() {
     let database = database_of("scope main;\n\nconst f := fn(value: u8) -> *u8 {\n    return value;\n};\n");
     assert!(database.function_input(declared(&database, "f")).is_none());
 }
+
+/// A struct whose field names no type is an error where it is written, and one that holds it by value is none of its
+/// own: a function over the outer one has no input. One of no bytes ends the walk over what is held all the same.
+#[test]
+fn a_struct_that_holds_one_in_error_or_one_of_no_bytes_ends_the_walk() {
+    let held = |field: &str| {
+        let source = format!(
+            "scope main;\n\nconst Nothing := struct {{}};\nconst Inner := struct {{ {field} }};\n\
+             const Outer := struct {{ inner: Inner; last: u8; }};\n\
+             const f := fn(outer: Outer) -> u8 {{ return outer.last; }};\n"
+        );
+        let database = database_of(&source);
+        database.function_input(declared(&database, "f")).is_some()
+    };
+    assert!(!held("first: u32; second: missing;"));
+    assert!(held("first: Nothing;"));
+    assert!(held("first: u32;"));
+}
