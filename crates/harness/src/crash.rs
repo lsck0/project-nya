@@ -11,7 +11,7 @@
 //!
 //! A signal that stops a thread has no panic: the thread that watches for it, `crates/nya_native`'s handler, calls
 //! `signal_report`, which writes the same report. `not_supported` is the one allowed panic: `catch` gives it back as
-//! `Crash::NotSupported`, exit 2, and no report is written.
+//! `Crash::NotSupported`, exit 2, no report is written, and the hook keeps no record of it.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -124,18 +124,21 @@ pub(crate) fn panic_message_or_phase(payload: &(dyn Any + Send)) -> String {
 }
 
 /// Installs the one panic hook, in `main`, which keeps each panic's record for the catch that takes it. A panic no
-/// `catch` reports goes on to the hook installed before.
+/// `catch` reports goes on to the hook installed before. A form of a later phase gets no record: no catch reads one of it,
+/// and a check may raise thousands, each of which would wait for the stack of every thread.
 pub fn hook_install() {
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
-            let record = PanicRecord {
-                message: panic_message_or_phase(info.payload()),
-                location: info.location().map(|location| location.to_string()),
-                stacks: trace::open_spans_snapshot(),
-            };
-            let stored = PANIC_LAST.try_with(|last| last.try_borrow_mut().map(|mut last| *last = Some(record)));
-            drop(stored);
+            if !info.payload().is::<NotSupported>() {
+                let record = PanicRecord {
+                    message: panic_message_or_phase(info.payload()),
+                    location: info.location().map(|location| location.to_string()),
+                    stacks: trace::open_spans_snapshot(),
+                };
+                let stored = PANIC_LAST.try_with(|last| last.try_borrow_mut().map(|mut last| *last = Some(record)));
+                drop(stored);
+            }
             if !REPORTED.try_with(Cell::get).unwrap_or(false) {
                 previous(info);
             }
@@ -300,5 +303,18 @@ mod tests {
         assert_eq!(panic_message_or_phase(&"static text"), "static text");
         assert_eq!(panic_message_or_phase(&String::from("owned text")), "owned text");
         assert_eq!(panic_message_or_phase(&5u8), "a panic without a message");
+    }
+
+    #[test]
+    fn the_hook_records_a_panic_and_no_form_of_a_later_phase() {
+        hook_install();
+        let _reported = reported_enter(true);
+        let recorded = |work: fn()| {
+            PANIC_LAST.with(|last| last.borrow_mut().take());
+            assert!(std::panic::catch_unwind(work).is_err());
+            PANIC_LAST.with(|last| last.borrow_mut().take()).map(|record| record.message)
+        };
+        assert_eq!(recorded(|| not_supported("P3")), None);
+        assert_eq!(recorded(|| panic!("a crash")), Some("a crash".to_owned()));
     }
 }

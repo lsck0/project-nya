@@ -2134,7 +2134,8 @@ version, command, seed, the per-thread query stack the probe macro keeps, input 
 events. The input hashes are the xxh3 of the bytes of each file the run read, by path. The hook records a panic on the
 thread it happens on, and a job's catch hands that record, its message, location and stacks, to the thread that waits
 for the job, which resumes it as the payload, so the report names the job's own panic at any thread count and under any
-schedule. The hook waits for the lock of each thread's stack, so jobs that panic together lose none. Of a map's crashed
+schedule. The hook waits for the lock of each thread's stack, so jobs that panic together lose none. It records no form
+of a later phase, the one allowed panic, which no report names and a check may raise thousands of. Of a map's crashed
 jobs the first in item order is reported. The user sees one internal error on stderr with the replay command, Failure
 modes 9, and the summary with what the command counted until then. A signal that would end the process, from LLVM, lld
 or an overflowed stack, is caught by a handler on an alternate stack in `crates/nya_native`, its C half `signal.c`. The
