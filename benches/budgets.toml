@@ -125,7 +125,7 @@ dump = "interpret"
 sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs"]
 bench = "compile_frontend::editor"
 gate = "compile_frontend::editor"
-instructions = 13112489
+instructions = 15223224
 fuzz = "language_server"
 tests = { unit = "crates/frontend/src/completion.rs", property = "tests/properties.rs::hint_edits_write_the_types_the_checker_found", simulation = "tests/simulation/main.rs::language_server_schedules" }
 probes = ["editor.describe", "editor.hints", "completion.complete", "completion.call_help", "query.members", "query.placeholder"]
@@ -327,7 +327,7 @@ instructions = 252675129
 # hover, completion, definition and references of one place, the last over the project's files loaded cold
 [bench.language_server_place]
 bench = "compile_frontend::language_server_place"
-instructions = 23415858
+instructions = 26167331
 
 [bench.hot_reload]
 bench = "hot_reload::session"

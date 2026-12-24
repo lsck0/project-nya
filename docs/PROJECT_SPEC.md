@@ -8571,6 +8571,15 @@ confirmed it. Requirement ids point to where the rule lives now.
     which need be no identifier, `my-shapes.nl`; a name the file has, the prelude's or a type of the language takes the
     directories' before it, those that make an identifier. `completion.rs` and `editor.rs` count for the language server
     in the line budgets, whose answers they are.
+  - 2026-12-24, the first budgets of the two benches that no commit of `master` had, decided by the agent:
+    `[stage.editor]`, the hints, a hover, two completions and a call's signatures over hello, cold, is 15,223,224
+    instructions, and `[bench.language_server_place]`, a session's four answers about a place, cold, is 26,167,331, both
+    counted on the commit that brings them. The numbers they replace, 13,112,489 and 23,415,858, were counted before
+    control forms became templates of `std/core`; the last count before that landed was 11,920,445 and 22,881,649. Of
+    the rise of 3.3 million in each, 1.9 million is lexing and parsing `std/core`, which grew from 16,972 to 27,254
+    bytes and which each bench reads twice, and 0.7 and 1.4 million is reading its templates, which every check now
+    needs. The rest of the rise, 0.7 million of the first bench, was not broken down. A database reads each of the two
+    once, so nothing was cut.
 - 2026-12-24, where `TODO.md` lies, decided by the designer: it moves from the root into `docs/`, beside the specs. The
   gate, the golden document's runner and the checklist read `docs/TODO.md`; the specs, the comments and the entries above
   go on naming it `TODO.md`, the only file of that name.
