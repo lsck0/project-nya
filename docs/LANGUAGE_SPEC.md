@@ -6056,10 +6056,10 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
 ### No conditional compilation, no declaration order
 
 Every build checks the whole program for its own target, so code for another platform or mode cannot rot. The whole
-program is every file of its own, and of `std` the functions it reaches: a mistake in a function of `std` it does not
-use shows in `nya check` over that file, not in its build. A platform choice is an ordinary `if` or `switch` on a compile
-time constant, and the unreached side costs nothing in the executable. Names resolve on demand, so a file reads in any
-order.
+program is every file of its own, and of `std` the declarations it reaches, its functions, types and constants: a
+mistake in a declaration of `std` it does not use, a syntax error too, shows in `nya check` over that file, not in its
+build. A platform choice is an ordinary `if` or `switch` on a compile time constant, and the unreached side costs
+nothing in the executable. Names resolve on demand, so a file reads in any order.
 
 ```nya
 const main := fn() {

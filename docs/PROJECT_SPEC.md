@@ -6138,11 +6138,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   are one. The nullary `..` after an opening parenthesis, which that case alone held, stands in `counts(..,..,values,..)`
   beside the one between commas and the one before a closing parenthesis. No other case changes.
 
-- 2026-12-23, a build checks the functions of `std/` its program reaches, decided by the designer. A program's own files
-  are always checked whole; a function of `std/` is checked once the program reaches it; `nya check` on a file of
-  `std/` and the project's own tests still check that file whole. Accepted with it: a mistake in a function of `std/`
-  that a program does not use no longer shows in its build. LANGUAGE_SPEC's "Every build checks the whole program for
-  its own target" says so.
+- 2026-12-23, a build checks the declarations of `std/` its program reaches, decided by the designer for functions and
+  extended by the designer on 2026-12-24 to every declaration, types and constants among them, and to syntax errors. A
+  program's own files are always checked whole; a declaration of `std/` is checked once the program reaches it; `nya
+  check` on a file of `std/` and the project's own tests still check that file whole. Accepted with it: a mistake in a
+  declaration of `std/` that a program does not use, a syntax error too, no longer shows in its build. LANGUAGE_SPEC's
+  "Every build checks the whole program for its own target" says so.
 - 2026-12-23, `std/` read declaration by declaration, decided by the agent under the principles of R-381 and R-142 and
   within the entry above: the cost of a check follows what a program uses of `std/` and not what the prelude holds,
   since `std/` grows many times over and no budget is raised to pass. A file of `std/` is outlined, COMPILER_SPEC,
