@@ -1212,6 +1212,11 @@ impl<'checker> BodyChecker<'checker> {
         let first = summary.local_uses.partition_point(|used| start_of(used) < start);
         for used in summary.local_uses[first..].iter().take_while(|used| start_of(used) == start) {
             let text = summary.names.text_of(used.name);
+            // A `T: type` is known at compile time.
+            if self.parameters.iter().any(|parameter| name_text(self.db, parameter.name) == text) {
+                self.body.waits_for.get_or_insert("P3");
+                continue;
+            }
             let [span, bound] = [used.span, used.bound].map(|[start, end]| Span::new(FileId(0), start, end));
             if scopes::local_shadow_error(self.db, self.scope, text, bound).is_some() {
                 continue;
