@@ -492,7 +492,6 @@ macro_rules! queries_asked {
 }
 
 queries_asked! {
-    language_items = language_items_or_phase() -> Arc<LanguageItems>;
     language_item_of = language_item_or_phase(program: Program, name: &'static str) -> Option<Declaration>;
     is_language_item = is_language_item_or_phase(declaration: Declaration) -> bool;
     declaration_signature = declaration_signature_or_phase(declaration: Declaration) -> Arc<Signature>;
@@ -509,8 +508,6 @@ queries_asked! {
     function_bytecode = function_bytecode_or_phase(instance: Instance) -> interpret::Code;
     constant_value = constant_value_or_phase(instance: Instance) -> Arc<Evaluation>;
     constant_count_value = constant_count_value_or_phase(instance: Instance) -> Arc<Evaluation>;
-    constants_failed = constants_failed_or_phase() -> Arc<ConstantFailures>;
-    program_instances = program_instances_or_phase() -> Arc<Vec<(SourceFile, Instance)>>;
     program_read = program_read_or_phase(program: Program) -> ();
     file_parse = file_parse_or_phase(file: SourceFile) -> Arc<HeldTree>;
     file_summary = file_summary_or_phase(file: SourceFile) -> Arc<FileSummary>;
@@ -527,14 +524,11 @@ queries_asked! {
     declaration_needs = declaration_needs_or_phase(declaration: Declaration) -> Arc<Vec<Declaration>>;
     needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
     needs_too_long = needs_too_long_or_phase(declaration: Declaration) -> bool;
-    cycles = cycles_or_phase() -> Arc<Cycles>;
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
-    scope_paths = scope_paths_or_phase() -> Arc<BTreeMap<String, SourceFile>>;
     import_scope = import_scope_or_phase(_program: Program, path: String) -> Option<ScopeTarget>;
     directory_scopes = directory_scopes_or_phase(directory: SourceDirectory) -> Arc<DirectoryTable>;
     scope_diagnostics = scope_diagnostics_or_phase(file: SourceFile) -> Arc<Vec<Diagnostic>>;
     names_lost = names_lost_or_phase(file: SourceFile) -> Arc<NamesLost>;
-    prelude = prelude_or_phase() -> Option<SourceFile>;
     file_attachments = file_attachments_or_phase(file: SourceFile) -> Arc<Attachments>;
     outlined_attached = outlined_attached_or_phase(program: Program, key: u64) -> Arc<Vec<Attached>>;
     shape_functions = shape_functions_or_phase(shape: Declaration) -> Arc<Vec<(Declaration, String)>>;
@@ -543,13 +537,10 @@ queries_asked! {
     macro_at = macro_at_or_phase(file: SourceFile, path: String) -> Option<Declaration>;
     template = template_or_phase(declaration: Declaration) -> Option<Arc<Template>>;
     template_needs = template_needs_or_phase(declaration: Declaration) -> Arc<TemplateNeeds>;
-    template_cycles = template_cycles_or_phase() -> Arc<TemplateCycles>;
     template_cycle = template_cycle_or_phase(declaration: Declaration) -> Arc<TemplateCycle>;
-    prelude_templates = prelude_templates_or_phase() -> Arc<TemplateTable>;
     template_copy = template_copy_or_phase(copy: TemplateCopyId) -> Arc<TemplateCopy>;
     file_operators = file_operators_or_phase(file: SourceFile) -> Arc<Operators>;
     file_precedence = file_precedence_or_phase(file: SourceFile) -> Arc<FilePrecedence>;
-    precedence_table = precedence_table_or_phase() -> Arc<PrecedenceTable>;
     precedence_part = precedence_part_or_phase(_program: Program, operators: Vec<u64>) -> Option<Arc<PrecedenceTable>>;
     expression_fold = expression_fold_or_phase(declaration: Declaration) -> Arc<FoldedChains>;
     declaration_names = declaration_names_or_phase(declaration: Declaration) -> Arc<DeclarationNames>;
@@ -558,6 +549,28 @@ queries_asked! {
     is_index_trapping = is_index_trapping_or_phase(instance: Instance) -> bool;
     index_input = index_input_or_phase(operator: Instance) -> Option<Arc<FunctionInput>>;
     function_code = function_code_or_phase(instance: Instance) -> Option<FunctionCode>;
+}
+
+/// `queries_asked` of the queries about the whole program. Each has the one `Program` as its key: salsa registers an
+/// interner of its own for every query without an argument, which each new database would build and drop.
+macro_rules! program_queries_asked {
+    ($($name:ident = $query:ident -> $answer:ty;)*) => {$(
+        pub(crate) fn $name(db: &dyn salsa::Database) -> $answer {
+            answer_or_raise($query(db, Program::get(db)))
+        }
+    )*};
+}
+
+program_queries_asked! {
+    language_items = language_items_or_phase -> Arc<LanguageItems>;
+    constants_failed = constants_failed_or_phase -> Arc<ConstantFailures>;
+    program_instances = program_instances_or_phase -> Arc<Vec<(SourceFile, Instance)>>;
+    cycles = cycles_or_phase -> Arc<Cycles>;
+    scope_paths = scope_paths_or_phase -> Arc<BTreeMap<String, SourceFile>>;
+    prelude = prelude_or_phase -> Option<SourceFile>;
+    template_cycles = template_cycles_or_phase -> Arc<TemplateCycles>;
+    prelude_templates = prelude_templates_or_phase -> Arc<TemplateTable>;
+    precedence_table = precedence_table_or_phase -> Arc<PrecedenceTable>;
 }
 
 /// `outline_keys_or_phase` as other code asks it.
@@ -912,7 +925,7 @@ fn needs_too_long_or_phase(db: &dyn salsa::Database, declaration: Declaration) -
 /// The cycles of the constants, aliases and types of the files read whole, R-198, found by one search over all of them;
 /// asked only once a declaration cannot be computed.
 #[salsa::tracked(returns(clone))]
-fn cycles_or_phase(db: &dyn salsa::Database) -> Kept<Arc<Cycles>> {
+fn cycles_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<Cycles>> {
     let _span = harness::probe!("cycles");
     answer_or_phase(|| Arc::new(check::cycles_build(db)))
 }
@@ -927,7 +940,7 @@ fn outlined_cycles_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
 
 /// The program's files by scope path, R-025, the first by path of several with one.
 #[salsa::tracked(returns(clone))]
-fn scope_paths_or_phase(db: &dyn salsa::Database) -> Kept<Arc<BTreeMap<String, SourceFile>>> {
+fn scope_paths_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<BTreeMap<String, SourceFile>>> {
     let _span = harness::probe!("scope_paths");
     answer_or_phase(|| Arc::new(check::scope_paths_build(db)))
 }
@@ -972,14 +985,14 @@ fn names_lost_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<N
 
 /// The prelude, `std/core.nl`, when the program holds it, R-258, found once per file set.
 #[salsa::tracked(returns(copy))]
-fn prelude_or_phase(db: &dyn salsa::Database) -> Kept<Option<SourceFile>> {
+fn prelude_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Option<SourceFile>> {
     let _span = harness::probe!("prelude");
     answer_or_phase(|| check::prelude_find(db))
 }
 
 /// The language items of `std`'s `@lang` marks, from syntax alone, R-401.
 #[salsa::tracked(returns(clone))]
-fn language_items_or_phase(db: &dyn salsa::Database) -> Kept<Arc<LanguageItems>> {
+fn language_items_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<LanguageItems>> {
     let _span = harness::probe!("language_items");
     answer_or_phase(|| Arc::new(check::language_items_build(db)))
 }
@@ -1158,7 +1171,7 @@ fn template_needs_or_phase(db: &dyn salsa::Database, declaration: Declaration) -
 
 /// The templates of the program's files read whole that need themselves, R-198, or one that does.
 #[salsa::tracked(returns(clone))]
-fn template_cycles_or_phase(db: &dyn salsa::Database) -> Kept<Arc<TemplateCycles>> {
+fn template_cycles_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<TemplateCycles>> {
     let _span = harness::probe!("template_cycles");
     answer_or_phase(|| Arc::new(expand::template_cycles_build(db)))
 }
@@ -1184,7 +1197,7 @@ fn destructured_names_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Ke
 
 /// The free operators of `std/core`, which every file sees.
 #[salsa::tracked(returns(clone))]
-fn prelude_templates_or_phase(db: &dyn salsa::Database) -> Kept<Arc<TemplateTable>> {
+fn prelude_templates_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<TemplateTable>> {
     let _span = harness::probe!("prelude_templates");
     answer_or_phase(|| Arc::new(expand::prelude_templates_build(db)))
 }
@@ -1260,7 +1273,7 @@ fn file_precedence_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<
 
 /// The program's graph of precedence groups and each operator symbol's group, from syntax alone, R-269.
 #[salsa::tracked(returns(clone))]
-fn precedence_table_or_phase(db: &dyn salsa::Database) -> Kept<Arc<PrecedenceTable>> {
+fn precedence_table_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<PrecedenceTable>> {
     let _span = harness::probe!("precedence_table");
     answer_or_phase(|| Arc::new(precedence::precedence_table_build(db)))
 }
@@ -1501,7 +1514,7 @@ pub(crate) fn constant_run<'run>(
 
 /// The program's constants without a value, once every constant was asked for.
 #[salsa::tracked(returns(clone))]
-fn constants_failed_or_phase(db: &dyn salsa::Database) -> Kept<Arc<ConstantFailures>> {
+fn constants_failed_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<ConstantFailures>> {
     let _span = harness::probe!("constants_failed");
     answer_or_phase(|| Arc::new(constant_order::program_constants_evaluate(db)))
 }
@@ -1701,7 +1714,7 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()>
 /// The instances with arguments that the program's functions reach, each with the file of the function that reaches it
 /// first, in path and source order, COMPILER_SPEC, Code generation.
 #[salsa::tracked(returns(clone))]
-fn program_instances_or_phase(db: &dyn salsa::Database) -> Kept<Arc<Vec<(SourceFile, Instance)>>> {
+fn program_instances_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<Vec<(SourceFile, Instance)>>> {
     let _span = harness::probe!("program_instances");
     answer_or_phase(|| {
         let found = check::program_instances_build(db, |instance, depth| {
@@ -2131,7 +2144,7 @@ impl Database {
     }
 
     fn program_instances_or_phase(&self) -> Kept<Arc<Vec<(SourceFile, Instance)>>> {
-        self.asked(|database| program_instances_or_phase(database))
+        self.asked(|database| program_instances_or_phase(database, Program::get(database)))
     }
 
     /// The hash of the function's lowered code.
@@ -2618,7 +2631,7 @@ impl Database {
         let is_reached_from_outside = is_outlined(self, file) || self.has_generic_function(file);
         let failures = self.answer_ask(|| {
             self.asked(|database| match is_reached_from_outside {
-                true => constants_failed_or_phase(database),
+                true => constants_failed_or_phase(database, Program::get(database)),
                 false => file_constants_failed_or_phase(database, file),
             })
         });

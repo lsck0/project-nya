@@ -425,7 +425,8 @@ high for `std`, medium for `vendor/` and low for project files, and high for the
 never writes and a lookup in `std` reads, so a query whose texts are all `std`'s is verified in O(1) after a project
 edit. What is never written again, every path, the layout, the name interner and the type pool, is of `NEVER_CHANGE`
 durability, whose reads salsa does not record. A query over the whole program still visits each `std` memo once.
-rust-analyzer paid 300 ms per edit before it had durability.
+rust-analyzer paid 300 ms per edit before it had durability. Such a query takes the one `Program` as its key, never no
+argument, for which salsa would build an interner per query and database.
 
 There are no textual includes: each file, `.ni` included, parses once. Signatures are explicit and inference stays
 inside a body, so a body checks on its own once the signatures it calls are known, and recursion needs no fixed point.
