@@ -1,0 +1,9 @@
+[book]
+title = "The Necronyamicon"
+description = "The book of the nya language, its library, its engine and its compiler"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "../../out/necronyamicon"
+create-missing = false

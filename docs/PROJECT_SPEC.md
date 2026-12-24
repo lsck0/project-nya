@@ -87,6 +87,15 @@ docs/
   LANGUAGE_SPEC.md          how the language and its nya command work
   COMPILER_SPEC.md          how the compiler is built
   PROJECT_SPEC.md           conventions, layout, plan and every decision; the three are the whole truth
+  necronyamicon/            The Necronyamicon, the book of nya in mdBook's layout: it teaches, and no rule stands in it
+    book.toml               its title, and its output under out/necronyamicon/
+    src/SUMMARY.md          the table of contents, every page of the book in reading order
+    src/introduction.md     what the book is, and what a chapter's state means
+    src/writing-order.md    the phase each chapter is written with, and the rules for its authors
+    src/language/           part one, a chapter a file, around one program that grows
+    src/standard-library/   part two, a chapter a task; symbols stay with nya doc, R-006
+    src/engine/             part three, a chapter a file, around one game
+    src/compiler/           part four, a chapter a file, from one line down to machine code
   overview_page.py          writes the overview page from examples/overview.nl and the template beside it, both
   overview_page.template.html  brought with overview.nl before P6
 notes/                      dated research notes written here, one directory per <date>-<topic>

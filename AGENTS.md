@@ -22,6 +22,8 @@ commit.
   code and before each phase.
 - `docs/LANGUAGE_SPEC.md`: the language and the `nya` command. Read the requirements the current phase lists, and the
   section each one sits in, before writing code for them.
+- `docs/necronyamicon/`: the book of nya, taught from the specs and never a rule; its `src/writing-order.md` says which
+  chapter a landed phase brings and how one is written.
 
 Ids `R-NNN` are one space across the three. A requirement is done, `- [x]`, only when every test
 `tests/requirements.toml` lists for it passes.
