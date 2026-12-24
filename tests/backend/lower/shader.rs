@@ -19,7 +19,7 @@ use crate::codegen_spirv::body::{picture_assert_drawn, readers_take};
 const ROOT_PATH: &str = "/project/main.nl";
 
 /// A program over the checkout's `std/`.
-fn program_load(source: &str) -> loader::Loaded {
+pub fn program_load(source: &str) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     std_write(platform.files.as_ref(), Path::new("/toolchain/std"));
     platform.files.write(Path::new(ROOT_PATH), source.as_bytes()).expect("the simulated file system writes");
@@ -31,7 +31,7 @@ fn program_load(source: &str) -> loader::Loaded {
 }
 
 /// The shader of the root file's declaration `name`, `None` when it is no entry or has errors.
-fn declaration_lower(program: &loader::Loaded, name: &str) -> Option<Shader> {
+pub fn declaration_lower(program: &loader::Loaded, name: &str) -> Option<Shader> {
     let database = &program.database;
     let mut files = database.files().iter().copied();
     let root = files.find(|&file| database.path(file) == Path::new(ROOT_PATH)).expect("the program has its root file");

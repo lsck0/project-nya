@@ -454,6 +454,7 @@ examples/                   programs that exercise the language: one file, or a 
   hello_cli/main.expected
   hello_raylib/main.nl      a window with a line of text in an embedded font, over `scope "raylib"`
   hello_sdl/main.nl         a window with a rainbow triangle over `scope "sdl"`, shaders in nya, an embedded icon
+  triangle/main.nl          a window with a triangle through SDL's GPU API, both shaders in the same file
   first_light/              the P1a gate in core forms, rewritten with `if` and `for` for P1b: about 300 lines
     main.nl main.c          [P1a] the program, its expected output main.expected beside it, and its C twin
   algebraic/                [P6] the P6 gate: the part of overview.nl that P6's features cover

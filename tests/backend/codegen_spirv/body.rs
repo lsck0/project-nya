@@ -154,7 +154,7 @@ fn filter_step(platform: &Platform, program: &Path) -> f32 {
 }
 
 /// Draws the square; the target's bytes.
-fn draw_run(
+pub fn draw_run(
     platform: &Platform,
     name: &str,
     shaders: [&Shader; 2],

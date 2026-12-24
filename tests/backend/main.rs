@@ -22,6 +22,7 @@ mod meter;
 #[path = "../process.rs"]
 mod process;
 mod trap_report;
+mod triangle;
 #[path = "../../benches/watch_session.rs"]
 mod watch_session;
 

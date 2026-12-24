@@ -1,7 +1,8 @@
 //! The examples' golden tests over the CLI, PROJECT_SPEC, Week 4: until P5 an example directory's root is its
 //! `main.nl` and its expected output `main.expected`; `nya run` of every `examples/*/main.nl` prints exactly it, but
-//! for those of `WAITING` and `OPENING_A_WINDOW`, each of which a gate test starts; `nya format +check` leaves
-//! `std/` and `examples/` as written, R-004, and `nya check` names an error's `file:line:column`.
+//! for those of `WAITING` and `OPENING_A_WINDOW`, each of which a gate test starts, and `DRAWING_EXAMPLE`;
+//! `nya format +check` leaves `std/` and `examples/` as written, R-004, and `nya check` names an error's
+//! `file:line:column`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +43,10 @@ const OPENING_A_WINDOW: &[GatedExample] = &[
         gate_test: "tests/shipped/main.rs::r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit",
     },
 ];
+
+/// The example that draws in a window in every phase, which no gate test holds: `tests/shipped/main.rs` runs it on an
+/// offscreen driver.
+const DRAWING_EXAMPLE: &str = "triangle";
 
 /// Embeds one of the repository's assets from beside `assets/` and writes its bytes.
 const EMBEDDING_PROGRAM: &str = r#"scope main;
@@ -173,11 +178,12 @@ fn every_example_prints_its_expected_output() {
         listed_phase_read(example.gate_test);
     }
 
-    let gated: Vec<&str> = [WAITING, OPENING_A_WINDOW].concat().iter().map(|example| example.name).collect();
-    let is_gated = |root: &PathBuf| gated.contains(&example_name(root));
-    let (skipped, roots): (Vec<PathBuf>, Vec<PathBuf>) = example_roots().into_iter().partition(is_gated);
+    let mut run_elsewhere: Vec<&str> = [WAITING, OPENING_A_WINDOW].concat().iter().map(|example| example.name).collect();
+    run_elsewhere.push(DRAWING_EXAMPLE);
+    let is_run_elsewhere = |root: &PathBuf| run_elsewhere.contains(&example_name(root));
+    let (skipped, roots): (Vec<PathBuf>, Vec<PathBuf>) = example_roots().into_iter().partition(is_run_elsewhere);
     assert!(!roots.is_empty(), "examples/ holds an example");
-    assert_eq!(skipped.len(), gated.len(), "each gated example is in examples/, one row each: {skipped:?}");
+    assert_eq!(skipped.len(), run_elsewhere.len(), "each example run elsewhere is in examples/, one row each: {skipped:?}");
     for root in roots {
         let expected_path = root.with_file_name(EXPECTED_FILE);
         let expected = RealFileSystem::new().read(&expected_path).expect("each example has its main.expected");

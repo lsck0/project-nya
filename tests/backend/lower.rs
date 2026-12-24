@@ -39,7 +39,7 @@ mod operands;
 mod places;
 mod program;
 mod scalars;
-mod shader;
+pub mod shader;
 mod twins;
 mod values;
 mod vectors;
