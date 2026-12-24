@@ -230,6 +230,11 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
 
 ### Open work
 
+- Move the language's own part out of `lib/std` into `lib/language`, ordered by the designer on 2026-12-24, so that
+  `lib/` holds `language`, `std`, `engine` and `bindings`. It takes what extends the language itself: the prelude and the
+  core templates and shapes (`std/core`), and what else the compiler knows by name. Open: which files exactly,
+  `std/meta` among them, and whether their scope names change with the folder. Waits until the open branches are on
+  `master`, since all of them touch `lib/std`.
 - A gap of the simulation, for the audit, COMPILER_SPEC, Deterministic simulation with seeds and faults: the
   `SimulatedExecutor` runs each job to its end on one OS thread, so no seed shows one query waiting for another thread's
   run of it, nor what the waiting thread is told when that run panics. A fault of this kind lost errors of `std/` in
