@@ -219,10 +219,12 @@ waits for that.
 Work that is written and not on `master`, as of 2026-12-24. Each is kept as a branch; none is to be deleted before it
 landed or the designer dropped it. The gate branches of P5 to P13 are not listed here.
 
-- `wip/raylib-targets`, over `wip/raylib`: the archives of SDL and raylib for `aarch64` and `riscv64` Linux and for
-  Windows on `x86_64` and `aarch64`. Without the headers of the first question no hash can be recorded, so `cargo xtask
-  archives --pins` fails there. Against stand-ins for those headers every archive compiled, and all but SDL's two for
-  Windows, which the second question holds up, linked a program; PROJECT_SPEC, Decisions, 2026-12-24, what a toolchain ships.
+- `wip/raylib-targets`, 7a2df0537, over an older `wip/raylib`: raylib's archives for Windows on `x86_64` and `aarch64`,
+  built from mingw-w64's headers, with their hashes. Its Decisions entry is to be written.
+- `wip/raylib-targets-waiting`, a0ddf6973: the recipes of SDL and raylib for `aarch64` and `riscv64` Linux, which wait
+  for the first question, and of SDL for Windows, which wait for the second. No hash is recorded, so `cargo xtask
+  archives --pins` fails there. Against stand-ins for the headers each compiled, and all but SDL's two for Windows
+  linked a program.
 - `wip/p2-resolver`, 503bcdda5: overloads and operators resolved in two passes, held to a brute-force oracle, and the
   forms that work named for an operator no form reaches. Six commits on c5fe14aee, 7,685 lines in 44 files; 29 files
   conflict, `check/calls.rs`, `check/operators.rs`, `check/signatures.rs`, `database.rs` and the oracle in substance.
@@ -1145,14 +1147,12 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-- 2026-12-24, fetching the C headers the shipped archives of other targets are compiled against, R-404. The recipes of
-  SDL and raylib for `aarch64` and `riscv64` Linux and for Windows on both architectures stand on `wip/raylib-targets`,
-  and `devenv.nix` there names the headers in the pinned nixpkgs, which every `devenv shell` then fetches once from
-  cache.nixos.org: glibc's for `aarch64`, 0.4 MB, 2.5 MB unpacked, and for `riscv64` as much, LGPL-2.1-or-later; the
-  kernel's headers for each, 1.9 MB, 7.5 MB unpacked, GPL-2.0 with the syscall note; mingw-w64's 14.0.0, 9 MB, 85 MB
-  unpacked, ZPL-2.1 and public domain parts. In all 14 MB. To link and run the Linux ones under `qemu-user`, glibc
-  itself, 7.9 MB more for each. Options: (a) take them into the devenv; (b) wait for P8, whose `vendor/glibc/` and
-  `vendor/mingw-w64/` hold the same headers, R-011. Recommended: (a), the headers alone, since P8 needs them anyway.
+- 2026-12-24, how the C headers of `aarch64` and `riscv64` Linux come into the devenv, R-404. The designer allowed the
+  headers of glibc and of the kernel, 4.6 MB for both architectures. nixpkgs' `glibc.dev` names glibc's libraries, its
+  programs and libgcc, so a `devenv shell` that names it fetches those too, 10.5 MiB for `aarch64` and 10.9 MiB for
+  `riscv64`, 103 MiB unpacked. Options: (a) take them whole, which also gives `qemu-user` what it needs to run the
+  programs; (b) fetch the header packages' files alone, by hash, in a derivation of our own; (c) wait for P8's
+  `vendor/glibc/`, R-011. Recommended: (a). The recipes stand on `wip/raylib-targets-waiting`.
 - 2026-12-24, symbols that COFF objects share, R-404. `cargo xtask archives` refuses SDL's archives for Windows, since
   two objects define `RuntimeClass_Windows_Devices_Geolocation_CivicAddress`, and before it `.refptr.SDL_event_lock`:
   mingw-w64's headers mark such data so that the linker keeps any one copy, as a weak symbol of ELF, and `llvm-nm

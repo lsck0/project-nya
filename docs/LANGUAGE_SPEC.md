@@ -5767,20 +5767,20 @@ const cycles_read := fn() -> u64 {
       assets they embed, the headers and stubs of R-011 and R-013, and `archives/`, which holds the prebuilt archives of
       every target of the table below, whatever the host, so a build for another target fetches nothing. The bundle is
       compressed as a whole and unpacked where it is installed, and a program carries none of it but what R-403 links.
-      Installed it takes at most 700 MB. `cargo xtask ci full` builds the archives twice, in two directories, and
-      compares the bytes with each other and with the hashes recorded in `xtask/archives.toml`. The compile maps its
-      directory away and no source reads the clock, so a hash moves only with a pin, an option or the LLVM release.
-      Linux has two archives per architecture, one against glibc's headers at the default floor of R-011 and one against
-      musl's, since a C file compiled against one libc does not link against the other: glibc's headers turn `strtol`
-      into `__isoc23_strtol`. SDL, its three companions and raylib have only the first. A `build.glibc_floor` below the
-      default is an error where the program links a shipped archive that names a symbol the floor lacks, naming the
-      library, the symbol and the version that has it; a higher floor links as it is. Copyleft is refused, so SDL_mixer
-      ships without mpg123, libgme and FluidSynth, all LGPL-2.1, and without its MIDI, whose TiMidity is LGPL or
-      Artistic; dr_mp3, dr_flac and stb_vorbis decode in their place. Several sets under `vendor/` may make one archive,
-      `archive` in their `SOURCE` naming it, and an archive is refused at its build where two of its objects define one
-      symbol, which the linker would choose between by their order, or where it shares one with an archive it links, the
-      two always standing in one program; the `SOURCE` that renames it says so. An archive that is refused, for this or
-      for a hash that is not the recorded one, is neither recorded nor left where `nya` links it.
+      `cargo xtask ci full` builds the archives twice, in two directories, and compares the bytes with each other and
+      with the hashes recorded in `xtask/archives.toml`. The compile maps its directory away and no source reads the
+      clock, so a hash moves only with a pin, an option or the LLVM release. Linux has two archives per architecture,
+      one against glibc's headers at the default floor of R-011 and one against musl's, since a C file compiled against
+      one libc does not link against the other: glibc's headers turn `strtol` into `__isoc23_strtol`. SDL, its three
+      companions and raylib have only the first. A `build.glibc_floor` below the default is an error where the program
+      links a shipped archive that names a symbol the floor lacks, naming the library, the symbol and the version that
+      has it; a higher floor links as it is. Copyleft is refused, so SDL_mixer ships without mpg123, libgme and
+      FluidSynth, all LGPL-2.1, and without its MIDI, whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and stb_vorbis
+      decode in their place. Several sets under `vendor/` may make one archive, `archive` in their `SOURCE` naming it,
+      and an archive is refused at its build where two of its objects define one symbol, which the linker would choose
+      between by their order, or where it shares one with an archive it links, the two always standing in one program;
+      the `SOURCE` that renames it says so. An archive that is refused, for this or for a hash that is not the recorded
+      one, is neither recorded nor left where `nya` links it.
 - [ ] **R-405** Steam's library never comes with `nya`. The Steamworks SDK Access Agreement, section 1.1, lets a
       licensee "use and locally reproduce the SDK in source code form, solely to develop the Licensee Software", and
       distribute only `redistributable_bin`, "along with the Licensee Software". A program names its developer's own SDK
