@@ -2,6 +2,14 @@
 //! in one pass over the bytes without a token or a tree, so a program pays for the declarations it uses and the rest of
 //! `std/` costs its bytes alone, COMPILER_SPEC, Salsa. A file whose shape the pass does not know has no outline and is
 //! parsed whole; a declaration whose inside does not parse says so where it is first read.
+//!
+//! `outline_read` goes from the file's bytes to its `Outline`:
+//!
+//! 1. `structural_read` finds the structural bytes, which bracket, quote or end something, 64 at a time.
+//! 2. `scope_line` reads the scope's stated name.
+//! 3. `declaration` reads the head of each declaration, skips from one structural byte to the next to its
+//!    `;`, and `entry_push` adds the entry.
+//! 4. `index_build` links the entries by their names.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +17,7 @@ use crate::database::DeclarationKind;
 use crate::summary::EMBED_NAME;
 use crate::syntax::{
     SOURCE_LENGTH_MAX, TokenKind, character_scan, is_identifier_continue, is_identifier_start, is_symbol,
-    is_whitespace, run_end, string_scan,
+    is_whitespace, run_end,
 };
 
 /// The function of `std/meta` a constant that declares precedence groups calls.
@@ -73,11 +81,39 @@ pub struct Outline {
     buckets: Vec<u32>,
 }
 
-/// The hash of a name, given in parts, without its whitespace, so no spelling of an operator differs: FNV-1a, whose one
-/// multiplication a byte beats a wider hash's setup on names this short.
+/// `is_identifier_continue` of every byte, since the pass reads each name, the hash of it included, byte by byte.
+const WORD_BYTES: [bool; 256] = {
+    let mut held = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        held[byte] = is_identifier_continue(byte as u8);
+        byte += 1;
+    }
+    held
+};
+
+/// The hash of a name's bytes read so far, but for its whitespace, so no spelling of an operator differs: FNV-1a, whose
+/// one multiplication a byte beats a wider hash's setup on names this short.
+#[derive(Clone, Copy)]
+struct NameKey {
+    hash: u64,
+}
+const _: () = assert!(size_of::<NameKey>() == 8);
+
+impl NameKey {
+    const EMPTY: Self = Self { hash: 0xCBF2_9CE4_8422_2325 };
+
+    /// Adds a byte that is no whitespace.
+    fn push(&mut self, byte: u8) {
+        self.hash = (self.hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+}
+
+/// The key of a name, given in parts.
 pub fn name_key<'part>(parts: impl IntoIterator<Item = &'part [u8]>) -> u64 {
-    let bytes = parts.into_iter().flatten().filter(|&&byte| !is_whitespace(byte));
-    bytes.fold(0xCBF2_9CE4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3))
+    let mut key = NameKey::EMPTY;
+    parts.into_iter().flatten().filter(|&&byte| !is_whitespace(byte)).for_each(|&byte| key.push(byte));
+    key.hash
 }
 
 impl Outline {
@@ -102,90 +138,79 @@ impl Outline {
         // The high half folded in, since a multiplication carries upwards alone.
         (key ^ (key >> 32)) as usize & self.buckets.len().saturating_sub(1)
     }
-
-    /// Links each entry behind those of its bucket and counts the ones of its name before it.
-    fn index_build(&mut self) {
-        self.buckets = vec![ENTRY_NONE; self.entries.len().next_power_of_two()];
-        for index in 0..self.entries.len() {
-            let key = self.entries[index].key;
-            let bucket = self.bucket(key);
-            let (mut before, mut at, mut ordinal) = (ENTRY_NONE, self.buckets[bucket], 0);
-            while at != ENTRY_NONE {
-                let entry = &self.entries[at as usize];
-                ordinal += u32::from(entry.key == key);
-                (before, at) = (at, entry.next);
-            }
-            match before {
-                ENTRY_NONE => self.buckets[bucket] = index as u32,
-                _ => self.entries[before as usize].next = index as u32,
-            }
-            self.entries[index].ordinal = ordinal;
-        }
-    }
 }
 
 // ------------------------------------------------------------------------------------------------------------- the pass
 
-/// How many bytes one `Marks` is of.
+/// How many bytes one word of `structural_read` is of.
 const BLOCK: usize = 64;
 
-/// What the bytes of one block are, a bit each, so a search passes over a whole block of others at once.
-#[derive(Clone, Copy, Default)]
-struct Marks {
-    /// The bytes of `is_structural`.
-    structural: u64,
-    /// The bytes no identifier holds.
-    word_end: u64,
-    newline: u64,
-}
-const _: () = assert!(size_of::<Marks>() == 24);
-
-/// A byte that opens or closes a bracket, a string, a character or a comment, or ends a statement or its head, and the
-/// zero byte, which no declaration holds.
+/// A byte that opens or closes a bracket, a string, a character or a comment, escapes one in them, or ends a statement
+/// or its head. Each comparison ignores one or two bits, so it accepts `#`, `&`, `9`, `?` or `|` too, which every reader
+/// skips.
 fn is_structural(byte: u8) -> bool {
-    // `[` and `{`, `]` and `}` differ in one bit, `(` and `)` in another.
     (byte | 0x20 == b'{')
-        | (byte | 0x20 == b'}')
-        | (byte & 0xFE == b'(')
-        | (byte == b'"')
-        | (byte == b'\'')
+        | (byte | 0x21 == b'}') // `]` and `\\`
+        | (byte & 0xFE == b'(') // `)`
+        | (byte & 0xFA == b'"') // `'`
+        | (byte | 0x06 == b'?') // `;` and `=`
         | (byte == b'/')
-        | (byte == b';')
-        | (byte == b'=')
-        | (byte == 0)
 }
 
-/// `!is_identifier_continue` without a branch.
-fn is_word_end(byte: u8) -> bool {
-    !(((byte | 0x20).wrapping_sub(b'a') < 26) | (byte.wrapping_sub(b'0') < 10) | (byte == b'_'))
-}
-
-/// A bit for each byte `holds` accepts, the first byte's the lowest.
-fn bits_of(block: &[u8; BLOCK], holds: impl Fn(u8) -> bool) -> u64 {
-    let held = block.map(|byte| u8::from(holds(byte)));
-    let (eights, _) = held.as_chunks::<8>();
-    // The multiplication moves the low bit of byte `n` to bit `56 + n`.
-    let gathered = |eight: &[u8; 8]| u64::from_le_bytes(*eight).wrapping_mul(0x0102_0408_1020_4080) >> 56;
-    eights.iter().rev().fold(0, |bits, eight| bits << 8 | gathered(eight))
-}
-
-/// The marks of every block, the last one filled up with zeros, which end every search.
-fn marks_read(source: &[u8]) -> Vec<Marks> {
-    let marks = |block: &[u8; BLOCK]| Marks {
-        structural: bits_of(block, is_structural),
-        word_end: bits_of(block, is_word_end),
-        newline: bits_of(block, |byte| byte == b'\n'),
+/// A bit for each structural byte of the file, the first byte of a block the lowest of its word, so a search passes
+/// over a whole block of others at once. The last block is filled up with zeros, which are none.
+fn structural_read(source: &[u8]) -> Vec<u64> {
+    let bits = |block: &[u8; BLOCK]| {
+        let held = block.map(|byte| u8::from(is_structural(byte)));
+        let (eights, _) = held.as_chunks::<8>();
+        // The multiplication moves the low bit of byte `n` to bit `56 + n`.
+        let gathered = |eight: &[u8; 8]| u64::from_le_bytes(*eight).wrapping_mul(0x0102_0408_1020_4080) >> 56;
+        eights.iter().rev().fold(0, |bits, eight| bits << 8 | gathered(eight))
     };
     let (blocks, rest) = source.as_chunks::<BLOCK>();
     let mut last = [0; BLOCK];
     last[..rest.len()].copy_from_slice(rest);
-    blocks.iter().chain([&last]).map(marks).collect()
+    blocks.iter().chain([&last]).map(bits).collect()
+}
+
+/// What `structural_read` finds in a file.
+struct StructuralBytes {
+    blocks: Vec<u64>,
+}
+
+/// The structural bytes from a position on: those left of its block, and every block after it.
+struct StructuralUnread {
+    block: usize,
+    bits: u64,
+}
+const _: () = assert!(size_of::<StructuralUnread>() == 16);
+
+impl StructuralBytes {
+    fn unread_from(&self, position: usize) -> StructuralUnread {
+        let block = position / BLOCK;
+        let bits = self.blocks.get(block).map_or(0, |bits| bits & (u64::MAX << (position % BLOCK)));
+        StructuralUnread { block, bits }
+    }
+
+    /// Takes the next structural byte and returns where it stands; `None` at the end of the file.
+    fn take(&self, unread: &mut StructuralUnread) -> Option<usize> {
+        while unread.bits == 0 {
+            unread.block += 1;
+            unread.bits = *self.blocks.get(unread.block)?;
+        }
+        let at = unread.block * BLOCK + unread.bits.trailing_zeros() as usize;
+        unread.bits &= unread.bits - 1;
+        Some(at)
+    }
 }
 
 struct Pass<'source> {
+    /// The file as characters.
+    characters: &'source str,
+    /// The file as bytes.
     source: &'source [u8],
     position: usize,
-    marks: Vec<Marks>,
+    structural: StructuralBytes,
     outline: Outline,
     /// The mark of the last head in `Outline::heads` of each symbol, by the symbol's key.
     head_groups: BTreeMap<u64, &'source [u8]>,
@@ -193,10 +218,25 @@ struct Pass<'source> {
     comment_end: usize,
 }
 
+/// What a mark says that the outline tells apart.
+enum Mark {
+    /// `@lang`, whose declaration the compiler finds by it.
+    Item,
+    /// `@intrinsic` and `@c_import`, which say what runs in a function's place.
+    Implementation,
+    /// `@precedence`, whose argument says how an operator folds.
+    Precedence,
+    Other,
+}
+
 /// What stands before a declaration's `:`.
 #[derive(Default)]
 struct Head {
     name: [usize; 2],
+    /// `name_key` of the name.
+    key: u64,
+    /// `name_key` of an operator's name without its owner.
+    symbol: u64,
     owner_end: usize,
     operator: bool,
     public: bool,
@@ -237,13 +277,15 @@ fn ends_with_word(text: &[u8], word: &[u8]) -> bool {
 /// UTF-8, a file without a scope line, a top level item that is no `const`, a pattern over a value, a bracket too many
 /// or too few.
 pub fn outline_read(source: &[u8]) -> Option<Outline> {
-    if source.len() > SOURCE_LENGTH_MAX || std::str::from_utf8(source).is_err() {
+    if source.len() > SOURCE_LENGTH_MAX {
         return None;
     }
+    let characters = std::str::from_utf8(source).ok()?;
+    let structural = StructuralBytes { blocks: structural_read(source) };
     // A declaration of `std/` takes about 140 bytes, its documentation among them.
     let outline = Outline { entries: Vec::with_capacity(source.len() / 128 + 1), ..Outline::default() };
     let mut pass =
-        Pass { source, position: 0, marks: marks_read(source), outline, head_groups: BTreeMap::new(), comment_end: 0 };
+        Pass { characters, source, position: 0, structural, outline, head_groups: BTreeMap::new(), comment_end: 0 };
     pass.scope_line()?;
     while pass.trivia_skip() {
         pass.declaration()?;
@@ -257,27 +299,13 @@ impl<'source> Pass<'source> {
         self.source.get(self.position).copied()
     }
 
-    /// The first byte from `position` that is marked, or the source's end.
-    fn marked_find(&self, position: usize, marked: impl Fn(&Marks) -> u64) -> usize {
-        let mut block = position / BLOCK;
-        let mut before = u64::MAX << (position % BLOCK);
-        while let Some(marks) = self.marks.get(block) {
-            let bits = marked(marks) & before;
-            if bits != 0 {
-                return (block * BLOCK + bits.trailing_zeros() as usize).min(self.source.len());
-            }
-            (block, before) = (block + 1, u64::MAX);
-        }
-        self.source.len()
-    }
-
     /// The end of the identifier's bytes from `position`.
     fn word_end(&self, position: usize) -> usize {
-        self.marked_find(position, |marks| marks.word_end)
+        run_end(self.source, position, |byte| WORD_BYTES[usize::from(byte)])
     }
 
     fn line_end(&self, position: usize) -> usize {
-        self.marked_find(position, |marks| marks.newline)
+        self.characters[position..].find('\n').map_or(self.source.len(), |length| position + length)
     }
 
     fn text(&self, [from, to]: [usize; 2]) -> &'source [u8] {
@@ -287,12 +315,10 @@ impl<'source> Pass<'source> {
     /// Skips whitespace and comments; whether anything follows.
     fn trivia_skip(&mut self) -> bool {
         while let Some(byte) = self.peek() {
-            if is_whitespace(byte) {
-                self.position += 1;
-            } else if self.source[self.position..].starts_with(b"//") {
-                self.comment_skip(self.position);
-            } else {
-                return true;
+            match byte {
+                b' ' | b'\t' | b'\n' | b'\r' => self.position += 1,
+                b'/' if self.source.get(self.position + 1) == Some(&b'/') => self.comment_skip(self.position),
+                _ => return true,
             }
         }
         false
@@ -318,6 +344,15 @@ impl<'source> Pass<'source> {
         if TokenKind::keyword(word).is_some() { &[] } else { word }
     }
 
+    /// Skips `expected` where it is the whole word here.
+    fn eat_word(&mut self, expected: &[u8]) -> bool {
+        let rest = &self.source[self.position..];
+        let found =
+            rest.starts_with(expected) && !rest.get(expected.len()).is_some_and(|&byte| is_identifier_continue(byte));
+        self.position += if found { expected.len() } else { 0 };
+        found
+    }
+
     fn eat(&mut self, expected: u8) -> bool {
         let found = self.peek() == Some(expected);
         self.position += usize::from(found);
@@ -341,52 +376,81 @@ impl<'source> Pass<'source> {
             self.brackets_skip()?;
             self.trivia_skip();
             if self.word_at(self.position) == b"requires" {
-                let mut depth = 0;
                 loop {
-                    let (byte, after) = self.structural_step(depth)?;
-                    depth = after;
-                    if byte == b';' && depth == 0 {
+                    let at = self.structural_take()?;
+                    if self.source[at] == b';' {
                         return Some(());
                     }
+                    self.bracket_or_text_skip(at)?;
                 }
             }
         }
         self.eat(b';').then_some(())
     }
 
-    /// Moves to the next structural byte and past what it starts; the byte and the bracket depth after it. `None` where
-    /// a bracket closes that never opened, a string does not end or the file does.
-    // Each byte that matters goes through here, and beside three callers it would be a call each.
-    #[inline(always)]
-    fn structural_step(&mut self, depth: u32) -> Option<(u8, u32)> {
-        let source = self.source;
-        let at = self.marked_find(self.position, |marks| marks.structural);
-        let byte = *source.get(at)?;
+    /// Moves past the next structural byte and returns where it stands; `None` at the end of the file.
+    fn structural_take(&mut self) -> Option<usize> {
+        let at = self.structural.take(&mut self.structural.unread_from(self.position))?;
         self.position = at + 1;
-        let depth = match byte {
-            b'(' | b'[' | b'{' => depth + 1,
-            b')' | b']' | b'}' => depth.checked_sub(1)?,
-            0 => return None,
-            b'"' => {
-                self.position = self.string_end(at)?;
-                depth
+        Some(at)
+    }
+
+    /// Skips the bracket with all it holds, the string, the character or the comment that starts with the structural byte
+    /// at `at`, just passed. `None` where a bracket closes that never opened or never closes and where a string does not
+    /// end.
+    fn bracket_or_text_skip(&mut self, at: usize) -> Option<()> {
+        match self.source[at] {
+            b'(' | b'[' | b'{' => self.brackets_close(),
+            b')' | b']' | b'}' => None,
+            b'"' | b'\'' | b'/' => self.quoted_or_comment_skip(at),
+            _ => Some(()),
+        }
+    }
+
+    /// Skips to behind the end of the bracket that opened just before the position.
+    fn brackets_close(&mut self) -> Option<()> {
+        let mut depth = 1u32;
+        let mut unread = self.structural.unread_from(self.position);
+        loop {
+            let at = self.structural.take(&mut unread)?;
+            match self.source[at] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.position = at + 1;
+                        return Some(());
+                    }
+                }
+                b'"' | b'\'' | b'/' => {
+                    self.position = at + 1;
+                    self.quoted_or_comment_skip(at)?;
+                    unread = self.structural.unread_from(self.position);
+                }
+                _ => {}
             }
+        }
+    }
+
+    /// Skips the string, the character or the comment that starts at `at`; a `/` that starts none is a symbol.
+    fn quoted_or_comment_skip(&mut self, at: usize) -> Option<()> {
+        match self.source[at] {
+            b'"' => self.position = self.string_end(at)?,
             b'\'' => {
-                let character = character_scan(source, at);
+                let character = character_scan(self.source, at);
                 self.position = character.end;
-                return (character.kind == TokenKind::Character).then_some((byte, depth));
+                return (character.kind == TokenKind::Character).then_some(());
             }
-            b'/' if source.get(at + 1) == Some(&b'/') => {
+            _ if self.source.get(at + 1) == Some(&b'/') => {
                 // A comment before the path of an import or an embed hides the path from the pass.
                 if self.follows_scope(at) || self.follows_embed(at) {
                     return None;
                 }
                 self.comment_skip(at);
-                depth
             }
-            _ => depth,
-        };
-        Some((byte, depth))
+            _ => {}
+        }
+        Some(())
     }
 
     /// The end of the string whose `"` stands at `at`, the path of an import or an embed noted.
@@ -396,14 +460,24 @@ impl<'source> Pass<'source> {
         let word = at - before.take_while(|&&byte| is_identifier_continue(byte)).count();
         // `name"text"` is raw, R-195; a reserved word before a `"` is a word of its own.
         let is_prefix = is_identifier_start(source[word]) && TokenKind::keyword(&source[word..at]).is_none();
-        let string = string_scan(source, at + 1, TokenKind::String, TokenKind::StringUnterminated, !is_prefix);
+        let mut unread = self.structural.unread_from(at + 1);
+        let end = loop {
+            let found = self.structural.take(&mut unread)?;
+            match source[found] {
+                b'"' => break found + 1,
+                b'\\' if !is_prefix || source.get(found + 1) == Some(&b'"') => {
+                    unread = self.structural.unread_from(found + 2);
+                }
+                _ => {}
+            }
+        };
         if !is_prefix && self.follows_scope(at) {
-            self.outline.imports.push([at as u32, string.end as u32]);
+            self.outline.imports.push([at as u32, end as u32]);
         }
         if self.follows_embed(word) {
-            self.embed_push([word, string.end])?;
+            self.embed_push([word, end])?;
         }
-        (string.kind == TokenKind::String).then_some(string.end)
+        Some(end)
     }
 
     /// Whether the last word before `at`, whitespace alone between, is `scope` and no comment's.
@@ -444,15 +518,10 @@ impl<'source> Pass<'source> {
         before.len() <= self.comment_end || ends_with_word(before, b"break")
     }
 
-    /// Skips the brackets that open here with all they hold.
+    /// Skips the bracket that opens here with all it holds.
     fn brackets_skip(&mut self) -> Option<()> {
-        let mut depth = 0;
-        loop {
-            depth = self.structural_step(depth)?.1;
-            if depth == 0 {
-                return Some(());
-            }
-        }
+        self.position += 1;
+        self.brackets_close()
     }
 
     /// `@mark(arguments) pub const name := value;`, or with a type and then with a value or without.
@@ -466,21 +535,25 @@ impl<'source> Pass<'source> {
         self.trivia_skip();
         let first = self.position;
         let mut value = (!typed).then_some(first);
-        let (mut depth, mut closed) = (0, Closed { end: first, count: 0, type_count: 0 });
+        let mut closed = Closed { end: first, count: 0, type_count: 0 };
         loop {
-            let (byte, after) = self.structural_step(depth)?;
-            depth = after;
-            match byte {
-                b';' if depth == 0 => break,
-                b'{' if depth == 1 => closed.type_count += u32::from(self.opens_type(self.position - 1)),
-                b'}' if depth == 0 => closed = Closed { end: self.position, count: closed.count + 1, ..closed },
-                // The first `=` outside brackets that is no comparison of a `requires` starts the value.
-                b'=' if depth == 0 && value.is_none() && !self.is_comparison()? => {
-                    self.trivia_skip();
-                    value = Some(self.position);
-                    (closed.count, closed.type_count) = (0, 0);
+            let at = self.structural_take()?;
+            match self.source[at] {
+                b';' => break,
+                b'{' => {
+                    let type_count = closed.type_count + u32::from(self.opens_type(at));
+                    self.brackets_close()?;
+                    closed = Closed { end: self.position, count: closed.count + 1, type_count };
                 }
-                _ => {}
+                // The first `=` outside brackets that is no comparison of a `requires` starts the value.
+                b'=' if value.is_none() => {
+                    if !self.is_comparison()? {
+                        self.trivia_skip();
+                        value = Some(self.position);
+                        (closed.count, closed.type_count) = (0, 0);
+                    }
+                }
+                _ => self.bracket_or_text_skip(at)?,
             }
         }
         let end = self.position;
@@ -504,7 +577,9 @@ impl<'source> Pass<'source> {
         // A name of a scope with arguments waits for the phase of its import, as the import does.
         let kind = if is_plain { DeclarationKind::Alias } else { DeclarationKind::Import };
         for &name in &head.pattern_names {
-            let bound = Head { name, owner_end: name[0], marked: head.marked, public: head.public, ..Head::default() };
+            let key = name_key([self.text(name)]);
+            let bound =
+                Head { name, key, owner_end: name[0], marked: head.marked, public: head.public, ..Head::default() };
             self.entry_push([start, end], &bound, kind, true);
         }
         Some(())
@@ -610,6 +685,36 @@ impl<'source> Pass<'source> {
         }
     }
 
+    /// Reads the name of a mark behind its `@` and says which it is; `None` for a mark of the scope line, or none.
+    fn mark_read(&mut self) -> Option<Mark> {
+        if self.eat_word(b"intrinsic") || self.eat_word(b"c_import") {
+            return Some(Mark::Implementation);
+        }
+        if self.eat_word(b"precedence") {
+            return Some(Mark::Precedence);
+        }
+        if self.eat_word(b"lang") {
+            return Some(Mark::Item);
+        }
+        match self.word() {
+            b"single" | b"override_syntax" | b"" => None,
+            _ => Some(Mark::Other),
+        }
+    }
+
+    /// Skips the word here and adds it to `key`; `None` for anything else.
+    fn word_push(&mut self, key: &mut NameKey) -> Option<()> {
+        self.peek().filter(|&byte| is_identifier_start(byte))?;
+        for &byte in &self.source[self.position..] {
+            if !WORD_BYTES[usize::from(byte)] {
+                break;
+            }
+            key.push(byte);
+            self.position += 1;
+        }
+        Some(())
+    }
+
     /// The marks and tags, `pub`, `const` and the name.
     fn head(&mut self) -> Option<Head> {
         let mut head = Head::default();
@@ -624,28 +729,24 @@ impl<'source> Pass<'source> {
             if !self.eat(b'@') {
                 break;
             }
-            let mark = self.word();
+            let mark = self.mark_read()?;
             let arguments = self.position;
             if self.peek() == Some(b'(') {
                 self.brackets_skip()?;
             }
             match mark {
-                // A mark of the scope line, or none.
-                b"single" | b"override_syntax" | b"" => return None,
-                b"lang" => head.marked = true,
-                b"intrinsic" | b"c_import" => head.implemented = true,
-                b"precedence" => head.group = [arguments, self.position],
-                _ => {}
+                Mark::Item => head.marked = true,
+                Mark::Implementation => head.implemented = true,
+                Mark::Precedence => head.group = [arguments, self.position],
+                Mark::Other => {}
             }
             self.trivia_skip();
         }
-        let mut word = self.word();
-        if word == b"pub" {
+        if self.eat_word(b"pub") {
             head.public = true;
             self.trivia_skip();
-            word = self.word();
         }
-        if word != b"const" {
+        if !self.eat_word(b"const") {
             return None;
         }
         self.trivia_skip();
@@ -658,26 +759,35 @@ impl<'source> Pass<'source> {
             self.trivia_skip();
             return Some(head);
         }
+        let mut key = NameKey::EMPTY;
         if self.peek() != Some(b'(') {
             // `type.(?_)` is the one name whose owner is a reserved word.
-            if self.word().is_empty() {
-                return None;
-            }
+            self.word_push(&mut key)?;
             // The owner may be a path of its own, `time.Instant.to_sql`.
             while self.eat(b'.') {
                 head.owner_end = self.position - 1;
                 if self.peek() == Some(b'(') {
                     break;
                 }
-                if self.word().is_empty() {
-                    return None;
-                }
+                key.push(b'.');
+                self.word_push(&mut key)?;
             }
         }
         head.operator = self.peek() == Some(b'(');
+        // Between an owner and its operator stands a `.`, which `const T(_ + _)` lacks.
+        if head.operator && self.position > start && self.source[self.position - 1] != b'.' {
+            return None;
+        }
         if head.operator {
             self.brackets_skip()?;
+            let mut symbol = NameKey::EMPTY;
+            for &byte in self.text([head.owner_end, self.position]).iter().filter(|&&byte| !is_whitespace(byte)) {
+                symbol.push(byte);
+                key.push(byte);
+            }
+            head.symbol = symbol.hash;
         }
+        head.key = key.hash;
         head.name = [start, self.position];
         // `(_ // _)` is a comment, which the pass took for a part of the name.
         if self.comment_end > start {
@@ -815,16 +925,15 @@ impl<'source> Pass<'source> {
             self.outline.marked.push(index);
         }
         if head.operator {
-            let symbol = name_key([self.text([head.owner_end, head.name[1]])]);
             let group = self.text(head.group);
-            let known = self.head_groups.get(&symbol);
+            let known = self.head_groups.get(&head.symbol);
             if known.is_none_or(|&known| !group.is_empty() && group != known) {
-                self.head_groups.insert(symbol, group);
+                self.head_groups.insert(head.symbol, group);
                 self.outline.heads.push(index);
             }
         }
         self.outline.entries.push(OutlineEntry {
-            key: name_key([self.text(head.name)]),
+            key: head.key,
             span: span.map(|at| at as u32),
             name: head.name.map(|at| at as u32),
             owner_end: head.owner_end as u32,
@@ -835,6 +944,28 @@ impl<'source> Pass<'source> {
             operator: head.operator,
             in_pattern,
         });
+    }
+}
+
+impl Outline {
+    /// Links each entry behind those of its bucket and counts the ones of its name before it.
+    fn index_build(&mut self) {
+        self.buckets = vec![ENTRY_NONE; self.entries.len().next_power_of_two()];
+        for index in 0..self.entries.len() {
+            let key = self.entries[index].key;
+            let bucket = self.bucket(key);
+            let (mut before, mut at, mut ordinal) = (ENTRY_NONE, self.buckets[bucket], 0);
+            while at != ENTRY_NONE {
+                let entry = &self.entries[at as usize];
+                ordinal += u32::from(entry.key == key);
+                (before, at) = (at, entry.next);
+            }
+            match before {
+                ENTRY_NONE => self.buckets[bucket] = index as u32,
+                _ => self.entries[before as usize].next = index as u32,
+            }
+            self.entries[index].ordinal = ordinal;
+        }
     }
 }
 
@@ -1038,6 +1169,7 @@ mod tests {
             "scope a;\nconst b := struct { } == struct { };",
             "scope a;\nconst b: fn() requires c <=> d;",
             "scope a;\nconst (_ // _)\n _) := fn(b: u8) { };",
+            "scope a;\nconst b(_ + _): fn();",
         ] {
             assert_eq!(names(source), None, "{source:?}");
         }

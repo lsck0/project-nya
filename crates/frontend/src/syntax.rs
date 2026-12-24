@@ -349,7 +349,7 @@ pub(crate) fn is_identifier_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
 
-pub(crate) fn is_identifier_continue(byte: u8) -> bool {
+pub(crate) const fn is_identifier_continue(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
