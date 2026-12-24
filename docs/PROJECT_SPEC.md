@@ -877,11 +877,11 @@ joins, and `out/bin/` takes each target's form, R-288: the `NativeActivity` `.ap
 executable, R-301, and the `none` image with its builtins, R-305. `nya bind` writes its `.ni` per target, R-304, and
 every `vendor/` set gains its `SOURCE`, R-302. The binder itself and `lib/bindings/sdl.ni` land ahead of P8, Decisions,
 2026-12-23, for the end goal of one `.nl` file showing one image through SDL's GPU API; P8 brings the other targets'
-C headers and the other libraries. The archives of SDL, SQLite, LibTomCrypt and LibTomMath for `x86_64` Linux with
-glibc, `cargo xtask archives` and the link of a shipped library through `system_cc_link` are done ahead too. Linking C
-libraries on `x86_64` Linux comes first in the next run, ahead of the rest of P8, with the bindings of raylib, SDL's
-image, mixer and ttf libraries, SQLite and Lua, Decisions, 2026-12-24; every other target's linking stays here. P8's
-work may run beside P5 to P7 once P3 is done, on a separate worker, but its gate waits for P5: C sources, a `none`
+C headers and the other libraries. The archives of SDL, raylib, SQLite, LibTomCrypt and LibTomMath for `x86_64` Linux
+with glibc, raylib's binding, `cargo xtask archives` and the link of a shipped library through `system_cc_link` are done
+ahead too. Linking C libraries on `x86_64` Linux comes first in the next run, ahead of the rest of P8, with the bindings
+of SDL's image, mixer and ttf libraries, SQLite and Lua, Decisions, 2026-12-24; every other target's linking stays here.
+P8's work may run beside P5 to P7 once P3 is done, on a separate worker, but its gate waits for P5: C sources, a `none`
 executable's memory layout and the grant of `std/jit` are stated in `build.nl`, R-013, R-181, R-182. `std/serde` lands
 whole here: `.ns` in both forms, the `.nc` evaluator and, over it, `std/config`'s watched files, R-408 to R-412, R-430,
 R-431. `examples/hello_raylib/`, a window with text in an embedded font, builds here.
@@ -9660,3 +9660,16 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   libraries of those functions alone; `nya check` lowers every function as before. Rejected: a section for each
   function (the records of a trap are bound to the one section of their module's functions, COMPILER_SPEC, and every
   object would grow by a section header for each function).
+- 2026-12-24, raylib's archive and binding ahead of P8, decided by the agent, under the principles of R-403 and R-404.
+  `vendor/raylib/` holds upstream's `src/` whole at 6.2, GLFW in it, built as raylib's desktop platform over OpenGL
+  3.3, for X11 and Wayland both, where upstream's `make` takes X11 alone. The 13 file formats upstream leaves off are
+  on, since the link drops what no call reaches. Images of the clipboard are off on Linux, the one place that calls
+  libX11 itself. GLFW gives each Wayland interface a name of its own but `wp_fractional_scale_manager_v1_interface`,
+  which SDL defines too; the `SOURCE` renames it, and raylib and SDL then share no symbol. raylib 6.2 has no window
+  without a display in a desktop build: GLFW's null platform is compiled out, and its memory platform is another build.
+  So `tests/shipped/raylib.nl` calls what needs no window, and
+  `r404_the_notices_of_what_a_program_links_stand_beside_it` names raylib's notices beside the others. The binding is
+  what `nya bind` writes from `raylib.h`, its layouts and calls held against clang as SDL's are. It lacks what the
+  binder cannot write yet: `SetTraceLogCallback`, over C's `va_list`, and the colours, `RAYWHITE` and its kin, macros
+  over a compound literal. Rejected: the memory platform beside the desktop one (a second archive for a test alone),
+  and the colours written by hand (a binding is what `nya bind` writes, R-403).

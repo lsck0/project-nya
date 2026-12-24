@@ -94,6 +94,7 @@ fn r404_the_notices_of_what_a_program_links_stand_beside_it() {
         let notices = platform.files.read(&executable.with_file_name("main.licenses.txt"));
         let notices = String::from_utf8(notices.expect("the notices are written")).expect("they are UTF-8");
         let parts: &[&str] = match name {
+            "raylib" => &["raylib: raylib, with raymath", "raylib: GLFW, Zlib", "raylib: miniaudio, MIT-0"],
             "sdl" => {
                 &["sdl: SDL, Zlib", "sdl: xsettings-client, HPND-sell-variant", "RED HAT DISCLAIMS ALL WARRANTIES"]
             }

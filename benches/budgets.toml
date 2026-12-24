@@ -1668,7 +1668,7 @@ rename_candidate_rate = 0.0
 "tests/frontend/interface.rs::r086_ni_declares_a_c_layout_struct_under_c_s_rules" = "c4f4e4631e3f5989032178b90d55d99a"
 "tests/frontend/interpret.rs::r080_compile_time_sizes_are_the_targets" = "c4e73d056f41c81e2c728c0b9be25bce"
 "tests/backend/lower.rs::r042_wasm64_web_emits_no_relaxed_simd" = "a229ea8878473526af0e44c24c6202f4"
-"tests/shipped/main.rs::r404_the_notices_of_what_a_program_links_stand_beside_it" = "1d568278b51dfbf4e3f526b32d8f21ab"
+"tests/shipped/main.rs::r404_the_notices_of_what_a_program_links_stand_beside_it" = "7f826a19cbd182b9be3144863cddb69a"
 "tests/shipped/main.rs::r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects" = "b98f21dc0c862bc603ce42fc76248570"
 "tests/frontend/cache.rs::r017_key_holds_the_target" = "eddfb6d852dabae2f1bec171a02ccb1b"
 

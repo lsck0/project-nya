@@ -1,7 +1,8 @@
 //! `crates/backend/src/bind.rs`, `nya bind` over C, R-227, R-304: every form it writes against its text; the headers of SDL3, ufbx and Box3D, as
 //! nyangine vendors them with their `SOURCE`, R-302, and generated headers, each bound record written back as a C
 //! struct from the `.ni` alone, so clang, compiling it beside the header, holds every size, alignment and offset of it
-//! to its own; and `lib/bindings/sdl.ni` as the header it was written from gives it.
+//! to its own, and raylib's functions held to their declarations the same way; and each file of `lib/bindings/` as the
+//! header it was written from gives it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -17,6 +18,8 @@ use harness::sim::{Faults, Platform, Random, Seed, SeededTest, directory_copy, f
 
 /// Where the proofs over the real C library are written, under the build's own directory.
 const PROOF_DIRECTORY: &str = "target/bind_proofs";
+/// The one header of raylib its binding is written from.
+const RAYLIB_HEADER: &str = "vendor/raylib/src/raylib.h";
 
 fn bind(platform: &Platform, header: &Path) -> Binding {
     header_bind(platform, &ThreadExecutor::new(4), header).unwrap_or_else(|error| panic!("{error}"))
@@ -627,31 +630,139 @@ impl Twins {
     }
 }
 
+/// The start of every function of a binding, up to its name's end.
+const FUNCTION_START: &str = "pub const ";
+
+/// `text` split at each comma that stands in no parenthesis or bracket.
+fn list_split(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0_i32, 0);
+    for (at, letter) in text.char_indices() {
+        match letter {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(text[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+
+/// Every C type that binds as `written`: an interface tells no `char *` from a `void *` or an `unsigned char *`, and no
+/// `long` from a `long long`. The names of the header's own types stand for themselves.
+fn types_c(written: &str) -> Vec<String> {
+    let written = written.strip_prefix('?').unwrap_or(written);
+    if let Some(pointee) = written.strip_prefix('*') {
+        let (constant, pointee) = pointee.strip_prefix("mut ").map_or(("const ", pointee), |pointee| ("", pointee));
+        let pointees = match pointee {
+            "u8" => ["void", "char", "unsigned char"].map(str::to_owned).to_vec(),
+            _ => types_c(pointee),
+        };
+        return pointees.iter().map(|pointee| format!("{constant}__typeof__({pointee}) *")).collect();
+    }
+    if let Some(function) = written.strip_prefix("c_fn(").and_then(|rest| rest.strip_suffix(')')) {
+        return functions_c(function).iter().map(|function| format!("__typeof__({function}) *")).collect();
+    }
+    match written {
+        "u64" => vec!["unsigned long".to_owned(), "unsigned long long".to_owned()],
+        "s64" => vec!["long".to_owned(), "long long".to_owned()],
+        _ => vec![scalar_c(written).unwrap_or(written).to_owned()],
+    }
+}
+
+/// Every C function type that binds as `fn(<name>: <type>, ...) -> <type>`.
+fn functions_c(written: &str) -> Vec<String> {
+    let end = written.rfind(") -> ").unwrap_or_else(|| written.rfind(')').expect("a parameter list ends"));
+    let result = written.get(end + ") -> ".len()..).unwrap_or("void");
+    let mut lists = vec![String::new()];
+    for parameter in list_split(&written["fn(".len()..end]) {
+        let (_, parameter) = parameter.split_once(": ").expect("a parameter has a type");
+        let types = types_c(parameter);
+        let extended = lists.iter().flat_map(|list| {
+            let comma = if list.is_empty() { "" } else { ", " };
+            types.iter().map(move |c_type| format!("{list}{comma}{c_type}"))
+        });
+        lists = extended.collect();
+    }
+    let results = if result == "void" { vec!["void".to_owned()] } else { types_c(result) };
+    let function = |result: &String, list: &String| {
+        format!("__typeof__({result}) ({})", if list.is_empty() { "void" } else { list })
+    };
+    results.iter().flat_map(|result| lists.iter().map(move |list| function(result, list))).collect()
+}
+
+/// Holds every function of `interface` to its declaration in the header: how many parameters it has, their types in
+/// order and its result's. A variadic one is held in what stands before its `...`.
+fn calls_check(interface: &str, out: &mut Twins) -> usize {
+    let mut checked = 0;
+    let mut variadic = false;
+    let mut lines = interface.lines();
+    while let Some(line) = lines.next() {
+        if line.starts_with("@c_import") {
+            variadic = line.contains("variadic = true");
+        }
+        let Some((name, written)) = line.strip_prefix(FUNCTION_START).and_then(|line| line.split_once(": fn(")) else {
+            continue;
+        };
+        let mut written = format!("fn({written}");
+        while !written.ends_with(';') {
+            written.push(' ');
+            written.push_str(lines.next().expect("a function ends in `;`").trim());
+        }
+        let mut types = functions_c(written.trim_end_matches(';'));
+        if variadic {
+            types.iter_mut().for_each(|c_type| c_type.replace_range(c_type.len() - 1.., ", ...)"));
+        }
+        let same: Vec<String> =
+            types.iter().map(|c_type| format!("__builtin_types_compatible_p(__typeof__({name}), {c_type})")).collect();
+        let _ = writeln!(out.text, "_Static_assert({}, \"the call of {name}\");", same.join(" || "));
+        checked += 1;
+    }
+    checked
+}
+
 /// Clang's errors over a proof header, its messages with the target each stands for.
 fn errors_of(binding: &Binding) -> Vec<&str> {
     let is_error = |found: &&frontend::diagnostic::Diagnostic| found.code == Code::HeaderInvalid;
     binding.diagnostics.iter().filter(is_error).map(|found| found.message.as_str()).collect()
 }
 
-/// Binds `tests/bind/<library>/<header>` and holds its records to clang's in a copy of the headers, where the C of its
-/// inline functions compiles too.
-fn library_prove(library: &str, header: &str, stem: &str, checks_min: usize) {
+/// Binds `<source>/<header>`, or the one header `source` is, and holds its records to clang's in a copy of the headers,
+/// where the C of its inline functions compiles too, and its functions where `calls_min` of them are asked for.
+fn library_prove(source: &str, header: &str, stem: &str, checks_min: usize, calls_min: usize) {
     let platform = Platform::real();
     let checkout = platform.environment.current_directory().expect("the working directory reads");
     let files = platform.files.as_ref();
-    let source = checkout.join("tests/bind").join(library);
-    let binding = bind(&platform, &source.join(header));
+    let source = checkout.join(source);
+    let is_directory = files.read_dir(&source).is_ok();
+    let binding = bind(&platform, &if is_directory { source.join(header) } else { source.clone() });
     let interface = text_of(&binding, &format!("{stem}.ni"));
     is_formatted(interface, stem).unwrap_or_else(|problem| panic!("{problem}"));
     let mut twins = Twins::of(interface);
-    assert!(twins.checks >= checks_min, "{library} has {} layouts and offsets to check", twins.checks);
+    assert!(twins.checks >= checks_min, "{stem} has {} layouts and offsets to check", twins.checks);
+    if calls_min > 0 {
+        let calls = calls_check(interface, &mut twins);
+        assert!(calls >= calls_min, "{stem} has {calls} functions to check");
+    }
 
-    let directory = checkout.join(PROOF_DIRECTORY).join(library);
+    let directory = checkout.join(PROOF_DIRECTORY).join(stem);
     files_remove(files, &directory).expect("an earlier run's files are removed");
-    directory_copy(files, &source, files, &directory).expect("the headers copy");
+    if is_directory {
+        directory_copy(files, &source, files, &directory).expect("the headers copy");
+    } else {
+        let bytes = files.read(&source).expect("the header reads");
+        files.write(&directory.join(header), &bytes).expect("the header copies");
+    }
     let root = if header.starts_with("include/") { directory.join("include") } else { directory.clone() };
     let included = header.trim_start_matches("include/");
-    let wrappers = text_of(&binding, &format!("{stem}.inline.c"));
+    // The C of the header's inline functions, where it has any.
+    let wrappers = binding.interfaces.iter().find(|interface| interface.file_name == format!("{stem}.inline.c"));
+    let wrappers = wrappers.map_or("", |wrappers| wrappers.text.as_str());
     let prove = |twins: &Twins| {
         let text = format!("#include <stddef.h>\n#include \"{included}\"\n{wrappers}\n{}", twins.text);
         platform.files.write(&root.join("proof.h"), text.as_bytes()).expect("the proof is written");
@@ -660,8 +771,8 @@ fn library_prove(library: &str, header: &str, stem: &str, checks_min: usize) {
     let proof = prove(&twins);
     // The other targets have no C library headers yet, so only the host's compiles.
     let errors: Vec<&str> = errors_of(&proof).into_iter().filter(|error| !error.contains("file not found")).collect();
-    assert_eq!(errors, [""; 0], "clang agrees with every layout of {library}");
-    assert!(!proof.interfaces.is_empty(), "the proof of {library} compiled");
+    assert_eq!(errors, [""; 0], "clang agrees with every layout and call of {stem}");
+    assert!(!proof.interfaces.is_empty(), "the proof of {stem} compiled");
     twins.check("sizeof(int) == 5");
     assert!(!errors_of(&prove(&twins)).is_empty(), "a layout that differs is an error");
     files_remove(files, &directory).expect("the proof is removed");
@@ -669,17 +780,22 @@ fn library_prove(library: &str, header: &str, stem: &str, checks_min: usize) {
 
 #[test]
 fn r304_sdl_layouts_are_clangs() {
-    library_prove("sdl3", "include/SDL3/SDL.h", "sdl", 900);
+    library_prove("tests/bind/sdl3", "include/SDL3/SDL.h", "sdl", 900, 0);
 }
 
 #[test]
 fn r304_ufbx_layouts_are_clangs() {
-    library_prove("ufbx", "ufbx.h", "ufbx", 1000);
+    library_prove("tests/bind/ufbx", "ufbx.h", "ufbx", 1000, 0);
 }
 
 #[test]
 fn r304_box3d_layouts_are_clangs() {
-    library_prove("box3d", "include/box3d/box3d.h", "box3d", 400);
+    library_prove("tests/bind/box3d", "include/box3d/box3d.h", "box3d", 400, 0);
+}
+
+#[test]
+fn r304_raylib_layouts_and_calls_are_clangs() {
+    library_prove(RAYLIB_HEADER, "raylib.h", "raylib", 200, 550);
 }
 
 /// The preprocessor's condition for two targets whose layout rules differ, and the file each reads.
@@ -717,17 +833,27 @@ fn bind_random_headers_agree_with_clang() {
 
 // ---------------------------------------------------------------------------------------------------------- bindings/
 
-/// `lib/bindings/sdl.ni` and the C of its inline functions are what the vendored header gives today; `nya bind
-/// tests/bind/sdl3/include/SDL3/SDL.h` writes both under `vendor/`, from where they move.
-#[test]
-fn r403_sdl_binding_is_its_headers() {
+/// Each binding of `lib/bindings/` and the C of its inline functions are what the vendored header gives today; `nya bind
+/// <header>` writes them under `vendor/`, from where they move.
+fn binding_is_its_header(header: &str, files_expected: &[&str]) {
     let platform = Platform::real();
     let checkout = platform.environment.current_directory().expect("the working directory reads");
-    let binding = bind(&platform, &checkout.join("tests/bind/sdl3/include/SDL3/SDL.h"));
+    let binding = bind(&platform, &checkout.join(header));
     for interface in &binding.interfaces {
         let path = checkout.join("lib/bindings").join(&interface.file_name);
         let held = platform.files.read(&path).unwrap_or_default();
         assert!(held == interface.text.as_bytes(), "lib/bindings/{} is not what the header gives", interface.file_name);
     }
-    assert_eq!(binding.interfaces.len(), 2, "sdl.ni and sdl.inline.c");
+    let written: Vec<&str> = binding.interfaces.iter().map(|interface| interface.file_name.as_str()).collect();
+    assert_eq!(written, files_expected);
+}
+
+#[test]
+fn r403_sdl_binding_is_its_headers() {
+    binding_is_its_header("tests/bind/sdl3/include/SDL3/SDL.h", &["sdl.ni", "sdl.inline.c"]);
+}
+
+#[test]
+fn r403_raylib_binding_is_its_headers() {
+    binding_is_its_header(RAYLIB_HEADER, &["raylib.ni"]);
 }
