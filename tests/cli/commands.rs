@@ -1224,6 +1224,39 @@ fn two_signatures_of_one_c_function_are_one_error_on_wasm64_alone() {
     }
 }
 
+/// A pointer that may be absent is one pointer to C as well: beside a plain pointer it is the same signature, beside no
+/// result another one, R-057, R-254.
+#[test]
+fn an_optional_pointer_is_a_pointer_among_the_signatures_of_one_c_function() {
+    let cases = [(" -> *u8", " -> ?*u8", false), (" -> ?*u8", "", true), ("", " -> ?*u8", true)];
+    for (first, second, is_clashing) in cases {
+        let import = |name: &str, result: &str| {
+            format!("@c_import(.{{ symbol = \"find\" }}) const {name}: fn(key: s32){result};\n")
+        };
+        let call = |name: &str, result: &str| {
+            let binding = if result.is_empty() { String::new() } else { format!("let {name}_result := ") };
+            format!("    {binding}{name}(1);\n")
+        };
+        let source = format!(
+            "scope main;\n\n{}{}\nconst main := fn() {{\n{}{}}};\n",
+            import("find", first),
+            import("find_again", second),
+            call("find", first),
+            call("find_again", second),
+        );
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+        let line = ["build", SOURCE_PATH, "-target", "wasm64-web", "-format", "json"];
+        let code = cli::run(&arguments(&line), &platform);
+        let events = json_run_check(&line, code, &console);
+        let codes: Vec<&serde_json::Value> =
+            events.iter().filter(|event| event["event"] == "diagnostic").map(|event| &event["code"]).collect();
+        let expected: &[&str] = if is_clashing { &["N0045"] } else { &[] };
+        assert_eq!(codes, expected, "{source}");
+    }
+}
+
 #[test]
 fn r337_run_exits_with_the_programs_own_code() {
     let source = b"scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n@c_import const exit: fn(status: s32);\n\nconst main := fn() {\n    let written := write(1, \"leaving\\n\", 8);\n    exit(7);\n};\n";

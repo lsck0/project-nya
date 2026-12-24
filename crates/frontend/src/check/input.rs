@@ -746,7 +746,7 @@ pub(crate) fn c_imports_clashing(db: Db<'_>, instances: &[Instance]) -> Vec<(Dec
         .map(|callee| queries::declaration_index(callee.declaration(db)))
         .collect();
     let register = |written: &Type| {
-        let address = written.is_pointer(db) || written.as_function(db).is_some();
+        let address = written.is_pointer(db) || written.is_optional_pointer(db) || written.as_function(db).is_some();
         (address, written.as_scalar().map(|scalar| (scalar.is_float(), scalar.bits())))
     };
     let mut first_of = BTreeMap::new();
