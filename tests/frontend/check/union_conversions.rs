@@ -276,8 +276,10 @@ fn an_overload_that_takes_its_argument_by_a_wrap_waits_for_the_parameter_choice(
     }
 }
 
+/// R-120's wraps in the value of a constant, which its own body checks and the interpreter evaluates, R-070; a string's
+/// wrap, R-106, and a constant's over another constant among them.
 #[test]
-fn a_constant_whose_value_wraps_waits_for_the_signature_that_holds_it() {
+fn a_constants_value_wraps_into_the_type_it_declares() {
     for constant in [
         "const X: ?u32 = 3;",
         "const X: ?String = \"a\";",
@@ -286,11 +288,11 @@ fn a_constant_whose_value_wraps_waits_for_the_signature_that_holds_it() {
         "const Y: u32 = 3;\nconst X: ?u32 = Y;",
         "const Y := 3;\nconst X: ?u32 = Y;",
     ] {
-        let source = format!("scope main;\n\n{constant}\n");
-        let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{constant}");
+        checks(constant);
     }
     refuses("const X: Failure = 3;", "N0009", "expected `Failure`");
+    refuses("const X: ?u32 = \"a\";", "N0009", "found `String`");
+    refuses("const X: ?u8 = 300;", "N0010", "`300`");
 }
 
 #[test]

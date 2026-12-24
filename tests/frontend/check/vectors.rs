@@ -8,7 +8,7 @@ use super::super::check::{check_run, codes_and_lines, platform_with_std};
 fn statement_run(statement: &str) -> (u8, Vec<serde_json::Value>) {
     let source = format!(
         "scope main;\n\nconst f := fn(v: f32x4, pair: f32x2, s: s32x4, m: f32x3x3, k: f32, wide: f64, at: u8) {{\n    \
-         let mut moved := v;\n    {statement}\n}};\n"
+         let mut moved := v;\n    {statement}\n}};\n\nconst fail := fn() -> noreturn {{\n    loop {{}}\n}};\n"
     );
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     (code, diagnostics)

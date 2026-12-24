@@ -484,8 +484,8 @@ impl SignatureReader<'_> {
                         SignatureKind::Float { literal: name_intern(self.db, literal), declared: Some(declared) }
                     }
                 }),
+                None if self.constant_may_wrap(declared) => Ok(SignatureKind::Constant(declared)),
                 None => {
-                    self.not_supported_if_constant_wraps(declared);
                     let (noun, label) = literal_noun(&number);
                     let message = format!("expected `{}`, found {noun}", type_name(self.db, declared));
                     Err(LiteralError::Refused(Code::TypeMismatch, message, label))
@@ -526,17 +526,16 @@ impl SignatureReader<'_> {
         }
     }
 
-    /// Ends in "not supported yet" where a constant's value may wrap into its declared type, R-120: no signature holds a
-    /// union's value before P3.
-    fn not_supported_if_constant_wraps(&self, declared: Type) {
-        if !implicit_variants(self.db, declared).is_empty() {
-            harness::not_supported("P3");
-        }
+    /// Whether a constant's value may wrap into its declared type, R-120, which the constant's own body checks.
+    fn constant_may_wrap(&self, declared: Type) -> bool {
+        !implicit_variants(self.db, declared).is_empty()
     }
 
     /// The error of a literal its constant's declared type does not take, silent for a type already in error.
     fn literal_refuse(&mut self, literal: &str, declared: Type, span: Span) -> SignatureKind {
-        self.not_supported_if_constant_wraps(declared);
+        if self.constant_may_wrap(declared) {
+            return SignatureKind::Constant(declared);
+        }
         if !declared.is_error() {
             let message = format!("expected `{}`, found {literal}", type_name(self.db, declared));
             self.error(Code::TypeMismatch, message, span, literal);
@@ -1137,7 +1136,9 @@ impl SignatureReader<'_> {
                 _ => SignatureKind::Constant(declared),
             };
         }
-        self.not_supported_if_constant_wraps(declared);
+        if self.constant_may_wrap(declared) {
+            return SignatureKind::Constant(declared);
+        }
         if !declared.is_error() {
             let message = format!("expected `{}`, found `{}`", type_name(self.db, declared), type_name(self.db, own));
             self.error(Code::TypeMismatch, message, span, "of another type");

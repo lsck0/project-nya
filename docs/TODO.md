@@ -681,9 +681,8 @@ their variants, and the wraps of R-120. What stays open:
 - `or`, `or_error` and the help that writes them for a `?` in a `Result` function, R-034.
 - An error union inferred as `Result(T, _)`, and `error.Error`, R-253; the trace handle in the layout of a union
   written in place, R-213.
-- A constant's initializer that wraps, `const X: ?u32 = 3;`, reported as P3; a call of an overloaded free function whose
-  argument would wrap or widen, reported as P2; and the conversions part by part through arrays and the fields of a
-  struct, R-279, `u8[2]` into `u32[2]`, still a mismatch.
+- A call of an overloaded free function whose argument would wrap or widen, reported as P2; and the conversions part by
+  part through arrays and the fields of a struct, R-279, `u8[2]` into `u32[2]`, still a mismatch.
 - Patterns inside patterns, `case .error(.empty)`, P6; until then a second `switch` reads the error.
 - A bare `.none` arm that takes `?T` from the other arms' `T`, and `$M($A)`, R-120.
 - A `main` that returns a `Result`; the stopping path out of line in the backend, and the language server's mark at

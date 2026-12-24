@@ -523,11 +523,8 @@ impl<'checker> BodyChecker<'checker> {
             }
             return self.error_expression();
         };
-        match self.fold_operand(root, expected) {
-            Operand::Folded(folded) => self.folded_operand_check(folded, expected),
-            Operand::Negated { operator, number } => self.negated_check(operator, number, expected),
-            operand => self.operand_value(operand, None),
-        }
+        let operand = self.fold_operand(root, expected);
+        self.chain_operand_check(operand, root, expected)
     }
 
     /// A tree of a folded chain, the whole of it or what stands after its `=`, checked as `expression_check` does.
@@ -535,23 +532,31 @@ impl<'checker> BodyChecker<'checker> {
         match self.fold_operand(root, expected) {
             Operand::Checked(checked) => self.value_place(checked, self.fold_span(root), expected),
             Operand::Node(node) | Operand::Literal(node) => self.expression_check(node, expected),
-            Operand::Negated { operator, number } => {
-                let plan = expected.map(|expected| self.number_wrap_plan(root, expected));
-                let checked = self.negated_check(operator, number, plan.as_ref().map(|plan| plan.built_type));
-                if let Some(plan) = plan {
-                    self.wrap_plan_apply(checked, &plan);
-                }
-                checked
-            }
-            Operand::Folded(folded) => {
-                let is_number = matches!(self.untyped[folded as usize].value, FoldValue::Number(_));
-                let plan = expected.filter(|_| is_number).map(|expected| self.number_wrap_plan(root, expected));
-                let Some(plan) = plan else { return self.folded_operand_check(folded, expected) };
-                let checked = self.folded_operand_check(folded, Some(plan.built_type));
-                self.wrap_plan_apply(checked, &plan);
-                checked
+            operand @ (Operand::Negated { .. } | Operand::Folded(_)) => {
+                self.chain_operand_check(operand, root, expected)
             }
         }
+    }
+
+    /// What a tree of a folded chain came to: a number takes its type from its place, from the payload of an
+    /// `@implicit` variant too, R-120, and any other operand has its own.
+    fn chain_operand_check(&mut self, operand: Operand, root: FoldRef, expected: Option<Type>) -> u32 {
+        let is_number = match operand {
+            Operand::Negated { .. } => true,
+            Operand::Folded(folded) => matches!(self.untyped[folded as usize].value, FoldValue::Number(_)),
+            _ => false,
+        };
+        let plan = expected.filter(|_| is_number).map(|expected| self.number_wrap_plan(root, expected));
+        let built_type = plan.as_ref().map_or(expected, |plan| Some(plan.built_type));
+        let checked = match operand {
+            Operand::Negated { operator, number } => self.negated_check(operator, number, built_type),
+            Operand::Folded(folded) => self.folded_operand_check(folded, built_type),
+            operand => self.operand_value(operand, None),
+        };
+        if let Some(plan) = plan {
+            self.wrap_plan_apply(checked, &plan);
+        }
+        checked
     }
 
     /// The number after a `-`, one literal with it.
