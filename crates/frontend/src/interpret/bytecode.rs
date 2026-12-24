@@ -1371,6 +1371,7 @@ impl Compiler<'_> {
 
     /// The jump taken when a pattern matches.
     fn pattern_jump(&mut self, pattern: Pattern, scrutinee: Scrutinee) -> u32 {
+        self.pattern_flat(pattern);
         let Some(bits) = self.body.pattern_value(pattern) else { return self.emit_plain(Opcode::Jump, 0, 0, 0) };
         // Without one the scrutinee has no value, and its evaluation ended in a trap.
         let Some(selector) = scrutinee.selector else { return self.emit_plain(Opcode::Jump, 0, 0, 0) };
@@ -1382,7 +1383,7 @@ impl Compiler<'_> {
     fn arm(&mut self, arm: &Arm, scrutinee: Scrutinee, destination: Destination, unmatched: &mut Vec<u32>) {
         let body = self.body;
         let (owned, mark) = (self.owned, self.next);
-        self.pattern_bind(body.patterns[arm.patterns[0] as usize], arm.binding, scrutinee);
+        self.pattern_bind(body.patterns[arm.patterns[0] as usize], scrutinee);
         for &guard in &body.guards[arm.guards[0] as usize..arm.guards[1] as usize] {
             self.guard(guard, owned, unmatched);
         }
@@ -1401,11 +1402,12 @@ impl Compiler<'_> {
                 let holds = self.emit_plain(Opcode::JumpIfEqual, 0, condition, truth);
                 self.guard_fail(holds, owned, unmatched);
             }
-            Guard::Let { value, pattern, binding } => {
+            Guard::Let { value, pattern } => {
+                let pattern = self.body.patterns[pattern as usize];
                 let scrutinee = self.scrutinee_evaluate(value, false);
                 let holds = self.pattern_jump(pattern, scrutinee);
                 self.guard_fail(holds, owned, unmatched);
-                self.pattern_bind(pattern, binding, scrutinee);
+                self.pattern_bind(pattern, scrutinee);
             }
         }
     }
@@ -1455,12 +1457,26 @@ impl Compiler<'_> {
         }
     }
 
+    /// The local a pattern one level deep binds, of the value or of a variant's payload.
+    fn pattern_flat(&self, pattern: Pattern) -> Option<u32> {
+        let payload = match pattern {
+            Pattern::Variant { payload: Some(row), .. } => self.body.patterns[row as usize],
+            Pattern::Integer(_) | Pattern::Boolean(_) | Pattern::Variant { payload: None, .. } => return None,
+            pattern => pattern,
+        };
+        match payload {
+            Pattern::Bind(local) => Some(local),
+            Pattern::Any => None,
+            _ => harness::not_supported("P6"),
+        }
+    }
+
     /// Gives a pattern's local its value: the payload of the variant it names, or the whole scrutinee.
-    fn pattern_bind(&mut self, pattern: Pattern, binding: Option<u32>, scrutinee: Scrutinee) {
-        let Some(local) = binding else { return };
+    fn pattern_bind(&mut self, pattern: Pattern, scrutinee: Scrutinee) {
+        let Some(local) = self.pattern_flat(pattern) else { return };
         let bound = match (scrutinee.location, pattern) {
-            (Location::Memory(address), Pattern::Variant(variant)) => {
-                let (offset, _) = self.part(scrutinee.shape, variant + 1);
+            (Location::Memory(address), Pattern::Variant { index, .. }) => {
+                let (offset, _) = self.part(scrutinee.shape, index + 1);
                 Location::Memory(Address { offset: address.offset + offset, ..address })
             }
             (location, _) => location,

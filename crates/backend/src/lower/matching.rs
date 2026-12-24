@@ -1,0 +1,565 @@
+//! `switch` and the patterns of its arms and guards, R-046, R-212. `switch_lower` takes the scrutinee and the arms, and
+//! gives the value of the arm that was taken:
+//!
+//! 1. `arms_until_guard_lower` takes the arms up to the next one with a guard. A guard may write what the arms after it
+//!    match, so those are lowered as a `switch` of their own behind it. Each pattern of an arm becomes a `Clause`: the
+//!    tests it still needs and the names it binds.
+//! 2. `matching_clause_branch` finds the first clause whose tests all hold.
+//!    1. `clause_flatten` turns the pattern of a pointer into the test of what it points to.
+//!    2. `clauses_group_by_value` takes the clauses that test the same part as the first, by the constant they want.
+//!    3. `groups_branch_by_value` writes one IR `switch` over that part and goes on with step 2 in each group.
+//!    4. The clauses after them follow once, where no group matched.
+//! 3. `clause_arm_lower` gives the names their values and goes to the arm.
+//! 4. `arm_lower` writes the guard and the block of the arm.
+//!
+//! Each clause and each arm stands once in the code, however the patterns overlap.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use frontend::check::{Arm, Guard, Pattern, Shape};
+
+use super::control::{Entry, Join};
+use super::places::is_empty;
+use super::{Lowerer, ir_type};
+use crate::ir::opcode::{Opcode, TrapKind};
+use crate::ir::{Class, Type, Value};
+
+/// A value being matched, or a part of one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Subject {
+    /// The value, or its address when it is stored; an aggregate's value is a place of its bytes.
+    value: Value,
+    shape: Shape,
+    is_stored: bool,
+}
+
+/// The part of a subject at an index of its layout.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Part {
+    whole: u32,
+    index: u32,
+}
+
+/// The value a `switch` or a guard matches and its parts, each computed once on the path being lowered.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Subjects {
+    subjects: Vec<Subject>,
+    parts: BTreeMap<Part, u32>,
+}
+
+/// The pattern a subject must still match.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PatternTest {
+    subject: u32,
+    pattern: u32,
+}
+
+/// A name a pattern gives a subject, `Pattern::Bind` or `Pattern::Point`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct BoundName {
+    subject: u32,
+    name: Pattern,
+}
+
+/// One pattern of an arm, which holds of a value once all its tests do.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+struct Clause {
+    arm: usize,
+    /// In the order they are written.
+    tests: Vec<PatternTest>,
+    names: Vec<BoundName>,
+}
+
+/// The clauses that want the same value of what is tested.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Group {
+    constant: u128,
+    clauses: Vec<Clause>,
+}
+
+/// An arm several patterns lead to, whose block is lowered once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct SharedArm {
+    entry: Entry,
+    /// Where each pattern leaves the value of a local they all bind.
+    slots: BTreeMap<u32, Value>,
+}
+
+/// What an IR `switch` tells a subject's values apart by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct TestedValue {
+    value: Value,
+    class: Class,
+}
+
+/// A `switch` being lowered.
+struct Matching<'input> {
+    subjects: Subjects,
+    arms: &'input [Arm],
+    /// The arms being lowered that have several patterns, by their index.
+    shared: BTreeMap<usize, SharedArm>,
+    /// The blocks tried once some clauses do not hold, named by their index here.
+    entries: Vec<Entry>,
+    /// Where the guard of the last arm goes on when it does not hold, an index into `entries`.
+    guard_failed: usize,
+    join: Join,
+    /// Where the `switch` stands.
+    site: u32,
+}
+
+impl Subjects {
+    fn from_whole_value(value: Value, shape: Shape) -> Self {
+        Self { subjects: vec![Subject { value, shape, is_stored: false }], parts: BTreeMap::new() }
+    }
+
+    fn get(&self, subject: u32) -> Subject {
+        self.subjects[subject as usize]
+    }
+
+    fn part_add(&mut self, part: Part, subject: Subject) -> u32 {
+        let index = self.subjects.len() as u32;
+        self.subjects.push(subject);
+        self.parts.insert(part, index);
+        index
+    }
+
+    fn count(&self) -> u32 {
+        self.subjects.len() as u32
+    }
+
+    /// Forgets the parts computed since there were `count` subjects: they are on a path that ended.
+    fn parts_forget(&mut self, count: u32) {
+        self.parts.retain(|_, subject| *subject < count);
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// `switch`. The checker holds that the arms take every value the program can build. One left at the end is a value
+    /// its type does not have, R-329, a variant without a value that memory from C holds, R-046, or one a guard changed
+    /// so that no arm after it takes it, R-276, and traps.
+    pub(super) fn switch_lower(&mut self, shape: Shape, scrutinee: u32, arms: [u32; 2], site: u32) -> Option<Value> {
+        let arms = &self.input.body.arms[arms[0] as usize..arms[1] as usize];
+        let value = self.expression(scrutinee)?;
+        let mut matching = Matching {
+            subjects: Subjects::from_whole_value(value, self.wanted_shape(scrutinee)),
+            arms,
+            shared: BTreeMap::new(),
+            entries: Vec::new(),
+            guard_failed: 0,
+            join: self.join_open(shape),
+            site,
+        };
+        let mut start = 0;
+        while start < arms.len() {
+            let guarded = arms[start..].iter().position(|arm| arm.guards[0] != arm.guards[1]);
+            let end = guarded.map_or(arms.len(), |guarded| start + guarded + 1);
+            self.arms_until_guard_lower(&mut matching, start..end);
+            let guard_failed = matching.entries[matching.guard_failed];
+            if !guard_failed.entered {
+                return self.join_close(matching.join);
+            }
+            self.entry_begin(guard_failed, &[]);
+            start = end;
+        }
+        self.none_taken_trap(site);
+        self.join_close(matching.join)
+    }
+
+    /// Ends the path of a value that no arm takes, at the `switch`.
+    fn none_taken_trap(&mut self, site: u32) {
+        let outer = self.builder.site_set(site);
+        self.builder.trap(TrapKind::Tag, None);
+        self.builder.site_set(outer);
+    }
+
+    /// The arms of a range, all but the last without a guard.
+    fn arms_until_guard_lower(&mut self, matching: &mut Matching<'_>, arms: Range<usize>) {
+        let mut clauses = Vec::new();
+        for index in arms {
+            let patterns = matching.arms[index].patterns;
+            for pattern in patterns[0]..patterns[1] {
+                clauses.push(Clause {
+                    arm: index,
+                    tests: vec![PatternTest { subject: 0, pattern }],
+                    names: Vec::new(),
+                });
+            }
+            if patterns[1] - patterns[0] > 1 {
+                let shared = self.shared_arm(patterns[0]);
+                matching.shared.insert(index, shared);
+            }
+        }
+        matching.guard_failed = matching.entries.len();
+        matching.entries.push(self.entry());
+        self.matching_clause_branch(matching, clauses, matching.guard_failed);
+        for (index, shared) in std::mem::take(&mut matching.shared) {
+            self.shared_arm_lower(matching, index, &shared);
+        }
+        matching.subjects.parts_forget(1);
+    }
+
+    // ------------------------------------------------------------------------------------------------------- clauses
+
+    /// Ends the block at the arm of the first clause that holds, or else at the entry `none_matched`.
+    fn matching_clause_branch(&mut self, matching: &mut Matching<'_>, mut clauses: Vec<Clause>, none_matched: usize) {
+        let count = matching.subjects.count();
+        let mut readable = 0;
+        while readable < clauses.len() && self.clause_flatten(&mut matching.subjects, &mut clauses[readable]) {
+            readable += 1;
+        }
+        if readable < clauses.len() {
+            clauses.truncate(readable);
+            return self.clauses_before_trap(matching, clauses);
+        }
+        let Some(first) = clauses.first() else {
+            return self.jump(&mut matching.entries[none_matched]);
+        };
+        let Some(test) = first.tests.first() else {
+            return self.clause_arm_lower(matching, &clauses[0]);
+        };
+        let tested = test.subject;
+        // The clauses past the first that does not test it are tried where none of these hold.
+        let is_tested = |clause: &Clause| clause.tests.iter().any(|test| test.subject == tested);
+        let together = clauses.iter().position(|clause| !is_tested(clause)).unwrap_or(clauses.len());
+        let later = clauses.split_off(together);
+        let group_failed = if later.is_empty() {
+            none_matched
+        } else {
+            matching.entries.push(self.entry());
+            matching.entries.len() - 1
+        };
+        let groups = self.clauses_group_by_value(clauses, tested);
+        self.groups_branch_by_value(matching, groups, tested, group_failed);
+        if group_failed != none_matched && matching.entries[group_failed].entered {
+            self.entry_begin(matching.entries[group_failed], &[]);
+            self.matching_clause_branch(matching, later, none_matched);
+        }
+        matching.subjects.parts_forget(count);
+    }
+
+    /// Tries the clauses before one that reads a value of a type without values, and traps where that one would.
+    fn clauses_before_trap(&mut self, matching: &mut Matching<'_>, clauses: Vec<Clause>) {
+        if !clauses.is_empty() {
+            let none_matched = matching.entries.len();
+            matching.entries.push(self.entry());
+            self.matching_clause_branch(matching, clauses, none_matched);
+            if !matching.entries[none_matched].entered {
+                return;
+            }
+            self.entry_begin(matching.entries[none_matched], &[]);
+        }
+        self.none_taken_trap(matching.site);
+    }
+
+    /// The clauses by the value they want of the subject `tested`, in the order each value is first wanted.
+    fn clauses_group_by_value(&self, clauses: Vec<Clause>, tested: u32) -> Vec<Group> {
+        let mut groups: Vec<Group> = Vec::new();
+        let mut group_of: BTreeMap<u128, usize> = BTreeMap::new();
+        for clause in clauses {
+            let test = clause.tests.iter().find(|test| test.subject == tested);
+            let constant = self.pattern_constant(test.expect("a grouped clause tests the subject").pattern);
+            let group = *group_of.entry(constant).or_insert(groups.len());
+            if group == groups.len() {
+                groups.push(Group { constant, clauses: Vec::new() });
+            }
+            groups[group].clauses.push(clause);
+        }
+        groups
+    }
+
+    /// One IR `switch` over the subject `tested`, and each group matched on by what its clauses still test.
+    fn groups_branch_by_value(
+        &mut self,
+        matching: &mut Matching<'_>,
+        mut groups: Vec<Group>,
+        tested: u32,
+        none_matched: usize,
+    ) {
+        let mut cases = Vec::with_capacity(groups.len());
+        let mut entries = Vec::with_capacity(groups.len());
+        for group in &groups {
+            let mut entry = self.entry();
+            // A pattern that leaves nothing to do before a shared arm goes there at once.
+            let block = match self.shared_arm_of_finished_clause(matching, &group.clauses[0]) {
+                Some(shared) => Self::enter(&mut shared.entry),
+                None => Self::enter(&mut entry),
+            };
+            cases.push((group.constant, block));
+            entries.push(entry);
+        }
+        let tested_value = self.tested_value_load(matching.subjects.get(tested));
+        self.tested_value_branch(tested_value, &cases, &mut matching.entries[none_matched]);
+        for (group, entry) in groups.iter_mut().zip(entries) {
+            if !entry.entered {
+                continue;
+            }
+            self.entry_begin(entry, &[]);
+            let count = matching.subjects.count();
+            for clause in &mut group.clauses {
+                self.passed_test_replace_by_payload(&mut matching.subjects, clause, tested);
+            }
+            self.matching_clause_branch(matching, std::mem::take(&mut group.clauses), none_matched);
+            matching.subjects.parts_forget(count);
+        }
+    }
+
+    /// The shared arm of a clause whose one test is all that stands before it.
+    fn shared_arm_of_finished_clause<'a>(
+        &self,
+        matching: &'a mut Matching<'_>,
+        clause: &Clause,
+    ) -> Option<&'a mut SharedArm> {
+        let [test] = clause.tests.as_slice() else { return None };
+        if !clause.names.is_empty() || self.payload_pattern(test.pattern).is_some() {
+            return None;
+        }
+        matching.shared.get_mut(&clause.arm)
+    }
+
+    /// Ends the block at the case of the tested value, or else at `none_matched`.
+    fn tested_value_branch(&mut self, tested: TestedValue, cases: &[(u128, u32)], none_matched: &mut Entry) {
+        // A `b8` is `false` or `true`, so it takes no third way.
+        if tested.class == Class::B8 {
+            let block_of = |wanted: u128| cases.iter().find(|(value, _)| *value == wanted).map(|&(_, block)| block);
+            let then = block_of(1).unwrap_or_else(|| Self::enter(none_matched));
+            let otherwise = block_of(0).unwrap_or_else(|| Self::enter(none_matched));
+            let holds = self.truth(tested.value);
+            return self.builder.branch(holds, (then, &[]), (otherwise, &[]));
+        }
+        let none_matched = Self::enter(none_matched);
+        let cases: Vec<(u128, u32, &[Value])> = cases.iter().map(|&(value, block)| (value, block, &[][..])).collect();
+        self.builder.switch(tested.value, (none_matched, &[]), &cases);
+    }
+
+    /// Leaves a clause with only the tests that tell values apart: a pointer's pattern becomes that of what it points to,
+    /// and a name goes to the names. `false` when it reads a value of a type that has none, R-215: the program builds
+    /// none, and memory from C has no bytes for it.
+    fn clause_flatten(&mut self, subjects: &mut Subjects, clause: &mut Clause) -> bool {
+        let input = self.input;
+        let mut waiting = std::mem::take(&mut clause.tests);
+        waiting.reverse();
+        while let Some(test) = waiting.pop() {
+            let subject = test.subject;
+            let pattern = input.body.patterns[test.pattern as usize];
+            if subjects.get(subject).shape == Shape::Never && self.pattern_reads(pattern) {
+                return false;
+            }
+            match pattern {
+                Pattern::Any => {}
+                name @ (Pattern::Bind(_) | Pattern::Point(_)) => clause.names.push(BoundName { subject, name }),
+                Pattern::Pointee(pattern) => {
+                    let subject = self.pointee_subject(subjects, subject, pattern);
+                    waiting.push(PatternTest { subject, pattern });
+                }
+                Pattern::Integer(_) | Pattern::Boolean(_) | Pattern::Variant { .. } => clause.tests.push(test),
+            }
+        }
+        true
+    }
+
+    /// Whether a pattern reads bytes of the value it matches: `_` does not, nor a name that points to the value.
+    fn pattern_reads(&self, pattern: Pattern) -> bool {
+        !matches!(pattern, Pattern::Any | Pattern::Point(_))
+    }
+
+    /// Takes the test of `tested` from a clause it holds of: the test of a variant's payload stands in its place.
+    fn passed_test_replace_by_payload(&mut self, subjects: &mut Subjects, clause: &mut Clause, tested: u32) {
+        let Some(at) = clause.tests.iter().position(|test| test.subject == tested) else { return };
+        let Some(payload) = self.payload_pattern(clause.tests[at].pattern) else {
+            clause.tests.remove(at);
+            return;
+        };
+        let subject = self.part_subject(subjects, Part { whole: tested, index: payload.index }, payload.pattern);
+        clause.tests[at] = PatternTest { subject, pattern: payload.pattern };
+    }
+
+    // ------------------------------------------------------------------------------------------------------ subjects
+
+    fn part_subject(&mut self, subjects: &mut Subjects, part: Part, pattern: u32) -> u32 {
+        if let Some(&known) = subjects.parts.get(&part) {
+            return known;
+        }
+        let whole = subjects.get(part.whole);
+        let shape = self.input.patterns[pattern as usize];
+        let value = match is_empty(shape) {
+            true => Value::NONE,
+            false => self.builder.field(ir_type(whole.shape), whole.value, part.index),
+        };
+        subjects.part_add(part, Subject { value, shape, is_stored: true })
+    }
+
+    /// What a pointer points to, its only part.
+    fn pointee_subject(&mut self, subjects: &mut Subjects, pointer: u32, pattern: u32) -> u32 {
+        let part = Part { whole: pointer, index: 0 };
+        if let Some(&known) = subjects.parts.get(&part) {
+            return known;
+        }
+        let value = self.subject_value(subjects.get(pointer));
+        let shape = self.input.patterns[pattern as usize];
+        subjects.part_add(part, Subject { value, shape, is_stored: true })
+    }
+
+    fn subject_value(&mut self, subject: Subject) -> Value {
+        if is_empty(subject.shape) {
+            return Value::NONE;
+        }
+        if subject.is_stored { self.builder.load(ir_type(subject.shape), subject.value) } else { subject.value }
+    }
+
+    /// A union's tag, or the value itself.
+    fn tested_value_load(&mut self, subject: Subject) -> TestedValue {
+        let Shape::Aggregate(_) = subject.shape else {
+            let class = ir_type(subject.shape).as_class().expect("a pattern tells scalars apart");
+            return TestedValue { value: self.subject_value(subject), class };
+        };
+        let class = self.tag_class(subject.shape);
+        let tag = self.builder.field(ir_type(subject.shape), subject.value, 0);
+        TestedValue { value: self.builder.load(Type::class(class), tag), class }
+    }
+
+    /// The constant a flattened pattern wants of what it tests.
+    fn pattern_constant(&self, pattern: u32) -> u128 {
+        let body = &self.input.body;
+        body.pattern_value(body.patterns[pattern as usize]).expect("a flattened pattern tells values apart")
+    }
+
+    /// The pattern of a variant's payload that is still to test.
+    fn payload_pattern(&self, pattern: u32) -> Option<PayloadPattern> {
+        let patterns = &self.input.body.patterns;
+        let Pattern::Variant { index, payload: Some(payload) } = patterns[pattern as usize] else { return None };
+        // The tag is the first part of a union's layout.
+        (patterns[payload as usize] != Pattern::Any).then_some(PayloadPattern { index: index + 1, pattern: payload })
+    }
+
+    // ---------------------------------------------------------------------------------------------------------- arms
+
+    /// An arm several patterns lead to, with a slot for each local that `pattern`, the first, binds as they all do.
+    fn shared_arm(&mut self, pattern: u32) -> SharedArm {
+        let input = self.input;
+        let mut slots = BTreeMap::new();
+        let mut waiting = vec![pattern];
+        while let Some(pattern) = waiting.pop() {
+            match input.body.patterns[pattern as usize] {
+                Pattern::Bind(local) | Pattern::Point(local) => {
+                    let shape = input.locals[local as usize];
+                    if !is_empty(shape) {
+                        slots.insert(local, self.builder.local(ir_type(shape)));
+                    }
+                }
+                Pattern::Pointee(pattern) | Pattern::Variant { payload: Some(pattern), .. } => waiting.push(pattern),
+                Pattern::Any | Pattern::Integer(_) | Pattern::Boolean(_) | Pattern::Variant { payload: None, .. } => {}
+            }
+        }
+        SharedArm { entry: self.entry(), slots }
+    }
+
+    fn shared_arm_lower(&mut self, matching: &mut Matching<'_>, arm: usize, shared: &SharedArm) {
+        if !shared.entry.entered {
+            return;
+        }
+        self.entry_begin(shared.entry, &[]);
+        for (&local, &slot) in &shared.slots {
+            let value = self.builder.load(ir_type(self.input.locals[local as usize]), slot);
+            self.local_define(local, value);
+        }
+        self.arm_lower(matching, arm);
+    }
+
+    /// Gives the names of a clause that holds their values and goes on at its arm.
+    fn clause_arm_lower(&mut self, matching: &mut Matching<'_>, clause: &Clause) {
+        let Some(shared) = matching.shared.get_mut(&clause.arm) else {
+            self.clause_names_define(&matching.subjects, clause);
+            return self.arm_lower(matching, clause.arm);
+        };
+        for bound in &clause.names {
+            let (local, value) = self.name_value(matching.subjects.get(bound.subject), bound.name);
+            if let Some(&slot) = shared.slots.get(&local) {
+                self.value_store(self.input.locals[local as usize], slot, value);
+            }
+        }
+        self.jump(&mut shared.entry);
+    }
+
+    fn clause_names_define(&mut self, subjects: &Subjects, clause: &Clause) {
+        for bound in &clause.names {
+            let (local, value) = self.name_value(subjects.get(bound.subject), bound.name);
+            self.local_define(local, value);
+        }
+    }
+
+    /// The local a name is and its value: the subject's, or its address where the pattern looked through a pointer.
+    fn name_value(&mut self, subject: Subject, name: Pattern) -> (u32, Value) {
+        match name {
+            Pattern::Bind(local) => (local, self.subject_value(subject)),
+            // A value without bytes has no address of its own, and none that is read.
+            Pattern::Point(local) if is_empty(subject.shape) => (local, self.dangling(subject.shape)),
+            Pattern::Point(local) => (local, subject.value),
+            _ => panic!("{name:?} binds no name"),
+        }
+    }
+
+    /// An arm's guard and block, whose value it hands to the join.
+    fn arm_lower(&mut self, matching: &mut Matching<'_>, arm: usize) {
+        let input = self.input;
+        let arm = matching.arms[arm];
+        for guard in &input.body.guards[arm.guards[0] as usize..arm.guards[1] as usize] {
+            let otherwise = &mut matching.entries[matching.guard_failed];
+            let is_open = match *guard {
+                Guard::Condition(condition) => self.guard_condition_lower(condition, otherwise),
+                Guard::Let { value, pattern } => self.guard_let_lower(value, pattern, otherwise, matching.site),
+            };
+            if !is_open {
+                return;
+            }
+        }
+        if let Some(value) = self.block_run(arm.block) {
+            self.join_enter(&mut matching.join, value);
+        }
+    }
+
+    /// Goes on where the condition holds and else at `otherwise`; `false` when it ended the path.
+    fn guard_condition_lower(&mut self, condition: u32, otherwise: &mut Entry) -> bool {
+        let Some(condition) = self.expression(condition) else { return false };
+        let holds = self.truth(condition);
+        self.continue_where(holds, otherwise);
+        true
+    }
+
+    /// Goes on with the pattern's names where the value matches it and else at `otherwise`; `false` when the path
+    /// ended. A value the pattern cannot read traps at `site`, the `switch`'s.
+    fn guard_let_lower(&mut self, value: u32, pattern: u32, otherwise: &mut Entry, site: u32) -> bool {
+        let shape = self.wanted_shape(value);
+        let Some(value) = self.expression(value) else { return false };
+        let mut subjects = Subjects::from_whole_value(value, shape);
+        let mut clause = Clause { tests: vec![PatternTest { subject: 0, pattern }], ..Clause::default() };
+        loop {
+            if !self.clause_flatten(&mut subjects, &mut clause) {
+                self.none_taken_trap(site);
+                return false;
+            }
+            let Some(&test) = clause.tests.first() else { break };
+            let tested = self.tested_value_load(subjects.get(test.subject));
+            let wanted = self.builder.integer(tested.class, self.pattern_constant(test.pattern));
+            let holds = self.builder.compare(Opcode::Equal, tested.value, wanted);
+            self.continue_where(holds, otherwise);
+            self.passed_test_replace_by_payload(&mut subjects, &mut clause, test.subject);
+        }
+        self.clause_names_define(&subjects, &clause);
+        true
+    }
+
+    /// Goes on where `holds` and else at `otherwise`.
+    fn continue_where(&mut self, holds: Value, otherwise: &mut Entry) {
+        let mut then = self.entry();
+        self.builder.branch(holds, (Self::enter(&mut then), &[]), (Self::enter(otherwise), &[]));
+        self.entry_begin(then, &[]);
+    }
+}
+
+/// The pattern of a payload and its part of the union's layout.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PayloadPattern {
+    index: u32,
+    pattern: u32,
+}

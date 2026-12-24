@@ -110,7 +110,13 @@ fn a_union_in_place_is_one_type_in_any_order_and_widens_by_its_variants() {
 #[test]
 fn a_switch_over_an_error_union_takes_no_written_wildcard() {
     refuses("const f := fn(x: union { a; b; }) { switch x { case .a {} case _ {} } };", "N0037", "names every variant");
+    refuses(
+        "const f := fn(x: *union { a; b; }) { switch x { case .a {} case _ {} } };",
+        "N0037",
+        "names every variant",
+    );
     checks("const f := fn(x: union { a; b; }) { if let .a := x {} };");
+    checks("const f := fn(x: *union { a; b; }) { if let .a := x {} };");
 }
 
 /// `Propagating` as `std/error` writes it, but for the call's site.

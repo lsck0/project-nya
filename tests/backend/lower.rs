@@ -32,6 +32,7 @@ mod calls;
 mod control;
 mod defer;
 mod indexing;
+mod matching;
 mod operands;
 mod places;
 mod program;

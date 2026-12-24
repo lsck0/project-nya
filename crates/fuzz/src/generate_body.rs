@@ -167,16 +167,37 @@ impl<'database> Rows<'database> {
         (self.body.blocks.len() - 1) as u32
     }
 
+    /// A `switch` over arms, each its patterns, the local they give the value or a variant's payload, and its block.
     pub fn switch(&mut self, scrutinee: u32, arms: &[(&[Pattern], Option<u32>, u32)], written: Type) -> u32 {
         let first = self.body.arms.len() as u32;
         for &(patterns, binding, block) in arms {
+            let matched = self.body.types[scrutinee as usize];
+            let mut rows = Vec::with_capacity(patterns.len());
+            for &pattern in patterns {
+                rows.push(match (pattern, binding) {
+                    (Pattern::Variant { index, .. }, Some(local)) => {
+                        let bound = self.body.locals[local as usize].local_type;
+                        Pattern::Variant { index, payload: Some(self.pattern(Pattern::Bind(local), bound)) }
+                    }
+                    (_, Some(local)) => Pattern::Bind(local),
+                    (pattern, None) => pattern,
+                });
+            }
             let start = self.body.patterns.len() as u32;
-            self.body.patterns.extend(patterns);
+            for pattern in rows {
+                self.pattern(pattern, matched);
+            }
             let patterns = [start, self.body.patterns.len() as u32];
-            self.body.arms.push(Arm { patterns, guards: [0; 2], binding, block });
+            self.body.arms.push(Arm { patterns, guards: [0; 2], block });
         }
         let arms = [first, self.body.arms.len() as u32];
         self.push_checked(Expression::Switch { scrutinee, arms }, written)
+    }
+
+    fn pattern(&mut self, pattern: Pattern, matched: Type) -> u32 {
+        self.body.patterns.push(pattern);
+        self.body.pattern_types.push(matched);
+        self.body.patterns.len() as u32 - 1
     }
 
     /// Ends the body with the function's own block.
@@ -1047,7 +1068,7 @@ impl Writer<'_> {
             Node::Match(shape, arms, bound, kind) => {
                 let shape = self.node(shape);
                 let blocks = [&arms[0], &arms[1], &arms[2]].map(|arm| self.body(arm));
-                let patterns = [0, 1, 2].map(|index| [Pattern::Variant(index)]);
+                let patterns = [0, 1, 2].map(|index| [Pattern::Variant { index, payload: None }]);
                 let arms: [(&[Pattern], _, _); 3] = [
                     (&patterns[0], None, blocks[0]),
                     (&patterns[1], Some(bound[0]), blocks[1]),

@@ -1711,7 +1711,7 @@ const PATTERN_PLACES: &[&str] = &[
     "const {} := geometry;",
     "switch shape { case {} { } case .point { } }",
     "switch shape { case .circle({}), .disc({}) { } case .point { } }",
-    "switch shape { case .some(entry) if let {} := entry.port and ready { } case _ { } }",
+    "switch shape { case .some(entry) if let {} := port.entry and ready { } case _ { } }",
     "if let {} := next() { }",
     "while let {} := next() { }",
     "for {} in sizes { }",

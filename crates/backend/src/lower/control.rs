@@ -8,9 +8,7 @@
 //! A `defer` begins a cleanup scope, R-056, and each exit of its block lowers the deferred block once more, its own
 //! expansion, so a deferred statement is evaluated where the exit is and no path carries a flag of which exit it takes.
 
-use std::collections::BTreeSet;
-
-use frontend::check::{Arm, DeferWhen, Guard, Pattern, Shape, Statement, Target};
+use frontend::check::{DeferWhen, Shape, Statement, Target};
 
 use super::{Lowerer, ir_type};
 use crate::ir::opcode::{Opcode, TrapKind};
@@ -18,9 +16,9 @@ use crate::ir::{Class, CleanupScope, Label, Type, Value};
 
 /// A block named ahead and whether an edge enters it yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Entry {
+pub(super) struct Entry {
     label: Label,
-    entered: bool,
+    pub(super) entered: bool,
     /// The `defer`s live in it, the first so many of those live where an edge to it is made.
     cleanups: usize,
 }
@@ -42,7 +40,7 @@ pub(super) struct Cleanup {
 
 /// Where the paths out of a construct meet, with the value each hands on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Join {
+pub(super) struct Join {
     entry: Entry,
     /// The value's type, `void` for none.
     result: Type,
@@ -56,15 +54,6 @@ pub(super) struct Exit {
     join: Join,
     /// A loop's next iteration, `None` for a labelled block.
     again: Option<Entry>,
-}
-
-/// A scrutinee being matched: its value with its shape, and what tells its patterns apart, a union's tag or the value.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Scrutinee {
-    value: Value,
-    shape: Shape,
-    selector: Value,
-    class: Class,
 }
 
 impl Lowerer<'_, '_> {
@@ -81,7 +70,7 @@ impl Lowerer<'_, '_> {
 
     /// A block where it stands and its value, `None` when control never reaches its end; the statements after one that
     /// ended the path never run and are not lowered.
-    fn block_run(&mut self, block: u32) -> Option<Value> {
+    pub(super) fn block_run(&mut self, block: u32) -> Option<Value> {
         let around = self.cleanups.len();
         let value = self.block_statements(block);
         let value = value.filter(|_| self.cleanups_run(around, None));
@@ -226,7 +215,7 @@ impl Lowerer<'_, '_> {
 
     // Edges and joins.
 
-    fn entry(&mut self) -> Entry {
+    pub(super) fn entry(&mut self) -> Entry {
         Entry { label: self.builder.label(), entered: false, cleanups: self.cleanups.len() }
     }
 
@@ -246,30 +235,30 @@ impl Lowerer<'_, '_> {
     }
 
     /// Begins an entry's block, which lies in the innermost scope of the `defer`s live in it.
-    fn entry_begin(&mut self, entry: Entry, arguments: &[Type]) {
+    pub(super) fn entry_begin(&mut self, entry: Entry, arguments: &[Type]) {
         let innermost = self.cleanups[..entry.cleanups].last().map(|cleanup| cleanup.scope);
         self.builder.cleanup_scope_set(innermost);
         self.builder.label_begin(entry.label, arguments);
     }
 
     /// The block word of an edge into `entry`.
-    fn enter(entry: &mut Entry) -> u32 {
+    pub(super) fn enter(entry: &mut Entry) -> u32 {
         entry.entered = true;
         entry.label.block()
     }
 
-    fn jump(&mut self, entry: &mut Entry) {
+    pub(super) fn jump(&mut self, entry: &mut Entry) {
         self.builder.jump(Self::enter(entry), &[]);
     }
 
-    fn join_open(&mut self, shape: Shape) -> Join {
+    pub(super) fn join_open(&mut self, shape: Shape) -> Join {
         let result = ir_type(shape);
         let slot = result.as_layout().map(|_| self.builder.local(result));
         Join { entry: self.entry(), result, slot }
     }
 
     /// Ends the path being lowered at the join, handing `value` on where the join takes one.
-    fn join_enter(&mut self, join: &mut Join, value: Value) {
+    pub(super) fn join_enter(&mut self, join: &mut Join, value: Value) {
         if let Some(slot) = join.slot {
             self.builder.copy(join.result, slot, value);
         }
@@ -280,7 +269,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Goes on where the paths meet, with the value they handed on; `None` when no path reached the join.
-    fn join_close(&mut self, join: Join) -> Option<Value> {
+    pub(super) fn join_close(&mut self, join: Join) -> Option<Value> {
         if !join.entry.entered {
             return None;
         }
@@ -351,163 +340,12 @@ impl Lowerer<'_, '_> {
         self.join_close(exit.join)
     }
 
-    // Switches.
-
-    /// A `switch` over its scrutinee's arms, tried in order: each run of arms up to one with a guard is one `switch` of
-    /// the IR, and what it leaves out, or the guard refuses, goes on at the arms after them, R-046, R-276. Each arm's
-    /// block stands once. The checker holds that the arms take every value, so a value left at the end is one its type
-    /// does not have, R-329, and traps.
-    pub(super) fn switch(&mut self, shape: Shape, scrutinee: u32, arms: [u32; 2], site: u32) -> Option<Value> {
-        let input = self.input;
-        let value = self.expression(scrutinee)?;
-        let scrutinee = self.scrutinee(value, input.shapes[scrutinee as usize]);
-        let arms = &input.body.arms[arms[0] as usize..arms[1] as usize];
-        let mut join = self.join_open(shape);
-        let mut start = 0;
-        loop {
-            let mut cases: Vec<(u128, usize)> = Vec::new();
-            let mut taken: BTreeSet<u128> = BTreeSet::new();
-            let mut any = None;
-            let mut end = start;
-            while any.is_none() && end < arms.len() && (end == start || !Self::is_guarded(&arms[end - 1])) {
-                for pattern in &input.body.patterns[arms[end].patterns[0] as usize..arms[end].patterns[1] as usize] {
-                    match input.body.pattern_value(*pattern) {
-                        Some(value) if taken.insert(value) => cases.push((value, end)),
-                        Some(_) => {}
-                        None => any = Some(end),
-                    }
-                }
-                end += 1;
-            }
-            let mut entries: Vec<Entry> = (start..end).map(|_| self.entry()).collect();
-            let mut rest = self.entry();
-            let mut target = |arm: usize| Self::enter(&mut entries[arm - start]);
-            let cases: Vec<(u128, u32)> = cases.into_iter().map(|(value, arm)| (value, target(arm))).collect();
-            let default = any.map(target);
-            self.dispatch(&scrutinee, &cases, default, &mut rest);
-            for (arm, entry) in arms[start..end].iter().zip(entries) {
-                if entry.entered {
-                    self.entry_begin(entry, &[]);
-                    self.arm(arm, &scrutinee, &mut join, &mut rest);
-                }
-            }
-            if !rest.entered {
-                break;
-            }
-            self.entry_begin(rest, &[]);
-            if end == arms.len() {
-                let outer = self.builder.site_set(site);
-                self.builder.trap(TrapKind::Tag, None);
-                self.builder.site_set(outer);
-                break;
-            }
-            start = end;
-        }
-        self.join_close(join)
-    }
-
-    fn is_guarded(arm: &Arm) -> bool {
-        arm.guards[0] != arm.guards[1]
-    }
-
-    /// Ends the block at the arm of the scrutinee's value, or else at `default`, or without one at `rest`.
-    fn dispatch(&mut self, scrutinee: &Scrutinee, cases: &[(u128, u32)], default: Option<u32>, rest: &mut Entry) {
-        // A `b8` is `false` or `true`, so it takes no third way.
-        if scrutinee.class == Class::B8
-            && let [(value, block)] = *cases
-        {
-            let other = default.unwrap_or_else(|| Self::enter(rest));
-            let holds = self.truth(scrutinee.selector);
-            let (then, otherwise) = if value == 0 { (other, block) } else { (block, other) };
-            return self.builder.branch(holds, (then, &[]), (otherwise, &[]));
-        }
-        if scrutinee.class == Class::B8
-            && let [(first, first_block), (_, second_block)] = *cases
-        {
-            let holds = self.truth(scrutinee.selector);
-            let (then, otherwise) = if first == 0 { (second_block, first_block) } else { (first_block, second_block) };
-            return self.builder.branch(holds, (then, &[]), (otherwise, &[]));
-        }
-        let default = default.unwrap_or_else(|| Self::enter(rest));
-        if cases.is_empty() {
-            return self.builder.jump(default, &[]);
-        }
-        let cases: Vec<(u128, u32, &[Value])> = cases.iter().map(|&(value, block)| (value, block, &[][..])).collect();
-        self.builder.switch(scrutinee.selector, (default, &[]), &cases);
-    }
-
-    /// An arm's bindings, guard and block, whose value it hands to `join`; a guard that does not hold goes on at `rest`.
-    fn arm(&mut self, arm: &Arm, scrutinee: &Scrutinee, join: &mut Join, rest: &mut Entry) {
-        let input = self.input;
-        // Patterns that bind one name bind one type, and every payload of a union lies at one offset.
-        self.pattern_bind(input.body.patterns[arm.patterns[0] as usize], arm.binding, scrutinee);
-        for guard in &input.body.guards[arm.guards[0] as usize..arm.guards[1] as usize] {
-            let (holds, bound) = match *guard {
-                Guard::Condition(condition) => {
-                    let Some(condition) = self.expression(condition) else { return };
-                    (Some(self.truth(condition)), None)
-                }
-                Guard::Let { value, pattern, binding } => {
-                    let shape = input.shapes[value as usize];
-                    let Some(value) = self.expression(value) else { return };
-                    let matched = self.scrutinee(value, shape);
-                    let holds = input.body.pattern_value(pattern).map(|value| {
-                        let wanted = self.builder.integer(matched.class, value);
-                        self.builder.compare(Opcode::Equal, matched.selector, wanted)
-                    });
-                    (holds, Some((pattern, binding, matched)))
-                }
-            };
-            if let Some(holds) = holds {
-                let mut then = self.entry();
-                self.builder.branch(holds, (Self::enter(&mut then), &[]), (Self::enter(rest), &[]));
-                self.entry_begin(then, &[]);
-            }
-            if let Some((pattern, binding, matched)) = bound {
-                self.pattern_bind(pattern, binding, &matched);
-            }
-        }
-        if let Some(value) = self.block_run(arm.block) {
-            self.join_enter(join, value);
-        }
-    }
-
     /// Whether a `b8` is `true`, as a `b1`.
-    fn truth(&mut self, value: Value) -> Value {
+    pub(super) fn truth(&mut self, value: Value) -> Value {
         if let Some(truth) = self.builder.widened_from(value) {
             return truth;
         }
         let zero = self.builder.integer(Class::B8, 0);
         self.builder.compare(Opcode::NotEqual, value, zero)
-    }
-
-    fn scrutinee(&mut self, value: Value, shape: Shape) -> Scrutinee {
-        let (selector, class) = match shape {
-            Shape::Aggregate(index) => {
-                let layout = self.input.aggregates[index as usize];
-                let (_, tag) = self.input.aggregate_parts(&layout)[0];
-                let tag = ir_type(tag);
-                let place = self.builder.field(ir_type(shape), value, 0);
-                (self.builder.load(tag, place), tag.as_class())
-            }
-            _ => (value, ir_type(shape).as_class()),
-        };
-        let Some(class) = class else { panic!("a `switch` over a value without a scalar to tell it by") };
-        Scrutinee { value, shape, selector, class }
-    }
-
-    /// Gives a pattern's local its value: the payload of a variant, which lies after the tag, else the scrutinee.
-    fn pattern_bind(&mut self, pattern: Pattern, binding: Option<u32>, scrutinee: &Scrutinee) {
-        let Some(local) = binding else { return };
-        let bound = ir_type(self.input.locals[local as usize]);
-        let value = match pattern {
-            _ if bound.is_void() => Value::NONE,
-            Pattern::Variant(index) => {
-                let place = self.builder.field(ir_type(scrutinee.shape), scrutinee.value, index + 1);
-                self.builder.load(bound, place)
-            }
-            _ => scrutinee.value,
-        };
-        self.local_define(local, value);
     }
 }

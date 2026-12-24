@@ -863,7 +863,8 @@ let (width, height) := wheel.bounds();
 - [ ] **R-215** A union takes parameters, R-051, so sum types are generic:
       `const Either := union(L: type, R: type) { left: L; right: R; };`. A union without variants, `noreturn` among
       them, R-060, is empty: a variant whose payload is empty cannot be built, needs no arm and is left out of the
-      coverage check, so `Result(T, noreturn)` cannot fail, and `!` on it is the value in any function, whatever that
+      coverage check, except that behind a pointer an arm may take it, R-046, so `Result(T, noreturn)` cannot fail, and
+      `!` on it is the value in any function, whatever that
       function returns. A `noreturn` residual needs no `from_residual`, since no value reaches it, so a `void` function,
       which has none, takes it.
 - [ ] **R-214** A type may contain itself through a pointer or a slice,
@@ -925,7 +926,9 @@ let (width, height) := wheel.bounds();
       `switch`, R-275, and a pattern operand is parsed as an expression that admits pattern forms, read as a pattern
       once resolved, R-270. Matching through a pointer binds pointers of the same mutability, and a payload that is a
       pointer binds as itself, never as a pointer to a pointer: `switch &mut shape { case .circle(c) { c.radius *= 2; }
-      }`, and a pattern looks through a `*T` payload, so nested patterns walk a tree. Reading a union field by name,
+      }`, and a pattern looks through a `*T` payload, so nested patterns walk a tree. It looks through one pointer at a
+      time, so only `_` and a name match a pointer to a pointer, and no name binds a `b1` behind a pointer, which has no
+      address, R-239; `true` and `false` match it. Reading a union field by name,
       `shape.circle`, does not exist. Destructuring by name has this one shape, `.{ }`, for a struct and for any scope
       alike, R-021, R-238, and a tuple destructures by position, `(a, b)`, R-213. In every such pattern `as` alone gives
       a new name, the field on its left and the name on its right as in `const .{ println as say } := scope
@@ -954,10 +957,14 @@ let (width, height) := wheel.bounds();
       is an error at the `switch`, "`switch` needs more than 10000000 coverage rows". Coverage and reachability are
       judged once at the definition, `noreturn` payloads left out, R-215, so an arm that is dead for one instance of a
       generic body, the error arm of a `Result(T, E)` with `E = noreturn`, is never an error, and in a copy checked per
-      instance, R-084, an unreachable arm never errors. An empty payload counts as unreachable only for a value the
-      program built: behind a pointer from `@c_import` or `meta.cast` its arm is still required. A value no arm covers
-      is one error at the `switch`, its primary span the `switch` keyword, naming the first such value as a pattern, and
-      each arm no value reaches is one error, its primary span that arm's `case`. Values are ordered as the check walks
+      instance, R-084, an unreachable arm never errors. A variant with an empty payload is unreachable only in a
+      `switch` on the value itself. Behind a pointer, wherever it comes from and however deep the variant lies there,
+      its arm may be written and is never required, since memory from C may hold what the program never builds. A
+      `switch` that such a value reaches without an arm for it traps with kind `tag`, R-121, in every build, and so does
+      a pattern that reads the payload, which has no bytes: `_` and a name take it. A value no arm covers
+      is one error at the `switch`, its primary span the `switch` keyword, naming the first such value as a pattern, `_`
+      for what stands behind a pointer inside it and for what is left once its text passes 400 bytes, and each arm no
+      value reaches is one error, its primary span that arm's `case`. Values are ordered as the check walks
       them: `false` before `true`, an enum's values, a union's variants and a struct's fields in declaration order, an
       integer's values ascending, a tuple's or a struct's parts lexicographically with the first part slowest; of a
       `char`, a `String` or an open enum only the values a pattern names count, ascending by code point or by bytes, or
@@ -978,7 +985,10 @@ let (width, height) := wheel.bounds();
       precedence group lying above `and`, R-269, and `|>` binds tighter than `and`, so
       `if let .some(m) := xs |> iter.first() { ... }` matches the pipe's result. `if let true := (a and b)` matches on
       an `and` only in parentheses, and a top-level `or` after the value is a compile error that offers them. A guard
-      is ignored by the coverage check, R-046, and an arm a form generates never warns, R-272.
+      is ignored by the coverage check, R-046, and an arm a form generates never warns, R-272. The guard of an arm with
+      several patterns is asked once, with the names the first pattern that matches binds. A guard that writes what the
+      `switch` matches through a pointer leaves the new value to the arms after it, and a value none of them takes traps
+      `tag`.
 
 ## The core written as library
 

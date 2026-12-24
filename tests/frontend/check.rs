@@ -14,6 +14,7 @@
 
 mod calls;
 mod control;
+mod coverage;
 mod dump;
 mod early_return;
 mod generics;
@@ -12386,17 +12387,9 @@ fn r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_t
         "a generic error arm dead for E = noreturn, noreturn payloads without arms on built values",
     );
     let foreign = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_) { 0 }\n", "");
-    program_one_error_at(
-        &foreign,
-        "switch cast",
-        "an empty payload behind a pointer from meta.cast still needs its arm",
-    );
+    assert_program_checks(&foreign, "an empty payload behind a pointer from meta.cast needs no arm");
     let imported = variant(EMPTY_PAYLOAD_SWITCHES, "            case .stuck(_) { 2 }\n", "");
-    program_one_error_at(
-        &imported,
-        "switch current",
-        "an empty payload behind a pointer from @c_import still needs its arm",
-    );
+    assert_program_checks(&imported, "an empty payload behind a pointer from @c_import needs no arm");
 }
 
 const EXPRESSION_BRANCHES: &str = r#"scope main;

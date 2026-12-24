@@ -825,6 +825,17 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
     above.find(|&other| queries::is_macro(db, other) || known(other).as_ref() == Some(&told))
 }
 
+/// The error of a name bound twice in one block or one pattern, R-210.
+pub(super) fn name_bound_twice(text: &str, again: Span, first: Span) -> Diagnostic {
+    name_bound_again(format!("`{text}` is bound twice in one block"), again, first)
+}
+
+fn name_bound_again(message: String, again: Span, first: Span) -> Diagnostic {
+    Diagnostic::error(Code::NameTaken, message)
+        .with_primary(again, "bound again here")
+        .with_secondary(first, "first bound here")
+}
+
 impl<'checker> BodyChecker<'checker> {
     /// Enters a block's scope, its constants visible from its first statement on, since order says nothing, R-198;
     /// returns the scope around it. A constant bound twice in the block or shadowing a name around it is R-210's error.
@@ -882,15 +893,12 @@ impl<'checker> BodyChecker<'checker> {
         let refused = outer.and_then(|position| {
             let bound = self.names[position];
             if position >= self.block_names {
-                return Some((format!("`{text}` is bound twice in one block"), bound.span));
+                return Some(name_bound_twice(text, span, bound.span));
             }
             let mutable = matches!(bound.binding, Binding::Local(local) if self.body.locals[local as usize].mutable);
-            mutable.then(|| (format!("`{text}` shadows an outer `let mut`"), bound.span))
+            mutable.then(|| name_bound_again(format!("`{text}` shadows an outer `let mut`"), span, bound.span))
         });
-        if let Some((message, first)) = refused {
-            let error = Diagnostic::error(Code::NameTaken, message)
-                .with_primary(span, "bound again here")
-                .with_secondary(first, "first bound here");
+        if let Some(error) = refused {
             self.error_once(error);
         } else if let Some(error) = scopes::local_shadow_error(self.db, self.scope_at(name), text, span) {
             self.error_once(error);

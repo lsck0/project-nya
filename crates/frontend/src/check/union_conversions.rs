@@ -513,7 +513,7 @@ impl BodyChecker<'_> {
             }
             let payload = bound.map(|bound| bound.read);
             let rebuilt = self.push(Expression::Variant { index: to_index, payload }, wanted);
-            arms.push(self.arm_giving_value(from_index as u32, bound, rebuilt));
+            arms.push(self.arm_giving_value(value_type, from_index as u32, bound, rebuilt));
         }
         let arms = self.arms_push(arms);
         self.expression_replace(value, Expression::Switch { scrutinee, arms }, wanted);
@@ -587,19 +587,33 @@ impl BodyChecker<'_> {
         BoundPayload { local, read: self.push(Expression::Read(place), payload_type) }
     }
 
-    /// `case .variant(bound) { value }`.
-    pub(super) fn arm_giving_value(&mut self, variant: u32, bound: Option<BoundPayload>, value: u32) -> Arm {
+    /// `case .variant(bound) { value }`, over a value of type `matched`.
+    pub(super) fn arm_giving_value(
+        &mut self,
+        matched: Type,
+        variant: u32,
+        bound: Option<BoundPayload>,
+        value: u32,
+    ) -> Arm {
         let end = self.body.statements.len() as u32;
-        self.arm_over_block(variant, bound, Block { statements: [end, end], value: Some(value) })
+        self.arm_over_block(matched, variant, bound, Block { statements: [end, end], value: Some(value) })
     }
 
-    pub(super) fn arm_over_block(&mut self, variant: u32, bound: Option<BoundPayload>, block: Block) -> Arm {
-        let pattern = self.body.patterns.len() as u32;
-        self.body.patterns.push(Pattern::Variant(variant));
+    pub(super) fn arm_over_block(
+        &mut self,
+        matched: Type,
+        variant: u32,
+        bound: Option<BoundPayload>,
+        block: Block,
+    ) -> Arm {
+        let payload = bound.map(|bound| {
+            let payload_type = self.body.locals[bound.local as usize].local_type;
+            self.pattern_push(Pattern::Bind(bound.local), payload_type)
+        });
+        let pattern = self.pattern_push(Pattern::Variant { index: variant, payload }, matched);
         let block_index = self.body.blocks.len() as u32;
         self.body.blocks.push(block);
-        let binding = bound.map(|bound| bound.local);
-        Arm { patterns: [pattern, pattern + 1], guards: [0, 0], binding, block: block_index }
+        Arm { patterns: [pattern, pattern + 1], guards: [0, 0], block: block_index }
     }
 
     /// The range of the arms in the body's list.

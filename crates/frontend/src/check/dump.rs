@@ -79,12 +79,11 @@ fn body_fields(db: Db<'_>, body: &CheckedBody, fields: &mut Map<String, Value>) 
     if let Some(failure) = body.failure {
         rows("failure", vec![json!({ "local": failure.local, "value": failure.value })]);
     }
-    let arms = body.arms.iter().map(|arm| {
-        let patterns = &body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
-        let patterns: Vec<String> = patterns.iter().map(|pattern| format!("{pattern:?}")).collect();
-        json!({ "patterns": patterns, "guards": arm.guards, "binding": arm.binding, "block": arm.block })
-    });
+    let arms =
+        body.arms.iter().map(|arm| json!({ "patterns": arm.patterns, "guards": arm.guards, "block": arm.block }));
     rows("arms", arms.collect());
+    let patterns = body.patterns.iter().zip(&body.pattern_types);
+    rows("patterns", patterns.map(|(row, &at)| json!({ "row": format!("{row:?}"), "type": type_of(at) })).collect());
     rows("guards", body.guards.iter().map(|row| format!("{row:?}").into()).collect());
     let targets = body.targets.iter().map(|target| match target {
         Target::Block => json!({ "kind": "block" }),

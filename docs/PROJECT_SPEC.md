@@ -151,7 +151,8 @@ crates/
     check/scopes.rs         imports, directories, names bound twice, cycles
     check/calls.rs          calls and the choice of an overload
     check/control.rs        blocks, statements, labels, `loop` and what each gives its place
-    check/patterns.rs       `switch`: patterns, guards and the check that the arms cover every value
+    check/patterns.rs       `switch`: patterns and guards, and its errors
+    check/coverage.rs       which value no arm of a `switch` takes and which arms no value reaches, R-046
     check/union_conversions.rs  a value wrapped into the union its place wants, a union widened into another
     check/early_return.rs   the early return of `!` and `?`, and the success a function's end returns
     check/integers.rs       literals, integer types, conversions and operator chains
@@ -188,7 +189,8 @@ crates/
     lower.rs                checked bodies to nya IR: the walk over a body's rows
     lower/places.rs         locals, places and aggregates
     lower/calls.rs          calls; function values from P3
-    lower/control.rs        blocks, statements, `switch` and `loop`
+    lower/control.rs        blocks, statements and `loop`
+    lower/matching.rs       `switch`, its patterns and guards, R-046, R-212
     lower/scalars.rs        constants, scalar intrinsics and conversions
     lower/vectors.rs        vectors and matrices: lanes through slots, operators column by column, R-045
     lower/program.rs        a checked program's modules, the entry and the trap sites' positions
@@ -7830,9 +7832,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   judged for a value or a `return`, since that expression may be the one that never returns; a failed call says itself
   whether it may be, so a call of a function that returns is judged. A variant whose payload has no value needs no arm and an arm for one is
   unreachable, R-060, R-215, and a type is without a value when it is a union no variant of which can be built or a
-  struct holding such a type by value. Patterns inside a payload's pattern, ranges and those of strings, structs, floats
-  and pointers report P6, with R-212. Rejected: widening the arms to a common type (the place would not say which
-  conversion runs), and a signed bound checked as it is entered (a trap where the type already says it).
+  struct holding such a type by value. Ranges and the patterns of strings, structs, floats and pointers report P6, with
+  R-212; those inside a payload's pattern came later that day, in an entry below. Rejected: widening the arms to a
+  common type (the place would not say which conversion runs), and a signed bound checked as it is entered (a trap where
+  the type already says it).
 
 - 2026-12-23, names of scopes, decided by the agent under the principles of R-021, R-142 (one cause, one error), R-198
   (order says nothing) and R-380: directory scopes and the scope pattern
@@ -8938,3 +8941,39 @@ confirmed it. Requirement ids point to where the rule lives now.
   The dropped copies' bytes stay in the executable, and their records with them: 48 bytes of hello in `debug` and none
   in `release`. Rejected: a label a trap for the record to name as its section's (a section with a header of its own for
   every trap).
+- 2026-12-23, nested patterns in the checker and the lowering, decided by the agent under the principles of R-212 and
+  R-276. An arm of several patterns with a guard asks the guard once, with the names the first pattern that matches
+  gives; asking it again for another pattern would run its effects more than once for one arm. A pattern looks through
+  one pointer, so a value behind two is matched by `_` or a name alone. Behind a pointer no name binds a `b1`, which has
+  no address, R-239; its value matches. A `switch` is lowered test by test from the first clause's first, the clauses
+  that want the same value together and the rest once after them, so each pattern and each arm stands once in the code
+  and its size is linear in the patterns; a test may run twice on one path. Rejected: a decision tree without repeated
+  tests (its size is exponential in the worst case) and an arm's copy for each of its patterns. A guard that changes the
+  matched value through its pointer, so that no arm left takes it, traps `tag`: the arms cover every value, and only a
+  write between two of them passes them all. Rejected: a copy of the value before the first guard (an arm's name would
+  then point to other bytes than the pattern read). R-212 and R-276 state these rules.
+- 2026-12-23, the coverage check of `switch`, decided by the agent under the principles of R-046, R-141 and R-212. The
+  arms are judged in one walk over the values, column by column from the first, so the first value found missing is the
+  first in R-046's order and an arm's reachability costs no walk of its own. Values no row tells apart are followed
+  once. A row counts against the budget each time a value is followed through it. The message names the first missing
+  value, and its edit adds a `case` as wide as the arms let it be, `case .failed(_) {}` where none looks inside
+  `.failed`, so that a `switch` is not completed value by value; the edit is `suggested`, since what the new block does
+  is its author's to say. A value behind a pointer inside another, a string, a float and a container are written `_`,
+  and a value's text ends in `_` once it passes 400 bytes. An integer in the edit is always `_`: a value a guarded arm
+  names is missing only where the integers no arm names are too. What a pointer to an empty payload asks of the arms is
+  the designer's entry below. The enumerator of `crates/fuzz/src/oracle.rs` is written over its own model and holds the
+  checker to the verdict and the text of the missing value. Rejected: a walk for each arm, as the first algorithms do,
+  whose cost is the square of the arms, and a choice of the column that splits best, which would not find the first
+  missing value first.
+- 2026-12-23, an empty payload behind a pointer, by the designer: in a `switch` through a pointer the arm for a variant
+  nya itself can never create, `stuck: noreturn`, may be written and is never required, whatever the pointer's origin. A
+  value from C that reaches a `switch` without that arm stops the program with a clear crash, in `release` too, and it
+  never goes on with bad data. This replaces R-046's rule that the arm is required behind a pointer from `@c_import` or
+  `meta.cast`: both are a `*Outcome` like any other, and a parameter does not say which it is. Rejected: the arm
+  required behind every pointer, and a checker that follows where a pointer comes from. A `switch` on the value itself
+  keeps its rule, so such an arm is unreachable there. The details are the agent's: the trap is R-121's kind `tag` at
+  the `switch`, with that kind's message, the one of every value no arm takes; the rule holds at any depth behind the
+  pointer; `case _` takes such a value as it takes any other; a pattern that reads a payload without bytes, `.pair((0,
+  _))` of a `(u32, noreturn)`, traps `tag` where it would read. The gate test
+  `r046_coverage_leaves_out_built_noreturn_payloads_and_judges_reachability_at_the_definition` changes with it: its two
+  programs without the arm, behind `meta.cast` and behind `@c_import`, check without an error.

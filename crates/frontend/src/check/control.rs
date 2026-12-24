@@ -569,7 +569,7 @@ pub(super) struct RowCount {
     /// The statements that run, a block's value among them.
     pub(super) statements: isize,
     arms: isize,
-    patterns: isize,
+    pub(super) patterns: isize,
     guards: isize,
     targets: isize,
 }

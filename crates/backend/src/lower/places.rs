@@ -141,7 +141,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Writes a value of a shape at an address.
-    fn value_store(&mut self, shape: Shape, address: Value, value: Value) {
+    pub(super) fn value_store(&mut self, shape: Shape, address: Value, value: Value) {
         let written = ir_type(shape);
         if is_empty(shape) {
             return;
@@ -218,7 +218,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The class of a union's tag, the first part of its layout.
-    fn tag_class(&self, shape: Shape) -> Class {
+    pub(super) fn tag_class(&self, shape: Shape) -> Class {
         let Shape::Aggregate(index) = shape else { panic!("a union with variants has a tag") };
         match self.input.aggregate_parts(&self.input.aggregates[index as usize]) {
             [(_, Shape::Scalar(tag)), ..] => class_of(*tag),

@@ -74,13 +74,14 @@ impl BodyChecker<'_> {
         operand: NodeIndex,
         operator: NodeIndex,
     ) -> u32 {
+        let branch_type = self.type_of(branch);
         let mut arms = Vec::with_capacity(2);
         if !self.type_has_no_value(branch_types.value) {
             let value = self.payload_bind(branch_types.value);
-            arms.push(self.arm_giving_value(BRANCH_PROCEED, Some(value), value.read));
+            arms.push(self.arm_giving_value(branch_type, BRANCH_PROCEED, Some(value), value.read));
         }
         if !self.type_has_no_value(branch_types.residual) {
-            let Some(stop_arm) = self.stop_arm_build(branch_types.residual, operand, operator) else {
+            let Some(stop_arm) = self.stop_arm_build(branch_type, branch_types.residual, operand, operator) else {
                 return self.error_expression();
             };
             arms.push(stop_arm);
@@ -92,13 +93,19 @@ impl BodyChecker<'_> {
 
     /// `case .stop(residual) { return from_residual(residual); }`. The `return` row runs the deferred statements after
     /// it has the value, R-056.
-    fn stop_arm_build(&mut self, residual_type: Type, operand: NodeIndex, operator: NodeIndex) -> Option<Arm> {
+    fn stop_arm_build(
+        &mut self,
+        branch_type: Type,
+        residual_type: Type,
+        operand: NodeIndex,
+        operator: NodeIndex,
+    ) -> Option<Arm> {
         let residual = self.payload_bind(residual_type);
         let returned = self.failure_return_value(residual.read, operand, operator)?;
         let start = self.body.statements.len() as u32;
         self.body.statements.push(Statement::Return(Some(returned)));
         let returning = Block { statements: [start, start + 1], value: None };
-        Some(self.arm_over_block(BRANCH_STOP, Some(residual), returning))
+        Some(self.arm_over_block(branch_type, BRANCH_STOP, Some(residual), returning))
     }
 
     /// The value of the function's return type for a residual, `None` with one error at the operator when that type

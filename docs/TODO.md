@@ -192,6 +192,12 @@ the alias's name and has to stay; a rename whose uses the checker cannot all rea
 to be refused with the reason. A semantic token is wanted for a use of an operator whose declaration has a body, and for
 nothing the grammar already colours.
 
+Nested patterns of P5: through payloads and pointers in `switch`, `if let` and `let ... else`, in `patterns.rs` and
+`lower/matching.rs`, and the coverage check of R-046 in `coverage.rs`, held to the enumerator of
+`crates/fuzz/src/oracle.rs`. Open and reported as P6: tuple, struct, range and string patterns, and nested patterns in
+the compile time interpreter, which its own agent writes. The enumerator has no pointer types, so no generated `switch`
+holds the coverage check to one: add them, an empty payload behind a pointer among them.
+
 ## Next
 
 - A parameter's default, R-063, for the plan of the next run. The parser reads it and nothing after it does: `nya check`
@@ -391,6 +397,12 @@ nothing the grammar already colours.
 - `crates/frontend/src/database.rs`, `fault_tokens`, and `check/signatures.rs`: a statement that may not stand at file
   scope, `let k := 1;`, is two `N0003` at one byte, the parser's and the checker's, and the parser's, which has no
   `Error` node, puts the declaration before it in doubt, so an unknown name in that one is not reported.
+- A variant written through its type, R-118, P3: `Shape.point` is `N0008`, "no value named `point`", and
+  `Shape.circle()` "nothing named `circle` is attached to `Shape`", errors of a valid program where the checker has to
+  build the value or report the phase. `r118_union_values_are_variants_and_payload_variants_are_functions` waits for it.
+- `crates/frontend/src/check/patterns.rs`, `coverage_check`: a generic body has no judgement at its definition, R-046,
+  R-084, since only its instances are checked, and those report no unreachable arm. So an arm that is dead in every
+  instance, a second `case .none {}`, is not reported.
 - `crates/frontend/src/check/patterns.rs`, `names_number`: a constant whose integer is in error, `const L := 0755;` or
   `const L: u8 = 300;`, reads as no number, so `case L {` is also `N0030`, "`L` shadows a constant of this file".
 - `crates/frontend/src/database.rs`, `names_lost_build`: a reserved word as a declaration's name, `const if := 1;`,

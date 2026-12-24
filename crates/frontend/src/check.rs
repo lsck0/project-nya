@@ -37,6 +37,7 @@ use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKi
 
 mod calls;
 mod control;
+mod coverage;
 mod dump;
 mod early_return;
 mod generics;
@@ -707,25 +708,34 @@ pub struct Block {
     pub value: Option<u32>,
 }
 
-/// What a `switch` arm matches.
+/// What a value is matched against, R-212. The type of the value is `CheckedBody::pattern_types`'.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pattern {
     /// `_`.
     Any,
+    /// A name for the value, a local.
+    Bind(u32),
+    /// A name for the value behind a pointer the pattern looked through, a local that points to it.
+    Point(u32),
     /// An integer of the scrutinee's type, by its bits' index in `CheckedBody::integers`.
     Integer(u32),
     Boolean(bool),
-    /// A variant of the scrutinee's union by its index.
-    Variant(u32),
+    /// A variant of the scrutinee's union by its index, whatever its payload, or a payload the pattern matches.
+    Variant {
+        index: u32,
+        payload: Option<u32>,
+    },
+    /// A pointer, by a pattern of what it points to.
+    Pointee(u32),
 }
 
-/// A `case`: its patterns, a range of `CheckedBody::patterns`, the local they bind, the payload of a variant or for
-/// `Pattern::Any` the scrutinee, its guard, a range of `CheckedBody::guards`, empty without one, and its block.
+/// A `case`: its patterns, a range of `CheckedBody::patterns`, all of which bind the same locals, its guard, a range of
+/// `CheckedBody::guards`, empty without one, and its block. The first pattern that matches gives the locals their
+/// values, and the guard is asked once.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Arm {
     pub patterns: [u32; 2],
     pub guards: [u32; 2],
-    pub binding: Option<u32>,
     pub block: u32,
 }
 
@@ -735,8 +745,8 @@ pub struct Arm {
 pub enum Guard {
     /// A `b8`.
     Condition(u32),
-    /// `let pattern := value`, with the local it binds as an arm's.
-    Let { value: u32, pattern: Pattern, binding: Option<u32> },
+    /// `let pattern := value`.
+    Let { value: u32, pattern: u32 },
 }
 
 /// What a `break` or `continue` leaves or repeats.
@@ -762,9 +772,9 @@ const _: () = assert!(size_of::<Expression>() == 16);
 const _: () = assert!(size_of::<Place>() == 12);
 const _: () = assert!(size_of::<Statement>() == 12);
 const _: () = assert!(size_of::<Block>() == 16);
-const _: () = assert!(size_of::<Pattern>() == 8);
-const _: () = assert!(size_of::<Arm>() == 28);
-const _: () = assert!(size_of::<Guard>() == 20);
+const _: () = assert!(size_of::<Pattern>() == 12);
+const _: () = assert!(size_of::<Arm>() == 20);
+const _: () = assert!(size_of::<Guard>() == 12);
 const _: () = assert!(size_of::<Target>() == 8);
 const _: () = assert!(size_of::<Local>() == 8);
 
@@ -790,7 +800,10 @@ pub struct CheckedBody {
     /// Asked at each `return` where a deferred block runs by its answer.
     pub failure: Option<Failure>,
     pub arms: Vec<Arm>,
+    /// The patterns inside one lie before it.
     pub patterns: Vec<Pattern>,
+    /// The type each pattern matches, at its index.
+    pub pattern_types: Vec<Type>,
     pub guards: Vec<Guard>,
     pub targets: Vec<Target>,
     pub locals: Vec<Local>,
@@ -809,13 +822,14 @@ impl CheckedBody {
         self.arguments.get(range[0] as usize..range[1] as usize).unwrap_or_default()
     }
 
-    /// What a value that a pattern matches is told by, its bits, its truth or its variant's index; `None` for any value.
+    /// What a value that a pattern matches is told by itself, its bits, its truth or its variant's index; `None` for a
+    /// pattern that takes every value or that of what a pointer points to.
     pub fn pattern_value(&self, pattern: Pattern) -> Option<u128> {
         match pattern {
-            Pattern::Any => None,
+            Pattern::Any | Pattern::Bind(_) | Pattern::Point(_) | Pattern::Pointee(_) => None,
             Pattern::Integer(index) => Some(self.integers[index as usize]),
             Pattern::Boolean(value) => Some(u128::from(value)),
-            Pattern::Variant(index) => Some(u128::from(index)),
+            Pattern::Variant { index, .. } => Some(u128::from(index)),
         }
     }
 
@@ -863,6 +877,10 @@ struct BodyChecker<'checker> {
     deferred_from: Option<usize>,
     /// The conversions this body asked for.
     conversions: union_conversions::UnionConversions,
+    /// What the patterns met so far match, by their types' indices.
+    matched: BTreeMap<u32, patterns::Matched>,
+    /// The working arrays of the coverage check.
+    coverage: coverage::Coverage,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
@@ -1118,6 +1136,8 @@ impl<'checker> BodyChecker<'checker> {
             open_targets: Vec::new(),
             deferred_from: None,
             conversions: union_conversions::UnionConversions::default(),
+            matched: BTreeMap::new(),
+            coverage: coverage::Coverage::default(),
             path_ended: false,
             unreached: Vec::new(),
             receivers_written: BTreeSet::new(),

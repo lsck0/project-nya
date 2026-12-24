@@ -79,6 +79,8 @@ pub struct FunctionInput {
     pub conversions: Vec<Conversion>,
     /// Each place's shape, at its index in the body.
     pub places: Vec<Shape>,
+    /// The shape of what each pattern matches, at its index in the body.
+    pub patterns: Vec<Shape>,
     /// Each local's shape, at its index in the body.
     pub locals: Vec<Shape>,
     /// The shape of what each `Element` and `Dangling` row's pointer points to, by its expression, in order.
@@ -275,6 +277,7 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
     let conversions = body.types.iter().zip(&body.converted).map(|(&from, &to)| shapes.conversion(from, to)).collect();
     let expressions = body.types.iter().map(|&written| shapes.shape(written)).collect();
     let places = body.place_types.iter().map(|&written| shapes.shape(written)).collect();
+    let patterns = body.pattern_types.iter().map(|&written| shapes.shape(written)).collect();
     let locals = body.locals.iter().map(|local| shapes.shape(local.local_type)).collect();
     let made = body.expressions.iter().zip(&body.types).enumerate();
     let pointees = made
@@ -294,6 +297,7 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
         shapes: expressions,
         conversions,
         places,
+        patterns,
         locals,
         pointees,
         callees,

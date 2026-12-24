@@ -19,6 +19,7 @@ use crate::ir::{Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolK
 
 mod calls;
 mod control;
+mod matching;
 mod places;
 mod program;
 mod scalars;
@@ -211,7 +212,7 @@ impl Lowerer<'_, '_> {
             Expression::Zero => Some(self.zero(shape)),
             Expression::Fill { value, count } => self.filled(shape, value, count),
             Expression::Trap { kind, start, end } => self.trap(kind, start, end, site),
-            Expression::Switch { scrutinee, arms } => self.switch(shape, scrutinee, arms, site),
+            Expression::Switch { scrutinee, arms } => self.switch_lower(shape, scrutinee, arms, site),
             Expression::Loop { block, target } => self.repeat(block, target, site),
             Expression::Block { block, target } => self.block_value(shape, block, target),
         };
