@@ -514,7 +514,10 @@ impl SignatureReader<'_> {
         }
         let mut refused = type_name(self.db, written);
         let members = members_of(self.db, written);
-        if let Members::Fields(fields) = &members {
+        // The parts of a tuple have no names by which one stage finds what the other gave.
+        if written.as_tuple(self.db).is_none()
+            && let Members::Fields(fields) = &members
+        {
             match fields.iter().find(|field| !field.field_type.is_error() && !self.is_stage_value(field.field_type)) {
                 Some(field) => {
                     let field_name = name_text(self.db, field.name);

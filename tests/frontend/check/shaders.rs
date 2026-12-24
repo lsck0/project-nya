@@ -142,6 +142,11 @@ const REFUSED: &[Refused] = &[
         signature: "(wide: f64) -> @gpu.target(0) f32x4",
         error: "a stage takes and gives scalars and vectors",
     },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(pair: (f32x2, f32)) -> @gpu.target(0) f32x4",
+        error: "or a struct of them, not `(f32x2, f32)`",
+    },
 ];
 
 #[test]
