@@ -276,6 +276,13 @@ fn recipes_parse(directory: &Path, table: &toml::Table) -> Result<Vec<Recipe>, S
     let Some(targets) = table.get("targets") else { return Ok(Vec::new()) };
     let targets = targets.as_table().ok_or("`targets` is no table")?;
     let trees = table.get("trees").and_then(toml::Value::as_table).ok_or("has no table `trees`")?;
+    // The pin and the licence, which nothing here builds from.
+    for key in ["version", "upstream", "commit", "licence"] {
+        text_of(table, key)?;
+    }
+    if rows_of(table, "licences")?.next().is_none() {
+        return Err("has no `[[licences]]`, the notices of what is compiled in".to_owned());
+    }
     let mut recipes = Vec::new();
     for (target, entry) in targets {
         let entry = entry.as_table().ok_or_else(|| format!("`targets.{target}` is no table"))?;
@@ -773,7 +780,8 @@ fn tree_copy(from: &Path, to: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const RECORD: &str = "name = \"box\"\ntrees = { src = \"00\" }\n\
+    const RECORD: &str = "name = \"box\"\nversion = \"1.0\"\nupstream = \"https://example.org/box\"\n\
+        commit = \"00\"\nlicence = \"MIT OR Unlicense\"\ntrees = { src = \"00\" }\n\
         [[patches]]\nfile = \"patches/one.patch\"\nreason = \"why\"\n\
         [[licences]]\npart = \"box\"\nlicence = \"MIT OR Unlicense\"\ntaken = \"MIT\"\nfile = \"src/box.c\"\nlines = [2, 3]\n\
         [targets.x86_64-linux-glibc]\ntriple = \"x86_64-unknown-linux-gnu\"\narchives = [\"lz4\"]\nsystem = [\"m\"]\n\
@@ -800,7 +808,11 @@ mod tests {
         assert_eq!((recipe.name.as_str(), recipe.target.as_str()), ("box", "x86_64-linux-glibc"));
         assert_eq!(recipe.notices[0].licence, "MIT", "the side taken of an OR");
         assert_eq!((recipe.archive.as_str(), recipe.beside.len()), ("box", 0));
+        let notice = RECORD.find("[[licences]]").zip(RECORD.find("[targets")).map(|(start, end)| &RECORD[start..end]);
         for (line, message) in [
+            ("commit = \"00\"\n", "has no string `commit`"),
+            ("version = \"1.0\"\n", "has no string `version`"),
+            (notice.expect("the record has a notice"), "has no `[[licences]]`, the notices of what is compiled in"),
             ("system = [\"m\"]\n", "has no list of strings `system`"),
             ("taken = \"MIT\"\n", "the licence `MIT OR Unlicense` leaves a choice and no `taken` states it"),
         ] {
