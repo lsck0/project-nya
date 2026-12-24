@@ -13,8 +13,8 @@
 //! 6. `artifacts_empty_remove` clears the directory cargo-fuzz leaves behind.
 //!
 //! A failure is `ci: FAIL fuzz-smoke <target> <message>`, its message naming the input and the replay command. Build
-//! output, corpora, crash inputs and logs go under the target directory's `fuzz/`; `examples/` and `std/` seed the
-//! corpus of each target that reads source, `examples/` alone that of `language_server`.
+//! output, corpora, crash inputs and logs go under the target directory's `fuzz/`; the sources of `examples/` and
+//! `std/` seed the corpus of each target that reads source, those of `examples/` alone that of `language_server`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -28,6 +28,7 @@ use harness::sim::{Environment, FUZZ_INPUTS_VARIABLE, RealEnvironment, ci_gate};
 use syn::visit::Visit;
 
 use crate::ci::environment_enter;
+use crate::counts::files_list;
 use crate::{Failures, file_read, stdout_write, toml_parse};
 
 const STEP: &str = "fuzz-smoke";
@@ -40,6 +41,7 @@ const MANIFEST_PATH: &str = "fuzz/Cargo.toml";
 const TARGETS_PATH: &str = "crates/fuzz/src/targets.rs";
 const WRAPPERS_PATH: &str = "fuzz/fuzz_targets";
 const SEED_CORPUS_PATHS: &[&str] = &["examples", "std"];
+const SOURCE_EXTENSION: &str = "nl";
 /// The targets that read only the first bytes of an input, a generator's seed and shape: a source file is one more
 /// random seed to them, at the cost of a run, so none of `SEED_CORPUS_PATHS` is read for them.
 const SEED_READING_TARGETS: &[&str] = &["bind", "codegen", "shader"];
@@ -527,19 +529,18 @@ fn corpus_run_command(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path
     let corpus = directory.join("corpus").join(&wrapper.name);
     let artifacts = directory.join("artifacts").join(&wrapper.name);
     let inputs = inputs_directory(directory, &wrapper.name);
+    let seeds = directory.join("seeds").join(&wrapper.name);
     // The inputs of the run before would stand among this one's.
-    match fs::remove_dir_all(&inputs) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(format!("{}: {error}", inputs.display())),
-        _ => {}
-    }
-    for path in [&corpus, &artifacts, &inputs] {
+    directory_empty(&inputs)?;
+    for path in [&corpus, &artifacts] {
         fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
+    seeds_write(seed_corpus_paths(&wrapper.name), &seeds)?;
     let mut command = cargo_fuzz_command("run", wrapper, toolchain, directory);
     command
         .env(FUZZ_INPUTS_VARIABLE, &inputs)
         .arg(&corpus)
-        .args(seed_corpus_paths(&wrapper.name).iter().filter(|path| Path::new(path).is_dir()))
+        .arg(&seeds)
         .arg("--")
         .arg(format!("-timeout={INPUT_SECONDS_LIMIT}"))
         .arg(format!("-artifact_prefix={}/", artifacts.display()))
@@ -554,6 +555,32 @@ fn seed_corpus_paths(target: &str) -> &'static [&'static str] {
         _ if SEED_READING_TARGETS.contains(&target) => &[],
         _ => SEED_CORPUS_PATHS,
     }
+}
+
+/// Writes the nya sources under `paths` anew into `seeds`: libFuzzer reads every file of a directory, and a program
+/// built where its source stands leaves its `out/` there.
+fn seeds_write(paths: &[&str], seeds: &Path) -> Result<(), String> {
+    directory_empty(seeds)?;
+    let mut files = Vec::new();
+    for path in paths {
+        files_list(Path::new(path), &mut files)?;
+    }
+    files.retain(|file| file.extension().is_some_and(|extension| extension == SOURCE_EXTENSION));
+    for (index, file) in files.iter().enumerate() {
+        let seed = seeds.join(format!("{index:010}"));
+        fs::copy(file, &seed).map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    Ok(())
+}
+
+/// Makes `path` a directory without a file, whatever an earlier run left there.
+fn directory_empty(path: &Path) -> Result<(), String> {
+    let failure = |error| format!("{}: {error}", path.display());
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(failure(error)),
+        _ => {}
+    }
+    fs::create_dir_all(path).map_err(failure)
 }
 
 /// What libFuzzer is told of leaks: nothing for a target that frees after each input all it allocated.
@@ -866,6 +893,24 @@ mod tests {
         }
         assert_eq!(seed_corpus_paths("check"), SEED_CORPUS_PATHS);
         assert_eq!(seed_corpus_paths(SESSION_TARGET), SESSION_CORPUS_PATHS);
+    }
+
+    #[test]
+    fn seeds_write_takes_the_sources_and_leaves_what_a_build_wrote_beside_them() {
+        let directory = std::env::temp_dir().join(format!("nya-fuzz-seeds-{}", std::process::id()));
+        let [sources, seeds] = ["sources", "seeds"].map(|name| directory.join(name));
+        fs::create_dir_all(sources.join("hello/out/bin")).expect("the directory is made");
+        for name in ["hello/main.nl", "hello/main.expected", "hello/out/bin/main"] {
+            fs::write(sources.join(name), name).expect("the file writes");
+        }
+        let path = sources.to_str().expect("the path is text");
+        assert_eq!(seeds_write(&[path], &seeds), Ok(()));
+        let written = replayed_inputs_list(&seeds).expect("the seeds list");
+        let texts: Vec<String> = written.iter().map(|seed| fs::read_to_string(seed).expect("it reads")).collect();
+        assert_eq!(texts, ["hello/main.nl"]);
+        assert_eq!(seeds_write(&[], &seeds), Ok(()));
+        assert_eq!(fs::read_dir(&seeds).expect("the directory lists").count(), 0, "no seed of the run before stays");
+        fs::remove_dir_all(&directory).expect("the directory is removed");
     }
 
     #[test]
