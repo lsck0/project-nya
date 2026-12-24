@@ -371,6 +371,13 @@ struct NamesNoted {
     clean: BTreeSet<(u32, u64)>,
 }
 
+impl NamesNoted {
+    /// Whether one is mistaken or not looked at yet.
+    fn is_doubted(&self) -> bool {
+        self.clean.len() < self.keys.len()
+    }
+}
+
 #[salsa::input(singleton)]
 struct NameLedger {
     #[returns(ref)]
@@ -1879,13 +1886,14 @@ impl Database {
     /// Begins a round of notes, after which only what the program reads from here on is known as read: every query that
     /// looked up a name is verified again, and runs again only where the edit changed what it reads.
     pub fn names_round_begin(&mut self) {
-        let noted = std::mem::take(&mut *names_noted(self));
-        if noted.keys.is_empty() {
+        if names_noted(self).keys.is_empty() {
             return;
         }
         let ledger = NameLedger::get(self);
         let round = ledger.round(self) + 1;
         ledger.set_round(self).with_durability(Durability::HIGH).to(round);
+        // The write waited for the readers of the revision before, which note names of the round before.
+        *names_noted(self) = NamesNoted::default();
     }
 
     /// The mistakes of the names the program looks up in an outlined file.
@@ -2513,13 +2521,12 @@ impl Database {
         let written: Vec<SourceFile> = changed_files.iter().map(|&(file, ..)| file).collect();
         self.precedence_refresh(&written);
         // An edit of the project may take the last use of a noted name and gives a clean one no mistake.
-        let is_std_written = written.iter().chain(&added).any(|&file| check::file_is_std(self, file));
-        let is_doubted = is_std_written || {
-            let noted = names_noted(self);
-            noted.clean.len() < noted.keys.len()
-        };
-        if is_doubted {
-            self.names_round_begin();
+        let mut edited = written.iter().chain(&added).peekable();
+        if edited.peek().is_some() {
+            let is_std_edited = edited.any(|&file| check::file_is_std(self, file));
+            if is_std_edited || names_noted(self).is_doubted() {
+                self.names_round_begin();
+            }
         }
         let mut changed = Vec::new();
         for (file, _, before) in changed_files {
