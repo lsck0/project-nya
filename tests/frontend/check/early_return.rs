@@ -2,8 +2,14 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::super::check::{check_run, codes_and_lines, platform_with_std, primary_positions};
 use super::union_conversions::{checks, refuses};
+
+const DIGIT: &str = "const digit := fn(value: u32) -> Result(u32, union { too_large; }) {
+    if value > 9 { return .error(.too_large); }
+    return .value(value);
+};
+";
 
 #[test]
 fn a_postfix_operator_goes_on_with_the_value_or_returns_its_residual() {
@@ -61,4 +67,25 @@ fn two_successes_at_a_functions_end_are_one_error_where_its_body_ends() {
                   const f := fn() -> A {\n};\n";
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0018".to_owned(), 6)]), "{diagnostics:?}");
+}
+
+/// In a constant's value a success gives its value and a failure fails the build at the operator, a list inside a
+/// function included, whose elements are a constant's.
+#[test]
+fn a_failure_in_a_constant_s_value_fails_the_build_at_its_operator() {
+    let listed = |value: u32| format!("const f := fn() -> Slice(*u32) {{\n    return .{{ digit({value})! }};\n}};\n");
+    let named = |value: u32| format!("const DIGIT := digit({value})!;\nconst NEXT := DIGIT;\n");
+    let optional = |value: u32| format!("const DIGIT: u32 = digit({value})?;\n");
+    let blocked =
+        |value: u32| format!("const DIGIT: u32 = {{\n    let found := digit({value})!;\n    found + 1\n}};\n");
+    for (written, line, column) in
+        [(&listed as &dyn Fn(u32) -> String, 8, 24), (&named, 7, 25), (&optional, 7, 29), (&blocked, 8, 27)]
+    {
+        checks(&format!("{DIGIT}{}", written(7)));
+        let source = format!("scope main;\n\n{DIGIT}{}", written(12));
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{source}: {diagnostics:?}");
+        assert_eq!(primary_positions(&diagnostics), [(line, column)], "{source}: {diagnostics:?}");
+        assert!(diagnostics[0]["message"].as_str().is_some_and(|text| text.contains("`assert`")), "{diagnostics:?}");
+    }
 }

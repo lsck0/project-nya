@@ -4,7 +4,7 @@
 //!    at step 2.
 //! 2. `postfix_operator_call` calls the function that the operand's type attaches for the operator, `Result.(_!)`.
 //! 3. `branch_switch_build` turns the `Branch` it returns into a `switch`: `.proceed` gives the expression its value,
-//!    `.stop` returns from the function.
+//!    `.stop` returns from the function, or fails the build where a constant's value holds the operator.
 //! 4. `failure_return_value` builds what is returned, `from_residual` of the function's return type over what `.stop`
 //!    carries.
 //!
@@ -19,6 +19,7 @@ use super::union_conversions::{implicit_variants, is_error_of_result};
 use super::{Arm, Block, BodyChecker, Db, Expression, Statement, Type, VariantSignature};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::lang::TrapKind;
 use crate::syntax::NodeIndex;
 
 /// The variants of `Branch`, whose order the language item's row fixes.
@@ -81,7 +82,12 @@ impl BodyChecker<'_> {
             arms.push(self.arm_giving_value(branch_type, BRANCH_PROCEED, Some(value), value.read));
         }
         if !self.type_has_no_value(branch_types.residual) {
-            let Some(stop_arm) = self.stop_arm_build(branch_type, branch_types.residual, operand, operator) else {
+            let stop_arm = if self.in_constant && self.default_open.is_none() {
+                self.build_failing_arm(branch_type, operator)
+            } else {
+                self.stop_arm_build(branch_type, branch_types.residual, operand, operator)
+            };
+            let Some(stop_arm) = stop_arm else {
                 return self.error_expression();
             };
             arms.push(stop_arm);
@@ -89,6 +95,16 @@ impl BodyChecker<'_> {
         let arms = self.arms_push(arms);
         let switch = Expression::Switch { scrutinee: branch, arms };
         self.push_at(switch, branch_types.value, self.view.start(operator))
+    }
+
+    /// `case .stop(_)` in a constant's value, which no function returns from: a trap at the operator, so its evaluation
+    /// fails the build with the calls that led there, R-036.
+    fn build_failing_arm(&mut self, branch_type: Type, operator: NodeIndex) -> Option<Arm> {
+        let noreturn = self.noreturn()?;
+        let end = self.body.text.len() as u32;
+        let trap = Expression::Trap { kind: TrapKind::Assert, start: end, end };
+        let trap = self.push_at(trap, noreturn, self.view.start(operator));
+        Some(self.arm_giving_value(branch_type, BRANCH_STOP, None, trap))
     }
 
     /// `case .stop(residual) { return from_residual(residual); }`. The `return` row runs the deferred statements after

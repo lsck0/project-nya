@@ -8957,6 +8957,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   so an early return runs the `defer(.error)` statements, R-056, and a `!` or `?` in a deferred statement is the error
   of any jump that would leave it. Rejected: rows of their own (each a case in every stage after the checker, for code a
   `switch` already says).
+- 2026-12-24, a failure under `!` or `?` in a constant's value, decided by the agent under the principles of R-036 (it
+  fails the build with its trace) and R-121 (one list of trap kinds): the failing arm is a trap of kind `assert` at the
+  operator, so the interpreter reports it as any trap, with the calls that led there. A list's elements are a constant's
+  value too, R-280, also inside a function. Rejected: `from_residual` over the constant's type (a constant returns from
+  nothing), and a kind of its own (the list of kinds is closed).
 - 2026-12-23, a shape's `induced` function with a `requires`, and a shape named through its scope, decided by the agent
   under the principles of R-036, R-223 and R-237. `requires E: Propagating` has to hold for every union, for
   `error.Error` and for `noreturn`, and `std/error` says so with `Propagating.induced := fn(failure: *mut $U, ...)
