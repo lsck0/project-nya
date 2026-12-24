@@ -134,6 +134,26 @@ fn an_argument_pointing_to_a_local_keeps_the_frame() {
     assert!(found.contains(&Opcode::Call) && !found.contains(&Opcode::TailCall), "{found:?}");
 }
 
+/// A value put into a union's variant is a row behind the variant's, R-120.
+#[test]
+fn a_wrapped_argument_pointing_to_a_local_keeps_the_frame() {
+    let source = "scope main;\n\nconst Held := union { empty; pointer: *mut u32; };\n\n\
+                  const f := fn(held: Held) -> u32 {\n    return 0;\n};\n";
+    let database = database_of(source);
+    let (f, held) = (declared(&database, "f"), named(&database, "Held"));
+    let mut rows = Rows::new(&database, &[held]);
+    let local = rows.local(U32, true);
+    let one = rows.integer(Scalar::U32, 1);
+    let wrapped = rows.push(Expression::Error, held);
+    let call = rows.call(f, &[wrapped], U32);
+    let address = rows.address_local(&database, local);
+    rows.body.expressions[wrapped as usize] = Expression::Variant { index: 1, payload: Some(address) };
+    let mut written = Written::new(&database);
+    written.write(f, rows.finish(&[Statement::Let { local, value: one }, Statement::Return(Some(call))]));
+    let found = opcodes(&written, f);
+    assert!(found.contains(&Opcode::Call) && !found.contains(&Opcode::TailCall), "{found:?}");
+}
+
 const NUMBER: &str = "scope main;\n\nconst f := fn(n: u32) -> u32 {\n    return n;\n};\n";
 
 /// `f` alone, its body written by `write` over its one parameter.
@@ -236,6 +256,35 @@ fn an_operand_is_read_before_a_later_one_writes_it() {
         vec![Statement::Let { local: x, value: start }, Statement::Return(Some(sum))]
     });
     assert_eq!(number(&run(&written, &database, "f", &[1])), 11);
+}
+
+/// `a + take({ a = 5; 1 })`, where the block is wrapped into the parameter's union and so is a row behind the sum.
+#[test]
+fn an_operand_is_read_before_a_later_wrapped_one_writes_it() {
+    let source = "scope main;\n\nconst Held := union { empty; number: u32; };\n\n\
+                  const take := fn(held: Held) -> u32 {\n    return 1;\n};\n\n\
+                  const f := fn(n: u32) -> u32 {\n    return n;\n};\n";
+    let database = database_of(source);
+    let held = named(&database, "Held");
+    let mut taking = Rows::new(&database, &[held]);
+    let one = taking.integer(Scalar::U32, 1);
+    let mut rows = Rows::new(&database, &[U32]);
+    let a = rows.local(U32, true);
+    let start = rows.read_local(0);
+    let left = rows.read_local(a);
+    let wrapped = rows.push(Expression::Error, held);
+    let call = rows.call(declared(&database, "take"), &[wrapped], U32);
+    let sum = rows.operate(Operation::Add, Scalar::U32, left, call);
+    let (place, five) = (rows.place_local(a), rows.integer(Scalar::U32, 5));
+    let value = rows.integer(Scalar::U32, 1);
+    let block = rows.block(&[Statement::Assign { place, value: five }], Some(value));
+    let payload = rows.push(Expression::Block { block, target: None }, U32);
+    rows.body.expressions[wrapped as usize] = Expression::Variant { index: 1, payload: Some(payload) };
+    let mut written = Written::new(&database);
+    written.write(declared(&database, "take"), taking.finish(&[Statement::Return(Some(one))]));
+    let statements = [Statement::Let { local: a, value: start }, Statement::Return(Some(sum))];
+    written.write(declared(&database, "f"), rows.finish(&statements));
+    assert_eq!(number(&run(&written, &database, "f", &[20])), 21);
 }
 
 #[test]
@@ -704,6 +753,24 @@ fn a_result_type_holding_itself_doubled_forty_times_compiles() {
     let f = declared(&database, "f");
     written.write(f, rows.finish(&[Statement::Return(Some(value))]));
     assert!(written.bytecode(f).expect("the function is written").memoizable);
+}
+
+#[test]
+fn a_function_given_a_writing_pointer_in_a_union_written_in_place_is_not_memoizable() {
+    let memoizable = |payload: &str| {
+        let parameter = format!("union {{ a: {payload}; b; }}");
+        let source = format!("scope main;\n\nconst f := fn(x: {parameter}) -> u32 {{\n    return 0;\n}};\n");
+        let database = database_of(&source);
+        let f = declared(&database, "f");
+        let signature = database.declaration_signature(f);
+        let parameter_type = signature.function().expect("`f` is a function").parameters[0];
+        let mut rows = Rows::new(&database, &[parameter_type]);
+        let zero = rows.integer(Scalar::U32, 0);
+        let mut written = Written::new(&database);
+        written.write(f, rows.finish(&[Statement::Return(Some(zero))]));
+        written.bytecode(f).expect("the function is written").memoizable
+    };
+    assert!(memoizable("u32") && !memoizable("*mut u32"));
 }
 
 #[test]

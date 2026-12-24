@@ -351,84 +351,76 @@ pub fn bytecode_build(db: Db<'_>, declaration: Declaration, input: &FunctionInpu
     compiler.bytecode
 }
 
-/// Each expression's contents, its operands' rows lying before it.
+/// Each expression's contents.
 fn contents_find(body: &CheckedBody) -> Vec<Contents> {
-    let mut contents: Vec<Contents> = Vec::with_capacity(body.expressions.len());
-    for expression in &body.expressions {
+    let count = body.expressions.len();
+    let mut finder = ContentsFinder { body, found: vec![None; count] };
+    (0..count as u32).map(|expression| finder.expression_contents(expression)).collect()
+}
+
+/// Finds what each expression's rows hold. Most operands are rows before the expression that takes them, but a value
+/// that was put into a union's variant moved behind the variant's row, R-120, in a block's own rows too. So an operand
+/// is looked at when it is first asked for, and the calls nest only as deep as one value is wrapped.
+struct ContentsFinder<'body> {
+    body: &'body CheckedBody,
+    /// `None` for an expression not looked at yet.
+    found: Vec<Option<Contents>>,
+}
+
+impl ContentsFinder<'_> {
+    fn expression_contents(&mut self, expression: u32) -> Contents {
+        if let Some(known) = self.found[expression as usize] {
+            return known;
+        }
+        let body = self.body;
         let mut found = Contents::default();
-        let of = |found: &mut Contents, operand: u32| {
-            let operand = contents.get(operand as usize).copied().unwrap_or_default();
-            found.statements |= operand.statements;
-            found.addresses |= operand.addresses;
-        };
-        let of_place = |found: &mut Contents, place: u32| match place_root(body, place) {
-            Place::Pointee(operand) | Place::Value(operand) => of(found, operand),
-            _ => {}
-        };
-        // Every expression of a block is a row before the one the block belongs to.
-        let of_block = |found: &mut Contents, block: u32| {
-            let Block { statements, value } = body.blocks[block as usize];
-            for statement in &body.statements[statements[0] as usize..statements[1] as usize] {
-                match *statement {
-                    Statement::Let { value, .. } | Statement::Expression(value) => of(found, value),
-                    Statement::Assign { place, value } => {
-                        of_place(found, place);
-                        of(found, value);
-                    }
-                    Statement::Return(value) | Statement::Break { value, .. } => {
-                        value.into_iter().for_each(|value| of(found, value));
-                    }
-                    Statement::Defer { .. } | Statement::Continue { .. } => {}
-                }
-            }
-            value.into_iter().for_each(|value| of(found, value));
-            found.statements = true;
-        };
-        match *expression {
+        match body.expressions[expression as usize] {
             Expression::Error
             | Expression::Integer(_)
             | Expression::Float(_)
             | Expression::Boolean(_)
             | Expression::Text { .. }
             | Expression::Function(_) => {}
-            Expression::Read(place) => of_place(&mut found, place),
+            Expression::Read(place) => self.add_place(&mut found, place),
             Expression::Address(place) => {
-                of_place(&mut found, place);
+                self.add_place(&mut found, place);
                 found.addresses |= !matches!(place_root(body, place), Place::Pointee(_) | Place::Constant(_));
             }
             Expression::Struct { fields } => {
-                body.list(fields).as_chunks().0.iter().for_each(|&[_, value]| of(&mut found, value));
+                body.list(fields).as_chunks().0.iter().for_each(|&[_, value]| self.add_operand(&mut found, value));
             }
-            Expression::Variant { payload, .. } => payload.into_iter().for_each(|payload| of(&mut found, payload)),
+            Expression::Variant { payload, .. } => {
+                payload.into_iter().for_each(|payload| self.add_operand(&mut found, payload))
+            }
             Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. } => {
-                body.list(arguments).iter().for_each(|&argument| of(&mut found, argument));
+                body.list(arguments).iter().for_each(|&argument| self.add_operand(&mut found, argument));
             }
             Expression::CallValue { callee, arguments } => {
-                of(&mut found, callee);
-                body.list(arguments).iter().for_each(|&argument| of(&mut found, argument));
+                self.add_operand(&mut found, callee);
+                body.list(arguments).iter().for_each(|&argument| self.add_operand(&mut found, argument));
             }
             Expression::Element { pointer, index } => {
-                of(&mut found, pointer);
-                of(&mut found, index);
+                self.add_operand(&mut found, pointer);
+                self.add_operand(&mut found, index);
             }
             Expression::Switch { scrutinee, arms } => {
-                of(&mut found, scrutinee);
+                self.add_operand(&mut found, scrutinee);
                 for arm in &body.arms[arms[0] as usize..arms[1] as usize] {
                     for guard in &body.guards[arm.guards[0] as usize..arm.guards[1] as usize] {
                         match *guard {
-                            Guard::Condition(value) | Guard::Let { value, .. } => of(&mut found, value),
+                            Guard::Condition(value) | Guard::Let { value, .. } => self.add_operand(&mut found, value),
                         }
                     }
-                    of_block(&mut found, arm.block);
+                    self.add_block(&mut found, arm.block);
                 }
             }
             Expression::Loop { block, target } => {
                 if let Target::Loop { limit: Some(limit) } = body.targets[target as usize] {
-                    of(&mut found, limit);
+                    self.add_operand(&mut found, limit);
                 }
-                of_block(&mut found, block);
+                self.add_block(&mut found, block);
             }
-            Expression::Block { block, .. } => of_block(&mut found, block),
+            Expression::Block { block, .. } => self.add_block(&mut found, block),
             Expression::Bit { .. }
             | Expression::BitSet { .. }
             | Expression::Elements { .. }
@@ -440,9 +432,41 @@ fn contents_find(body: &CheckedBody) -> Vec<Contents> {
             | Expression::Fill { .. }
             | Expression::Trap { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
-        contents.push(found);
+        self.found[expression as usize] = Some(found);
+        found
     }
-    contents
+
+    fn add_operand(&mut self, found: &mut Contents, operand: u32) {
+        let operand = self.expression_contents(operand);
+        found.statements |= operand.statements;
+        found.addresses |= operand.addresses;
+    }
+
+    fn add_place(&mut self, found: &mut Contents, place: u32) {
+        if let Place::Pointee(operand) | Place::Value(operand) = place_root(self.body, place) {
+            self.add_operand(found, operand);
+        }
+    }
+
+    fn add_block(&mut self, found: &mut Contents, block: u32) {
+        let body = self.body;
+        let Block { statements, value } = body.blocks[block as usize];
+        for statement in &body.statements[statements[0] as usize..statements[1] as usize] {
+            match *statement {
+                Statement::Let { value, .. } | Statement::Expression(value) => self.add_operand(found, value),
+                Statement::Assign { place, value } => {
+                    self.add_place(found, place);
+                    self.add_operand(found, value);
+                }
+                Statement::Return(value) | Statement::Break { value, .. } => {
+                    value.into_iter().for_each(|value| self.add_operand(found, value));
+                }
+                Statement::Defer { .. } | Statement::Continue { .. } => {}
+            }
+        }
+        value.into_iter().for_each(|value| self.add_operand(found, value));
+        found.statements = true;
+    }
 }
 
 /// The place a chain of fields begins at.

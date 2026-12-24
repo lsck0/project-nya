@@ -15,10 +15,8 @@ use std::sync::Arc;
 use harness::intern::NameId;
 use harness::log::Level;
 
-use crate::check::{Db, SignatureKind, Type, TypeKey};
-use crate::database::{
-    Database, Declaration, SourceFile, declaration_index, declaration_name, declaration_signature, name_text,
-};
+use crate::check::{Db, Members, Type, TypeKey, members_of};
+use crate::database::{Database, Declaration, SourceFile, declaration_index, declaration_name, name_text};
 use crate::diagnostic::{Code as DiagnosticCode, Diagnostic, FileId, Span};
 use crate::lang::Scalar;
 use crate::layout::{LayoutKind, type_layout};
@@ -794,7 +792,7 @@ fn convert(opcode: Opcode, from: Scalar, to: Scalar, bits: u128) -> Result<u128,
 /// Whether `found` holds of a type or of one a value of it holds or points to; a function type's own types are no
 /// part of its value.
 fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> bool {
-    let mut declared = BTreeSet::new();
+    let mut walked = BTreeSet::new();
     let mut stack = vec![written];
     while let Some(written) = stack.pop() {
         let key = written.key(db);
@@ -803,15 +801,13 @@ fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> 
         }
         match *key {
             TypeKey::Pointer { pointee, .. } => stack.push(pointee),
-            TypeKey::Named(declaration) if declared.insert(declaration_index(declaration)) => {
-                match &declaration_signature(db, declaration).kind {
-                    SignatureKind::Struct(fields) => stack.extend(fields.iter().map(|field| field.field_type)),
-                    SignatureKind::Union(variants) => {
-                        stack.extend(variants.iter().filter_map(|variant| variant.payload));
-                    }
-                    _ => {}
+            TypeKey::Named(_) | TypeKey::Union(_) if walked.insert(written.index()) => match members_of(db, written) {
+                Members::Fields(fields) => stack.extend(fields.iter().map(|field| field.field_type)),
+                Members::Variants(variants) => {
+                    stack.extend(variants.iter().filter_map(|variant| variant.payload));
                 }
-            }
+                Members::Error | Members::None => {}
+            },
             _ => {}
         }
     }
@@ -873,17 +869,17 @@ pub fn writable_path(db: Db<'_>, written: Type, value: &Value) -> Option<String>
                     stack.push((*pointee, pointer.object, pointer.target, path));
                 }
             }
-            TypeKey::Named(declaration) => {
+            TypeKey::Named(_) | TypeKey::Union(_) => {
                 let layout = type_layout(db, written);
-                match (&declaration_signature(db, *declaration).kind, &layout.kind) {
-                    (SignatureKind::Struct(fields), LayoutKind::Struct { offsets }) => {
+                match (members_of(db, written), &layout.kind) {
+                    (Members::Fields(fields), LayoutKind::Struct { offsets }) => {
                         // The first field is walked first.
                         for (field, at) in fields.iter().zip(offsets).rev() {
                             let path = step(&mut steps, path, PathStep::Name(field.name));
                             stack.push((field.field_type, object, offset.wrapping_add(*at), path));
                         }
                     }
-                    (SignatureKind::Union(variants), LayoutKind::Union { tag, payload_offset }) => {
+                    (Members::Variants(variants), LayoutKind::Union { tag, payload_offset }) => {
                         let start = offset as usize;
                         let end = start.wrapping_add((tag.bits() / 8) as usize);
                         let Some(bytes) = held.bytes.get(start..end).filter(|_| held.is_written(start, end)) else {

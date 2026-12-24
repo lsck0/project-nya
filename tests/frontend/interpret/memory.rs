@@ -4,7 +4,7 @@
 use frontend::check::Type;
 use frontend::interpret::{Object, Pointer, Value, writable_path};
 use frontend::lang::Scalar;
-use fuzz::generate_body::{database_of, named};
+use fuzz::generate_body::{database_of, declared, named};
 
 fn pointing(bytes: usize, pointers: &[(u64, u32, u64)]) -> Object {
     let pointers = pointers.iter().map(|&(offset, object, target)| Pointer { offset, target, object }).collect();
@@ -61,6 +61,20 @@ fn the_interning_walk_names_the_path_of_a_writing_pointer() {
     let outer = Value::new(vec![pointing(16, &[(8, 1, 0)]), holder(), number()]);
     assert_eq!(writable_path(&database, named("Outer"), &outer).as_deref(), Some(".holder.*.slot"));
     assert_eq!(writable_path(&database, Type::scalar(Scalar::U8), &Value::of_bytes(&[1])), None);
+}
+
+#[test]
+fn the_interning_walk_goes_into_a_union_written_in_place() {
+    let source = "scope main;\n\nconst f := fn(x: union { a: *mut u32; b; }) -> void {};\n";
+    let database = database_of(source);
+    let signature = database.declaration_signature(declared(&database, "f"));
+    let union = signature.function().expect("`f` is a function").parameters[0];
+    // The tag, its first byte, is the variant's index.
+    let pointer = Value::new(vec![pointing(16, &[(8, 1, 0)]), Object::written(vec![0; 4])]);
+    assert_eq!(writable_path(&database, union, &pointer).as_deref(), Some(".a"));
+    let mut bare = [0; 16];
+    bare[0] = 1;
+    assert_eq!(writable_path(&database, union, &Value::of_bytes(&bare)), None);
 }
 
 /// A value is walked once however many fields without bytes or pointers lead to a part, and a pointer that lies before
