@@ -8,13 +8,15 @@
 //!    has one, a gate stub has none, and each names the features its body reaches, so no part of a body is left out.
 //! 2. `toolchain_read` finds the pinned nightly.
 //! 3. `wrapper_build` builds each wrapper through cargo-fuzz.
-//! 4. `wrapper_run_start` starts them all, one libFuzzer process and so one core each.
+//! 4. `target_parts_list` splits a target whose seeds outlast one process into parts, and `part_run_start` starts all
+//!    parts of all wrappers, one libFuzzer process each.
 //! 5. `runs_wait` waits for every run, kills the late ones and reads each outcome with `run_outcome`.
 //! 6. `artifacts_empty_remove` clears the directory cargo-fuzz leaves behind.
 //!
-//! A failure is `ci: FAIL fuzz-smoke <target> <message>`, its message naming the input and the replay command. Build
-//! output, corpora, crash inputs and logs go under the target directory's `fuzz/`; the sources of `examples/` and
-//! `std/` seed the corpus of each target that reads source, those of `examples/` alone that of `language_server`.
+//! A failure is `ci: FAIL fuzz-smoke <part> <message>`, a part being `<target>` or, of a split one, `<target>-<index>`,
+//! and the message names the input and the replay command. Build output, corpora, crash inputs and logs go under the
+//! target directory's `fuzz/`; the sources of `examples/` and `std/` seed the corpus of each target that reads source,
+//! those of `examples/` alone that of `language_server`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -51,6 +53,9 @@ const SESSION_CORPUS_PATHS: &[&str] = &["examples"];
 /// The targets that keep a program from input to input, `crates/fuzz/src/kept.rs`, and free it when the process ends:
 /// LeakSanitizer looks for leaks there alone, since between two inputs it reports what the program still holds.
 const PROGRAM_KEEPING_TARGETS: &[&str] = &["check", "expand", "query"];
+/// How many processes share the seeds of such a target: each seed costs it the check of a program, and libFuzzer runs
+/// every seed before it looks at its time. Fixed, so that a seed shares its process with the same ones on every machine.
+const PROGRAM_KEEPING_PARTS: usize = 4;
 const LEAKS_AT_EXIT_FLAG: &str = "-detect_leaks=0";
 /// cargo-fuzz passes its own `-artifact_prefix` naming `<this>/<target>/` before ours, and creates that directory;
 /// ours wins, so the directory stays empty and is removed after the run.
@@ -85,20 +90,24 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
     }
     let seconds = if ci_gate(&environment) { GATE_RUN_SECONDS } else { RUN_SECONDS };
     let mut runs = Vec::new();
-    for wrapper in built {
-        match wrapper_run_start(wrapper, &toolchain, &directory, seconds) {
-            Ok(run) => runs.push(run),
-            Err(message) => failures.push(STEP, &wrapper.name, message),
+    for wrapper in &built {
+        for part in target_parts_list(&wrapper.name) {
+            match part_run_start(wrapper, &part, &toolchain, &directory, seconds) {
+                Ok(run) => runs.push(run),
+                Err(message) => failures.push(STEP, &part.name, message),
+            }
         }
     }
     let deadline = Instant::now() + Duration::from_secs(seconds + INPUT_SECONDS_LIMIT + RUN_SECONDS_GRACE);
-    for (target, outcome) in runs_wait(runs, deadline) {
+    for (part, outcome) in runs_wait(runs, deadline) {
         match outcome {
-            Ok(summary) => stdout_write("xtask", &format!("{STEP} {target}: {summary}\n"))?,
-            Err(message) => failures.push(STEP, &target, message),
+            Ok(summary) => stdout_write("xtask", &format!("{STEP} {part}: {summary}\n"))?,
+            Err(message) => failures.push(STEP, &part, message),
         }
-        if let Err(message) = artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), &target) {
-            failures.push(STEP, &target, message);
+    }
+    for wrapper in built {
+        if let Err(message) = artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), &wrapper.name) {
+            failures.push(STEP, &wrapper.name, message);
         }
     }
     failures.into_result()
@@ -132,7 +141,7 @@ pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
             command.arg("--").args(leak_flags(target));
             command
         }
-        None => corpus_run_command(wrapper, &toolchain, &directory).map_err(failure)?,
+        None => corpus_run_command(wrapper, &TargetPart::whole(target), &toolchain, &directory).map_err(failure)?,
     };
     let status = command.status().map_err(|error| failure(format!("cargo fuzz run does not start: {error}")))?;
     artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), target).map_err(failure)?;
@@ -523,18 +532,47 @@ fn wrapper_build(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> 
     Err(format!("does not build: {reason}"))
 }
 
-/// `cargo fuzz run` of a wrapper over its corpus and the seed inputs, ready for more libFuzzer flags.
-fn corpus_run_command(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Result<Command, String> {
-    let corpus = directory.join("corpus").join(&wrapper.name);
+/// One libFuzzer process of a target: it starts from every `count`-th seed, the first at `index`, and its corpus, seeds
+/// and last inputs stand under `name`, so no part runs what another found.
+#[derive(Debug, PartialEq, Eq)]
+struct TargetPart {
+    name: String,
+    index: usize,
+    count: usize,
+}
+
+impl TargetPart {
+    fn whole(target: &str) -> Self {
+        Self { name: target.to_owned(), index: 0, count: 1 }
+    }
+}
+
+/// The parts `fuzz-smoke` runs a target in; together they start from each seed once.
+fn target_parts_list(target: &str) -> Vec<TargetPart> {
+    if !PROGRAM_KEEPING_TARGETS.contains(&target) {
+        return vec![TargetPart::whole(target)];
+    }
+    let count = PROGRAM_KEEPING_PARTS;
+    (0..count).map(|index| TargetPart { name: format!("{target}-{index}"), index, count }).collect()
+}
+
+/// `cargo fuzz run` of a part of a wrapper over its corpus and its seeds, ready for more libFuzzer flags.
+fn corpus_run_command(
+    wrapper: &Wrapper,
+    part: &TargetPart,
+    toolchain: &Toolchain,
+    directory: &Path,
+) -> Result<Command, String> {
+    let corpus = directory.join("corpus").join(&part.name);
     let artifacts = directory.join("artifacts").join(&wrapper.name);
-    let inputs = inputs_directory(directory, &wrapper.name);
-    let seeds = directory.join("seeds").join(&wrapper.name);
+    let inputs = inputs_directory(directory, &part.name);
+    let seeds = directory.join("seeds").join(&part.name);
     // The inputs of the run before would stand among this one's.
     directory_empty(&inputs)?;
     for path in [&corpus, &artifacts] {
         fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    seeds_write(seed_corpus_paths(&wrapper.name), &seeds)?;
+    seeds_write(seed_corpus_paths(&wrapper.name), part, &seeds)?;
     let mut command = cargo_fuzz_command("run", wrapper, toolchain, directory);
     command
         .env(FUZZ_INPUTS_VARIABLE, &inputs)
@@ -556,17 +594,17 @@ fn seed_corpus_paths(target: &str) -> &'static [&'static str] {
     }
 }
 
-/// Writes the nya sources under `paths` anew into `seeds`: libFuzzer reads every file of a directory, and a program
-/// built where its source stands leaves its `out/` there. A seed's number is its place in the order of the paths, the
-/// same in every checkout.
-fn seeds_write(paths: &[&str], seeds: &Path) -> Result<(), String> {
+/// Writes the part's share of the nya sources under `paths` anew into `seeds`: libFuzzer reads every file of a
+/// directory, and a program built where its source stands leaves its `out/` there. A seed's number is its place in the
+/// order of the paths, the same in every checkout.
+fn seeds_write(paths: &[&str], part: &TargetPart, seeds: &Path) -> Result<(), String> {
     directory_empty(seeds)?;
     let mut files = Vec::new();
     for path in paths {
         files_collect(Path::new(path), &mut files)?;
     }
     files.retain(|file| file.extension().is_some_and(|extension| extension == SOURCE_EXTENSION));
-    for (index, file) in files.iter().enumerate() {
+    for (index, file) in files.iter().enumerate().skip(part.index).step_by(part.count) {
         let seed = seeds.join(format!("{index:010}"));
         fs::copy(file, &seed).map_err(|error| format!("{}: {error}", file.display()))?;
     }
@@ -588,9 +626,10 @@ fn leak_flags(target: &str) -> &'static [&'static str] {
     if PROGRAM_KEEPING_TARGETS.contains(&target) { &[LEAKS_AT_EXIT_FLAG] } else { &[] }
 }
 
-/// Where the last inputs of a target's run stand, in the order they ran; empty for one that keeps nothing between them.
-fn inputs_directory(directory: &Path, target: &str) -> PathBuf {
-    directory.join("inputs").join(target)
+/// Where the last inputs of a part's run stand, in the order they ran; empty for a target that keeps nothing between
+/// them.
+fn inputs_directory(directory: &Path, part: &str) -> PathBuf {
+    directory.join("inputs").join(part)
 }
 
 /// The files of `input`, by name, when it is a directory of inputs that ran one after the other, else itself.
@@ -607,39 +646,39 @@ fn replayed_inputs_list(input: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(inputs)
 }
 
-/// A wrapper being fuzzed: its name, its libFuzzer process, the log both cargo-fuzz and libFuzzer write, the command
-/// that replays one input of it, and where its last inputs stand.
-struct WrapperRun {
-    target: String,
+/// A part of a wrapper being fuzzed: its name, its libFuzzer process, the log both cargo-fuzz and libFuzzer write, the
+/// command that replays one input of it, and where its last inputs stand.
+struct PartRun {
+    part: String,
     child: Child,
     log_path: PathBuf,
     replay: String,
     inputs: PathBuf,
 }
 
-fn wrapper_run_start(
+fn part_run_start(
     wrapper: &Wrapper,
+    part: &TargetPart,
     toolchain: &Toolchain,
     directory: &Path,
     seconds: u64,
-) -> Result<WrapperRun, String> {
-    let target = &wrapper.name;
+) -> Result<PartRun, String> {
     let logs = directory.join("logs");
     fs::create_dir_all(&logs).map_err(|error| format!("{}: {error}", logs.display()))?;
-    let log_path = logs.join(format!("{target}.log"));
+    let log_path = logs.join(format!("{}.log", part.name));
     let log = fs::File::create(&log_path).map_err(|error| format!("{}: {error}", log_path.display()))?;
     let log_copy = log.try_clone().map_err(|error| format!("{}: {error}", log_path.display()))?;
-    let mut command = corpus_run_command(wrapper, toolchain, directory)?;
+    let mut command = corpus_run_command(wrapper, part, toolchain, directory)?;
     command.arg(format!("-max_total_time={seconds}")).stdin(Stdio::null()).stdout(log).stderr(log_copy);
     let child = command.spawn().map_err(|error| format!("cargo fuzz run does not start: {error}"))?;
-    let replay = format!("cargo xtask fuzz {target}");
-    Ok(WrapperRun { target: target.clone(), child, log_path, replay, inputs: inputs_directory(directory, target) })
+    let replay = format!("cargo xtask fuzz {}", wrapper.name);
+    Ok(PartRun { part: part.name.clone(), child, log_path, replay, inputs: inputs_directory(directory, &part.name) })
 }
 
 // ------------------------------------------------------------------------------------------------------------ outcomes
 
-/// Waits for every run, killing those past `deadline`, and gives the summary or the failure of each, by target.
-fn runs_wait(mut runs: Vec<WrapperRun>, deadline: Instant) -> BTreeMap<String, Result<String, String>> {
+/// Waits for every run, killing those past `deadline`, and gives the summary or the failure of each, by part.
+fn runs_wait(mut runs: Vec<PartRun>, deadline: Instant) -> BTreeMap<String, Result<String, String>> {
     let mut finished = BTreeMap::new();
     while !runs.is_empty() {
         let mut running = Vec::new();
@@ -655,7 +694,7 @@ fn runs_wait(mut runs: Vec<WrapperRun>, deadline: Instant) -> BTreeMap<String, R
             };
             let outcome = run_outcome(&run.log_path, &run.replay, status)
                 .map_err(|message| inputs_replay_add(message, &run.replay, &run.inputs));
-            finished.insert(run.target, outcome);
+            finished.insert(run.part, outcome);
         }
         runs = running;
         if !runs.is_empty() {
@@ -906,12 +945,43 @@ mod tests {
             fs::write(sources.join(name), name).expect("the file writes");
         }
         let path = sources.to_str().expect("the path is text");
-        assert_eq!(seeds_write(&[path], &seeds), Ok(()));
+        let whole = TargetPart::whole("lex");
+        assert_eq!(seeds_write(&[path], &whole, &seeds), Ok(()));
         let written = replayed_inputs_list(&seeds).expect("the seeds list");
         let texts: Vec<String> = written.iter().map(|seed| fs::read_to_string(seed).expect("it reads")).collect();
         assert_eq!(texts, ["box.nl", "hello/main.nl", "window.nl"], "in the order of their paths");
-        assert_eq!(seeds_write(&[], &seeds), Ok(()));
+        assert_eq!(seeds_write(&[], &whole, &seeds), Ok(()));
         assert_eq!(fs::read_dir(&seeds).expect("the directory lists").count(), 0, "no seed of the run before stays");
+        fs::remove_dir_all(&directory).expect("the directory is removed");
+    }
+
+    #[test]
+    fn the_parts_of_a_target_start_from_every_seed_once_and_under_its_own_number() {
+        assert_eq!(target_parts_list("lex"), [TargetPart::whole("lex")]);
+        let directory = std::env::temp_dir().join(format!("nya-fuzz-parts-{}", std::process::id()));
+        let [sources, seeds] = ["sources", "seeds"].map(|name| directory.join(name));
+        fs::create_dir_all(&sources).expect("the directory is made");
+        let numbers: Vec<String> = (0..11).map(|index| format!("{index:010}")).collect();
+        for number in &numbers {
+            fs::write(sources.join(format!("{number}.nl")), number).expect("the source writes");
+        }
+        let path = sources.to_str().expect("the path is text");
+        for target in PROGRAM_KEEPING_TARGETS {
+            let parts = target_parts_list(target);
+            let names: BTreeSet<&str> = parts.iter().map(|part| part.name.as_str()).collect();
+            assert_eq!(names.len(), PROGRAM_KEEPING_PARTS, "two parts of one name share their directories");
+            let mut started = Vec::new();
+            for part in &parts {
+                assert_eq!(seeds_write(&[path], part, &seeds), Ok(()));
+                for seed in replayed_inputs_list(&seeds).expect("each part has seeds") {
+                    let number = fs::read_to_string(&seed).expect("the seed reads");
+                    assert_eq!(seed.file_name().and_then(|name| name.to_str()), Some(number.as_str()));
+                    started.push(number);
+                }
+            }
+            started.sort();
+            assert_eq!(started, numbers, "{target}");
+        }
         fs::remove_dir_all(&directory).expect("the directory is removed");
     }
 

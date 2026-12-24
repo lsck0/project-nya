@@ -8885,3 +8885,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   its `requires` holds. An `induced` without a `requires` gives nothing yet, since it asks for the parts of a type,
   which only an induction over them can answer. A `requires` names a shape by a path, `E: error.Propagating`, as any
   other type is named. Rejected: a rule of the checker's own for `Propagating` (a program's shapes induce the same way).
+- 2026-12-24, the seeds of `check`, `expand` and `query` in four processes, decided by the agent under the principles of
+  COMPILER_SPEC, Fuzzing: each keeps a program and checks one for every seed, and libFuzzer runs all its seeds before it
+  looks at its time. In one process `expand` and `query` spent 44 s and 47 s on the seeds of `std/` and tried no input
+  of their own, and `check` was killed at 100 s. `cargo xtask fuzz-smoke` starts four processes for each, `<target>-0`
+  to `<target>-3`, the nth from every fourth seed. Each has its own corpus, its own last inputs and its own log, and
+  fuzzes on for what is left of its time, so nothing is merged. Every seed still runs, a finding replays by the target's
+  name as before, and no limit moves. The number is fixed: a fault that needs the inputs before it would else come and
+  go with the machine. That is 26 processes for 17 targets on the 16 threads `fence` leaves them, and 32 for the 23
+  COMPILER_SPEC counts, so a process gets less than a core while most of them run; no `cargo xtask ci full` has measured
+  it yet. Rejected: a merge of the parts' corpora before one process fuzzes (it runs every seed kept once more), and a
+  split of every target (the others run their seeds within their 30 s, or nearly).

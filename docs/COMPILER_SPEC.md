@@ -2053,18 +2053,19 @@ drives them with libFuzzer, from `fuzz/`, the package `nya-fuzz` outside the wor
 by path, its bodies reaching the backend or tree-sitter under `#[cfg(feature = "backend")]` and `#[cfg(feature =
 "tree_sitter")]`, each such binary's `required-features` naming them, so a target that reaches no backend builds without
 LLVM: measured 2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `cargo xtask ci full` runs
-`cargo xtask fuzz-smoke`, every wrapper at once, one core each, 30 s of wall in all, counted as one heavy process, so
-none bitrots, the fate of rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take
-those 30 s, and `codegen` makes 20, `implicit_relations` 21, `query` 22 and `render` 23, unmeasured until the next
-`cargo xtask ci full` fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's
-flags, SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out of build scripts, reached
-only through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`; everything else builds on the devenv's stable 1.100.1,
-edition 2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most inputs reach deep
-parser states. `check`, `query` and `expand` keep one loaded `std/` a process and exchange the input's file in it, as
-the language server does: a panic there runs again over a program loaded for that input alone, and one that needs the
-inputs before it is a finding of its own kind, a fault of the incremental database, whose last 4,096 inputs `cargo xtask
-fuzz <target> <directory>` replays in one process. LeakSanitizer looks at these three once, at the process's end, when
-their program is freed. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k executions/s without ASan,
+`cargo xtask fuzz-smoke`, every wrapper at once, one core each and four for each of `check`, `expand` and `query`, whose
+seeds four processes share, 30 s of wall in all, counted as one heavy process, so none bitrots, the fate of
+rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s, and `codegen`
+makes 20, `implicit_relations` 21, `query` 22 and `render` 23, unmeasured until the next `cargo xtask ci full`
+fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags,
+SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out of build scripts, reached only
+through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`; everything else builds on the devenv's stable 1.100.1, edition
+2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most inputs reach deep parser
+states. `check`, `query` and `expand` keep one loaded `std/` a process and exchange the input's file in it, as the
+language server does: a panic there runs again over a program loaded for that input alone, and one that needs the inputs
+before it is a finding of its own kind, a fault of the incremental database, whose last 4,096 inputs `cargo xtask fuzz
+<target> <directory>` replays in one process. LeakSanitizer looks at these three once, at the process's end, when their
+program is freed. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k executions/s without ASan,
 13k with it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
