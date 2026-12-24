@@ -1174,7 +1174,9 @@ impl ProjectSearch {
             self.wanted(shared)?;
             let roots = self.roots(shared, &layout.project)?;
             self.wanted(shared)?;
-            let project = loader::load_roots(&self.platform, self.executor.as_ref(), layout, &roots).database;
+            let mut loaded = loaded_empty(shared, layout, self.executor.as_ref(), &roots);
+            loaded.refresh(&self.platform, self.executor.as_ref());
+            let project = loaded.database;
             if let Some(running) = lock(&shared.requests).get_mut(&self.request) {
                 *running = Running { token: project.read_token(), project: true };
             }
@@ -1273,7 +1275,7 @@ impl Program {
     fn load(shared: &Shared, platform: &Platform, executor: &dyn Executor, std: &Path, root: &Path) -> Self {
         let (project, root) = loader::project_root(platform.files.as_ref(), root, Path::new("/"));
         let layout = Layout { std: std.to_path_buf(), project };
-        let loaded = loaded_empty(shared, layout, executor, &root);
+        let loaded = loaded_empty(shared, layout, executor, std::slice::from_ref(&root));
         let mut program = Self { root, loaded, unfiled: BTreeSet::new(), failure: None };
         program.follow(shared, platform, executor);
         program
@@ -1399,7 +1401,7 @@ impl Program {
             // The parser crashed over the text before or the one after, and an edit compares both: a new database.
             let layout = self.loaded.database.layout().clone();
             self.close();
-            self.loaded = loaded_empty(shared, layout, executor, &self.root);
+            self.loaded = loaded_empty(shared, layout, executor, std::slice::from_ref(&self.root));
         }
         if follow {
             self.follow(shared, platform, executor);
@@ -1429,9 +1431,9 @@ impl Program {
     }
 }
 
-/// A program of `root` before its first load, which knows the C libraries the toolchain ships.
-fn loaded_empty(shared: &Shared, layout: Layout, executor: &dyn Executor, root: &PathBuf) -> Loaded {
-    let mut loaded = Loaded::new(layout, executor.thread_count(), std::slice::from_ref(root));
+/// The program of `roots` before its first load, which knows the C libraries the toolchain ships.
+fn loaded_empty(shared: &Shared, layout: Layout, executor: &dyn Executor, roots: &[PathBuf]) -> Loaded {
+    let mut loaded = Loaded::new(layout, executor.thread_count(), roots);
     loaded.database.libraries_install(shared.libraries.clone());
     loaded
 }
@@ -1996,13 +1998,23 @@ mod tests {
 
     /// Sends `messages`, serves them on `executor` and gives the exit code and every message sent back.
     fn session(platform: &Platform, executor: Arc<dyn Executor>, messages: Vec<Message>) -> (u8, Vec<Message>) {
+        session_with(settings(), platform, executor, messages)
+    }
+
+    /// `session` of a server started with `settings`.
+    fn session_with(
+        settings: Settings,
+        platform: &Platform,
+        executor: Arc<dyn Executor>,
+        messages: Vec<Message>,
+    ) -> (u8, Vec<Message>) {
         let (server, client) = Connection::memory();
         for message in messages {
             client.sender.send(message).expect("the server's end is open");
         }
         let Connection { sender, receiver } = client;
         drop(sender);
-        (serve(server, platform, &executor, settings()), receiver.iter().collect())
+        (serve(server, platform, &executor, settings), receiver.iter().collect())
     }
 
     fn simulated(platform: &Platform, parts: Vec<Vec<Message>>) -> (u8, Vec<Message>) {
@@ -2707,6 +2719,28 @@ mod tests {
             Err(ErrorCode::RequestCanceled as i32)
         );
         assert_eq!(references_during(|shared| shared.projects_outdate()), Err(ErrorCode::ContentModified as i32));
+    }
+
+    /// The call of a function whose C library is not known has no type, so the field read from its result is found only
+    /// where the project of the search knows the libraries that the toolchain ships.
+    #[test]
+    fn references_reach_through_the_calls_of_a_shipped_c_library() {
+        let text = "scope main;\n\nconst Entry := struct {\n    size: u32;\n};\n\n\
+                    @c_import(.{ library = \"zip\" })\nconst entry_first: fn() -> *Entry;\n\n\
+                    const size_first := fn() -> u32 {\n    return entry_first().size;\n};\n";
+        let field = json!({
+            "textDocument": { "uri": MAIN }, "position": { "line": 3, "character": 5 },
+            "context": { "includeDeclaration": false },
+        });
+        let messages = vec![open(MAIN, text), ask(1, "textDocument/references", field)];
+        let shipped = Settings { libraries: BTreeSet::from(["zip".to_owned()]), ..settings() };
+        let executor = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let parts = [initialize(json!({})), messages, end()];
+        let (_, sent) = session_with(shipped, &platform(&[("/project/main.nl", text)]), executor, parts.concat());
+        assert_eq!(publishes(&sent), [(MAIN.to_owned(), Some(1), Vec::new())], "the open program knows the library");
+        let found = response(&sent, 1).expect("the references are answered");
+        let read = json!({ "start": { "line": 10, "character": 25 }, "end": { "line": 10, "character": 29 } });
+        assert_eq!(found, json!([{ "uri": MAIN, "range": read }]));
     }
 
     /// A save and an open that change no text leave the project's answers current; an edit, and a change on disk of a
