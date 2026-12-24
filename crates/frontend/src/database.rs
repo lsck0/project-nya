@@ -2122,14 +2122,19 @@ impl Database {
     /// Panics when a program no diagnostic reports holds a body that did not check, which a declaration in error
     /// elsewhere or a value that waits for a later phase would explain and nothing here does.
     pub fn bodies_clean_assert(&self) {
-        for instance in self.instances_read() {
-            let body = self.instance_check(instance);
-            assert!(
-                body.is_clean() || body.waits_for.is_some(),
-                "the body of `{}` is in error and none is reported",
-                self.declaration_key(instance.declaration(self)).name
-            );
+        if let Some(instance) = self.bodies_in_error().first() {
+            let name = self.declaration_key(instance.declaration(self)).name;
+            panic!("the body of `{name}` is in error and none is reported");
         }
+    }
+
+    /// The bodies the program reads that did not check and wait for no later phase.
+    pub fn bodies_in_error(&self) -> Vec<Instance> {
+        let is_in_error = |&instance: &Instance| {
+            let body = self.instance_check(instance);
+            !body.is_clean() && body.waits_for.is_none()
+        };
+        self.instances_read().into_iter().filter(is_in_error).collect()
     }
 
     /// Asks the `function_code` of every declaration and every instance reached, which lowers each function of a
@@ -2383,6 +2388,16 @@ impl Database {
 
     pub fn instance_input(&self, instance: Instance) -> Option<FunctionInput> {
         self.asked(|database| check::function_input_lowered(database, instance))
+    }
+
+    /// Why `function_input` gives none, `None` for a function that has one.
+    pub fn function_input_missing(&self, declaration: Declaration) -> Option<check::InputMissing> {
+        self.asked(|database| check::input_missing(database, Instance::of(database, declaration)))
+    }
+
+    /// The declaration in error that gives a silent one the error type, `None` where nothing that it names is.
+    pub fn error_origin(&self, declaration: Declaration) -> Option<Declaration> {
+        self.asked(|database| check::error_origin(database, declaration))
     }
 
     /// One error, N0045, per `@c_import` the program calls that gives a C function another signature than the first

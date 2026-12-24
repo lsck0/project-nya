@@ -77,13 +77,13 @@ pub(crate) use generics::{
     INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, program_instances_build, type_parameters_build,
 };
 pub use input::{
-    AggregateLayout, CalleeInput, Conversion, FunctionInput, ParameterRole, ShaderFunction, ShaderInput,
+    AggregateLayout, CalleeInput, Conversion, FunctionInput, InputMissing, ParameterRole, ShaderFunction, ShaderInput,
     ShaderParameter, Shape, StructNames, declaration_path, declaration_path_within, function_input_of, function_symbol,
     instance_symbol,
 };
 pub(crate) use input::{
-    c_imports_clashing, function_input_build, function_input_lowered, index_input_build, index_reaches_trap, name_last,
-    shader_input_build, written_as,
+    c_imports_clashing, error_origin, function_input_build, function_input_lowered, index_input_build,
+    index_reaches_trap, input_missing, name_last, shader_input_build, written_as,
 };
 pub(crate) use names::{
     Found, MacroNames, alias_target_build, function_duplicated, macro_at_build, macro_names_build, scope_bound,

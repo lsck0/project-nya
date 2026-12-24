@@ -1,7 +1,7 @@
 //! The lowering's input: one function's checked body with its types resolved to shapes and layouts, flat arrays the
 //! lowering reads and nothing else.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use super::function_values::is_adapter_instance;
@@ -9,13 +9,14 @@ use super::generics::{Members, environment_parameter, instance_function, members
 use super::signatures::{name_written, prelude_operator_read};
 use super::{
     CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SampledTexture, ShaderMark, ShaderSignature,
-    ShaderStage, SignatureKind, Statement, Type, TypeKey, constant_type, file_broken, file_is_std, is_constant,
-    path_within, scope_path, texture_of, type_symbol,
+    ShaderStage, Signature, SignatureKind, Statement, Type, TypeKey, constant_type, file_broken, file_is_std,
+    is_constant, path_within, scope_path, texture_of, type_symbol,
 };
 use crate::constant::ConstantData;
-use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
+use crate::database::{self as queries, Declaration, Instance, declaration_index, declaration_name, name_text};
 use crate::lang::{Lanes, Scalar};
 use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET, LayoutKind, type_layout, types_held};
+use crate::query::Target;
 use harness::log::Level;
 
 /// How the lowering lays out a type, the checker's answer so the lowering reads no type.
@@ -271,6 +272,26 @@ fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
     matches!(attached.owner, Owner::Declared(owner) if owner.file(db) != declaration.file(db))
 }
 
+/// Why a function has no input, so that whoever expected one can ask whether the reason is reported.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InputMissing {
+    /// It is none that lowers: one without a body of its own, a constant, a template without its arguments, one that
+    /// nothing can name, one that duplicates another, one whose own signature is in error, or one of a file that did not
+    /// parse.
+    NotLowered,
+    /// The signature of a declaration that it calls or holds by value is in error, or its own body is.
+    InError(Declaration),
+    /// A type that it holds is too large or holds itself.
+    Size(Type),
+    /// It touches the error type, and nothing that it names is in error.
+    ErrorType,
+    /// A constant that it reads has no value.
+    Constant(Declaration),
+    /// A function whose body stands in the place of its call has no input. `input_missing` gives that one's reason in
+    /// its place.
+    Inlined(Instance),
+}
+
 /// The input of a function or a constant whose body checked clean and whose types have a size, `None` for any other
 /// declaration, one of a file that did not parse, whose text a recovery may have guessed, one duplicating another, one
 /// bound to `_` or within such a one, which nothing can name, R-064, one that calls or holds a declaration whose own
@@ -278,13 +299,13 @@ fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
 /// file that did not parse may have declared is an error without a diagnostic. An adapter, which no file writes, always
 /// has one. The input names no symbol, which the interpreter reads none of.
 pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
-    input_build(db, instance, &mut Shapes::new(db))
+    input_build(db, instance, &mut Shapes::new(db)).ok()
 }
 
 /// `function_input_build` over `shapes`, which keep which type each aggregate is; the layouts move to the input.
-fn input_build(db: Db<'_>, instance: Instance, shapes: &mut Shapes<'_>) -> Option<FunctionInput> {
+fn input_build(db: Db<'_>, instance: Instance, shapes: &mut Shapes<'_>) -> Result<FunctionInput, InputMissing> {
     if !instance_has_input(db, instance) {
-        return None;
+        return Err(InputMissing::NotLowered);
     }
     function_shape(db, instance, queries::body_check(db, instance), shapes)
 }
@@ -316,21 +337,82 @@ fn declaration_has_input(db: Db<'_>, declaration: Declaration) -> bool {
 /// the constants it names; `None` also for a constant, whose own body only the interpreter runs, and when one it names
 /// has no value, which is reported there.
 pub(crate) fn function_input_lowered(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
-    input_lowered_within(db, instance, &mut Vec::new())
+    input_lowered_within(db, instance, &mut Vec::new()).ok()
+}
+
+/// Why `function_input_lowered` gives a function no input, `None` for one that has one. Asked only once it is missing,
+/// so the error type's origin is looked for here alone, and so is what a function whose body stands in the place of its
+/// call lacks.
+pub(crate) fn input_missing(db: Db<'_>, instance: Instance) -> Option<InputMissing> {
+    let mut asked = instance;
+    let mut around = Vec::new();
+    loop {
+        match input_lowered_within(db, asked, &mut around).err()? {
+            InputMissing::Inlined(callee) => {
+                around.push(callee);
+                asked = callee;
+            }
+            InputMissing::ErrorType => {
+                let origin = error_origin(db, asked.declaration(db));
+                return Some(origin.map_or(InputMissing::ErrorType, InputMissing::InError));
+            }
+            missing => return Some(missing),
+        }
+    }
+}
+
+/// The declaration in error that gives the error type to one that says nothing itself: the first one named, by the
+/// declaration or by what it names in turn, whose signature is in error. A function is followed only where its own
+/// parameters or its result have the error type, since what its body names gives its callers nothing.
+pub(crate) fn error_origin(db: Db<'_>, declaration: Declaration) -> Option<Declaration> {
+    let mut met = BTreeSet::from([declaration_index(declaration)]);
+    let mut open = VecDeque::from([declaration]);
+    while let Some(naming) = open.pop_front() {
+        for name in &queries::declaration_names(db, naming).names {
+            let named = match name.target {
+                Target::Declaration(named) => named,
+                Target::Field { owner, .. } => owner,
+                Target::Local { .. } | Target::Scope(_) => continue,
+            };
+            if !met.insert(declaration_index(named)) {
+                continue;
+            }
+            let signature = queries::declaration_signature(db, named);
+            if is_in_error(&signature) {
+                return Some(named);
+            }
+            let gives_error = signature.function().is_none_or(|function| {
+                function.result.is_error() || function.parameters.iter().any(|parameter| parameter.is_error())
+            });
+            if gives_error {
+                open.push_back(named);
+            }
+        }
+    }
+    None
+}
+
+fn is_in_error(signature: &Signature) -> bool {
+    signature.kind == SignatureKind::Error || !signature.diagnostics.is_empty()
 }
 
 /// `function_input_lowered` of a function whose body stands within the calls of `around`, outermost first, none for
 /// one with code of its own.
-fn input_lowered_within(db: Db<'_>, instance: Instance, around: &mut Vec<Instance>) -> Option<FunctionInput> {
+fn input_lowered_within(
+    db: Db<'_>,
+    instance: Instance,
+    around: &mut Vec<Instance>,
+) -> Result<FunctionInput, InputMissing> {
     let declaration = instance.declaration(db);
     if !instance_has_input(db, instance) || is_constant(db, declaration) {
-        return None;
+        return Err(InputMissing::NotLowered);
     }
     let mut input = function_shape(db, instance, queries::live_body(db, instance), &mut Shapes::new(db))?;
     let body = Arc::clone(&input.body);
     for (index, &callee) in body.callees.iter().enumerate() {
         if is_constant(db, callee.declaration(db)) {
-            input.constants.push((index as u32, queries::constant_data(db, callee)?));
+            let data = queries::constant_data(db, callee);
+            input.constants.push((index as u32, data.ok_or(InputMissing::Constant(callee.declaration(db)))?));
         } else if !around.is_empty() {
             if around.contains(&callee) || !is_inlined_within(db, callee) {
                 continue;
@@ -338,13 +420,14 @@ fn input_lowered_within(db: Db<'_>, instance: Instance, around: &mut Vec<Instanc
             around.push(callee);
             let inlined = input_lowered_within(db, callee, around);
             around.pop();
-            input.inlined.push((index as u32, Arc::new(inlined?)));
+            input.inlined.push((index as u32, Arc::new(inlined.map_err(|_| InputMissing::Inlined(callee))?)));
         } else if queries::is_index_trapping(db, callee) && !file_is_std(db, declaration.file(db)) {
-            input.inlined.push((index as u32, queries::index_input(db, callee)?));
+            let inlined = queries::index_input(db, callee);
+            input.inlined.push((index as u32, inlined.ok_or(InputMissing::Inlined(callee))?));
         }
     }
     symbols_name(db, instance, &mut input);
-    Some(input)
+    Ok(input)
 }
 
 /// A function whose code its body gives, or a constant, whose body has no parameters and its value as its result.
@@ -362,7 +445,7 @@ fn instance_signature(db: Db<'_>, instance: Instance) -> Option<FunctionSignatur
 
 /// The input of a function or a constant whose body is `body`, the checker's or one a test builds from rows.
 pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Option<FunctionInput> {
-    let mut input = function_shape(db, instance, body, &mut Shapes::new(db))?;
+    let mut input = function_shape(db, instance, body, &mut Shapes::new(db)).ok()?;
     symbols_name(db, instance, &mut input);
     Some(input)
 }
@@ -391,26 +474,31 @@ fn function_shape(
     instance: Instance,
     body: Arc<CheckedBody>,
     shapes: &mut Shapes<'_>,
-) -> Option<FunctionInput> {
+) -> Result<FunctionInput, InputMissing> {
     let signature = queries::declaration_signature(db, instance.declaration(db));
     if signature.parameters.len() != instance.arguments(db).len() && !is_adapter_instance(db, instance) {
-        return None;
+        return Err(InputMissing::NotLowered);
     }
-    let function = instance_signature(db, instance)?;
+    let function = instance_signature(db, instance).ok_or(InputMissing::NotLowered)?;
     if function.implementation != Implementation::Body || !signature.diagnostics.is_empty() {
-        return None;
+        return Err(InputMissing::NotLowered);
+    }
+    if !body.diagnostics.is_empty() {
+        return Err(InputMissing::InError(instance.declaration(db)));
     }
     if !body.is_clean() {
-        return None;
+        return Err(InputMissing::ErrorType);
     }
     let mut callees = Vec::with_capacity(body.callees.len());
     for &callee in &body.callees {
         let callee_signature = queries::declaration_signature(db, callee.declaration(db));
-        let callee_function = instance_signature(db, callee)?;
-        if !callee_signature.diagnostics.is_empty()
-            || callee_function.parameters.iter().any(|written| written.is_error())
-        {
-            return None;
+        let in_error = InputMissing::InError(callee.declaration(db));
+        let callee_function = instance_signature(db, callee).ok_or(in_error)?;
+        if !callee_signature.diagnostics.is_empty() {
+            return Err(in_error);
+        }
+        if callee_function.parameters.iter().any(|written| written.is_error()) {
+            return Err(InputMissing::ErrorType);
         }
         callees.push(CalleeInput {
             symbol: [0; 2],
@@ -431,11 +519,11 @@ fn function_shape(
         .filter(|(_, (row, _))| matches!(row, Expression::Element { .. } | Expression::Dangling))
         .filter_map(|(index, (_, written))| Some((index as u32, shapes.shape(written.pointee(db)?.0))))
         .collect();
-    if !shapes.sized {
-        return None;
+    if let Some(missing) = shapes.missing {
+        return Err(missing);
     }
     harness::counter!("check.inputs", 1);
-    Some(FunctionInput {
+    Ok(FunctionInput {
         symbol: String::new(),
         parameters,
         takes_environment: environment.is_some(),
@@ -458,7 +546,7 @@ fn function_shape(
 
 /// `index_input`'s body: the input of an index operator of `std` that stands in the place of its call.
 pub(crate) fn index_input_build(db: Db<'_>, operator: Instance) -> Option<FunctionInput> {
-    input_lowered_within(db, operator, &mut vec![operator])
+    input_lowered_within(db, operator, &mut vec![operator]).ok()
 }
 
 /// `is_index_trapping`'s body: whether a function is `(_[_])` or `(_[_] = _)` of a type of `std`, R-278, and reaches a
@@ -572,7 +660,7 @@ pub(crate) fn shader_input_build(db: Db<'_>, entry: Declaration) -> Option<Shade
         if functions.is_empty() {
             parameters = parameters_build(shader, function, &mut shapes);
         }
-        let mut input = input_build(db, instance, &mut shapes)?;
+        let mut input = input_build(db, instance, &mut shapes).ok()?;
         symbols_name(db, instance, &mut input);
         for &callee in &input.body.callees {
             if !reached.contains(&callee) {
@@ -635,14 +723,21 @@ struct Shapes<'shapes> {
     known: BTreeMap<u32, Shape>,
     /// Each aggregate's type and index, in their order.
     structs: Vec<(Type, u32)>,
-    /// Whether every type met has a size; the declaration of one without reports it, R-198, R-330, and a type that is
-    /// an error, reported where it is written or by its file's own syntax errors, has none.
-    sized: bool,
+    /// The first type met that has no size; its declaration reports it, R-198, R-330, and a type that is an error is
+    /// reported where it is written or by its file's own syntax errors.
+    missing: Option<InputMissing>,
 }
 
 impl<'shapes> Shapes<'shapes> {
     fn new(db: Db<'shapes>) -> Self {
-        Self { db, aggregates: Vec::new(), parts: Vec::new(), known: BTreeMap::new(), structs: Vec::new(), sized: true }
+        Self {
+            db,
+            aggregates: Vec::new(),
+            parts: Vec::new(),
+            known: BTreeMap::new(),
+            structs: Vec::new(),
+            missing: None,
+        }
     }
 
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
@@ -684,7 +779,7 @@ impl<'shapes> Shapes<'shapes> {
                 open.pop();
                 self.shape_with_parts(next);
                 // A type without a size gets no layout, so what holds it would ask for it again and again.
-                if !self.sized {
+                if self.missing.is_some() {
                     return Shape::Void;
                 }
             } else {
@@ -712,7 +807,7 @@ impl<'shapes> Shapes<'shapes> {
             return Shape::Scalar(scalar);
         }
         if written.is_error() {
-            self.sized = false;
+            self.missing.get_or_insert(InputMissing::ErrorType);
             return Shape::Void;
         }
         if let Some(&shape) = self.known.get(&written.index()) {
@@ -725,8 +820,8 @@ impl<'shapes> Shapes<'shapes> {
             }
             TypeKey::Named(declaration) | TypeKey::Instance { declaration, .. } => {
                 let signature = queries::declaration_signature(self.db, declaration);
-                if signature.kind == SignatureKind::Error || !signature.diagnostics.is_empty() {
-                    self.sized = false;
+                if is_in_error(&signature) {
+                    self.missing.get_or_insert(InputMissing::InError(declaration));
                     return Shape::Void;
                 }
             }
@@ -737,7 +832,7 @@ impl<'shapes> Shapes<'shapes> {
         let parts: Vec<(u64, Shape)> = match &layout.kind {
             LayoutKind::Never => return Shape::Never,
             LayoutKind::Cyclic | LayoutKind::TooLarge => {
-                self.sized = false;
+                self.missing.get_or_insert(InputMissing::Size(written));
                 return Shape::Void;
             }
             LayoutKind::Empty => return Shape::Void,

@@ -16,7 +16,7 @@ use backend::codegen_llvm::{
 use backend::codegen_spirv::{Form, shader_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
-use frontend::check::{CheckedBody, FunctionInput, Implementation, SignatureKind};
+use frontend::check::{CheckedBody, FunctionInput, Implementation, InputMissing, SignatureKind};
 use frontend::constant::{ConstantData, DataTarget, EMPTY_ADDRESS};
 use frontend::database::{Database, Declaration, DeclarationSyntax, Instance, SourceFile, SourceText};
 use frontend::diagnostic::{
@@ -771,6 +771,30 @@ pub fn check_reach_from(
     })
 }
 
+/// Whether what the compiler names as the reason that a function has no input is reported. Its own signature, the error
+/// type from nowhere and a constant without a value are no reason here, since what is asked of a function before holds
+/// that it has none of them.
+fn missing_is_said(database: &Database, missing: Option<InputMissing>) -> bool {
+    match missing {
+        Some(InputMissing::InError(named)) => error_is_said(database, named),
+        Some(InputMissing::Size(held)) => {
+            held.as_declared(database).is_some_and(|(named, _)| !database.declaration_diagnostics(named).is_empty())
+        }
+        Some(
+            InputMissing::NotLowered | InputMissing::ErrorType | InputMissing::Constant(_) | InputMissing::Inlined(_),
+        )
+        | None => false,
+    }
+}
+
+/// Whether the check of the file that holds a declaration in error gives each error of its signature.
+fn error_is_said(database: &Database, named: Declaration) -> bool {
+    let signature = database.declaration_signature(named);
+    let (given, _) = database.file_check(named.file(database));
+    let is_given = |own: &Diagnostic| given.iter().any(|it| it.code == own.code && it.message == own.message);
+    !given.is_empty() && signature.diagnostics.iter().all(is_given)
+}
+
 /// `check_reach_from` over the loaded program of the input.
 fn loaded_check(
     loaded: &loader::Loaded,
@@ -811,7 +835,16 @@ fn loaded_check(
         }
     }
     if !reported {
-        reported = supported_run(|| database.bodies_clean_assert()).is_none();
+        // A body may be silent over what another file has in error, which that file must report.
+        let judged = supported_run(|| {
+            for instance in database.bodies_in_error() {
+                let declaration = instance.declaration(database);
+                let name = database.declaration_key(declaration).name;
+                let is_said = database.error_origin(declaration).is_some_and(|named| error_is_said(database, named));
+                assert!(is_said, "the body of `{name}` is in error and nothing says so");
+            }
+        });
+        reported = judged.is_none();
     }
     // The two marks decide what a build never asks, so each must say what its query would have given. Asked
     // after the file's check.
@@ -893,7 +926,12 @@ fn loaded_check(
                 && !is_silent
                 && declaration.owner(database).is_none()
                 && database.declaration_key(declaration).name != "_";
-            assert!(input.is_some() || !is_due, "a function that checked has no input to lower");
+            // What uses a declaration that is in error in another file says nothing itself, so the compiler names it.
+            if input.is_none() && is_due {
+                let missing = database.function_input_missing(declaration);
+                let name = database.declaration_key(declaration).name;
+                assert!(missing_is_said(database, missing), "`{name}` checked and has no input to lower: {missing:?}");
+            }
             #[cfg(feature = "backend")]
             backend::lower::module_lower("check", input.as_slice(), None);
             input

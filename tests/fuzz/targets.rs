@@ -680,6 +680,59 @@ fn check_target_judges_what_stands_beside_a_later_phase() {
     assert_eq!((reach.declarations, reach.judged), (2, 0), "a scope literal is a scope, though not supported yet");
 }
 
+/// What uses a declaration in error in another file has no error of its own and no input; the other file reports it.
+/// The functions of `std/math` ask for shapes that `std/core` lacks, an account's `id` gives `orm.Id` an argument that
+/// it does not take, a checkpoint counts in a type that `std/c` lacks, `NONE` is a maximum that `u32` lacks and `SubjectType` another name of nothing.
+#[test]
+fn check_target_takes_what_uses_a_declaration_in_error_in_another_file() {
+    let uses = [
+        ("math", "const keep := fn(first: f32, second: f32) -> f32 { return other.min(first, second); };"),
+        ("db/connection", "const keep := fn(answer: other.CheckpointAnswer) {};"),
+        (
+            "db/connection",
+            "const Held := struct { answer: other.CheckpointAnswer; };\nconst keep := fn(held: Held) {};",
+        ),
+        ("accounts/model", "const keep := fn(account: *other.Account) {};"),
+        ("accounts/model", "const read := fn(account: *other.Account) { let id := account.id; };"),
+        (
+            "db/connection",
+            "const meta := scope \"std/meta\";\n\
+             const next := fn(first: *other.CheckpointAnswer) -> *other.CheckpointAnswer {\n\
+             return meta.element(first, 1); };",
+        ),
+        ("db/connection", "const none := fn() { let answers := Slice(*other.CheckpointAnswer).{}; };"),
+        ("geometry/spatial/search", "const read := fn() -> u32 { return other.NONE; };"),
+        ("geometry/spatial/search", "const read := fn() { let none := other.NONE; };"),
+        (
+            "geometry/spatial/search",
+            "const Held := struct { bytes: u8[other.NONE]; };\nconst keep := fn(held: Held) {};",
+        ),
+        ("permission/index", "const keep := fn(subject: other.SubjectType) {};"),
+    ];
+    for (scope, used) in uses {
+        let source = format!("scope main;\nconst other := scope \"std/{scope}\";\n{used}\n");
+        let reach = fuzz::targets::check_reach_from(source.as_bytes(), Database::function_input);
+        let declarations = 1 + used.matches("const ").count() as u32;
+        assert_eq!((reach.declarations, reach.judged), (declarations, declarations), "{used}");
+    }
+    for source in [&include_bytes!("../../std/rect.nl")[..], include_bytes!("../../std/geometry/tile.nl")] {
+        fuzz::targets::check(source);
+    }
+}
+
+/// An error in what a file imports excuses only what uses it: the input of a function beside it is still due.
+#[test]
+fn check_target_finds_a_planted_missing_input_beside_a_file_in_error() {
+    let source = b"scope main;\nconst math := scope \"std/math\";\n\
+        const near := fn(first: f32, second: f32) -> f32 { return math.min(first, second); };\n\
+        const own := fn(value: u8) -> u8 { return value; };\n";
+    assert_eq!(fuzz::targets::check_reach_from(source, Database::function_input).judged, 3);
+    let planted = catch_unwind(|| fuzz::targets::check_reach_from(source, |_, _| None));
+    let message = planted.expect_err("the function that uses nothing in error has no input");
+    let message = message.downcast_ref::<String>().expect("the assertion's own message");
+    assert_eq!(message, "`own` checked and has no input to lower: None");
+}
+
 /// A type past the largest size, R-330, has no layout, so a function over it has no input and none is due.
 #[test]
 fn check_target_takes_a_type_too_large() {

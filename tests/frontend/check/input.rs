@@ -1,6 +1,6 @@
 //! The lowering's input: shapes, layouts and conversions as the checker answers them, and nothing for a body in error.
 
-use frontend::check::{Conversion, Shape};
+use frontend::check::{Conversion, InputMissing, Shape};
 use frontend::database::Instance;
 use frontend::lang::Scalar;
 
@@ -100,4 +100,25 @@ fn a_function_nothing_can_call_has_no_input() {
     assert_eq!(has_input("kept"), [true]);
     assert_eq!(has_input("twice"), [true, false]);
     assert_eq!(has_input("_"), [false]);
+}
+
+/// A function without an input names what is in error, at whatever depth it holds it, and a constant that gives a count
+/// the error type through another declaration; one with an input names nothing.
+#[test]
+fn a_missing_input_names_what_is_in_error() {
+    let database = database_of(
+        "scope main;\n\nconst Inner := struct { second: missing; };\nconst Outer := struct { inner: Inner; };\n\
+         const holds := fn(outer: Outer) -> u8 { return 1; };\nconst COUNT: u32 = missing;\n\
+         const Counted := struct { bytes: u8[COUNT]; };\nconst counts := fn(counted: Counted) -> u8 { return 1; };\n\
+         const calls := fn() -> u8 { return wrong(1); };\nconst wrong := fn(value: missing) -> u8 { return 1; };\n\
+         const points := fn(inner: *Inner) -> u8 { return 1; };\nconst own := fn() -> u8 { return missing; };\n",
+    );
+    let missing = |name: &str| database.function_input_missing(declared(&database, name));
+    let in_error = |name: &str| Some(InputMissing::InError(declared(&database, name)));
+    assert_eq!(missing("holds"), in_error("Inner"));
+    assert_eq!(missing("counts"), in_error("COUNT"));
+    assert_eq!(missing("calls"), in_error("wrong"));
+    assert_eq!(missing("own"), in_error("own"));
+    assert_eq!(missing("wrong"), Some(InputMissing::NotLowered));
+    assert_eq!(missing("points"), None);
 }
