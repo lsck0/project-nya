@@ -587,10 +587,10 @@ impl BodyChecker<'_> {
         let bound = match self.view.kind(item) {
             NodeKind::Identifier => Some(item),
             NodeKind::Rename => self.view.slot(item, 1),
-            // A plain name after `=` is a constant's, R-212.
+            // A plain name after `=` is a constant's, R-212; any other is the new name that `as` gives, N0032.
             NodeKind::Chain => {
                 let inside = self.view.children(item).last().copied();
-                inside.filter(|&inside| self.view.kind(inside) != NodeKind::Identifier)
+                inside.filter(|&inside| self.view.kind(inside) != NodeKind::Identifier || !self.names_constant(inside))
             }
             _ => None,
         };
@@ -765,6 +765,15 @@ impl BodyChecker<'_> {
                 queries::declaration_signature(self.db, named.first()).kind,
                 SignatureKind::Integer { .. } | SignatureKind::Float { .. }
             )
+    }
+
+    /// Whether a name is a declaration's or a compile time parameter's, which no local hides.
+    fn names_constant(&self, node: NodeIndex) -> bool {
+        if self.local_find(node).is_some() {
+            return false;
+        }
+        let found = name_find(self.db, self.scope_at(node), self.view.token_text(node));
+        self.parameter_find(node).is_some() || matches!(found, Found::Declarations(_))
     }
 
     /// `.name`, which matches whatever the payload, or `.name(pattern)`.

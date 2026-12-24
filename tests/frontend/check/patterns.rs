@@ -117,6 +117,40 @@ fn patterns_of_a_later_phase_report_it() {
     }
 }
 
+/// The names a struct pattern in `let` binds are known after it, though the pattern itself is P6's: a plain field, a new
+/// name and what is inside a field. `field = name` is the mistake N0032 names, and its name is known too, in a `case`
+/// as in a `let`; only the name of a constant is matched and binds nothing.
+#[test]
+fn the_names_of_a_struct_pattern_are_known_after_a_let() {
+    let platform = platform_with_std(Seed(0));
+    let source = |body: &str| {
+        format!(
+            "scope main;\n\nconst Inner := struct {{ depth: u32; }};\n\n\
+             const Size := struct {{ width: u32; height: u32; inner: Inner; }};\n\nconst LIMIT: u32 = 3;\n\n\
+             const f := fn(size: Size) -> u32 {{\n    {body}\n}};\n"
+        )
+    };
+    for body in [
+        "let .{ width, .. } := size; return width;",
+        "let .{ width as w, .. } := size; return w;",
+        "let .{ inner = .{ depth }, .. } := size; return depth;",
+        "let .{ width as w, height, inner = .{ depth as d } } := size; return w * height + d;",
+        "switch size { case .{ width = LIMIT, height, .. } { return height; } case _ { return LIMIT; } }",
+    ] {
+        let (code, errors) = check_error_text(&platform, source(body).as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P6\n"), "{body}");
+    }
+    for (body, expected) in [
+        ("let .{ width = w, .. } := size; return w;", "N0032"),
+        ("let .{ inner = .{ depth = d }, .. } := size; return d;", "N0032"),
+        ("switch size { case .{ width = w, .. } { return w; } case _ { return 0; } }", "N0032"),
+        ("let .{ width as w, .. } := size; return width;", "N0008"),
+    ] {
+        let (_, code, diagnostics) = check_run(&platform, source(body).as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(expected.to_owned(), 10)]), "{body}");
+    }
+}
+
 /// The pattern after `is` is no value, R-276: its names are never looked up, whether the chain folds or not.
 #[test]
 fn a_pattern_after_is_is_never_checked_as_a_value() {
