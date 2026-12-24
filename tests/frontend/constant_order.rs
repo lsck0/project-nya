@@ -1,7 +1,7 @@
 //! `crates/frontend/src/constant_order.rs`: constants that read each other in a chain of any length, R-070, and those
 //! that need themselves, R-198.
 
-use frontend::database::SourceText;
+use frontend::database::{SourceText, supported};
 use frontend::diagnostic::Code;
 use frontend::interpret::Cause;
 use fuzz::generate_body::declared;
@@ -137,6 +137,42 @@ fn a_cycle_comes_and_goes_with_an_edit() {
         for name in ["first", "second", "third"] {
             let [after_edits, alone] = [&edited, &fresh].map(|database| evaluated(database, name).outcome.ok());
             assert_eq!(after_edits, alone, "{name} of {constants}");
+        }
+    }
+}
+
+/// A cycle that leads through a function whose body also holds a form of a later phase, before or after the use that
+/// closes the cycle, has one answer, whichever declaration is asked first, and an edit that takes the form away leaves
+/// the cycle's one error.
+#[test]
+fn a_cycle_beside_a_form_of_a_later_phase_has_one_answer() {
+    const FORM: &str = "    asm(.x86_64) { \"nop\" }\n";
+    let values = "const first: Point = .{ x = through(1), y = 1 };\n\n\
+                  const through := fn(n: u32) -> u32 {\nBEFORE    let read := first.x;\nAFTER    return n + read;\n};\n";
+    let signatures = "const first := through(1);\n\n\
+                      const through := fn(n: u64) -> u64 {\nBEFORE    let held: u8[first] = ---;\nAFTER    return n;\n};\n";
+    for (source, place) in [(values, "BEFORE"), (values, "AFTER"), (signatures, "BEFORE"), (signatures, "AFTER")] {
+        let clean = source.replace(place, "").replace("BEFORE", "").replace("AFTER", "");
+        let waiting = source.replace(place, FORM).replace("BEFORE", "").replace("AFTER", "");
+        let answer = |entered: Option<&str>| {
+            let mut database = program(&waiting);
+            if let Some(name) = entered {
+                let declaration = declared(&database, name).declaration(&database);
+                let _met = supported(|| database.declaration_signature(declaration));
+                let _met = supported(|| database.body_check(declaration));
+            }
+            let file = database.files()[0];
+            let checked = database.file_check(file);
+            let path = database.path(file).to_path_buf();
+            database.apply_edit(&[path], vec![SourceText::read(format!("{TYPES}{clean}").into_bytes())]);
+            (checked, reported(&database))
+        };
+        let (checked, edited) = answer(None);
+        assert!(!checked.0.is_empty() || checked.1.is_some(), "the cycle or the form is reported: {waiting}");
+        assert_eq!(edited.len(), 1, "the cycle is one error once the form is gone: {edited:?}");
+        assert_eq!(edited, reported(&program(&clean)));
+        for entered in ["first", "through"] {
+            assert_eq!(answer(Some(entered)), (checked.clone(), edited.clone()), "entered at {entered}: {waiting}");
         }
     }
 }
