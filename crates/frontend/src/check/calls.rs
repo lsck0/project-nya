@@ -1229,7 +1229,12 @@ impl BodyChecker<'_> {
             checked.push(value);
         }
         let instance = Instance::of(self.db, declaration);
-        if !self.clause_check(instance, site.span) {
+        if let Some(missed) = self.clause_missed(instance) {
+            if self.overload_lost(site.named, declaration) {
+                self.path_ended = true;
+            } else {
+                self.requirement_report(declaration, missed, site.span);
+            }
             return self.error_expression();
         }
         self.call_push(instance, function, checked, site.trap)

@@ -17338,6 +17338,28 @@ fn an_overload_a_syntax_error_lost_is_not_missed_aloud() {
     }
 }
 
+/// An overload whose clause fails is no candidate, R-186, so the call may have been of the one the caller's file lost.
+/// The overloads left stand in a file without a syntax error, since a clause has no value beside one.
+#[test]
+fn a_call_whose_clause_fails_yields_to_a_lost_overload() {
+    let refused = "pub const f := fn(a: u32) -> u32 requires 1 > 2 { return a; };\n";
+    let second = "pub const f := fn(a: u32, c: u32) -> u32 { return a + c; };\n";
+    for kept in [refused.to_owned(), format!("{refused}{second}")] {
+        let errors_beside = |broken: &str| {
+            let used = "const b := fn(x: u32) -> u32 { return f(x); };";
+            let main = format!("scope main;\n\nconst .{{ f }} := scope \"doc\";\n{used}\n{broken}\n");
+            let mut found = check_beside(&format!("scope doc;\n\n{kept}"), &main);
+            found.retain(|&(_, line)| line == 4);
+            found
+        };
+        let unaided = errors_beside("const g := 1 +;");
+        assert_eq!(unaided, expected(&[("N0012", 4)]), "no syntax error names `f`: {kept:?}");
+        for lost in ["cosnt f := fn(a: u32) -> u32 { return 1; };", "const f := fm(a: u32) -> u32 { return 1; };"] {
+            assert_eq!(errors_beside(lost), [], "{kept:?} beside {lost:?}");
+        }
+    }
+}
+
 /// The one overload left takes the argument only through a conversion or a literal's class, so the lost one could be
 /// the call's choice.
 #[test]
