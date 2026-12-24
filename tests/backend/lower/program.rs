@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use backend::ir::module_verify;
-use backend::lower::{function_hash, program_lower};
-use frontend::loader::{self, Layout};
+use backend::lower::{function_hash, program_libraries, program_lower};
+use frontend::loader::{self, Layout, Loaded};
+use fuzz::checkout::std_write;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Faults, Platform, Seed};
 
@@ -32,22 +33,49 @@ const LIMITS: &str = "scope limits;\n\npub const LIMIT := 1;\n\nconst _ := fn() 
     const _ := fn() { const h := fn() -> s32 { return 3; }; };\n\n\
     const _ := fn() { const h := fn() -> s32 { return 3; }; };\n";
 
-#[test]
-fn the_root_s_own_main_is_the_entry_and_a_file_without_a_function_has_no_module() {
+/// The program of `files`, the root among them at `ROOT_PATH`, over the checkout's `std/`.
+fn program_load(files: &[(&str, &str)]) -> Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let root = ROOT.replacen("\n\n", "\n\nconst limits := scope \"limits\";\n", 1);
-    let files = [(ROOT_PATH, root.as_str()), ("/project/shapes.nl", SHAPES), ("/project/limits.nl", LIMITS)];
     for (path, text) in files {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     }
-    for name in ["core", "io", "meta"] {
-        let text = Platform::real().files.read(&Path::new("std").join(format!("{name}.nl"))).expect("std reads");
-        let path = Path::new("/toolchain/std").join(format!("{name}.nl"));
-        platform.files.write(&path, &text).expect("the simulated file system writes");
-    }
+    std_write(platform.files.as_ref(), Path::new("/toolchain/std"));
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
     let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
     loaded.database.code_hasher_install(function_hash);
+    loaded
+}
+
+/// The names of the C libraries the link of `main` takes.
+fn libraries_linked(main: &str) -> Vec<String> {
+    let loaded = program_load(&[(ROOT_PATH, main)]);
+    for &file in loaded.database.files() {
+        let (diagnostics, form) = loaded.file_check(file);
+        assert!(diagnostics.is_empty() && form.is_none(), "{main}: {diagnostics:?} {form:?}");
+    }
+    program_libraries(&loaded).into_iter().collect()
+}
+
+#[test]
+fn a_library_only_an_instance_of_a_generic_function_calls_is_linked() {
+    let program = "scope main;\n\n@c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n\n\
+        const size := fn(value: $T) -> s32 {\n    return abs(3);\n};\n\nconst main := fn() {\n    CALL\n};\n";
+    assert_eq!(libraries_linked(&program.replace("CALL", "let held := size(true);")), ["c"]);
+    assert_eq!(libraries_linked(&program.replace("CALL", "")), Vec::<String>::new(), "no instance, no library");
+}
+
+#[test]
+fn a_library_only_a_reached_function_of_std_calls_is_linked() {
+    let program = "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    CALL\n};\n";
+    assert_eq!(libraries_linked(&program.replace("CALL", "io.println(\"hello\");")), ["c"]);
+    assert_eq!(libraries_linked(&program.replace("CALL", "")), Vec::<String>::new(), "std/io is imported alone");
+}
+
+#[test]
+fn the_root_s_own_main_is_the_entry_and_a_file_without_a_function_has_no_module() {
+    let root = ROOT.replacen("\n\n", "\n\nconst limits := scope \"limits\";\n", 1);
+    let files = [(ROOT_PATH, root.as_str()), ("/project/shapes.nl", SHAPES), ("/project/limits.nl", LIMITS)];
+    let loaded = program_load(&files);
     let modules = program_lower(&loaded, Path::new(ROOT_PATH), |path| path.to_string_lossy().into_owned());
     let mut entries = Vec::new();
     for module in &modules {
