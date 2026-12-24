@@ -311,6 +311,13 @@ lib/                        all the code of the language, in nya, shipped along 
   engine/                   the engine, beside std/ and not in it
     <module>/               one file or directory per module, as in std/, imported as `scope "engine/window"`, R-021;
                             the section `engine` below lists them
+assets/                     fonts, logos and icons that the examples and the project itself use, each third-party file
+                            with its licence beside it. It does not ship: a distribution holds the compiler, `lib/`
+                            and the prebuilt C libraries, so an asset that std or the engine embeds stands in its
+                            scope's own folder of `lib/`, R-105, `lib/engine/render2d/fonts/` for one
+  fonts/                    IBM Plex Mono and Inter, in the files the engine has too
+  logos/                    nya.txt, the banner of hello_cli
+  icons/                    nyangine's icon as a png and as an ico for Windows
 games/
   gnyame/                   the game written anew in nya, a directory with build.nl, its tests ported beside it
 editors/                    editor support
