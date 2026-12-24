@@ -8890,9 +8890,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   looks at its time. In one process `expand` and `query` spent 44 s and 47 s on the seeds of `std/` and tried no input
   of their own, and `check` was killed at 100 s. `cargo xtask fuzz-smoke` starts four processes for each, `<target>-0`
   to `<target>-3`, the nth from every fourth seed. Each has its own corpus, its own last inputs and its own log, and
-  fuzzes on for what is left of its time, so nothing is merged. Every seed still runs, a finding replays by the target's
-  name as before, and no limit moves. The number is fixed: a fault that needs the inputs before it would else come and
-  go with the machine. That is 26 processes for 17 targets on the 16 threads `fence` leaves them, and 32 for the 23
-  COMPILER_SPEC counts, so a process gets less than a core while most of them run; no `cargo xtask ci full` has measured
-  it yet. Rejected: a merge of the parts' corpora before one process fuzzes (it runs every seed kept once more), and a
-  split of every target (the others run their seeds within their 30 s, or nearly).
+  fuzzes on only where its seeds leave time, so nothing is merged. None reads `corpus/<target>/`, so what `cargo xtask
+  fuzz <target>` finds by hand no longer feeds `fuzz-smoke` for these three, and what an earlier run left there is used
+  by hand alone. Every seed still runs, a finding replays by the target's name as before, and no limit moves. The number
+  is fixed: a fault that needs the inputs before it would else come and go with the machine. That is 26 processes for 17
+  targets on the 16 threads `fence` leaves them, and 32 for the 23 COMPILER_SPEC counts, so a process gets less than a
+  core while most of them run; no `cargo xtask ci full` has measured it yet. Rejected: a merge of the parts' corpora
+  before one process fuzzes (it runs every seed kept once more), and a split of every target (the others run their seeds
+  within their 30 s, or nearly).

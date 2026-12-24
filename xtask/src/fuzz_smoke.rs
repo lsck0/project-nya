@@ -54,7 +54,7 @@ const SESSION_CORPUS_PATHS: &[&str] = &["examples"];
 /// LeakSanitizer looks for leaks there alone, since between two inputs it reports what the program still holds.
 const PROGRAM_KEEPING_TARGETS: &[&str] = &["check", "expand", "query"];
 /// How many processes share the seeds of such a target: each seed costs it the check of a program, and libFuzzer runs
-/// every seed before it looks at its time. Fixed, so that a seed shares its process with the same ones on every machine.
+/// every seed before it looks at its time. Fixed, so that a seed shares its process with the same ones everywhere.
 const PROGRAM_KEEPING_PARTS: usize = 4;
 const LEAKS_AT_EXIT_FLAG: &str = "-detect_leaks=0";
 /// cargo-fuzz passes its own `-artifact_prefix` naming `<this>/<target>/` before ours, and creates that directory;
