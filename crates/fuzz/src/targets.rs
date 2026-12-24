@@ -862,11 +862,13 @@ fn loaded_check(
                 signature.function().is_some_and(|function| function.implementation == Implementation::Body);
             // A function with compile time parameters lowers as its instances alone, R-051.
             let is_template = !signature.parameters.is_empty();
-            // The constant's own file reports that it has no value, and what reads it says nothing.
+            // The constant's own file reports that it has no value, or the program waits for a later phase, and what
+            // reads it says nothing.
             let has_values = !is_defined
                 || is_template
                 || database.body_constants_have_values(&database.body_check(declaration));
-            assert!(has_values || reported, "a function reads a constant without a value and nothing says so");
+            let is_said = has_values || reported || database.phase_awaited().is_some();
+            assert!(is_said, "a function reads a constant without a value and nothing says so");
             // Nothing names a function within a `const _`, and a body in error says what of its constants is. A chain
             // that does not fold is the file's error and none of the declaration's; the marks above hold it reported.
             let is_due = is_defined
