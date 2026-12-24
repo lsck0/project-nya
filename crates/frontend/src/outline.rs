@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::database::DeclarationKind;
+use crate::summary::EMBED_NAME;
 use crate::syntax::{
     SOURCE_LENGTH_MAX, TokenKind, character_scan, is_identifier_continue, is_identifier_start, is_symbol,
     is_whitespace, run_end, string_scan,
@@ -54,6 +55,8 @@ pub struct Outline {
     pub entries: Vec<OutlineEntry>,
     /// Each `scope "path"` anywhere in the file, the string with its quotes.
     pub imports: Vec<[u32; 2]>,
+    /// The path of each `name.embed("path")` anywhere in the file, the string with its quotes, R-105.
+    pub embeds: Vec<[u32; 2]>,
     /// The entries with a `@lang` mark.
     pub marked: Vec<u32>,
     /// The operators whose heads say what a symbol folds as: one for each symbol under one mark, whatever its owner.
@@ -331,8 +334,8 @@ impl<'source> Pass<'source> {
                 return (character.kind == TokenKind::Character).then_some((byte, depth));
             }
             b'/' if source.get(at + 1) == Some(&b'/') => {
-                // A comment between an import's `scope` and its path hides the path from the pass.
-                if self.follows_scope(at) {
+                // A comment before the path of an import or an embed hides the path from the pass.
+                if self.follows_scope(at) || self.follows_embed(at) {
                     return None;
                 }
                 self.comment_skip(at);
@@ -343,7 +346,7 @@ impl<'source> Pass<'source> {
         Some((byte, depth))
     }
 
-    /// The end of the string whose `"` stands at `at`, an import's path noted.
+    /// The end of the string whose `"` stands at `at`, the path of an import or an embed noted.
     fn string_end(&mut self, at: usize) -> Option<usize> {
         let source = self.source;
         let before = source[..at].iter().rev();
@@ -354,6 +357,9 @@ impl<'source> Pass<'source> {
         if !is_prefix && self.follows_scope(at) {
             self.outline.imports.push([at as u32, string.end as u32]);
         }
+        if self.follows_embed(word) {
+            self.embed_push([word, string.end])?;
+        }
         (string.kind == TokenKind::String).then_some(string.end)
     }
 
@@ -363,6 +369,32 @@ impl<'source> Pass<'source> {
         let rest = before.strip_suffix(b"scope");
         before.len() > self.comment_end
             && rest.is_some_and(|rest| rest.last().is_none_or(|&byte| !is_identifier_continue(byte)))
+    }
+
+    /// Whether the word before `at` is `embed` and no comment's, whitespace and the `(` of a call alone between.
+    fn follows_embed(&self, at: usize) -> bool {
+        let before = self.source[..at].trim_ascii_end();
+        let callee = before.strip_suffix(b"(").unwrap_or(before).trim_ascii_end();
+        let rest = callee.strip_suffix(EMBED_NAME);
+        before.len() > self.comment_end
+            && rest.is_some_and(|rest| rest.last().is_none_or(|&byte| !is_identifier_continue(byte)))
+    }
+
+    /// Notes the path of `name.embed("path")`, the way `std/` writes it; `None` for any other text around the string,
+    /// where only a tree tells whether it is a call with this one argument.
+    fn embed_push(&mut self, [start, end]: [usize; 2]) -> Option<()> {
+        let callee = self.source[..start].trim_ascii_end().strip_suffix(b"(")?;
+        let scope = callee.strip_suffix(EMBED_NAME)?.strip_suffix(b".")?;
+        let name_length = scope.iter().rev().take_while(|&&byte| is_identifier_continue(byte)).count();
+        let name = &scope[scope.len() - name_length..];
+        let is_name = name.first().is_some_and(|&byte| is_identifier_start(byte)) && TokenKind::keyword(name).is_none();
+        let rest = self.source[end..].trim_ascii_start();
+        let after_comma = rest.strip_prefix(b",").map_or(rest, <[u8]>::trim_ascii_start);
+        if !is_name || !after_comma.starts_with(b")") || self.source[start] != b'"' {
+            return None;
+        }
+        self.outline.embeds.push([start as u32, end as u32]);
+        Some(())
     }
 
     /// Skips the brackets that open here with all they hold.
@@ -583,8 +615,13 @@ impl<'source> Pass<'source> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostic::FileId;
+    use crate::lang::string_text;
+    use crate::summary::summary_build;
+    use crate::syntax::parse;
 
     const CORE: &str = include_str!("../../../std/core.nl");
+    const LIVERELOAD: &str = include_str!("../../../std/http/livereload.nl");
 
     fn names(source: &str) -> Option<Vec<String>> {
         let outline = outline_read(source.as_bytes())?;
@@ -610,6 +647,86 @@ mod tests {
     fn declarations_end_at_the_semicolon_outside_strings_comments_and_brackets() {
         let source = "scope a;\nconst b := \"; }\"; // ;\nconst c := fn() { ';'; }; const d: u8[2];";
         assert_eq!(names(source), Some(["b", "c", "d"].map(str::to_owned).to_vec()));
+    }
+
+    /// The embedded paths of a file by its outline, `None` without one.
+    fn embeds_outlined(source: &str) -> Option<Vec<String>> {
+        let outline = outline_read(source.as_bytes())?;
+        let path = |&[start, end]: &[u32; 2]| string_text(&source.as_bytes()[start as usize..end as usize]).ok();
+        Some(outline.embeds.iter().filter_map(path).collect())
+    }
+
+    /// The embedded paths of a file by its tree.
+    fn embeds_parsed(source: &str) -> Vec<String> {
+        let tree = parse(source.as_bytes(), FileId(0), "a");
+        summary_build(&tree, source.as_bytes(), true).embeds
+    }
+
+    #[test]
+    fn the_outline_finds_the_embeds_that_the_tree_does() {
+        for (source, wanted) in [
+            (LIVERELOAD, ["livereload.js"].as_slice()),
+            ("scope a;\nconst b := file.embed(\"c\");", &["c"]),
+            ("scope a;\nconst b := std.file.embed(\n    \"c\",\n).count;", &["c"]),
+            (
+                "scope a;\nconst b := f(file.embed(\"c\"), file.embed(\"d\")) + file.embed(\"e\").count;",
+                &["c", "d", "e"],
+            ),
+            ("scope a;\nconst b := fn() { if (c) { f(.{ d = file.embed(\"\\u{65}\") }); } };", &["e"]),
+            ("scope a;\n// file.embed(\"c\")\nconst b := \"file.embed(\";\nconst d := file.embedded(\"e\");", &[]),
+        ] {
+            assert_eq!(embeds_parsed(source), wanted, "the tree of {source:?}");
+            let wanted = wanted.iter().map(|&path| path.to_owned()).collect();
+            assert_eq!(embeds_outlined(source), Some(wanted), "the outline of {source:?}");
+        }
+    }
+
+    /// What stands around an `embed(` decides whether it is a call and of how many arguments. Where the outline does
+    /// not tell, the tree says it all.
+    #[test]
+    fn an_embed_in_another_form_is_the_tree_s_to_find() {
+        for value in [
+            "embed(\"c\")",
+            "file . embed ( \"c\" )",
+            "file.embed(\"c\", 1)",
+            "file.embed(\"c\" ++ \"d\")",
+            "file.embed(\"c\".count)",
+            "file.embed((\"c\"))",
+            "file.embed(path = \"c\")",
+            "file.embed(raw\"c\")",
+            "file.embed(\"\\q\")",
+            "file.embed(// c\n\"c\")",
+            "file.embed // c\n(\"c\")",
+            "file.embed(\"c\" // c\n)",
+            "file. // c\nembed(\"c\")",
+            "file // c\n.embed(\"c\")",
+            "f().embed(\"c\")",
+            ".file.embed(\"c\")",
+            "f[1].embed(\"c\")",
+            ".embed(\"c\")",
+            "u8.embed(\"c\")",
+            "type.embed(\"c\")",
+            "1.embed(\"c\")",
+            "raw\"d\".embed(\"c\")",
+            "f(return .embed(\"c\"))",
+            "(file.embed)(\"c\")",
+            "file.embed[u8](\"c\")",
+            "a and file.embed(\"c\") == file.embed(\"d\")",
+            "fn() { return file.embed(\"c\"); }",
+            "fn() { return switch a { case file.embed(\"c\") { 1 } case .embed(\"d\") { 2 } }; }",
+            "fn() { #file.embed(\"c\") let d := 1; }",
+            "fn() { @file.embed(\"c\") let d := 1; }",
+            "fn() { quote { file.embed(\"c\"); }; }",
+        ] {
+            let source = format!("scope a;\nconst b := {value};");
+            let Some(found) = embeds_outlined(&source) else { continue };
+            assert_eq!(found, embeds_parsed(&source), "{source:?}");
+        }
+        for source in ["#file.embed(\"c\")\nconst b := 1;", "@file.embed(\"c\")\nconst b := 1;"] {
+            let source = format!("scope a;\n{source}");
+            let Some(found) = embeds_outlined(&source) else { continue };
+            assert_eq!(found, embeds_parsed(&source), "{source:?}");
+        }
     }
 
     #[test]

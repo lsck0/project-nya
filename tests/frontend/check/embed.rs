@@ -127,6 +127,29 @@ fn a_file_of_the_engine_embeds_its_own() {
     assert!(diagnostic.message.contains("does not own"), "{}", diagnostic.message);
 }
 
+/// R-105: a file of `std/` that a program imports is read by its outline alone, which names what it embeds.
+#[test]
+fn an_outlined_file_of_std_embeds_its_own() {
+    let platform = platform_with_embed();
+    let main = "scope main;\n\nconst reload := scope \"std/http/reload\";\n\n\
+                const script_count := fn() -> u64 {\n    return reload.SCRIPT.count;\n};\n";
+    let reload =
+        "scope reload;\n\nconst file := scope \"std/file\";\n\npub const SCRIPT := file.embed(\"reload.js\");\n";
+    let reload_path = Path::new(STD_PATH).join("http/reload.nl");
+    let script_path = Path::new(STD_PATH).join("http/reload.js");
+    for (path, text) in [(Path::new("/project/main.nl"), main), (&reload_path, reload), (&script_path, "a script")] {
+        platform.files.write(path, text.as_bytes()).expect("the simulated file system writes");
+    }
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
+    let database = &loaded.database;
+    let file = database.files().iter().find(|&&file| database.path(file) == reload_path).expect("the file loads");
+    assert!(database.is_outlined(*file), "the file is read by its outline");
+    assert_eq!(loaded.file_check(loaded.files[0].file).0, []);
+    let reload_path = reload_path.to_str().expect("the path is text");
+    assert_eq!(bytes_of_constant(database, reload_path, "SCRIPT"), b"a script");
+}
+
 /// R-105: what no repository but the caller's own may give, by `..`, a symbolic link, a package's directory or an
 /// absolute path, and a file that is not there are each one error naming the path.
 #[test]

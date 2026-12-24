@@ -429,19 +429,19 @@ waits for that.
   `build.mode`, whose constants no phase before P5 gives; an `asm` block for another architecture; the arm of an
   `unroll for` copy, R-075; and a shader, whose code keeps both sides.
 - R-105, `file.embed`, `check/embed.rs` and `loader.rs`: a path that is a string literal, called by the name `embed`.
-  Open, each P5: a path from another constant expression, `embed` bound to another name and a call in an outlined file
-  of `std/`, which report P5 since the loader does not see them; the warning when a file changed during the build,
-  R-017; a save of an embedded file reaching the running program, R-018, which calls `Database::embeds_apply`, or the
-  language server's, which reads it again once an import or an embed of an open file changes; and the gate tests with a
-  vendored package, which wait for `harness::sim::git_repository_write` and git imports, R-286. The language server
-  finds an open document only under the path its client opened, `Overlay::read`, and `embeds_read` reads the path its
-  links lead to: an embedded file with unsaved changes that is reached through a symbolic link is read from the disk,
-  and one that was never saved there does not read. A package is known by a
-  `.git` below `vendor/` alone: the cache per user of R-286 and a source archive without one need another way to know
-  its directory. A program reaches `embed` through `std/file`, and that file's imports are ahead of the checker:
-  `std/allocation.nl` and more than 100 of the 309 files of `std/` have no outline, for a tag before a declaration,
-  `#context.Field.{ ... }`, among other things, so each is read whole and its errors are the program's. Until those
-  files check, a program that imports `std/file` is refused, and the tests of `embed` have a `std/file` of their own.
+  Open, each P5: a path from another constant expression and `embed` bound to another name, which report P5 since the
+  loader does not see them; the warning when a file changed during the build, R-017; a save of an embedded file reaching
+  the running program, R-018, which calls `Database::embeds_apply`, or the language server's, which reads it again once
+  an import or an embed of an open file changes; and the gate tests with a vendored package, which wait for
+  `harness::sim::git_repository_write` and git imports, R-286. The language server finds an open document only under the
+  path its client opened, `Overlay::read`, and `embeds_read` reads the path its links lead to: an embedded file with
+  unsaved changes that is reached through a symbolic link is read from the disk, and one that was never saved there does
+  not read. A package is known by a `.git` below `vendor/` alone: the cache per user of R-286 and a source archive
+  without one need another way to know its directory. A program reaches `embed` through `std/file`, and that file's
+  imports are ahead of the checker: `std/allocation.nl` and more than 100 of the 309 files of `std/` have no outline,
+  for a tag before a declaration, `#context.Field.{ ... }`, among other things, so each is read whole and its errors are
+  the program's. Until those files check, a program that imports `std/file` is refused, and the tests of `embed` have a
+  `std/file` of their own.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - The copies of small functions that a link does not take, R-069, stay in a `debug` executable. Measured on hello and on
   the 19 programs of `benches/runtime_release` that build: in `debug` 48 of hello's 416 bytes of text, at most 18 bytes

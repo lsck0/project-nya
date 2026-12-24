@@ -29,7 +29,7 @@ impl BodyChecker<'_> {
 
         let calling = self.call_written_in(call).file(self.db).path(self.db);
         let Some(embedded) = queries::embedded_file(self.db, &embed_key(calling, &path)) else {
-            // `embed` under another name or in an outlined file, which the loader does not look for.
+            // `embed` under another name, which the loader does not look for.
             harness::not_supported("P5");
         };
         match embedded.content(self.db) {

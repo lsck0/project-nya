@@ -1431,7 +1431,7 @@ fn embed_path(tree: &SyntaxTree, source: &[u8], call: NodeIndex) -> Option<Strin
 }
 
 /// The name `std/file` declares `file.embed` by.
-const EMBED_NAME: &[u8] = b"embed";
+pub(crate) const EMBED_NAME: &[u8] = b"embed";
 
 /// The summary of a file's tree, its declarations not yet interned; `by_name` for a file of `std/`.
 pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary {

@@ -38,6 +38,7 @@ use crate::expand::{
     TemplateTable,
 };
 use crate::interpret::{self, Bytecode, ConstantRun, Evaluation, Functions, Limits};
+use crate::lang;
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::outline::{self, Outline, OutlineEntry};
@@ -736,8 +737,7 @@ pub(crate) fn scope_entries(db: &dyn salsa::Database, file: SourceFile) -> Vec<S
 }
 
 /// What a file says of itself without its declarations: its stated name, empty without one, where it stands, its
-/// imports, each a path without its quotes and the bytes of its string, and the paths it embeds, which an outlined file
-/// gives none of.
+/// imports, each a path without its quotes and the bytes of its string, and the paths it embeds.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FileHead {
     pub scope_name: String,
@@ -749,11 +749,13 @@ pub struct FileHead {
 pub(crate) fn file_head(db: &dyn salsa::Database, file: SourceFile) -> FileHead {
     if let Some(outline) = file_outline(db, file) {
         let path = |&[start, end]: &[u32; 2]| (outline_text(db, file, [start + 1, end - 1]).to_owned(), [start, end]);
+        // A literal that does not decode names no path, and its one error is the checker's.
+        let embed = |&string: &[u32; 2]| lang::string_text(outline_text(db, file, string).as_bytes()).ok();
         return FileHead {
             scope_name: outline_text(db, file, outline.scope_name).to_owned(),
             scope_name_span: outline.scope_name,
             imports: outline.imports.iter().map(path).collect(),
-            embeds: Vec::new(),
+            embeds: outline.embeds.iter().filter_map(embed).collect(),
         };
     }
     let summary = file_summary(db, file);
