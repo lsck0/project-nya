@@ -212,7 +212,7 @@ impl SignatureReader<'_> {
         let annotations = self.view.slot(node, 0).map(|list| self.view.children(list)).unwrap_or_default();
         let mut first = None;
         for annotation in annotations {
-            // A tag is a constant of its own, R-073.
+            // A tag is a constant that the declaration holds, R-073.
             if self.view.kind(annotation) != NodeKind::Mark {
                 continue;
             }

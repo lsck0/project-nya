@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use harness::sim::Seed;
 
-use super::super::check::{SOURCE_PATH, check_events, check_run, platform_with_std};
+use super::super::check::{SOURCE_PATH, check_error_text, check_events, check_run, platform_with_std};
 
 const TAGGED: &str = "scope main;
 
@@ -239,5 +239,19 @@ fn a_cycle_through_tags_is_one_error_that_names_each_step() {
             let message = diagnostics[0]["message"].as_str().unwrap_or_default();
             assert!(steps.iter().all(|step| message.contains(&format!("needs {step}"))), "{written}: {message}");
         }
+    }
+}
+
+/// A tag in a function type that stands within a type is held by no declaration, so nothing would read it: it waits.
+#[test]
+fn a_tag_within_a_nested_function_type_waits_for_its_phase() {
+    for declaration in [
+        "const each := fn(call: fn(#Missing value: u8)) { };",
+        "const each := fn(call: fn(value: u8) -> #Missing u8) { };",
+        "const Holder := struct { call: fn(#Missing value: u8); };",
+    ] {
+        let source = format!("scope main;\n\n{declaration}\n");
+        let (code, text) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, text.as_str()), (2, "nya check: not supported yet: P5\n"), "{declaration}");
     }
 }
