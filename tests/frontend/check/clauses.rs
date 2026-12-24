@@ -266,6 +266,70 @@ const main := fn() {
     assert_eq!(found, [expected], "{found:?}");
 }
 
+/// Functions that call each other need nothing of each other, R-198, and a clause that names nothing on the way changes
+/// that for neither: the cycle is the one through the constant.
+#[test]
+fn a_clause_beside_a_cycle_is_no_step_of_it() {
+    for (of_f, of_g) in [("", ""), (" requires LIMIT > 0", ""), ("", " requires LIMIT > 0")] {
+        let found = scope_check(&format!(
+            "const LIMIT: u64 = 4;
+const f := fn(n: u64) -> u64{of_f} {{
+    return g(n);
+}};
+const g := fn(n: u64) -> u64{of_g} {{
+    let list: u8[N] = .{{ 1, 2 }};
+    return f(n);
+}};
+const N: u64 = f(1);
+"
+        ));
+        let expected = "`N` needs itself to be computed: `N` needs `f`, `f` needs `g`, `g` needs `N`";
+        assert_eq!(found, [expected], "{of_f:?} and {of_g:?}: {found:?}");
+    }
+}
+
+/// A function named in a clause and in the body behind it is a step by the clause.
+#[test]
+fn an_entry_whose_function_the_body_names_too_is_a_step_of_the_cycle() {
+    let found = scope_check(
+        "const most := fn() -> u64 {
+    shifted(true);
+    return 32;
+};
+const shifted := fn(value: $T) requires most() > 8 {
+    let held := most();
+};
+const main := fn() {
+    let held := most();
+};
+",
+    );
+    let expected = "`most` needs itself to be computed: `most` needs `shifted`, `shifted` needs `most`";
+    assert_eq!(found, [expected], "{found:?}");
+}
+
+/// A function that a clause evaluates and whose check needs itself has no value, and since nothing but the clause
+/// reaches it, the call has the error.
+#[test]
+fn an_entry_that_evaluates_a_function_on_a_cycle_is_an_error_at_the_call() {
+    let found = scope_check(
+        "const meta := scope \"std/meta\";
+const f := fn(value: $T) requires g(T) {};
+const g := fn(T: type) -> b8 {
+    let held: T = meta.default(T);
+    f(held);
+    return true;
+};
+const h := fn(value: $T) requires g(T) {};
+const main := fn() {
+    h(1);
+};
+",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("requires `g(T)`") && found[0].contains("needs itself"), "{found:?}");
+}
+
 /// An entry whose error stands elsewhere, where its operators are folded or at a constant it names, adds none, R-380.
 #[test]
 fn an_entry_whose_error_stands_elsewhere_adds_none_at_the_call() {

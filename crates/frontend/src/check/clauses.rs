@@ -523,9 +523,13 @@ fn broken_text(db: Db<'_>, broken: Instance) -> Option<String> {
     if broken.arguments(db).is_empty() && !queries::is_outlined(db, declaration.file(db)) {
         return None;
     }
+    let name = declaration_name(db, declaration);
     let body = queries::body_check(db, broken);
+    if body.is_cyclic {
+        return Some(format!("`{name}` is in error: it needs itself"));
+    }
     let reason = &body.diagnostics.first()?.message;
-    Some(format!("`{}` is in error: {reason}", declaration_name(db, declaration)))
+    Some(format!("`{name}` is in error: {reason}"))
 }
 
 /// The help of an entry `meta.require(condition, help)`, R-082, a literal or a constant's name.

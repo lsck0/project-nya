@@ -377,6 +377,13 @@ impl Type {
         }
     }
 
+    /// The type with each parameter that is `bound` replaced and every other left.
+    pub(super) fn substitute_bound(self, db: Db<'_>, bound: &[Option<Type>]) -> Self {
+        let argument =
+            |(index, known): (usize, &Option<Type>)| known.unwrap_or_else(|| Self::parameter(db, index as u32));
+        self.substitute(db, &bound.iter().enumerate().map(argument).collect::<Vec<Type>>())
+    }
+
     /// Whether `given` is this type once each of its parameters is `bound`, binding those that are not yet: R-051's
     /// binding of `$T` from an argument's type, by equality.
     pub fn bind(self, db: Db<'_>, given: Type, bound: &mut [Option<Type>]) -> bool {
@@ -387,10 +394,7 @@ impl Type {
             };
         }
         if let TypeKey::Member { .. } = self.key(db) {
-            let argument =
-                |(index, known): (usize, &Option<Type>)| known.unwrap_or_else(|| Self::parameter(db, index as u32));
-            let known: Vec<Type> = bound.iter().enumerate().map(argument).collect();
-            let wanted = self.substitute(db, &known);
+            let wanted = self.substitute_bound(db, bound);
             // An argument before the one that binds the member's owner.
             if wanted.is_generic(db) {
                 harness::not_supported("P5");

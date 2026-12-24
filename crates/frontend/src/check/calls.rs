@@ -402,6 +402,14 @@ impl BodyChecker<'_> {
         if !parameter.is_generic(self.db) {
             return self.conversions.converts(self.db, given, parameter).then_some(false);
         }
+        // `T.Item` binds nothing, so it is a type like any other once `T` is known.
+        let is_member = |part: &Type| matches!(part.key(self.db), TypeKey::Member { .. });
+        if parameter.all_parts(self.db).iter().any(is_member) {
+            let known = parameter.substitute_bound(self.db, bound);
+            if !known.is_generic(self.db) {
+                return self.conversions.converts(self.db, given, known).then_some(false);
+            }
+        }
         let mut bindings = self.implicit_bindings(parameter, given, bound);
         if bindings.len() != 1 {
             return None;

@@ -229,6 +229,25 @@ fn a_type_attached_to_a_member_is_read_through_its_parameter() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// An argument for `T.Item` converts as one for any other type does, R-120.
+#[test]
+fn an_argument_for_an_attached_type_takes_its_implicit_variant() {
+    let holder = "const Holder := struct { count: u8; };
+const Counted := union { @implicit some: u8; none; };
+const Holder.Item := Counted;
+const put := fn(holder: $T, item: T.Item) {};
+";
+    for (written, count) in [("u8", 0), ("u64", 1)] {
+        let found = scope_check(&format!(
+            "{holder}const main := fn(item: {written}) {{
+    put(Holder.{{ count = 1 }}, item);
+}};
+"
+        ));
+        assert_eq!(found.len(), count, "{written}: {found:?}");
+    }
+}
+
 #[test]
 fn a_type_a_member_does_not_attach_is_one_error() {
     let refused = [

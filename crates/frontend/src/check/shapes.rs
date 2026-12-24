@@ -11,8 +11,8 @@ use super::generics::{Members, function_substitute, members_of};
 use super::names::{Found, attachment_unseen, type_constant_seen, type_member_find};
 use super::operators::{attached_in, operators_in, shape_constants, shape_functions_build};
 use super::{
-    Db, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, View, declaration_table, prelude,
-    type_name,
+    Db, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey, View, declaration_table,
+    prelude, type_name,
 };
 use crate::database::{self as queries, Declaration, SourceFile, declaration_name, name_text};
 use crate::lang;
@@ -67,11 +67,12 @@ impl<'database> Membership<'database> {
         if argument.is_error() {
             return None;
         }
+        // The instance alone knows what a bare `T` or `T.Item` is, while `*T` is a pointer whatever `T` is.
+        let is_open = matches!(argument.key(self.db), TypeKey::Parameter(_) | TypeKey::Member { .. });
         let is_met = match rule {
-            TypeRule::Pointer => argument.is_pointer(self.db) || argument.is_generic(self.db),
+            TypeRule::Pointer => is_open || argument.is_pointer(self.db),
             TypeRule::Union => {
-                argument.is_generic(self.db)
-                    || matches!(members_of(self.db, argument), Members::Variants(_) | Members::Error)
+                is_open || matches!(members_of(self.db, argument), Members::Variants(_) | Members::Error)
             }
             TypeRule::Not(scalar) => argument != Type::scalar(scalar),
             TypeRule::Shape(shape) => {

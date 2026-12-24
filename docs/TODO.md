@@ -927,14 +927,15 @@ their variants, and the wraps of R-120. What stays open:
   variant of a type constructor typed `T.Item`, or by another constructor over `T` whose clause is evaluated, `struct(T:
   type) { image: Image(T); }`, is "not supported yet: P5" until each instance of the constructor is asked, after the
   signatures, whether its argument has the `Item` and meets the clause, with an error naming the field and the place
-  that wrote the instance; a clause there that is `T != b1` or `meta.kind(T) is .pointer` is still not asked of the
-  instance, so a wrong argument passes; tags of an outlined file of `std/` are checked only where the file is read
-  whole; a function of types in error that both a clause and a body call has its error twice, in it and at the call
-  whose clause asks, since `program_instances` does not walk clauses, R-380; an entry over run time values, R-240, a
-  shape on a type's own parameters or on a type attached to `Self`, a type attached to a constructor by its parameter,
+  that wrote the instance; a clause there that is `T != b1`, `meta.kind(T) is .pointer` or `is .union` is still not
+  asked of the instance, so a wrong argument passes; tags of an outlined file of `std/` are checked only where the file
+  is read whole; a function of types in error that both a clause and a body call has its error twice, in it and at the
+  call whose clause asks, since `program_instances` does not walk clauses, R-380; an entry over run time values, R-240,
+  a shape on a type's own parameters or on a type attached to `Self`, a type attached to a constructor by its parameter,
   `const Mapped.Item := B;`, a negated membership test, `not T: Shape`, the clause of a function without a body, a
   requirement's as `Traversable.traverse` has one, R-256, and an argument typed `T.Item` before the one that binds `T`
-  are "not supported yet: P5"; an attached type written out, `u32[4]`, is read as a value and so is an error.
+  are "not supported yet: P5"; an attached type written out, `u32[4]` or `?u8`, is read as a value and so is an error;
+  a wrong argument for a `T.Item` is refused as "expected `$T.Item`", which does not name the type it is there.
 - 2026-12-23, tags. Open until reflection reads them: `meta.tag_find` on fields and parameters, `meta.tagged`,
   `tag_span`, and a tag type's `check` and `label`; a tag on a `let` in a body, on an enum value and on a generic's or
   lambda's parameter is "not supported yet: P5", and `#test(...)` over parameters with defaults waits for those.
