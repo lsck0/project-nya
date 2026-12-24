@@ -1603,7 +1603,9 @@ impl<'shader> Emitter<'shader> {
         let function = self.body.function;
         let constant = function.constant(instruction.operands[0]).ok_or("a constant lies outside `extra`")?;
         if !constant.relocations.is_empty() {
-            return Err("a shader has no text and no function value, R-091".to_owned());
+            return Err(
+                "a shader reads no text, no function value and no constant in read-only data yet, R-091".to_owned()
+            );
         }
         let bytes: Vec<u8> = constant.bytes().collect();
         let shape = self.shape_here(instruction.type_word)?;
