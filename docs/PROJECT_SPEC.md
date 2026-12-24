@@ -9673,3 +9673,28 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   binder cannot write yet: `SetTraceLogCallback`, over C's `va_list`, and the colours, `RAYWHITE` and its kin, macros
   over a compound literal. Rejected: the memory platform beside the desktop one (a second archive for a test alone),
   and the colours written by hand (a binding is what `nya bind` writes, R-403).
+- 2026-12-24, what a toolchain ships and what a program holds, decided by the designer: "Vendor SDL, vendor Raylib.",
+  "when it comes to distribution, we ship the standard library, which of course also includes some assets, which also
+  includes the engine. We ship the compiler, obviously, and we ship pre-compiled binaries for SDL, Raylib, this sort of
+  stuff for the different targets", and "we can ship like a 500, 600, 700 megabyte compiler bundle with all the
+  libraries pre-compiled just for the convenience. But you, of course, only link statically everything, of course. You
+  only link what you actually use." R-403, R-404. One bundle holds the archives of every target, not the host's alone,
+  and installed it takes at most 700 MB; `archives/` joins the `bin/` and `lib/` of an installed toolchain. A shipped
+  library links statically, and a program holds the parts of it that its entry reaches. The words are read as being
+  about the shipped libraries: a Linux program with a window stays a dynamic executable against the system's glibc,
+  R-011, since its GPU driver is a shared library of the system.
+  - Which targets, "where it makes sense, which mostly will be Linux and Windows, ARM, and x86", is R-403's table as it
+    was: SDL and raylib on Linux with glibc and on Windows, raylib on Android too, neither on web or `none`.
+  - Measured, the archives of SDL and raylib in MB: `x86_64` Linux 7.1 and 4.4, `aarch64` Linux 7.1 and 4.2, `riscv64`
+    Linux 13.4 and 8.2, `x86_64` Windows 6.3 and 4.2, `aarch64` Windows 6.0 and 4.0; 64.9 together, 12.4 after `zstd
+    -19`. Only the first pair is built from the devenv's headers; the others were compiled against stand-ins, and SDL's
+    two for Windows are refused by the check for symbols defined twice, `TODO.md`, Questions.
+  - The bundle, estimated from these and from the archives nyangine builds: about 340 MB of archives over the targets of
+    R-403's table, `nya` with LLVM within its budget of 200 MB, `lib/` 14 MB, and the C headers, stubs and Windows
+    import definitions, which are 128 MB for more targets in Zig 0.17.1. That is about 690 MB, at the ceiling;
+    only the 64.9 MB and Zig's 128 MB are measured, and no packed bundle was.
+  - Programs, `x86_64` Linux, release: `hello` 15,880 bytes; `tests/shipped/raylib.nl`, five functions of raylib,
+    54,520; `tests/shipped/sdl.nl`, `SDL_GetVersion`, 23,392; an empty `main` beside an unreached function that calls
+    SDL 15,736. Of raylib's 9,088 symbols the second keeps 11.
+  Rejected: archives of the host's target alone with the others fetched when asked for (a build for another target would
+  need the network), and shared libraries beside the executable (R-011).

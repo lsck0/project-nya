@@ -5739,13 +5739,18 @@ const cycles_read := fn() -> u64 {
       entry points of sqlean and sqlite-vec too, `tomcrypt` and `ufbx`, each upstream's own name in the form of R-306.
       The compiler holds no list of them: what lies in `lib/bindings/` is a scope, and a project's own scope of that
       name is a second one, R-021's error. So a library added in a later release stops a project whose root holds that
-      name until the project renames its own, which is a breaking change as R-293 means it from v1 on. The link takes a
-      library's archive, and those it depends on, only when the exact call graph, R-053, reaches one of its functions,
-      so an unused import costs nothing, and `--gc-sections` drops what no call reaches, each archive built with a
-      section per function and per object. Two shipped libraries that define one symbol cannot stand in one program, an
-      error naming both libraries and the symbol, never the linker's. Within one archive no two objects define one
-      symbol, R-404. Known pairs: raylib with SDL_image, `qoi_decode`, and with SDL_mixer, `drmp3_*`; `lua` with
-      `luajit`, 115 names.
+      name until the project renames its own, which is a breaking change as R-293 means it from v1 on. A program holds
+      only what it uses. The link takes a library's archive, and those it depends on, only when the exact call graph,
+      R-053, reaches one of its functions from the program's entry, so an unused import and a function that is never
+      called cost nothing and add no notice, R-404, and `--gc-sections` drops what no call reaches, each archive built
+      with a section per function and per object. A shipped library always links statically into the executable, never
+      as a shared library beside it. This is about the libraries `nya` ships: what the operating system or its GPU
+      driver provides, the C library of a Linux program with a window, the Vulkan loader, the desktop's libraries and
+      Windows' DLLs, stays its own and is linked or loaded at run time, R-011, and a library a program loads when
+      present is the developer's, R-233, R-405. Two shipped libraries that define one symbol cannot stand in one
+      program, an error naming both libraries and the symbol, never the linker's. Within one archive no two objects
+      define one symbol, R-404. Known pairs: raylib with SDL_image, `qoi_decode` and `qoi_encode`, and with SDL_mixer,
+      `drmp3_*`, `drflac_*` and `stb_vorbis_*`; `lua` with `luajit`, 115 names. raylib and `sdl` stand in one program.
 - [ ] **R-404** A shipped library's truth is its source, pinned under the toolchain repository's `vendor/<name>/`. Its
       `SOURCE` holds the upstream address, the exact commit, the licence as an SPDX expression with the side taken of an
       `OR`, the licence of every bundled part that is compiled in, the source files and defines per target, every patch
@@ -5757,22 +5762,25 @@ const cycles_read := fn() -> u64 {
       needs a library that is not shipped, its licence is copyleft, or it would break the target's baseline CPU or
       import what R-011 does not allow, and SDL's GPU API is built with its Vulkan backend alone, R-406. `nya` writes
       the licence texts of what an executable links to `out/bin/<name>.licenses.txt`, since most of these licences ask
-      for their notice beside a binary. The archives are built from `vendor/`, shipped as the headers of R-011 are,
-      compressed and outside the `nya` binary, and not checked in; `cargo xtask ci full` builds them twice, in two
-      directories, and compares the bytes with each other and with the hashes recorded in `xtask/archives.toml`. The
-      compile maps its directory away and no source reads the clock, so a hash moves only with a pin, an option or the
-      LLVM release. Linux has two archives per architecture, one against glibc's headers at the default floor of R-011
-      and one against musl's, since a C file compiled against one libc does not link against the other: glibc's headers
-      turn `strtol` into `__isoc23_strtol`. SDL, its three companions and raylib have only the first. A
-      `build.glibc_floor` below the default is an error where the program links a shipped archive that names a symbol
-      the floor lacks, naming the library, the symbol and the version that has it; a higher floor links as it is.
-      Copyleft is refused, so SDL_mixer ships without mpg123, libgme and FluidSynth, all LGPL-2.1, and without its MIDI,
-      whose TiMidity is LGPL or Artistic; dr_mp3, dr_flac and stb_vorbis decode in their place.
-      Several sets under `vendor/` may make one archive, `archive` in their `SOURCE` naming it, and an archive is
-      refused at its build where two of its objects define one symbol, which the linker would choose between by their
-      order, or where it shares one with an archive it links, the two always standing in one program; the `SOURCE` that
-      renames it says so. An archive that is refused, for this or for a hash that is not the recorded one, is neither
-      recorded nor left where `nya` links it.
+      for their notice beside a binary. The archives are built from `vendor/` and not checked in. A toolchain is
+      distributed as one bundle per host: `bin/` with `nya`, `lib/` whole, `std`, `engine` and `bindings` with the
+      assets they embed, the headers and stubs of R-011 and R-013, and `archives/`, which holds the prebuilt archives of
+      every target of the table below, whatever the host, so a build for another target fetches nothing. The bundle is
+      compressed as a whole and unpacked where it is installed, and a program carries none of it but what R-403 links.
+      Installed it takes at most 700 MB. `cargo xtask ci full` builds the archives twice, in two directories, and
+      compares the bytes with each other and with the hashes recorded in `xtask/archives.toml`. The compile maps its
+      directory away and no source reads the clock, so a hash moves only with a pin, an option or the LLVM release.
+      Linux has two archives per architecture, one against glibc's headers at the default floor of R-011 and one against
+      musl's, since a C file compiled against one libc does not link against the other: glibc's headers turn `strtol`
+      into `__isoc23_strtol`. SDL, its three companions and raylib have only the first. A `build.glibc_floor` below the
+      default is an error where the program links a shipped archive that names a symbol the floor lacks, naming the
+      library, the symbol and the version that has it; a higher floor links as it is. Copyleft is refused, so SDL_mixer
+      ships without mpg123, libgme and FluidSynth, all LGPL-2.1, and without its MIDI, whose TiMidity is LGPL or
+      Artistic; dr_mp3, dr_flac and stb_vorbis decode in their place. Several sets under `vendor/` may make one archive,
+      `archive` in their `SOURCE` naming it, and an archive is refused at its build where two of its objects define one
+      symbol, which the linker would choose between by their order, or where it shares one with an archive it links, the
+      two always standing in one program; the `SOURCE` that renames it says so. An archive that is refused, for this or
+      for a hash that is not the recorded one, is neither recorded nor left where `nya` links it.
 - [ ] **R-405** Steam's library never comes with `nya`. The Steamworks SDK Access Agreement, section 1.1, lets a
       licensee "use and locally reproduce the SDK in source code form, solely to develop the Licensee Software", and
       distribute only `redistributable_bin`, "along with the Licensee Software". A program names its developer's own SDK

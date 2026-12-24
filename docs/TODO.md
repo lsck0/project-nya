@@ -219,6 +219,10 @@ waits for that.
 Work that is written and not on `master`, as of 2026-12-24. Each is kept as a branch; none is to be deleted before it
 landed or the designer dropped it. The gate branches of P5 to P13 are not listed here.
 
+- `wip/raylib-targets`, over `wip/raylib`: the archives of SDL and raylib for `aarch64` and `riscv64` Linux and for
+  Windows on `x86_64` and `aarch64`. Without the headers of the first question no hash can be recorded, so `cargo xtask
+  archives --pins` fails there. Against stand-ins for those headers every archive compiled, and all but SDL's two for
+  Windows, which the second question holds up, linked a program; PROJECT_SPEC, Decisions, 2026-12-24, what a toolchain ships.
 - `wip/p2-resolver`, 503bcdda5: overloads and operators resolved in two passes, held to a brute-force oracle, and the
   forms that work named for an operator no form reaches. Six commits on c5fe14aee, 7,685 lines in 44 files; 29 files
   conflict, `check/calls.rs`, `check/operators.rs`, `check/signatures.rs`, `database.rs` and the oracle in substance.
@@ -1141,6 +1145,20 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
+- 2026-12-24, fetching the C headers the shipped archives of other targets are compiled against, R-404. The recipes of
+  SDL and raylib for `aarch64` and `riscv64` Linux and for Windows on both architectures stand on `wip/raylib-targets`,
+  and `devenv.nix` there names the headers in the pinned nixpkgs, which every `devenv shell` then fetches once from
+  cache.nixos.org: glibc's for `aarch64`, 0.4 MB, 2.5 MB unpacked, and for `riscv64` as much, LGPL-2.1-or-later; the
+  kernel's headers for each, 1.9 MB, 7.5 MB unpacked, GPL-2.0 with the syscall note; mingw-w64's 14.0.0, 9 MB, 85 MB
+  unpacked, ZPL-2.1 and public domain parts. In all 14 MB. To link and run the Linux ones under `qemu-user`, glibc
+  itself, 7.9 MB more for each. Options: (a) take them into the devenv; (b) wait for P8, whose `vendor/glibc/` and
+  `vendor/mingw-w64/` hold the same headers, R-011. Recommended: (a), the headers alone, since P8 needs them anyway.
+- 2026-12-24, symbols that COFF objects share, R-404. `cargo xtask archives` refuses SDL's archives for Windows, since
+  two objects define `RuntimeClass_Windows_Devices_Geolocation_CivicAddress`, and before it `.refptr.SDL_event_lock`:
+  mingw-w64's headers mark such data so that the linker keeps any one copy, as a weak symbol of ELF, and `llvm-nm
+  --no-weak` does not leave them out. Options: (a) the check reads the mark, `Selection: Any`, from `llvm-readobj` and
+  passes over those symbols alone; (b) SDL is built without the Windows Runtime's gamepads, whose headers bring them.
+  Recommended: (a), which loosens a check and so waits for the designer's word.
 - 2026-12-24, the budgets of `check` and `editor` once `lib/std/core.nl` grows by the characters of `wip/p5-char-t33`,
   about 4,600 bytes. Every program outlines the whole file, so each byte added to it costs every program. The two rows
   counted 7,108,884 and 16,085,979 instructions over limits of 6,991,644 and 15,351,790, on 2cb4ae242 and before later
@@ -2202,6 +2220,15 @@ kin, in the specs, `lib/std/core.nl`, `crates/` and `tests/`; two gate tests tha
 single file reaching every shipped library first; PROJECT_SPEC, Decisions, 2026-12-23. Four questions are new: two for
 Steam's SDK, one for `-record` in a built program and one for a storage texture's load and store, since answered.
 
+2026-12-24: raylib 6.2 ahead of P8 on `wip/raylib`: `vendor/raylib/`, its archive for `x86_64` Linux, the binding
+`lib/bindings/raylib.ni` and `tests/shipped/raylib.nl`, and an executable lowered from its entry, so a library that only
+an unreached function calls is no longer linked. `scope "raylib"` was tried over `wip/sdl-scope`: a program drew a
+rectangle into an image and read it back, and another drew text in a hidden window under Xvfb. Once that branch is on
+`master`, `tests/shipped/raylib.nl` is written over the binding in place of its own `@c_import`s. Open: `nya bind` skips
+a macro over a compound literal without a word, raylib's 26 colours among them, so a program writes
+`raylib.Color.{ r = 245, g = 245, b = 245, a = 255 }`; `SetTraceLogCallback` needs C's `va_list`; and the archives of
+SDL and raylib name glibc 2.38's `__isoc23_strtol`, so the default floor of R-011 is no older, or their headers are.
+
 2026-12-23: SQLite, LibTomCrypt and LibTomMath ahead of P8 on `wip/p8-archives`: `vendor/sqlcipher/`, `sqlean/` and
 `sqlite_vec/` make one archive, `cargo xtask archives <name>` builds the ones named and those they link, and an archive
 that defines a symbol twice or shares one with an archive it links is refused. Every archive keeps its frame pointers.
@@ -2215,9 +2242,7 @@ target's own loader path end that.
 `system_cc_link`, with the licence notices beside the executable. `tests/shipped/sdl.nl` prints 3005000. Open: the glibc
 floor of R-011, since a program that opens a window now needs glibc 2.43; the musl archive; the named error for two
 libraries that share a symbol; `lib/bindings/sdl.inline.c`, which SDL's archive has to compile, R-304, and does not yet;
-and R-403's exact call graph: a function that `main` never reaches still links the library it calls, with its notices,
-since the link reads the lowered functions; and R-021's refusal of a project's own `sdl.nl` beside the binding, which
-comes only where the project imports `sdl`. `r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects`
+and R-021's refusal of a project's own `sdl.nl` beside the binding, which comes only where the project imports `sdl`. `r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects`
 and `r404_the_notices_of_what_a_program_links_stand_beside_it` wait first for a build to read only what it reaches of
 `std/`, R-258, since `lib/std/core.nl` does not parse whole and no program builds before that, and then for `if` and
 `while` as templates, R-275. `scope "sdl"` waits for `c_int` and its kin, `@opaque` and `@c_union`, R-304, and for the
