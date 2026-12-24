@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use super::source_run;
-use crate::PROGRAM_DIRECTORY;
 use crate::codegen_llvm::elf_symbols;
+use crate::{PROGRAM_DIRECTORY, ProgramRun, source_run_with};
 use harness::sim::Platform;
 
 const READS: &str = r#"scope main;
@@ -125,12 +125,61 @@ fn equal_data_is_one_global() {
                   const main := fn() {\n    take(&A, &B, &C);\n    take(&B, &A, &C);\n};\n";
     let run = source_run("constants_shared", source.as_bytes());
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let executable = Path::new(PROGRAM_DIRECTORY).join("constants_shared/out/bin/main");
-    let bytes = Platform::real().files.read(&executable).expect("the executable reads");
-    let is_data = |name: &str| name.starts_with("__nya_data_");
-    let globals: Vec<String> =
-        elf_symbols(&bytes).into_iter().map(|(name, ..)| name).filter(|name| is_data(name)).collect();
+    let globals = data_symbols("constants_shared");
     assert_eq!(globals.len(), 2, "{globals:#?}");
+}
+
+/// The data symbols of a program built under `name`.
+fn data_symbols(name: &str) -> Vec<String> {
+    let executable = Path::new(PROGRAM_DIRECTORY).join(name).join("out/bin/main");
+    let bytes = Platform::real().files.read(&executable).expect("the executable reads");
+    let names = elf_symbols(&bytes).into_iter().map(|(name, ..)| name);
+    names.filter(|name| name.starts_with("__nya_data_")).collect()
+}
+
+/// Runs a program of `main.nl` and `other.nl` in one build mode.
+fn two_files_run(name: &str, main: &str, other: &str, mode: &str) -> ProgramRun {
+    let path = Path::new(PROGRAM_DIRECTORY).join(name).join("other.nl");
+    Platform::real().files.write(&path, other.as_bytes()).expect("the second file writes");
+    source_run_with(name, main.as_bytes(), &["-mode", mode])
+}
+
+/// `release` copies the small functions of the other file, whose blocks of data, one behind another, have indices that
+/// the blocks of this file have too.
+#[test]
+fn a_function_of_another_file_reads_its_own_blocks() {
+    let mut main = "scope main;\n\nconst io := scope \"std/io\";\nconst other := scope \"other\";\n".to_owned();
+    let mut checks = String::new();
+    for index in 0..24 {
+        main.push_str(&format!("\nconst T{index}: u32[2] = .{{ {index}, 100 }};\n"));
+        checks.push_str(&format!("    if first(&T{index}) != {index} {{ io.println(\"own {index}\"); }}\n"));
+    }
+    main.push_str("\nconst first := fn(table: *u32[2]) -> u32 {\n    return (*table)[0];\n};\n");
+    main.push_str(&format!("\nconst main := fn() {{\n{checks}"));
+    main.push_str("    if first(other.plain()) != 700 { io.println(\"copied\"); }\n");
+    main.push_str("    if first(other.nested().table) != 800 { io.println(\"nested\"); }\n");
+    main.push_str("    io.println(\"read\");\n};\n");
+    let other = "scope other;\n\npub const Holder := struct {\n    table: *u32[2];\n};\n\n\
+                 const PLAIN: u32[2] = .{ 700, 701 };\nconst INNER: u32[2] = .{ 800, 801 };\n\
+                 const HOLDER := Holder.{ table = &INNER };\n\n\
+                 pub const plain := fn() -> *u32[2] {\n    return &PLAIN;\n};\n\n\
+                 pub const nested := fn() -> *Holder {\n    return &HOLDER;\n};\n";
+    for mode in ["debug", "release"] {
+        let run = two_files_run(&format!("constants_copied_{mode}"), &main, other, mode);
+        assert_eq!((run.code, run.stdout.as_str()), (0, "read\n"), "{mode}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn equal_data_of_two_files_is_one_global() {
+    let main = "scope main;\n\nconst other := scope \"other\";\n\nconst TABLE: u32[4] = .{ 9, 8, 7, 6 };\n\n\
+                const main := fn() {\n    other.take(&TABLE);\n    other.take_own();\n};\n";
+    let other = "scope other;\n\nconst TABLE: u32[4] = .{ 9, 8, 7, 6 };\n\n\
+                 pub const take := fn(table: *u32[4]) {\n};\n\npub const take_own := fn() {\n    take(&TABLE);\n};\n";
+    let run = two_files_run("constants_two_files", main, other, "debug");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let globals = data_symbols("constants_two_files");
+    assert_eq!(globals.len(), 1, "{globals:#?}");
 }
 
 const OUTSIDE: &str = r#"scope main;

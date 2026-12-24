@@ -1003,8 +1003,8 @@ struct PartWriter<'part, 'writer, 'context> {
     functions: BTreeMap<&'part [u8], FunctionId>,
     /// Each string literal's global by its bytes, so equal literals share one copy.
     texts: BTreeMap<&'part [u8], GlobalId>,
-    /// Each block of data's global by its symbol.
-    data: BTreeMap<SymbolIndex, GlobalId>,
+    /// Each block of data's global by its hash, since a copied function's module has indices of its own.
+    data: BTreeMap<[u8; 16], GlobalId>,
     /// The module's own fused multiply-add of `f32` and of `f64`, where the target has none.
     multiply_adds: BTreeMap<Class, FunctionId>,
     traps: Traps<'part>,
@@ -1235,31 +1235,33 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// The global of a block of data. The globals of the blocks it points into are written before it, without recursion
     /// since their chain has any length.
     fn data_global(&mut self, symbol: SymbolIndex) -> Result<GlobalId, NativeError> {
-        let mut waiting = vec![symbol];
+        let asked = self.data_block(symbol)?;
+        let mut waiting = vec![asked];
         while let Some(&block) = waiting.last() {
-            if self.data.contains_key(&block) {
+            if self.data.contains_key(&block.hash) {
                 waiting.pop();
                 continue;
             }
-            let data = self.data_block(block)?;
             let count_before = waiting.len();
-            for relocation in data.relocations() {
-                let Some(target) = relocation.symbol else { continue };
-                let is_block = self.module.symbols.data(target).is_some();
-                if is_block && !self.data.contains_key(&target) {
-                    waiting.push(target);
-                }
+            for relocation in block.relocations() {
+                let target = self.data_target(relocation);
+                waiting.extend(target.filter(|target| !self.data.contains_key(&target.hash)));
             }
             if waiting.len() == count_before {
-                let global = self.data_global_write(data)?;
-                self.data.insert(block, global);
+                let global = self.data_global_write(block)?;
+                self.data.insert(block.hash, global);
             }
         }
-        Ok(self.data[&symbol])
+        Ok(self.data[&asked.hash])
     }
 
     fn data_block(&self, symbol: SymbolIndex) -> Result<Data<'part>, NativeError> {
         self.module.symbols.data(symbol).ok_or_else(|| invalid("a block of data without its record"))
+    }
+
+    /// The block a relocation points into; `None` for the relocation's own block and for a function.
+    fn data_target(&self, relocation: DataRelocation) -> Option<Data<'part>> {
+        self.module.symbols.data(relocation.symbol?)
     }
 
     /// Writes the global of a block whose targets have theirs.
@@ -1275,10 +1277,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     /// The address a block's relocation holds.
     fn data_address(&mut self, relocation: DataRelocation) -> Result<Address, NativeError> {
-        let Some(target) = relocation.symbol else { return Ok(Address::Within(None, relocation.addend)) };
-        match self.data.get(&target) {
-            Some(&global) => Ok(Address::Within(Some(global), relocation.addend)),
-            None => self.symbol_address(target),
+        let Some(symbol) = relocation.symbol else { return Ok(Address::Within(None, relocation.addend)) };
+        match self.data_target(relocation) {
+            Some(block) => Ok(Address::Within(Some(self.data[&block.hash]), relocation.addend)),
+            None => self.symbol_address(symbol),
         }
     }
 

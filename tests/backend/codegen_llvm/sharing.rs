@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
-use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type, YIELD_SYMBOL};
+use backend::ir::{Class, FunctionBuilder, IrFunction, Module, SymbolKind, Symbols, Type, YIELD_SYMBOL};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::sim::{Platform, Seed};
 
@@ -94,6 +94,53 @@ fn a_function_named_by_a_constant_alone_is_copied_with_it() {
     let holder = object(&objects, "main").passes.as_ref().expect("both sides were asked").before.as_str();
     let copy = definition(holder, "main.callee(").expect("the holder's module copies the callee");
     assert!(copy.starts_with("define linkonce_odr i32 "), "{copy}");
+}
+
+/// The module `name` with the one function `function` gives, the program's entry where `is_entry`.
+fn module_of(name: &str, is_entry: bool, function: impl FnOnce(&mut Symbols) -> IrFunction) -> Arc<Module> {
+    let mut symbols = Symbols::default();
+    let functions = vec![function(&mut symbols)];
+    Arc::new(Module { name: name.to_owned(), symbols, functions, entry: is_entry.then_some(0) })
+}
+
+/// The modules' LLVM IR before any pass, which LLVM's verifier has passed.
+fn texts_before_passes(modules: Vec<Arc<Module>>, options: CodegenOptions) -> Vec<String> {
+    let options = CodegenOptions { passes: true, verify: true, ..options };
+    let generated = modules_generate(&ThreadExecutor::new(1), modules, &options);
+    let objects = generated.into_iter().map(|object| object.expect("it generates"));
+    objects.filter_map(|object| object.passes).map(|passes| passes.before).collect()
+}
+
+/// The blocks of data of two modules have the same index in each one's symbols.
+#[test]
+fn a_copied_function_reads_the_data_of_its_own_module() {
+    let main = module_of("main", true, |symbols| {
+        let function = symbols.add(SymbolKind::Function, b"main.main() -> void");
+        let record = symbols.data_record(1, b"main", &[]);
+        let data = symbols.add(SymbolKind::Data, &record);
+        let tables = symbols.add(SymbolKind::Function, b"tables.table() -> *u8");
+        let mut builder = FunctionBuilder::new(function, &[], Type::VOID);
+        builder.address(data);
+        builder.call(tables, Type::class(Class::Pointer), &[]);
+        builder.return_value(None);
+        builder.finish()
+    });
+    let tables = module_of("tables", false, |symbols| {
+        let function = symbols.add(SymbolKind::Function, b"tables.table() -> *u8");
+        let record = symbols.data_record(1, b"table", &[]);
+        let data = symbols.add(SymbolKind::Data, &record);
+        let mut builder = FunctionBuilder::new(function, &[], Type::class(Class::Pointer));
+        let address = builder.address(data);
+        builder.return_value(Some(address));
+        builder.finish()
+    });
+    let texts = texts_before_passes(vec![main, tables], CodegenOptions::release());
+    let returned = |text: &str| {
+        let line = text.lines().find(|line| line.trim_start().starts_with("ret ptr ")).expect("it returns an address");
+        line.trim().to_owned()
+    };
+    assert!(returned(&texts[1]).contains("__nya_data_"), "{}", returned(&texts[1]));
+    assert_eq!(returned(&texts[0]), returned(&texts[1]), "the copy returns what the function returns");
 }
 
 /// A `yield` names no symbol, and its function is still one another module calls, never copied, R-350.
