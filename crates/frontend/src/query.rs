@@ -696,10 +696,13 @@ pub fn symbols(database: &Database, pattern: &str) -> Vec<Declaration> {
 }
 
 /// Everything whose stable symbol, R-025, is `symbol`: declarations, a struct's field as `<type>.<field>` or a file's
-/// scope. Several only for two declarations of one C function.
+/// scope. Several only for two declarations of one C function. Where nothing has it and a declaration that may have it
+/// waits for a later phase, the phase ends the run, since the answer would be silently short.
 pub fn symbol_find(database: &Database, symbol: &str) -> Vec<Target> {
     let _span = harness::probe!("query.symbol_find");
     let mut found = Vec::new();
+    // The phase of the first declaration that may have the symbol and waits for one.
+    let mut waits_for = None;
     let field = symbol.rsplit_once('.');
     for &file in database.files().iter().filter(|&&file| !check::file_broken(database, file)) {
         if database.scope_path(file) == symbol {
@@ -719,27 +722,46 @@ pub fn symbol_find(database: &Database, symbol: &str) -> Vec<Target> {
             if !c_symbol && !is_held {
                 continue;
             }
-            let own = database.function_symbol(declaration);
+            let own = symbol_or_path(database, declaration);
             if own == symbol {
                 found.push(Target::Declaration(declaration));
             }
+            let signature = match database.declaration_signature_or_phase(declaration) {
+                Ok(signature) => signature,
+                Err(phase) => {
+                    waits_for = waits_for.or(Some(phase));
+                    continue;
+                }
+            };
             if let Some((_, name)) = field.filter(|(owner, _)| own == *owner)
-                && let SignatureKind::Struct(fields) = &database.declaration_signature(declaration).kind
+                && let SignatureKind::Struct(fields) = &signature.kind
                 && let Some(index) = fields.iter().position(|field| name_text(database, field.name) == name)
             {
                 found.push(Target::Field { owner: declaration, index: index as u32 });
             }
         }
     }
+    if let Some(phase) = waits_for.filter(|_| found.is_empty()) {
+        harness::not_supported(phase);
+    }
     found
 }
 
-/// A target's stable symbol, R-025; `None` for a local, which has none.
+/// A declaration's stable symbol, R-025, or its path where its signature waits for a later phase, so that it hides no
+/// other declaration of an answer.
+fn symbol_or_path(database: &Database, declaration: Declaration) -> String {
+    match database.declaration_signature_or_phase(declaration) {
+        Ok(_) => database.function_symbol(declaration),
+        Err(_) => check::declaration_path(database, declaration),
+    }
+}
+
+/// A target's stable symbol, R-025, or `symbol_or_path`'s path; `None` for a local, which has none.
 pub fn target_symbol(database: &Database, target: Target) -> Option<String> {
     match target {
-        Target::Declaration(declaration) => Some(database.function_symbol(declaration)),
+        Target::Declaration(declaration) => Some(symbol_or_path(database, declaration)),
         Target::Field { owner, .. } => {
-            Some(format!("{}.{}", database.function_symbol(owner), target_name(database, target)))
+            Some(format!("{}.{}", symbol_or_path(database, owner), target_name(database, target)))
         }
         Target::Scope(file) => Some(database.scope_path(file)),
         Target::Local { .. } => None,
@@ -867,7 +889,7 @@ pub fn symbols_answer(database: &Database, pattern: &str) -> Answer {
     for declaration in symbols(database, pattern) {
         let Some(location) = definition(database, Target::Declaration(declaration)) else { continue };
         let (span, place) = places.show(database, location);
-        let symbol = database.function_symbol(declaration);
+        let symbol = symbol_or_path(database, declaration);
         let kind = check::declaration_kind(database, declaration).map(DeclarationKind::name);
         lines.push(format!("{place}: {symbol}"));
         found.push(json!({ "symbol": symbol, "kind": kind, "span": span }));

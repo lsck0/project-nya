@@ -1916,7 +1916,10 @@ impl Database {
         answer_or_raise(self.declaration_signature_or_phase(declaration))
     }
 
-    fn declaration_signature_or_phase(&self, declaration: Declaration) -> Result<Arc<Signature>, &'static str> {
+    pub(crate) fn declaration_signature_or_phase(
+        &self,
+        declaration: Declaration,
+    ) -> Result<Arc<Signature>, &'static str> {
         self.asked(|database| declaration_signature_or_phase(database, declaration))
     }
 

@@ -239,16 +239,40 @@ fn symbols_name_each_operator_as_its_signature_does() {
     assert!(operators > 100, "the prelude's operators and conversions are among them: {operators}");
 }
 
+/// `main.nl` beside declarations that wait for a later phase: an operator, one whose own type waits, a function with a
+/// constant in its body and a struct; and beside a C function that waits for none.
+fn waiting_program() -> Loaded {
+    let waiting = "const Letter := struct {
+    byte: u8;
+};
+
+const Letter.(_ + _) := fn(left: Letter, right: char) -> Letter {
+    return left;
+};
+
+const f16.(_ + _) := fn(left: f16, right: f16) -> f16 {
+    return left;
+};
+
+const Letter.raised := fn(letter: Letter, by: char) -> Letter {
+    const BY := 1;
+    return letter;
+};
+
+const Glyph := struct {
+    letter: char;
+};
+
+@c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;
+";
+    program(&[(MAIN, &format!("{MAIN_SOURCE}\n{waiting}")), (SHAPES, SHAPES_SOURCE)])
+}
+
 /// A name asks for no type of a later phase: a declaration that waits for one is listed by the name it is written with,
 /// and hides none of the others.
 #[test]
 fn symbols_name_a_declaration_that_waits_for_a_later_phase_as_it_is_written() {
-    let operators = "const Letter := struct {\n    byte: u8;\n};\n\n\
-        const Letter.(_ + _) := fn(left: Letter, right: char) -> Letter {\n    return left;\n};\n\n\
-        const f16.(_ + _) := fn(left: f16, right: f16) -> f16 {\n    return left;\n};\n\n\
-        const Letter.raised := fn(letter: Letter, by: char) -> Letter {\n    const BY := 1;\n    return letter;\n};\n";
-    let source = format!("{MAIN_SOURCE}\n{operators}");
-    let loaded = program(&[(MAIN, &source), (SHAPES, SHAPES_SOURCE)]);
+    let loaded = waiting_program();
     let database = &loaded.database;
     let found = |pattern: &str| -> Vec<String> {
         symbols(database, pattern).iter().map(|&declaration| declaration_path(database, declaration)).collect()
@@ -259,6 +283,34 @@ fn symbols_name_a_declaration_that_waits_for_a_later_phase_as_it_is_written() {
     );
     assert_eq!(found("main.f16"), ["main.f16.(_ + _)"]);
     assert_eq!(found("main.pick"), ["main.pick", "main.pick"], "what waits hides no other name");
+}
+
+/// An answer gives the symbol of each declaration, and the path of one whose signature waits for a later phase.
+#[test]
+fn an_answer_holds_what_waits_for_a_later_phase_beside_the_symbols_of_the_others() {
+    let loaded = waiting_program();
+    let database = &loaded.database;
+    let listed = |pattern: &str| -> Vec<String> {
+        let answer = query::symbols_answer(database, pattern).value;
+        let symbols = answer["symbols"].as_array().expect("a list").iter();
+        symbols.map(|found| found["symbol"].as_str().expect("a symbol").to_owned()).collect()
+    };
+    let letters = ["main.Letter", "main.Letter.(_ + _)", "main.Letter.raised", "main.Letter.raised.BY"];
+    assert_eq!(listed("main.Letter"), letters);
+    assert_eq!(listed("main.pick"), ["main.pick(u32) -> u32", "main.pick(u64) -> u64"]);
+    for symbol in ["main.Letter", "main.Letter.byte", "main.Letter.raised", "abs", "std.core.u8.(_ + _)(u8, u8) -> u8"]
+    {
+        assert_eq!(symbol_find(database, symbol).len(), 1, "`{symbol}` is found beside what waits");
+    }
+}
+
+/// A symbol that nothing has may be that of a declaration that waits, which is reported and not left out.
+#[test]
+fn a_symbol_that_only_a_waiting_declaration_may_have_is_reported() {
+    let loaded = waiting_program();
+    let database = &loaded.database;
+    assert_eq!(supported(|| symbol_find(database, "main.Glyph.letter")), Err(Some(NotSupported("P3"))));
+    assert_eq!(symbol_find(database, "main.nothing"), [], "no waiting declaration has a name like it");
 }
 
 /// A file that does not parse answers nothing and names why; the others answer still.
