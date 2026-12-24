@@ -298,3 +298,26 @@ fn a_shipped_library_is_imported_by_its_name() {
     let message = diagnostics[0]["message"].as_str().expect("a message");
     assert!(message.contains("`sdl2`") && message.contains("`sdl`"), "{message}");
 }
+
+/// What a later phase brings is named by that phase, never called a mistake of the program's.
+#[test]
+fn what_a_later_phase_brings_is_named_with_it() {
+    let platform = platform_with_std(Seed(0));
+    for (declaration, phase) in [
+        ("@c_layout const Point := struct { x: u32; };", "P8"),
+        ("@align(64) const Point := struct { x: u32; };", "P3"),
+        ("const Point := struct { @align(64) x: u32; };", "P3"),
+        ("@synchronizes const Flag := struct { word: u32; };", "P9"),
+        ("@must_use const next := fn() -> u32 { return 1; };", "P6"),
+        ("@implicit const u64.(_) := fn(flag: Flag) -> u64 { return 1; };\n\nconst Flag := struct { on: b8; };", "P2"),
+    ] {
+        let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
+        assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{declaration}");
+    }
+    for (declaration, line) in
+        [("@c_layuot const Point := struct { x: u32; };", 3), ("@alignn const next := fn() {};", 3)]
+    {
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0013".to_owned(), line)]), "{declaration}");
+    }
+}

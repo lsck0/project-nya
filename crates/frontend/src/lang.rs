@@ -787,6 +787,39 @@ pub fn later_type_phase(name: &str) -> Option<&'static str> {
     vector_phase.or(matches!(name, "char" | "type").then_some("P3"))
 }
 
+/// The marks of R-073's list that no declaration, field or variant takes yet, and the phase each lands with the
+/// requirement that gives it meaning. `@single` and `@override_syntax` stand after a scope line, never here.
+const MARKS_LATER: &[(&str, &str)] = &[
+    ("implicit", "P2"),
+    ("align", "P3"),
+    ("layout", "P3"),
+    ("check", "P5"),
+    ("inline", "P5"),
+    ("allocates", "P6"),
+    ("must_use", "P6"),
+    ("not", "P6"),
+    ("crash_handler", "P7"),
+    ("deprecated", "P7"),
+    ("opaque", "P7"),
+    ("serialized", "P7"),
+    ("trace", "P7"),
+    ("c_export", "P8"),
+    ("c_layout", "P8"),
+    ("c_promoted", "P8"),
+    ("c_union", "P8"),
+    ("interrupt", "P8"),
+    ("naked", "P8"),
+    ("section", "P8"),
+    ("link_sized", "P9"),
+    ("synchronizes", "P9"),
+    ("debug_info", "P10"),
+];
+
+/// The phase that brings a mark of the compiler's list, R-073; `None` for one that is read and for any other name.
+pub fn later_mark_phase(name: &str) -> Option<&'static str> {
+    MARKS_LATER.iter().find(|(later, _)| *later == name).map(|(_, phase)| *phase)
+}
+
 /// The intrinsic an `@intrinsic("name")` names, R-247.
 pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
     if let Some((_, phase)) = FAMILIES.iter().find(|(prefix, _)| name.starts_with(prefix)) {
@@ -1086,6 +1119,14 @@ mod tests {
         assert_eq!(intrinsic_parse("s64.convert_wrap.u64"), Ok(wrap));
         assert_eq!(intrinsic_parse("s32.convert_wrap.u64"), Err(IntrinsicProblem::Unknown), "it never widens");
         assert_eq!(wrap.signature(), (vec![Scalar::S64], Scalar::U64));
+    }
+
+    #[test]
+    fn a_mark_of_a_later_phase_is_named_with_it() {
+        assert_eq!((later_mark_phase("align"), later_mark_phase("c_layout")), (Some("P3"), Some("P8")));
+        for other in ["c_import", "precedence", "c_layuot", "secret"] {
+            assert_eq!(later_mark_phase(other), None, "{other}");
+        }
     }
 
     #[test]

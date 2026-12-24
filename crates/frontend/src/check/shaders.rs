@@ -27,7 +27,7 @@ use super::{
 };
 use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
-use crate::lang::{Lanes, Scalar};
+use crate::lang::{self, Lanes, Scalar};
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// The file of `scope "std/gpu"`, whose marks the compiler owns, R-092.
@@ -234,6 +234,9 @@ impl SignatureReader<'_> {
 
     /// The mark of `std/gpu` that a mark's path names, `None` once its error is reported.
     pub(super) fn gpu_mark_resolve(&mut self, written: &Mark) -> Option<GpuMark> {
+        if let Some(phase) = lang::later_mark_phase(written.name) {
+            harness::not_supported(phase);
+        }
         let unknown = format!("no mark is named `@{}`", written.name);
         let Some(names) = written.path.and_then(|path| path_names(&self.view, path)) else {
             self.mark_error(unknown, self.view.token_span(written.node), "unknown mark");

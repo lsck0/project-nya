@@ -1741,6 +1741,9 @@ impl SignatureReader<'_> {
                 "shader" => read.shader = self.stage_read(&mark),
                 other if other.contains('.') => self.gpu_declaration_mark_read(&mark),
                 other => {
+                    if let Some(phase) = lang::later_mark_phase(other) {
+                        harness::not_supported(phase);
+                    }
                     let message = format!("no mark is named `@{other}`");
                     self.error(Code::MarkInvalid, message, span, "unknown mark");
                 }
