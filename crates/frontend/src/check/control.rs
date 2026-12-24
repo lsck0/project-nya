@@ -73,7 +73,7 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// A block, labelled block, `loop` or `switch`, by what its place takes of it.
+    /// A block, labelled block, capture block, `loop` or `switch`, by what its place takes of it.
     pub(super) fn control_check(&mut self, node: NodeIndex, wanted: Wanted) -> u32 {
         match self.view.kind(node) {
             NodeKind::Block => {
@@ -82,6 +82,7 @@ impl BodyChecker<'_> {
                 self.join_close(Expression::Block { block, target: None }, node)
             }
             NodeKind::LabeledBlock => self.labeled_block_check(node, wanted),
+            NodeKind::CaptureBlock => self.capture_block_check(node, wanted),
             NodeKind::Loop => self.loop_check(node),
             _ => self.switch_check(node, wanted),
         }
@@ -98,7 +99,10 @@ impl BodyChecker<'_> {
     }
 
     pub(super) fn is_control(&self, node: NodeIndex) -> bool {
-        matches!(self.view.kind(node), NodeKind::Block | NodeKind::LabeledBlock | NodeKind::Loop | NodeKind::Switch)
+        matches!(
+            self.view.kind(node),
+            NodeKind::Block | NodeKind::LabeledBlock | NodeKind::CaptureBlock | NodeKind::Loop | NodeKind::Switch
+        )
     }
 
     // Joins.
@@ -734,6 +738,7 @@ impl CheckedBody {
                     | Expression::Dangling
                     | Expression::Zero
                     | Expression::Trap { .. } => {}
+                    Expression::Closure { environment, .. } => stack.push(Operand::Value(environment)),
                     Expression::Block { block, .. } => stack.push(Operand::Block(block)),
                     Expression::Loop { block, target } => {
                         stack.push(Operand::Block(block));
@@ -803,6 +808,8 @@ impl View<'_> {
         while let Some(node) = stack.pop() {
             let mut children = self.children(node);
             match self.kind(node) {
+                // A literal is a function of its own, whose rows are its body's.
+                NodeKind::Function => continue,
                 NodeKind::Block => {
                     children.retain(|&statement| !self.is_constant(statement));
                     count.blocks += 1;

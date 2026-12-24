@@ -55,6 +55,14 @@ fn constants_of_every_type_check() {
         "const LINE := Line.{ from = .{ x = 1 }, to = .{ x = 2 } };\nconst FROM := LINE.from;\nconst X: u32 = LINE.from.x;",
         "const POINTER: *Point = &ORIGIN;\nconst ORIGIN := Point.{ x = 0 };",
         "const CHOSEN: u32 = switch true { case true { 1 } case false { 2 } };",
+        "const COUNTED := {\n    const STEP: u32 = 3;\n    const NEXT := STEP + 1;\n    NEXT\n};",
+        "const DOUBLED := Step.{ run = fn(n: u32) -> u32 { return n * 2; } };\n\
+         const Step := struct { run: fn(n: u32) -> u32; };\n\
+         const f := fn() -> u32 {\n    return DOUBLED.run(1);\n};",
+        "const STEP: fn(n: u32) -> u32 = next;\nconst next := fn(n: u32) -> u32 {\n    return n + 1;\n};\n\
+         const f := fn() -> u32 {\n    return STEP(1);\n};",
+        "const Operation := fn(*u8[N]) -> u32;\nconst N := 2;",
+        "const next: fn(next: u32) -> u32 = advance;\nconst advance := fn(n: u32) -> u32 {\n    return n + 1;\n};",
         "const COUNTED: u32 = {\n    const STEP: u32 = 3;\n    let mut sum: u32 = 0;\n    sum += STEP;\n    sum\n};",
     ] {
         let (code, diagnostics) = rest_run(rest);
@@ -153,6 +161,18 @@ fn a_count_that_reads_what_it_counts_is_one_cycle() {
             &["`N` needs `make`", "`make` needs `S`", "`S` needs `N`"][..],
         ),
         (
+            "const Calls := struct { run: fn(*u8[N]) -> u32; count: u64; };\n\
+             const taken := fn(list: *u8[2]) -> u32 {\n    return 1;\n};\n\
+             const CALLS: Calls = .{ run = taken, count = 2 };\nconst N := CALLS.count;",
+            &["`N` needs `CALLS`", "`CALLS` needs `Calls`", "`Calls` needs `N`"][..],
+        ),
+        (
+            "const Calls := struct { run: fn(list: *u8[N]) -> u32; count: u64; };\n\
+             const taken := fn(list: *u8[2]) -> u32 {\n    return 1;\n};\n\
+             const CALLS: Calls = .{ run = taken, count = 2 };\nconst N := CALLS.count;",
+            &["`N` needs `CALLS`", "`CALLS` needs `Calls`", "`Calls` needs `N`"][..],
+        ),
+        (
             "const taken := fn(list: *u8[N]) -> u64 {\n    return 2;\n};\nconst LIST: u8[2] = .{ 1, 2 };\n\
              const N := taken(&LIST);",
             &["`N` needs `taken`", "`taken` needs `N`"][..],
@@ -190,6 +210,31 @@ fn a_count_that_reads_what_it_counts_is_one_cycle() {
             "const g := fn(n: u64) -> u64 {\n    return h(n);\n};\nconst h := fn(n: u64) -> u64 {\n    \
              let same := g(n);\n    let list: u8[N] = .{ 1, 2 };\n    return same;\n};\nconst N: u64 = g(1);",
             &["`N` needs itself to be computed: `N` needs `g`, `g` needs `h`, `h` needs `N`"][..],
+        ),
+        // A literal is a step as a function with a name is.
+        (
+            "const run := fn(step: fn() -> u64) -> u64 {\n    return step();\n};\nconst f := fn() -> u64 {\n    \
+             return run(fn() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        return 2;\n    });\n};\n\
+             const N: u64 = f();",
+            &["`N` needs `f`", "`f` needs `fn`", "`fn` needs `N`"][..],
+        ),
+        (
+            "const run := fn(step: fn() -> u64) -> u64 {\n    return step();\n};\nconst f := fn() -> u64 {\n    \
+             let k: u64 = 2;\n    return run(fn[k]() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        \
+             return k;\n    });\n};\nconst N: u64 = f();",
+            &["`N` needs `f`", "`f` needs `fn`", "`fn` needs `N`"][..],
+        ),
+        (
+            "const f := fn() -> u64 {\n    const inner := fn() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        \
+             return 2;\n    };\n    return inner();\n};\nconst N: u64 = f();",
+            &["`N` needs `f`", "`f` needs `inner`", "`inner` needs `N`"][..],
+        ),
+        // The function of the literal calls itself through it, which needs nothing.
+        (
+            "const run := fn(step: fn() -> u64) -> u64 {\n    return step();\n};\nconst f := fn(n: u64) -> u64 {\n    \
+             return run(fn() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        return f(0);\n    });\n};\n\
+             const N: u64 = f(1);",
+            &["`N` needs `f`", "`f` needs `fn`", "`fn` needs `N`"][..],
         ),
         // The function comes first in the order of keys and has no body.
         (
@@ -241,6 +286,34 @@ fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
         (
             "const g := fn(n: u64) -> u64 {\n    return h(n);\n};\nconst h := fn(n: u64) -> u64 {\n    \
              let list: u8[N] = .{ 1, 2 };\n    return g(n);\n};\nconst N: u64 = g(1);",
+            1,
+        ),
+        (
+            "const run := fn(step: fn() -> u64) -> u64 {\n    return step();\n};\nconst f := fn() -> u64 {\n    \
+             return run(fn() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        return 2;\n    });\n};\n\
+             const N: u64 = f();",
+            1,
+        ),
+        (
+            "const run := fn(step: fn() -> u64) -> u64 {\n    return step();\n};\nconst f := fn() -> u64 {\n    \
+             let k: u64 = 2;\n    return run(fn[k]() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        \
+             return k;\n    });\n};\nconst N: u64 = f();",
+            1,
+        ),
+        // Two instances of one literal, inside a function whose parameter it names.
+        (
+            "const run := fn(step: fn() -> u64) -> u64 {\n    return step();\n};\n\
+             const f := fn(value: $T) -> u64 {\n    return run(fn[value]() -> u64 {\n        \
+             let list: u8[N] = .{ 1, 2 };\n        let same: T = value;\n        \
+             return 2;\n    });\n};\nconst N: u64 = f(true) + f(3);",
+            1,
+        ),
+        // Two literals alike but for the function each stands in.
+        (
+            "const run := fn(step: fn() -> u64) -> u64 {\n    return step();\n};\nconst f := fn() -> u64 {\n    \
+             return run(fn() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        return 2;\n    });\n};\n\
+             const g := fn() -> u64 {\n    return run(fn() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        \
+             return 2;\n    });\n};\nconst N: u64 = f() + g();",
             1,
         ),
         // The second cycle leads to the first.
@@ -419,18 +492,22 @@ fn a_constant_waits_for_the_operators_of_its_type() {
 #[test]
 fn a_constant_that_is_a_type_waits_for_its_phase() {
     let platform = platform_with_std(Seed(0));
-    for rest in [
-        "const BYTES := *u8;",
-        "const MAYBE := ?*mut Point;",
-        "const ROWS := u64[4][4];",
-        "const WORDS := Slice(*u8);",
-        "const Box := struct(K: type) {\n    held: K;\n};\nconst Box.Item := *K;\nconst Box.Part := K;",
-        "const f := fn(value: $T) -> u64 {\n    const SIZE := size(T);\n    return SIZE;\n};\n\
-         const size := fn(count: u64) -> u64 {\n    return count;\n};",
-        "const TYPES: Slice(*type) = .{};",
+    for (rest, phase) in [
+        ("const BYTES := *u8;", "P3"),
+        ("const MAYBE := ?*mut Point;", "P3"),
+        ("const ROWS := u64[4][4];", "P3"),
+        ("const WORDS := Slice(*u8);", "P3"),
+        ("const Box := struct(K: type) {\n    held: K;\n};\nconst Box.Item := *K;\nconst Box.Part := K;", "P3"),
+        // It also waits for the instance of the function around it, R-210.
+        (
+            "const f := fn(value: $T) -> u64 {\n    const SIZE := size(T);\n    return SIZE;\n};\n\
+             const size := fn(count: u64) -> u64 {\n    return count;\n};",
+            "P5",
+        ),
+        ("const TYPES: Slice(*type) = .{};", "P3"),
     ] {
         let (code, errors) = check_error_text(&platform, format!("{TYPES}{rest}\n").as_bytes());
-        assert_eq!((code, errors), (2, "nya check: not supported yet: P3\n".to_owned()), "{rest}");
+        assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{rest}");
     }
     for rest in ["const N: u64 = u64;", "const N := 1 + u64;", "const N := point_make(u32);"] {
         let (code, diagnostics) = rest_run(rest);

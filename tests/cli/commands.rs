@@ -1121,6 +1121,22 @@ fn r337_failed_linker_spawn_exits_3() {
     }
 }
 
+/// A `main` whose body is forgotten is no missing `main`: the error stands at it and asks for the body.
+#[test]
+fn run_of_a_main_without_a_body_points_at_it() {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = platform_simulated_with_std(console.clone());
+    let source = b"scope main;\n\nconst main := fn();\n";
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    let line = ["run", SOURCE_PATH, "-format", "json"];
+    let code = cli::run(&arguments(&line), &platform);
+    let events = json_run_check(&line, code, &console);
+    let diagnostic = events.iter().find(|event| event["event"] == "diagnostic").expect("a diagnostic");
+    assert_eq!((code, diagnostic["code"].as_str()), (EXIT_PROGRAM, Some("N0021")));
+    assert_eq!(diagnostic["spans"][0]["line"], 3, "{diagnostic}");
+    assert!(diagnostic["message"].as_str().is_some_and(|message| message.contains("no body")), "{diagnostic}");
+}
+
 /// A root without `main` is one coded error at the root file, counted in the summary, R-337, R-380, also beside a value
 /// a later phase brings.
 #[test]

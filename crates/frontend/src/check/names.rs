@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::generics::{self, Members, members_of};
+use super::generics::{self, CompileTimeKind, CompileTimeParameter, Members, ParameterMeaning, members_of};
 use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scopes::{self, signature_told};
@@ -16,8 +16,8 @@ use super::{
 };
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name};
 use crate::database::{
-    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, Expands, Instance, LocalUse,
-    NameEntry, ScopeTarget, SourceFile, declaration_index, declaration_name, name_text,
+    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, Expands, Instance, LITERAL_NAME,
+    LocalUse, NameEntry, ScopeTarget, SourceFile, declaration_index, declaration_name, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{FoldValue, Form};
@@ -37,12 +37,14 @@ pub(super) struct Scope {
     /// The entry in that `BodyTable` of the constant whose own type, signature or value looks the name up: a local
     /// around it hides the prelude's names from it, R-210.
     constant: Option<u32>,
+    /// The function whose body is being checked, which reads its own compile time parameters by their arguments.
+    checked_function: Option<Declaration>,
 }
 
 impl Scope {
     /// A file's scope, outside any body.
     pub(super) fn whole(db: Db<'_>, file: SourceFile) -> Self {
-        Self { file, prelude: prelude(db), block: None, constant: None }
+        Self { file, prelude: prelude(db), block: None, constant: None, checked_function: None }
     }
 
     /// The scope a declaration's body looks names up in, past the locals of its own: no local of a body around it.
@@ -64,6 +66,7 @@ impl Scope {
             prelude: prelude(db),
             block: place.map(|(owner, block, _)| (owner, block)),
             constant: place.map(|(.., entry)| entry),
+            checked_function: None,
         }
     }
 
@@ -93,6 +96,27 @@ impl Scope {
             scope = Self::of(db, owner);
         }
         None
+    }
+
+    /// Whether `name` is a compile time parameter, `$T`, of a function around the one being checked, R-051.
+    pub(super) fn is_function_parameter(self, db: Db<'_>, name: &str) -> bool {
+        let mut scope = self;
+        while let Some((owner, _)) = scope.block {
+            // A constant takes none, and asking an untyped one's signature would ask for the value that holds the name.
+            let is_function = declaration_kind(db, owner) == Some(DeclarationKind::Function);
+            if is_function && self.checked_function != Some(owner) {
+                let parameters = &queries::declaration_signature(db, owner).parameters;
+                let is_named = |parameter: &CompileTimeParameter| {
+                    // What a literal captures is a local, which nothing inside it sees unless it captures it too.
+                    !matches!(parameter.kind, CompileTimeKind::Capture { .. }) && name_text(db, parameter.name) == name
+                };
+                if parameters.iter().any(is_named) {
+                    return true;
+                }
+            }
+            scope = Self::of(db, owner);
+        }
+        false
     }
 }
 
@@ -161,6 +185,12 @@ impl Named {
             .iter()
             .map(|position| self.names.ordered(position))
             .filter(move |entry| entry.public || !public_only)
+    }
+
+    /// The functions among them, the overloads of one name.
+    pub(super) fn functions(&self) -> Vec<Declaration> {
+        let functions = self.entries().filter(|entry| entry.kind == DeclarationKind::Function);
+        functions.map(|entry| entry.declaration).collect()
     }
 
     /// The first declaration in source order, which a type, a value or a scope name means.
@@ -258,8 +288,8 @@ impl Found {
     }
 }
 
-/// A name in a scope, R-258: the constants of the blocks around it, innermost first, the file's own declarations, then
-/// the prelude's public ones, then the scalars and the vectors.
+/// A name in a scope, R-258: the constants of the blocks around it, innermost first, the compile time parameters of the
+/// functions around it, the file's own declarations, then the prelude's public ones, then the scalars and the vectors.
 pub(super) fn name_find(db: Db<'_>, scope: Scope, name: &str) -> Found {
     alias_follow(db, name_declared(db, scope, name))
 }
@@ -272,13 +302,18 @@ pub(super) fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
         return Found::Nothing { silent: false };
     }
     let Scope { file, prelude: core, .. } = scope;
+    let of_blocks = scope.constants_find(db, name);
+    // A body's constant reads the parameter, R-210, once it is instantiated with the function around it.
+    if of_blocks.is_none() && scope.is_function_parameter(db, name) {
+        harness::not_supported("P5");
+    }
     let outer = || {
         let core = core.filter(|&core| core != file);
         let public = core.and_then(|core| Named::find(db, core, name, true)).map(Found::Declarations);
         let scalar = || Scalar::from_name(name).map(Found::Scalar);
         public.or_else(scalar).or_else(|| Lanes::from_name(name).map(Found::Lanes))
     };
-    match scope.constants_find(db, name).or_else(|| Named::find(db, file, name, false)) {
+    match of_blocks.or_else(|| Named::find(db, file, name, false)) {
         Some(_) if outer().is_some() => Found::Nothing { silent: true },
         Some(own) => Found::Declarations(own),
         None if !lang::is_type_name(name) && scope.is_local(db, name) => Found::Nothing { silent: true },
@@ -399,7 +434,7 @@ fn member_of(
 
 /// A member of a declared type, `const Counter.doubled := ...`, R-210, which stands in the type's own scope; seen from
 /// another file when it is `pub`, R-022.
-fn type_member(
+pub(super) fn type_member(
     db: Db<'_>,
     file: SourceFile,
     owner: Declaration,
@@ -894,6 +929,12 @@ pub(super) enum Binding {
     Operand(u32),
     /// A local or operand of the body around the list's constant being checked, which has no value in it, R-280.
     Enclosing,
+    /// What the function literal being checked captures, by its index in the capture list, R-053.
+    Capture(u32),
+    /// A local that a capture list between it and the name leaves out, R-066, by where it is bound.
+    Uncaptured(Span),
+    /// A name of a capture list that captures nothing, whose error is given.
+    Refused,
 }
 
 /// What the name of a template's eager operand stands for, R-268: its place, which begins at a root and goes on through
@@ -923,15 +964,21 @@ enum OperandRoot {
 /// and where it is bound.
 #[derive(Clone, Copy)]
 pub(super) struct Bound<'checker> {
-    text: &'checker str,
-    mark: u32,
+    pub(super) text: &'checker str,
+    pub(super) mark: u32,
     /// Whether it is a `let mut`.
-    is_mutable: bool,
-    binding: Binding,
+    pub(super) is_mutable: bool,
+    pub(super) binding: Binding,
     pub(super) span: Span,
+    /// Whether a capture list names it without `mut`, so that its block only reads it, R-066.
+    pub(super) is_read_only: bool,
 }
 
 impl<'checker> Bound<'checker> {
+    pub(super) fn is_named(&self, text: &str, mark: u32) -> bool {
+        self.text == text && self.mark == mark
+    }
+
     /// The name and its local, when the user wrote it and it is no template's operand.
     pub(super) fn written_local(&self) -> Option<(&'checker str, u32)> {
         match self.binding {
@@ -989,6 +1036,8 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
             };
             return above.find(|&other| is_duplicated(other));
         }
+        // Every literal of a body stands under this name, and none is another's overload.
+        LITERAL_NAME => return None,
         _ if name.contains('.') => {
             let (_, member) = name.rsplit_once('.')?;
             let owner = member_owner(db, declaration)?;
@@ -1031,15 +1080,15 @@ impl<'checker> BodyChecker<'checker> {
         let Ok(index) = constants.block_starts.binary_search(&self.view.start(block)) else { return around };
         let (owner, index) = (constants.function, index as u32);
         self.scope.block = Some((owner, index));
-        let shadowed =
-            |name: &str, span: Span| match self.names.iter().rfind(|bound| bound.text == name && bound.mark == 0) {
-                Some(bound) => Some(
-                    Diagnostic::error(Code::NameTaken, format!("`{name}` shadows a local"))
-                        .with_primary(span, "bound again here")
-                        .with_secondary(bound.span, "first bound here"),
-                ),
-                None => scopes::shadow_error(self.db, around, name, span),
-            };
+        self.scope.checked_function = Some(owner);
+        let shadowed = |name: &str, span: Span| match self.name_position(name, 0).map(|position| self.names[position]) {
+            Some(bound) => Some(
+                Diagnostic::error(Code::NameTaken, format!("`{name}` shadows a local"))
+                    .with_primary(span, "bound again here")
+                    .with_secondary(bound.span, "first bound here"),
+            ),
+            None => scopes::shadow_error(self.db, around, name, span),
+        };
         let table = queries::body_declarations(self.db, owner);
         let errors = scopes::names_diagnostics(self.db, &table.names, |name| table.named(name, index), shadowed);
         self.body.diagnostics.extend(errors);
@@ -1061,11 +1110,26 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The name the user wrote for a local, `None` for one of a template's.
     pub(super) fn local_name(&self, local: u32) -> Option<&str> {
-        let bound = self.names[self.enclosing_names..]
+        self.local_bound(local).filter(|bound| bound.mark == 0).map(|bound| bound.text)
+    }
+
+    /// The innermost name bound to a local of the body being checked.
+    pub(super) fn local_bound(&self, local: u32) -> Option<&Bound<'checker>> {
+        let own_names = &self.names[self.enclosing_names..];
+        own_names.iter().rev().find(|bound| matches!(bound.binding, Binding::Local(at) if at == local))
+    }
+
+    /// Where `names` holds the innermost binding of a name that no capture list hides.
+    pub(super) fn name_position(&self, text: &str, mark: u32) -> Option<usize> {
+        self.names
             .iter()
-            .rev()
-            .find(|bound| matches!(bound.binding, Binding::Local(at) if at == local))?;
-        (bound.mark == 0).then_some(bound.text)
+            .rposition(|bound| bound.is_named(text, mark))
+            .filter(|&position| !self.is_name_hidden(position))
+    }
+
+    /// What the name at a position of `names` is bound to in the body being checked.
+    pub(super) fn binding_at(&self, position: usize) -> Binding {
+        if position < self.enclosing_names { Binding::Enclosing } else { self.names[position].binding }
     }
 
     /// Binds a name in the block being checked, a parameter's in the function's own. What R-210 refuses is an error
@@ -1078,7 +1142,7 @@ impl<'checker> BodyChecker<'checker> {
             return;
         }
         let span = self.view.token_span(name);
-        let outer = self.names.iter().rposition(|bound| bound.text == text && bound.mark == mark);
+        let outer = self.name_position(text, mark);
         let refused = outer.and_then(|position| {
             let bound = self.names[position];
             if position >= self.block_names {
@@ -1093,7 +1157,7 @@ impl<'checker> BodyChecker<'checker> {
             self.error_once(error);
         }
         let is_mutable = matches!(binding, Binding::Local(local) if self.body.locals[local as usize].mutable);
-        self.names.push(Bound { text, mark, is_mutable, binding, span });
+        self.names.push(Bound { text, mark, is_mutable, binding, span, is_read_only: false });
     }
 
     /// Adds an error that a template hands on with what it is about: `let pattern := value else { }` binds the names of
@@ -1342,22 +1406,24 @@ impl<'checker> BodyChecker<'checker> {
     /// What the name the node starts with is bound to, innermost first; `None` when no local or operand has it.
     pub(super) fn local_find(&self, node: NodeIndex) -> Option<Binding> {
         let (text, mark) = (self.view.token_text(node), self.view.mark(node));
-        let position = self.names.iter().rposition(|bound| bound.text == text && bound.mark == mark)?;
-        if position < self.enclosing_names {
-            return Some(Binding::Enclosing);
+        let position = self.names.iter().rposition(|bound| bound.is_named(text, mark))?;
+        let bound = self.names[position];
+        if !self.is_name_hidden(position) {
+            return Some(self.binding_at(position));
         }
-        Some(self.names[position].binding)
+        // The block sees a constant of its own under the name of a local it does not capture.
+        let is_unknown = matches!(name_find(self.db, self.scope_at(node), text), Found::Nothing { .. });
+        is_unknown.then_some(Binding::Uncaptured(bound.span))
     }
 
-    /// The argument a compile time parameter in scope has in the instance being checked, R-051, and whether it is a
-    /// value.
-    pub(super) fn parameter_find(&self, node: NodeIndex) -> Option<(Type, bool)> {
+    /// The argument a compile time parameter in scope has in the instance being checked, R-051.
+    pub(super) fn parameter_find(&self, node: NodeIndex) -> Option<ParameterMeaning> {
         self.parameter_named(self.view.token_text(node))
     }
 
-    fn parameter_named(&self, name: &str) -> Option<(Type, bool)> {
+    fn parameter_named(&self, name: &str) -> Option<ParameterMeaning> {
         let index = self.parameters.iter().position(|parameter| name_text(self.db, parameter.name) == name)?;
-        Some((*self.arguments.get(index)?, self.parameters[index].is_value))
+        Some(ParameterMeaning { meaning: *self.arguments.get(index)?, kind: self.parameters[index].kind })
     }
 
     /// The type argument `object` names, the `T` of `T.zero`, or one attached to it, the `T.Item` of `T.Item.zero`;
@@ -1378,31 +1444,80 @@ impl<'checker> BodyChecker<'checker> {
         if self.view.kind(object) != NodeKind::Identifier || self.local_find(object).is_some() {
             return None;
         }
-        let (argument, is_value) = self.parameter_find(object)?;
-        (!is_value).then_some(argument)
+        let parameter = self.parameter_find(object)?;
+        (parameter.kind == CompileTimeKind::Type).then_some(parameter.meaning)
     }
 
-    pub(super) fn identifier_check(&mut self, node: NodeIndex) -> u32 {
+    /// The place of a local, a template's operand or a capture; one that is not captured has none.
+    pub(super) fn binding_place(&mut self, binding: Binding) -> u32 {
+        match binding {
+            Binding::Local(local) => self.local_place(local),
+            Binding::Operand(operand) => {
+                let read = self.operand_read(operand);
+                self.place_of(read)
+            }
+            Binding::Capture(index) => self.captured_place(index),
+            Binding::Enclosing | Binding::Uncaptured(_) | Binding::Refused => self.error_place(),
+        }
+    }
+
+    /// The type a template's operand has where its name is read.
+    pub(super) fn operand_type_held(&self, operand: u32) -> Type {
+        let HeldOperand { root, fields } = &self.operands[operand as usize];
+        if let Some(&(_, field_type)) = fields.last() {
+            return field_type;
+        }
+        match *root {
+            OperandRoot::Local(local) => self.body.locals[local as usize].local_type,
+            OperandRoot::Pointee(local) => {
+                let pointer_type = self.body.locals[local as usize].local_type;
+                pointer_type.pointee(self.db).map_or(Type::ERROR, |(pointee, _)| pointee)
+            }
+            OperandRoot::Constant(_, written) => written,
+            OperandRoot::Named { constant_type, .. } => constant_type,
+        }
+    }
+
+    /// Whether what a template's operand names may be written.
+    pub(super) fn is_operand_writable(&self, operand: u32) -> bool {
+        match self.operands[operand as usize].root {
+            OperandRoot::Local(local) => self.body.locals[local as usize].mutable && !self.is_captured_read_only(local),
+            OperandRoot::Pointee(local) => {
+                let pointer_type = self.body.locals[local as usize].local_type;
+                pointer_type.pointee(self.db).is_some_and(|(_, mutable)| mutable)
+            }
+            OperandRoot::Constant(..) | OperandRoot::Named { .. } => false,
+        }
+    }
+
+    pub(super) fn identifier_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         let name = self.view.token_text(node);
         if let Some(binding) = self.local_find(node) {
-            let local = match binding {
-                Binding::Local(local) => local,
-                Binding::Operand(operand) => return self.operand_read(operand),
-                Binding::Enclosing => {
-                    self.enclosing_reads.push(self.view.token_span(node));
-                    return self.error_expression();
-                }
-            };
-            let local_type = self.body.locals[local as usize].local_type;
-            self.seen_at(node).local(self.view.token_span(node), local, local_type, false);
-            let place = self.local_place(local);
-            return self.push(Expression::Read(place), local_type);
+            if let Binding::Enclosing = binding {
+                return self.enclosing_name_read(node);
+            }
+            if let Binding::Uncaptured(declared) = binding {
+                self.local_uncaptured_report(name, self.view.token_span(node), declared);
+                return self.error_expression();
+            }
+            if let Binding::Local(local) = binding {
+                let local_type = self.body.locals[local as usize].local_type;
+                self.seen_at(node).local(self.view.token_span(node), local, local_type, false);
+            }
+            if let Some(known) = self.known_function_parameter(node) {
+                return self.known_parameter_value(known, binding);
+            }
+            if let Binding::Operand(operand) = binding {
+                return self.operand_read(operand);
+            }
+            let place = self.binding_place(binding);
+            return self.place_value(place);
         }
-        if let Some((argument, is_value)) = self.parameter_find(node) {
-            if is_value && argument.is_error() {
+        if let Some(parameter) = self.parameter_find(node) {
+            if parameter.kind == CompileTimeKind::Value && parameter.meaning.is_error() {
                 return self.value_unknown(Type::scalar(Scalar::U64));
             }
-            let Some(value) = argument.as_value(self.db).filter(|_| is_value) else {
+            let Some(value) = parameter.meaning.as_value(self.db) else {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, self.view.token_span(node), "a value goes here");
                 return self.error_expression();
@@ -1410,7 +1525,18 @@ impl<'checker> BodyChecker<'checker> {
             return self.literal_push(u128::from(value), Type::scalar(Scalar::U64));
         }
         let found = self.name_resolve(node);
-        self.declaration_value(found, name, node)
+        self.declaration_value(found, name, node, expected)
+    }
+
+    /// A read, in a list's constant, of a name of the body around it, which has no value there, R-280.
+    fn enclosing_name_read(&mut self, node: NodeIndex) -> u32 {
+        let parameter = self.parameter_find(node);
+        if parameter.is_some_and(|parameter| parameter.meaning.as_known_function(self.db).is_some()) {
+            // A function known at compile time is a constant all the same.
+            return self.value_waits("P5");
+        }
+        self.enclosing_reads.push(self.view.token_span(node));
+        self.error_expression()
     }
 
     /// What a name that is no local finds, a use of the alias it goes through recorded.
@@ -1422,8 +1548,15 @@ impl<'checker> BodyChecker<'checker> {
         alias_follow(self.db, declared)
     }
 
-    /// The value a declaration a name found gives: an integer constant's value; anything else is no value at week 4.
-    pub(super) fn declaration_value(&mut self, found: Found, name: &str, node: NodeIndex) -> u32 {
+    /// The value a declaration a name found gives: a constant's or a function; `expected` chooses among several
+    /// functions of one name, R-186.
+    pub(super) fn declaration_value(
+        &mut self,
+        found: Found,
+        name: &str,
+        node: NodeIndex,
+        expected: Option<Type>,
+    ) -> u32 {
         let span = self.member_name(node).1;
         let named = match found {
             Found::Declarations(named) => named,
@@ -1437,7 +1570,7 @@ impl<'checker> BodyChecker<'checker> {
                 return self.error_expression();
             }
             Found::Nothing { .. } if generics::is_parameter_around(self.db, self.holder.declaration(self.db), name) => {
-                return self.value_waits("P3");
+                return self.value_waits("P5");
             }
             Found::Mark(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is a mark, used as a value"), span, "a value goes here");
@@ -1448,7 +1581,10 @@ impl<'checker> BodyChecker<'checker> {
                 return self.error_expression();
             }
         };
-        self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(named.first()));
+        // Which function a name means `function_name_check` tells.
+        if named.functions().is_empty() {
+            self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(named.first()));
+        }
         let signature = queries::declaration_signature(self.db, named.first());
         match &signature.kind {
             // An alias is followed before it is asked, so one that stands here names nothing.
@@ -1461,7 +1597,7 @@ impl<'checker> BodyChecker<'checker> {
             SignatureKind::Text { bytes, declared } => self.text_into(bytes, node, *declared),
             &SignatureKind::Constant(written) => self.constant_read_push(named.first(), written, span.start),
             SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Attached(_) => {
-                self.value_waits("P3")
+                self.function_name_check(&named.functions(), node, expected)
             }
             SignatureKind::Skipped if queries::is_macro(self.db, named.first()) => {
                 // An expansion that gave its error leaves its calls as written, a macro among their arguments.
@@ -1477,10 +1613,7 @@ impl<'checker> BodyChecker<'checker> {
             | SignatureKind::Hook
             | SignatureKind::RequiredConstant(_)
             | SignatureKind::RequiredType => self.value_waits("P5"),
-            SignatureKind::Struct(_)
-            | SignatureKind::Union(_)
-            | SignatureKind::AttachedType(_)
-            | SignatureKind::Skipped => {
+            SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Type(_) | SignatureKind::Skipped => {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, span, "a value goes here");
                 self.error_expression()
@@ -1502,7 +1635,7 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The names of the path a node writes and how far it leads; `None` for one whose first name is a local or a
     /// compile time parameter and for any other expression.
-    fn path_follow(&self, node: NodeIndex) -> Option<(Vec<PathName<'checker>>, Walk)> {
+    pub(super) fn path_follow(&self, node: NodeIndex) -> Option<(Vec<PathName<'checker>>, Walk)> {
         let names = path_names(&self.view, node).filter(|_| self.local_find(node).is_none())?;
         let is_parameter = |name: &str| self.parameters.iter().any(|found| name_text(self.db, found.name) == name);
         if is_parameter(names[0].text) {

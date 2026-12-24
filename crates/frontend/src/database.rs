@@ -50,11 +50,11 @@ pub use crate::summary::{
     SyntaxFault,
 };
 pub(crate) use crate::summary::{
-    EditedDeclaration, TAG_NAME_START, aliases_of, body_summary_build, constants_within, declaration_edited,
-    declaration_expands, declaration_node, path_tokens, pattern_bindings, signature_of, subtree_copy, summary_build,
-    text_push, text_summary, tree_of, value_names,
+    EditedDeclaration, LITERAL_NAME, TAG_NAME_START, aliases_of, body_declares, body_summary_build, declaration_edited,
+    declaration_expands, declaration_node, literal_declare, literal_is_declared, path_tokens, pattern_bindings,
+    signature_of, subtree_copy, summary_build, text_push, text_summary, tree_of, value_names,
 };
-use crate::syntax::{SyntaxTree, statement_parse};
+use crate::syntax::{NodeKind, SyntaxTree, statement_parse};
 
 // ----------------------------------------------------------------------------------------------------------- inputs
 
@@ -77,6 +77,11 @@ impl SourceText {
             Self::Read(bytes) => bytes,
             Self::Failed(_) => &[],
         }
+    }
+
+    /// The bytes as text, empty where they are none, as they never are in a file with an outline.
+    pub(crate) fn text(&self) -> &str {
+        str::from_utf8(self.bytes()).unwrap_or_default()
     }
 }
 
@@ -773,9 +778,9 @@ pub(crate) fn file_head(db: &dyn salsa::Database, file: SourceFile) -> FileHead 
 }
 
 /// What a declaration declares inside itself, with positions in its copy, `file_summary`'s twin one scope further in:
-/// the constants of a function's body or a constant's value, R-050, R-210, and the tags before the declaration and in
-/// its signature, R-073, each a constant that no name in the source finds. Asked only of a declaration whose
-/// `DeclarationEntry::holds_declarations` says it has any.
+/// the constants of a function's body or a constant's value, R-050, R-210, and its function literals,
+/// `literal_is_declared`, and the tags before the declaration and in its signature, R-073, each a constant that no name
+/// in the source finds. Asked only of a declaration whose `DeclarationEntry::holds_declarations` says it may have any.
 #[salsa::tracked(returns(clone))]
 fn body_summary_or_phase(db: &dyn salsa::Database, function: Declaration) -> Kept<Arc<BodySummary>> {
     let _span = harness::probe!("body_summary");
@@ -824,14 +829,24 @@ fn declaration_syntax_or_phase(
             let summary = body_summary(db, owner);
             let entry = summary.names.declared(declaration)?;
             let syntax = declaration_syntax(db, owner)?;
-            return Some(Arc::new(subtree_copy(&syntax.tree, &syntax.source, entry.node, None)));
+            let mut copy = subtree_copy(&syntax.tree, &syntax.source, entry.node, None);
+            if copy.tree.kind(SyntaxTree::ROOT) == NodeKind::Function {
+                literal_declare(&mut copy.tree);
+            }
+            return Some(Arc::new(copy));
         }
         let file = declaration.file(db);
         if let Some(outline) = file_outline(db, file) {
             let [start, end] = outline.find(declaration.signature(db) as u64, declaration.ordinal(db))?.span;
             let source = file.text(db).bytes().get(start as usize..end as usize)?;
             let tree = statement_parse(source)?;
-            return Some(Arc::new(DeclarationSyntax { source: source.to_vec(), tree, fault: SyntaxFault::None }));
+            let source = source.to_vec();
+            return Some(Arc::new(DeclarationSyntax {
+                source,
+                tree,
+                fault: SyntaxFault::None,
+                is_body_removed: false,
+            }));
         }
         let summary = file_summary(db, file);
         let entry = summary.declared(declaration)?;
@@ -1515,7 +1530,8 @@ pub struct PlacedDeclaration {
     pub imports: bool,
     /// `DeclarationEntry::is_bodiless`, false for a function of an outlined file.
     pub is_bodiless: bool,
-    /// `DeclarationEntry::holds_declarations`, true where the text of an outlined file's spells a `const` or a tag.
+    /// `DeclarationEntry::holds_declarations`, true where the text of an outlined file's spells a `const`, a second `fn`
+    /// or a tag.
     pub holds_declarations: bool,
     /// `DeclarationEntry::has_chains`, true in an outlined file.
     pub has_chains: bool,
@@ -1540,13 +1556,10 @@ impl PlacedDeclaration {
     }
 
     /// The declaration of an outline's entry, which is not parsed.
-    pub(crate) fn outlined(db: &dyn salsa::Database, file: SourceFile, entry: &OutlineEntry) -> Self {
+    pub(crate) fn outlined(db: &dyn salsa::Database, file: SourceFile, text: &str, entry: &OutlineEntry) -> Self {
         let [start, end] = entry.span;
-        let bytes = file.text(db).bytes();
-        let text = bytes.get(start as usize..end as usize).unwrap_or_default();
-        let behind_name = bytes.get(entry.name[1] as usize..end as usize).unwrap_or_default();
-        let has_constants = matches!(entry.kind, DeclarationKind::Function | DeclarationKind::Constant)
-            && behind_name.windows(b"const".len()).any(|word| word == b"const");
+        let written = text.get(start as usize..end as usize).unwrap_or_default();
+        let behind_name = text.get(entry.name[1] as usize..end as usize).unwrap_or_default();
         Self {
             declaration: outline_declaration(db, file, entry),
             start,
@@ -1554,10 +1567,21 @@ impl PlacedDeclaration {
             kind: entry.kind,
             imports: entry.kind == DeclarationKind::Import,
             is_bodiless: false,
-            holds_declarations: has_constants || text.contains(&b'#'),
+            holds_declarations: outlined_declares(entry.kind, behind_name) || written.contains('#'),
             has_chains: true,
         }
     }
+}
+
+/// Whether an outlined declaration may declare constants or hold function literals, by its text behind its name.
+fn outlined_declares(kind: DeclarationKind, behind_name: &str) -> bool {
+    let value = match kind {
+        // The first `fn` of a function is its own, and its parameters begin behind it.
+        DeclarationKind::Function => behind_name.split_once('(').map_or(behind_name, |(_, behind)| behind),
+        DeclarationKind::Constant => behind_name,
+        _ => return false,
+    };
+    value.contains("const") || value.contains("fn")
 }
 
 /// Every declaration of a file in source order, a function's before those of its body, R-050.
@@ -1575,7 +1599,9 @@ pub(crate) fn declarations_within(
         Some(outline) => {
             let first = outline.entries.partition_point(|entry| entry.span[1] <= range[0]);
             let end = outline.entries.partition_point(|entry| entry.span[0] < range[1]).max(first);
-            outline.entries[first..end].iter().map(|entry| PlacedDeclaration::outlined(db, file, entry)).collect()
+            let text = file.text(db).text();
+            let entries = outline.entries[first..end].iter();
+            entries.map(|entry| PlacedDeclaration::outlined(db, file, text, entry)).collect()
         }
         None => {
             let summary = file_summary(db, file);
@@ -1600,7 +1626,7 @@ pub(crate) fn declarations_within(
     found
 }
 
-/// The file's declarations in source order, each followed by the constants of its body.
+/// The file's declarations in source order, each followed by the constants and the function literals of its body.
 pub(crate) fn declarations(db: &dyn salsa::Database, file: SourceFile) -> Vec<Declaration> {
     declarations_placed(db, file).into_iter().map(|placed| placed.declaration).collect()
 }
@@ -2437,6 +2463,17 @@ impl Database {
     pub fn import_error(&self, declaration: Declaration) -> Option<Diagnostic> {
         let error = check::import_literal_error(self, declaration)?;
         Some(self.diagnostic_moved(&error, self.declaration_start(declaration)?))
+    }
+
+    /// Where a file declares `name` as a function type, `const main := fn();`, as a span of the file.
+    pub fn function_type_span(&self, file: SourceFile, name: &str) -> Option<Span> {
+        let names_type = |declaration: &Declaration| {
+            declaration_name(self, *declaration) == name && check::names_function_type(self, *declaration)
+        };
+        let declaration = self.declarations(file).iter().copied().find(names_type)?;
+        let start = self.declaration_start(declaration)?;
+        let span = check::declaration_name_span(self, declaration)?;
+        Some(Span::new(FileId(0), span.start + start, span.end + start))
     }
 
     /// Diagnostics positioned in a declaration's copy, moved into its file.

@@ -594,7 +594,7 @@ impl Generator<'_> {
         if self.defined.is_empty() || self.below(4) == 0 {
             let callee = self.value_of(builder, pool, Class::Pointer);
             let argument = self.value_of(builder, pool, Class::U64);
-            builder.call_value(callee, Type::VOID, &[argument]);
+            builder.call_value(callee, callee, Type::VOID, &[argument]);
             return;
         }
         let pick = self.below(self.defined.len() as u64) as usize;
@@ -603,7 +603,7 @@ impl Generator<'_> {
             parameters.iter().map(|parameter| self.argument_of(builder, pool, *parameter)).collect();
         let callee = builder.address(symbol);
         let result = self.type_of(builder, result);
-        let value = builder.call_value(callee, result, &arguments);
+        let value = builder.call_value(callee, callee, result, &arguments);
         if !result.is_void() {
             pool.push((value, result));
         }

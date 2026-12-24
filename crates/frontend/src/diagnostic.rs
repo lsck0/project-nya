@@ -527,8 +527,13 @@ impl Diagnostic {
     }
 
     /// N0021, R-337: the one diagnostic of a program built or run whose root file declares no `main := fn()`, at the
-    /// root file's start.
-    pub fn entry_missing(file: FileId, path: &str) -> Self {
+    /// root file's start, or at a `main` that names a function type for want of a body.
+    pub fn entry_missing(file: FileId, path: &str, main_without_body: Option<Span>) -> Self {
+        if let Some(main) = main_without_body {
+            return Self::error(Code::EntryMissing, format!("`main` of `{path}` has no body to run"))
+                .with_primary(main, "a function type, without a body")
+                .with_help("give it one, `const main := fn() { ... };`");
+        }
         Self::error(Code::EntryMissing, format!("`{path}` declares no `main := fn()` to run"))
             .with_primary(Span::new(file, 0, 0), "the program's root file")
             .with_help("declare `const main := fn() { ... };` in this file")

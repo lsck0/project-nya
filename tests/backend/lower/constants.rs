@@ -207,3 +207,56 @@ fn a_constant_holds_a_pointer_outside_its_storage() {
     let run = source_run("constants_outside", OUTSIDE.as_bytes());
     assert_eq!((run.code, run.stdout.as_str()), (0, "past\nfar\nbefore\n"), "{}", run.stderr);
 }
+
+const FUNCTIONS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+@c_import(.{ symbol = "labs" }) const magnitude: fn(value: s64) -> s64;
+
+const Operations := struct {
+    in_nya: fn(value: s64) -> s64;
+    in_c: fn(value: s64) -> s64;
+    unnamed: fn(value: s64) -> s64;
+};
+
+const tripled := fn(value: s64) -> s64 {
+    return value * 3;
+};
+
+const doubled := fn(value: s64) -> s64 {
+    return value * 2;
+};
+
+const OPERATIONS := Operations.{
+    in_nya = tripled,
+    in_c = magnitude,
+    unnamed = fn(value: s64) -> s64 { return value + 1; },
+};
+const DOUBLED: fn(value: s64) -> s64 = doubled;
+
+const main := fn() {
+    let below: s64 = -7;
+    if OPERATIONS.in_nya(14) == 42 { io.println("nya"); }
+    if OPERATIONS.in_c(below) == 7 { io.println("c"); }
+    if OPERATIONS.unnamed(8) == 9 { io.println("a literal"); }
+    if DOUBLED(4) == 8 { io.println("by name"); }
+};
+"#;
+
+/// The program names `tripled` and `magnitude` in a constant alone, R-263: both are called through its data, the C
+/// function by its adapter, whose symbol has the function type as its argument.
+#[test]
+fn a_constant_holds_functions_that_nothing_else_names() {
+    let run = source_run("constants_functions", FUNCTIONS.as_bytes());
+    assert_eq!((run.code, run.stdout.as_str()), (0, "nya\nc\na literal\nby name\n"), "{}", run.stderr);
+
+    let executable = Path::new(PROGRAM_DIRECTORY).join("constants_functions/out/bin/main");
+    let bytes = Platform::real().files.read(&executable).expect("the executable reads");
+    let defined: Vec<String> =
+        elf_symbols(&bytes).into_iter().filter(|(_, is_defined, _)| *is_defined).map(|(name, ..)| name).collect();
+    for function in ["tripled(", "magnitude["] {
+        let count = defined.iter().filter(|name| name.contains(function)).count();
+        assert_eq!(count, 1, "`{function}` among {defined:#?}");
+    }
+}

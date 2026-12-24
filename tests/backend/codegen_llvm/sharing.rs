@@ -11,7 +11,7 @@ use backend::ir::{
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::sim::{Platform, Seed};
 
-use super::{CALLEE_SYMBOL, elf_symbols, holder_module, options_for};
+use super::{CALLEE_SYMBOL, closure_module, elf_symbols, holder_module, options_for};
 use crate::{executable_run, program_build, program_source};
 
 /// Another file's functions: one that traps in reach of the inliner, and one past the size a module copies.
@@ -281,6 +281,23 @@ fn a_copied_function_calls_what_its_new_module_knows_by_address_alone() {
     let texts = texts_before_passes(vec![main, calling, steps], CodegenOptions::release());
     let call = "call i32 @\"steps.large(u32) -> u32\"(ptr %0, i32 7)";
     assert!(texts[0].contains(call), "the copy passes its argument and reads the result: {}", texts[0]);
+}
+
+/// A copy of a closure's code takes its environment where the code it copies does, R-053.
+#[test]
+fn a_closures_code_is_copied_with_its_environment() {
+    let main = module_of("main", true, |symbols| {
+        let function = symbols.add(SymbolKind::Function, b"main.main() -> void");
+        let closure = symbols.add(SymbolKind::Function, b"unit.closure");
+        let mut builder = FunctionBuilder::new(function, &[], Type::VOID);
+        builder.address(closure);
+        builder.return_value(None);
+        builder.finish()
+    });
+    let texts = texts_before_passes(vec![main, Arc::new(closure_module())], CodegenOptions::release());
+    let copy = texts[0].lines().find(|line| line.starts_with("define ") && line.contains("@unit.closure("));
+    let copy = copy.unwrap_or_else(|| panic!("the closure is copied: {}", texts[0]));
+    assert!(copy.starts_with("define linkonce_odr i32 ") && copy.contains("ptr nest "), "{copy}");
 }
 
 /// A `yield` names no symbol, and its function is still one another module calls, never copied, R-350.

@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use super::clauses::{Requirement, is_struct, member_type_refuse, requirement_missed, requirements_read};
 use super::folding::{FoldError, NamedNumber, NotFolded, UntypedFolder};
-use super::generics::{CompileTimeParameter, SIZES_MAX, attached_name, is_parameter_around, type_operator};
+use super::generics::{
+    CompileTimeKind, CompileTimeParameter, ParameterMeaning, SIZES_MAX, attached_name, is_parameter_around,
+    type_operator,
+};
 use super::integers::{
     LiteralError, LiteralValue, literal_noun, literal_parse, literal_value, number_literal, string_problem_text,
 };
@@ -136,6 +139,9 @@ pub enum SignatureKind {
     Union(Vec<VariantSignature>),
     /// An import and the scope it names, `None` when its diagnostic is the loader's.
     Import(Option<ScopeTarget>),
+    /// A constant that names a type: a function type, `const Operation := fn(value: u64) -> u64;`, R-071, or, attached
+    /// to a type, any type, `const Countdown.Item := u32;`, R-185.
+    Type(Type),
     /// Another name of what the path names, R-021, which every use follows: the path, as `NameEntry::target` writes it.
     Alias(NameId),
     /// An integer constant: its exact value, untyped unless a type is declared, R-261.
@@ -162,8 +168,6 @@ pub enum SignatureKind {
     Constant(Type),
     /// A constant without a value that a shape requires, `const Numeric.zero: Self;`, R-223, by its type.
     RequiredConstant(Type),
-    /// A constant attached to a type that is a type itself, `const Countdown.Item := u32;`, R-185.
-    AttachedType(Type),
     /// A type that a shape requires, `const Container.Item: type;`, R-223.
     RequiredType,
     /// A constant whose value the checker never reads, the `precedence` item, R-269.
@@ -198,6 +202,14 @@ pub struct Signature {
     pub is_cyclic: bool,
 }
 
+/// What a `$step: fn(...)` parameter takes: its index among the compile time parameters and the type it states, which
+/// may name the others.
+#[derive(Clone, Copy)]
+pub(super) struct KnownFunctionTaken {
+    pub(super) index: usize,
+    pub(super) wanted: Type,
+}
+
 impl Signature {
     pub(crate) fn error() -> Self {
         Self {
@@ -230,6 +242,20 @@ impl Signature {
     pub fn constant(&self) -> Option<Type> {
         match self.kind {
             SignatureKind::Constant(written) => Some(written),
+            _ => None,
+        }
+    }
+
+    /// Whether it is a function with a `$step: fn(...)` parameter, whose instances are one for each function passed.
+    pub(super) fn takes_known_functions(&self) -> bool {
+        self.parameters.iter().any(|parameter| matches!(parameter.kind, CompileTimeKind::Function(_)))
+    }
+
+    /// What a parameter takes when it is `$step: fn(...)`, `None` for a parameter of the run.
+    pub(super) fn known_function_taken(&self, db: Db<'_>, parameter: Type) -> Option<KnownFunctionTaken> {
+        let TypeKey::Parameter(index) = *parameter.key(db) else { return None };
+        match self.parameters.get(index as usize)?.kind {
+            CompileTimeKind::Function(wanted) => Some(KnownFunctionTaken { index: index as usize, wanted }),
             _ => None,
         }
     }
@@ -307,6 +333,7 @@ impl Signature {
                 });
                 format!("scope {named}")
             }
+            SignatureKind::Type(named) => format!("type {}", type_name(db, *named)),
             SignatureKind::Alias(path) => format!("alias {}", name_text(db, *path)),
             SignatureKind::Integer { value, declared } => match declared {
                 Some(declared) => format!("{value}: {}", type_name(db, *declared)),
@@ -322,7 +349,6 @@ impl Signature {
                 declared.map_or(text.clone(), |declared| format!("{text}: {}", type_name(db, declared)))
             }
             SignatureKind::Constant(written) => format!("constant: {}", type_name(db, *written)),
-            SignatureKind::AttachedType(written) => format!("type {}", type_name(db, *written)),
             SignatureKind::RequiredType => "type requirement".to_owned(),
             SignatureKind::RequiredConstant(written) => format!("constant: {} requirement", type_name(db, *written)),
             SignatureKind::Skipped => "skipped".to_owned(),
@@ -332,6 +358,23 @@ impl Signature {
             None => kind,
         }
     }
+}
+
+/// The type a constant names, R-071; `None` for a constant that is a value. One in error has said why.
+pub(super) fn constant_named_type(db: Db<'_>, declaration: Declaration) -> Option<Type> {
+    if declaration_kind(db, declaration) != Some(DeclarationKind::Constant) {
+        return None;
+    }
+    match queries::declaration_signature(db, declaration).kind {
+        SignatureKind::Type(named) => Some(named),
+        SignatureKind::Error => Some(Type::ERROR),
+        _ => None,
+    }
+}
+
+/// Whether a declaration is `const heal := fn() -> u8;`, the name of a function type and no function.
+pub(crate) fn names_function_type(db: Db<'_>, declaration: Declaration) -> bool {
+    constant_named_type(db, declaration).is_some_and(|named| named.as_function(db).is_some())
 }
 
 /// Reads types and marks out of a signature copy, collecting its diagnostics.
@@ -589,16 +632,16 @@ impl SignatureReader<'_> {
                 Some(inner) => self.type_read(inner),
                 None => Type::ERROR,
             },
-            NodeKind::CompileTime => self.parameter_declare(node, false),
+            NodeKind::CompileTime => self.parameter_declare(node, CompileTimeKind::Type),
             NodeKind::Call => self.application_read(node),
             NodeKind::Index => self.sizes_read(node),
-            NodeKind::Identifier if let Some((bound, is_value)) = self.parameter_find(view.token_text(node)) => {
-                if is_value {
-                    let (name, span) = (self.view.token_text(node), self.view.token_span(node));
-                    self.error(Code::KindWrong, format!("`{name}` is a value, no type"), span, "a type goes here");
-                    return Type::ERROR;
+            NodeKind::Identifier if let Some(parameter) = self.parameter_find(view.token_text(node)) => {
+                if parameter.kind == CompileTimeKind::Type {
+                    return parameter.meaning;
                 }
-                bound
+                let (name, span) = (self.view.token_text(node), self.view.token_span(node));
+                self.error(Code::KindWrong, format!("`{name}` is a value, no type"), span, "a type goes here");
+                Type::ERROR
             }
             NodeKind::Identifier | NodeKind::Member => {
                 let Some(names) = path_names(view, node) else { harness::not_supported("P1a") };
@@ -607,8 +650,8 @@ impl SignatureReader<'_> {
                     self.diagnostics.push(local_type_error(first, span, bound.span));
                     return Type::ERROR;
                 }
-                if let Some((owner, is_value)) = self.parameter_find(first) {
-                    return self.type_member_read(owner, is_value, &names);
+                if let Some(parameter) = self.parameter_find(first) {
+                    return self.type_member_read(parameter, &names);
                 }
                 let whole = view.span(node);
                 match self.path_find(&names, "type") {
@@ -665,13 +708,13 @@ impl SignatureReader<'_> {
     }
 
     /// `T.Item`, a type attached to what the parameter `T` stands for, R-223.
-    fn type_member_read(&mut self, owner: Type, is_value: bool, names: &[PathName<'_>]) -> Type {
-        let PathName { text: parameter, span } = names[0];
-        if is_value {
-            self.error(Code::KindWrong, format!("`{parameter}` is a value, no type"), span, "a type goes here");
+    fn type_member_read(&mut self, parameter: ParameterMeaning, names: &[PathName<'_>]) -> Type {
+        let PathName { text: name, span } = names[0];
+        if parameter.kind != CompileTimeKind::Type {
+            self.error(Code::KindWrong, format!("`{name}` is a value, no type"), span, "a type goes here");
             return Type::ERROR;
         }
-        let mut owner = owner;
+        let mut owner = parameter.meaning;
         for &PathName { text: name, span } in &names[1..] {
             let member = Type::member(self.db, owner, name_intern(self.db, name));
             if member.is_error() {
@@ -727,28 +770,31 @@ impl SignatureReader<'_> {
                     }
                     let written = Type::named(self.db, entry.declaration);
                     self.seen.typed(|| whole, written);
-                    written
-                } else if entry.faulty {
-                    Type::ERROR
-                } else if let Some(attached) = attached_type(self.db, entry.declaration) {
-                    self.seen.typed(|| whole, attached);
-                    attached
-                } else if queries::needs_too_long(self.db, entry.declaration) {
-                    // Its own error says that it needs itself, R-198.
-                    Type::ERROR
-                } else {
-                    self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
-                    Type::ERROR
+                    return written;
                 }
+                if entry.faulty {
+                    return Type::ERROR;
+                }
+                if let Some(attached) = attached_type(self.db, entry.declaration) {
+                    self.seen.typed(|| whole, attached);
+                    return attached;
+                }
+                if let Some(named) = constant_named_type(self.db, entry.declaration) {
+                    self.seen.typed(|| whole, named);
+                    return named;
+                }
+                self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
+                Type::ERROR
             }
         }
     }
 
-    /// The parameter a name means and whether it is a value: its argument in an instance, itself in a signature.
-    fn parameter_find(&self, name: &str) -> Option<(Type, bool)> {
+    /// The compile time parameter a name means.
+    fn parameter_find(&self, name: &str) -> Option<ParameterMeaning> {
         let index = self.parameters.iter().position(|parameter| name_text(self.db, parameter.name) == name)?;
-        let bound = self.arguments.get(index).copied();
-        Some((bound.unwrap_or_else(|| Type::parameter(self.db, index as u32)), self.parameters[index].is_value))
+        let argument = self.arguments.get(index).copied();
+        let meaning = argument.unwrap_or_else(|| Type::parameter(self.db, index as u32));
+        Some(ParameterMeaning { meaning, kind: self.parameters[index].kind })
     }
 
     /// `*T`, `*mut T`, `?T` and any run of them. Neighbouring symbols are one token, `**T` and `??T`, and each applies to
@@ -809,27 +855,70 @@ impl SignatureReader<'_> {
 
     /// `$T` or `$count` in a parameter's or the result's type, which declares a compile time parameter at its first
     /// use, R-051.
-    fn parameter_declare(&mut self, node: NodeIndex, is_value: bool) -> Type {
+    fn parameter_declare(&mut self, node: NodeIndex, kind: CompileTimeKind) -> Type {
         let name = self.view.slot(node, 0).filter(|&name| self.view.kind(name) == NodeKind::Identifier);
         let Some(name) = name.filter(|_| self.declares) else { harness::not_supported("P5") };
         let name = self.view.token_text(name);
-        if let Some((bound, known_value)) = self.parameter_find(name) {
-            if known_value == is_value {
-                return bound;
+        if let Some(declared) = self.parameter_find(name) {
+            if declared.kind == kind {
+                return declared.meaning;
             }
             let span = self.view.token_span(node);
             self.error(Code::KindWrong, format!("`${name}` is both a type and a value"), span, "declared before");
             return Type::ERROR;
         }
-        self.parameters.push(CompileTimeParameter { name: name_intern(self.db, name), is_value });
+        self.parameter_add(name, kind)
+    }
+
+    fn parameter_add(&mut self, name: &str, kind: CompileTimeKind) -> Type {
+        self.parameters.push(CompileTimeParameter { name: name_intern(self.db, name), kind });
         Type::parameter(self.db, self.parameters.len() as u32 - 1)
+    }
+
+    /// The locals a literal captures, its first compile time parameters. The body around it reports what is wrong with
+    /// the list, where the locals are known.
+    fn captures_declare(&mut self, literal: NodeIndex) {
+        for capture in self.view.slot(literal, 0).map(|list| self.view.children(list)).unwrap_or_default() {
+            let mutable = self.view.kind(capture) == NodeKind::Mut;
+            let name = if mutable { self.view.slot(capture, 0) } else { Some(capture) };
+            let name = name.map_or("", |name| self.view.token_text(name));
+            self.parameter_add(name, CompileTimeKind::Capture { mutable });
+        }
+    }
+
+    /// Reports the capture list of a function that is no literal passed to a call, `const add := fn[total]() {}`.
+    fn captures_refuse(&mut self, function: NodeIndex) {
+        let captures = self.view.slot(function, 0).map(|list| self.view.children(list)).unwrap_or_default();
+        if let Some(&first) = captures.first() {
+            let message = "a constant's function captures nothing".to_owned();
+            self.error(Code::KindWrong, message, self.view.token_span(first), "captured here");
+        }
+    }
+
+    /// `$step: fn(n: T) -> T`, a function known at compile time, R-053. Its type is the parameter itself, whose
+    /// argument is the function passed.
+    fn known_function_declare(&mut self, name: NodeIndex, written: NodeIndex) -> Type {
+        let function_type = self.type_read(written);
+        if function_type.is_error() {
+            return Type::ERROR;
+        }
+        if function_type.as_function(self.db).is_none() {
+            // `$count: u64`, a value.
+            harness::not_supported("P5");
+        }
+        let (text, span) = (self.view.token_text(name), self.view.token_span(name));
+        if self.parameter_find(text).is_some() {
+            self.error(Code::NameTaken, format!("`${text}` is declared twice"), span, "declared before");
+            return Type::ERROR;
+        }
+        self.parameter_add(text, CompileTimeKind::Function(function_type))
     }
 
     /// A value argument, a `u64`: a number, a parameter or a constant; any other value waits for the interpreter.
     pub(super) fn value_read(&mut self, node: NodeIndex) -> Type {
         let span = self.view.span(node);
         let value = match self.view.kind(node) {
-            NodeKind::CompileTime => return self.parameter_declare(node, true),
+            NodeKind::CompileTime => return self.parameter_declare(node, CompileTimeKind::Value),
             NodeKind::Paren => {
                 return self.view.slot(node, 0).map_or(Type::ERROR, |inner| self.value_read(inner));
             }
@@ -844,9 +933,14 @@ impl SignatureReader<'_> {
                 let name = self.view.token_text(node);
                 if self.view.kind(node) == NodeKind::Identifier {
                     match self.parameter_find(name) {
-                        Some((bound, true)) => return bound,
-                        Some((_, false)) => {
-                            let message = format!("`{name}` is a type, no value");
+                        Some(parameter) if parameter.kind == CompileTimeKind::Value => return parameter.meaning,
+                        Some(parameter) => {
+                            let found = match parameter.kind {
+                                CompileTimeKind::Type | CompileTimeKind::Value => "a type, no value",
+                                CompileTimeKind::Function(_) => "a function, no number",
+                                CompileTimeKind::Capture { .. } => "a local, whose value the compiler does not know",
+                            };
+                            let message = format!("`{name}` is {found}");
                             self.error(Code::KindWrong, message, span, "a value goes here");
                             return Type::ERROR;
                         }
@@ -899,7 +993,10 @@ impl SignatureReader<'_> {
         let arguments: Vec<Type> = nodes
             .iter()
             .zip(parameters)
-            .map(|(&node, parameter)| if parameter.is_value { self.value_read(node) } else { self.type_read(node) })
+            .map(|(&node, parameter)| match parameter.kind {
+                CompileTimeKind::Value => self.value_read(node),
+                _ => self.type_read(node),
+            })
             .collect();
         (!arguments.contains(&Type::ERROR)).then_some(arguments)
     }
@@ -1237,10 +1334,7 @@ impl SignatureReader<'_> {
             SignatureKind::Float { literal, declared: None } => {
                 return self.number_constant_read(name_text(self.db, *literal), Some(declared), span);
             }
-            SignatureKind::Struct(_)
-            | SignatureKind::Union(_)
-            | SignatureKind::AttachedType(_)
-            | SignatureKind::Import(_) => {
+            SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Type(_) | SignatureKind::Import(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no value"), span, "a value goes here");
                 return SignatureKind::Error;
             }
@@ -1296,12 +1390,11 @@ impl SignatureReader<'_> {
             let message = "a function type takes no body".to_owned();
             self.error(Code::UnexpectedToken, message, span, "a body");
         }
-        if self.view.slot(function, 0).is_some() {
-            harness::not_supported("P1a");
-        }
         if self.view.slot(function, 4).is_some() {
             harness::not_supported("P5");
         }
+        // A `$T` in the type of a function's parameter is declared by that function, `$step: fn(item: T) -> $U`.
+        let declares_around = self.declares;
         let mut names = Vec::new();
         let mut parameters = Vec::new();
         let mut marks = FunctionMarks::default();
@@ -1320,9 +1413,16 @@ impl SignatureReader<'_> {
                 if self.view.slot(parameter, 2).is_some() {
                     harness::not_supported("P2");
                 }
-                self.declares = !is_type;
+                self.declares = !is_type || declares_around;
                 let first = self.view.slot(parameter, 0);
                 let (name, parameter_type) = match (first, self.view.slot(parameter, 1)) {
+                    (Some(marked), Some(written)) if self.view.kind(marked) == NodeKind::CompileTime => {
+                        if is_type {
+                            harness::not_supported("P5");
+                        }
+                        let Some(name) = self.view.slot(marked, 0) else { harness::not_supported("P5") };
+                        (Some(name), self.known_function_declare(name, written))
+                    }
                     (name, Some(node)) => (name, self.type_read(node)),
                     (Some(node), None) if is_type => (None, self.type_read(node)),
                     _ => harness::not_supported("P5"),
@@ -1338,11 +1438,11 @@ impl SignatureReader<'_> {
                 }
                 names.push(name_intern(self.db, name.map_or("", |name| self.view.token_text(name))));
                 parameters.push(parameter_type);
-                self.declares = false;
+                self.declares = declares_around;
             }
         }
         // A `$T` of the result alone is bound by what the call's place wants, R-051.
-        self.declares = !is_type;
+        self.declares = !is_type || declares_around;
         let result = match self.view.slot(function, 2) {
             Some(node) => {
                 let result = self.result_mark_take(node, &mut marks);
@@ -1350,7 +1450,7 @@ impl SignatureReader<'_> {
             }
             None => self.void_type(function),
         };
-        self.declares = false;
+        self.declares = declares_around;
         match self.view.slot(function, 3) {
             Some(requires) if !is_type && let Some(declaration) = self.declaration => {
                 self.requirements = requirements_read(
@@ -1390,8 +1490,11 @@ impl SignatureReader<'_> {
         if self.view.slot(parameter, 2).is_some() {
             harness::not_supported("P5");
         }
-        let text = self.view.token_text(name);
-        if self.view.kind(name) == NodeKind::CompileTime {
+        let is_marked = self.view.kind(name) == NodeKind::CompileTime;
+        let declared = if is_marked { self.view.slot(name, 0) } else { Some(name) };
+        let Some(declared) = declared else { return false };
+        let text = self.view.token_text(declared);
+        if is_marked {
             self.type_parameter_dollar_report(name, text);
         }
         if self.parameter_find(text).is_some() {
@@ -1399,7 +1502,7 @@ impl SignatureReader<'_> {
             self.error(Code::NameTaken, message, self.view.token_span(name), "named twice");
         }
         self.type_arguments.push(TypeArgument { position, parameter: self.parameters.len() as u32 });
-        self.parameters.push(CompileTimeParameter { name: name_intern(self.db, text), is_value: false });
+        self.parameters.push(CompileTimeParameter { name: name_intern(self.db, text), kind: CompileTimeKind::Type });
         true
     }
 
@@ -1821,6 +1924,11 @@ pub(super) fn signature_copy_read<'read>(
     let function_type = declared_type.filter(|&node| reader.view.kind(node) == NodeKind::Function);
     let is_alias = value.is_some_and(|value| reader.view.kind(value) != NodeKind::Function)
         && declaration_kind(db, declaration) == Some(DeclarationKind::Alias);
+    let written_body = value
+        .filter(|&value| reader.view.kind(value) == NodeKind::Function)
+        .and_then(|function| reader.view.slot(function, 5));
+    let has_body = syntax.is_body_removed || written_body.is_some();
+    let is_unimplemented = !has_body && implementation == Implementation::Missing;
     let named_value = value.and_then(|value| path_names(&reader.view, value));
     let kind = match (function_type, value.map(|value| (value, reader.view.kind(value)))) {
         _ if is_alias => reader.alias_read(declaration, node),
@@ -1828,12 +1936,12 @@ pub(super) fn signature_copy_read<'read>(
             && named_value.is_some()
             && let Some(written) = attached_type(db, declaration) =>
         {
-            SignatureKind::AttachedType(written)
+            SignatureKind::Type(written)
         }
         // An attached function without a body is a requirement of its shape, R-223, and one whose type does not mention
         // `Self` a forward declaration, which P5 checks.
         (Some(function), None) if attached.is_some() && marks.implementation_mark.is_none() => {
-            reader.parameters.push(CompileTimeParameter { name: name_intern(db, "Self"), is_value: false });
+            reader.parameters.push(CompileTimeParameter { name: name_intern(db, "Self"), kind: CompileTimeKind::Type });
             let read = reader.function_read(function, Implementation::Requirement);
             if !read.parameters.iter().chain([&read.result]).any(|written| written.is_generic(db)) {
                 harness::not_supported("P5");
@@ -1850,6 +1958,13 @@ pub(super) fn signature_copy_read<'read>(
             }
             SignatureKind::Function(reader.function_read(function, implementation))
         }
+        // One whose mark is refused stays a function, or each use of it as a value would be a second error, R-142.
+        (None, Some((function, NodeKind::Function))) if is_unimplemented && marks.implementation_mark.is_some() => {
+            SignatureKind::Function(reader.function_read(function, Implementation::Missing))
+        }
+        (None, Some((written, NodeKind::Function))) if is_unimplemented => {
+            SignatureKind::Type(reader.type_read(written))
+        }
         (None, Some((function, NodeKind::Function))) => {
             if implementation != Implementation::Missing {
                 let mark = marks.implementation_mark.unwrap_or(node);
@@ -1858,6 +1973,10 @@ pub(super) fn signature_copy_read<'read>(
                                in its place"
                     .to_owned();
                 reader.error(Code::MarkInvalid, message, span, "beside a body");
+            }
+            match name_node {
+                Some(_) => reader.captures_refuse(function),
+                None => reader.captures_declare(function),
             }
             SignatureKind::Function(reader.function_read(function, Implementation::Body))
         }
@@ -1983,6 +2102,8 @@ pub(super) fn signature_copy_read<'read>(
         }
     };
     let kind = match name_node.map(|name| (name, reader.view.kind(name))) {
+        // A function literal's.
+        None => kind,
         Some((_, NodeKind::Identifier)) => kind,
         Some((_, NodeKind::Literal)) if is_alias => kind,
         Some((name, NodeKind::Member)) => match reader.member_owner_check(declaration, name, kind) {
@@ -2241,7 +2362,7 @@ impl SignatureReader<'_> {
         if self.view.text(written) == "type" {
             return SignatureKind::RequiredType;
         }
-        self.parameters.push(CompileTimeParameter { name: name_intern(self.db, "Self"), is_value: false });
+        self.parameters.push(CompileTimeParameter { name: name_intern(self.db, "Self"), kind: CompileTimeKind::Type });
         match self.type_read(written) {
             Type::ERROR => SignatureKind::Error,
             required => SignatureKind::RequiredConstant(required),
@@ -2309,7 +2430,8 @@ impl SignatureReader<'_> {
             | TypeKey::Union(_)
             | TypeKey::Parameter(_)
             | TypeKey::Member { .. }
-            | TypeKey::Value(_) => prelude(self.db) == Some(self.scope.file),
+            | TypeKey::Value(_)
+            | TypeKey::KnownFunction(_) => prelude(self.db) == Some(self.scope.file),
             TypeKey::ListEnd | TypeKey::List { .. } | TypeKey::Variant { .. } | TypeKey::VariantBare(_) => {
                 panic!("a list's id is no type")
             }

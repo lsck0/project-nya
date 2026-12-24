@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::Implementation;
-use frontend::database::{Database, Declaration, Instance, SourceFile, name_text};
+use frontend::database::{Database, Declaration, DeclarationKind, Instance, SourceFile, instance_index, name_text};
 use frontend::diagnostic::LineIndex;
 use frontend::loader::{self, Layout, Loaded};
 
@@ -41,7 +41,7 @@ pub fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
 /// names its file by what `path_shown` gives its path.
 pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
     let database = &loaded.database;
-    let instances = database.program_instances();
+    let reached = instances_reach(database);
     let mut lines: BTreeMap<&Path, LineIndex> = BTreeMap::new();
     let mut modules = Vec::new();
     for loaded_file in &loaded.files {
@@ -49,7 +49,7 @@ pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) ->
         let mut inputs = Vec::new();
         let mut origins: Vec<(&Path, u32)> = Vec::new();
         let mut entry = None;
-        for instance in file_instances(database, file, &instances) {
+        for instance in file_instances(database, file, &reached) {
             if database.instance_code(instance).is_none() {
                 instance_assert_checked(database, instance);
                 continue;
@@ -80,14 +80,52 @@ pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) ->
     modules
 }
 
-/// What the module of `file` lowers, those that lower to nothing among them: the declarations of the file, then what
-/// it reaches first of the program's `instances`. An outlined file's own are lowered where the program reaches them, as
-/// instances are.
-fn file_instances(database: &Database, file: SourceFile, instances: &[(SourceFile, Instance)]) -> Vec<Instance> {
+/// What the bodies that run reach, without the sides that never run, R-197.
+struct InstancesReached {
+    /// `Database::program_instances`, each with the file that reaches it first, those on a dead side among them.
+    instances: Arc<Vec<(SourceFile, Instance)>>,
+    /// Every instance a body that runs names and the functions of the files' scopes, by `instance_index`.
+    reached: BTreeSet<u32>,
+}
+
+impl InstancesReached {
+    fn holds(&self, instance: Instance) -> bool {
+        self.reached.contains(&instance_index(instance))
+    }
+}
+
+/// Follows the bodies that run from the functions of the files' scopes. A constant is followed where a body names it,
+/// since its value may hold a function.
+fn instances_reach(database: &Database) -> InstancesReached {
+    let mut waiting: Vec<Instance> = Vec::new();
+    for &file in database.files().iter().filter(|&&file| !database.is_outlined(file)) {
+        let summary = database.file_summary(file);
+        for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
+            if entry.kind == DeclarationKind::Function {
+                waiting.push(Instance::of(database, declaration));
+            }
+        }
+    }
+
+    let mut reached: BTreeSet<u32> = waiting.iter().map(|&instance| instance_index(instance)).collect();
+    while let Some(instance) = waiting.pop() {
+        for &callee in &database.instance_live(instance).callees {
+            if reached.insert(instance_index(callee)) {
+                waiting.push(callee);
+            }
+        }
+    }
+    InstancesReached { instances: database.program_instances(), reached }
+}
+
+/// What the module of `file` lowers, those that lower to nothing among them: the functions of the file that are
+/// reached, then what the file reaches first of the program's instances. An outlined file's own are lowered where the
+/// program reaches them, as instances are.
+fn file_instances(database: &Database, file: SourceFile, reached: &InstancesReached) -> Vec<Instance> {
     let own = if database.is_outlined(file) { Vec::new() } else { database.declarations(file) };
     let own = own.into_iter().map(|declaration| Instance::of(database, declaration));
-    let reached = instances.iter().filter(|(reaching, _)| *reaching == file).map(|&(_, instance)| instance);
-    own.chain(reached).collect()
+    let instances = reached.instances.iter().filter(|(reaching, _)| *reaching == file).map(|&(_, instance)| instance);
+    own.chain(instances).filter(|&instance| reached.holds(instance)).collect()
 }
 
 /// The C libraries the lowered functions call into, R-057, by the name their `@c_import` states: what the link takes,
@@ -95,9 +133,9 @@ fn file_instances(database: &Database, file: SourceFile, instances: &[(SourceFil
 /// R-197, so its library is none of them.
 pub fn program_libraries(loaded: &Loaded) -> BTreeSet<String> {
     let database = &loaded.database;
-    let instances = database.program_instances();
+    let reached = instances_reach(database);
     let mut libraries = BTreeSet::new();
-    for instance in loaded.files.iter().flat_map(|loaded_file| file_instances(database, loaded_file.file, &instances)) {
+    for instance in loaded.files.iter().flat_map(|loaded_file| file_instances(database, loaded_file.file, &reached)) {
         if database.instance_code(instance).is_none() {
             continue;
         }

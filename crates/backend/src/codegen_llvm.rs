@@ -38,7 +38,7 @@ pub use nya_native::Optimization;
 use nya_native::{
     Address, Architecture, ArgumentId, AtomicUpdate, BlockId, CParameter, CPrototype, Definition, EmitOptions,
     Fallbacks, FloatCompare, FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError,
-    Ordering, OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
+    Ordering, OverflowOperation, POINTER_BYTES, Predicate, TargetOptions, ValueId, ValueType,
 };
 pub use sharing::SharingWalk;
 use sharing::{PartSharing, SymbolLinkage, parts_share};
@@ -60,6 +60,9 @@ pub const COPIED_INSTRUCTIONS_MAX: u32 = 32;
 /// The same of a `std` function in every mode, whose forms, `?`, `!` and `for` among them, are worth a longer copy: one
 /// under 64 is copied.
 pub const STD_COPIED_INSTRUCTIONS_MAX: u32 = 63;
+
+/// The word of the thread a `wasm64` call through a function value passes the environment in.
+const ENVIRONMENT_SYMBOL: &str = "__nya_environment";
 
 /// The container of a target's objects and executables.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1049,7 +1052,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let part = self.part;
         for (position, index) in part.functions().iter().enumerate() {
             let function = self.function_at(*index)?;
-            let declared = self.nya_function_declare(function.symbol, &Self::signature(function))?;
+            let declared = self.definition_declare(function)?;
             match self.sharing.linkages.get(position) {
                 Some(SymbolLinkage::Copied) => self.writer.function_copied(declared)?,
                 Some(SymbolLinkage::Internal) => self.writer.function_internal(declared)?,
@@ -1058,7 +1061,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             self.traps.records_keep_with(declared);
         }
         self.copies_each(|writer, _, function| {
-            let declared = writer.nya_function_declare(function.symbol, &Self::signature(function))?;
+            let declared = writer.definition_declare(function)?;
             writer.writer.function_copied(declared)
         })?;
         for index in part.functions() {
@@ -1096,9 +1099,32 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     }
 
     /// A nya function's LLVM parameters, the context pointer first, R-315, and the result address of an aggregate
-    /// result after it, and its LLVM result.
+    /// result after it, and its LLVM result. A closure's environment is none of them, R-053.
     fn signature(function: &IrFunction) -> Signature {
-        nya_signature(function.result, function.parameters().iter().map(|parameter| Type(*parameter)))
+        let environment_count = usize::from(function.takes_environment);
+        let passed = function.parameters().iter().skip(environment_count);
+        nya_signature(function.result, passed.map(|parameter| Type(*parameter)))
+    }
+
+    /// Declares a function that this module defines.
+    fn definition_declare(&mut self, function: &IrFunction) -> Result<FunctionId, NativeError> {
+        let mut signature = Self::signature(function);
+        let has_parameter = function.takes_environment && self.has_environment_register();
+        if has_parameter {
+            signature.0.push(ValueType::Pointer);
+        }
+        let declared = self.nya_function_declare(function.symbol, &signature)?;
+        if has_parameter {
+            self.writer.function_takes_environment(declared)?;
+        }
+        Ok(declared)
+    }
+
+    /// Whether a call through a function value passes the environment beside its arguments, where a function that reads
+    /// none ignores it, R-053. An indirect call on `wasm64` matches its callee's type, so there it stands in
+    /// `ENVIRONMENT_SYMBOL`, a word of the thread.
+    fn has_environment_register(&self) -> bool {
+        self.architecture != Architecture::Wasm64
     }
 
     fn nya_function_declare(&mut self, symbol: SymbolIndex, signature: &Signature) -> Result<FunctionId, NativeError> {
@@ -1159,10 +1185,18 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     }
 
     /// A `call` or `call_value`: the context first, R-315, then for an aggregate or vector result a slot of
-    /// the caller's its bytes are written to, whose address is an aggregate's value and which a vector is read from.
+    /// the caller's its bytes are written to, whose address is an aggregate's value and which a vector is read from. A
+    /// `call_value` passes the environment beside its arguments, so the code of a function that takes none is called as
+    /// it is.
     fn call_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<Option<ValueId>, NativeError> {
         let [callee, list] = instruction.operands;
-        let list = body.function.list(list).ok_or_else(|| invalid("a call without arguments"))?;
+        let mut list = body.function.list(list).ok_or_else(|| invalid("a call without arguments"))?;
+        let mut environment = None;
+        if instruction.opcode == Opcode::CallValue {
+            let (first, others) = list.split_first().ok_or_else(|| invalid("a function value without environment"))?;
+            environment = Some(body.value(*first)?);
+            list = others;
+        }
         let result = instruction.type_word;
         let result_slot = if is_result_addressed(result) {
             let size_align = body.function.size_align(result);
@@ -1182,14 +1216,14 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             });
         }
         let signature = Self::call_signature(body, result, list)?;
-        let returned = if instruction.opcode == Opcode::CallValue {
-            self.writer.call_value(body.value(callee)?, &signature.0, signature.1, &arguments)?
+        let returned = if let Some(environment) = environment {
+            self.closure_call(body.value(callee)?, environment, signature, arguments)?
         } else {
             let symbol = SymbolIndex(callee);
             let function = self.nya_function_declare(symbol, &signature)?;
             if self.is_untyped(symbol) {
                 let address = self.writer.address(Address::Function(function))?;
-                self.writer.call_value(address, &signature.0, signature.1, &arguments)?
+                self.writer.call_value(address, &signature.0, signature.1, &arguments, false)?
             } else {
                 self.writer.call(function, &arguments)?
             }
@@ -1199,6 +1233,35 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             (_, Some(slot)) if result.as_vector().is_some() => self.place_load(result, slot).map(Some),
             (_, result_slot) => Ok(result_slot),
         }
+    }
+
+    /// A call of the code at `code`, a closure's or any function's, with `environment` where a closure reads it.
+    fn closure_call(
+        &mut self,
+        code: ValueId,
+        environment: ValueId,
+        mut signature: Signature,
+        mut arguments: Vec<ValueId>,
+    ) -> Result<Option<ValueId>, NativeError> {
+        let has_register = self.has_environment_register();
+        if has_register {
+            signature.0.push(ValueType::Pointer);
+            arguments.push(environment);
+        } else {
+            let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
+            self.writer.store(environment, word, POINTER_BYTES)?;
+        }
+        self.writer.call_value(code, &signature.0, signature.1, &arguments, has_register)
+    }
+
+    /// The environment of the closure `function`, whose body was just begun. It is read before every other instruction,
+    /// since the next call through a function value writes the word of `wasm64` again.
+    fn environment_read(&mut self, function: &IrFunction) -> Result<ValueId, NativeError> {
+        if self.has_environment_register() {
+            return self.writer.parameter(Self::signature(function).0.len() as u32);
+        }
+        let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
+        self.writer.load(ValueType::Pointer, word, POINTER_BYTES)
     }
 
     /// Copies `size` bytes at `align`, on `wasm64` at `-O0` by words, since FastISel selects no `llvm.memcpy` there,
@@ -1336,17 +1399,15 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 if let Some(function) = self.functions.get(bytes) {
                     return Ok(Address::Function(*function));
                 }
-                let signature = match self.ordered.definition(bytes) {
-                    Some(definition) => Self::signature(definition),
-                    None => {
-                        let signature = self.import_signature(&self.ordered.import_signatures, bytes)?;
-                        if signature.is_none() {
-                            self.functions_untyped.insert(bytes);
-                        }
-                        signature.cloned().unwrap_or_else(|| nya_signature(Type::VOID, std::iter::empty()))
-                    }
-                };
-                Ok(Address::Function(self.nya_function_declare(symbol, &signature)?))
+                if let Some(definition) = self.ordered.definition(bytes) {
+                    return self.definition_declare(definition).map(Address::Function);
+                }
+                let signature = self.import_signature(&self.ordered.import_signatures, bytes)?;
+                if signature.is_none() {
+                    self.functions_untyped.insert(bytes);
+                }
+                let signature = signature.cloned().unwrap_or_else(|| nya_signature(Type::VOID, std::iter::empty()));
+                self.nya_function_declare(symbol, &signature).map(Address::Function)
             }
         }
     }
@@ -1388,8 +1449,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     }
 
     fn function_write(&mut self, index: u32, function: &'part IrFunction) -> Result<(), NativeError> {
-        let llvm_function = self.nya_function_declare(function.symbol, &Self::signature(function))?;
+        let llvm_function = self.definition_declare(function)?;
         self.writer.body_begin(llvm_function)?;
+        let environment = if function.takes_environment { Some(self.environment_read(function)?) } else { None };
         let context = self.writer.parameter(0)?;
         let leading = leading_parameters(function.result).len() as u32;
         let result_address = if leading > 1 { Some(self.writer.parameter(1)?) } else { None };
@@ -1412,8 +1474,14 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             for position in 0..block.argument_count {
                 let word = function.extra[(block.arguments_start + position) as usize];
                 let argument = if index == 0 {
-                    let crossed = self.writer.parameter(position + leading)?;
-                    (self.prototype_leave(crossed, Type(word))?, None)
+                    match environment {
+                        Some(environment) if position == 0 => (environment, None),
+                        _ => {
+                            let passed = position - u32::from(environment.is_some()) + leading;
+                            let crossed = self.writer.parameter(passed)?;
+                            (self.prototype_leave(crossed, Type(word))?, None)
+                        }
+                    }
                 } else {
                     let (argument, value) = self.writer.block_argument(body.blocks[index], value_type(Type(word)))?;
                     (value, Some(argument))

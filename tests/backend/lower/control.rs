@@ -221,6 +221,46 @@ fn a_break_whose_value_never_arrives_leaves_nothing_to_join() {
     assert_eq!(answer_run(&answer("never()"), "lower_break_never"), Some(7));
 }
 
+/// `return`, `break` and `continue` in a capture block are the enclosing function's and loop's, R-066, and a `mut`
+/// capture writes the caller's local itself.
+#[test]
+fn a_capture_block_writes_its_captures_and_jumps_in_the_function_around_it() {
+    let source = exiting(
+        "const answer := fn(stop: s32) -> s32 {
+    let mut total: s32 = 0;
+    let mut index: s32 = 0;
+    loop {
+        [stop, mut index, mut total] {
+            index = index + 1;
+            switch index == 2 {
+                case true { continue; }
+                case false {}
+            }
+            switch index == stop {
+                case true { break; }
+                case false {}
+            }
+            total = total + index;
+        }
+    }
+    let raised := [total] { let one: s32 = 1; total + one };
+    [raised] {
+        switch raised == 9 {
+            case true { return raised * 4; }
+            case false {}
+        }
+    }
+    return raised;
+};
+",
+        "    exit(answer(5) + answer(4));\n",
+    );
+    let module = program_module(&database_with(source.as_bytes()), "lower_capture_block");
+    assert_eq!(module_verify(&module), Ok(()));
+    // 1 + 3 + 4 and one is 9, times 4; 1 + 3 and one is 5.
+    assert_eq!(module_run(module).code, Some(41));
+}
+
 /// The bound is the count of back edges, so `limit iterations 3` runs its block at most four times, R-067.
 #[test]
 fn a_loop_past_its_limit_traps_at_its_word() {

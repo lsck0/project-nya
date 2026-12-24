@@ -6,7 +6,7 @@ use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
 use super::names::{Found, type_constant_seen};
 use super::operators::operators_find;
-use super::{Block, BodyChecker, Expression, Place, SITE_NONE, Statement, Type};
+use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type};
 use crate::database::name_text;
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::Scalar;
@@ -43,7 +43,7 @@ impl BodyChecker<'_> {
         }
     }
 
-    fn error_place(&mut self) -> u32 {
+    pub(super) fn error_place(&mut self) -> u32 {
         let checked = self.error_expression();
         self.place_of(checked)
     }
@@ -99,7 +99,7 @@ impl BodyChecker<'_> {
                 let waiting = self.value_waits("P3");
                 return self.place_of(waiting);
             }
-            let checked = self.declaration_value(found, name, node);
+            let checked = self.declaration_value(found, name, node, None);
             return self.place_of(checked);
         }
         let start = self.body.expressions.len() as u32;
@@ -128,12 +128,8 @@ impl BodyChecker<'_> {
         let message = match members_of(self.db, object_type) {
             Members::Error => return self.error_place(),
             Members::Fields(fields) => {
-                if let Some(index) = fields.iter().position(|field| name_text(self.db, field.name) == name) {
-                    if let Some((owner, _)) = object_type.as_declared(self.db) {
-                        self.seen_at(node).uses(span, Target::Field { owner, index: index as u32 });
-                    }
-                    let place = self.place_through(object);
-                    return self.place_push(Place::Field { place, index: index as u32 }, fields[index].field_type);
+                if let Some(place) = self.field_place(node, object, &fields) {
+                    return place;
                 }
                 format!("`{}` has no field `{name}`", self.name(object_type))
             }
@@ -169,6 +165,31 @@ impl BodyChecker<'_> {
         self.unreached.extend(reached[0]..reached[1]);
         let block = (self.body.blocks.len() - 1) as u32;
         self.push(Expression::Block { block, target: None }, self.type_of(value))
+    }
+
+    /// The type a place's `.` reads the members of: its own or, of a pointer, what it points to, R-113.
+    fn member_base(&self, object: u32) -> Type {
+        let written = self.body.place_types[object as usize];
+        written.pointee(self.db).map_or(written, |(pointee, _)| pointee)
+    }
+
+    /// The field that a member names of the struct a place holds or points to, `None` when it has none.
+    fn field_place(&mut self, member: NodeIndex, object: u32, fields: &[FieldSignature]) -> Option<u32> {
+        let (name, span) = self.member_name(member);
+        let index = fields.iter().position(|field| name_text(self.db, field.name) == name)?;
+        if let Some((owner, _)) = self.member_base(object).as_declared(self.db) {
+            self.seen_at(member).uses(span, Target::Field { owner, index: index as u32 });
+        }
+        let place = self.place_through(object);
+        Some(self.place_push(Place::Field { place, index: index as u32 }, fields[index].field_type))
+    }
+
+    /// The value of the field that a member names of what a place holds or points to, for a call through it, R-263: a
+    /// type has no field and attached function of one name, R-185.
+    pub(super) fn field_value(&mut self, member: NodeIndex, object: u32) -> Option<u32> {
+        let Members::Fields(fields) = members_of(self.db, self.member_base(object)) else { return None };
+        let field = self.field_place(member, object, &fields)?;
+        Some(self.place_value(field))
     }
 
     /// `object[index]`, R-278: the place the pointer `(_[_])` returns points to, or the value it returns.
@@ -372,7 +393,7 @@ impl BodyChecker<'_> {
     /// Whether `mut` marks a place, R-047: a `let mut` local, the pointee of a `*mut T`, or a field of either.
     pub(super) fn is_writable(&self, place: u32) -> bool {
         match self.place_root(place) {
-            Place::Local(local) => self.body.locals[local as usize].mutable,
+            Place::Local(local) => self.body.locals[local as usize].mutable && !self.is_captured_read_only(local),
             Place::Pointee(pointer) => self.type_of(pointer).pointee(self.db).is_some_and(|(_, mutable)| mutable),
             Place::Constant(_) | Place::Named(_) | Place::Value(_) => false,
             Place::Field { .. } | Place::Lane { .. } | Place::Swizzle { .. } => panic!("a root is part of no place"),
@@ -393,7 +414,25 @@ impl BodyChecker<'_> {
         if self.is_writable(place) {
             return true;
         }
-        let message = match self.place_root(place) {
+        let root = self.place_root(place);
+        if let Place::Local(local) = root
+            && self.body.locals[local as usize].mutable
+            && let Some(name) = self.local_name(local)
+        {
+            let error = Diagnostic::error(Code::PlaceInvalid, format!("`{name}` is captured to be read"))
+                .with_primary(span, "written here")
+                .with_help(format!("capture it as `mut {name}`"));
+            self.body.diagnostics.push(error);
+            return false;
+        }
+        if let Some(name) = self.captured_name(place) {
+            let error = Diagnostic::error(Code::PlaceInvalid, format!("`{name}` is captured to be read"))
+                .with_primary(span, "written here")
+                .with_help(format!("capture it as `mut {name}`"));
+            self.body.diagnostics.push(error);
+            return false;
+        }
+        let message = match root {
             Place::Local(local) => match self.local_name(local) {
                 Some(name) => format!("`{name}` must be `let mut`"),
                 None => "only a local declared `let mut` is written, and a parameter never is".to_owned(),
@@ -548,7 +587,7 @@ impl BodyChecker<'_> {
     }
 
     /// The address of a place, whose local then keeps storage of its own.
-    fn address_push(&mut self, place: u32, mutable: bool) -> u32 {
+    pub(super) fn address_push(&mut self, place: u32, mutable: bool) -> u32 {
         if let Place::Local(local) = self.place_root(place) {
             self.body.locals[local as usize].addressed = true;
         }

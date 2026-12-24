@@ -219,7 +219,8 @@ const entry := fn(corner: Corner) -> Placed {{
     assert_eq!(errors.len(), 1, "a default that is wrong is said: {errors:#?}");
 }
 
-/// What no shader may hold, in a function two calls below the entry, and the end of the error's note.
+/// What no shader may hold, in a function two calls below the entry, and the end of the error's note. A literal with
+/// captures is reached by the address of its environment, R-053.
 const VIOLATIONS: &[(&str, &str, &str)] = &[
     ("recursion", "const inner := fn(value: u32) -> u32 { return inner(value); };", "`entry` reaches recursion"),
     (
@@ -253,6 +254,18 @@ const inner := fn(value: u32) -> u32 { let counted: Counted = .{ count = value }
     (
         "pointer",
         "const inner := fn(value: u32) -> u32 { let copy := value; let pointer := &copy; return pointer; };",
+        "a pointer to what no slot binds",
+    ),
+    (
+        "function value",
+        "const one := fn(value: u32) -> u32 { return value; };
+const inner := fn(value: u32) -> u32 { let step := one; return step(value); };",
+        "a registry callback",
+    ),
+    (
+        "literal with captures as a value",
+        "const ignore := fn(step: fn(value: u32) -> u32) -> u32 { return 1; };
+const inner := fn(value: u32) -> u32 { return ignore(fn[value](n: u32) -> u32 { return n + value; }); };",
         "a pointer to what no slot binds",
     ),
 ];
@@ -294,6 +307,20 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
     for violation in ["`u64`", "`f64`", "a pointer to what no slot binds"] {
         assert_eq!(errors.iter().filter(|error| error.contains(violation)).count(), 1, "{violation}: {errors:#?}");
     }
+}
+
+/// A literal's captures are read through the address of its environment, R-053, which no slot binds.
+#[test]
+fn a_literal_with_captures_known_at_compile_time_is_refused_at_the_entry() {
+    let program = "const apply := fn($step: fn(value: u32) -> u32) -> u32 { return step(1); };
+@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
+    let picked := apply(fn[vertex](n: u32) -> u32 { return n + vertex; });
+    return if picked > 0 { .{ 0, 0, 0, 1 } } else { .{ 1, 0, 0, 1 } };
+};";
+    let errors = errors_of(&platform_with_gpu(), program);
+    assert!(errors.iter().any(|error| error.contains("a pointer to what no slot binds")), "{errors:#?}");
+    assert!(errors.iter().all(|error| error.contains("N0049")), "{errors:#?}");
 }
 
 /// The same of what an entry binds, by a field of the bound struct and the entry's first statements.

@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use super::generics::{CompileTimeParameter, INSTANCE_DEPTH_MAX};
+use super::generics::{CompileTimeKind, CompileTimeParameter, INSTANCE_DEPTH_MAX};
 use super::names::{Found, PathName, Scope, attachment_unseen, path_names, path_texts, path_walk};
 use super::shapes::Membership;
 use super::{
@@ -179,7 +179,9 @@ pub(super) fn requirements_read(
 fn subject_read(db: Db<'_>, view: &View<'_>, subject: NodeIndex, parameters: &[CompileTimeParameter]) -> Option<Type> {
     let names = path_names(view, subject)?;
     let (parameter, members) = names.split_first()?;
-    let index = parameters.iter().position(|known| !known.is_value && name_text(db, known.name) == parameter.text)?;
+    let index = parameters
+        .iter()
+        .position(|known| known.kind == CompileTimeKind::Type && name_text(db, known.name) == parameter.text)?;
     let of_parameter = Type::parameter(db, index as u32);
     Some(members.iter().fold(of_parameter, |owner, name| Type::member(db, owner, name_intern(db, name.text))))
 }

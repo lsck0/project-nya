@@ -359,3 +359,444 @@ fn r063_a_trap_in_a_default_names_the_call() {
     let run = source_run("calls_default_trap", &source);
     assert_traps(&run, &source, "division", "let each := share(none);", "share(none)");
 }
+
+const VALUE_FUNCTIONS: &str = "
+const double := fn(value: s32) -> s32 {
+    return value + value;
+};
+
+const triple := fn(value: s32) -> s32 {
+    return value + value + value;
+};
+
+const Operation := struct {
+    kind: u8;
+    function: fn(value: s32) -> s32 = triple;
+};
+";
+
+#[test]
+fn a_function_value_is_held_passed_returned_and_called() {
+    let source = format!(
+        "{VALUE_FUNCTIONS}
+const apply := fn(function: fn(s32) -> s32, value: s32) -> s32 {{
+    return function(value);
+}};
+
+const pick := fn(first: b8) -> fn(value: s32) -> s32 {{
+    if first {{ return double; }}
+    return triple;
+}};
+
+const through := fn(operation: *Operation) -> s32 {{
+    return operation.function(2);
+}};
+
+const main := fn() {{
+    let mut chosen := double;
+    digit_print(chosen(1));
+    chosen = triple;
+    digit_print(chosen(1));
+    digit_print(apply(double, 2));
+    digit_print(pick(true)(3));
+    digit_print((pick(false))(3));
+    let mut operation: Operation = .{{ kind = 1 }};
+    digit_print(through(&operation));
+    operation.function = double;
+    digit_print(operation.function(4));
+    let functions: (fn(value: s32) -> s32)[2] = .{{ triple, double }};
+    digit_print(functions[0](1));
+    digit_print(functions[1](1));
+    const local := fn(value: s32) -> s32 {{ return value + 5; }};
+    digit_print(apply(local, 0));
+    let optional: ?fn(value: s32) -> s32 = .some(double);
+    switch optional {{
+        case .some(function) {{ digit_print(function(1)); }}
+        case .none {{ digit_print(0); }}
+    }}
+}};
+"
+    );
+    assert_eq!(printed("calls_values", &source), "23469683252");
+}
+
+#[test]
+fn a_call_through_a_value_reads_the_value_before_its_arguments() {
+    let source = format!(
+        "{VALUE_FUNCTIONS}
+const Function := fn(value: s32) -> s32;
+
+const change := fn(function: *mut Function) -> s32 {{
+    *function = triple;
+    return 2;
+}};
+
+const main := fn() {{
+    let mut chosen := double;
+    digit_print(chosen(change(&mut chosen)));
+    digit_print(chosen(2));
+}};
+"
+    );
+    assert_eq!(printed("calls_value_order", &source), "46", "the callee is evaluated first, R-326");
+}
+
+#[test]
+fn a_call_through_a_value_passes_aggregates_and_values_without_bytes() {
+    let source = "const Wide := struct {\n    a: s32;\n    b: u64;\n    c: u64;\n    d: s32;\n};\n\n\
+        const turned := fn(wide: Wide, unit: void, add: s32) -> Wide {\n    \
+        return .{ a = wide.d, b = wide.c, c = wide.b, d = wide.a + add };\n};\n\n\
+        const quiet := fn(value: s32) {\n    digit_print(value);\n};\n\n\
+        const main := fn() {\n    let function := turned;\n    \
+        let wide := function(.{ a = 1, b = 2, c = 3, d = 4 }, .{}, 5);\n    digit_print(wide.a);\n    \
+        digit_print(wide.d);\n    let nothing := quiet;\n    nothing(7);\n};\n";
+    assert_eq!(printed("calls_value_aggregates", source), "467");
+}
+
+#[test]
+fn a_c_function_is_a_value_by_nyas_convention() {
+    let source = "const apply := fn(function: fn(value: s32) -> s32, value: s32) -> s32 {\n    \
+        return function(value);\n};\n\n@c_import const abs: fn(value: s32) -> s32;\n\n\
+        const main := fn() {\n    digit_print(apply(abs, -4));\n    let kept := abs;\n    digit_print(kept(-5));\n};\n";
+    assert_eq!(printed("calls_value_c", source), "45");
+    let module = program_module(&database_with(&printing(source)), "lower_value_c");
+    assert_eq!(module_verify(&module), Ok(()));
+}
+
+#[test]
+fn an_overloads_value_is_the_one_its_place_wants() {
+    let source = "const size := fn(value: u8) -> s32 {\n    return 1;\n};\n\n\
+        const size := fn(value: u64) -> s32 {\n    return 8;\n};\n\n\
+        const of_byte := fn(function: fn(value: u8) -> s32) -> s32 {\n    return function(0);\n};\n\n\
+        const main := fn() {\n    let wide: fn(value: u64) -> s32 = size;\n    digit_print(wide(0));\n    \
+        digit_print(of_byte(size));\n};\n";
+    assert_eq!(printed("calls_value_overload", source), "81");
+}
+
+#[test]
+fn an_intrinsic_and_functions_giving_nothing_are_called_through_their_values() {
+    let source = "@c_import const srand: fn(seed: u32);\n\n@c_import const exit: fn(status: s32) -> noreturn;\n\n\
+        const main := fn() {\n    let offset: fn(value: u8) -> u64 = u8.offset;\n    \
+        if offset(200) == 200 { digit_print(1); }\n    let seeding := srand;\n    seeding(1);\n    \
+        digit_print(2);\n    let leaving := exit;\n    leaving(0);\n    digit_print(3);\n};\n";
+    assert_eq!(printed("calls_value_intrinsic", source), "12");
+}
+
+#[test]
+fn arguments_of_method_and_generic_calls_widen_to_their_parameters() {
+    let source = "const Hero := struct { health: s32; };\n\n\
+        const Hero.plus := fn(hero: *Hero, value: s32) -> s32 {\n    return hero.health + value;\n};\n\n\
+        const second := fn(kept: $T, value: s32) -> s32 {\n    return value;\n};\n\n\
+        const main := fn() {\n    let hero: Hero = .{ health = 2 };\n    let small: s8 = 3;\n    \
+        digit_print(hero.plus(small));\n    digit_print(Hero.plus(&hero, small));\n    \
+        digit_print(second(true, small));\n};\n";
+    assert_eq!(printed("calls_widened_arguments", source), "553");
+}
+
+#[test]
+fn function_literals_are_called_through_their_values() {
+    let source = format!(
+        "{VALUE_FUNCTIONS}
+const apply := fn(function: fn(value: s32) -> s32, value: s32) -> s32 {{
+    return function(value);
+}};
+
+const pick := fn() -> fn(value: s32) -> s32 {{
+    return fn(value: s32) -> s32 {{ return value + 7; }};
+}};
+
+const main := fn() {{
+    const offset: s32 = 3;
+    let mut step := fn(value: s32) -> s32 {{ return value + 1; }};
+    digit_print(step(1));
+    step = fn(value: s32) -> s32 {{ return value + offset; }};
+    digit_print(step(1));
+    digit_print(apply(fn(value: s32) -> s32 {{ return value * 2; }}, 4));
+    digit_print(pick()(2));
+    let operation: Operation = .{{ kind = 1, function = fn(value: s32) -> s32 {{ return value - 1; }} }};
+    digit_print(operation.function(6));
+    let outer := fn(value: s32) -> s32 {{
+        let inner := fn(value: s32) -> s32 {{ return value + 5; }};
+        return inner(value) + 1;
+    }};
+    digit_print(outer(1));
+}};
+"
+    );
+    assert_eq!(printed("calls_literals", &source), "248957");
+    let module = program_module(&database_with(&printing(&source)), "lower_literals");
+    assert_eq!(module_verify(&module), Ok(()));
+    let symbols: Vec<String> = module.functions.iter().map(|function| module.symbols.text(function.symbol)).collect();
+    for symbol in [
+        "main.main() -> void.fn(s32) -> s32",
+        "main.main() -> void.fn#1(s32) -> s32",
+        "main.main() -> void.fn#4(s32) -> s32.fn(s32) -> s32",
+    ] {
+        assert!(symbols.iter().any(|known| known == symbol), "`{symbol}` among {symbols:?}");
+    }
+}
+
+#[test]
+fn functions_known_at_compile_time_are_called_directly() {
+    let source = format!(
+        "{VALUE_FUNCTIONS}
+const apply := fn($step: fn(value: s32) -> s32, value: s32) -> s32 {{
+    return step(value);
+}};
+
+const twice := fn(value: s32, $step: fn(value: s32) -> s32) -> s32 {{
+    return apply(step, apply(step, value));
+}};
+
+const mapped := fn(value: $T, $step: fn(item: T) -> $U) -> U {{
+    return step(value);
+}};
+
+const kept := fn($step: fn(value: s32) -> s32) -> s32 {{
+    let step_value := step;
+    return step_value(1) + (step)(1);
+}};
+
+const same := fn(value: $T) -> T {{
+    return value;
+}};
+
+const main := fn() {{
+    const add := fn(value: s32) -> s32 {{ return value + 3; }};
+    digit_print(apply(add, 1));
+    digit_print(twice(1, fn(value: s32) -> s32 {{ return value * 2; }}));
+    digit_print(mapped(true, fn(item: b8) -> s32 {{ if item {{ return 5; }} return 6; }}));
+    digit_print(kept(add));
+    digit_print(apply(same, 9));
+}};
+"
+    );
+    assert_eq!(printed("calls_known", &source), "44589");
+    let database = database_with(&printing(&source));
+    let module = program_module(&database, "lower_known");
+    assert_eq!(module_verify(&module), Ok(()));
+    let instances = database.program_instances();
+    let symbols: Vec<String> = instances.iter().map(|&(_, instance)| database.instance_symbol(instance)).collect();
+    for symbol in [
+        "main.apply[main.main() -> void.add(s32) -> s32](fn(s32) -> s32, s32) -> s32",
+        "main.apply[main.main() -> void.fn(s32) -> s32](fn(s32) -> s32, s32) -> s32",
+        "main.twice[main.main() -> void.fn(s32) -> s32](s32, fn(s32) -> s32) -> s32",
+    ] {
+        assert_eq!(symbols.iter().filter(|known| *known == symbol).count(), 1, "`{symbol}` among {symbols:?}");
+    }
+    let applied = symbols.iter().filter(|symbol| symbol.starts_with("main.apply[")).count();
+    assert_eq!(applied, 3, "one instance for each function passed, R-053: {symbols:?}");
+}
+
+/// A generic function that only a literal or a function of a body calls has its instances lowered as any other.
+#[test]
+fn an_instance_called_only_inside_a_body_is_lowered() {
+    let source = format!(
+        "{VALUE_FUNCTIONS}
+const same := fn(value: $T) -> T {{
+    return value;
+}};
+
+const apply := fn($step: fn(value: s32) -> s32, value: s32) -> s32 {{
+    return step(value);
+}};
+
+const main := fn() {{
+    const inner := fn(value: u8) -> u8 {{ return same(value); }};
+    digit_print(apply(fn(value: s32) -> s32 {{ return same(value); }}, 4));
+    if inner(7) == 7 {{ digit_print(7); }}
+}};
+"
+    );
+    assert_eq!(printed("calls_instance_inside", &source), "47");
+}
+
+/// A literal's captures are read and written as the caller's own locals, through a `$` parameter and through a function
+/// value of the run, R-053.
+#[test]
+fn a_literal_with_captures_reads_and_writes_the_callers_locals() {
+    let source = format!(
+        "{VALUE_FUNCTIONS}
+const Pair := struct {{
+    left: s32;
+    right: s32;
+}};
+
+const each_known := fn($visit: fn(item: s32)) {{
+    visit(1);
+    visit(2);
+}};
+
+const passed_on := fn($visit: fn(item: s32)) {{
+    each_known(visit);
+}};
+
+const each := fn(visit: fn(item: s32)) {{
+    visit(1);
+    visit(2);
+}};
+
+const each_through := fn($visit: fn(item: s32)) {{
+    each(visit);
+}};
+
+const main := fn() {{
+    let step: s32 = 1;
+    let mut total: s32 = 0;
+    each_known(fn[step, mut total](item: s32) {{ total += item * step; }});
+    digit_print(total);
+    passed_on(fn[mut total](item: s32) {{ total += item; }});
+    digit_print(total);
+    each(fn[mut total](item: s32) {{ total -= item; }});
+    digit_print(total);
+    let pair: Pair = .{{ left = 4, right = 5 }};
+    each_through(fn[pair, mut total](item: s32) {{ total = pair.left + item; }});
+    digit_print(total);
+    each(fn[pair](item: s32) {{ digit_print(pair.right + item); }});
+    each_known(fn[mut total](item: s32) {{
+        each(fn[item, mut total](inner: s32) {{ total -= item * inner - inner; }});
+    }});
+    digit_print(total);
+}};
+"
+    );
+    assert_eq!(printed("calls_captures", &source), "3636673");
+}
+
+/// R-197: a side that never runs takes its functions with it, and a literal on the other side keeps its own code.
+#[test]
+fn a_literal_beside_a_side_that_never_runs_keeps_its_code() {
+    let source = format!(
+        "{VALUE_FUNCTIONS}
+const answer := fn() -> b8 {{
+    return true;
+}};
+
+const READY: b8 = answer();
+
+const each := fn(visit: fn(item: s32)) {{
+    visit(1);
+    visit(2);
+}};
+
+const main := fn() {{
+    let mut total: s32 = 1;
+    if READY {{
+        each(fn[mut total](item: s32) {{ total += item; }});
+    }} else {{
+        digit_print(triple(1));
+        each(fn[mut total](item: s32) {{ total -= item; }});
+    }}
+    if READY == false {{
+        each(fn[mut total](item: s32) {{ total -= item; }});
+    }} else {{
+        each(fn[mut total](item: s32) {{ total += double(item); }});
+    }}
+    digit_print(total - 1);
+}};
+"
+    );
+    assert_eq!(printed("calls_dead_side", &source), "9");
+}
+
+/// What a literal captures may be a function itself, of the callers' types, and other each time a loop reaches it.
+#[test]
+fn captures_are_taken_anew_where_the_literal_stands() {
+    let source = format!(
+        "{VALUE_FUNCTIONS}
+const each := fn(visit: fn(item: s32)) {{
+    visit(1);
+    visit(2);
+}};
+
+const each_known := fn($visit: fn(item: s32)) {{
+    visit(1);
+    visit(2);
+}};
+
+const forwarded := fn($visit: fn(item: s32)) {{
+    each_known(fn[visit](item: s32) {{ visit(item + 1); }});
+    each(fn[visit](item: s32) {{ visit(item + 2); }});
+    let kept := visit;
+    kept(5);
+}};
+
+const held := fn(value: $T) -> T {{
+    let mut last := value;
+    each_known(fn[value, mut last](item: s32) {{ last = value; }});
+    return last;
+}};
+
+const computed := fn($first: fn(a: s32, b: u8) -> s32, second: fn(n: s32) -> s32) -> s32 {{
+    return first(1, 2) + second(2);
+}};
+
+const main := fn() {{
+    forwarded(digit_print);
+    let mut total: s32 = 0;
+    forwarded(fn[mut total](item: s32) {{ total += 1; }});
+    digit_print(total);
+    digit_print(held(7));
+    if held(true) {{ digit_print(8); }}
+    let mut count: s32 = 0;
+    let mut seen: s32 = 0;
+    while count < 3 {{
+        digit_print(computed(
+            fn[mut seen](a: s32, b: u8) -> s32 {{ seen += a; return seen; }},
+            fn[count](n: s32) -> s32 {{ return n * count; }}
+        ));
+        count += 1;
+    }}
+    let chosen: fn(item: s32) = digit_print;
+    each(fn[chosen](item: s32) {{ chosen(item + item); }});
+}};
+"
+    );
+    assert_eq!(printed("calls_captures_anew", &source), "2334557814724");
+}
+
+/// A function wraps into the optional its place wants, R-120, and a `?` in a literal returns from the literal, R-236.
+#[test]
+fn a_function_value_wraps_and_a_literal_returns_early() {
+    let source = "const one := fn(value: s32) -> s32 { return value; };
+const ONE: ?fn(value: s32) -> s32 = one;
+
+const optional := fn(step: ?fn(value: s32) -> s32) -> s32 {
+    switch step {
+        case .some(chosen) { return chosen(1); }
+        case .none { return 0; }
+    }
+};
+
+const known := fn($step: fn(value: s32) -> ?s32) -> ?s32 {
+    let value := step(2)?;
+    return value + 1;
+};
+
+const through := fn(step: fn(value: s32) -> ?s32) -> ?s32 {
+    let value := step(2)?;
+    return value;
+};
+
+const shown := fn(value: ?s32) {
+    switch value {
+        case .some(held) { digit_print(held); }
+        case .none { digit_print(9); }
+    }
+};
+
+const main := fn() {
+    let added: s32 = 3;
+    let some: ?s32 = 4;
+    let none: ?s32 = .none;
+    digit_print(optional(one));
+    digit_print(optional(ONE));
+    digit_print(optional(fn[added](value: s32) -> s32 { return added + value; }));
+    shown(known(fn[some](value: s32) -> ?s32 { return some? + value; }));
+    shown(known(fn[none](value: s32) -> ?s32 { return none? + value; }));
+    shown(through(fn[some](value: s32) -> ?s32 { return some? + value; }));
+    shown(through(fn[none](value: s32) -> ?s32 { return none? + value; }));
+};
+";
+    assert_eq!(printed("calls_wrapped", source), "1147969");
+}

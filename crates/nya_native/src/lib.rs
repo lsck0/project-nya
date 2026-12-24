@@ -867,6 +867,11 @@ mod llvm {
         };
     }
 
+    /// The entry of a writer's table that a handle's `index` names, or the error `unknown` of a handle it never gave.
+    fn entry_find<Entry: Copy>(table: &[Entry], index: u32, unknown: &str) -> Result<Entry, NativeError> {
+        table.get(index as usize).copied().ok_or_else(|| NativeError::new(unknown))
+    }
+
     /// The function a body is being written into.
     struct Current<'context> {
         function: FunctionValue<'context>,
@@ -946,10 +951,8 @@ mod llvm {
             parameters: &[ValueType],
             result: Option<ValueType>,
         ) -> Result<FunctionType<'context>, NativeError> {
-            let parameters: Vec<BasicMetadataTypeEnum<'context>> = parameters
-                .iter()
-                .map(|parameter| self.basic_type(*parameter).map(Into::into))
-                .collect::<Result<_, _>>()?;
+            let parameters = parameters.iter().map(|parameter| self.basic_type(*parameter).map(Into::into));
+            let parameters: Vec<BasicMetadataTypeEnum<'context>> = parameters.collect::<Result<_, _>>()?;
             Ok(match result {
                 Some(result) => self.basic_type(result)?.fn_type(&parameters, false),
                 None => self.context.void_type().fn_type(&parameters, false),
@@ -957,15 +960,15 @@ mod llvm {
         }
 
         fn function(&self, function: FunctionId) -> Result<FunctionValue<'context>, NativeError> {
-            self.functions.get(function.0 as usize).copied().ok_or_else(|| NativeError::new("an unknown function"))
+            entry_find(&self.functions, function.0, "an unknown function")
         }
 
         fn global(&self, global: GlobalId) -> Result<GlobalValue<'context>, NativeError> {
-            self.globals.get(global.0 as usize).copied().ok_or_else(|| NativeError::new("an unknown global"))
+            entry_find(&self.globals, global.0, "an unknown global")
         }
 
         fn value(&self, value: ValueId) -> Result<BasicValueEnum<'context>, NativeError> {
-            self.values.get(value.0 as usize).copied().ok_or_else(|| NativeError::new("an unknown value"))
+            entry_find(&self.values, value.0, "an unknown value")
         }
 
         fn integer(&self, value: ValueId) -> Result<IntValue<'context>, NativeError> {
@@ -1017,11 +1020,7 @@ mod llvm {
             match address {
                 Address::Function(function) => Ok(self.function(function)?.as_global_value().as_pointer_value()),
                 Address::Global(global) => Ok(self.global(global)?.as_pointer_value()),
-                Address::Block(address) => self
-                    .block_addresses
-                    .get(address.0 as usize)
-                    .copied()
-                    .ok_or_else(|| NativeError::new("an unknown block address")),
+                Address::Block(address) => entry_find(&self.block_addresses, address.0, "an unknown block address"),
                 Address::Within(global, offset) => {
                     let own = GlobalId((self.globals.len() as u32).saturating_sub(1));
                     let start = self.global(global.unwrap_or(own))?.as_pointer_value();
@@ -1133,6 +1132,14 @@ mod llvm {
         /// module's other functions, as the records of its traps need.
         pub fn function_copied(&mut self, function: FunctionId) -> Result<(), NativeError> {
             self.function(function)?.set_linkage(Linkage::LinkOnceODR);
+            Ok(())
+        }
+
+        /// Makes the last parameter of a function about to be defined the one `call_value` passes an environment in.
+        pub fn function_takes_environment(&mut self, function: FunctionId) -> Result<(), NativeError> {
+            let function = self.function(function)?;
+            let last = AttributeLoc::Param(function.count_params() - 1);
+            function.add_attribute(last, self.flag_attribute("nest"));
             Ok(())
         }
 
@@ -1255,6 +1262,19 @@ mod llvm {
             GlobalId((self.globals.len() - 1) as u32)
         }
 
+        /// The address of the pointer each thread has under `name`, null at its start, one for the whole program.
+        pub fn thread_pointer(&mut self, name: &str) -> ValueId {
+            let word = self.module.get_global(name).unwrap_or_else(|| {
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let word = self.module.add_global(pointer, None, name);
+                word.set_initializer(&pointer.const_null());
+                word.set_linkage(Linkage::LinkOnceODR);
+                word.set_thread_local(true);
+                word
+            });
+            self.value_push(word.as_pointer_value().into())
+        }
+
         /// Makes a function the module defines one that other objects of the output call and may define too, each
         /// definition the same: the linker keeps one, and nothing outside the output sees it.
         pub fn function_shared(&mut self, function: FunctionId) -> Result<(), NativeError> {
@@ -1283,7 +1303,7 @@ mod llvm {
         }
 
         fn block(&self, block: BlockId) -> Result<BasicBlock<'context>, NativeError> {
-            self.blocks.get(block.0 as usize).copied().ok_or_else(|| NativeError::new("an unknown block"))
+            entry_find(&self.blocks, block.0, "an unknown block")
         }
 
         /// A new block after the body's others; instructions still go where they went.
@@ -1333,8 +1353,7 @@ mod llvm {
         /// Gives `argument` its value on the edge from the block being written, once per edge entering the argument's
         /// block.
         pub fn argument_pass(&mut self, argument: ArgumentId, value: ValueId) -> Result<(), NativeError> {
-            let phi = self.arguments.get(argument.0 as usize).copied();
-            let phi = phi.ok_or_else(|| NativeError::new("an unknown block argument"))?;
+            let phi = entry_find(&self.arguments, argument.0, "an unknown block argument")?;
             let value = self.value(value)?;
             let from = self.builder.get_insert_block().ok_or_else(|| NativeError::new("an edge from no block"))?;
             phi.add_incoming(&[(&value as &dyn BasicValue<'context>, from)]);
@@ -1355,19 +1374,14 @@ mod llvm {
 
         /// The body's parameter at `index`.
         pub fn parameter(&mut self, index: u32) -> Result<ValueId, NativeError> {
-            let parameter = self
-                .current()?
-                .function
-                .get_nth_param(index)
-                .ok_or_else(|| NativeError::new(format!("no parameter {index}")))?;
+            let parameter = self.current()?.function.get_nth_param(index);
+            let parameter = parameter.ok_or_else(|| NativeError::new(format!("no parameter {index}")))?;
             Ok(self.value_push(parameter))
         }
 
         /// An integer constant of `bits`, from the low bits of `value`.
         pub fn integer_constant(&mut self, bits: u32, value: u128) -> Result<ValueId, NativeError> {
-            let integer_type = self.integer_type(bits)?;
-            let words = [value as u64, (value >> 64) as u64];
-            Ok(self.value_push(integer_type.const_int_arbitrary_precision(&words).into()))
+            self.lanes_constant(ValueType::Integer(bits), &[value])
         }
 
         /// A constant scalar or vector from the bits of each lane, low bits first, a scalar's as its one lane.
@@ -1432,11 +1446,8 @@ mod llvm {
             let i32_type = self.context.i32_type();
             let mask: Vec<IntValue<'context>> =
                 (0..lanes).map(|index| i32_type.const_int(u64::from(index), false)).collect();
-            let zero = vector.get_type().const_zero();
-            let widened = self
-                .builder
-                .build_shuffle_vector(vector, zero, VectorType::const_vector(&mask), "")
-                .map_err(builder_error)?;
+            let (zero, mask) = (vector.get_type().const_zero(), VectorType::const_vector(&mask));
+            let widened = self.builder.build_shuffle_vector(vector, zero, mask, "").map_err(builder_error)?;
             Ok(self.value_push(widened.into()))
         }
 
@@ -1649,13 +1660,12 @@ mod llvm {
         /// An `i1`, one per lane, true when the predicate holds.
         pub fn compare(&mut self, predicate: Predicate, left: ValueId, right: ValueId) -> Result<ValueId, NativeError> {
             let (left, right) = (self.value(left)?, self.value(right)?);
-            let predicate = predicate.llvm();
+            let (builder, predicate) = (&self.builder, predicate.llvm());
             let result = match (left, right) {
                 (BasicValueEnum::PointerValue(left), BasicValueEnum::PointerValue(right)) => {
-                    self.builder.build_int_compare(predicate, left, right, "").map_err(builder_error)?.into()
+                    builder.build_int_compare(predicate, left, right, "").map_err(builder_error)?.into()
                 }
-                _ => operand_values!(IntValue, left, right, |left, right| self
-                    .builder
+                _ => operand_values!(IntValue, left, right, |left, right| builder
                     .build_int_compare(predicate, left, right, ""))?,
             };
             Ok(self.value_push(result))
@@ -1669,12 +1679,9 @@ mod llvm {
             right: ValueId,
         ) -> Result<ValueId, NativeError> {
             let (left, right) = (self.value(left)?, self.value(right)?);
-            let result = operand_values!(FloatValue, left, right, |left, right| self.builder.build_float_compare(
-                predicate.llvm(),
-                left,
-                right,
-                ""
-            ))?;
+            let (builder, predicate) = (&self.builder, predicate.llvm());
+            let result = operand_values!(FloatValue, left, right, |left, right| builder
+                .build_float_compare(predicate, left, right, ""))?;
             Ok(self.value_push(result))
         }
 
@@ -1865,9 +1872,8 @@ mod llvm {
         ) -> Result<(ValueId, ValueId), NativeError> {
             let value_type = self.value_type(expected)?;
             self.atomic_align(value_type)?;
-            if self.value_type(desired)? != value_type
-                || matches!(failure, Ordering::Release | Ordering::AcquireRelease)
-            {
+            let failure_releases = matches!(failure, Ordering::Release | Ordering::AcquireRelease);
+            if self.value_type(desired)? != value_type || failure_releases {
                 return Err(NativeError::new("a compare exchange of two types, or whose failure releases"));
             }
             self.current()?;
@@ -1953,16 +1959,22 @@ mod llvm {
         }
 
         /// A call through `callee`, a pointer to a nya function of these parameters and result, by nya's convention and
-        /// marked `notail` as `call` is.
+        /// marked `notail` as `call` is. Where it `passes_environment`, the last argument is a closure's environment, in
+        /// the register of LLVM's `nest`, r10 on x86_64, x15 on aarch64 and t2 on riscv64, which a callee that reads
+        /// none ignores.
         pub fn call_value(
             &mut self,
             callee: ValueId,
             parameters: &[ValueType],
             result: Option<ValueType>,
             arguments: &[ValueId],
+            passes_environment: bool,
         ) -> Result<Option<ValueId>, NativeError> {
             let function_type = self.function_type(parameters, result)?;
             let call = self.indirect_call_build(callee, function_type, arguments)?;
+            if passes_environment {
+                call.add_attribute(AttributeLoc::Param(call.count_arguments() - 1), self.flag_attribute("nest"));
+            }
             Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
         }
 
@@ -2083,7 +2095,7 @@ mod llvm {
                         let text = writer.constant_global(b"text\0", &[], 1)?;
                         writer.body_begin(caller)?;
                         let callee = writer.address(Address::Global(text))?;
-                        writer.call_value(callee, &[], None, &[])?;
+                        writer.call_value(callee, &[], None, &[], false)?;
                         writer.return_value(None)
                     });
                     assert_eq!(emitted.err(), None, "{triple} at {optimization:?}");

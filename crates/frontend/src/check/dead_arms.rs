@@ -235,6 +235,7 @@ fn expression_follow(body: &CheckedBody, expression: Expression, waiting: &mut V
             waiting.extend(fields.iter().map(|&[_index, value]| Row::Expression(value)));
         }
         Expression::Variant { index: _, payload } => waiting.extend(payload.map(Row::Expression)),
+        Expression::Closure { callee: _, environment } => waiting.push(Row::Expression(environment)),
         Expression::CallValue { callee, arguments: range } => {
             waiting.push(Row::Expression(callee));
             waiting.extend(arguments(range).iter().copied().map(Row::Expression));
@@ -313,7 +314,9 @@ const CALLEE_NONE: u32 = u32::MAX;
 fn callees_keep(body: &mut CheckedBody, reached: &ReachedRows) {
     let mut is_kept = vec![false; body.callees.len()];
     for (expression, &is_reached) in body.expressions.iter().zip(&reached.expressions) {
-        if let Expression::Call { callee, arguments: _ } | Expression::Function(callee) = *expression
+        if let Expression::Call { callee, arguments: _ }
+        | Expression::Closure { callee, environment: _ }
+        | Expression::Function(callee) = *expression
             && is_reached
         {
             is_kept[callee as usize] = true;
@@ -336,7 +339,10 @@ fn callees_keep(body: &mut CheckedBody, reached: &ReachedRows) {
     }
     body.callees = kept;
     for expression in &mut body.expressions {
-        if let Expression::Call { callee, arguments: _ } | Expression::Function(callee) = expression {
+        if let Expression::Call { callee, arguments: _ }
+        | Expression::Closure { callee, environment: _ }
+        | Expression::Function(callee) = expression
+        {
             *callee = new_index[*callee as usize];
         }
     }

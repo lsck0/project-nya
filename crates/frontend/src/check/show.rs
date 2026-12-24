@@ -59,7 +59,8 @@ impl ValueFormatter<'_> {
             LayoutKind::Pointer if written.is_optional_pointer(self.db) => {
                 self.optional_pointer_format(written, address)
             }
-            LayoutKind::Pointer => self.pointer_format(written, address),
+            // A function value begins with its code's address, R-053.
+            LayoutKind::Pointer | LayoutKind::Function => self.pointer_format(written, address),
             LayoutKind::Struct { offsets } => self.struct_format(written, offsets, address),
             LayoutKind::Union { tag, payload_offset } => self.union_format(written, *tag, *payload_offset, address),
             LayoutKind::Storage => self.storage_format(written, address),

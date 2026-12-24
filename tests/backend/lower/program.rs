@@ -74,6 +74,8 @@ fn a_library_only_a_reached_function_of_std_calls_is_linked() {
     let program = "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    CALL\n};\n";
     assert_eq!(libraries_linked(&program.replace("CALL", "io.println(\"hello\");")), ["c"]);
     assert_eq!(libraries_linked(&program.replace("CALL", "")), Vec::<String>::new(), "std/io is imported alone");
+    let dead = "if false {\n        let held := fn() { io.println(\"hello\"); };\n        held();\n    }";
+    assert_eq!(libraries_linked(&program.replace("CALL", dead)), Vec::<String>::new(), "R-197");
 }
 
 #[test]
@@ -83,6 +85,34 @@ fn a_library_only_a_side_that_never_runs_calls_is_not_linked() {
         const main := fn() {\n    if IS_THERE {\n        let held := abs(3);\n    }\n};\n";
     assert_eq!(libraries_linked(&program.replace("VALUE", "true")), ["c"]);
     assert_eq!(libraries_linked(&program.replace("VALUE", "false")), Vec::<String>::new(), "R-197");
+}
+
+/// A function that a body declares is lowered where a body that runs reaches it, a literal and a named one alike.
+#[test]
+fn a_function_declared_on_a_side_that_never_runs_is_not_lowered() {
+    let program = "scope main;\n\nconst IS_THERE := VALUE;\n\n\
+        @c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n\n\
+        const run := fn(step: fn() -> s32) -> s32 {\n    return step();\n};\n\n\
+        const size := fn(value: $T) -> s32 {\n    return abs(3);\n};\n\n\
+        const TABLE: (fn() -> s32)[1] = .{ fn() -> s32 { return HELD; } };\n\n\
+        const main := fn() {\n    if IS_THERE {\n        SIDE\n    }\n};\n";
+    let sides = [
+        ("a literal", "let held := run(fn() -> s32 { return abs(3); });", "1"),
+        ("a named function", "const inner := fn() -> s32 { return abs(3); };\n        let held := inner();", "1"),
+        (
+            "a named function that a literal reaches",
+            "const inner := fn() -> s32 { return abs(3); };\n        \
+             let held := run(fn() -> s32 { return inner(); });",
+            "1",
+        ),
+        ("a generic function that a literal calls", "let held := run(fn() -> s32 { return size(true); });", "1"),
+        ("a literal in a constant", "let held := run(TABLE[0]);", "abs(3)"),
+    ];
+    for (declared, side, held) in sides {
+        let program = program.replace("SIDE", side).replace("HELD", held);
+        assert_eq!(libraries_linked(&program.replace("VALUE", "true")), ["c"], "{declared}");
+        assert_eq!(libraries_linked(&program.replace("VALUE", "false")), Vec::<String>::new(), "{declared}, R-197");
+    }
 }
 
 #[test]

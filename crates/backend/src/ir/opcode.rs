@@ -315,9 +315,10 @@ opcodes! {
     Fence = "fence", "type: void; first: the ordering", "orders the thread's other atomics; relaxed orders nothing", [];
     Call = "call", "type: the result class, layout or void; first: the callee's symbol; second: the extra index of \
         the argument count and the arguments", "a direct call, the caller's context passed first, R-315", [Stack];
-    CallValue = "call_value", "type: the result class, layout or void; first: a ptr to a nya function; second: the \
-        extra index of the argument count and the arguments",
-        "a call of the nya function a function value holds, the caller's context passed first, R-315", [Stack];
+    CallValue = "call_value", "type: the result class, layout or void; first: a ptr to a nya function, a function \
+        value's code; second: the extra index of the argument count and the arguments, its environment the first",
+        "a call through a function value, the caller's context passed first, R-315, and the environment where only a \
+        closure's code reads it, R-053", [Stack];
     CallC = "call_c", "type: the result class, vector, layout or void; first: a c_fn value; second: the extra index \
         of the argument count and the arguments", "a call by the C ABI of R-303, passing no context", [];
     CallCVariadic = "call_c_variadic", "type: as `call_c`'s; first: a c_fn value of a variadic C function; second: the \

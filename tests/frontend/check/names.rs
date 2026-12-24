@@ -4,7 +4,7 @@ use std::path::Path;
 
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
 
 #[test]
 fn a_block_s_names_end_with_it() {
@@ -442,4 +442,50 @@ fn an_inner_let_shadows_a_parameter_and_a_read_only_local() {
         { let value: u8 = 2; { let base: u8 = 3; } let base: u8 = value; }\n    return value + base;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!((code, diagnostics.len()), (0, 0), "R-210: {diagnostics:?}");
+}
+
+/// A body's constants read the compile time parameters of the function around them, R-210, from P5 on: until then a use
+/// of one says so, and never that nothing has the name, nor means a file's declaration of the same name.
+#[test]
+fn a_parameter_of_the_function_around_a_body_constant_waits_for_its_phase() {
+    let platform = platform_with_std(Seed(0));
+    let statements = [
+        "let step := fn(n: T) -> T { return n; };",
+        "let step := fn() { let kept: ?T = .none; };",
+        "const step := fn(n: T) -> T { return n; };",
+        "const outer := fn() { const inner := fn(n: T) {}; };",
+        "const three: T = 3;",
+    ];
+    for declared_too in ["", "const T := struct {};\n"] {
+        for statement in statements {
+            let source = format!(
+                "scope main;\n{declared_too}const g := fn(value: $T) {{ {statement} }};\n\
+                 const f := fn(n: u32) {{ g(n); }};\n"
+            );
+            let (code, errors) = check_error_text(&platform, source.as_bytes());
+            assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P5\n"), "{source}");
+        }
+    }
+}
+
+/// A function's own body reads its compile time parameters by their arguments, also where a block declares a constant
+/// or a literal.
+#[test]
+fn a_body_that_declares_a_constant_reads_its_own_compile_time_parameters() {
+    let platform = platform_with_std(Seed(0));
+    for declared in ["const extra: u64 = 1;", "let extra := fn(n: u32) -> u32 { return n; };"] {
+        for returned in ["let wide: u64 = 1; return count + wide;", "let kept := meta.zero(T); return count;"] {
+            let source = format!(
+                "scope main;\nconst meta := scope \"std/meta\";\n\
+                 const g := fn(values: *Array($T, $count)) -> u64 {{ {declared} {returned} }};\n\
+                 const f := fn(values: *Array(u32, 4)) -> u64 {{ return g(values); }};\n"
+            );
+            assert_eq!(check_error_text(&platform, source.as_bytes()), (0, String::new()), "{source}");
+        }
+        let converted = format!(
+            "scope main;\nconst g := fn(value: $T, small: u8) -> T {{ {declared} return T.(small); }};\n\
+             const f := fn(n: u32, small: u8) -> u32 {{ return g(n, small); }};\n"
+        );
+        assert_eq!(check_error_text(&platform, converted.as_bytes()), (0, String::new()), "{converted}");
+    }
 }

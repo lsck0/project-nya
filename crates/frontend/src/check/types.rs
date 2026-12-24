@@ -4,9 +4,12 @@
 
 use harness::intern::{NameId, TypeId, TypePool};
 
+use super::generics::instance_function;
 use super::names::type_member_find;
-use super::{Db, SignatureKind, VariantSignature, path_named};
-use crate::database::{self as queries, Declaration, declaration_name, declaration_signature, name_text, type_pool};
+use super::{Db, SignatureKind, VariantSignature, instance_symbol, path_named};
+use crate::database::{
+    self as queries, Declaration, Instance, declaration_name, declaration_signature, name_text, type_pool,
+};
 use crate::lang::{Lanes, Scalar};
 use crate::syntax::NESTING_MAX;
 
@@ -67,6 +70,10 @@ pub enum TypeKey {
     Parameter(u32),
     /// A `u64` compile time argument, its low word first, which stands beside types in an instance's arguments, R-051.
     Value([u32; 2]),
+    /// A function passed to a `$step: fn(...)` parameter, the parameter's argument and its type in an instance: a type
+    /// of no bytes with that function as its only value, R-053. The arguments of the function's instance have room for
+    /// those of the functions around a literal.
+    KnownFunction(Instance),
     /// `meta.storage(element, count)`, R-277: `count` is a `Value`, or a `Parameter` in a signature.
     Storage {
         element: Type,
@@ -166,6 +173,10 @@ impl Type {
 
     pub fn value(db: Db<'_>, value: u64) -> Self {
         Self::of(db, TypeKey::Value([value as u32, (value >> 32) as u32]))
+    }
+
+    pub fn known_function(db: Db<'_>, function: Instance) -> Self {
+        Self::of(db, TypeKey::KnownFunction(function))
     }
 
     pub fn storage(db: Db<'_>, element: Type, count: Type) -> Self {
@@ -302,6 +313,7 @@ impl Type {
             TypeKey::Pointer { pointee, .. } => (TypeList::EMPTY, [Some(pointee), None]),
             TypeKey::Function { parameters, result } => (parameters, [Some(result), None]),
             TypeKey::Instance { arguments: parts, .. } | TypeKey::Tuple(parts) => (parts, [None; 2]),
+            TypeKey::KnownFunction(function) => (TypeList::of(db, function.arguments(db)), [None; 2]),
             TypeKey::Storage { element, count } => (TypeList::EMPTY, [Some(element), Some(count)]),
             TypeKey::Member { owner, .. } => (TypeList::EMPTY, [Some(owner), None]),
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
@@ -363,7 +375,8 @@ impl Type {
             | TypeKey::Lanes(_)
             | TypeKey::Named(_)
             | TypeKey::VariantBare(_)
-            | TypeKey::Value(_) => self,
+            | TypeKey::Value(_)
+            | TypeKey::KnownFunction(_) => self,
             TypeKey::Union(variants) => Self::of(db, TypeKey::Union(TypeList::of(db, &list(variants)))),
             TypeKey::Variant { name, payload } => Self::of(db, TypeKey::Variant { name, payload: of(payload) }),
             TypeKey::Parameter(index) => arguments.get(index as usize).copied().unwrap_or(self),
@@ -447,6 +460,25 @@ impl Type {
         }
     }
 
+    /// The function a `$` parameter has as its argument.
+    pub fn as_known_function(self, db: Db<'_>) -> Option<Instance> {
+        match *self.key(db) {
+            TypeKey::KnownFunction(function) => Some(function),
+            _ => None,
+        }
+    }
+
+    /// The type a function known at compile time has as a value at run time, any other type itself.
+    pub(super) fn at_run_time(self, db: Db<'_>) -> Type {
+        let Some(known) = self.as_known_function(db) else { return self };
+        match instance_function(db, known) {
+            Some(function) if !function.result.is_error() && !function.parameters.contains(&Self::ERROR) => {
+                Self::function(db, &function.parameters, function.result)
+            }
+            _ => Self::ERROR,
+        }
+    }
+
     pub fn is_float(self) -> bool {
         self.as_scalar().is_some_and(Scalar::is_float)
     }
@@ -454,14 +486,18 @@ impl Type {
     /// Whether the type is the `option` item over a pointer, whose `.none` is the null address, R-254. Over a
     /// function value it carries a tag, as every other optional does.
     pub fn is_optional_pointer(self, db: Db<'_>) -> bool {
-        match self.key(db) {
-            TypeKey::Instance { declaration, arguments }
-                if queries::language_items(db).option == Some(*declaration) =>
-            {
-                let payload = arguments.to_vec(db);
-                matches!(payload.as_slice(), [only] if only.is_pointer(db))
-            }
-            _ => false,
+        self.optional_payload(db).is_some_and(|payload| payload.is_pointer(db))
+    }
+
+    /// The `T` of a `?T`, the `option` item over it, R-120; `None` for any other type.
+    pub fn optional_payload(self, db: Db<'_>) -> Option<Type> {
+        let TypeKey::Instance { declaration, arguments } = self.key(db) else { return None };
+        if queries::language_items(db).option != Some(*declaration) {
+            return None;
+        }
+        match arguments.to_vec(db).as_slice() {
+            [payload] => Some(*payload),
+            _ => None,
         }
     }
 
@@ -558,9 +594,16 @@ fn type_list_push(parts: &mut Vec<TypePart>, types: &[Type], depth: u32) {
     }
 }
 
-/// The type as it is written, a declared type as `declared` writes it, and `...` for what stands under `depth_max`
-/// others: a body infers a pointer to a pointer deeper than a program writes one, so nothing here recurses.
-pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dyn Fn(Declaration) -> String) -> String {
+/// How the names in a type are written.
+pub(crate) struct NameWriting<'writing> {
+    pub(crate) declared: &'writing dyn Fn(Declaration) -> String,
+    /// A function known at compile time.
+    pub(crate) function: &'writing dyn Fn(Instance) -> String,
+}
+
+/// The type as it is written, its names as `names` writes them, and `...` for what stands under `depth_max` others: a
+/// body infers a pointer to a pointer deeper than a program writes one, so nothing here recurses.
+pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, names: &NameWriting<'_>) -> String {
     let mut text = String::new();
     let mut parts = vec![TypePart::Type(written, 0)];
     while let Some(part) = parts.pop() {
@@ -584,7 +627,7 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
             TypeKey::Error => text.push_str("{error}"),
             TypeKey::Scalar(scalar) => text.push_str(scalar.name()),
             TypeKey::Lanes(lanes) => text.push_str(&lanes.to_string()),
-            TypeKey::Named(declaration) => text.push_str(&declared(*declaration)),
+            TypeKey::Named(declaration) => text.push_str(&(names.declared)(*declaration)),
             TypeKey::Pointer { pointee, mutable } => {
                 text.push_str(if *mutable { "*mut " } else { "*" });
                 parts.push(TypePart::Type(*pointee, depth));
@@ -595,7 +638,7 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
                 type_list_push(&mut parts, &parameters.to_vec(db), depth);
             }
             TypeKey::Instance { declaration, arguments } => {
-                text.push_str(&declared(*declaration));
+                text.push_str(&(names.declared)(*declaration));
                 text.push('(');
                 parts.push(TypePart::Text(")"));
                 type_list_push(&mut parts, &arguments.to_vec(db), depth);
@@ -624,6 +667,7 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
             }
             TypeKey::Parameter(index) => text.push_str(&format!("${index}")),
             TypeKey::Value(_) => text.push_str(&written.as_value(db).unwrap_or_default().to_string()),
+            TypeKey::KnownFunction(function) => text.push_str(&(names.function)(*function)),
             TypeKey::Storage { element, count } => {
                 text.push_str("meta.storage(");
                 parts.push(TypePart::Text(")"));
@@ -641,21 +685,25 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
 /// The type as a diagnostic writes it: `u8`, `*mut u8`, `String`. Past the depth a program may write, `NESTING_MAX`,
 /// it is cut with `...`.
 pub fn type_name(db: Db<'_>, written: Type) -> String {
-    type_text(db, written, NESTING_MAX, &|declaration| declaration_name(db, declaration).to_owned())
+    let declared = |declaration: Declaration| declaration_name(db, declaration).to_owned();
+    let function = |known: Instance| declared(known.declaration(db));
+    type_text(db, written, NESTING_MAX, &NameWriting { declared: &declared, function: &function })
 }
 
 /// The type as a stable symbol writes it, R-025: a declared type by its scope path, `std.core.String`, one of the
 /// language's own that `std/core` declares, `void` and `noreturn`, R-210, by its name alone, and whole, since two types
 /// have two symbols.
 pub fn type_symbol(db: Db<'_>, written: Type) -> String {
-    type_text(db, written, u32::MAX, &|declaration| {
+    let declared = |declaration: Declaration| {
         let items = queries::language_items(db);
         let name = declaration_name(db, declaration);
         match [items.void, items.noreturn].contains(&Some(declaration)) {
             true => name.to_owned(),
             false => path_named(db, declaration, name),
         }
-    })
+    };
+    let function = |known: Instance| instance_symbol(db, known);
+    type_text(db, written, u32::MAX, &NameWriting { declared: &declared, function: &function })
 }
 
 #[cfg(test)]

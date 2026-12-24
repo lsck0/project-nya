@@ -602,6 +602,9 @@ pub struct IrFunction {
     pub path: Option<SymbolIndex>,
     /// The C function C calls this one as, R-058, by C's convention.
     pub c_symbol: Option<SymbolIndex>,
+    /// Whether it is a closure's code, R-053: its first parameter is the address of the environment, which a
+    /// `call_value` alone passes, and which code generation reads before anything else the function does.
+    pub takes_environment: bool,
 }
 
 /// One file's functions, the unit of one LLVM module: its name orders its objects for the link.
@@ -621,7 +624,8 @@ const _: () = assert!(size_of::<Layout>() == 24);
 const _: () = assert!(size_of::<Block>() == 24);
 const _: () = assert!(size_of::<Instruction>() == 16);
 const _: () = assert!(size_of::<Symbol>() == 12);
-const _: () = assert!(size_of::<IrFunction>() == 168);
+// Six arrays of 24 bytes, two words, `path` and `c_symbol` of 8 each, and `takes_environment`, padded to 8.
+const _: () = assert!(size_of::<IrFunction>() == 176);
 const _: () = assert!(size_of::<TrapSite>() == 16);
 const _: () = assert!(size_of::<Edge<'_>>() == 24);
 
@@ -1031,6 +1035,7 @@ impl FunctionBuilder {
                 sites: Vec::new(),
                 path: None,
                 c_symbol: None,
+                takes_environment: false,
             },
             labels: Vec::new(),
             site: SITE_NONE,
@@ -1038,6 +1043,11 @@ impl FunctionBuilder {
         };
         builder.block_begin(parameters);
         builder
+    }
+
+    /// Makes the function a closure's code, its first parameter the environment's address.
+    pub fn environment_take(&mut self) {
+        self.function.takes_environment = true;
     }
 
     /// Begins a block taking `arguments`; the instructions appended after it are its own.
@@ -1355,10 +1365,10 @@ impl FunctionBuilder {
         self.instruction_push(Opcode::Trap, Type::VOID, [Value::NONE.0, record]);
     }
 
-    /// A call through `callee`, a function value, by nya's convention.
-    pub fn call_value(&mut self, callee: Value, result: Type, arguments: &[Value]) -> Value {
-        let list = self.list_push(arguments.iter().map(|argument| argument.0));
-        self.instruction_push(Opcode::CallValue, result, [callee.0, list])
+    /// A call through a function value, its `code` and its `environment`, by nya's convention.
+    pub fn call_value(&mut self, code: Value, environment: Value, result: Type, arguments: &[Value]) -> Value {
+        let list = self.list_push([environment].iter().chain(arguments).map(|argument| argument.0));
+        self.instruction_push(Opcode::CallValue, result, [code.0, list])
     }
 
     pub fn call(&mut self, callee: SymbolIndex, result: Type, arguments: &[Value]) -> Value {
@@ -1873,6 +1883,10 @@ impl<'module> FunctionVerifier<'module> {
             if !self.is_parameter(Type(*parameter)) {
                 return Err(self.error(None, "a parameter is a scalar other than b1, or an aggregate"));
             }
+        }
+        let first = function.parameters().first().map(|&word| Type(word));
+        if function.takes_environment && first != Some(Type::class(Class::Pointer)) {
+            return Err(self.error(None, "the first parameter of a closure's code is its environment, a ptr"));
         }
         let mut arguments_end = 0u64;
         let mut instructions_end = 0u64;
@@ -2412,7 +2426,12 @@ impl<'module> FunctionVerifier<'module> {
             }
             Opcode::CallValue => {
                 if self.operand_class(index, block, first)? != Class::Pointer {
-                    return fail("the callee is a function value, a ptr");
+                    return fail("the callee is a function value's code, a ptr");
+                }
+                let environment = self.function.list(second).and_then(|list| list.first().copied());
+                let Some(environment) = environment else { return fail("a function value has an environment") };
+                if self.operand_class(index, block, environment)? != Class::Pointer {
+                    return fail("the environment is a ptr");
                 }
                 if Self::result_type(self.layouts, type_word).is_none() {
                     return fail("a call returns void, a scalar or vector other than b1, or an aggregate");
@@ -2454,6 +2473,9 @@ impl<'module> FunctionVerifier<'module> {
     /// A `tail_call`'s callee takes and gives what its caller does, R-390, so each aggregate passed has the size of the
     /// parameter whose bytes it is written over.
     fn tail_call_verify(&self, index: u32, block: u32, instruction: &Instruction) -> Result<(), VerifyError> {
+        if self.function.takes_environment {
+            return Err(self.error(Some(index), "a closure's code, called with an environment, ends in no tail call"));
+        }
         let passed = self.arguments(index, block, instruction.operands[1])?;
         let parameters = self.function.parameters().iter().map(|word| Self::call_type(self.layouts, Type(*word)));
         if !passed.iter().copied().map(Some).eq(parameters) || instruction.type_word != self.function.result {
@@ -2565,6 +2587,9 @@ impl<'module> FunctionVerifier<'module> {
         }
         if let Some(callee_index) = self.defined.get(name) {
             let callee = &self.module.functions[*callee_index as usize];
+            if callee.takes_environment {
+                return fail("a `call_value` alone passes a closure's code its environment, R-053");
+            }
             let callee_layouts = self.layout_hashes.get(*callee_index as usize).map_or(&[][..], Vec::as_slice);
             let defined_parameters: Option<Vec<CallType>> =
                 callee.parameters().iter().map(|parameter| Self::call_type(callee_layouts, Type(*parameter))).collect();
@@ -2728,6 +2753,7 @@ impl IrFunction {
         writer.type_word(self.result);
         writer.word(u32::from(self.c_symbol.is_some()));
         self.c_symbol.into_iter().for_each(|symbol| writer.symbol(symbol));
+        writer.word(u32::from(self.takes_environment));
         writer.word(self.cleanup_scopes.len() as u32);
         self.cleanup_scopes.iter().for_each(|parent| writer.word(*parent));
         writer.word(self.blocks.len() as u32);

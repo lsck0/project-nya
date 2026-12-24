@@ -1008,7 +1008,7 @@ const Never := union {};
 fn a_declared_type_lies_as_its_fields_do() {
     let database = database_of(CORE_LAYOUTS);
     let layout = database.type_layout(Type::named(&database, declared(&database, "Pair")));
-    assert_eq!((layout.size, layout.align), (32, 8));
+    assert_eq!((layout.size, layout.align), (40, 8), "the function value after 24 bytes is two words, R-053");
     assert_eq!(layout.kind, LayoutKind::Struct { offsets: vec![0, 4, 16, 24] });
     for (name, kind) in [("Empty", LayoutKind::Empty), ("Never", LayoutKind::Never)] {
         let written = Type::named(&database, declared(&database, name));

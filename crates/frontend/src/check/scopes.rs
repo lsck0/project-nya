@@ -15,16 +15,17 @@ use super::names::{
     target_walk, type_members,
 };
 use super::operators::attached_named;
+use super::signatures::names_function_type;
 use super::tags::declaration_tags;
 use super::{
     Db, FunctionSignature, INSTANCE_DEPTH_MAX, Implementation, Members, NEEDS_MAX, SignatureKind, Type, TypeArgument,
-    TypeKey, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, layout,
-    members_of, prelude, program_files, scope_path,
+    TypeKey, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at,
+    is_held_constant, layout, members_of, prelude, program_files, scope_path,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, Instance,
-    NameEntry, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault, declaration_file_id, declaration_index,
-    declaration_name,
+    self as queries, BodySummary, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable,
+    Instance, LITERAL_NAME, NameEntry, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault,
+    declaration_file_id, declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::interpret::Cause;
@@ -261,6 +262,12 @@ fn shadowing(db: Db<'_>, message: String, span: Span, declaration: Declaration) 
     }
 }
 
+fn overload_without_body(db: Db<'_>, name: &str, declaration: Declaration) -> Option<Diagnostic> {
+    let message = format!("`{name}` is a function here and takes a body, as every function of the name does");
+    let span = declaration_name_span(db, declaration)?;
+    Some(Diagnostic::error(Code::BodyMissing, message).with_primary(span, "no body"))
+}
+
 /// The errors of one scope's names: each declaration after the first of its name, but for the overloads of a function,
 /// and for each name what `shadowed` refuses. `named` gives a name's positions in the scope, none for one of another
 /// block. What a syntax error left of a declaration is not compared, R-380.
@@ -276,14 +283,22 @@ pub(super) fn names_diagnostics(
         let name = names.text_of(names.ordered(position).name);
         position = names.named(name).end;
         let run = named(name);
-        // An operator's declaration has no name of the scope's, a member's its type's, and `const _`, R-064, binds none.
-        if matches!(name, "" | "_") || name.contains('.') {
+        // An operator's or a literal's declaration has no name of the scope's, a member's its type's, and `const _`,
+        // R-064, binds none.
+        if matches!(name, "" | "_" | LITERAL_NAME) || name.contains('.') {
             continue;
         }
-        let mut entries = run.map(|position| names.ordered(position)).filter(|entry| !entry.faulty);
-        let Some(first) = entries.next() else { continue };
+        let entries = || run.clone().map(|position| names.ordered(position)).filter(|entry| !entry.faulty);
+        // Of one name, a function type beside a function is an overload that lacks its body.
+        let has_function = run.len() > 1 && entries().any(|entry| entry.kind == DeclarationKind::Function);
+        let lacks_body = |entry: &&NameEntry| has_function && names_function_type(db, entry.declaration);
+        let without_body = entries().filter(lacks_body);
+        diagnostics.extend(without_body.filter_map(|entry| overload_without_body(db, name, entry.declaration)));
+
+        let mut declared = entries().filter(|entry| !lacks_body(entry));
+        let Some(first) = declared.next() else { continue };
         let Some(first_span) = declaration_name_span(db, first.declaration) else { continue };
-        diagnostics.extend(entries.filter_map(|entry| twice_error(db, first, entry)));
+        diagnostics.extend(declared.filter_map(|entry| twice_error(db, first, entry)));
         diagnostics.extend(shadowed(name, first_span));
     }
     for &position in &names.members {
@@ -421,7 +436,8 @@ fn held_parameters(db: Db<'_>, generic: Declaration) -> Vec<u32> {
 }
 
 /// The declarations a constant's value or a type's layout needs, in source order, each once: the names of an alias's
-/// path or of a constant's value, and the types a struct's fields or a union's variants hold by value, R-198.
+/// path or of a constant's value, and the types a struct's fields or a union's variants hold by value, R-198. A
+/// constant that names a function type needs the constants in it.
 fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
     let Some(syntax) = syntax else { return Vec::new() };
@@ -461,7 +477,13 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         }
         DeclarationKind::Constant => {
             let has_type = view.slot(node, 1).is_some();
-            let paths = value.map_or(Vec::new(), |value| signature_paths(&view, value, has_type));
+            let paths = match value {
+                None => Vec::new(),
+                Some(value) if view.kind(value) == NodeKind::Function => {
+                    constants_in_function_type(db, &view, scope, value)
+                }
+                Some(value) => signature_paths(&view, value, has_type),
+            };
             paths.into_iter().for_each(&mut path_add);
         }
         DeclarationKind::Type => {
@@ -483,7 +505,9 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
 }
 
 /// Every declaration of the program that a declaration names in its signature, a constant's value, a tag's or a
-/// function's body, each once: all that its check may read, and some it does not, as a type behind a pointer.
+/// function's body, each once: all that its check may read, and some it does not, as a type behind a pointer. A constant
+/// or a function that its body declares, a literal among them, is one of these where it stands, and what that names is
+/// its own.
 fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let syntax = queries::declaration_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
     let Some(syntax) = syntax else { return Vec::new() };
@@ -511,8 +535,17 @@ fn names_within(db: Db<'_>, declaration: Declaration, view: &View<'_>, mut open:
     let scope = Scope::of(db, declaration);
     // A function that calls itself needs nothing of itself to be checked.
     let is_function = declaration_kind(db, declaration) == Some(DeclarationKind::Function);
+    // A list's constant is read from the copy of what holds the list, whose body declares what stands in it.
+    let holder = declaration.owner(db).filter(|_| is_held_constant(db, declaration)).unwrap_or(declaration);
+    let body = queries::body_summary(db, holder);
     let mut named: Vec<Use> = Vec::new();
     while let Some(node) = open.pop() {
+        if let Some((declared, span)) = declared_in_body(view, &body, node).filter(|(found, _)| *found != declaration) {
+            if named.iter().all(|&(known, _)| known != declared) {
+                named.push((declared, Span { file: declaration_file_id(declaration), ..span }));
+            }
+            continue;
+        }
         for (found, span) in declarations_found(db, view, scope, node) {
             // No declaration of `std` needs one of the program.
             if queries::is_outlined(db, found.file(db)) || is_function && found == declaration {
@@ -537,6 +570,24 @@ fn names_within(db: Db<'_>, declaration: Declaration, view: &View<'_>, mut open:
     named
 }
 
+/// The constant or function that a body declares at a node, with the place of its name, a literal's at its `fn`.
+fn declared_in_body(view: &View<'_>, body: &BodySummary, node: NodeIndex) -> Option<Use> {
+    if !matches!(view.kind(node), NodeKind::Function | NodeKind::Declaration | NodeKind::Annotated) {
+        return None;
+    }
+    let index = body.names.entries.iter().position(|entry| entry.node == node)?;
+    if !matches!(body.names.entries[index].kind, DeclarationKind::Function | DeclarationKind::Constant) {
+        return None;
+    }
+    let declared = body.names.declarations[index];
+    if view.kind(node) == NodeKind::Function {
+        return Some((declared, view.token_span(node)));
+    }
+    let statement = view.unmarked(node)?;
+    let name = view.slot(statement, 0)?;
+    Some((declared, view.span(name)))
+}
+
 /// The declarations that a name or `object.name` may find, each with its place: what each name of a path declares,
 /// every overload of its last, and where the last is looked up in the type of a value, every function attached under
 /// it.
@@ -546,6 +597,10 @@ fn declarations_found(db: Db<'_>, view: &View<'_>, scope: Scope, node: NodeIndex
     }
     let mut found = Vec::new();
     if let Some(path) = path_names(view, node) {
+        // A literal names the compile time parameters of the function around it, which are no declarations.
+        if scope.is_function_parameter(db, path[0].text) {
+            return found;
+        }
         let walk = path_walk(db, scope, &path_texts(&path));
         for (step, name) in walk.steps.iter().zip(&path) {
             found.extend(step.map(|step| (step, name.span)));
@@ -632,6 +687,29 @@ fn literal_parts(view: &View<'_>, literal: NodeIndex) -> Vec<NodeIndex> {
         }
     }
     parts
+}
+
+/// The paths in a function type that name constants, which its type is built of; a declared type it names by its
+/// declaration alone.
+fn constants_in_function_type(db: Db<'_>, view: &View<'_>, scope: Scope, function_type: NodeIndex) -> Vec<NodeIndex> {
+    let mut paths = Vec::new();
+    let mut open = vec![function_type];
+    while let Some(node) = open.pop() {
+        if view.kind(node) == NodeKind::Parameter {
+            // A parameter without a name stands as its type alone.
+            open.extend(view.slot(node, 1).or_else(|| view.slot(node, 0)));
+            continue;
+        }
+        let Some(path) = path_names(view, node) else {
+            open.extend(view.children(node).into_iter().rev());
+            continue;
+        };
+        let named = path_walk(db, scope, &path_texts(&path)).found.declaration();
+        if named.is_some_and(|named| declaration_kind(db, named) == Some(DeclarationKind::Constant)) {
+            paths.push(node);
+        }
+    }
+    paths
 }
 
 /// `declaration_needs`' body.

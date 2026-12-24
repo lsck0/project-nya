@@ -20,6 +20,15 @@ fn intrinsic_outside_std_is_one_mark_error() {
     let (_, code, diagnostics) = check_run(&platform, function);
     assert_eq!(code, 1, "{diagnostics:?}");
     assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "and no missing body beside it");
+    for used in ["let sum := add;", "let sum: fn(left: u8, right: u8) -> u8 = add;", "let sum := add(1, 2);"] {
+        let used = format!(
+            "scope main;\n\n@intrinsic(\"u8.add\") const add := fn(left: u8, right: u8) -> u8;\n\n\
+             const main := fn() {{\n    {used}\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform, used.as_bytes());
+        assert_eq!(code, 1, "{diagnostics:?}");
+        assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "a use is no second error: {used}");
+    }
 }
 
 #[test]
@@ -130,7 +139,36 @@ fn a_function_without_a_body_is_one_error() {
     let source = b"scope main;\n\nconst f := fn() -> u8;\n\nconst g := fn() -> u8 {\n    return f();\n};\n";
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!(code, 1, "{diagnostics:?}");
-    assert_eq!(codes_and_lines(&diagnostics), [("N0019".to_owned(), 3)], "and it never lowers as an empty body");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0019".to_owned(), 6)], "`f` is a type, and its call says so, R-071");
+}
+
+#[test]
+fn a_constant_names_a_function_type() {
+    let platform = platform_with_std(Seed(0));
+    let types = "scope main;\n\nconst Operation := fn(hero: *Hero, value: u64) -> u64;\n\n\
+                 const Hero := struct {\n    act: Operation;\n    next: Next;\n};\n\n\
+                 const Next := fn(value: u64) -> Operation;\n\n";
+    let used = "const act := fn(hero: *Hero, value: u64) -> u64 {\n    return value;\n};\n\n\
+                const next := fn(value: u64) -> Operation {\n    return act;\n};\n\n\
+                const run := fn() -> u64 {\n    const Local := fn(value: u64) -> Operation;\n    \
+                let local: Local = next;\n    let hero: Hero = .{ act = act, next = next };\n    \
+                return local(1)(&hero, hero.next(2)(&hero, 3));\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, format!("{types}{used}").as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let cases = [
+        ("const Chain := fn(value: Chain) -> u8;\n", "N0041"),
+        ("const First := fn(value: u8) -> Second;\nconst Second := fn(value: First) -> u8;\n", "N0041"),
+        (
+            "const Wrong := fn(value: Missing) -> u8;\nconst use := fn(value: Wrong) -> u8 {\n    return 1;\n};\n",
+            "N0008",
+        ),
+        ("const Kind := fn() -> u8;\nconst value: u8 = Kind;\n", "N0017"),
+    ];
+    for (source, expected) in cases {
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{source}").as_bytes());
+        let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        assert_eq!((code, codes), (1, vec![expected.to_owned()]), "{source}: {diagnostics:?}");
+    }
 }
 
 #[test]

@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::generics::{Members, instance_function, members_of};
+use super::function_values::is_adapter_instance;
+use super::generics::{Members, environment_parameter, instance_function, members_of};
 use super::signatures::{name_written, prelude_operator_read};
 use super::{
     CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SampledTexture, ShaderMark, ShaderSignature,
@@ -14,7 +15,7 @@ use super::{
 use crate::constant::ConstantData;
 use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
 use crate::lang::{Lanes, Scalar};
-use crate::layout::{LayoutKind, type_layout, types_held};
+use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET, LayoutKind, type_layout, types_held};
 use harness::log::Level;
 
 /// How the lowering lays out a type, the checker's answer so the lowering reads no type.
@@ -81,6 +82,9 @@ pub struct FunctionInput {
     pub symbol: String,
     /// The shapes of the parameters, the first locals; one without bytes is `Void` or `Never` and passes nothing.
     pub parameters: Vec<Shape>,
+    /// Whether the first parameter is the address of the environment of a literal with captures, which a call passes
+    /// beside its arguments, R-053.
+    pub takes_environment: bool,
     pub result: Shape,
     pub body: Arc<CheckedBody>,
     /// Each expression's shape before its conversion, at its index in the body.
@@ -170,7 +174,9 @@ fn instance_symbol_within(db: Db<'_>, scope: &str, instance: Instance) -> String
     if let Implementation::CImport { symbol, .. } = &function.implementation {
         return name_text(db, *symbol).to_owned();
     }
-    let parameters: Vec<String> = function.parameters.iter().map(|parameter| type_symbol(db, *parameter)).collect();
+    // The name's arguments say which function a `$` parameter has, so the parameter is written as its type.
+    let written = |&parameter: &Type| type_symbol(db, parameter.at_run_time(db));
+    let parameters: Vec<String> = function.parameters.iter().map(written).collect();
     format!("{path}({}) -> {}", parameters.join(", "), type_symbol(db, function.result))
 }
 
@@ -269,18 +275,23 @@ fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
 /// declaration, one of a file that did not parse, whose text a recovery may have guessed, one duplicating another, one
 /// bound to `_` or within such a one, which nothing can name, R-064, one that calls or holds a declaration whose own
 /// signature is an error, reported where it stands, and one that touches the error type among them: a name an imported
-/// file that did not parse may have declared is an error without a diagnostic. It names no symbol, which the interpreter
-/// reads none of.
+/// file that did not parse may have declared is an error without a diagnostic. An adapter, which no file writes, always
+/// has one. The input names no symbol, which the interpreter reads none of.
 pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
     input_build(db, instance, &mut Shapes::new(db))
 }
 
 /// `function_input_build` over `shapes`, which keep which type each aggregate is; the layouts move to the input.
 fn input_build(db: Db<'_>, instance: Instance, shapes: &mut Shapes<'_>) -> Option<FunctionInput> {
-    if !declaration_has_input(db, instance.declaration(db)) {
+    if !instance_has_input(db, instance) {
         return None;
     }
     function_shape(db, instance, queries::body_check(db, instance), shapes)
+}
+
+/// An adapter has one though the declaration it calls has none, an `@extern` function or an intrinsic.
+fn instance_has_input(db: Db<'_>, instance: Instance) -> bool {
+    is_adapter_instance(db, instance) || declaration_has_input(db, instance.declaration(db))
 }
 
 /// Whether a declaration is a function or a constant that something can name and whose signature is no error, which is
@@ -312,7 +323,7 @@ pub(crate) fn function_input_lowered(db: Db<'_>, instance: Instance) -> Option<F
 /// one with code of its own.
 fn input_lowered_within(db: Db<'_>, instance: Instance, around: &mut Vec<Instance>) -> Option<FunctionInput> {
     let declaration = instance.declaration(db);
-    if !declaration_has_input(db, declaration) || is_constant(db, declaration) {
+    if !instance_has_input(db, instance) || is_constant(db, declaration) {
         return None;
     }
     let mut input = function_shape(db, instance, queries::live_body(db, instance), &mut Shapes::new(db))?;
@@ -382,7 +393,7 @@ fn function_shape(
     shapes: &mut Shapes<'_>,
 ) -> Option<FunctionInput> {
     let signature = queries::declaration_signature(db, instance.declaration(db));
-    if signature.parameters.len() != instance.arguments(db).len() {
+    if signature.parameters.len() != instance.arguments(db).len() && !is_adapter_instance(db, instance) {
         return None;
     }
     let function = instance_signature(db, instance)?;
@@ -407,7 +418,8 @@ fn function_shape(
             result: shapes.shape(callee_function.result),
         });
     }
-    let parameters: Vec<Shape> = function.parameters.iter().map(|&parameter| shapes.shape(parameter)).collect();
+    let environment = environment_parameter(db, instance);
+    let parameters = environment.iter().chain(&function.parameters).map(|&passed| shapes.shape(passed)).collect();
     let result = shapes.shape(function.result);
     let conversions = body.types.iter().zip(&body.converted).map(|(&from, &to)| shapes.conversion(from, to)).collect();
     let expressions = body.types.iter().map(|&written| shapes.shape(written)).collect();
@@ -426,6 +438,7 @@ fn function_shape(
     Some(FunctionInput {
         symbol: String::new(),
         parameters,
+        takes_environment: environment.is_some(),
         result,
         shapes: expressions,
         conversions,
@@ -652,7 +665,15 @@ impl<'shapes> Shapes<'shapes> {
             self.shape(element);
             return self.shape_with_parts(written);
         }
-        if !matches!(key, TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_)) {
+        let is_aggregate = matches!(
+            key,
+            TypeKey::Named(_)
+                | TypeKey::Instance { .. }
+                | TypeKey::Tuple(_)
+                | TypeKey::Union(_)
+                | TypeKey::KnownFunction(_)
+        );
+        if !is_aggregate {
             return self.shape_with_parts(written);
         }
         // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes.
@@ -698,7 +719,7 @@ impl<'shapes> Shapes<'shapes> {
             return shape;
         }
         match *written.key(self.db) {
-            TypeKey::Pointer { .. } | TypeKey::Function { .. } => {
+            TypeKey::Pointer { .. } => {
                 self.known.insert(written.index(), Shape::Pointer);
                 return Shape::Pointer;
             }
@@ -722,6 +743,9 @@ impl<'shapes> Shapes<'shapes> {
             LayoutKind::Empty => return Shape::Void,
             LayoutKind::Scalar(scalar) => return Shape::Scalar(*scalar),
             LayoutKind::Pointer => return Shape::Pointer,
+            LayoutKind::Function => {
+                vec![(FUNCTION_CODE_OFFSET, Shape::Pointer), (FUNCTION_ENVIRONMENT_OFFSET, Shape::Pointer)]
+            }
             LayoutKind::Lanes(lanes) if !lanes.is_matrix() => return Shape::Vector(*lanes),
             LayoutKind::Lanes(lanes) => {
                 let columns = 0..u64::from(lanes.columns);

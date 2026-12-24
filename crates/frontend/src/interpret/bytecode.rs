@@ -3,10 +3,12 @@
 //!
 //! A frame's window holds the function's result in register 0, for an aggregate the pointer to the storage its caller
 //! gives it, then each local at its index plus one, then temporaries used as a stack. A call's window begins at one of
-//! its caller's temporaries, whose next ones hold the arguments, so passing them moves nothing. A scalar or a pointer
-//! lives in its register; an aggregate, and a local a pointer is taken to, in storage its register points to, which the
-//! frame owns until the block or the statement that made it ends. An aggregate is always built in storage nothing else
-//! names yet and then copied, so a value read while another is built is never half of it.
+//! its caller's temporaries, whose next ones hold the arguments, so passing them moves nothing. A call through a
+//! function value passes the environment after its last argument, R-053, where only the code of a literal with captures
+//! reads it: there it is the first local, and each parameter's register is one less than its index plus one. A scalar
+//! or a pointer lives in its register; an aggregate, and a local a pointer is taken to, in storage its register points
+//! to, which the frame owns until the block or the statement that made it ends. An aggregate is always built in storage
+//! nothing else names yet and then copied, so a value read while another is built is never half of it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,6 +21,7 @@ use crate::check::{
 };
 use crate::database::Instance;
 use crate::lang::{Intrinsic, Lanes, Operation, Scalar, TrapKind};
+use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET};
 
 /// What an instruction does. `a`, `b` and `c` name registers of the window unless the text says otherwise.
 #[repr(u8)]
@@ -104,7 +107,7 @@ pub enum Opcode {
     JumpBackLimited,
     /// Calls the callee `c`, its window beginning at `a`, one step.
     Call,
-    /// Calls the function `b` points to.
+    /// Calls the function `b` points to, its environment passed after the arguments.
     CallValue,
     /// Calls the function itself with the window at `a` in place of this frame, whose storage past its first `b` the
     /// arguments are, R-390.
@@ -281,6 +284,13 @@ enum ZeroWork {
     },
 }
 
+/// The registers that hold the two words of a function value.
+#[derive(Clone, Copy)]
+struct FunctionWords {
+    code: u32,
+    environment: u32,
+}
+
 /// An operand of an operation over lanes.
 #[derive(Clone, Copy)]
 enum LanesOperand {
@@ -442,6 +452,7 @@ impl ContentsFinder<'_> {
                 found.calls |= matches!(body.expressions[expression as usize], Expression::Call { .. });
                 body.list(arguments).iter().for_each(|&argument| self.add_operand(&mut found, argument));
             }
+            Expression::Closure { environment, .. } => self.add_operand(&mut found, environment),
             Expression::CallValue { callee, arguments } => {
                 found.calls = true;
                 self.add_operand(&mut found, callee);
@@ -706,9 +717,22 @@ impl Compiler<'_> {
 
     // ------------------------------------------------------------------------------------------------- the function
 
+    /// The register a local is in, a parameter's where `window` and `environment_pass` put it.
+    fn register_of(&self, local: u32) -> u32 {
+        let parameter_count = self.input.parameters.len() as u32;
+        if !self.input.takes_environment || local >= parameter_count {
+            return local_register(local);
+        }
+        // The environment stands after the parameters.
+        if local == 0 { parameter_count } else { local }
+    }
+
     fn function(&mut self) {
         let parameters = self.input.parameters.clone();
         self.bytecode.parameters = parameters.iter().map(|&shape| self.class(shape)).collect();
+        if self.input.takes_environment {
+            self.bytecode.parameters.rotate_left(1);
+        }
         self.bytecode.result = self.class(self.input.result);
         self.bytecode.registers = self.next;
         let mut addressed = false;
@@ -719,7 +743,7 @@ impl Compiler<'_> {
                 let mark = self.next;
                 let storage = self.temporary_register();
                 self.allocate(storage, self.size(shape));
-                let register = local_register(local);
+                let register = self.register_of(local);
                 match shape {
                     _ if in_memory(shape) => self.copy(storage, register, shape),
                     _ => self.store(shape, register, Address { pointer: storage, offset: 0 }),
@@ -881,7 +905,7 @@ impl Compiler<'_> {
     /// storage outlives the statement.
     fn bind(&mut self, local: u32, write: impl FnOnce(&mut Self, Destination)) {
         let shape = self.input.locals[local as usize];
-        let register = local_register(local);
+        let register = self.register_of(local);
         if self.has_storage(local) {
             self.allocate(register, self.size(shape));
             let owned = self.owned;
@@ -920,7 +944,7 @@ impl Compiler<'_> {
             }
             (Location::Swizzle(address, named), _) => {
                 // Read whole before the first lane is written, since the value may be the vector itself.
-                let from = self.lanes_operand(value, true);
+                let from = self.memory_operand(value, true);
                 let lanes = self.lanes_of(shape);
                 for (lane, &to) in named[..usize::from(lanes.count)].iter().enumerate() {
                     self.lane_move(lanes.lane, (from, lane as u32), (address, u32::from(to)));
@@ -1080,10 +1104,10 @@ impl Compiler<'_> {
         let shape = self.input.places[place as usize];
         match self.body.places[place as usize] {
             Place::Local(local) if self.has_storage(local) => {
-                Location::Memory(Address { pointer: local_register(local), offset: 0 })
+                Location::Memory(Address { pointer: self.register_of(local), offset: 0 })
             }
             Place::Local(_) if matches!(shape, Shape::Void | Shape::Never) => Location::Nothing,
-            Place::Local(local) => Location::Register(local_register(local)),
+            Place::Local(local) => Location::Register(self.register_of(local)),
             Place::Pointee(pointer) => Location::Memory(Address { pointer: self.operand(pointer, guarded), offset: 0 }),
             Place::Field { place: outer, index } => {
                 let location = self.place(outer, guarded);
@@ -1199,7 +1223,7 @@ impl Compiler<'_> {
             return location;
         }
         match self.body.places[place as usize] {
-            Place::Local(local) if !self.has_storage(local) => Location::Register(local_register(local)),
+            Place::Local(local) if !self.has_storage(local) => Location::Register(self.register_of(local)),
             _ => Location::Nothing,
         }
     }
@@ -1292,10 +1316,9 @@ impl Compiler<'_> {
                 }
                 self.building -= 1;
             }
-            Expression::Function(callee) => {
-                let register = self.register_for(destination);
-                self.emit_plain(Opcode::Function, register, 0, callee);
-                self.deliver(shape, register, destination);
+            Expression::Function(callee) => self.function_value(callee, None, shape, destination),
+            Expression::Closure { callee, environment } => {
+                self.function_value(callee, Some(environment), shape, destination);
             }
             Expression::Call { callee, arguments } => {
                 let window = self.call(expression, callee, arguments, destination);
@@ -1305,10 +1328,10 @@ impl Compiler<'_> {
             }
             Expression::CallValue { callee, arguments } => {
                 let arguments = self.body.list(arguments);
-                let guarded = arguments.iter().any(|&argument| self.contents[argument as usize].statements);
-                let callee = self.operand(callee, guarded);
+                let FunctionWords { code, environment } = self.function_words(callee);
                 let window = self.window(expression, arguments, destination);
-                self.emit_plain(Opcode::CallValue, window, callee, 0);
+                self.environment_pass(window, arguments.len() as u32, environment);
+                self.emit_plain(Opcode::CallValue, window, code, 0);
                 if matches!(shape, Shape::Scalar(_) | Shape::Pointer) {
                     self.deliver(shape, window, destination);
                 }
@@ -1651,9 +1674,9 @@ impl Compiler<'_> {
         statements || calls
     }
 
-    /// The operand of an operation over lanes, a vector or matrix read where it lies unless a later operand may write
-    /// it first, which `guarded` says.
-    fn lanes_operand(&mut self, expression: u32, guarded: bool) -> Address {
+    /// An operand in memory, a vector, a matrix or a function value, read where it lies unless a later operand may
+    /// write it first, which `guarded` says.
+    fn memory_operand(&mut self, expression: u32, guarded: bool) -> Address {
         let shape = self.converted(expression);
         let same = self.input.conversions[expression as usize] == Conversion::Same;
         if let (Expression::Read(place), true) = (self.body.expressions[expression as usize], same && !guarded) {
@@ -1719,7 +1742,7 @@ impl Compiler<'_> {
             let shape = self.converted(argument);
             operands.push(if in_memory(shape) {
                 lanes = Some(self.lanes_of(shape));
-                LanesOperand::At(self.lanes_operand(argument, guarded))
+                LanesOperand::At(self.memory_operand(argument, guarded))
             } else {
                 LanesOperand::Each(self.operand(argument, guarded))
             });
@@ -1787,7 +1810,7 @@ impl Compiler<'_> {
         for &part in self.body.list(parts) {
             let mark = self.next;
             if let Shape::Vector(held) = self.converted(part) {
-                let from = self.lanes_operand(part, false);
+                let from = self.memory_operand(part, false);
                 let mut done = 0;
                 while done < u32::from(held.count) {
                     // What is left of the part, or of the column it is laid into.
@@ -1812,7 +1835,7 @@ impl Compiler<'_> {
     fn product(&mut self, left: u32, right: u32, shape: Shape, destination: Destination) {
         let [left_lanes, right_lanes] = [left, right].map(|operand| self.lanes_of(self.converted(operand)));
         let guarded = self.may_write(right);
-        let (left, right) = (self.lanes_operand(left, guarded), self.lanes_operand(right, false));
+        let (left, right) = (self.memory_operand(left, guarded), self.memory_operand(right, false));
         let result = self.storage_for(shape, destination);
         let (scalar, count) = (left_lanes.lane, u32::from(left_lanes.count));
         let operation = |operation| Intrinsic { operation, operand: scalar, target: scalar };
@@ -1869,6 +1892,40 @@ impl Compiler<'_> {
         let window = self.window(expression, self.body.list(arguments), destination);
         self.emit_plain(Opcode::Call, window, 0, callee);
         window
+    }
+
+    /// Writes a function value, R-053: the address of its code and of its environment, null for a function that
+    /// captures nothing.
+    fn function_value(&mut self, callee: u32, environment: Option<u32>, shape: Shape, destination: Destination) {
+        let address = self.storage_for(shape, destination);
+        let code_place = Address { offset: address.offset + FUNCTION_CODE_OFFSET, ..address };
+        let environment_place = Address { offset: address.offset + FUNCTION_ENVIRONMENT_OFFSET, ..address };
+        let code = self.temporary_register();
+        self.emit_plain(Opcode::Function, code, 0, callee);
+        self.store(Shape::Pointer, code, code_place);
+        match environment {
+            Some(environment) => self.write_part(environment, environment_place),
+            None => self.constant_write(0, Shape::Pointer, Destination::Memory(environment_place)),
+        }
+    }
+
+    /// Reads a function value's two words into registers, before a call's arguments run, R-326.
+    fn function_words(&mut self, function_value: u32) -> FunctionWords {
+        let place = self.memory_operand(function_value, false);
+        let words = FunctionWords { code: self.temporary_register(), environment: self.temporary_register() };
+        for (offset, word) in [(FUNCTION_CODE_OFFSET, words.code), (FUNCTION_ENVIRONMENT_OFFSET, words.environment)] {
+            let address = Address { offset: place.offset + offset, ..place };
+            self.load(Shape::Pointer, Location::Memory(address), Destination::Register(word));
+        }
+        words
+    }
+
+    /// Passes the environment in the register after the last argument's of the window just made.
+    fn environment_pass(&mut self, window: u32, argument_count: u32, environment: u32) {
+        self.next = window + 1;
+        let arguments = self.temporaries(argument_count + 1);
+        self.emit_plain(Opcode::Move, arguments + argument_count, environment, 0);
+        self.next = window + 1;
     }
 
     /// Nothing runs after an expression of a type without values, R-060.
@@ -2119,7 +2176,8 @@ const DEPTH_MAX: u32 = 1024;
 /// How many of the last constants a new one is looked for among, so the pool of a long body is built in linear time.
 const CONSTANTS_SEARCHED: usize = 16;
 
-/// Whether a type lets what it points to be written.
+/// Whether a type lets what it points to be written. A function's value may, since its type does not say what its
+/// environment holds, R-053.
 fn is_writing(key: &TypeKey) -> bool {
-    matches!(key, TypeKey::Pointer { mutable: true, .. })
+    matches!(key, TypeKey::Pointer { mutable: true, .. } | TypeKey::Function { .. })
 }

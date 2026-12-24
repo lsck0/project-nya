@@ -1,5 +1,6 @@
 //! Calls: the choice among a name's overloads and the diagnostics of a call's arguments.
 
+use frontend::diagnostic::Code;
 use harness::sim::Seed;
 
 use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
@@ -57,7 +58,7 @@ fn an_overload_a_pointer_reaches_by_a_conversion_waits_for_the_parameter_choice(
 }
 
 /// Checks `source` and gives the code and line of each diagnostic.
-fn checked(source: &str) -> Vec<(String, u64)> {
+pub(super) fn checked(source: &str) -> Vec<(String, u64)> {
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     assert_eq!(code == 0, diagnostics.is_empty(), "{diagnostics:?}");
     codes_and_lines(&diagnostics)
@@ -187,4 +188,117 @@ fn r063_a_default_sees_the_names_of_its_own_scope_and_none_of_the_callers() {
     assert_eq!(checked(source), []);
     let caller = source.replace("value: u32 = LIMIT", "value: u32 = hidden");
     assert_eq!(checked(&caller), [("N0008".to_owned(), 5)], "a local of a caller is no name of the default");
+}
+
+/// A function whose body is forgotten names a type, and each use of it as a function says where that stands.
+#[test]
+fn a_forgotten_body_is_said_at_a_method_call_and_beside_an_overload() {
+    let method = "scope main;\n\nconst Hero := struct {\n    health: u32;\n};\n\n\
+                  const Hero.heal := fn(hero: *Hero) -> u32;\n\nconst f := fn(hero: *Hero) -> u32 {\n    \
+                  return CALL;\n};\n";
+    for call in ["hero.heal()", "Hero.heal(hero)"] {
+        let source = method.replace("CALL", call);
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(codes_and_lines(&diagnostics), [(Code::BodyMissing.to_string(), 10)], "{call}");
+        let declared = &diagnostics[0]["spans"][1];
+        assert_eq!((declared["line"].as_u64(), &declared["primary"]), (Some(7), &false.into()), "{call}: {declared}");
+    }
+    let body = "const pair := fn(value: u8) -> u8 { return value; };\n";
+    let other = "const pair := fn(value: b8) -> b8 { return value; };\n";
+    let forgotten = "const pair := fn(value: u16) -> u16;\n";
+    for (declarations, line) in [([body, forgotten, other], 3), ([forgotten, body, other], 2)] {
+        let source = format!("scope main;\n{}", declarations.concat());
+        assert_eq!(checked(&source), [(Code::BodyMissing.to_string(), line)], "{source}");
+    }
+}
+
+const CONVERTED_CALLS: &str = "scope main;
+
+const Hero := struct { health: u32; };
+
+const Hero.add := fn(hero: *Hero, value: u32) -> u32 { return value; };
+const Hero.see := fn(hero: *Hero, value: *u32) -> u32 { return 1; };
+const Hero.each := fn(hero: *Hero, value: u32) -> u32 { return value; };
+const Hero.each := fn(hero: *Hero, value: b8) -> u32 { return 1; };
+
+const add := fn(value: u32) -> u32 { return value; };
+const see := fn(value: *u32) -> u32 { return 1; };
+const each := fn(value: u32) -> u32 { return value; };
+const each := fn(value: b8) -> u32 { return 1; };
+
+const same := fn(kept: $T, value: u32) -> u32 { return value; };
+const same_see := fn(kept: $T, value: *u32) -> u32 { return 1; };
+const same_each := fn(kept: $T, value: u32) -> u32 { return value; };
+const same_each := fn(kept: $T, value: b8) -> u32 { return 1; };
+const pair := fn(left: $T, right: T) -> u32 { return 1; };
+
+const f := fn(hero: *Hero, n: u8, number: u32, truth: b8, big: u64, pointer: *u32, writing: *mut u32, narrow: *u8) {
+    let y := STATEMENT;
+};
+";
+
+/// A function whose first parameter is not of its type is called through the type only, R-185, though the value would
+/// widen into that parameter.
+#[test]
+fn a_receiver_never_converts_into_the_first_parameter() {
+    let called = |call: &str| {
+        checked(&format!(
+            "scope main;\n\nconst u8.wide := fn(value: u32) -> u32 {{ return value; }};\n\n\
+             const f := fn(n: u8) {{\n    let y := {call};\n}};\n"
+        ))
+    };
+    assert_eq!(called("n.wide()"), [(Code::TypeMismatch.to_string(), 6)]);
+    assert_eq!(called("u8.wide(n)"), [], "through the type it is an argument");
+}
+
+/// Runs `nya check` over a call of `CONVERTED_CALLS`: its exit code and what it wrote, without the places.
+fn converted_call(call: &str) -> (u8, Vec<String>, String) {
+    let platform = platform_with_std(Seed(0));
+    let source = CONVERTED_CALLS.replace("STATEMENT", call);
+    let (code, errors) = check_error_text(&platform, source.as_bytes());
+    if code == 2 {
+        return (code, Vec::new(), errors);
+    }
+    let (_, _, diagnostics) = check_run(&platform, source.as_bytes());
+    let codes = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+    (code, codes, String::new())
+}
+
+/// A direct call, a method's and a generic one take the same arguments by the same conversions, R-185, R-282.
+#[test]
+fn a_direct_a_method_and_a_generic_call_convert_their_arguments_alike() {
+    const PENDING: &str = "nya check: not supported yet: P2\n";
+    let accepted = (0, Vec::new(), String::new());
+    let refused = |code: Code| (1, vec![code.to_string()], String::new());
+    let pending = (2, Vec::new(), PENDING.to_owned());
+    let table = [
+        ("add", "number", accepted.clone()),
+        ("add", "n", accepted.clone()),
+        ("add", "pointer", accepted.clone()),
+        ("add", "writing", accepted.clone()),
+        // A value read and then widened is lowered from P2 on.
+        ("add", "narrow", pending.clone()),
+        ("add", "big", refused(Code::TypeMismatch)),
+        ("add", "truth", refused(Code::TypeMismatch)),
+        ("see", "pointer", accepted.clone()),
+        ("see", "writing", accepted.clone()),
+        ("see", "narrow", refused(Code::TypeMismatch)),
+        ("each", "number", accepted.clone()),
+        ("each", "truth", accepted),
+        ("each", "n", pending.clone()),
+        ("each", "pointer", pending.clone()),
+        ("each", "narrow", pending),
+        ("each", "big", refused(Code::ArgumentsInvalid)),
+    ];
+    for (function, argument, expected) in table {
+        let generic = if function == "add" { "same".to_owned() } else { format!("same_{function}") };
+        for call in [
+            format!("{function}({argument})"),
+            format!("Hero.{function}(hero, {argument})"),
+            format!("hero.{function}({argument})"),
+            format!("{generic}(truth, {argument})"),
+        ] {
+            assert_eq!(converted_call(&call), expected, "{call}");
+        }
+    }
 }

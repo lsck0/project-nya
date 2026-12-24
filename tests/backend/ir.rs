@@ -67,7 +67,7 @@ fn verifier_takes_a_function_value_and_rejects_a_relocation_to_no_symbol() {
         function_module(&[], Type::VOID, |builder, symbols| {
             symbols.add(SymbolKind::Function, b"unit.other");
             let value = builder.address(SymbolIndex(other));
-            builder.call_value(value, Type::VOID, &[]);
+            builder.call_value(value, value, Type::VOID, &[]);
             None
         })
     };
@@ -959,11 +959,11 @@ fn the_hash_reads_where_each_argument_list_ends() {
             // The opcode and type words of the second call, as operands of the first or second.
             let words = [Value(Opcode::CallValue as u32), Value(Type::VOID.0)];
             if split {
-                builder.call_value(first, Type::VOID, &[]);
-                builder.call_value(second, Type::VOID, &[words[0], words[1], third]);
+                builder.call_value(first, first, Type::VOID, &[]);
+                builder.call_value(second, second, Type::VOID, &[words[0], words[1], third]);
             } else {
-                builder.call_value(first, Type::VOID, &[words[0], words[1], second]);
-                builder.call_value(third, Type::VOID, &[]);
+                builder.call_value(first, first, Type::VOID, &[words[0], words[1], second]);
+                builder.call_value(third, third, Type::VOID, &[]);
             }
             None
         });

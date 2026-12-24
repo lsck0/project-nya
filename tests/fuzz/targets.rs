@@ -729,6 +729,11 @@ fn check_target_takes_a_function_that_reads_a_constant_without_a_value() {
           let v: f32x4 = .{ 0.0, 1.0, 0.0, 0.0 };\n    let never := v + fail();\n    return 2;\n};\n\
           const N: u64 = f();\nconst g := fn() -> u64 {\n    return N;\n};\n",
     );
+    fuzz::targets::check(
+        b"scope main;\nconst run := fn(step: fn() -> u64) -> u64 {\n    return step();\n};\n\
+          const f := fn() -> u64 {\n    return run(fn() -> u64 {\n        let list: u8[N] = .{ 1, 2 };\n        \
+          return 2;\n    });\n};\nconst N: u64 = f();\nconst g := fn() -> u64 {\n    return N;\n};\n",
+    );
 }
 
 /// A function that checked and has no input to lower is a finding, and one that calls a function in error is none.

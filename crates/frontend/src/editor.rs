@@ -8,9 +8,9 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::Path;
 
-use crate::check::{self, SignatureKind, Type, TypeKey};
+use crate::check::{self, NameWriting, SignatureKind, Type, TypeKey};
 use crate::database::{
-    Database, Declaration, DeclarationKind, DeclarationSyntax, ScopeTarget, SourceFile, declaration_name,
+    Database, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SourceFile, declaration_name,
     declarations_within, name_text, scope_entries,
 };
 use crate::layout::LayoutKind;
@@ -607,7 +607,13 @@ pub fn type_spelled(database: &Database, file: SourceFile, written: Type) -> Typ
             declaration_name(database, declaration).to_owned()
         }
     };
-    let text = check::type_text(database, written, NESTING_MAX, &named);
+    // A function known at compile time has no name a file could write as a type.
+    let function = |known: Instance| {
+        writable.set(false);
+        declaration_name(database, known.declaration(database)).to_owned()
+    };
+    let names = NameWriting { declared: &named, function: &function };
+    let text = check::type_text(database, written, NESTING_MAX, &names);
     // A type deeper than a program may write is cut there, and a storage is written through an import of `meta` that
     // the file may lack.
     if text.contains("...") || text.contains("meta.storage(") {

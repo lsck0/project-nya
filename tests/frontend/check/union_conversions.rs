@@ -336,7 +336,7 @@ fn an_optional_pointer_is_one_pointer_and_every_other_optional_has_a_tag() {
         let event = events.iter().find(|event| event["path"] == SOURCE_PATH && event["name"] == name);
         event.unwrap_or_else(|| panic!("`{name}` has its event"))["layout"]["size"].clone()
     };
-    assert_eq!([size("A"), size("B"), size("C"), size("D"), size("List")], [8, 8, 16, 16, 16]);
+    assert_eq!([size("A"), size("B"), size("C"), size("D"), size("List")], [8, 8, 24, 16, 16]);
 }
 
 #[test]

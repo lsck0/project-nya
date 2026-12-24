@@ -181,6 +181,9 @@ fn function_lower_with_regions(
     // A parameter of `void` is no parameter of the lowered function, as its argument is none of the call.
     let passed: Vec<Type> = parameters.iter().copied().filter(|parameter| !parameter.is_void()).collect();
     let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result, &layouts));
+    if input.takes_environment {
+        builder.environment_take();
+    }
     for (size, align, parts) in &layouts_own {
         builder.layout_add(*size, *align, parts);
     }
@@ -413,7 +416,8 @@ impl Lowerer<'_, '_> {
             Expression::Address(place) => self.address_of(place),
             Expression::Struct { fields } => self.struct_make(shape, fields),
             Expression::Variant { index, payload } => self.variant_make(shape, index, payload),
-            Expression::Function(callee) => self.function_value(callee),
+            Expression::Function(callee) => self.function_value(shape, callee),
+            Expression::Closure { callee, environment } => self.closure_value(shape, callee, environment),
             Expression::Call { callee, arguments } => self.call(callee, arguments, site),
             Expression::CallValue { callee, arguments } => self.call_value(shape, callee, arguments),
             Expression::Intrinsic { intrinsic, arguments } => self.intrinsic(intrinsic, arguments, site),

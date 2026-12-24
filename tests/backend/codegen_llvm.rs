@@ -192,7 +192,7 @@ pub(crate) fn opcode_module(opcode: Opcode) -> Module {
             callee_builder.return_value(Some(argument));
             other_functions.push(callee_builder.finish());
             let value = builder.address(callee);
-            builder.call_value(value, u32_type, &[left])
+            builder.call_value(value, value, u32_type, &[left])
         }
         Opcode::Check => {
             let below = builder.compare(Opcode::CompareLess, left, right);
@@ -782,7 +782,12 @@ fn scalar_rows_module() -> Module {
                 Opcode::CallValue => {
                     if class != Class::B1 {
                         rows.function(&row, &[pointer, class_type], class_type, |builder, _| {
-                            builder.call_value(builder.parameter(0), class_type, &[builder.parameter(1)])
+                            builder.call_value(
+                                builder.parameter(0),
+                                builder.parameter(0),
+                                class_type,
+                                &[builder.parameter(1)],
+                            )
                         });
                     }
                 }
@@ -1113,6 +1118,11 @@ fn calls_folded_address(remark: &str, triple: &str) -> bool {
 const FASTISEL_TRIPLES: [(&str, usize); 3] =
     [("x86_64-unknown-linux-gnu", 6), ("aarch64-unknown-linux-gnu", 8), ("wasm64-unknown-unknown", usize::MAX)];
 
+/// Whether `remark` names a call through a function value on `aarch64`, whose FastISel selects no `nest` argument.
+fn passes_environment(remark: &str, triple: &str) -> bool {
+    triple.starts_with("aarch64") && remark.contains("missed call:") && remark.contains(", ptr nest ")
+}
+
 /// Whether `remark` names an atomic of the trap report, which no FastISel selects. The report is no row, and an output
 /// holds it once.
 fn is_trap_report_atomic(remark: &str) -> bool {
@@ -1128,8 +1138,12 @@ fn every_scalar_row_selects_through_fastisel_without_a_fallback() {
     let platform = Platform::real();
     for (triple, _) in FASTISEL_TRIPLES {
         let remarks = fastisel_fallbacks(&platform, triple, scalar_rows_module()).into_iter().map(|(remark, _)| remark);
-        let fallbacks: Vec<String> = remarks.filter(|remark| !is_trap_report_atomic(remark)).collect();
+        let (environments, others): (Vec<String>, Vec<String>) =
+            remarks.partition(|remark| passes_environment(remark, triple));
+        let fallbacks: Vec<String> = others.into_iter().filter(|remark| !is_trap_report_atomic(remark)).collect();
         assert!(fallbacks.is_empty(), "{} fallbacks on {triple}: {fallbacks:#?}", fallbacks.len());
+        let is_excepted = triple.starts_with("aarch64");
+        assert_eq!(!environments.is_empty(), is_excepted, "calls with a `nest` argument on {triple}: {environments:?}");
     }
 }
 
@@ -1186,6 +1200,7 @@ fn generated_ir_falls_back_only_on_the_listed_shapes() {
                     || extracts_narrow_exchange(&remark, &function, triple)
                     || builds_exchange_pair(&remark, &function, triple)
                     || calls_folded_address(&remark, triple)
+                    || passes_environment(&remark, triple)
                     || condition
                         .and_then(|name| definition(&function, name))
                         .is_some_and(|line| is_unselected(line, triple));
@@ -1436,13 +1451,13 @@ fn a_call_copies_an_aggregate_only_when_something_else_reads_it() {
         ("read by the call of a function value alone", 1, |builder, callee, layout, place| {
             let function = builder.constant(Type::class(Class::Pointer), &[0; 8], &[(0, callee)]);
             let loaded = builder.load(layout, place);
-            builder.call_value(function, layout, &[loaded]);
+            builder.call_value(function, function, layout, &[loaded]);
         }),
         ("read by the call of a function value and by the next", 3, |builder, callee, layout, place| {
             let function = builder.constant(Type::class(Class::Pointer), &[0; 8], &[(0, callee)]);
             let loaded = builder.load(layout, place);
-            builder.call_value(function, layout, &[loaded]);
-            builder.call_value(function, layout, &[loaded]);
+            builder.call_value(function, function, layout, &[loaded]);
+            builder.call_value(function, function, layout, &[loaded]);
         }),
         ("a parameter", 1, |builder, callee, layout, _| {
             let parameter = builder.parameter(1);
@@ -3599,6 +3614,123 @@ fn r350_yield_is_an_opaque_call_llvm_neither_removes_nor_duplicates() {
         let counted = function_body(&text, "unit.counted");
         assert_eq!(yield_calls(&counted), 1, "{mode}: the loop's yield is never duplicated by unrolling: {text}");
     }
+}
+
+// --------------------------------------------------------------------------- calls through function values, R-053
+
+/// `unit.value(place: *fn, argument: u32) -> u32` calls the function value at `place`, its code and its environment,
+/// and `unit.pointer` with the same parameters calls the C function whose address lies there.
+fn calls_through_memory_module() -> Module {
+    let mut symbols = Symbols::default();
+    let [value_symbol, pointer_symbol] =
+        ["unit.value", "unit.pointer"].map(|name| symbols.add(SymbolKind::Function, name.as_bytes()));
+    let (pointer, u32_type) = (Type::class(Class::Pointer), Type::class(Class::U32));
+
+    let mut builder = FunctionBuilder::new(value_symbol, &[pointer, u32_type], u32_type);
+    let (place, argument) = (builder.parameter(0), builder.parameter(1));
+    let function_layout = builder.layout_add(16, 8, &[(0, pointer), (8, pointer)]);
+    let code_place = builder.field(function_layout, place, 0);
+    let code = builder.load(pointer, code_place);
+    let environment_place = builder.field(function_layout, place, 1);
+    let environment = builder.load(pointer, environment_place);
+    let result = builder.call_value(code, environment, u32_type, &[argument]);
+    builder.return_value(Some(result));
+    let through_value = builder.finish();
+
+    let mut builder = FunctionBuilder::new(pointer_symbol, &[pointer, u32_type], u32_type);
+    let (place, argument) = (builder.parameter(0), builder.parameter(1));
+    let code = builder.load(pointer, place);
+    let result = builder.call_c(code, u32_type, &[argument]);
+    builder.return_value(Some(result));
+    let through_pointer = builder.finish();
+
+    Module { name: "unit".to_owned(), symbols, functions: vec![through_value, through_pointer], entry: None }
+}
+
+/// The environment's place and its load are the only instructions a call through a function value adds to C's.
+#[test]
+fn a_call_through_a_function_value_adds_only_its_environment_to_a_c_call() {
+    let module = Arc::new(calls_through_memory_module());
+    assert_eq!(module_verify(&module), Ok(()), "the calls verify");
+    let targets = [
+        ("x86_64-pc-linux-gnu", "ptr nest ", 2),
+        ("aarch64-unknown-linux-gnu", "ptr nest ", 2),
+        ("riscv64-unknown-linux-gnu", "ptr nest ", 2),
+        ("wasm64-unknown-unknown", "@__nya_environment", 3),
+    ];
+    for (triple, environment_passed, instructions_added) in targets {
+        let mut options = CodegenOptions { verify: true, text: true, ..CodegenOptions::release() };
+        options.target.triple = triple.to_owned();
+        let object = module_generate(&module, &options).unwrap_or_else(|error| panic!("{triple}: {error}"));
+        let text = object.text.expect("text was asked");
+        let instructions = |name: &str| {
+            let body = function_body(&text, name);
+            body.iter().filter(|line| line.starts_with("  ")).map(|line| (*line).to_owned()).collect::<Vec<_>>()
+        };
+
+        let (through_value, through_pointer) = (instructions("unit.value"), instructions("unit.pointer"));
+        assert_eq!(through_value.len(), through_pointer.len() + instructions_added, "{triple}: {text}");
+        let passes_environment = through_value.iter().any(|line| line.contains(environment_passed));
+        assert!(passes_environment, "{triple}: the environment is passed beside the arguments: {text}");
+    }
+}
+
+/// `unit.closure(environment, argument: u32) -> u32`, a closure's code that calls the function value its environment
+/// holds before it reads anything else there.
+fn closure_module() -> Module {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.closure");
+    let (pointer, u32_type) = (Type::class(Class::Pointer), Type::class(Class::U32));
+    let mut builder = FunctionBuilder::new(symbol, &[pointer, u32_type], u32_type);
+    builder.environment_take();
+    let (environment, argument) = (builder.parameter(0), builder.parameter(1));
+    let code = builder.load(pointer, environment);
+    let called = builder.call_value(code, code, u32_type, &[argument]);
+    let captured = builder.load(u32_type, environment);
+    let sum = builder.binary(Opcode::AddWrap, u32_type, called, captured);
+    builder.return_value(Some(sum));
+    Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
+}
+
+/// On wasm64 the call inside writes the word again, so the closure's code reads it before everything else.
+#[test]
+fn a_closures_code_reads_its_environment_first() {
+    let module = Arc::new(closure_module());
+    assert_eq!(module_verify(&module), Ok(()), "the closure verifies");
+    for triple in ["x86_64-pc-linux-gnu", "aarch64-unknown-linux-gnu", "riscv64-unknown-linux-gnu"] {
+        let mut options = options_with_text();
+        options.target.triple = triple.to_owned();
+        let object = module_generate(&module, &options).unwrap_or_else(|error| panic!("{triple}: {error}"));
+        let text = object.text.expect("text was asked");
+        let definition = text.lines().find(|line| line.starts_with("define") && line.contains("@unit.closure("));
+        let definition = definition.unwrap_or_else(|| panic!("{triple}: the closure is defined: {text}"));
+        assert!(definition.contains("ptr nest "), "{triple}: {definition}");
+    }
+
+    let mut options = options_with_text();
+    options.target.triple = "wasm64-unknown-unknown".to_owned();
+    let object = module_generate(&module, &options).unwrap_or_else(|error| panic!("wasm64: {error}"));
+    let text = object.text.expect("text was asked");
+    let body = function_body(&text, "unit.closure");
+    let first = body.iter().find(|line| line.starts_with("  ")).expect("the closure has instructions");
+    assert!(first.contains(" load ptr, ptr @__nya_environment"), "{text}");
+    let reads = body.iter().filter(|line| line.contains(" load ") && line.contains("@__nya_environment")).count();
+    assert_eq!(reads, 1, "the word is read once: {text}");
+}
+
+/// A `call` passes no environment, so it calls no closure's code.
+#[test]
+fn a_closures_code_is_called_with_its_environment_alone() {
+    let mut module = closure_module();
+    let symbol = module.symbols.add(SymbolKind::Function, b"unit.caller");
+    let (pointer, u32_type) = (Type::class(Class::Pointer), Type::class(Class::U32));
+    let mut builder = FunctionBuilder::new(symbol, &[pointer, u32_type], u32_type);
+    let (environment, argument) = (builder.parameter(0), builder.parameter(1));
+    let called = builder.call(module.functions[0].symbol, u32_type, &[environment, argument]);
+    builder.return_value(Some(called));
+    module.functions.push(builder.finish());
+    let refused = module_verify(&module).expect_err("a direct call of a closure's code");
+    assert!(refused.rule.contains("environment"), "{refused}");
 }
 
 // ------------------------------------------------------------------------------------------- tail calls, R-390

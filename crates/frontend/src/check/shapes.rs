@@ -282,6 +282,10 @@ impl<'database> Membership<'database> {
         {
             return false;
         }
+        // One that takes a function marked `$` meets the shape in compile time code alone, R-373.
+        if signature.takes_known_functions() {
+            harness::not_supported("P5");
+        }
         let mut bound: Vec<Option<Type>> = vec![None; signature.parameters.len()];
         for (&parameter, &given) in function.parameters.iter().zip(&wanted.parameters) {
             let Some(taken) = self.parameter_bind(parameter, given, &bound) else { return false };

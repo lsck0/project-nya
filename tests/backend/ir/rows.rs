@@ -680,7 +680,7 @@ fn cases_function(symbols: &mut Symbols) -> IrFunction {
     builder.branch(traps, (forked.block(), &[]), (direct.block(), &[]));
 
     builder.label_begin(direct, &[]);
-    builder.call_value(row, Type::VOID, &[operands, result]);
+    builder.call_value(row, row, Type::VOID, &[operands, result]);
     builder.jump(print.block(), &[]);
 
     builder.label_begin(forked, &[]);
@@ -692,7 +692,7 @@ fn cases_function(symbols: &mut Symbols) -> IrFunction {
 
     builder.label_begin(child, &[]);
     let leave = builder.address(leave);
-    builder.call_value(row, Type::VOID, &[operands, result]);
+    builder.call_value(row, row, Type::VOID, &[operands, result]);
     builder.call_c(leave, Type::VOID, &[none]);
     builder.jump(print.block(), &[]);
 

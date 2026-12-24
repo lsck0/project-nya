@@ -207,12 +207,16 @@ const looped := fn(n: u32) -> u32 {
 ";
 
 fn database() -> Database {
+    database_of(SOURCE)
+}
+
+fn database_of(source: &str) -> Database {
     let files = ["core.nl", "meta.nl"].map(|name| {
         let text = RealFileSystem::new().read(&Path::new("std").join(name)).expect("the file of `std` reads");
         (name, text)
     });
     let files: Vec<(&str, &[u8])> = files.iter().map(|(name, text)| (*name, text.as_slice())).collect();
-    let database = database_with(SOURCE, &files);
+    let database = database_with(source, &files);
     let main = database.files()[0];
     assert_eq!(*database.file_diagnostics(main), [], "the program parses");
     assert_eq!(database.file_check_diagnostics(main), [], "the program checks");
@@ -342,4 +346,119 @@ fn a_deferred_block_runs_at_every_exit_it_asks_for() {
     let evaluation = run(&database, "traced", u32::to_le_bytes(3));
     let failure = evaluation.outcome.as_ref().expect_err("eleven digits do not fit");
     assert_eq!(failure.cause, Cause::Trap(TrapKind::Overflow));
+}
+
+const CLOSURES: &str = "scope main;
+
+const Entry := struct { weight: u32; step: fn(u32) -> u32; };
+
+const twice := fn(n: u32) -> u32 { return n * 2; };
+
+const applied := fn(step: fn(u32) -> u32, n: u32) -> u32 { return step(n); };
+
+const each := fn(visit: fn(u32)) {
+    visit(3);
+    visit(4);
+};
+
+const each_known := fn($visit: fn(u32)) {
+    visit(3);
+    visit(4);
+};
+
+const named := fn(n: u32) -> u32 {
+    let entry := Entry.{ weight = 5, step = twice };
+    let step := fn(value: u32) -> u32 { return value + 1; };
+    return entry.step(n) * 100 + applied(step, entry.weight);
+};
+
+const read := fn(n: u32) -> u32 {
+    let scale := n + 1;
+    return applied(fn[n, scale](value: u32) -> u32 { return value * scale - n; }, 10);
+};
+
+const written := fn(n: u32) -> u32 {
+    let mut total: u32 = 0;
+    each(fn[n, mut total](value: u32) { total = total * 10 + value * n; });
+    each_known(fn[n, mut total](value: u32) { total = total * 10 + value + n; });
+    return total;
+};
+
+const nested := fn(n: u32) -> u32 {
+    let mut total: u32 = n;
+    each(fn[mut total](outer: u32) {
+        each(fn[outer, mut total](inner: u32) { total += outer * inner; });
+    });
+    return total;
+};
+
+const passed_on := fn(n: u32) -> u32 {
+    let step := twice;
+    return applied(fn[step, n](value: u32) -> u32 { return step(value) + n; }, 7);
+};
+
+const addressed := fn(n: u32) -> u32 {
+    return applied(fn[n](value: u32) -> u32 {
+        let place := &value;
+        return *place * 10 + n;
+    }, 4);
+};
+
+const in_loop := fn(n: u32) -> u32 {
+    let mut total: u32 = 0;
+    for round in 0..n {
+        total = total * 10 + applied(fn[round](value: u32) -> u32 { return value + round; }, 1);
+    }
+    return total;
+};
+
+const deferred := fn(n: u32) -> u32 {
+    let mut total: u32 = n;
+    let rounds: u32 = 2;
+    for round in 0..rounds {
+        defer each(fn[round, mut total](value: u32) { total += value + round; });
+        if round == 0 { continue; }
+        total *= 10;
+    }
+    return total;
+};
+
+const repeated := fn(visit: fn(u32), count: u32) -> u32 {
+    for index in 0..count { visit(1); }
+    return count;
+};
+
+const called_again := fn(n: u32) -> u32 {
+    let mut total: u32 = 0;
+    let rounds: u32 = 2;
+    for round in 0..rounds {
+        repeated(fn[mut total](value: u32) { total += value; }, n);
+    }
+    return total;
+};
+";
+
+/// A function value is the address of its code and of its environment, R-053: a function without captures ignores the
+/// environment, and one with captures reads and writes the locals of the call that made it.
+#[test]
+fn a_function_value_calls_its_code_with_its_environment() {
+    let database = database_of(CLOSURES);
+    for (name, n, expected) in [
+        ("named", 4, 806),
+        ("read", 2, 28),
+        ("written", 2, 6_856),
+        ("nested", 1, 50),
+        ("passed_on", 5, 19),
+        ("addressed", 3, 43),
+        // Each round makes its own environment, which lives as long as the statement that calls.
+        ("in_loop", 3, 123),
+        // 3 and 4 at the `continue`, then ten times 8 with 4 and 5.
+        ("deferred", 1, 89),
+        // The second call of `repeated` begins in the state the first one, long enough to be remembered, ended in, by
+        // which a result is remembered: 300 if it were, as the second one would write nothing.
+        ("called_again", 300, 600),
+    ] {
+        let evaluation = run(&database, name, u32::to_le_bytes(n));
+        assert_eq!(number(&evaluation), expected, "{name}({n})");
+    }
 }

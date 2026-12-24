@@ -482,7 +482,9 @@ const STACK_EMPTY := Stack(u32, 8).{};
       the constant or the call that holds it, so both stay stable across builds too. A constant of a function's body has
       that function's symbol as its scope path, `main.outer(u32) -> u32.inner() -> u32`; of several with one
       name in one body, overloads and those of different blocks alike, each after the first has `#` and its place among
-      them after its name, `inner#1` the second, in the order of their blocks and in each the order written.
+      them after its name, `inner#1` the second, in the order of their blocks and in each the order written. A literal
+      that is a value at run time, R-263, has the name `fn` in the function around it, numbered alike,
+      `main.outer(u32) -> u32.fn#1(u32) -> u32`.
 
 ## Declarations and blocks
 
@@ -2010,7 +2012,8 @@ requires stack.count < capacity
 ### Function literals and closures
 
 A literal names what it captures, so a reader sees every local it touches. A run time function value is a closure bound
-to one call, a registry entry or a `c_fn`, so the call graph stays exact. A literal in a typed place drops its types.
+to one call, a named function, a literal without captures or a `c_fn`, so the call graph stays exact. A literal in a
+typed place drops its types.
 
 ```nya
 const Slice.sort_by_health := fn(entities: Slice(*mut Entity)) {
@@ -2034,14 +2037,16 @@ const Slice.wounded_health := fn(entities: Slice(*Entity), threshold: u32) -> u3
       never becomes a closure object. A `$` parameter instantiates its callee once per literal, shared by every call
       passing the same literal on, so a literal passed through two calls in each of 8 layers makes 13 instances, never
       2^8 copies, and inlining is the backend's choice. A literal with captures passed at run time to a parameter
-      without `$` is a closure, a fat pointer to its code and its environment, and the environment lives no longer than
-      the call or the `thread.group` it was passed into. A literal with captures stands only directly as a call
+      without `$` is a closure, and its environment, the captures, lives no longer than the call or the `thread.group`
+      it was passed into. Every value of an `fn(...)` type is two words, the address of its code and that of its
+      environment, null where the code reads none, so a closure and a named function are called alike; a direct call
+      passes no environment, and a `c_fn` is one address, R-201. A literal with captures stands only directly as a call
       argument, a rule of syntax; a callee that keeps the closure past that call is a bug that simulation and fuzzing
       find, as for any pointer kept too long, R-188. Every other function value at run time is a registry callback,
-      whose call reaches every function named as a value of its type, R-263, or a `c_fn`, R-201. So every call is
-      direct, a closure call whose targets are the literals passed at that parameter, a registry call whose possible
-      targets are the functions registered under its signature, or a call from C into a `@c_export` root, and the call
-      graph is exact.
+      whose call reaches every function named, and every literal without captures written, as a value of its type,
+      R-263, or a `c_fn`, R-201. So every call is direct, a closure call whose targets are the literals passed at that
+      parameter, a registry call whose possible targets are the functions and literals that are values of its type, or
+      a call from C into a `@c_export` root, and the call graph is exact.
 - [ ] **R-219** A function literal passed where the parameter states its signature may leave out its parameter and
       return types, and a body of one expression drops its braces: `fn(hit) hit.id`. Such a braceless literal stands
       only as a call argument, as the right side of `=` or `:=`, or after `return`, and anywhere else it is
@@ -6364,8 +6369,9 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       the two names never differ by one letter. `context.environment` is a read-only pointer, `*Environment`: a store
       through it is R-047's store through a reading pointer, at the assignment's target place, and `with
       context.environment = &other` replaces the pointer for a block, which only `testing.main` and the test runner use.
-- [ ] **R-263** A function value of a type other than `c_fn` comes at run time only from naming a function, so
-      a call through a value of type `F` reaches every function the program names as an `F` value, `$` arguments
+- [ ] **R-263** A function value of a type other than `c_fn` comes at run time only from naming a function or from a
+      literal without captures, `let step := fn(n: u32) -> u32 { return n; };`, so a call through a value of type `F`
+      reaches every function the program names, and every such literal it writes, as an `F` value, `$` arguments
       excluded, R-053. A library, `std/registry`, not the language, builds on that: `registry.Entry(F)` is
       `struct { name: String; function: F; }`, `entries.find(name)` over a slice of them returns `?*Entry(F)`, and
       `entry.function(arguments)` takes every argument, R-063. An overloaded name placed in an entry resolves from `F`,

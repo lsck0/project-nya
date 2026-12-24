@@ -25,8 +25,10 @@ fn a_list_for_a_slice_is_a_constant() {
         ("let s: Slice(*mut u32) = .{ 1, 2 };", 20, "which nothing writes", "let mut values: u32[2]"),
         ("let s: Slice(*u32) = .{ 1, true };", 20, "expected `u32`, found", ""),
         ("let s: Slice(*Slice(*u32)) = .{ .{ x } };", 20, "holds a value of run time", "`slice.of_one(&x)`"),
+        ("let s: Slice(*u32) = .{ run(fn[x]() -> u32 { return x; }), 2 };", 20, "holds a value of run time", ""),
     ] {
-        let (code, diagnostics) = rest_run(&format!("const f := fn(x: u32, y: u32) {{\n    {body}\n}};"));
+        let run = "const run := fn(step: fn() -> u32) -> u32 {\n    return step();\n};";
+        let (code, diagnostics) = rest_run(&format!("const f := fn(x: u32, y: u32) {{\n    {body}\n}};\n{run}"));
         assert_eq!((code, diagnostics.len()), (1, 1), "{body}: {diagnostics:?}");
         assert_eq!(codes_and_lines(&diagnostics)[0].1, line, "{body}");
         let text = diagnostics[0].to_string();

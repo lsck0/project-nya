@@ -103,7 +103,8 @@ Beyond hello it checks and lowers `let mut` with a type or a typed value, nested
 passed as `*T`, and an aggregate read from a local or a field, bound, passed and returned. What an item brings reports
 `not supported yet: P1a` in its own file, each node and row a method there: functions and calls in `calls.rs` and
 `signatures.rs`; control flow in `control.rs`; integers, conversions and traps in `integers.rs` and `scalars.rs`;
-constants, scopes and names in `names.rs`. Function values report P3, where R-263 lives.
+constants, scopes and names in `names.rs`. Function values check, lower and evaluate
+since 2026-12-24, R-263.
 
 P1a's structs and places landed on 2026-12-23: literals of structs and unions with a type of their own or their place's,
 R-102, R-118; fields read and written through any place, R-028, R-113; `&`, `&mut`, `*pointer`, `**T` and the pointer
@@ -239,33 +240,34 @@ waits for that.
   their own would end that.
 - Constants of struct, array, vector and slice type, R-070: `constant_value` evaluates the body of such a constant,
   reports one without a value once, `N0048`, and one that needs itself through values, `N0041`, once a cycle. Open: a
-  count that calls a function, a constant of its own without a name as a list for a slice is; a function value as a
-  constant's bytes, R-263, whose relocation `ConstantData` and the backend carry already, so that `function_name_check`
-  of the function values and a native test are what is missing; `char`, R-108, whose struct with `@niche(0x110000)`
-  std/core does not declare and whose literal has no value yet; `..value` in a struct literal, whose text stands in
-  R-280, and a count over compile time parameters, `u8[M + N]`; independent constants evaluated in parallel, R-015; one
-  NaN for a compile time argument as for a constant, once a parameter takes one. The generated programs of
-  `crates/fuzz` hold no constants yet, so constants have unit tests alone; the interning walk's memory, a few entries
-  for each element of an array of structs with floats, is outside the byte budget of R-080. A `b8` constant named by a
-  `b1` one, or the reverse, waits for P2's conversion between the two, R-115. Equal data is a second copy where a
-  pointer reaches it: `const FAR: Point = ..; const NEAR: *Point = &FAR;`, two `u32`, gives `&FAR` and `NEAR` different
-  addresses, and so does `const TABLE: u8[4096] = .{}; const TABLE_AT: *u8[4096] = &TABLE;`. A constant's own block has
-  its type's alignment, one a pointer reaches the largest power of two that divides its size, up to a page, since
-  `interpret::Object` does not say it: `value_intern` would set it from the types it walks, and the arena's
-  `value_write` and `value_read` keep it.
+  count that calls a function, a constant of its own without a name as a list for a slice is; a constant that holds a
+  function value passed to a `$step: fn(...)` parameter, which takes it as a value of the run; a `$step` parameter named
+  in a list for a slice, P5's; `char`, R-108, whose struct with `@niche(0x110000)` std/core does not declare and whose
+  literal has no value yet; `..value` in a struct literal, whose text stands in R-280, and a count over compile time
+  parameters, `u8[M + N]`; independent constants evaluated in parallel, R-015; one NaN for a compile time argument as
+  for a constant, once a parameter takes one. The generated programs of `crates/fuzz` hold no constants yet, so
+  constants have unit tests alone; the interning walk's memory, a few entries for each element of an array of structs
+  with floats, is outside the byte budget of R-080. A `b8` constant named by a `b1` one, or the reverse, waits for P2's
+  conversion between the two, R-115. Equal data is a second copy where a pointer reaches it: `const FAR: Point = ..;
+  const NEAR: *Point = &FAR;`, two `u32`, gives `&FAR` and `NEAR` different addresses, and so does `const TABLE:
+  u8[4096] = .{}; const TABLE_AT: *u8[4096] = &TABLE;`. A constant's own block has its type's alignment, one a pointer
+  reaches the largest power of two that divides its size, up to a page, since `interpret::Object` does not say it:
+  `value_intern` would set it from the types it walks, and the arena's `value_write` and `value_read` keep it.
 - On `wasm64` a module that holds the address of another module's function, in a constant's data or elsewhere, and calls
   it nowhere is refused, since WebAssembly types a function and nothing in that module says its type: `symbol_address`
-  in `crates/backend/src/codegen_llvm.rs`. It matters once a function value stands in a constant, R-263.
+  in `crates/backend/src/codegen_llvm.rs`. A function value of another file, R-263, is such an address, in a constant or
+  in a body.
 - A cycle through a type or a body, R-198, is reported by the shortest way of names back: where two functions on one
   cycle also call each other, its steps may name those calls and not the constant between them. An edge for what the
   check of a body asked, in place of every name that its text holds, would tell the two apart.
 - The language server shows an error whose place is in another file, as a cycle's or a failed constant's may be, at that
   file's lines under the address of the open document: `Report::diagnostic` in `crates/lsp/src/language_server.rs` takes
   the range of the primary label alone. It wants a place in the open document, the rest as related information.
-- A file with a generic function reads the failed constants of the whole program, since any file may reach one of its
-  instances, so an edit anywhere verifies its constants again and R-016 is not reached for it: `constant_diagnostics` in
-  `crates/frontend/src/database.rs`. The instances of the file's own functions alone would do. A file's own constant
-  visits every body it reaches, also where the constants of other files visit the same ones in the same check.
+- A file with a generic function, or with a literal that captures, which is one for each type it captures, reads the
+  failed constants of the whole program, since any file may reach one of its instances, so an edit anywhere verifies its
+  constants again and R-016 is not reached for it: `constant_diagnostics` in `crates/frontend/src/database.rs`. The
+  instances of the file's own functions alone would do. A file's own constant visits every body it reaches, also where
+  the constants of other files visit the same ones in the same check.
 - The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
   the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
   can read `std/` as documents once a session need not load `std/` anew.
@@ -422,12 +424,14 @@ waits for that.
 - `[stage.constants]` spent, on 2026-12-23, 13.2 million of its 52 million instructions for 320 constants in
   `instance_symbol`, which writes the symbol of a function and of each callee into every `FunctionInput`, one time for
   the lowering and one for the bytecode, which reads none.
-- R-197, a side that never runs, `check/dead_arms.rs`: such an arm is checked, and it is in no generated code and makes
-  no instance. The condition's value is found over scalar constants, their fields, comparisons, `and`, `or` and a nested
-  `switch`; any other condition keeps both sides. Open, with their P5 gate tests: a declared constant that only such an
-  arm names is still evaluated and its error reported; `requires` over values, macros and `build.target` and
-  `build.mode`, whose constants no phase before P5 gives; an `asm` block for another architecture; the arm of an
-  `unroll for` copy, R-075; and a shader, whose code keeps both sides.
+- R-197, a side that never runs, `check/dead_arms.rs`: such an arm is checked, and it is in no generated code. The
+  condition's value is found over scalar constants, their fields, comparisons, `and`, `or` and a nested `switch`; any
+  other condition keeps both sides. Open, with their P5 gate tests: a function declared in such an arm, a literal
+  included, is still checked and the generic instances its body calls are still made, so an error in one of them is
+  reported, though none is lowered, since `program_instances_build` starts from every declaration; a declared constant
+  that only such an arm names is still evaluated and its error reported; `requires` over values, macros and
+  `build.target` and `build.mode`, whose constants no phase before P5 gives; an `asm` block for another architecture;
+  the arm of an `unroll for` copy, R-075; and a shader, whose code keeps both sides.
 - R-105, `file.embed`, `check/embed.rs` and `loader.rs`: a path that is a string literal, called by the name `embed`.
   Open, each P5: a path from another constant expression and `embed` bound to another name, which report P5 since the
   loader does not see them; the warning when a file changed during the build, R-017; a save of an embedded file reaching
@@ -442,6 +446,21 @@ waits for that.
   for a tag before a declaration, `#context.Field.{ ... }`, among other things, so each is read whole and its errors are
   the program's. Until those files check, a program that imports `std/file` is refused, and the tests of `embed` have a
   `std/file` of their own.
+- P4's FastISel counters count apart, beside a `musttail`'s fallbacks, those of a call through a function value on
+  `aarch64`, whose environment is a `nest` argument, R-053, R-294.
+- A literal without captures or a named function given where a `c_fn` is wanted, R-201, is not built: neither the
+  checker nor the lowering makes a `c_fn` value.
+- A constant or a function literal in a body that names a compile time parameter of the function around it, R-210, is
+  reported as not supported yet, P5: it needs an instance of the body's declarations for each instance of that function.
+- Instances that nest past 64, R-311, end in "not supported yet", P5, in `program_instances_build` and `type_layout`:
+  the error is to name the depth, the argument that grows and what `limit depth` sets, as
+  `check::r311_instantiation_nests_at_most_64_unless_limit_depth_raises_it` reads it.
+- A generic function passed to a `$` parameter, R-373, whose `requires` the types there do not meet is reported as a
+  type mismatch, `N0009`: `named_candidate_bind` gives no reason, so the call cannot name the entry that is missed,
+  R-052.
+- R-066's code action, which moves a capture block without control flow out into a function, waits for the language
+  server's features on `wip/lsp-answers`; its gate test is
+  `check::r066_the_language_server_moves_a_capture_block_without_control_flow_out_into_a_function`.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - The copies of small functions that a link does not take, R-069, stay in a `debug` executable. Measured on hello and on
   the 19 programs of `benches/runtime_release` that build: in `debug` 48 of hello's 416 bytes of text, at most 18 bytes
@@ -1003,36 +1022,36 @@ named here and on one named here that checks clean:
 `accounts/internal/proof.nl`, `accounts/internal/sessions.nl`, `accounts/keys.nl`, `accounts/model.nl`,
 `accounts/one_time.nl`, `accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`, `accounts/second_factor.nl`,
 `accounts/throttle.nl`, `accounts/token.nl`, `allocation.nl`, `arena.nl`, `atomic.nl`, `bench.nl`, `bits.nl`,
-`build.nl`, `c.nl`, `check.nl`, `cli.nl`, `clock.nl`, `color.nl`, `console/builtin.nl`, `console/call.nl`,
-`console/command.nl`, `console/follow.nl`, `console/line.nl`, `console/name.nl`, `console/prompt.nl`,
-`console/shell.nl`, `console/variable.nl`, `container.nl`, `context.nl`, `control/index.nl`, `convert.nl`, `cpu.nl`,
-`crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/counter.nl`, `crypto/ecdsa.nl`, `crypto/encoding.nl`,
+`build.nl`, `check.nl`, `cli.nl`, `clock.nl`, `color.nl`, `console/builtin.nl`, `console/call.nl`, `console/command.nl`,
+`console/complete.nl`, `console/follow.nl`, `console/line.nl`, `console/prompt.nl`, `console/shell.nl`,
+`console/variable.nl`, `container.nl`, `context.nl`, `control/index.nl`, `convert.nl`, `cpu.nl`, `crash.nl`,
+`crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/counter.nl`, `crypto/ecdsa.nl`, `crypto/encoding.nl`,
 `crypto/exchange.nl`, `crypto/hash.nl`, `crypto/library.nl`, `crypto/minisign.nl`, `crypto/password.nl`,
 `crypto/rsa.nl`, `crypto/seal.nl`, `crypto/secret.nl`, `crypto/signature.nl`, `crypto/totp.nl`, `db/backup.nl`,
 `db/blob.nl`, `db/connection.nl`, `db/database.nl`, `db/failure.nl`, `db/migrate.nl`, `db/notice.nl`, `db/record.nl`,
 `db/storage.nl`, `db/writer.nl`, `entropy.nl`, `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`,
-`geometry/index.nl`, `geometry/spatial/hash_grid.nl`, `geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`,
-`handle.nl`, `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`, `http/auth/answers.nl`, `http/auth/attestation.nl`,
-`http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/mail_routes.nl`, `http/auth/provider_routes.nl`,
-`http/auth/routes.nl`, `http/auth/session_sockets.nl`, `http/auth/signed_in.nl`, `http/client.nl`, `http/cookie.nl`,
-`http/cross_origin.nl`, `http/exchange.nl`, `http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`,
-`http/message.nl`, `http/multipart.nl`, `http/network.nl`, `http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`,
-`http/request.nl`, `http/response.nl`, `http/route.nl`, `http/router.nl`, `http/schema.nl`, `http/server.nl`,
-`http/share.nl`, `http/sockets.nl`, `http/static.nl`, `http/table.nl`, `http/transport.nl`, `http/webhook.nl`,
-`http/websocket.nl`, `http/wire.nl`, `iter.nl`, `job/current.nl`, `job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`,
-`log.nl`, `map.nl`, `math/elementary.nl`, `math/index.nl`, `math/noise.nl`, `math/numerics.nl`, `math/shader.nl`,
-`math/transform.nl`, `mcp/index.nl`, `net/conditions.nl`, `net/handshake.nl`, `net/identity.nl`, `net/index.nl`,
-`net/loopback.nl`, `net/session.nl`, `net/transport.nl`, `orm/checker.nl`, `orm/index.nl`, `orm/migration.nl`,
-`orm/model.nl`, `orm/parser.nl`, `orm/schema.nl`, `os/linux/crash.nl`, `os/linux/file.nl`, `os/linux/gpu.nl`,
-`os/linux/host.nl`, `os/linux/keyring.nl`, `os/linux/local_socket.nl`, `os/linux/page.nl`, `os/linux/process.nl`,
-`os/linux/signal.nl`, `os/linux/start.nl`, `os/linux/terminal.nl`, `os/linux/thread.nl`, `os/linux/time.nl`,
-`os/page.nl`, `os/raw.nl`, `os/socket.nl`, `os/socket_linux.nl`, `os/socket_ring.nl`, `os/socket_windows.nl`,
-`os/windows/code.nl`, `os/windows/crash.nl`, `os/windows/file.nl`, `os/windows/host.nl`, `os/windows/keyring.nl`,
-`os/windows/page.nl`, `os/windows/pipe.nl`, `os/windows/process.nl`, `os/windows/random.nl`, `os/windows/security.nl`,
-`os/windows/signal.nl`, `os/windows/start.nl`, `os/windows/terminal.nl`, `os/windows/thread.nl`, `os/windows/time.nl`,
-`path.nl`, `permission/index.nl`, `permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`,
-`platform/signal.nl`, `process.nl`, `profile.nl`, `qr.nl`, `random/index.nl`, `random/nyangine.nl`, `rect.nl`,
-`serde/exact.nl`, `serde/input.nl`, `serde/json.nl`, `serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`,
+`geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`, `handle.nl`, `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`,
+`http/auth/answers.nl`, `http/auth/attestation.nl`, `http/auth/files.nl`, `http/auth/mail.nl`,
+`http/auth/mail_routes.nl`, `http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`,
+`http/auth/signed_in.nl`, `http/client.nl`, `http/cookie.nl`, `http/cross_origin.nl`, `http/exchange.nl`,
+`http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`, `http/message.nl`, `http/multipart.nl`, `http/network.nl`,
+`http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`, `http/request.nl`, `http/response.nl`, `http/route.nl`,
+`http/router.nl`, `http/schema.nl`, `http/server.nl`, `http/share.nl`, `http/sockets.nl`, `http/static.nl`,
+`http/table.nl`, `http/transport.nl`, `http/webhook.nl`, `http/websocket.nl`, `http/wire.nl`, `iter.nl`,
+`job/current.nl`, `job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`, `log.nl`, `map.nl`, `math/elementary.nl`,
+`math/index.nl`, `math/noise.nl`, `math/numerics.nl`, `math/shader.nl`, `math/transform.nl`, `net/conditions.nl`,
+`net/handshake.nl`, `net/identity.nl`, `net/index.nl`, `net/loopback.nl`, `net/session.nl`, `net/transport.nl`,
+`orm/checker.nl`, `orm/index.nl`, `orm/migration.nl`, `orm/model.nl`, `orm/parser.nl`, `orm/schema.nl`,
+`os/linux/crash.nl`, `os/linux/file.nl`, `os/linux/gpu.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`,
+`os/linux/local_socket.nl`, `os/linux/page.nl`, `os/linux/process.nl`, `os/linux/signal.nl`, `os/linux/start.nl`,
+`os/linux/terminal.nl`, `os/linux/thread.nl`, `os/linux/time.nl`, `os/page.nl`, `os/raw.nl`, `os/socket.nl`,
+`os/socket_linux.nl`, `os/socket_ring.nl`, `os/socket_windows.nl`, `os/windows/code.nl`, `os/windows/crash.nl`,
+`os/windows/file.nl`, `os/windows/host.nl`, `os/windows/keyring.nl`, `os/windows/page.nl`, `os/windows/pipe.nl`,
+`os/windows/process.nl`, `os/windows/random.nl`, `os/windows/security.nl`, `os/windows/signal.nl`,
+`os/windows/start.nl`, `os/windows/terminal.nl`, `os/windows/thread.nl`, `os/windows/time.nl`, `path.nl`,
+`permission/index.nl`, `permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`, `platform/signal.nl`,
+`process.nl`, `profile.nl`, `qr.nl`, `random/index.nl`, `random/nyangine.nl`, `rect.nl`, `serde/exact.nl`,
+`serde/input.nl`, `serde/json.nl`, `serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`,
 `serde/nc_value.nl`, `serde/ns_schema.nl`, `serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`, `serde/walk.nl`,
 `set.nl`, `sim/clock.nl`, `sim/digest.nl`, `sim/disk.nl`, `sim/fault.nl`, `sim/host.nl`, `sim/model.nl`,
 `sim/platform.nl`, `sim/process.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`, `sim/wire.nl`,
@@ -1044,7 +1063,7 @@ named here and on one named here that checks clean:
 `workflow/queue.nl`, `workflow/run.nl`, `workflow/schedule.nl`, `workflow/worker.nl`.
 
 Three of them are right and wait for what the compiler or `std` lacks: `@opaque`, R-133, in `crypto/ecdsa.nl`,
-`u32.maximum` in `geometry/spatial/search.nl` and `meta.values` in `sim/fault.nl`.
+`u32.maximum` in `geometry/spatial/search.nl`, and `meta.values` in `sim/fault.nl`.
 
 Four files break a rule and are to be changed: `math/elementary.nl:285`, R-210, `crypto/minisign.nl:190`, R-106, and
 `sim/host.nl:57` and `job/current.nl:14`, R-238.
@@ -1054,13 +1073,7 @@ build the form or refuse it as "not supported yet". Each false answer is older t
 of each form:
 
 - `accounts/model.nl:32`, the parameter of a distinct type, `distinct(M: type)`: "takes 0 arguments, given 1".
-- `geometry/height.nl:16`, a compile time parameter called in the body, `$height: fn(...)`: "no function named".
-- `convert.nl:321`, a path from a compile time parameter in a constant of the body, `I.bits`: "no declaration named".
-- `os/raw.nl:112`, a compile time parameter in the type of a body's `@c_import`, `$P`: "no type named".
 - `http/auth/mail_routes.nl:36`, an argument of the scope read in its declarations: "no value named".
-- `console/name.nl:36`, a constant of type `type` whose value is a function type: "a function value takes a body".
-- `orm/checker.nl:272`, an attached function called through an instance, `list.DynamicArray(u64).create`: "is no
-  function".
 - `clock.nl:21`, the mark `@synchronizes`, as `@opaque` and `@not` elsewhere: "no mark is named".
 - `process.nl:205`, `context` without an import, R-200: "no scope or value named".
 - `crypto/signature.nl:65`, an `@implicit` conversion function, `Slice(*u8)` into `Sensitive`, R-279: "expected
@@ -1092,6 +1105,10 @@ Open, whether the file, `std` or the compiler is to change:
   `.r32_float` one that is only stored takes `COMPUTE_STORAGE_WRITE`, one that is also loaded the other usage, and
   `gpu.shader_info` does not say which it is. Options: (a) `is_loaded: b8` in a binding; (b) the program knows, as it
   wrote the shader. Recommended: (a), one field.
+- 2026-12-23, the tag of `?fn(...)`, R-254. A function value is two words, R-053, and the address of its code is never
+  null, so that word could carry `.none` as the null address does in `?c_fn(...)`. Options: (a) `?fn(...)` keeps its
+  tag, 24 bytes, as R-254 says of every optional but `?*T` and `?c_fn(...)`; (b) R-254 names `?fn(...)` too, 16 bytes.
+  Until this is answered it is (a), and nothing is built for (b).
 - 2026-12-23, the edit that splits an unspaced run, R-257. Its text makes the help machine-applicable for every run that
   names no operator, `x=-1`; the fold gives a certain edit only where the split is what the writer most likely meant,
   and a suggested one for `a&&b`, `a**b`, the statement `x<-1;` and an assignment where none may stand, `f(x=-1)`.

@@ -16,7 +16,7 @@ use super::{Cause, type_reaches};
 use crate::check::{Db, FieldSignature, Members, Type, TypeKey, VariantSignature, members_of};
 use crate::database::{Declaration, language_items, name_intern, name_text};
 use crate::lang::{Lanes, Scalar};
-use crate::layout::{LayoutKind, type_layout};
+use crate::layout::{FUNCTION_CODE_OFFSET, FUNCTION_ENVIRONMENT_OFFSET, LayoutKind, type_layout};
 
 /// A part of a path into a value: `.next` a field or a variant, `[3]` an element, `.*` what a pointer points to.
 #[derive(Clone, Copy)]
@@ -123,9 +123,12 @@ impl PartsCheck<'_> {
             TypeKey::Pointer { mutable: true, .. } => return Err(Cause::Writable(self.path_text(place.path_step))),
             TypeKey::Pointer { pointee, .. } => self.pointer_visit(place, pointee)?,
             TypeKey::Storage { element, .. } => self.storage_visit(place, element),
-            TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_) => {
-                self.declared_visit(place)?;
-            }
+            TypeKey::Function { .. } => self.function_visit(place)?,
+            TypeKey::Named(_)
+            | TypeKey::Instance { .. }
+            | TypeKey::Tuple(_)
+            | TypeKey::Union(_)
+            | TypeKey::KnownFunction(_) => self.declared_visit(place)?,
             _ => {}
         }
         Ok(())
@@ -161,6 +164,24 @@ impl PartsCheck<'_> {
         Ok(())
     }
 
+    /// Lets wait the environment of a function value, which is what its code's literal captures, R-053. A function that
+    /// captures nothing has none; one of a literal ends with the call that made it.
+    fn function_visit(&mut self, place: WaitingPlace) -> Result<(), Cause> {
+        let part = |offset: u64| WaitingPlace { offset: place.offset.wrapping_add(offset), ..place };
+        let Some(environment) = self.pointer_find(part(FUNCTION_ENVIRONMENT_OFFSET)) else { return Ok(()) };
+        let Some(code) = self.pointer_find(part(FUNCTION_CODE_OFFSET)) else { return Ok(()) };
+        let Some(literal) = self.value.objects()[code.object as usize].function else { return Ok(()) };
+        let captured = Type::known_function(self.db, literal);
+        self.pointee_exists_check(environment, captured, place.path_step)?;
+        self.waiting.push(WaitingPlace {
+            written: captured,
+            object: environment.object,
+            offset: environment.target,
+            path_step: place.path_step,
+        });
+        Ok(())
+    }
+
     fn storage_visit(&mut self, place: WaitingPlace, element: Type) {
         let element_size = type_layout(self.db, element).size;
         // An array whose elements have no bytes holds nothing.
@@ -184,7 +205,8 @@ impl PartsCheck<'_> {
         }
     }
 
-    /// Queues the fields of a struct, the parts of a tuple, the elements of a slice or the payload of a union.
+    /// Queues the fields of a struct or an environment, the parts of a tuple, the elements of a slice or the payload of a
+    /// union.
     fn declared_visit(&mut self, place: WaitingPlace) -> Result<(), Cause> {
         let layout = type_layout(self.db, place.written);
         match members_of(self.db, place.written) {
@@ -330,7 +352,7 @@ fn lane_count(lanes: Lanes) -> u64 {
 /// Whether interning looks at a value of this type itself, not only at its parts.
 fn is_pointer_or_float(key: &TypeKey) -> bool {
     match key {
-        TypeKey::Pointer { .. } => true,
+        TypeKey::Pointer { .. } | TypeKey::Function { .. } => true,
         TypeKey::Scalar(scalar) => scalar.is_float(),
         TypeKey::Lanes(lanes) => lanes.lane.is_float(),
         _ => false,

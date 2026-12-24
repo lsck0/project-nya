@@ -315,7 +315,12 @@ impl Holder {
         let mut found = match database.file_outline(file) {
             Some(outline) => {
                 let after = outline.entries.partition_point(|entry| entry.span[0] <= offset);
-                PlacedDeclaration::outlined(database, file, &outline.entries[after.checked_sub(1)?])
+                PlacedDeclaration::outlined(
+                    database,
+                    file,
+                    file.text(database).text(),
+                    &outline.entries[after.checked_sub(1)?],
+                )
             }
             None => placed_before(database, &database.file_summary(file), 0, offset)?,
         };
@@ -583,6 +588,13 @@ pub fn definition(database: &Database, target: Target) -> Option<Location> {
     Some(holder.location(name.start, name.end))
 }
 
+/// A file and all it declares, in source order.
+struct FileDeclarations {
+    file: SourceFile,
+    placed: Vec<PlacedDeclaration>,
+}
+const _: () = assert!(size_of::<FileDeclarations>() == 32);
+
 /// Every use of a target in the program, its declaration left out, by file and position. A declaration that writes
 /// neither the target's name nor that of an alias of it is not checked, since no use can stand in it.
 pub fn references(database: &Database, target: Target) -> Vec<Location> {
@@ -590,20 +602,22 @@ pub fn references(database: &Database, target: Target) -> Vec<Location> {
     let mut found = Vec::new();
     let mut searched: u64 = 0;
     let mut in_file: Vec<Location> = Vec::new();
+    if let Target::Local { function, .. } = target {
+        declaration_uses(database, function, target, &mut found);
+        return found;
+    }
+    let declared_in = |&file: &SourceFile| FileDeclarations { file, placed: declarations_placed(database, file) };
+    let files: Vec<FileDeclarations> = database.files().iter().map(declared_in).collect();
     let written = match target {
-        Target::Local { function, .. } => {
-            declaration_uses(database, function, target, &mut found);
-            return found;
-        }
-        Target::Declaration(declaration) => written_names(database, declaration),
+        Target::Declaration(declaration) => written_names(database, &files, declaration),
         Target::Field { .. } => vec![target_name(database, target)],
-        Target::Scope(_) => Vec::new(),
+        Target::Scope(_) | Target::Local { .. } => Vec::new(),
     };
-    for &file in database.files() {
-        for placed in declarations_placed(database, file) {
+    for FileDeclarations { file, placed: declared } in &files {
+        for placed in declared {
             let may_use = match target {
                 Target::Scope(_) => placed.kind == DeclarationKind::Import || placed.imports,
-                _ => written.iter().any(|name| declaration_holds(database, file, &placed, name)),
+                _ => written.iter().any(|name| declaration_holds(database, *file, placed, name)),
             };
             if may_use {
                 searched += 1;
@@ -621,15 +635,12 @@ pub fn references(database: &Database, target: Target) -> Vec<Location> {
 }
 
 /// The names a use of a declaration may be written by: its own and those of the aliases that name it.
-fn written_names(database: &Database, declaration: Declaration) -> Vec<String> {
+fn written_names(database: &Database, files: &[FileDeclarations], declaration: Declaration) -> Vec<String> {
     let mut written = vec![check::written_as(database, declaration)];
-    for &file in database.files() {
-        let aliases =
-            declarations_placed(database, file).into_iter().filter(|placed| placed.kind == DeclarationKind::Alias);
-        for alias in aliases.map(|placed| placed.declaration) {
-            if alias_target(database, alias).holds(declaration) {
-                written.push(check::written_as(database, alias));
-            }
+    let placed = files.iter().flat_map(|file| &file.placed);
+    for alias in placed.filter(|placed| placed.kind == DeclarationKind::Alias) {
+        if alias_target(database, alias.declaration).holds(declaration) {
+            written.push(check::written_as(database, alias.declaration));
         }
     }
     written.sort_unstable();

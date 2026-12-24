@@ -7,12 +7,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::clauses::{Asks, Requirement, TypeRule, requirements_read};
+use super::function_values::has_adapter_argument;
 use super::names::{Scope, name_declared};
 use super::operators::{operator_name_key, type_operators};
 use super::signatures::SignatureReader;
 use super::{
-    CheckedBody, Db, FieldSignature, FunctionSignature, SignatureKind, Type, TypeKey, VariantSignature, View,
-    declaration_kind, file_broken, prelude, program_files, type_name,
+    CheckedBody, Db, FieldSignature, FunctionSignature, Implementation, SignatureKind, Type, TypeKey, TypeList,
+    VariantSignature, View, declaration_kind, file_broken, is_constant, prelude, program_files, type_name,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_name, instance_index, name_intern,
@@ -23,13 +24,36 @@ use crate::query::Seen;
 use crate::syntax::{NodeIndex, NodeKind};
 use harness::intern::NameId;
 
-/// A compile time parameter: `T: type` or `count: u64` of a type, `$T` or `$count` of a function.
+/// A compile time parameter: `T: type` or `count: u64` of a type, `$T`, `$count` or `$step: fn(n: T) -> T` of a
+/// function.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CompileTimeParameter {
     pub name: NameId,
-    pub is_value: bool,
+    pub kind: CompileTimeKind,
 }
-const _: () = assert!(size_of::<CompileTimeParameter>() == 8);
+const _: () = assert!(size_of::<CompileTimeParameter>() == 12);
+
+/// What a compile time parameter stands for, and so what its argument is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompileTimeKind {
+    Type,
+    /// A `u64`, its argument a `TypeKey::Value`.
+    Value,
+    /// A function of this type, which may name the parameters before it; its argument is a `TypeKey::KnownFunction`.
+    Function(Type),
+    /// A local that a function literal's capture list names, R-053; its argument is the local's type.
+    Capture {
+        mutable: bool,
+    },
+}
+
+/// What the name of a compile time parameter means where it is read: its argument in an instance, itself in a
+/// signature.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct ParameterMeaning {
+    pub(super) meaning: Type,
+    pub(super) kind: CompileTimeKind,
+}
 
 /// A struct's or union's compile time parameters and what they require, with the errors in its clause.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -63,19 +87,19 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
         let (Some(name), Some(kind)) = (view.slot(parameter, 0), view.slot(parameter, 1)) else {
             harness::not_supported("P5")
         };
-        let is_value = match view.text(kind) {
-            "type" => false,
-            "u64" => true,
+        let kind = match view.text(kind) {
+            "type" => CompileTimeKind::Type,
+            "u64" => CompileTimeKind::Value,
             _ => harness::not_supported("P5"),
         };
         if view.slot(parameter, 2).is_some() {
             harness::not_supported("P5");
         }
-        found.parameters.push(CompileTimeParameter { name: name_intern(db, view.token_text(name)), is_value });
+        found.parameters.push(CompileTimeParameter { name: name_intern(db, view.token_text(name)), kind });
     }
     if let Some(requires) = view.slot(value, 3) {
         // A clause on `Self` includes another shape, R-223.
-        let self_parameter = CompileTimeParameter { name: name_intern(db, "Self"), is_value: false };
+        let self_parameter = CompileTimeParameter { name: name_intern(db, "Self"), kind: CompileTimeKind::Type };
         let subjects: Vec<CompileTimeParameter> = found.parameters.iter().copied().chain([self_parameter]).collect();
         found.requirements = requirements_read(db, declaration, &view, requires, &subjects, &mut found.diagnostics);
         // A shape's members are signatures, which a type read inside one cannot wait on.
@@ -105,7 +129,12 @@ pub(super) fn function_substitute(db: Db<'_>, function: &FunctionSignature, argu
 /// The signature of a function's instance, `None` for a declaration that is no function.
 pub(super) fn instance_function(db: Db<'_>, instance: Instance) -> Option<FunctionSignature> {
     let signature = queries::declaration_signature(db, instance.declaration(db));
-    signature.function().map(|function| function_substitute(db, function, instance.arguments(db)))
+    let arguments = instance.arguments(db);
+    let mut function = function_substitute(db, signature.function()?, arguments);
+    if has_adapter_argument(&signature, arguments) {
+        function.implementation = Implementation::Body;
+    }
+    Some(function)
 }
 
 /// What a type holds: a declared one its fields or variants, its parameters replaced by its arguments, and a tuple its
@@ -119,21 +148,49 @@ pub(crate) enum Members {
     None,
 }
 
+/// What a function literal captures, the fields of its environment: a copy of the local, or a pointer to one that it
+/// captures `mut`, R-053. No other function captures anything, and a constant in a literal's body, whose instance has
+/// the literal's arguments, has no environment.
+pub(super) fn captured_fields(db: Db<'_>, function: Instance) -> Vec<FieldSignature> {
+    if function.arguments(db).is_empty() || is_constant(db, function.declaration(db)) {
+        return Vec::new();
+    }
+    let signature = queries::declaration_signature(db, function.declaration(db));
+    let captures = signature.parameters.iter().zip(function.arguments(db));
+    captures
+        .filter_map(|(parameter, &local_type)| {
+            let CompileTimeKind::Capture { mutable } = parameter.kind else { return None };
+            let field_type = if mutable { local_type.pointer_to(db, true) } else { local_type };
+            Some(FieldSignature { name: parameter.name, field_type, has_default: false, mark: None })
+        })
+        .collect()
+}
+
+/// The first parameter of a literal that captures, before those it states: a pointer to its environment.
+pub(super) fn environment_parameter(db: Db<'_>, function: Instance) -> Option<Type> {
+    let captures = !captured_fields(db, function).is_empty();
+    captures.then(|| Type::known_function(db, function).pointer_to(db, false))
+}
+
 pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
     if let Some(variants) = written.union_variants(db) {
         return Members::Variants(variants);
     }
-    if let TypeKey::Tuple(parts) = *written.key(db) {
-        let part = |(index, field_type): (usize, Type)| FieldSignature {
-            name: name_intern(db, &index.to_string()),
-            field_type,
-            has_default: false,
-            mark: None,
-        };
-        return Members::Fields(parts.types(db).enumerate().map(part).collect());
-    }
-    let Some((declaration, arguments)) = written.as_declared(db) else {
-        return if written.is_error() { Members::Error } else { Members::None };
+    let (declaration, arguments) = match *written.key(db) {
+        TypeKey::Named(declaration) => (declaration, TypeList::EMPTY),
+        TypeKey::Instance { declaration, arguments } => (declaration, arguments),
+        TypeKey::Tuple(parts) => {
+            let part = |(index, field_type): (usize, Type)| FieldSignature {
+                name: name_intern(db, &index.to_string()),
+                field_type,
+                has_default: false,
+                mark: None,
+            };
+            return Members::Fields(parts.types(db).enumerate().map(part).collect());
+        }
+        TypeKey::KnownFunction(known) => return Members::Fields(captured_fields(db, known)),
+        TypeKey::Error => return Members::Error,
+        _ => return Members::None,
     };
     let arguments = &arguments.to_vec(db);
     match &queries::declaration_signature(db, declaration).kind {
@@ -199,9 +256,10 @@ pub(super) fn type_operator(db: Db<'_>, name: &str, arguments: &[Type]) -> Optio
         .unwrap_or_default()
         .into_iter()
         .filter_map(|parameter| {
-            let is_value = view.slot(parameter, 1).is_some_and(|kind| view.text(kind) != "type");
+            let is_type = view.slot(parameter, 1).is_none_or(|written| view.text(written) == "type");
+            let kind = if is_type { CompileTimeKind::Type } else { CompileTimeKind::Value };
             view.slot(parameter, 0)
-                .map(|name| CompileTimeParameter { name: name_intern(db, view.token_text(name)), is_value })
+                .map(|name| CompileTimeParameter { name: name_intern(db, view.token_text(name)), kind })
         })
         .collect();
     // temporary(type_substitution): until P3
@@ -221,9 +279,9 @@ pub(super) fn type_operator(db: Db<'_>, name: &str, arguments: &[Type]) -> Optio
 }
 
 /// `program_instances`' body: a walk from every function and constant of a file that is read whole, those of its bodies
-/// too, over what it names, the instances with arguments and the functions of outlined files, which nothing else asks
-/// for; a function without arguments is its own file's, whoever reaches it first. `body_of` gives the body of an
-/// instance that many calls deep, without the arms that never run, R-197, `None` for one the walk goes past.
+/// and the literals too, over what it names, the instances with arguments and the functions of outlined files, which
+/// nothing else asks for; a function without arguments is its own file's, whoever reaches it first. `body_of` gives the
+/// body of an instance that many calls deep, without the arms that never run, R-197, `None` for one the walk goes past.
 pub(crate) fn program_instances_build(
     db: Db<'_>,
     body_of: impl Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
@@ -262,18 +320,17 @@ pub(crate) fn program_instances_build(
 /// Whether a constant stands within a function with a compile time parameter of that name, or is attached to a type
 /// constructor with one, `const Mapped.Item := B;`, R-223.
 pub(super) fn is_parameter_around(db: Db<'_>, constant: Declaration, name: &str) -> bool {
-    let is_named =
-        |parameters: &[CompileTimeParameter]| parameters.iter().any(|parameter| name_text(db, parameter.name) == name);
-    // A constant takes none, and asking an untyped one's signature would ask for the value that holds the name.
-    let mut functions = std::iter::successors(constant.owner(db), |inner| inner.owner(db))
-        .filter(|&outer| declaration_kind(db, outer) == Some(DeclarationKind::Function));
-    if functions.any(|outer| is_named(&queries::declaration_signature(db, outer).parameters)) {
+    let scope = Scope::of(db, constant);
+    if scope.is_function_parameter(db, name) {
         return true;
     }
     let Some((owner, _)) = declaration_name(db, constant).split_once('.') else { return false };
-    let owner = name_declared(db, Scope::of(db, constant), owner).declaration();
+    let owner = name_declared(db, scope, owner).declaration();
     let constructor = owner.filter(|&owner| declaration_kind(db, owner) == Some(DeclarationKind::Type));
-    constructor.is_some_and(|constructor| is_named(&queries::type_parameters(db, constructor).parameters))
+    constructor.is_some_and(|constructor| {
+        let parameters = &queries::type_parameters(db, constructor).parameters;
+        parameters.iter().any(|parameter| name_text(db, parameter.name) == name)
+    })
 }
 
 /// The name an attached function or free operator is found by, with its owner's spelling, `""` for a free operator.

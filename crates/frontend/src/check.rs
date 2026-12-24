@@ -14,8 +14,8 @@
 //! This file holds the program, the syntax helpers, the rows of a `CheckedBody` and the choice of the check a node
 //! takes; `check/` holds the rest, a file each: `types.rs`, `signatures.rs`, `generics.rs` and `operators.rs` below the
 //! bodies, `dead_arms.rs`, `input.rs` and `dump.rs` after them, and the parts of `BodyChecker`, `places.rs`,
-//! `calls.rs`, `control.rs`, `patterns.rs`, `literals.rs`, `integers.rs` and `names.rs`; `shaders.rs` holds what
-//! `@shader` asks of a function and of what it calls, `scopes.rs` what is wrong between declarations.
+//! `calls.rs`, `control.rs`, `captures.rs`, `patterns.rs`, `literals.rs`, `integers.rs` and `names.rs`; `shaders.rs`
+//! holds what `@shader` asks of a function and of what it calls, `scopes.rs` what is wrong between declarations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -37,6 +37,7 @@ use crate::query::{LocalInScope, Seen};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 mod calls;
+mod captures;
 mod clauses;
 mod control;
 mod coverage;
@@ -45,6 +46,7 @@ mod dump;
 mod early_return;
 mod embed;
 mod folding;
+mod function_values;
 mod generics;
 mod input;
 mod integers;
@@ -70,7 +72,7 @@ pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dead_arms::live_body_build;
 pub(crate) use dump::declaration_item;
-pub use generics::{CompileTimeParameter, TypeParameters};
+pub use generics::{CompileTimeKind, CompileTimeParameter, TypeParameters};
 pub(crate) use generics::{
     INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, program_instances_build, type_parameters_build,
 };
@@ -102,8 +104,8 @@ pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
     SignatureKind, TypeArgument, VariantSignature,
 };
-pub(crate) use signatures::{c_symbol_written, import_literal_error, signature_build};
-pub(crate) use types::type_text;
+pub(crate) use signatures::{c_symbol_written, import_literal_error, names_function_type, signature_build};
+pub(crate) use types::{NameWriting, type_text};
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 
 /// The database a query body reads.
@@ -505,9 +507,13 @@ fn declaration_span(
     Some(Span { file: queries::declaration_file_id(declaration), ..span })
 }
 
-/// The name another declaration declares; an operator's or a conversion's is its whole name, `u8.(_ + _)`.
+/// The name another declaration declares; an operator's or a conversion's is its whole name, `u8.(_ + _)`, and a
+/// function literal's the `fn` it starts with.
 pub(crate) fn declaration_name_span(db: Db<'_>, declaration: Declaration) -> Option<Span> {
     declaration_span(db, declaration, |view, node| {
+        if declaration_name(db, declaration) == queries::LITERAL_NAME {
+            return Some(view.token_span(node));
+        }
         binding_spans(db, view, node, declaration).map(|binding| binding.name)
     })
 }
@@ -613,6 +619,11 @@ pub enum Expression {
     },
     /// A function used as a value, by its index in `CheckedBody::callees`.
     Function(u32),
+    /// A literal with captures used as a value: the callee and the address of its environment, R-053.
+    Closure {
+        callee: u32,
+        environment: u32,
+    },
     /// A call of the callee at its index in `CheckedBody::callees`.
     Call {
         callee: u32,
@@ -950,7 +961,7 @@ struct BodyChecker<'checker> {
     holder: Instance,
     /// Where the names of the block being checked are looked up past its locals.
     scope: Scope,
-    /// The body's constants, when it declares any.
+    /// The body's constants and function literals, when it declares any.
     constants: Option<BodyConstants>,
     /// The declaration in core forms, so no form of a template and no lazy operator reaches the checker.
     view: View<'checker>,
@@ -967,6 +978,8 @@ struct BodyChecker<'checker> {
     enclosing_reads: Vec<Span>,
     /// Where the names of the block being checked start in `names`; the parameters are the function's own block's.
     block_names: usize,
+    /// What each capture block around the statement being checked hides of `names`, innermost last, R-066.
+    hidden_names: Vec<captures::HiddenNames>,
     result: Type,
     /// Whether this is a constant's value, which no function is around to return from.
     in_constant: bool,
@@ -1009,8 +1022,8 @@ struct BodyChecker<'checker> {
     default_needs: Option<Vec<literals::DefaultNeed>>,
 }
 
-/// The constants a function's body declares. The core tree has other nodes than the copy the summary is of, so what is
-/// in both is found by the byte it starts at in the copy.
+/// The constants and function literals a function's body declares. The core tree has other nodes than
+/// the copy the summary is of, so what is in both is found by the byte it starts at in the copy.
 struct BodyConstants {
     function: Declaration,
     summary: Arc<BodySummary>,
@@ -1028,7 +1041,7 @@ impl BodyConstants {
         syntax: &DeclarationSyntax,
         summary: impl FnOnce() -> Option<Arc<BodySummary>>,
     ) -> Option<Self> {
-        let summary = queries::constants_within(view.tree, node).then(summary).flatten()?;
+        let summary = queries::body_declares(view.tree, node).then(summary).flatten()?;
         let written = View::new(syntax);
         let block_starts = summary.blocks.iter().map(|declaring| written.start(declaring.node)).collect();
         Some(Self { function: declaration, summary, block_starts })
@@ -1098,7 +1111,8 @@ pub(crate) fn constant_type(db: Db<'_>, constant: Instance) -> Option<Type> {
 pub(crate) fn frame_diagnostic(db: Db<'_>, declaration: Declaration, frame_bytes: u64) -> Option<Diagnostic> {
     let syntax = queries::declaration_syntax(db, declaration)?;
     let view = View::new(&syntax);
-    let name = view.declaration().and_then(|node| view.slot(node, 0))?;
+    let declared = view.declaration()?;
+    let name = view.slot(declared, 0).unwrap_or(declared);
     let message = format!(
         "`{}` needs {frame_bytes} bytes of stack for its values, more than a function may, {} bytes",
         declaration_name(db, declaration),
@@ -1113,7 +1127,8 @@ pub(crate) fn frame_diagnostic(db: Db<'_>, declaration: Declaration, frame_bytes
 fn too_large(db: Db<'_>, declaration: Declaration, written: &str) -> Option<Diagnostic> {
     let syntax = queries::declaration_syntax(db, declaration)?;
     let view = View::new(&syntax);
-    let name = view.declaration().and_then(|node| view.slot(node, 0))?;
+    let declared = view.declaration()?;
+    let name = view.slot(declared, 0).unwrap_or(declared);
     let message = format!("`{written}` is larger than a type may be, {} bytes", layout::SIZE_MAX);
     Some(Diagnostic::error(Code::TypeTooLarge, message).with_primary(view.token_span(name), "too large"))
 }
@@ -1178,6 +1193,9 @@ fn body_read<'read>(db: Db<'read>, instance: Instance, signature: &Signature, se
         return checked;
     }
     let declaration = instance.declaration(db);
+    if function_values::is_adapter_instance(db, instance) {
+        return function_values::adapter_body_build(db, instance);
+    }
     if signature.parameters.len() != instance.arguments(db).len() {
         return CheckedBody::default();
     }
@@ -1264,11 +1282,7 @@ fn body_copy_read<'read>(
     let Some(literal) = view.declaration().and_then(|node| view.slot(node, 2)) else {
         return CheckedBody::refused(Vec::new());
     };
-    let Some(block) = view.slot(literal, 5) else {
-        let message = "a function value takes a body, `fn() { ... }`".to_owned();
-        let missing = Diagnostic::error(Code::BodyMissing, message).with_primary(view.token_span(literal), "no body");
-        return CheckedBody::refused(vec![missing]);
-    };
+    let Some(block) = view.slot(literal, 5) else { return CheckedBody::refused(Vec::new()) };
     // A body of one expression is R-219's literal.
     if view.kind(block) != NodeKind::Block {
         harness::not_supported("P6");
@@ -1287,12 +1301,21 @@ fn body_copy_read<'read>(
     for argument in type_arguments.iter().rev() {
         parameter_nodes.remove(argument.position as usize);
     }
+    if let Some(environment) = generics::environment_parameter(db, instance) {
+        checker.captures_bind(literal, environment);
+    }
     for (index, parameter_type) in function.parameters.iter().enumerate() {
+        let local = checker.body.locals.len() as u32;
         checker.body.locals.push(Local { local_type: *parameter_type, mutable: false, addressed: false });
         let parameter = parameter_nodes.get(index).and_then(|&parameter| checker.view.unmarked(parameter));
-        let name = parameter.and_then(|parameter| checker.view.slot(parameter, 0));
+        let written = parameter.and_then(|parameter| checker.view.slot(parameter, 0));
+        // The name of `$step: fn(...)` stands after its `$`.
+        let name = match written {
+            Some(marked) if checker.view.kind(marked) == NodeKind::CompileTime => checker.view.slot(marked, 0),
+            _ => written,
+        };
         if let Some(name) = name {
-            checker.name_bind(name, Binding::Local(index as u32));
+            checker.name_bind(name, Binding::Local(local));
         }
     }
     checker.function_block_check(block);
@@ -1380,6 +1403,7 @@ impl<'checker> BodyChecker<'checker> {
             enclosing_names: 0,
             enclosing_reads: Vec::new(),
             block_names: 0,
+            hidden_names: Vec::new(),
             result,
             in_constant: false,
             joins: Vec::new(),
@@ -1678,7 +1702,12 @@ impl BodyChecker<'_> {
             NodeKind::Error | NodeKind::Paren => self.error_expression(),
             NodeKind::Boolean => self.boolean_check(node, expected),
             _ if self.is_control(node) => self.control_check(node, control::Wanted::Value(expected)),
-            NodeKind::Identifier => self.identifier_check(node),
+            NodeKind::Identifier => self.identifier_check(node, expected),
+            NodeKind::Member if let Some(functions) = self.functions_named_by(node) => {
+                // Records the names before the function's.
+                self.path_find(node);
+                self.function_name_check(&functions, node, expected)
+            }
             // A place that wants a writing pointer or slice picks an index's writing overload, R-278.
             NodeKind::Member | NodeKind::Index => {
                 let writing = expected.is_some_and(|expected| expected.wants_writing(self.db));
@@ -1693,14 +1722,14 @@ impl BodyChecker<'_> {
             NodeKind::Form if self.view.is_incomplete() => self.error_expression(),
             NodeKind::Form => harness::not_supported("P1b"),
             NodeKind::OperatorName | NodeKind::MemberOperator | NodeKind::Distinct => harness::not_supported("P2"),
-            NodeKind::Character | NodeKind::Function => harness::not_supported("P3"),
+            NodeKind::Character => harness::not_supported("P3"),
+            NodeKind::Function => self.function_literal_check(node),
             NodeKind::Quote
             | NodeKind::CompileTime
             | NodeKind::Struct
             | NodeKind::Union
             | NodeKind::ScopeBlock
-            | NodeKind::ScopeImport
-            | NodeKind::CaptureBlock => harness::not_supported("P5"),
+            | NodeKind::ScopeImport => harness::not_supported("P5"),
             NodeKind::Tuple => self.tuple_check(node, expected),
             NodeKind::Postfix => self.postfix_expression_check(node),
             NodeKind::PrefixedString | NodeKind::Enum => harness::not_supported("P6"),

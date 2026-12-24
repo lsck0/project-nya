@@ -18,9 +18,9 @@
 //! R-032, R-042, R-045 and R-199, compile time constants equal to the run time values, each vector trap naming its
 //! first failing lane, and a `wasm64-web` build uses no relaxed SIMD.
 //!
-//! Function values at run time come only from naming a function: `std/registry`'s entries in a constant slice, an
-//! overloaded name resolved from the entry's type, a call through an entry taking every argument, and no function value
-//! made any other way, R-263.
+//! Function values at run time come from naming a function: `std/registry`'s entries in a constant slice, an
+//! overloaded name resolved from the entry's type, a call through an entry taking every argument, and none made by a
+//! conversion or a zero, R-263.
 //!
 //! P5's instances and symbols the lowering emits and the clause, predicate and bound checks it places.
 //!

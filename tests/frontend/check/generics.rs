@@ -74,28 +74,30 @@ fn a_constant_of_a_body_that_names_a_type_parameter_waits() {
              const f := fn(T: type) {{\n    {constant}\n}};\n\nconst main := fn() {{\n    f(u8);\n}};\n"
         );
         let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{constant}");
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P5\n"), "{constant}");
     }
 }
 
 /// A type a call gives waits where only a later phase tells which one it is: a compile time parameter around the
-/// constant that holds the call, or a constant whose value is a computed type. A number stays no type.
+/// constant that holds the call, R-210, or a function that computes a type, whose own phase comes first. A number stays
+/// no type.
 #[test]
 fn a_type_argument_known_only_later_waits() {
-    const CALLED: &str = "const other := fn(T: type) -> u64 {\n    return 3;\n};\n\n\
-                          const kind := fn(T: type) -> type {\n    return u8;\n};\n\n";
-    for declared in [
-        "const f := fn(value: $T) {\n    const C := other(T);\n};",
-        "const E := kind(u8);\nconst f := fn(value: $T) {\n    const C := other(E);\n};",
-        "const f := fn(value: $T) {\n    const E := kind(T);\n    const C := other(E);\n};",
+    const CALLED: &str = "const other := fn(T: type) -> u64 {\n    return 3;\n};\n\n";
+    const KIND: &str = "const kind := fn(T: type) -> type {\n    return u8;\n};\n\n";
+    for (kind, declared, phase) in [
+        ("", "const f := fn(value: $T) {\n    const C := other(T);\n};", "P5"),
+        (KIND, "const E := kind(u8);\nconst f := fn(value: $T) {\n    const C := other(E);\n};", "P3"),
+        (KIND, "const f := fn(value: $T) {\n    const E := kind(T);\n    const C := other(E);\n};", "P3"),
     ] {
         let source = format!(
-            "scope main;\n\n{CALLED}{declared}\n\nconst main := fn() {{\n    let value: u8 = 1;\n    f(value);\n}};\n"
+            "scope main;\n\n{CALLED}{kind}{declared}\n\n\
+             const main := fn() {{\n    let value: u8 = 1;\n    f(value);\n}};\n"
         );
         let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{declared}");
+        assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{declared}");
     }
     let source = format!("scope main;\n\n{CALLED}const E := 3;\nconst f := fn() {{\n    other(E);\n}};\n");
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0017".to_owned(), 13)]), "{diagnostics:?}");
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0017".to_owned(), 9)]), "{diagnostics:?}");
 }

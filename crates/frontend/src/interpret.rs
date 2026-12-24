@@ -932,7 +932,11 @@ fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> 
         match *key {
             TypeKey::Pointer { pointee, .. } => stack.push(pointee),
             TypeKey::Storage { element, .. } => stack.push(element),
-            TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_)
+            TypeKey::Named(_)
+            | TypeKey::Instance { .. }
+            | TypeKey::Tuple(_)
+            | TypeKey::Union(_)
+            | TypeKey::KnownFunction(_)
                 if walked.insert(written.index()) =>
             {
                 match members_of(db, written) {

@@ -188,6 +188,7 @@ impl Decoder<'_> {
         self.function.symbol = SymbolIndex(self.symbol());
         self.function.result = Type(self.word());
         self.function.c_symbol = (self.word() == 1).then(|| SymbolIndex(self.symbol()));
+        self.function.takes_environment = self.word() == 1;
         self.function.cleanup_scopes = (0..self.word()).map(|_| self.word()).collect();
         let mut instructions_start = 0;
         for _ in 0..self.word() {

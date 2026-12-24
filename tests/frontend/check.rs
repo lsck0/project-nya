@@ -13,6 +13,7 @@
 //! helpers the other parts share, `nya run`'s among them.
 
 mod calls;
+mod captures;
 mod clauses;
 mod constants;
 mod control;
@@ -22,6 +23,7 @@ mod dump;
 mod early_return;
 mod embed;
 mod folding;
+mod function_values;
 mod generics;
 mod indexing;
 mod input;

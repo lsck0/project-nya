@@ -144,7 +144,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | shapes           | `shape_requirement(declaration)`     | the first attached declaration without a value that makes a struct a shape, R-223, so a literal of it is an error | per declared type |
 | constants        | `constant_value(instance)`           | its `Evaluation`: bytes, relocations, compile time handles, or why it has none | dependency order |
 | failed constants | `constants_failed(program)`          | the constants without a value and the cycles among them, R-070, R-198, once each constant was asked for after those it reads | whole |
-| a file's failed constants | `file_constants_failed(file)` | the same among the constants that stand in the file and those they reach, so an edit asks nothing of the rest of the program, R-016; a file with a generic function reads `constants_failed` | per file |
+| a file's failed constants | `file_constants_failed(file)` | the same among the constants that stand in the file and those they reach, so an edit asks nothing of the rest of the program, R-016; a file with a generic function or a literal that captures reads `constants_failed` | per file |
 | constant data    | `constant_data(instance)`            | a constant's blocks of read-only bytes and their relocations, which a function that reads it lowers to, R-070 | per constant |
 | an index's input | `is_index_trapping(instance)`, `index_input(instance)` | whether a function is an index operator of `std` that reaches a trap, and its body as the callers lower it in the place of the call, R-121 | per instance |
 | layouts          | `type_layout(type, target)`          | size, alignment, field offsets, niche                        | per declared type |
@@ -836,7 +836,7 @@ untrapped beside the checked `add`; `and`, `or` and `not` are the logical operat
 | `check`                                 | a trap kind, a `b1`, a message    | traps when false; never an assumption, R-348              | its kind; `assert`, `predicate`, `alias`, `uninitialized`, `limit` removable |
 | `trap`                                  | a trap kind, a message            | ends the thread's run at the crash handler, R-242         | its kind |
 | `call`                                  | an `InstanceId`, arguments        | a direct call; under `nya run` and `nya watch` from P4, R-002, through its slot of R-019 | `stack` |
-| `call_value`                            | a `ptr` to a nya function, arguments | a call through a function value, by nya's convention: the context first, R-315, marked `notail` | `stack` |
+| `call_value`                            | a `ptr` to a nya function, a `ptr` to its environment, arguments | a call through a function value, by nya's convention: the context first, R-315, the environment beside the arguments, R-053, in LLVM's `nest` register, or on `wasm64` in the thread-local word `__nya_environment`, which a closure's code reads as the very first thing it does, before any call and before any argument's copy that could call; marked `notail` | `stack` |
 | `tail_call`                             | an `InstanceId`, arguments        | a call that replaces the frame and gives the function its result, R-390, a terminator; LLVM `musttail` then `ret` | none |
 | `call_c`, `call_c_variadic`             | a `c_fn` value, arguments, of a variadic function how many are its own parameters | a call by the C ABI of R-303, a variadic function's other arguments already promoted | none |
 | `yield`                                 | a source site number              | a schedule point of R-314, R-350                          | none |
@@ -1333,7 +1333,8 @@ its words, in a loop past 16 of them. The code is not position-independent, that
 and reaching each address through imported globals. A shift's count is masked to the width after its trap check, since
 `aarch64`'s FastISel takes no constant count at or past the width, even in a block no run reaches.
 `every_scalar_row_selects_through_fastisel_without_a_fallback` runs every row over every class of 64 bits or fewer it
-takes, the rows and `f16` listed below apart, through `llc`, with no fallback on any of the three architectures,
+takes, the rows and `f16` listed below apart, through `llc`, with no fallback on any of the three architectures but that
+of a call through a function value on `aarch64`,
 `every_float_conversion_falls_back_only_where_the_spec_says` holds each conversion to the table below,
 `scalar_float_rows_fall_back_on_the_listed_instructions_alone` holds every scalar float and conversion row to the exact
 list of the instructions each architecture refuses, and `generated_ir_falls_back_only_on_the_listed_shapes` holds
@@ -1346,7 +1347,7 @@ stores, arithmetic and compares, the branch on such a compare and a jump passing
 Whether R-294 allows them and counts them apart is a question for the designer in `TODO.md`; until then they count as
 R-294 says.
 
-The rows of P3 and P9 add seven shapes to that question, measured the same way, `wasm64` with nya's own features:
+The rows of P3, P5 and P9 add eight shapes to that question, measured the same way, `wasm64` with nya's own features:
 
 - A vector's rows and the branch on its lanes' mask, on every architecture. `x86_64` alone selects some, over 128 bits:
   a load, a store, a wrapping add, a wrapping subtract, a bitwise operator, float arithmetic and a wrapping multiply of
@@ -1361,6 +1362,7 @@ The rows of P3 and P9 add seven shapes to that question, measured the same way, 
   build its pair and, of an 8- or 16-bit one, the `extractvalue` that takes the value found out of it. There too an 8-
   or 16-bit `atomic_rmw` that adds, subtracts or is bitwise; with the `atomics` feature, which nya does not set yet,
   every atomic and `fence`.
+- Every `call_value` on `aarch64`, whose environment is a `nest` argument, R-053; it counts apart.
 - A `call_value` whose callee LLVM folds to an offset from a global, on `wasm64` alone; generated IR writes one, no
   program does.
 - A conversion between an `f32` or `f64` and a number, by the class of that number:
@@ -1441,7 +1443,8 @@ nothing else reads those bytes and a loop fills them again before it calls again
 aggregate over its own parameter's bytes, which lie in the frame of the last ordinary caller, and passes the address on.
 It copies each parameter it passes at another position to a temporary first, and only then writes. No nya call emits
 `byval`; a C call does where clang says so, R-303. So a `musttail` LLVM refuses is a compiler bug, reported through the
-crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted
+crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG, and on `aarch64`
+each call through a function value, whose environment is a `nest` argument, R-053; those fallbacks are counted
 apart, as Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC
 and in the interpreter.
 
@@ -1652,8 +1655,9 @@ executor, the temporary `orc_target_process` of Development. `std/hot` takes the
 differential: one patch sequence through both executors gives one memory image.
 
 Stable names make this possible, R-025. There is no raw function pointer to go stale: a run time function value is a
-registry entry by name or a `c_fn` of a `@c_export` function, R-053, R-201. A type whose layout changed is the one thing
-patching cannot do safely, so `main` reruns in the same process with the context kept, R-029. The only state outside
+named function, a literal without captures, R-263, or a `c_fn` of a `@c_export` function, R-053, R-201. A type whose
+layout changed is the one thing patching cannot do safely, so `main` reruns in the same process with the context kept,
+R-029. The only state outside
 parameters is the context, R-200, so what survives a reload is exactly what the program holds in its own state.
 
 1. Under `nya run` and `nya watch`, from P4, every call of a debug or dev build is an indirect call through

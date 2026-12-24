@@ -4,8 +4,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use frontend::database::{Database, SourceText};
-use frontend::diagnostic::Diagnostic;
+use frontend::database::{Database, SourceText, name_text};
+use frontend::diagnostic::{Code, Diagnostic};
 use frontend::interpret::{Cause, Evaluation, Pointer, Value};
 use fuzz::generate_body::{database_with, declared};
 use harness::sim::{FileSystem, RealFileSystem};
@@ -187,4 +187,46 @@ fn an_edit_reaches_the_constants_that_need_it() {
     assert_eq!(edit("", 2), (Some(3), Vec::new()));
     assert_eq!(edit("", u32::MAX), (None, trapped.clone()));
     assert_eq!(edit("// A line above.\n", u32::MAX), (None, trapped));
+}
+
+/// A function value in a constant is its code's address and no environment, R-053. One of a literal with captures would
+/// outlive the locals it captures, so no constant keeps it, wherever the value holds it.
+#[test]
+fn a_constant_keeps_a_function_and_no_environment() {
+    let database = program(
+        "const Step := struct { count: u32; run: fn(n: u32) -> u32; };\n\n\
+         const doubled := fn(n: u32) -> u32 {\n    return n * 2;\n};\n\n\
+         const kept := fn(run: fn(n: u32) -> u32) -> fn(n: u32) -> u32 {\n    return run;\n};\n\n\
+         const NAMED := Step.{ count = 1, run = doubled };\n\n\
+         const CALLED: u32 = NAMED.run(21);\n\n\
+         const CAPTURING: Step[2] = {\n    let base: u32 = 3;\n    \
+         .{ NAMED, .{ count = 2, run = kept(fn[base](n: u32) -> u32 { return n + base; }) } }\n};\n",
+    );
+
+    let named = value(&database, "NAMED");
+    let holder = &named.objects()[0];
+    let [code] = holder.pointers.as_slice() else { panic!("one address: {:?}", holder.pointers) };
+    assert_eq!((code.offset, code.target), (8, 0));
+    assert_eq!(named.objects()[code.object as usize].function, Some(declared(&database, "doubled")));
+    assert_eq!(holder.bytes[16..24], [0; 8], "no environment");
+    assert_eq!(value(&database, "CALLED").bytes(), 42u32.to_le_bytes());
+
+    let Cause::Dangling(Some(path)) = cause(&database, "CAPTURING") else {
+        panic!("the environment ended with the call it was made for")
+    };
+    assert_eq!(name_text(&database, path), ".items[1].run");
+}
+
+/// The constant a list makes is no declaration of the file, so only the body of the literal leads to it.
+#[test]
+fn a_constant_that_a_capturing_literal_alone_names_is_evaluated() {
+    let database = program(
+        "const halved := fn(n: u32) -> u32 {\n    return 8 / n;\n};\n\n\
+         const first_of := fn(values: Slice(*u32)) -> u32 {\n    return *values.start;\n};\n\n\
+         const called := fn(run: fn() -> u32) -> u32 {\n    return run();\n};\n\n\
+         const f := fn(x: u32) -> u32 {\n    \
+         return called(fn[x]() -> u32 { return x + first_of(.{ halved(0) }); });\n};\n",
+    );
+    let codes: Vec<Code> = reported(&database).iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::EvaluationFailed]);
 }

@@ -141,8 +141,8 @@ pub struct DeclarationEntry {
     pub public: bool,
     /// Whether it is a function written by its type alone, `const write: fn(...);`, which has no body to check.
     pub is_bodiless: bool,
-    /// Whether `body_summary` holds declarations of its own, the constants its body declares or tags, and it holds no
-    /// syntax error, which skips them.
+    /// Whether `body_summary` may hold declarations of its own, the constants and function literals its body or value
+    /// declares or tags, and it holds no syntax error, which skips them.
     pub holds_declarations: bool,
     /// Whether an operator chain stands in it, which `expression_fold` folds.
     pub has_chains: bool,
@@ -295,9 +295,9 @@ pub struct ConstantBlock {
     pub parent: u32,
 }
 
-/// The tags of a declaration, which stand in no block, and the constants of a function's body, those of a function
-/// inside it left to its own summary: a summary whose nodes and positions are the declaration's copy's, and the block
-/// each constant stands in.
+/// The tags of a declaration, which stand in no block, and the constants and function literals of a function's body,
+/// those of a function inside it left to its own summary: a summary whose nodes and positions are the declaration's
+/// copy's, and the block each constant or literal stands in.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct BodySummary {
     pub names: FileSummary,
@@ -726,7 +726,11 @@ pub(crate) fn aliases_of(tree: &SyntaxTree, source: &[u8], declaration: NodeInde
 fn declaration_shape(tree: &SyntaxTree, declaration: NodeIndex) -> (DeclarationKind, Option<NodeIndex>) {
     let declared_type = tree.slot(declaration, 1);
     match tree.slot(declaration, 2).map(|value| (value, tree.kind(value))) {
-        Some((value, NodeKind::Function)) => (DeclarationKind::Function, tree.slot(value, 5)),
+        Some((value, NodeKind::Function)) => match tree.slot(value, 5) {
+            Some(body) => (DeclarationKind::Function, Some(body)),
+            // `const Operation := fn(value: u64) -> u64;` names a type, R-071.
+            None => (DeclarationKind::Constant, None),
+        },
         Some((_, NodeKind::Struct | NodeKind::Union | NodeKind::Enum | NodeKind::Distinct)) => {
             (DeclarationKind::Type, None)
         }
@@ -738,10 +742,32 @@ fn declaration_shape(tree: &SyntaxTree, declaration: NodeIndex) -> (DeclarationK
     }
 }
 
+/// Whether a mark says what runs in a function's place, as in `@intrinsic("file.embed") const embed := fn(...) -> ...;`.
+fn is_implemented_elsewhere(tree: &SyntaxTree, source: &[u8], statement: NodeIndex) -> bool {
+    if tree.kind(statement) != NodeKind::Annotated {
+        return false;
+    }
+    let annotations = tree.slot(statement, 0).into_iter().flat_map(|list| tree.children(list));
+    annotations.filter(|&annotation| tree.kind(annotation) != NodeKind::Tag).any(|mark| {
+        let Some(operand) = tree.slot(mark, 0) else { return false };
+        let name = if tree.kind(operand) == NodeKind::Call { tree.slot(operand, 0) } else { Some(operand) };
+        let text = name.map(|name| tree.tokens.text(tree.main_token(name), source));
+        text.is_some_and(|text| matches!(text, b"intrinsic" | b"c_import"))
+    })
+}
+
 /// A constant's value, whose blocks may declare constants as a function's body does.
 fn value_of_constant(tree: &SyntaxTree, declaration: NodeIndex) -> Option<NodeIndex> {
     let is_constant = declaration_shape(tree, declaration).0 == DeclarationKind::Constant;
     tree.slot(declaration, 2).filter(|_| is_constant)
+}
+
+/// The function that a `const` declares, `None` for a `let`, whose value is a literal, and for every other node.
+fn declares_function(tree: &SyntaxTree, node: NodeIndex) -> Option<NodeIndex> {
+    if tree.kind(node) != NodeKind::Declaration || tree.tokens.kind(tree.main_token(node)) == TokenKind::Let {
+        return None;
+    }
+    tree.slot(node, 2).filter(|&value| tree.kind(value) == NodeKind::Function)
 }
 
 /// How a declaration's uses may expand, by its name and the result it writes.
@@ -907,7 +933,12 @@ fn entry_push<'source>(
     let Some(declaration) = declaration_node(tree, statement) else { return };
     let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
     let start = tree.byte_range(statement).start;
-    let (kind, body) = declaration_shape(tree, declaration);
+    let (mut kind, body) = declaration_shape(tree, declaration);
+    // Without a body, such a one names a type unless a mark says what runs in its place.
+    let has_function_value = tree.slot(declaration, 2).is_some_and(|value| tree.kind(value) == NodeKind::Function);
+    if kind == DeclarationKind::Constant && has_function_value && is_implemented_elsewhere(tree, source, statement) {
+        kind = DeclarationKind::Function;
+    }
     let is_bodiless = kind == DeclarationKind::Function && tree.slot(declaration, 2).is_none();
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
     let fault = fault_within(&found.faults, first, last, body_tokens(tree, body));
@@ -972,8 +1003,8 @@ fn entry_push<'source>(
         _ => 0,
     };
     let declaring = body.or(value_of_constant(tree, declaration));
-    let has_constants = fault == SyntaxFault::None && declaring.is_some_and(|node| constants_within(tree, node));
-    push(name.unwrap_or_default(), ("", 0), kind, signature, has_constants || holds_tags);
+    let has_declaring_body = fault == SyntaxFault::None && declaring.is_some_and(|node| body_declares(tree, node));
+    push(name.unwrap_or_default(), ("", 0), kind, signature, has_declaring_body || holds_tags);
 }
 
 /// Adds a tag to its declaration's summary, an entry without a pattern, an alias or a signature.
@@ -1005,9 +1036,9 @@ fn tag_entry_push(
     *ordinal += 1;
 }
 
-/// Whether a `const` stands among a node's tokens.
-pub(crate) fn constants_within(tree: &SyntaxTree, node: NodeIndex) -> bool {
-    token_within(tree, node, TokenKind::Const)
+/// Whether a `const` or a `fn` stands among a node's tokens, without which a body declares nothing.
+pub(crate) fn body_declares(tree: &SyntaxTree, node: NodeIndex) -> bool {
+    token_within(tree, node, TokenKind::Const) || token_within(tree, node, TokenKind::Fn)
 }
 
 fn token_within(tree: &SyntaxTree, node: NodeIndex, kind: TokenKind) -> bool {
@@ -1015,9 +1046,72 @@ fn token_within(tree: &SyntaxTree, node: NodeIndex, kind: TokenKind) -> bool {
     tree.tokens.kinds.get(first..=last).is_some_and(|kinds| kinds.contains(&kind))
 }
 
-/// The tags of a declaration and the constants of a function's body or a constant's value, from its copy, their
-/// declarations not yet interned. A function written inside the body keeps its own, and those of a scope literal are its
-/// members.
+/// The name a function literal is declared under in the body it stands in, a word no identifier equals, so no name
+/// finds it and its symbol is the body's with `fn`, and `fn#1` for the second.
+pub(crate) const LITERAL_NAME: &str = "fn";
+
+/// Whether a function literal is a function of its own, declared by the body around it: it states the type of each
+/// parameter and has a body in braces. One with captures has them as compile time parameters, R-053.
+pub(crate) fn literal_is_declared(tree: &SyntaxTree, literal: NodeIndex) -> bool {
+    let has_block = tree.slot(literal, 5).is_some_and(|body| tree.kind(body) == NodeKind::Block);
+    let states_types = tree
+        .slot(literal, 1)
+        .is_some_and(|parameters| tree.children(parameters).all(|parameter| tree.slot(parameter, 1).is_some()));
+    has_block && states_types
+}
+
+/// Makes a literal's copy the declaration of a function without a name, so that all that reads a declaration reads it:
+/// the literal moves from the root to the end, and a declaration that has it as its value takes the root.
+pub(crate) fn literal_declare(tree: &mut SyntaxTree) {
+    let literal = tree.count();
+    tree.kinds.push(NodeKind::Function);
+    tree.main_token.push(tree.main_token[0]);
+    // The root ends at the `Eof`, the literal at the token before it.
+    tree.last_token.push(tree.last_token[0] - 1);
+    tree.data.push(tree.data[0]);
+
+    let slots_start = tree.extra.len() as u32;
+    let (no_name, no_type, no_operand, no_else) = (0, 0, 0, 0);
+    tree.extra.extend([no_name, no_type, literal, no_operand, no_else]);
+    tree.kinds[0] = NodeKind::Declaration;
+    tree.data[0] = [slots_start, tree.extra.len() as u32];
+}
+
+/// Adds a function literal to a body's summary, as `entry_push` adds a declaration.
+fn literal_push(
+    summary: &mut FileSummary,
+    ordinals: &mut Ordinals<'_>,
+    tree: &SyntaxTree,
+    source: &[u8],
+    found: &TokensFound,
+    literal: NodeIndex,
+) {
+    let signature = signature_hash(tree, source, literal, tree.slot(literal, 5), &[]);
+    let name = text_push(&mut summary.text, LITERAL_NAME);
+    let no_target = text_push(&mut summary.text, "");
+    let ordinal = ordinals.entry((Cow::Borrowed(LITERAL_NAME), signature)).or_insert(0);
+    summary.entries.push(DeclarationEntry {
+        node: literal,
+        name,
+        target: no_target,
+        binding: 0,
+        ordinal: *ordinal,
+        signature: signature_split(signature),
+        start: tree.byte_range(literal).start,
+        kind: DeclarationKind::Function,
+        public: false,
+        is_bodiless: false,
+        holds_declarations: tree.slot(literal, 5).is_some_and(|body| body_declares(tree, body)),
+        has_chains: found.has_chain(tree.main_token(literal).0, tree.last_token(literal).0),
+        fault: SyntaxFault::None,
+        expands: Expands::No,
+    });
+    *ordinal += 1;
+}
+
+/// The tags of a declaration, and the constants and the function literals of a function's body or a constant's value,
+/// from its copy, their declarations not yet interned. A function written inside the body keeps its own, and those of a
+/// scope literal are its members.
 pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let (tree, source) = (&syntax.tree, syntax.source.as_slice());
     let mut summary = BodySummary::default();
@@ -1032,11 +1126,16 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     }
     let body = declaration_node(tree, SyntaxTree::ROOT)
         .and_then(|declaration| declaration_shape(tree, declaration).1.or(value_of_constant(tree, declaration)));
-    let mut constants: Vec<(NodeIndex, u32)> = Vec::new();
+    let mut declared: Vec<(NodeIndex, u32)> = Vec::new();
     let mut stack: Vec<(NodeIndex, u32)> = body.map(|body| (body, BLOCK_NONE)).into_iter().collect();
     while let Some((node, around)) = stack.pop() {
-        let keeps_its_own = matches!(tree.kind(node), NodeKind::Function | NodeKind::ScopeBlock);
-        if keeps_its_own || !constants_within(tree, node) {
+        if tree.kind(node) == NodeKind::Function {
+            if literal_is_declared(tree, node) {
+                declared.push((node, around));
+            }
+            continue;
+        }
+        if tree.kind(node) == NodeKind::ScopeBlock || !body_declares(tree, node) {
             continue;
         }
         let mut block = around;
@@ -1045,22 +1144,30 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
                 declaration_node(tree, statement)
                     .is_some_and(|declaration| tree.tokens.kind(tree.main_token(declaration)) != TokenKind::Let)
             };
-            let declared = constants.len();
+            let declared_before = declared.len();
             let next = summary.blocks.len() as u32;
-            constants.extend(tree.children(node).filter(|&child| declares(child)).map(|child| (child, next)));
-            if constants.len() > declared {
+            declared.extend(tree.children(node).filter(|&child| declares(child)).map(|child| (child, next)));
+            if declared.len() > declared_before {
                 summary.blocks.push(ConstantBlock { node, parent: around });
                 block = next;
             }
         }
         let children = stack.len();
-        stack.extend(tree.children(node).map(|child| (child, block)));
+        // The function a constant names is the constant's own declaration.
+        let named_function = declares_function(tree, node);
+        let inside = tree.children(node).filter(|&child| Some(child) != named_function);
+        stack.extend(inside.map(|child| (child, block)));
         // The first child is the next one read.
         stack[children..].reverse();
     }
-    constants.sort_unstable_by_key(|&(node, _)| tree.main_token(node).0);
+    declared.sort_unstable_by_key(|&(node, _)| tree.main_token(node).0);
     let mut uses: Vec<([u32; 2], TokenIndex, bool)> = Vec::new();
-    for (node, block) in constants {
+    for (node, block) in declared {
+        if tree.kind(node) == NodeKind::Function {
+            literal_push(&mut summary.names, &mut ordinals, tree, source, &found, node);
+            summary.entry_blocks.push(block);
+            continue;
+        }
         let first = summary.names.entries.len() as u32;
         entry_push(&mut summary.names, &mut ordinals, tree, source, &found, node, false);
         summary.entry_blocks.resize(summary.names.entries.len(), block);
@@ -1123,7 +1230,7 @@ pub(crate) fn value_names(tree: &SyntaxTree, value: NodeIndex) -> Vec<BodyLocal>
     let mut names = body_locals(tree, value);
     let mut open = vec![value];
     while let Some(node) = open.pop() {
-        if tree.kind(node) == NodeKind::Function || !constants_within(tree, node) {
+        if tree.kind(node) == NodeKind::Function || !body_declares(tree, node) {
             continue;
         }
         open.extend(tree.children(node));
@@ -1492,6 +1599,8 @@ pub struct DeclarationSyntax {
     pub tree: SyntaxTree,
     /// Where a syntax error stands in it, whose diagnostic is the file's and which the checker reads no further.
     pub fault: SyntaxFault,
+    /// Whether it is a function's copy that leaves the body out, `signature_of`.
+    pub is_body_removed: bool,
 }
 
 /// The subtree at `root` without the subtree at `removed`, its tokens and bytes, as a tree of its own: the root at
@@ -1521,6 +1630,7 @@ pub(crate) fn subtree_copy(
             ..SyntaxTree::default()
         },
         fault: SyntaxFault::None,
+        is_body_removed: removed.is_some(),
     };
     for run in runs() {
         let bytes = bytes_of(run);

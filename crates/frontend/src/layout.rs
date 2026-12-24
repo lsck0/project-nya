@@ -12,8 +12,13 @@ use crate::check::{Db, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, TypeList, mem
 use crate::database::{Instance, declaration_layout, instance_index, needs_too_long};
 use crate::lang::{Lanes, Scalar};
 
-/// The size and alignment of a pointer and of a function value, which is a function's address.
+/// The size and alignment of a pointer, and the alignment of a function value, which holds two.
 const POINTER_BYTES: u32 = 8;
+
+/// Where a function value holds the address of its code, and of what a closure's code reads, null for any other's.
+pub const FUNCTION_CODE_OFFSET: u64 = 0;
+pub const FUNCTION_ENVIRONMENT_OFFSET: u64 = 8;
+pub const FUNCTION_BYTES: usize = 16;
 
 /// The largest size of a type, R-330: its bits still fit the 64-bit count LLVM measures a type with.
 pub const SIZE_MAX: u64 = (1 << 61) - 1;
@@ -30,8 +35,10 @@ pub enum LayoutKind {
     /// A type without a value, R-060: a union no variant of which can be built, or a struct holding such a type by value.
     Never,
     Scalar(Scalar),
-    /// A pointer, a function value, or a `?*T`, whose `none` is the null address, R-254.
+    /// A pointer, or a `?*T`, whose `none` is the null address, R-254.
     Pointer,
+    /// A function value, R-053: `FUNCTION_CODE_OFFSET` and `FUNCTION_ENVIRONMENT_OFFSET` hold its two addresses.
+    Function,
     /// Each field's offset, in declaration order.
     Struct {
         offsets: Vec<u64>,
@@ -145,6 +152,8 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
         TypeKey::Error | TypeKey::Parameter(_) | TypeKey::Value(_) | TypeKey::Member { .. } => {
             Arc::new(TypeLayout::of(0, 1, LayoutKind::Empty))
         }
+        // Its environment, a struct of what it captures, R-053.
+        TypeKey::KnownFunction(_) => Arc::new(members_layout(db, &members_of(db, written))),
         TypeKey::Scalar(scalar) => {
             let bytes = scalar.bytes();
             Arc::new(TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Scalar(*scalar)))
@@ -153,7 +162,10 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
             let size = u64::from(lanes.bytes()) * u64::from(lanes.columns);
             Arc::new(TypeLayout::of(size, lanes.bytes(), LayoutKind::Lanes(*lanes)))
         }
-        TypeKey::Pointer { .. } | TypeKey::Function { .. } => Arc::new(pointer_layout()),
+        TypeKey::Pointer { .. } => Arc::new(pointer_layout()),
+        TypeKey::Function { .. } => {
+            Arc::new(TypeLayout::of(FUNCTION_BYTES as u64, POINTER_BYTES, LayoutKind::Function))
+        }
         TypeKey::Union(_) => Arc::new(members_layout(db, &members_of(db, written))),
         TypeKey::ListEnd | TypeKey::List { .. } | TypeKey::Variant { .. } | TypeKey::VariantBare(_) => {
             panic!("a list's id is no type")
@@ -198,16 +210,16 @@ impl Drop for NestedBuild {
     }
 }
 
-/// The declared types whose layouts a part's own needs, in order: the part, what an array holds, the parts of a tuple and
-/// what the variants of a union written in place carry. An instance nested past `INSTANCE_DEPTH_MAX`, which
-/// `type_layout` refuses, is left out.
+/// The declared types whose layouts a part's own needs, in order: the part, what an array holds, the parts of a tuple,
+/// what the variants of a union written in place carry and what a literal captures. An instance nested past
+/// `INSTANCE_DEPTH_MAX`, which `type_layout` refuses, is left out.
 fn part_types(db: Db<'_>, part: Type) -> Vec<Type> {
     let mut declared = Vec::new();
     let mut open = vec![part];
     while let Some(part) = open.pop() {
         match part.key(db) {
             TypeKey::Storage { element, .. } => open.push(*element),
-            TypeKey::Tuple(_) | TypeKey::Union(_) => {
+            TypeKey::Tuple(_) | TypeKey::Union(_) | TypeKey::KnownFunction(_) => {
                 open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten());
             }
             _ => {

@@ -777,7 +777,10 @@ fn check(
         exit_code = program_report(&loaded, |file| loaded.database.file_code_diagnostics(file), output);
     }
     if exit_code == EXIT_SUCCESS && name != "check" && !lower::entry_declared(&loaded, root) {
-        root_report(&loaded, root, &Diagnostic::entry_missing(FileId(0), &root.to_string_lossy()), output);
+        let file = loaded.database.file(root).expect("the root file that checked is loaded");
+        let main_without_body = loaded.database.function_type_span(file, "main");
+        let missing = Diagnostic::entry_missing(FileId(0), &root.to_string_lossy(), main_without_body);
+        root_report(&loaded, root, &missing, output);
         exit_code = EXIT_PROGRAM;
     }
     let dump = invocation.text("compiler_dump");

@@ -1,12 +1,23 @@
-//! Calls. The item "functions and calls" of P1a is this file's; functions as values and calls through them are P3's,
-//! R-263.
+//! Calls: of a function by its symbol, and through a function's value, R-263.
 
 use std::collections::BTreeMap;
 
-use frontend::check::{FunctionInput, Shape, Statement};
+use frontend::check::{Conversion, Expression, FunctionInput, Shape, Statement};
+use frontend::layout::{FUNCTION_BYTES, FUNCTION_CODE_OFFSET};
 
 use super::{InlinedCall, Lowerer, Storage, layouts_find};
-use crate::ir::{SymbolKind, Value};
+use crate::ir::{Class, SymbolKind, Type, Value};
+
+/// The two words of a function value.
+#[derive(Clone, Copy)]
+struct FunctionWords {
+    code: Value,
+    environment: Value,
+}
+
+/// The parts of a function value's layout, its code's address and its environment's.
+const FUNCTION_CODE_PART: u32 = 0;
+const FUNCTION_ENVIRONMENT_PART: u32 = 1;
 
 impl<'input> Lowerer<'input, '_> {
     /// A call of a nya or C function by its symbol, its arguments evaluated in written order, R-326, each scalar and
@@ -77,14 +88,67 @@ impl<'input> Lowerer<'input, '_> {
         self.join_close(join)
     }
 
-    /// A call through a function value, `call_value`'s row.
-    pub(super) fn call_value(&mut self, _result: Shape, _callee: u32, _arguments: [u32; 2]) -> Option<Value> {
-        harness::not_supported("P3")
+    /// A call through a function value, whose code and environment are read before the arguments are evaluated, R-326.
+    pub(super) fn call_value(&mut self, result: Shape, callee: u32, arguments: [u32; 2]) -> Option<Value> {
+        let FunctionWords { code, environment } = self.function_words(callee)?;
+        let mut values = self.list(arguments)?;
+        values.retain(|&value| value != Value::NONE);
+        Some(self.builder.call_value(code, environment, self.ir_type(result), &values))
     }
 
-    /// A function's address as its value.
-    pub(super) fn function_value(&mut self, _callee: u32) -> Option<Value> {
-        harness::not_supported("P3")
+    /// The words of a function value: those of a closure written here as they are, so its call is a direct one, and
+    /// any other's from memory.
+    fn function_words(&mut self, callee: u32) -> Option<FunctionWords> {
+        if let Expression::Closure { callee, environment } = self.input.body.expressions[callee as usize] {
+            return self.closure_words(callee, environment);
+        }
+        let function_layout = self.ir_type(self.wanted_shape(callee));
+        let function_place = self.function_place(callee)?;
+        let [code, environment] = [FUNCTION_CODE_PART, FUNCTION_ENVIRONMENT_PART].map(|part| {
+            let address = self.builder.field(function_layout, function_place, part);
+            self.builder.load(Type::class(Class::Pointer), address)
+        });
+        Some(FunctionWords { code, environment })
+    }
+
+    fn closure_words(&mut self, callee: u32, environment: u32) -> Option<FunctionWords> {
+        let input = self.input;
+        let symbol = input.callee_symbol(&input.callees[callee as usize]).as_bytes();
+        let symbol = self.table.add(SymbolKind::Function, symbol);
+        let code = self.builder.address(symbol);
+        let environment = self.expression(environment)?;
+        Some(FunctionWords { code, environment })
+    }
+
+    /// The value of a literal with captures: its code's address and its environment's, R-053.
+    pub(super) fn closure_value(&mut self, shape: Shape, callee: u32, environment: u32) -> Option<Value> {
+        let words = self.closure_words(callee, environment)?;
+        let function_layout = self.ir_type(shape);
+        let slot = self.builder.local(function_layout);
+        for (part, word) in [(FUNCTION_CODE_PART, words.code), (FUNCTION_ENVIRONMENT_PART, words.environment)] {
+            let address = self.builder.field(function_layout, slot, part);
+            self.builder.store(Type::class(Class::Pointer), address, word);
+        }
+        Some(self.builder.load(function_layout, slot))
+    }
+
+    /// Where the two words of a function value lie, which are read in place and not copied first.
+    fn function_place(&mut self, callee: u32) -> Option<Value> {
+        let input = self.input;
+        match (input.body.expressions[callee as usize], input.conversions[callee as usize]) {
+            (Expression::Read(place), Conversion::Same) => self.place_address(place),
+            _ => self.expression(callee),
+        }
+    }
+
+    /// The value of a named function or of a literal without captures, a constant: its code's address and no
+    /// environment, R-053. A C function's code is that of the nya function that calls it.
+    pub(super) fn function_value(&mut self, shape: Shape, callee: u32) -> Option<Value> {
+        let input = self.input;
+        let symbol = input.callee_symbol(&input.callees[callee as usize]).as_bytes();
+        let symbol = self.table.add(SymbolKind::Function, symbol);
+        let words = [0; FUNCTION_BYTES];
+        Some(self.builder.constant(self.ir_type(shape), &words, &[(FUNCTION_CODE_OFFSET as u32, symbol)]))
     }
 }
 

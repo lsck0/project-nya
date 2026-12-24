@@ -29,6 +29,7 @@ fn layout_item(layout: &TypeLayout) -> (Value, String) {
         | LayoutKind::Scalar(_)
         | LayoutKind::Lanes(_)
         | LayoutKind::Pointer
+        | LayoutKind::Function
         | LayoutKind::Storage
         | LayoutKind::Cyclic
         | LayoutKind::TooLarge => String::new(),
