@@ -21,3 +21,5 @@ order from a seed.
 
 - R-139, R-189, R-202, R-314, R-317
 - `LANGUAGE_SPEC.md`, Concurrency and I/O
+- `LANGUAGE_SPEC.md`, Handles and arenas
+- `LANGUAGE_SPEC.md`, Simulation models

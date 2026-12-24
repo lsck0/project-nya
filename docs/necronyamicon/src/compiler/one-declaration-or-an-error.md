@@ -22,3 +22,6 @@ You write three functions of one name, predict which one a call picks, and then 
 - R-033, R-186, R-223, R-261, R-279, R-282, R-313
 - `COMPILER_SPEC.md`, Overload and return-type resolution
 - `LANGUAGE_SPEC.md`, Overloading
+- `LANGUAGE_SPEC.md`, Distinct types
+- `LANGUAGE_SPEC.md`, Structs and shapes
+- `LANGUAGE_SPEC.md`, Literals

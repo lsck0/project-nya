@@ -7,8 +7,8 @@ to understand it.
 
 ## What you build
 
-You take the program that prints `hello, world` and follow its one line from bytes to machine code, with a command per
-stage.
+You take the program that prints `hello, world` and follow its one line from its bytes to the LLVM IR that is left after
+the passes, with a command per stage. The machine code itself has no dump.
 
 ## Sections
 
@@ -25,3 +25,4 @@ stage.
 - `COMPILER_SPEC.md`, Pipeline and data structures
 - `COMPILER_SPEC.md`, Tracing
 - `COMPILER_SPEC.md`, nya IR
+- `LANGUAGE_SPEC.md`, Option, Result and early return

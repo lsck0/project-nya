@@ -21,3 +21,6 @@ The cat meets a skeleton that wants its hand back. A quest, a shop and a table o
 - R-191, R-195, R-410
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Porting nyangine
+- `LANGUAGE_SPEC.md`, Literals
+- `LANGUAGE_SPEC.md`, Libraries for services, data and interfaces

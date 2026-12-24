@@ -22,3 +22,5 @@ Catacombs gets a menu, an inventory and a settings screen that works with the ke
 - `LANGUAGE_SPEC.md`, Libraries for services, data and interfaces
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Compile time parameters and requirements
+- `LANGUAGE_SPEC.md`, Porting nyangine

@@ -4,7 +4,7 @@
 
 The compiler of nya knows one branch, `switch`, and one loop, `loop`. It does not know `if`. The `if` you have been
 writing is a function in `lib/std/core.nl`, and you can write functions like it. In this chapter you give the familiar
-three control forms of its own, look at what the compiler makes of them, and break each one to see what it says.
+three control forms of its own, look at what the compiler makes of them, and break two of them to see what it says.
 
 ## Reading if
 
@@ -285,8 +285,8 @@ formatter and people who have never seen your form can all still read the file.
 
 ## Try it
 
-- Write `(until _ {_})`, a loop that runs until its condition holds. Decide first which of its two operands may be a
-  plain type.
+- Write `(until _ {_})`, a loop that runs until its condition holds. Decide first which type each of its two operands
+  needs.
 - Give `unless` an `else`. It is a second declaration, and `(if _ {_} else _)` in `lib/std/core.nl` shows its name.
 
 ## Rests on
@@ -296,3 +296,5 @@ formatter and people who have never seen your form can all still read the file.
 - `LANGUAGE_SPEC.md`, Built-in operations
 - `LANGUAGE_SPEC.md`, Loops, iterators and pipelines
 - `LANGUAGE_SPEC.md`, Typed trees and macros
+- `LANGUAGE_SPEC.md`, Recursion and bounds
+- `LANGUAGE_SPEC.md`, Option, Result and early return

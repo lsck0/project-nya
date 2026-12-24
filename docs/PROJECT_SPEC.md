@@ -95,7 +95,7 @@ docs/
     src/language/           part one, a chapter a file, around one program that grows
     src/standard-library/   part two, a chapter a task; symbols stay with nya doc, R-006
     src/engine/             part three, a chapter a file, around one game
-    src/compiler/           part four, a chapter a file, from one line down to machine code
+    src/compiler/           part four, a chapter a file, from one line down to what LLVM makes of it
   overview_page.py          writes the overview page from examples/overview.nl and the template beside it, both
   overview_page.template.html  brought with overview.nl before P6
 notes/                      dated research notes written here, one directory per <date>-<topic>
@@ -544,6 +544,7 @@ out/
   keys/                     the generated android debug key, R-288
   gen/                      data a build's message loop writes, never an input, R-260
   doc/                      nya doc's HTML, R-006
+  necronyamicon/            the book's HTML, in this repository alone, written by mdBook from docs/necronyamicon/
   profile/                  Perfetto traces and flame graphs, R-134
   trace.json                the compiler's own trace with -compiler_trace
   hot/                      the hot reload and control socket, owner-only, and the token beside it, R-018

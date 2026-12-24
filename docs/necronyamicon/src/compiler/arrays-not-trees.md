@@ -22,3 +22,5 @@ You read the syntax tree of a small file as the arrays it is stored in, and work
 - `COMPILER_SPEC.md`, Interned ids and arenas
 - `COMPILER_SPEC.md`, Data-oriented layout
 - `COMPILER_SPEC.md`, Source layout
+- `COMPILER_SPEC.md`, Salsa, with a fence around it
+- `COMPILER_SPEC.md`, Tracing

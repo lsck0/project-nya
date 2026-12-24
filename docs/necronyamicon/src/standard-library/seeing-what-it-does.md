@@ -24,3 +24,4 @@ forgot to close.
 - R-134, R-208, R-265, R-432
 - `LANGUAGE_SPEC.md`, Logging and metrics
 - `LANGUAGE_SPEC.md`, Build modes
+- `LANGUAGE_SPEC.md`, Debug information, traces and crash reports

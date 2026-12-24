@@ -24,3 +24,4 @@ then leak one on purpose to see who tells you.
 - R-187, R-188, R-189, R-254, R-266, R-318, R-328
 - `LANGUAGE_SPEC.md`, Handles and arenas
 - `LANGUAGE_SPEC.md`, Null and zero
+- `LANGUAGE_SPEC.md`, Pointers, null and zero

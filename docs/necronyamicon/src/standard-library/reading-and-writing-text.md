@@ -21,3 +21,4 @@ with its own type.
 
 - R-107, R-108, R-109, R-112, R-209, R-234, R-281
 - `LANGUAGE_SPEC.md`, Strings and characters
+- `LANGUAGE_SPEC.md`, Structs and shapes

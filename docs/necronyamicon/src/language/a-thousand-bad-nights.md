@@ -26,3 +26,4 @@ them loses the cat's dinner. You replay that night, find the bug and keep the ni
 - R-135, R-224, R-264, R-314, R-321, R-322, R-332, R-339
 - `LANGUAGE_SPEC.md`, Simulation models
 - `LANGUAGE_SPEC.md`, What a passing run guarantees
+- `LANGUAGE_SPEC.md`, Every effect through the context

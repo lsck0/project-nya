@@ -23,3 +23,7 @@ You read the IR of an addition, find the overflow check in it, and follow that c
 - R-011, R-015, R-069, R-121, R-294, R-303, R-347
 - `COMPILER_SPEC.md`, nya IR
 - `COMPILER_SPEC.md`, Backends, linking and targets
+- `LANGUAGE_SPEC.md`, Targets and linking
+- `COMPILER_SPEC.md`, Parallelism
+- `LANGUAGE_SPEC.md`, Assertions and traps
+- `LANGUAGE_SPEC.md`, C interop

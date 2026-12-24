@@ -20,3 +20,5 @@ Crates can be pushed, a door swings, and the rats find a way around the crates t
 - R-191, R-403
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Porting nyangine
+- `LANGUAGE_SPEC.md`, Targets and linking

@@ -22,3 +22,5 @@ The dungeon becomes a cave with water in it, and the cat gets bones to walk with
 - `LANGUAGE_SPEC.md`, Vectors and matrices
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, One language on the GPU
+- `LANGUAGE_SPEC.md`, Porting nyangine

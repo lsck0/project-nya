@@ -24,3 +24,5 @@ You write a constant that takes a million steps, count the steps, and then excee
 - `COMPILER_SPEC.md`, The compile time interpreter
 - `COMPILER_SPEC.md`, Native macros
 - `COMPILER_SPEC.md`, Compile time memory
+- `LANGUAGE_SPEC.md`, Evaluation
+- `COMPILER_SPEC.md`, nya IR

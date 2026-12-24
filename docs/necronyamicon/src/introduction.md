@@ -7,6 +7,9 @@ Everything it does to the world goes through one value called `context`, so a te
 run that went wrong can be played again from its seed. The compiler stays beside the running program and patches it on
 every save. Most of what other languages build in, `if` among it, is library code you can read, copy and change.
 
+That is the design, and part of it runs. Today the compiler checks, builds and runs programs, and `if` is library code
+already. Patching a running program comes with phase P4, `context` with P5 and the simulated world with P7.
+
 Older books of this kind drove their readers mad by explaining too much at once. This one tries the opposite. You build
 something in every chapter, and each chapter explains one idea with it.
 
@@ -22,8 +25,8 @@ setting, serving a page. You start with `scry`, a small tool that searches files
 The third part is the engine. You make Catacombs, a game about a cat in a dungeon, from an empty window to a world that
 two people share.
 
-The fourth part is the compiler. You follow one line of nya down to machine code, then read how each stage works, and at
-the end you change one.
+The fourth part is the compiler. You follow one line of nya down to what LLVM makes of it, then read how each stage
+works, and at the end you change one.
 
 ## What this book leaves out
 

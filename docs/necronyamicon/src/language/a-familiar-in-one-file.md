@@ -25,3 +25,7 @@ it, build it into an executable and send that file to a friend.
 - `LANGUAGE_SPEC.md`, Scopes and files
 - `LANGUAGE_SPEC.md`, Imports and the prelude
 - `LANGUAGE_SPEC.md`, One executable
+- `LANGUAGE_SPEC.md`, Programs and build.nl
+- `LANGUAGE_SPEC.md`, Declarations and blocks
+- `LANGUAGE_SPEC.md`, Attached functions
+- `LANGUAGE_SPEC.md`, Constants, locals and header blocks

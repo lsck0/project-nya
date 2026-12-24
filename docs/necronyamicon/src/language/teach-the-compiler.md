@@ -27,3 +27,6 @@ write a check that fails the build when a trick has no documentation.
 - `LANGUAGE_SPEC.md`, Checks, diagnostics and the build's message loop
 - `LANGUAGE_SPEC.md`, Tags and constructed types
 - `LANGUAGE_SPEC.md`, The build's message loop
+- `LANGUAGE_SPEC.md`, Literals
+- `LANGUAGE_SPEC.md`, Constructed declarations
+- `LANGUAGE_SPEC.md`, Every error once, where the reader wrote it

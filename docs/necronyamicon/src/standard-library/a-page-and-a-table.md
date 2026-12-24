@@ -22,3 +22,4 @@ compile error.
 - R-172, R-173, R-174, R-175
 - `LANGUAGE_SPEC.md`, Libraries for services, data and interfaces
 - `PROJECT_SPEC.md`, The standard library
+- `LANGUAGE_SPEC.md`, Tags and constructed types

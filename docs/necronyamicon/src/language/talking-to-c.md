@@ -1,7 +1,8 @@
 # Talking to C
 
-> **Waits for P8.** Declaring a C function by hand and calling it works today. Bindings from headers, the shipped
-> libraries and callbacks come with P8. This page is the plan of the chapter.
+> **Waits for P8.** Declaring a C function by hand and calling it works today, and `nya bind` writes the binding of a
+> simple header. The rest of bindings, the shipped libraries and callbacks come with P8. This page is the plan of the
+> chapter.
 
 C is called where it is needed, with a declaration and nothing else. The compiler ships a set of C libraries with their
 bindings, and a grant in the build says who may use them.
@@ -24,3 +25,5 @@ use the SQLite that ships with nya.
 - R-057, R-058, R-086, R-130, R-201, R-227, R-303, R-403
 - `LANGUAGE_SPEC.md`, C interop
 - `LANGUAGE_SPEC.md`, Targets and linking
+- `LANGUAGE_SPEC.md`, Scopes and files
+- `LANGUAGE_SPEC.md`, Every effect through the context

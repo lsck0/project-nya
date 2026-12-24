@@ -23,3 +23,6 @@ The room fills with rats, crates and doors. A thousand of them cost less than yo
 - `LANGUAGE_SPEC.md`, Handles and arenas
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Attached functions
+- `LANGUAGE_SPEC.md`, Overloading
+- `LANGUAGE_SPEC.md`, Porting nyangine

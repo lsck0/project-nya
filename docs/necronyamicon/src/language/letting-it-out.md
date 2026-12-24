@@ -26,3 +26,6 @@ browser.
 - `LANGUAGE_SPEC.md`, Programs and build.nl
 - `LANGUAGE_SPEC.md`, Build modes
 - `LANGUAGE_SPEC.md`, Targets and linking
+- `COMPILER_SPEC.md`, Backends, linking and targets
+- `LANGUAGE_SPEC.md`, Imports and the prelude
+- `LANGUAGE_SPEC.md`, What a passing run guarantees

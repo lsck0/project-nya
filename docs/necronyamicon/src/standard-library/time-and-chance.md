@@ -22,3 +22,4 @@ are different types for different questions.
 - `LANGUAGE_SPEC.md`, Every effect through the context
 - `LANGUAGE_SPEC.md`, Concurrency and I/O
 - `PROJECT_SPEC.md`, The base std
+- `LANGUAGE_SPEC.md`, Simulation models

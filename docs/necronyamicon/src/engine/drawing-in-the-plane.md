@@ -22,3 +22,4 @@ The square becomes a cat. It gets a sprite that walks, a dark room and a lamp.
 - `LANGUAGE_SPEC.md`, One language on the GPU
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Porting nyangine

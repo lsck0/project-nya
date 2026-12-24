@@ -21,3 +21,4 @@ You crash the familiar on a friend's machine, get one file back and open it at t
 
 - R-161, R-162, R-163, R-164, R-165, R-208, R-242
 - `LANGUAGE_SPEC.md`, Debug information, traces and crash reports
+- `LANGUAGE_SPEC.md`, Reflection

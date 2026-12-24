@@ -23,3 +23,5 @@ that loses food, and then fix it.
 - R-139, R-202, R-235, R-250, R-297, R-314, R-333
 - `LANGUAGE_SPEC.md`, Sharing between threads
 - `LANGUAGE_SPEC.md`, Concurrency and I/O
+- `LANGUAGE_SPEC.md`, Intrinsics and language hooks
+- `LANGUAGE_SPEC.md`, Simulation models

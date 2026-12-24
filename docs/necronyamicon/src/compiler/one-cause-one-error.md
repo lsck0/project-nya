@@ -22,3 +22,4 @@ You make one mistake in a program, look at the message, and write the test that 
 
 - R-140, R-141, R-142, R-143, R-144, R-145, R-309, R-380
 - `LANGUAGE_SPEC.md`, Every error once, where the reader wrote it
+- `COMPILER_SPEC.md`, Pipeline and data structures

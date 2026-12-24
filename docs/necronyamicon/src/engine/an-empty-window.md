@@ -22,3 +22,5 @@ You open a window for Catacombs, put a square in it and steer the square with th
 - R-191, R-206
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Porting nyangine
+- `LANGUAGE_SPEC.md`, Startup and shutdown

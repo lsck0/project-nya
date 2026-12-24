@@ -23,3 +23,6 @@ each one also works without the others.
 - R-006, R-178, R-224, R-317, R-423, R-425, R-428
 - `PROJECT_SPEC.md`, The base std
 - `LANGUAGE_SPEC.md`, Libraries for services, data and interfaces
+- `LANGUAGE_SPEC.md`, One executable
+- `LANGUAGE_SPEC.md`, Every effect through the context
+- `LANGUAGE_SPEC.md`, Concurrency and I/O

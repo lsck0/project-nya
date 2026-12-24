@@ -23,3 +23,5 @@ You take a small requirement that is still open, write its test, make it pass an
 - `PROJECT_SPEC.md`, Development
 - `PROJECT_SPEC.md`, The toolchain repository
 - `COMPILER_SPEC.md`, The test suite
+- `LANGUAGE_SPEC.md`, Every error once, where the reader wrote it
+- `COMPILER_SPEC.md`, Tracing

@@ -23,3 +23,5 @@ You add a key that turns back time, then use it to find a bug that shows up once
 - `LANGUAGE_SPEC.md`, Simulation models
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Libraries for services, data and interfaces
+- `LANGUAGE_SPEC.md`, Porting nyangine

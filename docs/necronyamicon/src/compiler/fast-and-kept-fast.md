@@ -1,6 +1,7 @@
 # Fast, and kept fast
 
-> **Ready.** The budgets for a million lines become gates with P4. This page is the plan of the chapter.
+> **Ready.** The frontend and the checking of bodies are gated over a million lines from P2. Whole builds, the budget of
+> each stage and memory follow with P4. This page is the plan of the chapter.
 
 Speed is a requirement with a number, and a change that breaks the number does not land. Counting instructions gives the
 same answer on a busy machine.
@@ -23,3 +24,6 @@ You measure a stage, make it slower by a tenth and watch the gate refuse it.
 - `COMPILER_SPEC.md`, Speed and memory budgets
 - `COMPILER_SPEC.md`, Line budgets
 - `PROJECT_SPEC.md`, Development
+- `LANGUAGE_SPEC.md`, Compile speed
+- `COMPILER_SPEC.md`, Parallelism
+- `COMPILER_SPEC.md`, Tracing

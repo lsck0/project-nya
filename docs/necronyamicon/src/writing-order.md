@@ -23,8 +23,10 @@ is a page that somebody has to rewrite.
 | with P5  | [Teach the compiler your rules](language/teach-the-compiler.md)                                              | language         |
 | with P5  | [Reading and writing text](standard-library/reading-and-writing-text.md)                                     | standard library |
 | with P5  | [A machine inside the compiler](compiler/a-machine-inside-the-compiler.md)                                   | compiler         |
+| with P5  | [The build that listens](compiler/the-build-that-listens.md)                                                 | compiler         |
 | with P5  | [The compiler as a service](compiler/the-compiler-as-a-service.md)                                           | compiler         |
 | with P6  | [One declaration or an error](compiler/one-declaration-or-an-error.md)                                       | compiler         |
+| with P7  | [Say what must hold](language/say-what-must-hold.md)                                                         | language         |
 | with P7  | [The world comes in through one door](language/the-world-comes-through-one-door.md)                          | language         |
 | with P7  | [A thousand bad nights from one seed](language/a-thousand-bad-nights.md)                                     | language         |
 | with P7  | [Tests that look for trouble](language/tests-that-look-for-trouble.md)                                       | language         |
@@ -77,8 +79,8 @@ These hold for every chapter, and [Syntax is a library](language/syntax-is-a-lib
 - Mark what does not exist yet as planned, with its phase, in a section of its own at the end.
 - Leave the reference to `nya doc`, R-006. The second part explains which tool fits a job and how the tools work
   together. It names a function where it uses it, and it never lists the members of a module or repeats a signature.
-- Leave the rules to the specs. Name the requirement and its section under **Rests on**, and explain the idea in your
-  own words.
+- Leave the rules to the specs. Name each requirement and the section it stands in under **Rests on**, and explain the
+  idea in your own words.
 - Write short sentences with plain words. The jokes belong in names and openings, never in an explanation.
 
 A written chapter opens with **Written** and the date its programs last ran. A change of the language that breaks one of

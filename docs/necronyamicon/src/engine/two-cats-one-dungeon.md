@@ -22,3 +22,5 @@ A friend joins your dungeon with a line of text you send them.
 - `LANGUAGE_SPEC.md`, Every effect through the context
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Porting nyangine
+- `LANGUAGE_SPEC.md`, Simulation models

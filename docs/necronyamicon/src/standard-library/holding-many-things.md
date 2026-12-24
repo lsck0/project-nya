@@ -23,3 +23,4 @@ There is one container per job. Which one you need follows from how you ask for 
 - `LANGUAGE_SPEC.md`, Loops, iterators and pipelines
 - `LANGUAGE_SPEC.md`, Handles and arenas
 - `PROJECT_SPEC.md`, The base std
+- `LANGUAGE_SPEC.md`, Reflection and induced shapes

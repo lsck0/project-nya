@@ -22,3 +22,5 @@ You tune how the cat walks and jumps with the game open beside your editor, and 
 - `LANGUAGE_SPEC.md`, Hot reload
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, One language on the GPU
+- `LANGUAGE_SPEC.md`, Libraries for services, data and interfaces

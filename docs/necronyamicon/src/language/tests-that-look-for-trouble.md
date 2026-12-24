@@ -15,9 +15,10 @@ fuzzer that looks for a file no cat would write.
 1. Tag a function with `#test` and run it with `nya test`.
 2. State a property, and let the library draw the values.
 3. Shrink a failing value to the smallest one that still fails.
-4. Fuzz the reader of the save file, guided by coverage.
-5. Expect a trap with `#traps`.
-6. Turn a documentation example into a test, and a slow function into a `#bench`.
+4. Let the clauses of a function be its test, and write no other.
+5. Fuzz the reader of the save file, guided by coverage.
+6. Expect a trap with `#traps`.
+7. Turn a documentation example into a test, and a slow function into a `#bench`.
 
 ## Rests on
 

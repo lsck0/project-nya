@@ -1,7 +1,6 @@
 # Errors are values
 
-> **Ready.** `Option`, `Result`, `?`, `!` and `defer` run today. The section on asserts waits for P7. This page is the
-> plan of the chapter.
+> **Ready.** `Option`, `Result`, `?`, `!` and `defer` run today. This page is the plan of the chapter.
 
 An operation that can fail returns the failure. There are no exceptions, so what can go wrong stands in the signature,
 and passing it on costs one character.
@@ -25,3 +24,4 @@ of these comes back as a value that `main` turns into a line of text.
 - `LANGUAGE_SPEC.md`, Option, Result and early return
 - `LANGUAGE_SPEC.md`, Cleanup and resources
 - `LANGUAGE_SPEC.md`, Assertions and traps
+- `LANGUAGE_SPEC.md`, Declaration and return

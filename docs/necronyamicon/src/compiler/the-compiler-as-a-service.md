@@ -21,3 +21,7 @@ You ask one question three ways, by hovering in Neovim, on the command line and 
 
 - R-005, R-081, R-312, R-340, R-351, R-402, R-437, R-438, R-439
 - `COMPILER_SPEC.md`, LSP and the tool surface
+- `LANGUAGE_SPEC.md`, One executable
+- `LANGUAGE_SPEC.md`, Evaluation
+- `LANGUAGE_SPEC.md`, Hot reload
+- `LANGUAGE_SPEC.md`, Every error once, where the reader wrote it

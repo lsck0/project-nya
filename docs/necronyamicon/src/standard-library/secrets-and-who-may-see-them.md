@@ -19,7 +19,8 @@ in one place.
 
 ## Rests on
 
-- R-172, R-208, R-403, R-434, R-435
+- R-208, R-403, R-434, R-435
 - `LANGUAGE_SPEC.md`, Libraries for services, data and interfaces
 - `LANGUAGE_SPEC.md`, Logging and metrics
 - `LANGUAGE_SPEC.md`, Debug information, traces and crash reports
+- `LANGUAGE_SPEC.md`, Targets and linking

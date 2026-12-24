@@ -19,7 +19,10 @@ You pack Catacombs, put it on a phone and on a web page, and hand out a small ed
 
 ## Rests on
 
-- R-105, R-179, R-196, R-206, R-288, R-300, R-405
+- R-105, R-196, R-206, R-288, R-300, R-405
 - `LANGUAGE_SPEC.md`, Targets and linking
 - `PROJECT_SPEC.md`, `engine`
 - `PROJECT_SPEC.md`, Modules in order
+- `LANGUAGE_SPEC.md`, Literals
+- `LANGUAGE_SPEC.md`, Porting nyangine
+- `LANGUAGE_SPEC.md`, Startup and shutdown

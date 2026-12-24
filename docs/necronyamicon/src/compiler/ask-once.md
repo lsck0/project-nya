@@ -25,3 +25,4 @@ empty line above it and see that nothing was.
 - `COMPILER_SPEC.md`, Incremental model and queries
 - `COMPILER_SPEC.md`, Salsa, with a fence around it
 - `COMPILER_SPEC.md`, Parallelism
+- `LANGUAGE_SPEC.md`, No conditional compilation, no declaration order

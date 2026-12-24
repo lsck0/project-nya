@@ -25,3 +25,5 @@ You run the compiler under a thousand schedules, let its disk fail, and replay t
 - `COMPILER_SPEC.md`, Fuzzing
 - `COMPILER_SPEC.md`, Live invariants
 - `COMPILER_SPEC.md`, The crash funnel
+- `LANGUAGE_SPEC.md`, What a passing run guarantees
+- `COMPILER_SPEC.md`, Tracing
