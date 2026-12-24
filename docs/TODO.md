@@ -2111,13 +2111,8 @@ Open, whether the file, `std` or the compiler is to change:
 2026-12-24: stopped at the designer's word, the week's quota being used up. Everything written is committed and pushed;
 what is not on `master` lies on the branches below, and no agent or build runs. The work goes on in this order:
 
-1. `wip/lib-folder` (ca04a6878, over this file's parent): `std/`, `engine/` and `bindings/` move into `lib/`, the one
-   folder the compiler, the language server and an installation know, and `NYA_LIB` replaces `NYA_STD`, the designer's
-   order of 2026-12-24. Reviewed, PASS. Open: the `cli` and simulation suites against the parent, the bench rows, its
-   gate.
-2. `wip/missing-semicolon` (b55df33a0, over 10356c6f6): a body whose last line misses its `;` is told so with the fix,
-   and one that misses `return` too. The frontend suite fails in the tests open on `master` alone. Open: clippy, a
-   review, its gate.
+1. Landed on 2026-12-24: `wip/lib-folder`, which moves `std/`, `engine/` and `bindings/` into `lib/`.
+2. Landed on 2026-12-24: `wip/missing-semicolon`, which names the missing `;` or `return` at the end of a body.
 3. The triangle, a program that draws in an SDL window with its shaders written in nya, ordered by the designer on
    2026-12-24, before the wrap-up. `examples/triangle/main.nl` stands on `wip/triangle-sdl` with its SDL parts declared
    by hand; with SPIR-V put in through `file.embed` it ran offscreen on lavapipe without a validation message, and its
