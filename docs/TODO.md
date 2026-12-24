@@ -363,10 +363,11 @@ gate test that changes with one is named again, in that change, by a line of its
 writes its new hash.
 
 - Loading, R-258: an import in a file of `std/` that is followed only once a reached declaration names it. To be
-  narrowed in that change: an import whose scope declares free operators, foreign attachments, `@implicit` conversions
-  or literal functions loads as today, with the file that states it. Which imports those are must be known without
-  reading the imported file: a mark, a list that a test checks, or loading every import of a reached file that has such
-  uses.
+  narrowed in that change: a directory's scope is made of its files' stated names, R-021, so each of its files is still
+  read for its first line; and an import whose scope declares free operators, foreign attachments, `@implicit`
+  conversions or literal functions loads as today, with the file that states it. Which imports those are must be known
+  without reading the imported file: a mark, a list that a test checks, or loading every import of a reached file that
+  has such uses.
 - P3's probe, R-191: `tests/fuzz/oracle.rs::r191_arena_and_pool_probe_equals_its_c_twin_for_100_seeds` moves to P5 in
   `tests/requirements.toml`, and P3 gets a test that ports a small file of the mathematics.
 - LLVM's arena without the teardown: a test that both outputs are equal, then the teardown goes, R-378.

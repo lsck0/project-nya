@@ -51,8 +51,8 @@ pub use crate::summary::{
 };
 pub(crate) use crate::summary::{
     EditedDeclaration, LITERAL_NAME, TAG_NAME_START, aliases_of, body_declares, body_summary_build, declaration_edited,
-    declaration_expands, declaration_node, literal_declare, literal_is_declared, path_tokens, pattern_bindings,
-    signature_of, subtree_copy, summary_build, text_push, text_summary, tree_of, value_names,
+    declaration_expands, declaration_node, import_target, literal_declare, literal_is_declared, path_tokens,
+    pattern_bindings, signature_of, subtree_copy, summary_build, text_push, text_summary, tree_of, value_names,
 };
 use crate::syntax::{NodeKind, SyntaxTree, statement_parse};
 
@@ -661,9 +661,9 @@ fn outline_named_or_phase(db: &dyn salsa::Database, file: SourceFile, key: u64) 
             let alias = || {
                 let syntax = declaration_syntax(db, declaration)?;
                 let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
-                let aliases = aliases_of(&syntax.tree, &syntax.source, node).into_iter().enumerate();
+                let mut aliases = aliases_of(&syntax.tree, &syntax.source, node).into_iter().enumerate();
                 let place = entry.name[0] - entry.span[0];
-                aliases.filter(|(_, alias)| !entry.in_pattern || alias.start(&syntax.tree) == place).next()
+                aliases.find(|(_, alias)| !entry.in_pattern || alias.start(&syntax.tree) == place)
             };
             let alias = if entry.kind == DeclarationKind::Alias { alias() } else { None };
             let (binding, target) = alias.map_or((0, String::new()), |(binding, alias)| (binding as u32, alias.target));
@@ -723,33 +723,37 @@ pub(crate) fn names_of(db: &dyn salsa::Database, file: SourceFile, name: &str) -
     }
 }
 
-/// A declaration of an outlined file that may import a scope.
-pub(crate) enum OutlinedImport {
-    /// `const io := scope "std/io";`.
-    Named(Declaration),
-    /// The paths that the names of a scope pattern stand for, as `NameEntry::target` writes them; `None` for one that
-    /// does not parse.
-    Pattern(Option<Vec<String>>),
-}
-
-/// What an outlined file imports, in source order; none of it is noted as read, `name_note`.
-pub(crate) fn outlined_imports(db: &dyn salsa::Database, file: SourceFile, outline: &Outline) -> Vec<OutlinedImport> {
-    let mut imports = Vec::new();
+/// The paths of what an outlined file imports and of the names its scope patterns bind, in source order, as
+/// `NameEntry::target` writes them; `None` for a statement that does not parse. None of it is noted as read,
+/// `name_note`.
+pub(crate) fn outlined_imports(db: &dyn salsa::Database, file: SourceFile, outline: &Outline) -> Vec<Option<String>> {
+    let mut targets = Vec::new();
     // The names of one scope pattern share its bytes, so the first stands for all.
     for statement in outline.entries.chunk_by(|left, right| left.span == right.span) {
         let first = &statement[0];
-        if first.kind == DeclarationKind::Import {
-            imports.push(OutlinedImport::Named(outline_declaration(db, file, first)));
-        } else if first.in_pattern {
-            let targets = declaration_syntax(db, outline_declaration(db, file, first)).and_then(|syntax| {
-                let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
-                let aliases = aliases_of(&syntax.tree, &syntax.source, node);
-                Some(aliases.into_iter().map(|alias| alias.target).collect())
-            });
-            imports.push(OutlinedImport::Pattern(targets));
+        if first.kind != DeclarationKind::Import && !first.in_pattern {
+            continue;
         }
+        let syntax = declaration_syntax(db, outline_declaration(db, file, first));
+        let parsed = syntax.as_ref().and_then(|syntax| {
+            let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
+            Some((syntax, node, syntax.tree.slot(node, 2)?))
+        });
+        let Some((syntax, node, value)) = parsed else {
+            targets.push(None);
+            continue;
+        };
+        if first.kind == DeclarationKind::Alias {
+            let aliases = aliases_of(&syntax.tree, &syntax.source, node);
+            targets.extend(aliases.into_iter().map(|alias| Some(alias.target)));
+            continue;
+        }
+        if syntax.tree.slot(value, 1).is_some() {
+            harness::not_supported("P5");
+        }
+        targets.push(import_target(&syntax.tree, &syntax.source, value));
     }
-    imports
+    targets
 }
 
 /// A top level declaration by what its file's text says of it, its copy not read.

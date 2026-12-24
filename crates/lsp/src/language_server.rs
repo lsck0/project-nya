@@ -3050,8 +3050,10 @@ mod tests {
         const THREADS: usize = 8;
         const RUNS: usize = 5;
         const FORM: &str = "not supported yet: ";
-        let importer = "scope main;\n\nconst cli := scope \"std/cli\";\nconst html := scope \"std/html\";\n\
-                        const io := scope \"std/io\";\n";
+        // Of `std/` a program checks what it names: here two types that reach many files, one of them a form.
+        let importer = "scope main;\n\nconst build := scope \"std/build\";\nconst context := scope \"std/context\";\n\n\
+                        const planned := fn() {\n    let plan := build.Plan.{};\n};\n\n\
+                        const held := fn() {\n    let held := context.Context.{};\n};\n";
         let platform = platform(&[("/project/main.nl", importer)]);
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/std");
         let real = RealFileSystem::new();
@@ -3074,7 +3076,12 @@ mod tests {
             reported
         };
         let on_one = published(Arc::new(SimulatedExecutor::new(Seed(0))));
-        assert!(!on_one.is_empty(), "std checks clean, so this test needs a program with errors and forms of its own");
+        let (forms, others): (Vec<&String>, Vec<&String>) =
+            on_one.values().flatten().partition(|message| message.starts_with(FORM));
+        assert!(
+            !forms.is_empty() && !others.is_empty(),
+            "what the program names checks clean, so it has to name something else of std with errors and forms"
+        );
 
         let layout = Layout {
             library: Library::of_scopes(settings().library_checkout, &["std"]),

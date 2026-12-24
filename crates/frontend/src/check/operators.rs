@@ -432,6 +432,23 @@ fn outlined_of_owner<'outline>(
     })
 }
 
+/// What the outline of the shape's own file says it attaches without a value, the constants first; `None` for a file
+/// that is read whole.
+pub(super) fn shape_unvalued_outlined(db: Db<'_>, shape: Declaration) -> Option<Vec<Declaration>> {
+    let file = shape.file(db);
+    let owner = queries::declaration_name(db, shape);
+    let outline = queries::file_outline(db, file)?;
+    let entries = outline.required.iter().map(|&index| &outline.entries[index as usize]);
+    let is_owners = |entry: &&OutlineEntry| queries::outline_text(db, file, [entry.name[0], entry.owner_end]) == owner;
+    let mut required: Vec<&OutlineEntry> = entries.filter(is_owners).collect();
+    required.sort_by_key(|entry| entry.kind == DeclarationKind::Function);
+    let declaration = |entry: &OutlineEntry| {
+        queries::name_note(db, file, entry.key);
+        queries::outline_declaration(db, file, entry)
+    };
+    Some(required.into_iter().map(declaration).collect())
+}
+
 /// `shape_functions`' body: what the shape's own file attaches to it, each with the name `attached_find` takes.
 pub(crate) fn shape_functions_build(db: Db<'_>, shape: Declaration) -> Vec<(Declaration, String)> {
     let file: SourceFile = shape.file(db);

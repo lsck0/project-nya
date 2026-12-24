@@ -64,6 +64,9 @@ pub struct Outline {
     /// The operators whose heads say what a symbol folds as, whatever their owner: the first of each symbol and each one
     /// under another mark than the one before it. One without a mark says nothing more after another of its symbol.
     pub heads: Vec<u32>,
+    /// The attached declarations without a value, nor a mark that says what runs in its place, each of which may make its
+    /// owner a shape, R-223.
+    pub required: Vec<u32>,
     /// The constants that call `precedence_groups`.
     pub groups: Vec<u32>,
     /// The first entry of each bucket, their count a power of two.
@@ -207,6 +210,14 @@ struct Head {
     pattern_names: Vec<[usize; 2]>,
 }
 
+/// What an item of a scope pattern does.
+enum PatternItem {
+    /// It binds the name that stands here.
+    Name([usize; 2]),
+    /// It takes apart a scope by the pattern that starts at the position.
+    Nested,
+}
+
 /// The braces of a declaration's value that stand outside brackets: where the last one ends, how many there are and how
 /// many of them hold the members of a type written in place, `fn() -> struct { line: u64; } { ... }`.
 #[derive(Clone, Copy)]
@@ -345,6 +356,8 @@ impl<'source> Pass<'source> {
 
     /// Moves to the next structural byte and past what it starts; the byte and the bracket depth after it. `None` where
     /// a bracket closes that never opened, a string does not end or the file does.
+    // Each byte that matters goes through here, and beside three callers it would be a call each.
+    #[inline(always)]
     fn structural_step(&mut self, depth: u32) -> Option<(u8, u32)> {
         let source = self.source;
         let at = self.marked_find(self.position, |marks| marks.structural);
@@ -477,6 +490,9 @@ impl<'source> Pass<'source> {
             None => DeclarationKind::Constant,
         };
         if head.pattern_names.is_empty() {
+            if value.is_none() && !head.implemented && head.owner_end > head.name[0] {
+                self.outline.required.push(self.outline.entries.len() as u32);
+            }
             self.entry_push([start, end], &head, kind, false);
             return Some(());
         }
@@ -500,37 +516,16 @@ impl<'source> Pass<'source> {
         let mut names = Vec::new();
         let mut depth = 0;
         loop {
-            // An item, or the pattern itself: names in braces, or one name.
             if self.eat(b'.') {
                 if !self.eat(b'{') {
                     return None;
                 }
                 depth += 1;
             } else {
-                let mut bound = self.position;
-                if self.name().is_empty() {
-                    return None;
+                match self.pattern_item()? {
+                    PatternItem::Nested => continue,
+                    PatternItem::Name(name) => names.push(name),
                 }
-                let mut end = self.position;
-                self.trivia_skip();
-                if self.eat(b'=') {
-                    self.trivia_skip();
-                    if self.peek() == Some(b'.') {
-                        continue;
-                    }
-                    bound = self.position;
-                } else if self.word_at(self.position) == b"as" {
-                    self.word();
-                    self.trivia_skip();
-                    bound = self.position;
-                }
-                if bound == self.position {
-                    if self.name().is_empty() {
-                        return None;
-                    }
-                    end = self.position;
-                }
-                names.push([bound, end]);
                 self.trivia_skip();
                 if !self.eat(b',') && self.peek() != Some(b'}') {
                     return None;
@@ -549,11 +544,38 @@ impl<'source> Pass<'source> {
         }
     }
 
-    /// Whether the `{` at `at` opens the members of a type written in place.
+    /// One item of a scope pattern: `area`, `volume as size`, `volume = size` or the `solid = ` before a pattern.
+    fn pattern_item(&mut self) -> Option<PatternItem> {
+        let field = self.name_range()?;
+        self.trivia_skip();
+        let is_matched = self.eat(b'=');
+        let is_renamed = !is_matched && self.word_at(self.position) == b"as";
+        if is_renamed {
+            self.word();
+        }
+        if !is_matched && !is_renamed {
+            return Some(PatternItem::Name(field));
+        }
+        self.trivia_skip();
+        if is_matched && self.peek() == Some(b'.') {
+            return Some(PatternItem::Nested);
+        }
+        Some(PatternItem::Name(self.name_range()?))
+    }
+
+    /// Skips the name here and returns where it stands, `None` for anything else.
+    fn name_range(&mut self) -> Option<[usize; 2]> {
+        let start = self.position;
+        let is_name = !self.name().is_empty();
+        is_name.then_some([start, self.position])
+    }
+
+    /// Whether the `{` at `at` opens the members of a type written in place, not the block behind `is .struct`.
     fn opens_type(&self, at: usize) -> bool {
         let before = self.source[..at].trim_ascii_end();
-        let words: [&[u8]; 3] = [b"struct", b"union", b"enum"];
-        before.len() > self.comment_end && words.iter().any(|word| ends_with_word(before, word))
+        let word = before.len() - before.iter().rev().take_while(|&&byte| is_identifier_continue(byte)).count();
+        let (behind, word) = before.split_at(word);
+        before.len() > self.comment_end && !behind.ends_with(b".") && matches!(word, b"struct" | b"union" | b"enum")
     }
 
     /// Whether the `=` just passed is of a `==`, `!=`, `<=` or `>=`, itself passed whole; `None` for one of another
@@ -966,12 +988,48 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_pattern_declares_each_name_it_binds() {
+        let source = "scope a(b: u8) requires b > 0;\nconst .{ c, d as e, f = .{ g, h as i }, } := scope \"j\";\n\
+                      const .{ k } := c.l;\nconst .{ m } := scope \"n\"(.{ o = 1 });";
+        assert_eq!(names(source), Some(["c", "e", "g", "i", "k", "m"].map(str::to_owned).to_vec()));
+        let outline = outline_read(source.as_bytes()).expect("the file has an outline");
+        assert!(outline.entries.iter().all(|entry| entry.in_pattern));
+        let kinds: Vec<DeclarationKind> = outline.entries[4..].iter().map(|entry| entry.kind).collect();
+        assert_eq!(kinds, [DeclarationKind::Alias, DeclarationKind::Import], "one with arguments waits as its import");
+    }
+
+    #[test]
+    fn a_function_ends_in_its_body_whatever_type_it_returns() {
+        use DeclarationKind::{Constant, Function};
+        for (value, kind) in [
+            ("fn() -> struct { c: u8; } { }", Function),
+            ("fn() -> union { c; } requires d { }", Function),
+            ("fn(c: type) requires kind(c) is .struct { }", Function),
+            ("fn() -> struct { c: u8; }", Constant),
+            ("fn(c: u8) -> u8", Constant),
+            ("fn(c: struct { d: u8; })", Constant),
+            ("scope { const c := 1; }", Constant),
+        ] {
+            let source = format!("scope a;\n#d.Tag.{{ e = 1 }}\nconst b := {value};");
+            let outline = outline_read(source.as_bytes()).unwrap_or_else(|| panic!("{source:?} has an outline"));
+            assert_eq!(outline.entries[0].kind, kind, "{source:?}");
+        }
+        let marked = "scope a;\n@intrinsic(\"c\") const b := fn() -> u8;";
+        assert_eq!(outline_read(marked.as_bytes()).expect("an outline").entries[0].kind, Function);
+    }
+
+    #[test]
     fn a_file_the_pass_does_not_know_has_no_outline() {
         for source in [
             "",
             "const a := 1;",
             "scope a;\nconst b := 1",
-            "scope a;\nconst .{ b } := c;",
+            "scope a;\nconst .{ b } := c();",
+            "scope a;\nconst .{ b.c } := d;",
+            "scope a;\n#e const .{ b } := c;",
+            "scope a;\nconst b := scope \"c\".d;",
+            "scope a;\nconst b := fn(c: u8) c + 1;",
+            "scope a;\nconst b := fn() -> struct { c: u8; } { }();",
             "scope a;\nconst b := (1;",
             "scope a;\nconst b := fn() { }();",
             "scope a;\nlet b := 1;",

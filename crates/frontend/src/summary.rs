@@ -700,6 +700,14 @@ impl AliasName {
     }
 }
 
+/// An import's path as `NameEntry::target` quotes it, whatever its arguments; `None` for any other value.
+pub(crate) fn import_target(tree: &SyntaxTree, source: &[u8], value: NodeIndex) -> Option<String> {
+    let path = tree.slot(value, 0).filter(|_| tree.kind(value) == NodeKind::ScopeImport)?;
+    // One that does not decode names no scope, and its error is the declaration's.
+    let decoded = lang::string_text(tree.tokens.text(tree.main_token(path), source)).unwrap_or_default();
+    Some(format!("\"{decoded}\""))
+}
+
 /// The aliases a declaration states: its one name over a path, or every name of its scope pattern over a path or an
 /// import, R-021; none for a declaration with a type or a value of its own.
 pub(crate) fn aliases_of(tree: &SyntaxTree, source: &[u8], declaration: NodeIndex) -> Vec<AliasName> {
@@ -713,12 +721,7 @@ pub(crate) fn aliases_of(tree: &SyntaxTree, source: &[u8], declaration: NodeInde
     if tree.kind(name) == NodeKind::Identifier {
         return path.into_iter().map(|target| AliasName { name, target }).collect();
     }
-    let import = || {
-        let path = tree.slot(value, 0).filter(|_| tree.kind(value) == NodeKind::ScopeImport)?;
-        // One that does not decode names no scope, and its error is the declaration's.
-        let decoded = || lang::string_text(tree.tokens.text(tree.main_token(path), source)).unwrap_or_default();
-        tree.slot(value, 1).is_none().then(|| format!("\"{}\"", decoded()))
-    };
+    let import = || import_target(tree, source, value).filter(|_| tree.slot(value, 1).is_none());
     let Some(base) = path.or_else(import) else { return Vec::new() };
     let bindings = pattern_bindings(tree, source, name).unwrap_or_default();
     let under = |binding: PatternBinding| {

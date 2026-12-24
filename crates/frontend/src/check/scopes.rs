@@ -25,7 +25,7 @@ use super::{
 };
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable,
-    Instance, LITERAL_NAME, NameEntry, OutlinedImport, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault,
+    Instance, LITERAL_NAME, NameEntry, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault,
     declaration_file_id, declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
@@ -82,20 +82,9 @@ fn import_targets(db: Db<'_>, file: SourceFile) -> Vec<Option<ScopeTarget>> {
     let pattern_target = |target: &str| import_split(target).map(|(path, bound)| pattern_scope(db, path, bound));
     // An outlined file is not read whole for its imports.
     if let Some(outline) = queries::file_outline(db, file) {
-        let mut targets = Vec::new();
-        for import in queries::outlined_imports(db, file, &outline) {
-            match import {
-                OutlinedImport::Named(import) => targets.push(match queries::declaration_signature(db, import).kind {
-                    SignatureKind::Import(target) => target,
-                    _ => None,
-                }),
-                OutlinedImport::Pattern(Some(bound)) => {
-                    targets.extend(bound.iter().filter_map(|target| pattern_target(target)));
-                }
-                OutlinedImport::Pattern(None) => targets.push(None),
-            }
-        }
-        return targets;
+        let imports = queries::outlined_imports(db, file, &outline).into_iter();
+        // One that does not parse names no scope either.
+        return imports.filter_map(|import| import.map_or(Some(None), |target| pattern_target(&target))).collect();
     }
     let names = queries::scope_declarations(db, file);
     let targets = names.entries.iter().filter_map(|entry| match entry.kind {

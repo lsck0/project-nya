@@ -9,7 +9,7 @@
 use super::clauses::{Asks, Missed, Requirement, SELF_PARAMETER, TypeRule, entry_failure, entry_help, member_missing};
 use super::generics::{Members, function_substitute, members_of};
 use super::names::{Found, attachment_unseen, type_constant_seen, type_member_find};
-use super::operators::{attached_in, operators_in, shape_constants, shape_functions_build};
+use super::operators::{attached_in, operators_in, shape_constants, shape_functions_build, shape_unvalued_outlined};
 use super::{
     Db, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey, View, declaration_table,
     prelude, type_name,
@@ -351,8 +351,12 @@ pub(crate) fn shape_requirement_build(db: Db<'_>, shape: Declaration) -> Option<
     if shape.owner(db).is_some() {
         return None;
     }
-    let attached = shape_constants(db, shape).into_iter().chain(shape_functions_build(db, shape));
-    attached.map(|(declaration, _)| declaration).filter(|&attached| is_without_value(db, attached)).find(|&attached| {
+    // The outline of a file of `std/` says which have none, so the others stay unread.
+    let without_value = shape_unvalued_outlined(db, shape).unwrap_or_else(|| {
+        let attached = shape_constants(db, shape).into_iter().chain(shape_functions_build(db, shape));
+        attached.map(|(declaration, _)| declaration).filter(|&attached| is_without_value(db, attached)).collect()
+    });
+    without_value.into_iter().find(|&attached| {
         let signature = queries::declaration_signature(db, attached);
         match &signature.kind {
             SignatureKind::RequiredConstant(_) | SignatureKind::RequiredType => true,

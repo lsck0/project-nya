@@ -5258,6 +5258,50 @@ fn r348_a_copy_overlaps_only_as_the_exact_self_copy() {
     }
 }
 
+/// Scopes of `std/` that import others whole, with files that wait for later phases, and a program that names little of
+/// them, its shader entries among what it declares.
+const STD_BY_NAME_PROGRAM: &str = "scope main;
+
+const io := scope \"std/io\";
+const gpu := scope \"std/gpu\";
+const math := scope \"std/math\";
+const rect := scope \"std/rect\";
+
+const Varying := struct {
+    @gpu.position position: f32x4;
+    color: f32x3;
+};
+
+@shader(.vertex)
+const triangle_vertex := fn(@gpu.vertex_index index: u32) -> Varying {
+    let x: f32 = if index == 0 { -0.5 } else { if index == 1 { 0.5 } else { 0.0 } };
+    let y: f32 = if index == 2 { 0.5 } else { -0.5 };
+    return Varying.{ position = .{ x, y, 0.0, 1.0 }, color = .{ 1.0, 0.0, 0.0 } };
+};
+
+@shader(.fragment)
+const triangle_fragment := fn(input: Varying) -> @gpu.target(0) f32x4 {
+    return .{ input.color.x, input.color.y, input.color.z, 1.0 };
+};
+
+const main := fn() {
+    let area := rect.Rect.{ width = 2.0 };
+    if area.is_empty() { io.println(\"empty\"); }
+    let turn: f64 = math.tau;
+    if turn > 6.28 { io.println(\"turn\"); }
+};
+";
+
+#[test]
+fn a_program_that_names_little_of_the_std_it_imports_runs() {
+    for mode in ["debug", "release"] {
+        let executable = program_build(&format!("std_by_name_{mode}"), STD_BY_NAME_PROGRAM.as_bytes(), mode);
+        let output = executable_run(&executable, None);
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert_eq!((stdout.as_str(), output.code), ("empty\nturn\n", Some(0)), "-mode {mode}");
+    }
+}
+
 // ---------------------------------------------------------------------------------- argument overlap, R-087
 
 const OVERLAP_PROGRAM_HEAD: &str = "scope main;\n\nconst io := scope \"std/io\";\n\n";

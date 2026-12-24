@@ -32,6 +32,7 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
 | live invariants | the properties the seeded suites check | the `invariant!` macro, P2, and the reorder buffer's invariant, P5 |
 | parallel stages | parsing and code generation run in jobs, one job per file or module, each with a database clone of its own | work in ranges through `batch_run`, with the declarations, instances, constants, reports and the lowering on all threads, Checking on all threads: the refactor of R-378, P0, moved from P2 and P3 on 2026-12-25 |
+| loading of `std/` | every import of a file of `std/` is followed, and each file behind it read into its outline, of which nothing is checked or reported | an import that is followed only once a declaration the program reaches names it, R-258, `docs/TODO.md`, Open work |
 | memory | `mimalloc`; a vector for each list, answers as vectors behind an `Arc`, scratch as vectors kept per thread, `FxHashMap` and `BTreeMap`, a `Box<str>` per name; a debug build of 84 100 lines makes about 4.6 million allocator calls | the four holders of The memory system, the kept forms of What the queries keep, and LLVM's arena: the refactor of R-378, P0 |
 | one lowering in a build | a build lowers each function twice, once to hash it and once for its module | One lowering in a build: the refactor of R-378, P0 |
 | gates of memory and threads | none | every row of Gates of memory and threads, the counting allocator and `cargo xtask same`: the refactor of R-378, P0 |
@@ -678,21 +679,26 @@ name the program looks up, a member or operator of a type it has or a form by it
 whole name; the declaration found is parsed from its own bytes, its signature read at that first use and its body
 checked at the first instance the program reaches. Every query below `declaration_syntax` is the one a project's file
 has. A mistake in `std/` is reported where a program reads it, at its own place, and nothing is said of a declaration no
-program names, but one the precedence table reads for every program and that does not parse, an import, the constants of
-groups and the first operator of each symbol and mark. Each name found is noted beside the queries in rounds: an edit
-may take the last use of a name the round noted, so where one is mistaken or not looked at yet, or the edit is of
-`std/`, the edit begins another round, an input every lookup reads, whose verification has each lookup the program still
-makes note its name again and runs no query above it. The answer after an edit is a fresh database's, but for one case
-that lasts until the next edit: a mistaken name that a request of the editor alone reads is reported too where the
-request reads it before the check of its revision has found the names of the program. No command, edit or request builds
-a second database to give the answer. Every query answers with the phase of a form of a later phase that it met and does
-not panic, which a test holds of each: a query that panicked leaves no memo, so each asker would run it again, and a
-thread that waited for it is told that it panicked and not with what. The phase is kept as any answer is, until what the
-query read changes, so an edit of one file checks no body of another again. An operator is looked up at the types of its
-operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check lib/std/core.nl` reads
-the file it is given whole, as a test does with every file of `std/`, and a file whose shape the pass does not know is
-read whole too. The bench `check_grown_std` checks the program of the `check` bench over a `std/core` of ten times the
-size, so its budget is what an unused declaration costs.
+program names, but one the precedence table reads for every program and that does not parse. That holds of an import
+that names no scope, of an operator's or a group's mistake in the table and of a language item outside `std/core` too:
+each is reported where the program reads the declaration it stands in, and an item where the compiler asks for it. So
+`scope "std"` is a list of names: a file behind it that the load reads is read into its outline, and nothing of it is
+checked before a name reaches it. Each name of a scope pattern, `const .{ math } := scope "std";`, is a declaration of
+the outline with the whole statement as its bytes. Whether a struct is a shape, R-223, is asked of the attached
+declarations the outline lists without a value, so a literal of it reads none of its functions. Each name found is noted
+beside the queries in rounds: an edit may take the last use of a name the round noted, so where one is mistaken or not
+looked at yet, or the edit is of `std/`, the edit begins another round, an input every lookup reads, whose verification
+has each lookup the program still makes note its name again and runs no query above it. The answer after an edit is a
+fresh database's, but for one case that lasts until the next edit: a mistaken name that a request of the editor alone
+reads is reported too where the request reads it before the check of its revision has found the names of the program. No
+command, edit or request builds a second database to give the answer. Every query answers with the phase of a form of a
+later phase that it met and does not panic, which a test holds of each: a query that panicked leaves no memo, so each
+asker would run it again, and a thread that waited for it is told that it panicked and not with what. The phase is kept
+as any answer is, until what the query read changes, so an edit of one file checks no body of another again. An operator
+is looked up at the types of its operands, so one of `std/` is attached to the type of one of them, which a test holds;
+`nya check lib/std/core.nl` reads the file it is given whole, as a test does with every file of `std/`, and a file whose
+shape the pass does not know is read whole too. The bench `check_grown_std` checks the program of the `check` bench over
+a `std/core` of ten times the size, so its budget is what an unused declaration costs.
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
@@ -1173,21 +1179,21 @@ falls back to `meta.zero` only where none is declared.
 
 The compiler finds a `std` declaration only by its `@lang(.name)` mark, R-401, or by its `@intrinsic` name, R-247, and
 the two tables below are every such crossing. `crates/frontend/src/lang.rs` holds the rows and the scalars' native
-conversions. The checker, in `check/signatures.rs`, checks each item against its row when its declaring file loads, its
-kind and signature included, and reports a duplicate or mistyped item as an error at the declaration and a missing one
-where the compiler first needs it, naming the row. `check/types.rs` and `check/union_conversions.rs` hold the native
-implementations of the relations, inside the type checker's line budget. A `@lang` mark in a file outside the `std`
-package is an error at the mark. The native column says what kind each is: a `mirror` is a native implementation of the
-item's `std` body, since `widen`, `types.converts` and `types.subtype` run per node of overload resolution from P2,
-before P3's interpreter, and the scalars' literal hooks per literal; `layout, no body` is `std.Context`, laid out by one
-whole-program query, R-175; `supplied` is a type `lang.rs` builds and names itself, since a member of it is a reserved
-word, R-122, so no file declares or marks it and a declaration of its name in its scope is a duplicate. the
-`language_item` fuzz target holds each `mirror` equal to its `std` body, and `tests/frontend/lang.rs` runs it, on
-generated types and literals, natively against a hand-written oracle from the phase each native lands, the scalars'
-literal conversion from P0 and the relations from P2, and against the interpreted `std` body from P5, when the `meta`
-primitives those bodies read land, R-247; `std.Context`'s layout is tested by a fixture reading each field's offset
-through `meta.fields`, R-200. A test, still to be written, fails when R-401's list, this table and the rows of `lang.rs`
-differ.
+conversions. The checker, in `check/signatures.rs`, checks each item against its row when its declaring file loads, one
+of `std/` outside `std/core` when the compiler first asks for it, its kind and signature included, and reports a
+duplicate or mistyped item as an error at the declaration and a missing one where the compiler first needs it, naming
+the row. `check/types.rs` and `check/union_conversions.rs` hold the native implementations of the relations, inside the
+type checker's line budget. A `@lang` mark in a file outside the `std` package is an error at the mark. The native
+column says what kind each is: a `mirror` is a native implementation of the item's `std` body, since `widen`,
+`types.converts` and `types.subtype` run per node of overload resolution from P2, before P3's interpreter, and the
+scalars' literal hooks per literal; `layout, no body` is `std.Context`, laid out by one whole-program query, R-175;
+`supplied` is a type `lang.rs` builds and names itself, since a member of it is a reserved word, R-122, so no file
+declares or marks it and a declaration of its name in its scope is a duplicate. the `language_item` fuzz target holds
+each `mirror` equal to its `std` body, and `tests/frontend/lang.rs` runs it, on generated types and literals, natively
+against a hand-written oracle from the phase each native lands, the scalars' literal conversion from P0 and the
+relations from P2, and against the interpreted `std` body from P5, when the `meta` primitives those bodies read land,
+R-247; `std.Context`'s layout is tested by a fixture reading each field's offset through `meta.fields`, R-200. A test,
+still to be written, fails when R-401's list, this table and the rows of `lang.rs` differ.
 
 Not items, though prose suggests it: `walk`, `next`, `Propagating`, `propagated`, `observe`, `#resource.Release`,
 `#bench`, `#invariant` and the `std/types` tower, which only `std` code names. The compiler resolves four attached

@@ -9784,6 +9784,19 @@ Requirement ids point to where the rule lives now.
   found for two include paths; the machine's own server and store, another version of sccache with a configuration the
   project does not know; sccache's own start of its server, which lives in the `fence` of the first build, dies with
   it and counts there as a running job; and caching the incremental crates, whose every edit would fill the store.
+- 2026-12-24, a build may skip every declaration of `std` that a program does not use, decided by the designer: a scope
+  imported whole is a list of names. `std/math` imports `scope "std"`, which loads every file, and each file whose shape
+  the outline did not know was checked whole, so a program that imported `std/gpu` was given thousands of errors of
+  files that wait for later phases. The outline now knows every shape `std/` is written in: scope patterns, tags, scope
+  lines and imports with arguments, scopes written in place, function types and functions that return a struct written
+  in place. How the rest follows was decided by the agent under the principles of R-003: an import that names no scope,
+  a mistake in the precedence table and a language item outside `std/core` are reported where the program reads them, as
+  any other mistake in `std/` is, which reverses the clause of the entry of 2026-12-23 that has every program report its
+  imports, its groups' constants and its operators. A failed import of a file read by its outline hides no error of a
+  chain, since nothing else would say so. `every_file_of_std_checks_clean_whole_or_is_named_in_the_to_do_list` holds
+  what no program names. Left for a change of its own: a file loaded only once a name of it is reached, which the entry
+  of 2026-12-25 on what a program loads decides. Until then each file costs its first line, since a directory's scope is
+  made of its files' stated names, R-021, and the bytes of its outline. COMPILER_SPEC, Salsa.
 - 2026-12-25, the compiler's memory and threads, twelve answers for the refactor of R-378, decided by the designer over
   the design the agent wrote and the eleven recommendations in it: "Yes, I approve all of that. No, go land the branches
   and start with that." COMPILER_SPEC holds the design: The memory system, What the queries keep, Parallelism, One

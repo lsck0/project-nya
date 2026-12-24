@@ -4,9 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use frontend::database::SourceText;
+use frontend::database::{DeclarationKind, SourceText};
 use frontend::diagnostic::Code;
 use frontend::loader::{self, Layout, Library, Loaded};
+use frontend::outline::{OutlineEntry, outline_read};
+use fuzz::checkout::std_sources;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, Seed};
 
@@ -306,6 +308,159 @@ fn what_an_unimported_std_file_attaches_is_not_found() {
     let (_, code, diagnostics) = check_run(&platform, source);
     let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
     assert_eq!((code, codes), (1, vec![Code::NameUnknown.to_string()]), "{diagnostics:?}");
+}
+
+/// A program over the scopes of `std/` that import others whole: each holds files with mistakes that it never names.
+const SHADER_PROGRAM: &str = "scope main;
+
+const io := scope \"std/io\";
+const gpu := scope \"std/gpu\";
+const math := scope \"std/math\";
+const rect := scope \"std/rect\";
+
+const Varying := struct {
+    @gpu.position position: f32x4;
+    color: f32x3;
+};
+
+@shader(.vertex)
+const triangle_vertex := fn(@gpu.vertex_index index: u32) -> Varying {
+    let x: f32 = if index == 0 { -0.5 } else { if index == 1 { 0.5 } else { 0.0 } };
+    let y: f32 = if ((index << 1) & 4) == 4 { 0.5 } else { -0.5 };
+    return Varying.{ position = .{ x, y, 0.0, 1.0 }, color = .{ 1.0, 0.0, 0.0 } };
+};
+
+@shader(.fragment)
+const triangle_fragment := fn(input: Varying) -> @gpu.target(0) f32x4 {
+    return .{ input.color.x, input.color.y, input.color.z, 1.0 };
+};
+
+const main := fn() {
+    let area := rect.Rect.{ width = 2.0 };
+    if area.is_empty() { io.println(\"empty\"); }
+    let turn: f64 = math.tau;
+    if turn > 6.28 { io.println(\"turn\"); }
+};
+";
+
+#[test]
+fn a_program_reads_of_the_std_files_it_imports_what_it_names() {
+    let platform = platform_with_std(Seed(0));
+    for scope in ["gpu", "math", "rect", "convert"] {
+        let source = program_calling("println")
+            .replace("const main", &format!("const used := scope \"std/{scope}\";\n\nconst main"));
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "std/{scope}: {diagnostics:?}");
+    }
+    let (_, code, diagnostics) = check_run(&platform, SHADER_PROGRAM.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
+/// The user's own mistakes are reported beside whatever `std/` holds unread, a chain's too, whose fold reads the
+/// operators of every file.
+#[test]
+fn a_mistake_beside_an_import_of_much_of_std_is_reported() {
+    let platform = platform_with_std(Seed(0));
+    for (written, mistaken, code) in [
+        ("turn > 6.28", "turn > 6.28 > 1.0", "N0022"),
+        ("math.tau", "math.absent", "N0008"),
+        ("@gpu.target(0) f32x4", "@gpu.target(0) Absent", "N0008"),
+    ] {
+        let source = SHADER_PROGRAM.replace(written, mistaken);
+        let (_, exit, diagnostics) = check_run(&platform, source.as_bytes());
+        let found = codes_and_lines(&diagnostics);
+        let line = line_of(source.as_bytes(), mistaken);
+        assert!(exit == 1 && found.contains(&(code.to_owned(), line)), "{mistaken}: {diagnostics:?}");
+        assert!(diagnostics.iter().all(|one| primary_place(one).0 == MAIN_PATH), "{mistaken}: {diagnostics:?}");
+    }
+}
+
+/// Files of `std/` in each shape that a scope pattern, a tag or a scope with parameters gives them, and the mistake in
+/// one is reported once a program names what holds it. `USED` is what the program calls.
+#[test]
+fn a_mistake_in_a_std_file_of_any_shape_is_reported_where_a_program_reads_it() {
+    let used = "pub const used := fn() { };\n";
+    for (scope_line, declarations, place) in [
+        (
+            "scope shaped;",
+            "const .{ io as output } := scope \"std\";\npub const broken := fn() {\n    output.absent();\n};\n",
+            "output.absent",
+        ),
+        (
+            "scope shaped;",
+            "const .{ absent } := scope \"std\";\npub const broken := fn() {\n    absent.call();\n};\n",
+            "const .{ absent }",
+        ),
+        (
+            "scope shaped;",
+            "const gone := scope \"std/absent\";\npub const broken := fn() {\n    gone.call();\n};\n",
+            "const gone",
+        ),
+        ("scope shaped;", "#absent.Tag\npub const broken := fn(text: Absent) { };\n", "text: Absent"),
+        (
+            "scope shaped;",
+            "const unread := fn() -> struct { of: Missing; } {\n    return .{};\n};\n\
+             pub const broken := fn(text: Absent) { };\n",
+            "text: Absent",
+        ),
+        (
+            "scope shaped(count: u64 = 1) requires count > 0;",
+            "pub const broken := fn(text: Absent) { };\n",
+            "text: Absent",
+        ),
+    ] {
+        let platform = platform_with_std(Seed(0));
+        let text = format!("{scope_line}\n\n{used}{declarations}");
+        let path = Path::new(STD_PATH).join("shaped.nl");
+        platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
+        let calling = |name: &str| {
+            format!(
+                "scope main;\n\nconst shaped := scope \"std/shaped\";\n\nconst main := fn() {{\n    shaped.{name}();\n}};\n"
+            )
+        };
+        let (_, code, diagnostics) = check_run(&platform, calling("used").as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "{declarations} is not named: {diagnostics:?}");
+        let (_, code, diagnostics) = check_run(&platform, calling("broken").as_bytes());
+        let place = ("/shaped.nl", line_of(text.as_bytes(), place));
+        let is_there = |one: &serde_json::Value| {
+            let (file, line) = primary_place(one);
+            file.ends_with(place.0) && line == place.1
+        };
+        assert!(code == 1 && diagnostics.iter().any(is_there), "{declarations}: {diagnostics:?}");
+    }
+}
+
+/// Every file of `std/` has an outline, or a program that imports it pays for all it holds, and the outline declares
+/// what the tree does.
+#[test]
+fn the_outline_of_each_std_file_declares_what_its_tree_does() {
+    let platform = platform_with_std(Seed(0));
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
+    let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(STD_PATH).join(path)).collect();
+    let loaded = loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots);
+    for &file in loaded.database.files() {
+        let path = loaded.database.path(file).display();
+        let bytes = loaded.database.text(file).bytes();
+        let outline = outline_read(bytes).unwrap_or_else(|| panic!("{path} has no outline"));
+        // The names of a pattern over a scope with arguments stand in the outline alone: P5 binds them.
+        let is_awaited = |entry: &&OutlineEntry| entry.in_pattern && entry.kind == DeclarationKind::Import;
+        let outlined = outline.entries.iter().filter(|entry| !is_awaited(entry));
+        let outlined: Vec<_> = outlined.map(|entry| (entry.span[0], entry.key, entry.kind, entry.public)).collect();
+        let summary = loaded.database.file_summary(file);
+        let is_pattern = |name: [u32; 2], kind: DeclarationKind| name[0] == name[1] && kind == DeclarationKind::Import;
+        let parsed = summary.entries.iter().zip(&summary.declarations);
+        let parsed: Vec<_> = parsed
+            .filter(|(entry, _)| !is_pattern(entry.name, entry.kind))
+            .map(|(entry, &declaration)| {
+                let key = loaded.database.declaration_key(declaration).signature as u64;
+                (entry.start, key, entry.kind, entry.public)
+            })
+            .collect();
+        let differing = outlined.iter().zip(&parsed).find(|(outlined, parsed)| outlined != parsed);
+        assert!(differing.is_none(), "{path}: {differing:?}");
+        assert_eq!(outlined.len(), parsed.len(), "{path}");
+    }
 }
 
 /// What no program names is held to the rules here: the files every program reads, each read whole.
