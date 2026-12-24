@@ -325,3 +325,38 @@ fn a_form_no_file_names_is_refused_before_the_lowering_whichever_file_is_checked
     assert!(phases[0].is_err(), "a program that holds a form of a later phase lowers");
     assert_eq!(phases[0], phases[1]);
 }
+
+const WAITS: &str =
+    "\nconst Kind := enum { first; };\npub const waits := fn(text: String) {\n    let kind: Kind = .first;\n};\n";
+
+/// A form in what one name of `std/` reads hides no mistake of another name of the same file, R-142.
+#[test]
+fn a_form_of_a_later_phase_in_std_hides_no_mistake_of_the_same_file() {
+    let (platform, text) = platform_with_io(&format!("{WAITS}pub const broken := fn(text: Absent) {{ }};\n"));
+    let program = "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.waits(\"hello\");\n    \
+                   io.broken(\"hello\");\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, program.as_bytes());
+    let line = line_of(text.as_bytes(), "Absent");
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(Code::NameUnknown.to_string(), line)]));
+}
+
+/// After an edit that takes the last use of a function of `std/` with a form of a later phase, the program lowers; one
+/// that brings it back is refused again.
+#[test]
+fn an_edit_that_leaves_a_form_of_a_later_phase_lets_the_program_lower() {
+    let (platform, _) = platform_with_io(WAITS);
+    let [clean, waits] = ["println", "waits"].map(program_calling);
+    platform.files.write(Path::new(MAIN_PATH), waits.as_bytes()).expect("the simulated file system writes");
+    let mut loaded = program_load(&platform);
+    for (text, phase) in [(&waits, Some("P6")), (&clean, None), (&waits, Some("P6")), (&clean, None)] {
+        let read = SourceText::read(text.as_bytes().to_vec());
+        loaded.database.apply_edit(&[PathBuf::from(MAIN_PATH)], vec![read]);
+        for &file in loaded.database.files() {
+            let (diagnostics, form) = loaded.file_check(file);
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert!(phase.is_some() || form.is_none(), "{text}");
+        }
+        let lowered = harness::crash::not_supported_catch(|| loaded.database.functions_lower());
+        assert_eq!(lowered.err().map(|form| form.0), phase, "{text}");
+    }
+}

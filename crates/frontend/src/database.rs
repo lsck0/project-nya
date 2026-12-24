@@ -1619,11 +1619,11 @@ impl Database {
         let declared = whole.flat_map(|&file| self.declarations(file));
         let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(self, declaration)).collect();
         let reached = self.part_ask(|| self.program_instances());
-        if self.form_dropped().is_some() {
-            let NotSupported(phase) = self.form_echoed().expect("a check that dropped a form drops it again");
+        if let Some(NotSupported(phase)) = self.form_unnamed() {
             harness::not_supported(phase);
         }
-        instances.extend(reached.iter().flat_map(|reached| reached.iter()).map(|&(_, instance)| instance));
+        let reached = reached.expect("the instances of a program that reaches no form of a later phase");
+        instances.extend(reached.iter().map(|&(_, instance)| instance));
         instances
     }
 
@@ -1838,6 +1838,7 @@ impl Database {
     }
 
     /// The diagnostics of an outlined file's names and their signatures, the file's own report where one does not parse.
+    /// A form of a later phase stops the one part that holds it, and hides no mistake of another name.
     fn names_diagnostics(&self, file: SourceFile, outline: &Outline, names: &BTreeSet<u64>) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
         for &key in names {
@@ -1846,15 +1847,18 @@ impl Database {
                 if self.declaration_syntax(declaration).is_none() {
                     return file_parse(self, file).tree.diagnostics.clone();
                 }
-                let signature = self.declaration_signature(declaration);
-                diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
+                if let Some(signature) = self.part_ask(|| self.declaration_signature(declaration)) {
+                    diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
+                }
                 if !entry.operator {
-                    diagnostics.extend(self.duplicate_diagnostic(declaration));
+                    diagnostics.extend(self.part_ask(|| self.duplicate_diagnostic(declaration)).flatten());
                 }
             }
-            let bound =
-                self.asked(|database| check::name_diagnostics(database, file, &outline_named(database, file, key)));
-            diagnostics.extend(bound.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
+            let bound = self.part_ask(|| {
+                self.asked(|database| check::name_diagnostics(database, file, &outline_named(database, file, key)))
+            });
+            let bound = bound.iter().flatten();
+            diagnostics.extend(bound.map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
         }
         diagnostics
     }
@@ -2021,16 +2025,17 @@ impl Database {
     /// `file_check_diagnostics` past the forms a later phase brings: a signature or body holding one gives no
     /// diagnostics, every other one gives its own, and the first form met comes beside them. A form that the check of
     /// another file met first gives this one an echo alone, `panic_is_echo`, and is then read from a database of the
-    /// same files that nothing else asked.
+    /// same files that nothing else asked. An outlined file, whose check reads what the whole program does, answers with
+    /// the program's.
     pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
         let (diagnostics, form) = self.file_check_echoing(file);
-        let form = form.unwrap_or_else(|| match is_outlined(self, file) {
-            true => self.form_echoed(),
-            false => {
-                let rebuilt = self.rebuilt();
-                let form = rebuilt.file(file.path(self)).and_then(|file| rebuilt.file_check_echoing(file).1);
-                form.unwrap_or_else(|| rebuilt.form_dropped().flatten())
-            }
+        if is_outlined(self, file) {
+            return (diagnostics, self.form_unnamed().or(form.flatten()));
+        }
+        let form = form.unwrap_or_else(|| {
+            let rebuilt = self.rebuilt();
+            let form = rebuilt.file(file.path(self)).and_then(|file| rebuilt.file_check_echoing(file).1);
+            form.unwrap_or_else(|| rebuilt.form_dropped().flatten())
         });
         (diagnostics, form)
     }
@@ -2062,6 +2067,12 @@ impl Database {
             of_names.or_else(of_a_file).or_else(|| rebuilt.form_dropped().flatten())
         };
         *self.outlined_held(|reads| &mut reads.form_echoed, find)
+    }
+
+    /// The form that refuses the program where a part of its check passed over one, `None` where none did or an edit took
+    /// the last use of the name that holds it, which the names found keep.
+    fn form_unnamed(&self) -> Option<NotSupported> {
+        self.form_dropped().and_then(|_| self.form_echoed())
     }
 
     /// The first form that `part_ask` passed over in this revision, `Some(None)` where an echo came first.
