@@ -31,8 +31,10 @@ fn errors_of(platform: &Platform, program: &str) -> Vec<String> {
     let source = format!("{HEAD}{program}");
     let (_, _, diagnostics) = check_run(platform, source.as_bytes());
     let line_of = |diagnostic: &serde_json::Value| {
-        assert!(!diagnostic.to_string().contains("R-0"), "no text names a requirement, R-140: {diagnostic}");
-        assert!(!diagnostic.to_string().contains("R-4"), "no text names a requirement, R-140: {diagnostic}");
+        let text = diagnostic.to_string();
+        let names_requirement =
+            text.split("R-").skip(1).any(|after| after.starts_with(|next: char| next.is_ascii_digit()));
+        assert!(!names_requirement, "no text names a requirement, R-140: {text}");
         let spans = diagnostic["spans"].as_array().expect("spans");
         let texts: Vec<&str> = spans.iter().filter_map(|span| span["text"].as_str()).collect();
         format!("{} {} at {}", diagnostic["code"], diagnostic["message"], texts.join(" | "))
