@@ -266,22 +266,40 @@ pub fn name_text(db: &dyn salsa::Database, name: NameId) -> &str {
     Names::get(db).interner(db).name(name)
 }
 
-/// Every file's `file_precedence` in the order of `Program::files`, held once `Database::precedence_hold` has run and
-/// `None` before it. `apply_edit` alone writes it after that, and only where an edit changed what a file declares, so
-/// `precedence_table`, which every body's chains read, asks no query of a file on the edit path and keeps the `HIGH`
-/// durability `std`'s bodies are verified by.
+/// The `file_precedence` of the program's files, held once `Database::precedence_hold` has run and `None` before it.
+/// After that an edit writes it only where it changed what a file declares, `program_set` takes out the files that left,
+/// and the next hold adds the new ones. So `precedence_table`, which every body's chains read, asks no query of a file on
+/// the edit path and keeps the `HIGH` durability `std`'s bodies are verified by.
 #[salsa::input(singleton)]
 struct PrecedenceHeld {
     #[returns(ref)]
-    files: Option<Vec<Arc<FilePrecedence>>>,
+    held: Option<HeldPrecedence>,
 }
 
-/// Every file's groups and operator heads in the order of `Program::files`, the held ones where they are held.
+/// Files of the program in path order, each with what it declares of precedence.
+#[derive(Clone, PartialEq, Eq)]
+struct HeldPrecedence {
+    files: Vec<SourceFile>,
+    declared: Vec<Arc<FilePrecedence>>,
+}
+
+const _: () = assert!(size_of::<HeldPrecedence>() == 48);
+
+/// Every file's groups and operator heads in the order of `Program::files`: the held ones, and from its query that of a
+/// file not held, as each is while a load adds files.
 pub(crate) fn program_precedence(db: &dyn salsa::Database) -> Vec<Arc<FilePrecedence>> {
-    match PrecedenceHeld::get(db).files(db) {
-        Some(held) => held.clone(),
-        None => Program::get(db).files(db).iter().map(|&file| file_precedence(db, file)).collect(),
+    let files = Program::get(db).files(db);
+    let Some(held) = PrecedenceHeld::get(db).held(db) else {
+        return files.iter().map(|&file| file_precedence(db, file)).collect();
+    };
+    // Both are in path order, and every held file is one of the program's.
+    let mut entries = held.files.iter().zip(&held.declared).peekable();
+    let mut declared = Vec::with_capacity(files.len());
+    for &file in files {
+        let entry = entries.next_if(|&(&known, _)| known == file);
+        declared.push(entry.map_or_else(|| file_precedence(db, file), |(_, declared)| declared.clone()));
     }
+    declared
 }
 
 /// The declaration's name, as the database's interner spells it.
@@ -1442,6 +1460,7 @@ impl Database {
                 Arc::make_mut(&mut self.files_left).insert(path, file);
             }
             Program::get(self).set_files(self).with_durability(Durability::HIGH).to(files);
+            self.precedence_trim();
         }
         let known: BTreeMap<PathBuf, SourceDirectory> =
             self.directories().iter().map(|&directory| (directory.path(self).clone(), directory)).collect();
@@ -1610,15 +1629,14 @@ impl Database {
                     .new(self)
             })
             .collect();
-        let files_before = if added.is_empty() { Vec::new() } else { self.files().to_vec() };
         if !added.is_empty() {
-            let mut files = files_before.clone();
+            let mut files = self.files().to_vec();
             files.extend_from_slice(&added);
             files.sort_by(|left, right| left.path(self).cmp(right.path(self)));
             Program::get(self).set_files(self).with_durability(Durability::HIGH).to(files);
         }
         let written: Vec<SourceFile> = changed_files.iter().map(|&(file, ..)| file).collect();
-        self.precedence_refresh(&files_before, &written, !added.is_empty());
+        self.precedence_refresh(&written);
         let mut changed = Vec::new();
         for (file, _, before) in changed_files {
             changed.extend(declarations_changed(self, before, self.declarations_with_syntax(file)));
@@ -1627,43 +1645,47 @@ impl Database {
     }
 
     /// Holds what each file declares of precedence as an input from here on, for a program that will be edited: called
-    /// between its load and its first check, since each file is read here that no query has read yet. A program that is
-    /// checked once and never edited needs none of it.
+    /// between each load and the check after it, since a file not held yet is read here, from the copies the load's jobs
+    /// made and no tree. A program that is checked once and never edited needs none of it.
     pub fn precedence_hold(&mut self) {
         let _span = harness::probe!("precedence_hold");
-        let read = program_precedence(self);
-        if PrecedenceHeld::get(self).files(self).is_none() {
-            PrecedenceHeld::get(self).set_files(self).with_durability(Durability::HIGH).to(Some(read));
+        let files = self.files().to_vec();
+        if PrecedenceHeld::get(self).held(self).as_ref().is_some_and(|held| held.files == files) {
+            return;
+        }
+        let declared = program_precedence(self);
+        let held = HeldPrecedence { files, declared };
+        PrecedenceHeld::get(self).set_held(self).with_durability(Durability::HIGH).to(Some(held));
+    }
+
+    /// Brings the held entries of `written`, files whose texts an edit wrote, to what they declare now: writes nothing
+    /// unless one declares other groups or operators. A file the entries do not hold yet stays out until the next hold.
+    fn precedence_refresh(&mut self, written: &[SourceFile]) {
+        let Some(held) = PrecedenceHeld::get(self).held(self) else { return };
+        let mut now = held.clone();
+        for &file in written {
+            let path = file.path(self);
+            if let Ok(at) = held.files.binary_search_by(|known| known.path(self).cmp(path)) {
+                now.declared[at] = file_precedence(self, file);
+            }
+        }
+        if now != *held {
+            PrecedenceHeld::get(self).set_held(self).with_durability(Durability::HIGH).to(Some(now));
         }
     }
 
-    /// Brings the held precedence, when it is held, to the program after an edit that wrote the texts of `written` and,
-    /// when it `grew`, added files to `before`: writes nothing unless a file declares other groups or operators.
-    fn precedence_refresh(&mut self, before: &[SourceFile], written: &[SourceFile], grew: bool) {
-        let Some(held) = PrecedenceHeld::get(self).files(self) else { return };
-        let files = self.files();
-        let before = if grew { before } else { files };
-        assert_eq!(before.len(), held.len(), "the held precedence is one entry a file");
-        let mut read = held.clone();
-        let mut differs = grew;
-        for &file in written {
-            let path = file.path(self);
-            let at = before.binary_search_by(|held| held.path(self).cmp(path)).expect("a written file was loaded");
-            let now = file_precedence(self, file);
-            differs |= now != read[at];
-            read[at] = now;
+    /// Takes the held entries of the files that left the program. A file that comes back with another text would find
+    /// its old one.
+    fn precedence_trim(&mut self) {
+        let Some(held) = PrecedenceHeld::get(self).held(self) else { return };
+        let stands = |file: SourceFile| self.file(file.path(self)) == Some(file);
+        let entries = held.files.iter().zip(&held.declared).filter(|&(&file, _)| stands(file));
+        let (files, declared): (Vec<SourceFile>, Vec<Arc<FilePrecedence>>) =
+            entries.map(|(&file, declared)| (file, declared.clone())).unzip();
+        if files.len() < held.files.len() {
+            let trimmed = HeldPrecedence { files, declared };
+            PrecedenceHeld::get(self).set_held(self).with_durability(Durability::HIGH).to(Some(trimmed));
         }
-        if !differs {
-            return;
-        }
-        // Both lists are in path order, so an added file is one the old list does not go on with.
-        let mut kept = before.iter().zip(read).peekable();
-        let read = files.iter().map(|&file| match kept.next_if(|&(&known, _)| known == file) {
-            Some((_, read)) => read,
-            None => file_precedence(self, file),
-        });
-        let read = read.collect();
-        PrecedenceHeld::get(self).set_files(self).with_durability(Durability::HIGH).to(Some(read));
     }
 
     /// The file's declarations with their copies, in stable key order.

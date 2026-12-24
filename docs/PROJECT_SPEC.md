@@ -8465,6 +8465,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   read every file again, one after another, before the parallel check), holding it at the first edit of a loaded file
   (the write then ends the durability of every checked body of `std` once, at the first key pressed), and the joined
   table as the input (a second place to join it, whose imports would be compared by hand).
+  - 2026-12-24, a load of a held program, decided by the agent under the same principles and R-015: the language server
+    loads again when an import changes. `apply_edit` no longer asks the added files' `file_precedence`, which would parse
+    them one after another before the load's jobs do; the held input names its files, a file it does not name is asked by
+    its query, and `precedence_hold` runs again after each load and adds it. A file that leaves goes from it at once.
 - 2026-12-23, how a template's eager operand is held, decided by the agent under the principles of R-268, R-113 and
   R-326. R-268 said that an operand runs once and that a place stays a place, and not what of a place runs, when, or
   what a second use of the name reads. A local now holds what runs, the value or the pointer that leads to the place,

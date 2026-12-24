@@ -173,8 +173,7 @@ A panic while a load runs on the server's thread ends that program alone; a load
 edit, and it may run an open file's queued check or a request while it waits for its own jobs. The dump shows a file's
 symbols and not the server's own state, its documents, programs and missing imports, which the log names alone,
 `lsp.program` and `lsp.program_files`. Of two open files that import each other, the one opened first is the root of
-their program, so what the server shows of a program can depend on the order of opening. That it does not hold the
-precedence of its programs yet is an open point below, `Database::precedence_hold`.
+their program, so what the server shows of a program can depend on the order of opening.
 `r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check`, P4, stays open until `std/` checks without
 `not supported yet`. That is no fault of the server: it shows the error at its declaration, where `nya check` writes it
 to standard error, R-336. The diagnostics with a code are equal, which
@@ -217,14 +216,8 @@ nothing the grammar already colours.
   `assembly_leaves_a_function_inlinable_and_the_address_of_its_block_does_not` in `crates/nya_native`, and
   `trap_records_have_one_format_at_every_level` finds the copy of a trap. The same test for each of the two joins as
   soon as `std` declares it.
-- The server does not call `Database::precedence_hold` yet, which COMPILER_SPEC, Incremental model and queries, asks of
-  a program that stays open for edits: each body edit visits every file's `file_precedence`, right answers in time that
-  grows with the program. The call alone would stop the server: `Database::program_set` takes files out of the program
-  and leaves the held list, one entry a file, as it was, so the next `apply_edit` after a removed import fails the
-  assertion of `precedence_refresh`. So `program_set` brings the held list along first, then `Program::load` and
-  `Program::follow` of `crates/lsp/src/language_server.rs` call the hold between the load and the first check, with a
-  test that removes an import and edits on, and one that counts the memos a body edit visits. `nya watch` calls it too
-  once it lands.
+- `nya watch` calls `Database::precedence_hold` between each load and the check after it once it lands, as
+  `Program::follow` of `crates/lsp/src/language_server.rs` does.
 - Three tests of `tests/frontend/exact.rs`, on the branch `wip/exact-tests`, for the next change of tests alone:
   `a_malformed_literal_is_named_at_its_first_wrong_byte_with_its_fix`, R-262,
   `an_operator_over_two_untyped_literals_waits_for_folding`, R-261, and `a_boolean_constant_checks_and_is_used_by_name`,

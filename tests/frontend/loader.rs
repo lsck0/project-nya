@@ -2185,6 +2185,37 @@ fn a_bare_root_named_back_by_an_import_loads_once() {
     assert_eq!(diagnostics, [Code::MissingScopeLine], "the root's one mistake is reported once");
 }
 
+/// A held program that gains an import loads its files as a first load does: in the jobs of its batches, each parsed
+/// once, and the hold after it reads no tree.
+#[test]
+fn a_held_program_loads_added_files_in_batches_and_parses_each_once() {
+    const ADDED: usize = 10;
+    let mut files: Vec<(String, String)> = (0..ADDED)
+        .map(|index| (format!("/project/part_{index}.nl"), format!("scope part_{index};\nconst value := {index};\n")))
+        .collect();
+    let imports: String = (0..ADDED).map(|index| format!("const part_{index} := scope \"part_{index}\";\n")).collect();
+    files.push(("/project/main.nl".to_owned(), "scope main;\n".to_owned()));
+    let borrowed: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+    let platform = platform(&borrowed);
+    let executor = ThreadExecutor::new(3);
+    let threads = executor.thread_count() as u64;
+    let mut loaded = load(&platform, &executor, layout(), Path::new("/project/main.nl"));
+    loaded.database.precedence_hold();
+    let edited = SourceText::read(format!("scope main;\n{imports}").into_bytes());
+    loaded.database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![edited]);
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    loaded.refresh(&platform, &executor);
+    loaded.database.precedence_hold();
+    let trace = session.end();
+    assert_eq!(loaded.files.len(), ADDED + 1);
+    let spans = trace.events.iter().filter(|event| event.kind == EventKind::SpanBegin);
+    let parses = spans.filter(|event| trace.name(event) == "file_parse").count();
+    assert_eq!(parses, ADDED, "each added file parses once");
+    let peak = loaded.database.trees_peak();
+    assert!(peak.trees <= 2 * threads, "{peak:?} at {threads} threads");
+}
+
 #[test]
 fn a_load_holds_at_most_the_lru_and_one_batch_of_trees() {
     let mut files: Vec<(String, String)> = (0..10)

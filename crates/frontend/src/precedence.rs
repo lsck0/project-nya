@@ -2608,6 +2608,48 @@ mod tests {
         assert_eq!(read(&database, &paths), read(&fresh, &paths));
     }
 
+    #[test]
+    fn a_held_program_is_edited_on_after_a_file_left_and_after_it_came_back() {
+        const FIRST: &str = "/project/a.nl";
+        const LAST: &str = "/project/operators.nl";
+        let core = core();
+        let added = |symbol: &str| format!("scope a;\n\n@precedence(.add) {}", INFIX.replace("<+>", symbol));
+        let main = function("a + b <+> c");
+        let edited = function("a <+> b + c");
+        let texts = [(MAIN, main.as_str()), (FIRST, &added("<->")), (LAST, &added("<+>"))];
+        for left in [FIRST, LAST] {
+            let stays = |path: &str| path != left;
+            let read = |database: &Database| (tree(database, "value"), problems(database, MAIN));
+            let mut database = program(&core, &texts);
+            database.precedence_hold();
+            let kept =
+                database.files().iter().copied().filter(|&file| database.path(file) != std::path::Path::new(left));
+            database.program_set(kept.collect(), BTreeMap::new());
+            let staying = |main: &str| {
+                let files: Vec<(&str, &str)> = texts.iter().copied().filter(|&(path, _)| stays(path)).collect();
+                let files: Vec<(&str, &str)> =
+                    files.into_iter().map(|(path, text)| (path, if path == MAIN { main } else { text })).collect();
+                program(&core, &files)
+            };
+            assert_eq!(read(&database), read(&staying(&main)), "{left} left");
+            let mut write = |path: &str, text: &str| {
+                database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(text.as_bytes().to_vec())]);
+                read(&database)
+            };
+            assert_eq!(write(MAIN, &edited), read(&staying(&edited)), "an edit after {left} left");
+            // It comes back with another text: what it declared before is held no more.
+            let changed = added("<%>");
+            let whole = |main: &str| {
+                let stayed = texts[1..].iter().copied().find(|&(path, _)| path != left).expect("the other text");
+                program(&core, &[(MAIN, main), stayed, (left, &changed)])
+            };
+            assert_eq!(write(left, &changed), read(&whole(&edited)), "{left} came back");
+            assert_eq!(write(MAIN, &main), read(&whole(&main)), "an edit before the next hold");
+            database.precedence_hold();
+            assert_eq!(read(&database), read(&whole(&main)), "held again");
+        }
+    }
+
     /// What is written into a body in error, and whether it takes the file's operators from the table: only text that can
     /// declare an operator, a group or an import, which stands in a body once the body's end is lost.
     #[test]

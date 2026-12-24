@@ -1279,11 +1279,13 @@ impl Program {
         program
     }
 
-    /// Brings its files to what its imports name, `Loaded::refresh`, which reads only those it does not hold.
+    /// Brings its files to what its imports name, `Loaded::refresh`, which reads only those it does not hold, and holds
+    /// what each declares of precedence, so that an edit of a body asks no other file for it.
     fn follow(&mut self, shared: &Shared, platform: &Platform, executor: &dyn Executor) {
         let _span = harness::probe!("lsp.load");
         let unfiled = shared.catch(|| {
             self.loaded.refresh(platform, executor);
+            self.loaded.database.precedence_hold();
             imports_unfiled(&self.loaded.database)
         });
         self.failure = match unfiled {
@@ -1934,6 +1936,7 @@ pub fn symbols_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
 mod tests {
     use harness::jobs::{SimulatedExecutor, ThreadExecutor};
     use harness::sim::{Faults, Seed};
+    use harness::trace::{EventKind, SessionOptions, session_begin};
 
     use super::*;
 
@@ -2113,6 +2116,91 @@ mod tests {
         step(refused.into());
         let shown = step(notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } })));
         assert!(shown.contains(&(OTHER.to_owned(), None, Vec::new())), "no watcher, so the save reads: {shown:?}");
+    }
+
+    /// How often each query that an edit of one body may run ran while `work` did, and how often a program loaded.
+    fn queries_executed(work: impl FnOnce()) -> BTreeMap<&'static str, usize> {
+        let session = session_begin(SessionOptions {
+            clock: Platform::simulated(Seed(0), Faults::NONE).clock,
+            fault_probe: None,
+            log_level: Level::Error,
+        });
+        work();
+        let trace = session.end();
+        let began = |name: &str| {
+            let events = trace.events.iter().filter(|event| event.kind == EventKind::SpanBegin);
+            events.filter(|event| trace.name(event) == name).count()
+        };
+        [
+            "lsp.load",
+            "precedence_hold",
+            "file_parse",
+            "file_summary",
+            "file_precedence",
+            "precedence_table",
+            "signature_syntax",
+            "declaration_syntax",
+            "body_check",
+        ]
+        .map(|name| (name, began(name)))
+        .into()
+    }
+
+    /// A body edit runs the queries of the edited file and checks that body alone, however many files the program has,
+    /// also after an import left it. It loads nothing again, as it would after a crash.
+    #[test]
+    fn a_body_edit_after_a_removed_import_runs_the_queries_of_its_file_alone() {
+        let edit_executes = |others: usize| {
+            let names: Vec<String> = (0..others).map(|index| format!("part_{index}")).collect();
+            let platform = platform(&[("/project/gone.nl", "scope gone;\n")]);
+            for name in &names {
+                let path = PathBuf::from(format!("/project/{name}.nl"));
+                platform.files.write(&path, format!("scope {name};\n").as_bytes()).expect("the file writes");
+            }
+            let imports: String = names.iter().map(|name| format!("const {name} := scope \"{name}\";\n")).collect();
+            let parts = format!("scope parts;\n\n{imports}");
+            platform.files.write(Path::new("/project/parts.nl"), parts.as_bytes()).expect("the file writes");
+            let kept = "const parts := scope \"parts\";\n";
+            let body = "\nconst one := fn() -> u8 {\n    return 1;\n};\n";
+            let without = format!("scope main;\n\n{kept}{body}");
+            let with = format!("scope main;\n\nconst gone := scope \"gone\";\n{kept}{body}");
+
+            let (server, client) = Connection::memory();
+            let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+            let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+            let mut step = |message| {
+                let jobs = server.handle(message);
+                executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+                publishes(&client.receiver.try_iter().collect::<Vec<_>>())
+            };
+            for message in initialize(json!({})) {
+                step(message);
+            }
+            let opened = queries_executed(|| drop(step(open(MAIN, &with))));
+            assert_eq!((opened["lsp.load"], opened["precedence_hold"]), (1, 1), "the program is held once loaded");
+            step(replace(MAIN, 2, &without));
+            let mut shown = Vec::new();
+            let edited = without.replace("return 1", "return 300");
+            let executed = queries_executed(|| shown = step(replace(MAIN, 3, &edited)));
+            assert_eq!(shown.len(), 1, "main.nl alone is published: {shown:?}");
+            assert_eq!((shown[0].1, shown[0].2.len()), (Some(3), 1), "its new error is found: {shown:?}");
+            executed
+        };
+        let expected = BTreeMap::from([
+            ("lsp.load", 0),
+            ("precedence_hold", 0),
+            ("file_parse", 1),
+            ("file_summary", 1),
+            // The file's summary is what it was.
+            ("file_precedence", 0),
+            ("precedence_table", 0),
+            ("signature_syntax", 1),
+            // The import's and the function's: each is a copy of the edited text.
+            ("declaration_syntax", 2),
+            ("body_check", 1),
+        ]);
+        assert_eq!(edit_executes(1), expected);
+        assert_eq!(edit_executes(20), expected);
     }
 
     #[test]

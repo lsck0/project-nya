@@ -451,14 +451,15 @@ body's operators and conversions are looked up in `file_operators(file)` of `std
 operands' types, never in an index of the program. A body's chains fold by `precedence_table(program)`, which reads
 every file, so a program that stays open for edits holds what each file declares of precedence as one input of high
 durability: `precedence_hold` writes it between the load and the first check, and `apply_edit` writes it again only when
-an edited or added file's `file_precedence` differs from the held one. A body edit then visits the table's memo and no
-file's, and a memo of `std` that folds a chain verifies in O(1) after a project edit. Without the hold, as in a command
-that checks once, the table asks each file's query and holds the same. The
-scheduler asks the edited files' declaration queries and, through its reverse index of `callees` and resolutions, the
-dependants of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off
-the edit path. The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads
-from it beside the query spans. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21
-to 0.26 ms, a whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
+an edited file's `file_precedence` differs from the held one. A load of a held program takes the files that left out of
+it and reads those it adds in its jobs, and the `precedence_hold` after it adds them. A body edit then visits the
+table's memo and no file's, and a memo of `std` that folds a chain verifies in O(1) after a project edit. Without the
+hold, as in a command that checks once, the table asks each file's query and holds the same. The scheduler asks the
+edited files' declaration queries and, through its reverse index of `callees` and resolutions, the dependants of a
+changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off the edit path.
+The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads from it beside
+the query spans. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a
+whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
