@@ -319,8 +319,10 @@ impl SwitchDrawing {
     }
 
     fn enum_draw(&mut self, open: bool) -> SwitchTypeId {
-        let values = (0..2 + self.random.below(3)).map(|index| format!("e{index}")).collect();
         let name = self.type_name("Kind");
+        // No two enums share a value's name, by which `type_values` tells whose value a pattern names.
+        let position = self.types.len();
+        let values = (0..2 + self.random.below(3)).map(|index| format!("e{position}_{index}")).collect();
         self.type_add(if open {
             SwitchType::OpenEnum { name, backing: "u8".to_owned(), values }
         } else {

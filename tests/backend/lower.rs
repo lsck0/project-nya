@@ -32,6 +32,7 @@ mod calls;
 mod constants;
 mod control;
 mod defer;
+mod enums;
 mod indexing;
 mod matching;
 mod operands;

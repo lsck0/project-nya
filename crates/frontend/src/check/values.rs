@@ -46,6 +46,10 @@ fn zero_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
                 Members::Variants(_) => {
                     Some(Refusal::new(written, "is a union, whose absence or variant is always written"))
                 }
+                Members::Values(signature) => {
+                    let has_zero = signature.open || signature.values.iter().any(|value| value.bits == 0);
+                    (!has_zero).then(|| Refusal::new(written, "is an enum that names no value `0`"))
+                }
                 Members::Error | Members::None => None,
             }
         }
@@ -75,6 +79,9 @@ fn plain_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
                 Members::Variants(_) => {
                     Some(Refusal::new(written, "is a union, whose tag takes only its variants' numbers"))
                 }
+                // An open enum takes every pattern of its integer.
+                Members::Values(signature) => (!signature.open)
+                    .then(|| Refusal::new(written, "is a closed enum, which takes only the integers of its values")),
                 Members::Error | Members::None => None,
             }
         }

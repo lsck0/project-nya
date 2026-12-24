@@ -82,7 +82,9 @@ fn describe_declaration(database: &Database, declaration: Declaration, location:
         SignatureKind::Integer { value, .. } => facts.push(format!("value {value}")),
         SignatureKind::Float { literal, .. } => facts.push(format!("value {}", name_text(database, *literal))),
         // A generic type has no size: its instances have.
-        SignatureKind::Struct(_) | SignatureKind::Union(_) if signature.parameters.is_empty() => {
+        SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Enum(_)
+            if signature.parameters.is_empty() =>
+        {
             let layout = database.type_layout(Type::named(database, declaration));
             if !matches!(layout.kind, LayoutKind::Cyclic | LayoutKind::TooLarge) {
                 facts.push(format!("size {}, alignment {}", layout.size, layout.align));

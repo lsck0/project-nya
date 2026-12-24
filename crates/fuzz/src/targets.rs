@@ -878,7 +878,7 @@ fn loaded_check(
             let Some(signature) = supported_run(|| database.declaration_signature(declaration)) else { return true };
             match signature.kind {
                 SignatureKind::Error => false,
-                SignatureKind::Struct(_) | SignatureKind::Union(_) => {
+                SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Enum(_) => {
                     supported_run(|| database.declaration_diagnostics(declaration))
                         .is_some_and(|found| found.is_empty())
                 }

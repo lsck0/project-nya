@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use super::enums::EnumType;
 use super::generics::{Members, members_of};
 use super::names::Scope;
 use super::operators::has_literal_hook;
@@ -292,7 +293,7 @@ impl BodyChecker<'_> {
         let fields = match members_of(self.db, written) {
             Members::Fields(fields) => Some(fields),
             Members::Error => None,
-            Members::Variants(_) | Members::None => {
+            Members::Variants(_) | Members::Values(_) | Members::None => {
                 let message = format!("expected `{}`, found a `.{{ ... }}` literal", self.name(written));
                 self.error(Code::TypeMismatch, message, self.view.span(node), "builds a struct");
                 None
@@ -503,6 +504,7 @@ impl BodyChecker<'_> {
         let Some(written) = expected else {
             let has_variant = |members: &Members| match members {
                 Members::Variants(variants) => variants.iter().any(|row| name_text(self.db, row.name) == name),
+                Members::Values(signature) => signature.values.iter().any(|row| name_text(self.db, row.name) == name),
                 _ => false,
             };
             let whole = self.view.span(name_node);
@@ -518,7 +520,16 @@ impl BodyChecker<'_> {
             });
             return self.arguments_alone(arguments.unwrap_or_default(), false);
         };
-        let found = match members_of(self.db, written) {
+        let members = members_of(self.db, written);
+        if let Members::Values(signature) = members {
+            let Some(arguments) = arguments else {
+                return self.enum_literal_check(name_node, &EnumType { written, signature });
+            };
+            let message = format!("a value of the enum `{}` takes no payload, `.{name}`", self.name(written));
+            self.error(Code::ArgumentsInvalid, message, span, "this value");
+            return self.arguments_alone(arguments, false);
+        }
+        let found = match members {
             Members::Variants(variants) => {
                 let index = variant_index(self.db, written, &variants, name);
                 if index.is_none() {
@@ -528,7 +539,7 @@ impl BodyChecker<'_> {
                 index.map(|index| (index as u32, variants[index].payload))
             }
             Members::Error => None,
-            Members::Fields(_) | Members::None => {
+            Members::Fields(_) | Members::Values(_) | Members::None => {
                 let message = format!("expected `{}`, found the variant `.{name}`", self.name(written));
                 self.error(Code::TypeMismatch, message, span, "a union's variant");
                 None
@@ -631,7 +642,9 @@ impl BodyChecker<'_> {
             | Primitive::BytesMut
             | Primitive::SizeOf
             | Primitive::AlignOf
-            | Primitive::Embed => 1,
+            | Primitive::Embed
+            | Primitive::EnumValue
+            | Primitive::Values => 1,
             // Types and what reads them are values of the interpreter.
             Primitive::Storage | Primitive::Kind | Primitive::Handle => harness::not_supported("P5"),
         };
@@ -722,6 +735,8 @@ impl BodyChecker<'_> {
             (Primitive::BytesMut, [pointer]) => self.bytes_check(*pointer, true),
             (Primitive::SizeOf, [written]) => self.layout_check(*written, true),
             (Primitive::AlignOf, [written]) => self.layout_check(*written, false),
+            (Primitive::EnumValue, [value]) => self.enum_integer_check(*value),
+            (Primitive::Values, [written]) => self.enum_values_check(*written),
             (Primitive::StorageLiteral, [written, literal]) => self.storage_literal(*written, *literal),
             (Primitive::TagFind, [target, tag]) => self.tag_find_call_check(*target, *tag),
             (Primitive::Embed, [path]) => self.embed_check(node, *path),

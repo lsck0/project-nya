@@ -199,6 +199,11 @@ Nested patterns of P5: through payloads and pointers in `switch`, `if let` and `
 the compile time interpreter, which its own agent writes. The enumerator has no pointer types, so no generated `switch`
 holds the coverage check to one: add them, an empty payload behind a pointer among them.
 
+Enums, ahead of P6 by the designer's decision of 2026-12-24, in `enums.rs`, R-037: closed and open ones, their values,
+`==`, the order an attached `compare` gives, `meta.enum_value`, `meta.values`, `from_value`, a `switch` over them, their
+zero and their bytes. Open and reported as P6 or P3: a constant of an enum's type as a pattern, a value whose integer
+the interpreter has to evaluate, `Hashable`, and `meta.Variant`.
+
 Tuples, ahead of P6, in `tuples.rs`: the type and the literal of R-213, `let` patterns, patterns in `switch` and `for`,
 and conversions part by part of R-279. Open and reported as P6: a `let` pattern of a union's one variant; `b1` parts,
 R-239; tuples as constants; part conversions in the compile time interpreter. The `==` of a tuple is induced, R-237, and
@@ -211,10 +216,6 @@ waits for that.
 Work that is written and not on `master`, as of 2026-12-24. Each is kept as a branch; none is to be deleted before it
 landed or the designer dropped it. The gate branches of P5 to P13 are not listed here.
 
-- `wip/p6-enums`, 17c0162b5: enums, their integers, conversions, comparisons and arms, R-046's coverage among them.
-  Its own work is that one commit, on a chain of others that landed in newer forms. It conflicts in 19 files: the
-  coverage of a `switch`, name lookup and the choice of operators were rewritten since. It needs a port and a new
-  review.
 - `wip/p2-resolver`, 503bcdda5: overloads and operators resolved in two passes, held to a brute-force oracle, and the
   forms that work named for an operator no form reaches. Six commits on c5fe14aee, 7,685 lines in 44 files; 29 files
   conflict, `check/calls.rs`, `check/operators.rs`, `check/signatures.rs`, `database.rs` and the oracle in substance.
@@ -366,8 +367,8 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
   checker, for which the gate test `tests/c_abi/aggregate.rs` waits.
 - P4: clang classifies the C signatures of all modules to generate at once, R-015, R-303. An incremental build looks at
   that wait again: an edit in one module must not ask for every module's signatures.
-- The `tag` trap of R-329 for a closed enum that comes from C and holds none of its values, P6, once `wip/p6-enums` and
-  the entry above are on `master`. An enum is its backing scalar in the layout and in the IR. The checker's
+- The `tag` trap of R-329 for a closed enum that comes from C and holds none of its values, P6, once the entry above is
+  on `master`. An enum is its backing scalar in the layout and in the IR. The checker's
   `EnumSignature` in `check/enums.rs` has each value's bits and says whether the enum is `open`, which needs no check. A
   C function's result and a field in memory C wrote are read by a `validated` load, `FunctionBuilder::load_validated`,
   over the ranges of the values' bits; a scalar result, which `call_c` gives as a value and no place, needs a compare
@@ -1068,15 +1069,16 @@ that can stop the query again gets a row in both.
 Written ahead of the compiler and not covered by a clean whole check yet, held by
 `every_file_of_std_checks_clean_whole_or_is_named_in_the_to_do_list`, which fails on a file with a mistake that is not
 named here and on one named here that checks clean:
-`accounts/account.nl`, `accounts/base.nl`, `accounts/factor.nl`, `accounts/identity.nl`, `accounts/internal/logins.nl`,
-`accounts/internal/sessions.nl`, `accounts/keys.nl`, `accounts/model.nl`, `accounts/password.nl`, `accounts/risk.nl`,
-`accounts/second_factor.nl`, `accounts/throttle.nl`, `accounts/token.nl`, `allocation.nl`, `arena.nl`, `bench.nl`,
-`bits.nl`, `build.nl`, `check.nl`, `cli.nl`, `color.nl`, `console/builtin.nl`, `console/call.nl`, `console/command.nl`,
-`console/complete.nl`, `console/follow.nl`, `console/line.nl`, `console/prompt.nl`, `console/shell.nl`,
-`console/variable.nl`, `container.nl`, `context.nl`, `control/index.nl`, `convert.nl`, `cpu.nl`, `crash.nl`,
-`crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/counter.nl`, `crypto/encoding.nl`, `crypto/exchange.nl`,
-`crypto/hash.nl`, `crypto/library.nl`, `crypto/minisign.nl`, `crypto/secret.nl`, `db/backup.nl`, `db/blob.nl`,
-`db/connection.nl`, `db/failure.nl`, `db/migrate.nl`, `db/record.nl`, `db/storage.nl`, `db/writer.nl`, `error.nl`,
+`accounts/account.nl`, `accounts/base.nl`, `accounts/factor.nl`, `accounts/identity.nl`, `accounts/internal/cbor.nl`,
+`accounts/internal/logins.nl`, `accounts/internal/sessions.nl`, `accounts/keys.nl`, `accounts/model.nl`,
+`accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`, `accounts/second_factor.nl`, `accounts/throttle.nl`,
+`accounts/token.nl`, `allocation.nl`, `arena.nl`, `bench.nl`, `bits.nl`, `build.nl`, `check.nl`, `cli.nl`, `color.nl`,
+`console/builtin.nl`, `console/call.nl`, `console/command.nl`, `console/complete.nl`, `console/follow.nl`,
+`console/line.nl`, `console/prompt.nl`, `console/shell.nl`, `console/variable.nl`, `container.nl`, `context.nl`,
+`control/index.nl`, `convert.nl`, `cpu.nl`, `crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/counter.nl`,
+`crypto/encoding.nl`, `crypto/exchange.nl`, `crypto/hash.nl`, `crypto/library.nl`, `crypto/minisign.nl`,
+`crypto/secret.nl`, `db/backup.nl`, `db/blob.nl`, `db/connection.nl`, `db/database.nl`, `db/failure.nl`,
+`db/migrate.nl`, `db/notice.nl`, `db/record.nl`, `db/storage.nl`, `db/writer.nl`, `environment.nl`, `error.nl`,
 `file.nl`, `flags.nl`, `geometry/height.nl`, `geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`, `handle.nl`,
 `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`, `http/auth/answers.nl`, `http/auth/files.nl`, `http/auth/mail.nl`,
 `http/auth/mail_routes.nl`, `http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`,
@@ -1096,16 +1098,16 @@ named here and on one named here that checks clean:
 `os/windows/security.nl`, `os/windows/signal.nl`, `os/windows/start.nl`, `os/windows/terminal.nl`,
 `os/windows/thread.nl`, `os/windows/time.nl`, `path.nl`, `permission/index.nl`, `permission/store.nl`,
 `platform/index.nl`, `platform/interprocess.nl`, `platform/signal.nl`, `process.nl`, `profile.nl`, `qr.nl`,
-`random/index.nl`, `rect.nl`, `serde/exact.nl`, `serde/input.nl`, `serde/json_schema.nl`, `serde/mend.nl`,
-`serde/nc_evaluator.nl`, `serde/nc_value.nl`, `serde/ns_schema.nl`, `serde/ns_text.nl`, `serde/plain.nl`,
-`serde/type.nl`, `serde/walk.nl`, `set.nl`, `sim/digest.nl`, `sim/fault.nl`, `sim/host.nl`, `sim/model.nl`,
-`sim/platform.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`, `sim/wire.nl`, `sim/world.nl`, `slice.nl`,
-`sql/index.nl`, `sql/syntax.nl`, `start.nl`, `terminal.nl`, `test/index.nl`, `test/invariant.nl`, `test/property.nl`,
-`test/report.nl`, `test/run.nl`, `test/source.nl`, `test/tags.nl`, `text/bidi.nl`, `text/casing.nl`, `text/hole.nl`,
-`text/index.nl`, `text/lexer.nl`, `text/number.nl`, `text/value.nl`, `thread.nl`, `time/index.nl`, `time/rate.nl`,
-`time/zone.nl`, `trace.nl`, `types.nl`, `url.nl`, `uuid.nl`, `validate.nl`, `version.nl`, `workflow/inspect.nl`,
-`workflow/kind.nl`, `workflow/model.nl`, `workflow/queue.nl`, `workflow/run.nl`, `workflow/schedule.nl`,
-`workflow/worker.nl`.
+`random/index.nl`, `rect.nl`, `serde/exact.nl`, `serde/input.nl`, `serde/inspect.nl`, `serde/json_schema.nl`,
+`serde/mend.nl`, `serde/nc_evaluator.nl`, `serde/nc_value.nl`, `serde/ns_binary.nl`, `serde/ns_schema.nl`,
+`serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`, `serde/walk.nl`, `set.nl`, `sim/conformance.nl`, `sim/digest.nl`,
+`sim/disk.nl`, `sim/host.nl`, `sim/model.nl`, `sim/platform.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`,
+`sim/wire.nl`, `sim/world.nl`, `slice.nl`, `sql/index.nl`, `sql/syntax.nl`, `start.nl`, `terminal.nl`, `test/index.nl`,
+`test/invariant.nl`, `test/property.nl`, `test/report.nl`, `test/run.nl`, `test/source.nl`, `test/tags.nl`,
+`text/bidi.nl`, `text/casing.nl`, `text/hole.nl`, `text/index.nl`, `text/lexer.nl`, `text/number.nl`, `text/value.nl`,
+`thread.nl`, `time/index.nl`, `time/rate.nl`, `time/zone.nl`, `trace.nl`, `types.nl`, `url.nl`, `uuid.nl`,
+`validate.nl`, `version.nl`, `workflow/inspect.nl`, `workflow/kind.nl`, `workflow/model.nl`, `workflow/queue.nl`,
+`workflow/run.nl`, `workflow/schedule.nl`, `workflow/worker.nl`.
 
 The test reads `std/` as one program without the C bindings, and two kinds of mistake do not count in it. A binding
 that is missing is no mistake of the file that imports it: `nya check` over `crypto/ecdsa`, `crypto/rsa`,
@@ -1113,8 +1115,7 @@ that is missing is no mistake of the file that imports it: `nya check` over `cry
 A body the test meets a later phase's form in gives none of its mistakes, where another program that imports `std/` may:
 `orm/schema.nl:186`, `:193` and `:198`, `or` on an `Option` of a pointer and the index of a `String`.
 
-Two of them are right and wait for what the compiler or `std` lacks: `u32.maximum` in `geometry/spatial/search.nl`, and
-`meta.values` in `sim/fault.nl`.
+One of them is right and waits for what the compiler or `std` lacks: `u32.maximum` in `geometry/spatial/search.nl`.
 
 Four files break a rule and are to be changed: `math/elementary.nl:285`, R-210, `crypto/minisign.nl:190`, R-106, and
 `sim/host.nl:57` and `job/current.nl:14`, R-238.

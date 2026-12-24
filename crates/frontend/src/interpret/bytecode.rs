@@ -446,6 +446,7 @@ impl ContentsFinder<'_> {
             | Expression::Float(_)
             | Expression::Boolean(_)
             | Expression::Text { .. }
+            | Expression::EnumValues { .. }
             | Expression::Function(_)
             | Expression::Dangling
             | Expression::Zero
@@ -482,7 +483,9 @@ impl ContentsFinder<'_> {
                 self.add_operand(&mut found, first);
                 self.add_operand(&mut found, second);
             }
-            Expression::LaneIndex { index: operand, .. } | Expression::Fill { value: operand, .. } => {
+            Expression::LaneIndex { index: operand, .. }
+            | Expression::Fill { value: operand, .. }
+            | Expression::Recast(operand) => {
                 self.add_operand(&mut found, operand);
             }
             Expression::Switch { scrutinee, arms } => {
@@ -1289,6 +1292,8 @@ impl Compiler<'_> {
             }
             Expression::Boolean(value) => self.constant_write(u128::from(value), shape, destination),
             Expression::Text { start, end } => self.text(start, end, shape, destination),
+            Expression::Recast(value) => self.evaluate(value, destination),
+            Expression::EnumValues { backing, values } => self.enum_values(backing, values, shape, destination),
             Expression::Read(place) => {
                 let location = self.place(place, false);
                 self.load(shape, location, destination);
@@ -1593,13 +1598,24 @@ impl Compiler<'_> {
             self.bytes(register, &bytes);
             return self.deliver(shape, register, destination);
         }
+        self.slice(&bytes, u64::from(end - start), shape, destination);
+    }
+
+    /// The values of an enum, one after the other, and how many they are.
+    fn enum_values(&mut self, backing: Scalar, values: [u32; 2], shape: Shape, destination: Destination) {
+        let bytes = self.body.enum_values_bytes(backing, values);
+        self.slice(&bytes, u64::from(values[1] - values[0]), shape, destination);
+    }
+
+    /// A slice over `count` elements that `bytes` holds for as long as the evaluation runs.
+    fn slice(&mut self, bytes: &[u8], count: u64, shape: Shape, destination: Destination) {
         let address = self.storage_for(shape, destination);
         let ((start_offset, start_shape), (count_offset, count_shape)) = (self.part(shape, 0), self.part(shape, 1));
         let register = self.temporary_register();
-        self.bytes(register, &bytes);
+        self.bytes(register, bytes);
         self.store(start_shape, register, Address { offset: address.offset + start_offset, ..address });
-        let count = Destination::Memory(Address { offset: address.offset + count_offset, ..address });
-        self.constant_write(u128::from(end - start), count_shape, count);
+        let count_place = Destination::Memory(Address { offset: address.offset + count_offset, ..address });
+        self.constant_write(u128::from(count), count_shape, count_place);
     }
 
     fn address(&mut self, place: u32, destination: Destination) {

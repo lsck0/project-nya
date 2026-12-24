@@ -953,7 +953,7 @@ fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> 
                     Members::Variants(variants) => {
                         stack.extend(variants.iter().filter_map(|variant| variant.payload));
                     }
-                    Members::Error | Members::None => {}
+                    Members::Values(_) | Members::Error | Members::None => {}
                 }
             }
             _ => {}

@@ -95,7 +95,11 @@ impl BodyChecker<'_> {
         let argument = self.type_argument_find(object);
         let of_argument = argument.map(|argument| type_constant_seen(self.db, self.scope.file, argument, name));
         if let Some(found) = of_argument.or_else(|| self.member_named(node)) {
-            if found == (Found::Nothing { silent: false }) && self.names_variant(node) {
+            let is_unknown = found == (Found::Nothing { silent: false });
+            if is_unknown && let Some(value) = self.enum_member_value(node) {
+                return self.place_of(value);
+            }
+            if is_unknown && self.names_variant(node) {
                 let waiting = self.value_waits("P3");
                 return self.place_of(waiting);
             }
@@ -136,7 +140,9 @@ impl BodyChecker<'_> {
             _ if two_pointers => {
                 format!("`.` reads through one pointer, and `{}` has two", self.name(written))
             }
-            Members::Variants(_) | Members::None => format!("`{}` has no fields", self.name(object_type)),
+            Members::Variants(_) | Members::Values(_) | Members::None => {
+                format!("`{}` has no fields", self.name(object_type))
+            }
         };
         self.error(Code::FieldUnknown, message, span, "no such field");
         self.error_place()

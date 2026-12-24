@@ -409,7 +409,7 @@ fn name_type(database: &Database, name: &Name) -> NameType {
         {
             NameType::Known { written, overload: None }
         }
-        SignatureKind::Struct(_) | SignatureKind::Union(_) if name.declares => {
+        SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Enum(_) if name.declares => {
             NameType::Known { written: Type::named(database, named), overload: None }
         }
         _ => NameType::Recorded { overload: None },

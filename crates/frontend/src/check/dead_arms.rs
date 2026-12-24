@@ -225,6 +225,7 @@ fn expression_follow(body: &CheckedBody, expression: Expression, waiting: &mut V
         | Expression::Float(_)
         | Expression::Boolean(_)
         | Expression::Text { start: _, end: _ }
+        | Expression::EnumValues { backing: _, values: _ }
         | Expression::Function(_)
         | Expression::Dangling
         | Expression::Zero
@@ -253,7 +254,9 @@ fn expression_follow(body: &CheckedBody, expression: Expression, waiting: &mut V
             waiting.extend([Row::Expression(first), Row::Expression(second)]);
         }
         // Neither count is a row: a lane's is the number itself, a fill's an index of `CheckedBody::integers`.
-        Expression::LaneIndex { index: value, count: _ } | Expression::Fill { value, count: _ } => {
+        Expression::LaneIndex { index: value, count: _ }
+        | Expression::Fill { value, count: _ }
+        | Expression::Recast(value) => {
             waiting.push(Row::Expression(value));
         }
         Expression::Switch { scrutinee, arms } => {

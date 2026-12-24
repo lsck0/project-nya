@@ -11,10 +11,14 @@
 //!
 //! Ranges and the patterns of structs and strings are P6's.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use harness::intern::NameId;
+
 use super::control::Wanted;
-use super::coverage::{Judgement, Missing, ROWS_MAX};
+use super::coverage::{Judgement, Missing, NamedValues, ROWS_MAX};
+use super::enums::{EnumSignature, EnumType, EnumValue, enum_value_named};
 use super::generics::{Members, members_of};
 use super::names::{self, Binding, Found, name_find};
 use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, SignatureKind, Type, VariantSignature};
@@ -35,10 +39,31 @@ pub(super) enum Matched {
     Float,
     /// A union's variants, their payloads of the scrutinee's own arguments.
     Union(Arc<[VariantSignature]>),
+    Enum(MatchedEnum),
     /// A tuple, told by its parts alone.
     Tuple(Arc<[Type]>),
     /// Any other type, whose values only `_` and a name take until its patterns arrive.
     Opaque,
+}
+
+/// An enum whose values the coverage check takes by their index, and an open one's others by the index after the last.
+#[derive(Clone)]
+pub(super) struct MatchedEnum {
+    pub(super) signature: EnumSignature,
+    /// The index of each named value, by its bits.
+    indexes: Arc<BTreeMap<u128, u32>>,
+}
+
+impl MatchedEnum {
+    fn new(signature: EnumSignature) -> Self {
+        let indexes = signature.values.iter().zip(0..).map(|(value, index)| (value.bits, index)).collect();
+        Self { signature, indexes: Arc::new(indexes) }
+    }
+
+    /// The index of the value with these bits, which an enum names when a pattern does.
+    pub(super) fn index_of(&self, bits: u128) -> u128 {
+        u128::from(self.indexes[&bits])
+    }
 }
 
 impl Matched {
@@ -47,14 +72,21 @@ impl Matched {
         match self {
             Self::Boolean => 2,
             Self::Union(variants) => variants.len() as u128,
+            Self::Enum(enumeration) => {
+                enumeration.signature.values.len() as u128 + u128::from(enumeration.signature.open)
+            }
             Self::Tuple(_) => 1,
             Self::Integer(_) | Self::Float | Self::Unknown | Self::Opaque => 0,
         }
     }
 
     /// Whether a `switch` over the type ends in a `case _`, whatever its other arms name, R-046.
-    fn is_number(&self) -> bool {
-        matches!(self, Self::Integer(_) | Self::Float)
+    fn is_open(&self) -> bool {
+        match self {
+            Self::Integer(_) | Self::Float => true,
+            Self::Enum(enumeration) => enumeration.signature.open,
+            _ => false,
+        }
     }
 
     pub(super) fn variants(&self) -> &[VariantSignature] {
@@ -104,15 +136,16 @@ pub(super) fn variant_is_empty(db: Db<'_>, variant: &VariantSignature) -> bool {
 const VALUE_TEXT_MAX: usize = 400;
 
 /// Writes the first value of a type as a pattern does, in R-046's order; `_` for what no pattern names by itself: a
-/// value behind a pointer, a string, a float or the elements of a container.
-pub(super) fn value_first_write(db: Db<'_>, written: Type, text: &mut String) {
+/// value behind a pointer, a string, a float, the elements of a container or an open enum none of whose values stands in
+/// `named`.
+pub(super) fn value_first_write(db: Db<'_>, written: Type, named: &NamedValues, text: &mut String) {
     if text.len() > VALUE_TEXT_MAX {
         return text.push('_');
     }
     if let Some(parts) = written.as_tuple(db) {
         for (index, part) in parts.into_iter().enumerate() {
             text.push_str(if index == 0 { "(" } else { ", " });
-            value_first_write(db, part, text);
+            value_first_write(db, part, named, text);
         }
         return text.push(')');
     }
@@ -134,8 +167,18 @@ pub(super) fn value_first_write(db: Db<'_>, written: Type, text: &mut String) {
             text.push_str(name_text(db, variant.name));
             if let Some(payload) = variant.payload {
                 text.push('(');
-                value_first_write(db, payload, text);
+                value_first_write(db, payload, named, text);
                 text.push(')');
+            }
+        }
+        Members::Values(signature) => {
+            let counts = |value: &&EnumValue| !signature.open || named.contains(&(written.index(), value.bits));
+            match signature.values.iter().find(counts) {
+                Some(value) => {
+                    text.push('.');
+                    text.push_str(name_text(db, value.name));
+                }
+                None => text.push('_'),
             }
         }
         Members::Fields(fields) if !fields.is_empty() && !is_language_item(db, written) => {
@@ -143,7 +186,7 @@ pub(super) fn value_first_write(db: Db<'_>, written: Type, text: &mut String) {
                 text.push_str(if index == 0 { ".{ " } else { ", " });
                 text.push_str(name_text(db, field.name));
                 text.push_str(" = ");
-                value_first_write(db, field.field_type, text);
+                value_first_write(db, field.field_type, named, text);
             }
             text.push_str(" }");
         }
@@ -154,19 +197,32 @@ pub(super) fn value_first_write(db: Db<'_>, written: Type, text: &mut String) {
 /// `variant_order`'s body: by text and, between two of one name, which is an error, in declaration order.
 pub(crate) fn variant_order_build(db: Db<'_>, declaration: Declaration) -> Arc<[u32]> {
     let signature = queries::declaration_signature(db, declaration);
-    let SignatureKind::Union(variants) = &signature.kind else { return Arc::default() };
-    let mut order: Vec<u32> = (0..variants.len() as u32).collect();
-    order.sort_by_key(|&index| name_text(db, variants[index as usize].name));
+    let names = variant_names(&signature.kind);
+    let mut order: Vec<u32> = (0..names.len() as u32).collect();
+    order.sort_by_key(|&index| name_text(db, names[index as usize]));
     order.into()
 }
 
-/// The index of the first variant of the declared type of that name, found by a binary search, so a `switch` with an
+/// The names of a union's variants or an enum's values in declaration order.
+fn variant_names(kind: &SignatureKind) -> Vec<NameId> {
+    match kind {
+        SignatureKind::Union(variants) => variants.iter().map(|variant| variant.name).collect(),
+        SignatureKind::Enum(signature) => signature.values.iter().map(|value| value.name).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The index of the first variant of the declared union, or value of the declared enum, of that name, found by a binary search, so a `switch` with an
 /// arm for each variant grows with them and not with their square.
 pub(super) fn variant_find(db: Db<'_>, declaration: Declaration, name: &str) -> Option<usize> {
     let signature = queries::declaration_signature(db, declaration);
-    let SignatureKind::Union(variants) = &signature.kind else { return None };
+    let name_at = |index: usize| match &signature.kind {
+        SignatureKind::Union(variants) => variants[index].name,
+        SignatureKind::Enum(enumeration) => enumeration.values[index].name,
+        _ => panic!("only a union and an enum order their names"),
+    };
     let order = queries::variant_order(db, declaration);
-    let named = |index: u32| name_text(db, variants[index as usize].name);
+    let named = |index: u32| name_text(db, name_at(index as usize));
     let first = *order.get(order.partition_point(|&index| named(index) < name))?;
     (named(first) == name).then_some(first as usize)
 }
@@ -206,6 +262,7 @@ impl BodyChecker<'_> {
                 Some(parts) => Matched::Tuple(parts.into()),
                 None => match members_of(self.db, written) {
                     Members::Variants(variants) => Matched::Union(variants.into()),
+                    Members::Values(signature) => Matched::Enum(MatchedEnum::new(signature)),
                     Members::Error => Matched::Unknown,
                     Members::Fields(_) | Members::None => Matched::Opaque,
                 },
@@ -283,8 +340,8 @@ impl BodyChecker<'_> {
                 return self.error(Code::SwitchUncovered, message, self.view.token_span(node), label);
             }
         };
-        // A `switch` over a number ends in one `case _`, which stands even where the others leave it no value.
-        let is_open = self.matched(scrutinee).is_number();
+        // A `switch` over a number or an open enum ends in one `case _`, which stands even where the others leave it no value.
+        let is_open = self.matched(scrutinee).is_open();
         let wildcard = arms.iter().position(|arm| self.is_wildcard(arm));
         if let Some(wildcard) = wildcard.filter(|_| is_open) {
             reached[wildcard] = true;
@@ -346,14 +403,14 @@ impl BodyChecker<'_> {
                 (format!("no arm of this `switch` takes `{}`", missing.value), case)
             }
             None => {
-                let message = "a `switch` over a number ends in `case _`, whatever its other arms name";
+                let message = "a `switch` over a number or an open enum ends in `case _`, whatever its other arms name";
                 (message.to_owned(), "_".to_owned())
             }
         };
         let mut error = Diagnostic::error(Code::SwitchUncovered, message)
             .with_primary(self.view.token_span(node), "leaves a value out");
         if is_open && has_value {
-            error = error.with_note("a `switch` over a number ends in `case _ { ... }`");
+            error = error.with_note("a `switch` over a number or an open enum ends in `case _ { ... }`");
         }
         if self.view.mark(node) == 0 {
             let (at, text) = self.case_inserted(node, &case);
@@ -786,6 +843,14 @@ impl BodyChecker<'_> {
         names: &mut Names,
     ) -> Option<Pattern> {
         let inside = arguments.map(|arguments| self.view.children(arguments)).unwrap_or_default();
+        if let Matched::Enum(enumeration) = self.matched(written) {
+            let pattern =
+                self.enum_value_pattern(node, arguments, EnumType { written, signature: enumeration.signature });
+            if pattern.is_none() {
+                self.refused_names_bind_all(&inside, names);
+            }
+            return pattern;
+        }
         let Some((index, payload)) = self.variant_named(node, written) else {
             self.refused_names_bind_all(&inside, names);
             return None;
@@ -823,6 +888,29 @@ impl BodyChecker<'_> {
             self.error(Code::PatternInvalid, message, span, "no such variant");
         }
         variant
+    }
+
+    /// `.name` over an enum, matched by the value it names; `None` once a diagnostic refused it.
+    fn enum_value_pattern(
+        &mut self,
+        node: NodeIndex,
+        arguments: Option<NodeIndex>,
+        enumeration: EnumType,
+    ) -> Option<Pattern> {
+        let (name, span) = self.member_name(node);
+        let Some(value) = enum_value_named(self.db, &enumeration, name) else {
+            let message = format!("`{}` has no value `{name}`", self.name(enumeration.written));
+            self.error(Code::PatternInvalid, message, span, "no such value");
+            return None;
+        };
+        if let Some(arguments) = arguments {
+            let message = format!("`.{name}` is a value of an enum and carries no payload");
+            self.error(Code::PatternInvalid, message, self.view.span(arguments), "no payload to match");
+            return None;
+        }
+        self.body.integers.push(value.bits);
+        let bits = self.body.integers.len() as u32 - 1;
+        Some(Pattern::Integer(bits))
     }
 
     /// A literal or a named constant, matched by value, in the scrutinee's type.

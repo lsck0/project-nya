@@ -428,7 +428,7 @@ fn held_parameters(db: Db<'_>, generic: Declaration) -> Vec<u32> {
             _ => match members_of(db, written) {
                 Members::Fields(fields) => open.extend(fields.iter().map(|field| field.field_type)),
                 Members::Variants(variants) => open.extend(variants.iter().filter_map(|variant| variant.payload)),
-                Members::Error | Members::None => {}
+                Members::Values(_) | Members::Error | Members::None => {}
             },
         }
     }

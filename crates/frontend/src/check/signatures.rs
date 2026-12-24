@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::clauses::{Requirement, is_struct, member_type_refuse, requirement_missed, requirements_read};
+use super::enums::{EnumMarks, EnumSignature, declared_enum_signature};
 use super::folding::{FoldError, NamedNumber, NotFolded, UntypedFolder};
 use super::generics::{
     CompileTimeKind, CompileTimeParameter, ParameterMeaning, SIZES_MAX, attached_name, is_parameter_around,
@@ -137,6 +138,7 @@ pub enum SignatureKind {
     Struct(Vec<FieldSignature>),
     /// A union's variants in declaration order, none for `noreturn`, R-060.
     Union(Vec<VariantSignature>),
+    Enum(EnumSignature),
     /// An import and the scope it names, `None` when its diagnostic is the loader's.
     Import(Option<ScopeTarget>),
     /// A constant that names a type: a function type, `const Operation := fn(value: u64) -> u64;`, R-071, or, attached
@@ -326,6 +328,7 @@ impl Signature {
                     .collect();
                 format!("union {{ {} }}", variants.join("; "))
             }
+            SignatureKind::Enum(signature) => enum_signature_text(db, signature),
             SignatureKind::Import(target) => {
                 let named = target.map_or("{missing}".to_owned(), |target| match target {
                     ScopeTarget::File(file) => scope_path(db, file),
@@ -370,6 +373,17 @@ pub(super) fn constant_named_type(db: Db<'_>, declaration: Declaration) -> Optio
         SignatureKind::Error => Some(Type::ERROR),
         _ => None,
     }
+}
+
+/// `enum u8 { north = 0; east = 1 }`, each value's integer written out.
+fn enum_signature_text(db: Db<'_>, signature: &EnumSignature) -> String {
+    let open = if signature.open { "open " } else { "" };
+    let values: Vec<String> = signature
+        .values
+        .iter()
+        .map(|value| format!("{} = {}", name_text(db, value.name), signature.backing.integer(value.bits)))
+        .collect();
+    format!("enum {open}{} {{ {} }}", signature.backing, values.join("; "))
 }
 
 /// Whether a declaration is `const heal := fn() -> u8;`, the name of a function type and no function.
@@ -440,14 +454,18 @@ struct TypePrefix {
 impl SignatureReader<'_> {
     /// The untyped value of a node, R-261; `scalar` lets the constants of that type stand beside the untyped ones, each
     /// operator's result one of its values.
-    fn untyped_value_read(&self, node: NodeIndex, scalar: Option<Scalar>) -> Result<FoldValue, NotFolded> {
+    pub(super) fn untyped_value_read(&self, node: NodeIndex, scalar: Option<Scalar>) -> Result<FoldValue, NotFolded> {
         let folded = self.folded.ok_or(NotFolded::HasType)?;
         let constant = |node: NodeIndex| self.number_constant_find(node, scalar);
         UntypedFolder { view: &self.view, folded, constant: &constant, scalar }.expression_fold(node)
     }
 
     /// The value of the number constant a path names, one without a type or of the type `scalar`.
-    fn number_constant_find(&self, path: NodeIndex, scalar: Option<Scalar>) -> Result<NamedNumber, NotFolded> {
+    pub(super) fn number_constant_find(
+        &self,
+        path: NodeIndex,
+        scalar: Option<Scalar>,
+    ) -> Result<NamedNumber, NotFolded> {
         let names = path_names(&self.view, path).ok_or(NotFolded::HasType)?;
         let is_parameter = names.len() == 1 && self.parameter_find(names[0].text).is_some();
         if is_parameter {
@@ -480,7 +498,7 @@ impl SignatureReader<'_> {
     }
 
     /// Reports a path that finds no constant, unless its error stands elsewhere.
-    fn constant_missing_report(&mut self, path: NodeIndex) {
+    pub(super) fn constant_missing_report(&mut self, path: NodeIndex) {
         let Some(names) = path_names(&self.view, path) else { return };
         let Some(found) = self.path_find(&names, "constant") else { return };
         let PathName { text: name, span } = names[names.len() - 1];
@@ -496,7 +514,7 @@ impl SignatureReader<'_> {
         }
     }
 
-    fn fold_error_report(&mut self, folding: FoldError) {
+    pub(super) fn fold_error_report(&mut self, folding: FoldError) {
         let span = self.view.token_span(folding.node);
         self.diagnostics.extend(folding.error.diagnostic(span));
     }
@@ -1337,7 +1355,11 @@ impl SignatureReader<'_> {
             SignatureKind::Float { literal, declared: None } => {
                 return self.number_constant_read(name_text(self.db, *literal), Some(declared), span);
             }
-            SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Type(_) | SignatureKind::Import(_) => {
+            SignatureKind::Struct(_)
+            | SignatureKind::Union(_)
+            | SignatureKind::Enum(_)
+            | SignatureKind::Type(_)
+            | SignatureKind::Import(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no value"), span, "a value goes here");
                 return SignatureKind::Error;
             }
@@ -1524,10 +1546,14 @@ impl SignatureReader<'_> {
     }
 
     /// A `@c_import` crosses the C boundary with scalars and pointers alone at P0, R-057, one that may be null as a
-    /// `?*T`, R-254, and returns them, `void` or `noreturn`; an aggregate argument or result needs R-303's
-    /// classification, P3's.
+    /// `?*T`, R-254, and enums as their integers, R-037, and returns them, `void` or `noreturn`; an aggregate argument
+    /// or result needs R-303's classification, P3's, as a closed enum's result needs R-329's check of its integer.
     fn c_import_types_check(&self, parameters: &[Type], result: Type) {
         let is_item = |named, name| queries::language_item(self.db, name) == Some(named);
+        let enumeration = |written: Type| {
+            let signature = declared_enum_signature(self.db, written.as_named(self.db)?)?;
+            Some(signature).filter(|signature| signature.backing.bits() <= 64)
+        };
         let crosses = |written: Type| {
             written.is_error()
                 || written.is_pointer(self.db)
@@ -1538,7 +1564,9 @@ impl SignatureReader<'_> {
             crosses(written)
                 || written.as_named(self.db).is_some_and(|named| is_item(named, "void") || is_item(named, "noreturn"))
         };
-        if !parameters.iter().all(|&parameter| crosses(parameter)) || !returns(result) {
+        let is_passed = |&parameter: &Type| crosses(parameter) || enumeration(parameter).is_some();
+        let is_returned = returns(result) || enumeration(result).is_some_and(|signature| signature.open);
+        if !parameters.iter().all(is_passed) || !is_returned {
             harness::not_supported("P3");
         }
     }
@@ -1577,6 +1605,7 @@ struct MarksRead {
     shader: Option<StageMark>,
     /// The last `@intrinsic` or `@c_import` mark, read or refused, so a refused one is not also a missing body.
     implementation_mark: Option<NodeIndex>,
+    enumeration: EnumMarks,
 }
 
 /// The value of `name = "text"` items of a mark's literal argument.
@@ -1738,6 +1767,8 @@ impl SignatureReader<'_> {
                     }
                     read.c_import = Some((symbol, library));
                 }
+                "serialized" if self.declares_enum() => read.enumeration.serialized = true,
+                "c_layout" if self.declares_enum() => read.enumeration.c_layout = true,
                 "shader" => read.shader = self.stage_read(&mark),
                 other if other.contains('.') => self.gpu_declaration_mark_read(&mark),
                 other => {
@@ -1750,6 +1781,12 @@ impl SignatureReader<'_> {
             }
         }
         read
+    }
+
+    /// Whether the declaration's value is an enum.
+    fn declares_enum(&self) -> bool {
+        let value = self.view.declaration().and_then(|declaration| self.view.slot(declaration, 2));
+        value.is_some_and(|value| self.view.kind(value) == NodeKind::Enum)
     }
 
     fn stage_read(&mut self, mark: &Mark) -> Option<StageMark> {
@@ -2017,6 +2054,7 @@ pub(super) fn signature_copy_read<'read>(
             }
             SignatureKind::Union(variants)
         }
+        (None, Some((members, NodeKind::Enum))) => reader.enum_signature_read(members, marks.enumeration),
         (None, Some((import, NodeKind::ScopeImport))) => {
             if reader.view.slot(import, 1).is_some() {
                 harness::not_supported("P5");
@@ -2073,7 +2111,7 @@ pub(super) fn signature_copy_read<'read>(
         {
             reader.constant_read(declaration, names, declared)
         }
-        (_, Some((_, NodeKind::Enum | NodeKind::Tuple))) => harness::not_supported("P6"),
+        (_, Some((_, NodeKind::Tuple))) => harness::not_supported("P6"),
         (_, Some((_, NodeKind::Distinct))) => harness::not_supported("P2"),
         // Every other value is a constant the interpreter evaluates at compile time, R-070.
         (_, Some(_)) => match declared_type.map(|node| reader.type_read(node)) {
@@ -2287,8 +2325,8 @@ impl SignatureReader<'_> {
         SignatureKind::Attached(AttachedSignature { owner, name, group, function })
     }
 
-    /// The name of a struct's field or a union's variant, which joins `named`, those of its type before it.
-    fn member_name_read(&mut self, member: NodeIndex, named: &mut BTreeSet<String>) -> NameId {
+    /// The name of a struct's field, a union's variant or an enum's value, which joins `named`, those of its type before it.
+    pub(super) fn member_name_read(&mut self, member: NodeIndex, named: &mut BTreeSet<String>) -> NameId {
         // A marked member and a declaration in a type.
         if self.view.kind(member) != NodeKind::Field {
             harness::not_supported("P5");

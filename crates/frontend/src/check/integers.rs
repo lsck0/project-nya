@@ -828,6 +828,12 @@ impl<'checker> BodyChecker<'checker> {
             return checked;
         }
         let (mut found, lost) = operators_find(self.db, symbol, left_type, right_type);
+        if found.count == 0
+            && !lost
+            && let Some(checked) = self.enum_comparison_check(symbol, [left, right], self.view.start(operator))
+        {
+            return checked;
+        }
         let reads = match found.count {
             0 if !lost => self.operands_read(symbol, left_type, right_type),
             _ => Vec::new(),
@@ -941,11 +947,18 @@ impl<'checker> BodyChecker<'checker> {
             {
                 self.expression_check(node, other)
             }
+            // `.north` beside an enum's value takes that enum.
+            Operand::Node(node)
+                if self.takes_its_type(node)
+                    && let Some(enumeration) = other.and_then(|other| self.enum_of_value(other)) =>
+            {
+                self.expression_check(node, Some(enumeration.written))
+            }
             // `.less` beside a value takes that value's type, whose `==` the shapes of P6 induce, R-237. What it holds
             // is checked alone.
             Operand::Node(node) if self.takes_its_type(node) => {
                 let checked = self.expression_check(node, other.map(|_| Type::ERROR));
-                if other.is_none() || error.is_some() { checked } else { self.value_waits("P6") }
+                if other.is_none_or(|other| self.is_type_in_error(other)) { checked } else { self.value_waits("P6") }
             }
             Operand::Node(node) => self.expression_check(node, None),
             Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) | Operand::Open(_) => {

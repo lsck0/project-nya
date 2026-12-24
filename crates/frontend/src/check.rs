@@ -45,6 +45,7 @@ mod dead_arms;
 mod dump;
 mod early_return;
 mod embed;
+mod enums;
 mod folding;
 mod function_values;
 mod generics;
@@ -73,6 +74,7 @@ pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dead_arms::live_body_build;
 pub(crate) use dump::declaration_item;
+pub use enums::{EnumSignature, EnumValue};
 pub use generics::{CompileTimeKind, CompileTimeParameter, TypeParameters};
 pub(crate) use generics::{
     INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, program_instances_build, type_parameters_build,
@@ -425,6 +427,14 @@ impl<'syntax> View<'syntax> {
         before.into_iter().find(|kind| !kind.is_trivia()) == Some(TokenKind::Mut)
     }
 
+    /// Whether `open` stands after an enum's `enum`.
+    fn is_open_enum(&self, node: NodeIndex) -> bool {
+        let tokens = &self.tree.tokens;
+        let after = (self.tree.main_token(node).0 + 1..tokens.count()).map(TokenIndex);
+        let next = after.into_iter().find(|&token| !tokens.kind(token).is_trivia());
+        next.is_some_and(|token| tokens.text(token, self.source) == b"open")
+    }
+
     /// The name of `.name`.
     fn enum_name(&self, node: NodeIndex) -> Option<&'syntax str> {
         (self.kind(node) == NodeKind::EnumLiteral).then(|| self.text(node).trim_start_matches('.').trim())
@@ -606,6 +616,14 @@ pub enum Expression {
     Variant {
         index: u32,
         payload: Option<u32>,
+    },
+    /// An enum value's integer or an integer's enum value, the same bits as another type, R-037.
+    Recast(u32),
+    /// `meta.values`: a slice over the enum values whose bits, of the type `backing`, are a range of
+    /// `CheckedBody::integers`, R-037.
+    EnumValues {
+        backing: Scalar,
+        values: [u32; 2],
     },
     /// A function used as a value, by its index in `CheckedBody::callees`.
     Function(u32),
@@ -909,6 +927,13 @@ impl CheckedBody {
         }
     }
 
+    /// The bytes of the values an `Expression::EnumValues` lists, one after the other, little endian.
+    pub fn enum_values_bytes(&self, backing: Scalar, values: [u32; 2]) -> Vec<u8> {
+        let width = backing.bytes() as usize;
+        let bits = &self.integers[values[0] as usize..values[1] as usize];
+        bits.iter().flat_map(|bits| bits.to_le_bytes().into_iter().take(width)).collect()
+    }
+
     /// The body of a function whose body did not parse or is missing, which never counts as clean.
     pub(crate) fn refused(diagnostics: Vec<Diagnostic>) -> Self {
         Self {
@@ -1167,7 +1192,7 @@ pub(crate) fn constant_or_type_diagnostics(
 /// declaration whose signature needs itself; `None` for any other declaration.
 fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature) -> Option<CheckedBody> {
     let declaration = instance.declaration(db);
-    if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
+    if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Enum(_)) {
         return Some(type_body_build(db, instance));
     }
     let is_computed = signature.function().is_none()

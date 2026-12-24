@@ -789,6 +789,7 @@ impl CheckedBody {
                     | Expression::Float(_)
                     | Expression::Boolean(_)
                     | Expression::Text { .. }
+                    | Expression::EnumValues { .. }
                     | Expression::Function(_)
                     | Expression::Dangling
                     | Expression::Zero
@@ -816,7 +817,9 @@ impl CheckedBody {
                     Expression::Element { pointer, index } | Expression::Bit { storage: pointer, index } => {
                         stack.extend([Operand::Value(pointer), Operand::Value(index)]);
                     }
-                    Expression::Fill { value, .. } | Expression::LaneIndex { index: value, .. } => {
+                    Expression::Fill { value, .. }
+                    | Expression::LaneIndex { index: value, .. }
+                    | Expression::Recast(value) => {
                         stack.push(Operand::Value(value));
                     }
                     Expression::Product { left, right } => {

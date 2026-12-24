@@ -6,7 +6,7 @@ use frontend::lang::{Intrinsic, Operation, Scalar};
 
 use super::{Arithmetic, Lowerer, class_of};
 use crate::ir::opcode::Opcode;
-use crate::ir::{Class, SymbolKind, Type, Value};
+use crate::ir::{Class, SymbolIndex, SymbolKind, Type, Value};
 
 /// The row an intrinsic's operation names, R-247: the row of its name in the opcode table, which a unit test holds.
 pub const fn opcode_of(operation: Operation) -> Opcode {
@@ -107,14 +107,30 @@ impl Lowerer<'_, '_> {
     pub(super) fn text(&mut self, shape: Shape, start: u32, end: u32) -> Value {
         let bytes = &self.input.body.text[start as usize..end as usize];
         let symbol = self.table.add(SymbolKind::Text, bytes);
-        let Shape::Aggregate(index) = shape else { return self.builder.address(symbol) };
+        if shape == Shape::Pointer {
+            return self.builder.address(symbol);
+        }
+        self.slice(shape, symbol, bytes.len() as u64)
+    }
+
+    /// `meta.values`, R-037: a slice over the values in read-only memory.
+    pub(super) fn enum_values(&mut self, shape: Shape, backing: Scalar, values: [u32; 2]) -> Value {
+        let bytes = self.input.body.enum_values_bytes(backing, values);
+        let record = self.table.symbols.data_record(backing.bytes(), &bytes, &[]);
+        let symbol = self.table.add(SymbolKind::Data, &record);
+        self.slice(shape, symbol, u64::from(values[1] - values[0]))
+    }
+
+    /// A slice as a constant whose start field is a relocation to `symbol` and whose count field holds `count`.
+    fn slice(&mut self, shape: Shape, symbol: SymbolIndex, count: u64) -> Value {
+        let Shape::Aggregate(index) = shape else { panic!("a slice is an aggregate, not {shape:?}") };
         let layout = self.input.aggregates[index as usize];
         let mut constant = vec![0u8; layout.size as usize];
         let (start_offset, count_offset) = match self.input.aggregate_parts(&layout) {
             [(start, _), (count, _)] => (*start as u32, *count as usize),
-            _ => panic!("a string literal's type is no `String` of two fields"),
+            _ => panic!("a slice has a start and a count"),
         };
-        constant[count_offset..count_offset + 8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+        constant[count_offset..count_offset + 8].copy_from_slice(&count.to_le_bytes());
         self.builder.constant(self.layouts[index as usize], &constant, &[(start_offset, symbol)])
     }
 }

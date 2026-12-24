@@ -16,6 +16,7 @@
 //! A variant whose payload has no value is left out, R-215, except behind a pointer: memory from C may hold it, so an
 //! arm may take it. It is followed as an optional value, one that reaches arms and is never missing.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use super::patterns::{Matched, value_first_write, variant_is_empty};
@@ -87,6 +88,8 @@ struct Wanting {
 /// Which value stands in a column, asked for some of the rows.
 struct Question {
     column: u32,
+    /// The type of the column's values, what a pointer leads to for a pointer.
+    written: Type,
     /// Whether the arms may leave out every value of the column, given the values chosen before it.
     is_optional: bool,
     matched: Matched,
@@ -123,6 +126,10 @@ struct Followed {
     is_optional: bool,
 }
 
+/// The enum values that the patterns of a `switch` name, each by its type's index and its bits. Of an open enum only
+/// these count, R-046.
+pub(super) type NamedValues = BTreeSet<(u32, u128)>;
+
 /// The arrays the check works in, kept from one `switch` to the next.
 #[derive(Default)]
 pub(super) struct Coverage {
@@ -136,6 +143,10 @@ pub(super) struct Coverage {
     chosen: Vec<Option<u128>>,
     /// Whether a value reaches each arm.
     reached: Vec<bool>,
+    /// The patterns of each arm, as ranges of `CheckedBody::patterns`.
+    arm_patterns: Vec<[u32; 2]>,
+    /// `None` until a question over an open enum or a missing value asks for them.
+    named: Option<NamedValues>,
     rows_visited: u64,
     missing: Option<Missing>,
 }
@@ -151,6 +162,8 @@ impl Coverage {
         self.chosen.clear();
         self.reached.clear();
         self.reached.resize(arm_count, false);
+        self.arm_patterns.clear();
+        self.named = None;
         self.rows_visited = 0;
         self.missing = None;
     }
@@ -210,6 +223,15 @@ impl Coverage {
         false
     }
 
+    /// Whether a value of the question's column counts: of an open enum only those a pattern names do, and after them
+    /// one that none names.
+    fn value_counts(&self, question: &Question, value: u128) -> bool {
+        let Matched::Enum(enumeration) = &question.matched else { return true };
+        let Some(named) = enumeration.signature.values.get(value as usize) else { return true };
+        let is_named = |names: &NamedValues| names.contains(&(question.written.index(), named.bits));
+        !enumeration.signature.open || self.named.as_ref().is_some_and(is_named)
+    }
+
     /// The rows that want `value`, the next of the question's, as a range of `wanting`, and moves past them.
     fn rows_wanting(&self, question: &mut Question, value: u128) -> [u32; 2] {
         let start = question.next_wanting;
@@ -265,6 +287,7 @@ impl BodyChecker<'_> {
         let column = coverage.column_push(Column { written: scrutinee, is_behind_pointer, next: NONE });
         for (index, arm) in arms.iter().enumerate() {
             let guarded = arm.guards[0] != arm.guards[1];
+            coverage.arm_patterns.push(arm.patterns);
             for pattern in arm.patterns[0]..arm.patterns[1] {
                 let first_test = self.test_push(&mut coverage, pattern, column, NONE);
                 coverage.rows.push(Row { arm: index as u32, guarded, first_test, source: NONE });
@@ -343,8 +366,12 @@ impl BodyChecker<'_> {
             Matched::Integer(scalar) => integer_unnamed(scalar, &coverage.wanting[wanting_start..]),
             _ => None,
         };
+        if matches!(&matched, Matched::Enum(enumeration) if enumeration.signature.open) && coverage.named.is_none() {
+            coverage.named = Some(self.values_named(&coverage.arm_patterns));
+        }
         coverage.questions.push(Question {
             column,
+            written: self.value_type(written),
             is_optional: is_optional || self.points_to_empty(written),
             matched,
             wanting: [wanting_start as u32, coverage.wanting.len() as u32],
@@ -405,6 +432,9 @@ impl BodyChecker<'_> {
             let value = question.next_value;
             question.next_value += 1;
             let is_named = named == Some(value);
+            if !is_named && !coverage.value_counts(question, value) {
+                continue;
+            }
             // Once a value of each kind was followed, an unnamed one costs no look at its payload.
             if !is_named && question.indifferent_followed && question.indifferent_optional_followed {
                 continue;
@@ -509,24 +539,53 @@ impl BodyChecker<'_> {
         let value = self.body.pattern_value(pattern).unwrap_or(0);
         match matched {
             Matched::Integer(scalar) => integer_ordered(*scalar, value),
+            Matched::Enum(enumeration) => enumeration.index_of(value),
             _ => value,
         }
     }
 
+    /// What the patterns over a type tell apart: for a pointer what it points to.
+    fn value_type(&self, written: Type) -> Type {
+        written.pointee(self.db).map_or(written, |(pointee, _)| pointee)
+    }
+
+    /// The enum values that patterns name, those inside others among them.
+    fn values_named(&self, arm_patterns: &[[u32; 2]]) -> NamedValues {
+        let mut waiting: Vec<u32> = arm_patterns.iter().flat_map(|&[start, end]| start..end).collect();
+        let mut named = NamedValues::new();
+        while let Some(pattern) = waiting.pop() {
+            match self.body.patterns[pattern as usize] {
+                Pattern::Integer(bits) => {
+                    let written = self.body.pattern_types[pattern as usize];
+                    named.insert((written.index(), self.body.integers[bits as usize]));
+                }
+                Pattern::Variant { payload: Some(inner), .. } | Pattern::Pointee(inner) => waiting.push(inner),
+                Pattern::Parts(parts) => waiting.extend(self.body.list(parts)),
+                _ => {}
+            }
+        }
+        named
+    }
+
     /// The value the open questions have chosen, which no arm takes.
-    fn missing_name(&mut self, coverage: &Coverage) -> Missing {
-        let written = coverage.columns[0].written;
-        // The scrutinee may be a pointer, whose arms name what it points to.
-        let written = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
+    fn missing_name(&mut self, coverage: &mut Coverage) -> Missing {
+        let written = self.value_type(coverage.columns[0].written);
+        let named = coverage.named.get_or_insert_with(|| self.values_named(&coverage.arm_patterns));
         let mut missing = Missing { value: String::new(), case: String::new() };
-        self.chosen_write(written, &mut coverage.chosen.iter().copied(), &mut missing);
+        self.chosen_write(written, &mut coverage.chosen.iter().copied(), named, &mut missing);
         missing
     }
 
     /// Writes the value of a column, taking what was chosen for it and the columns inside it.
-    fn chosen_write(&mut self, written: Type, chosen: &mut impl Iterator<Item = Option<u128>>, missing: &mut Missing) {
+    fn chosen_write(
+        &mut self,
+        written: Type,
+        chosen: &mut impl Iterator<Item = Option<u128>>,
+        named: &NamedValues,
+        missing: &mut Missing,
+    ) {
         let Some(value) = chosen.next().flatten() else {
-            value_first_write(self.db, written, &mut missing.value);
+            value_first_write(self.db, written, named, &mut missing.value);
             missing.case.push('_');
             return;
         };
@@ -542,17 +601,21 @@ impl BodyChecker<'_> {
                 missing.both_write(format_args!(".{name}"));
                 if let Some(payload) = variant.payload {
                     missing.both_write(format_args!("("));
-                    self.chosen_write(payload, chosen, missing);
+                    self.chosen_write(payload, chosen, named, missing);
                     missing.both_write(format_args!(")"));
                 }
             }
             Matched::Tuple(parts) => {
                 for (index, &part) in parts.iter().enumerate() {
                     missing.both_write(format_args!("{}", if index == 0 { "(" } else { ", " }));
-                    self.chosen_write(part, chosen, missing);
+                    self.chosen_write(part, chosen, named, missing);
                 }
                 missing.both_write(format_args!(")"));
             }
+            Matched::Enum(enumeration) => match enumeration.signature.values.get(value as usize) {
+                Some(value) => missing.both_write(format_args!(".{}", name_text(self.db, value.name))),
+                None => missing.both_write(format_args!("_")),
+            },
             Matched::Boolean => missing.both_write(format_args!("{}", value == 1)),
             Matched::Float | Matched::Unknown | Matched::Opaque => panic!("no pattern tests a value of this type"),
         }

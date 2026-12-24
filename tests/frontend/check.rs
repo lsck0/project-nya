@@ -22,6 +22,7 @@ mod dead_arms;
 mod dump;
 mod early_return;
 mod embed;
+mod enums;
 mod folding;
 mod function_values;
 mod generics;

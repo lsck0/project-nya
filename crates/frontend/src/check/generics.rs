@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::clauses::{Asks, Requirement, TypeRule, requirements_read};
+use super::enums::EnumSignature;
 use super::function_values::has_adapter_argument;
 use super::names::{Scope, name_declared};
 use super::operators::{operator_name_key, type_operators};
@@ -142,6 +143,8 @@ pub(super) fn instance_function(db: Db<'_>, instance: Instance) -> Option<Functi
 pub(crate) enum Members {
     Fields(Vec<FieldSignature>),
     Variants(Vec<VariantSignature>),
+    /// An enum's named values, R-037.
+    Values(EnumSignature),
     /// A declaration in error.
     Error,
     /// A type without members: a scalar, a pointer, a storage.
@@ -209,6 +212,7 @@ pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
                 })
                 .collect(),
         ),
+        SignatureKind::Enum(signature) => Members::Values(signature.clone()),
         _ => Members::Error,
     }
 }

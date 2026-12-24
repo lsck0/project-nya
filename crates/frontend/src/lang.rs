@@ -158,6 +158,15 @@ impl Scalar {
         }
     }
 
+    /// The integer a value of this integer scalar's bits is.
+    pub fn integer(self, bits: u128) -> Integer {
+        let is_negative = self.is_signed() && bits >> (self.bits() - 1) & 1 == 1;
+        if !is_negative {
+            return Integer::positive(bits);
+        }
+        Integer::negative(bits.wrapping_neg() & u128::MAX >> (128 - self.bits()))
+    }
+
     /// The smallest and the largest value of an integer scalar.
     pub fn range(self) -> (Integer, Integer) {
         let bits = self.bits();
@@ -889,6 +898,10 @@ pub enum Primitive {
     SizeOf,
     /// `meta.align_of(T)`, R-330.
     AlignOf,
+    /// `meta.enum_value(value)`, R-037.
+    EnumValue,
+    /// `meta.values(E)`, R-037.
+    Values,
     /// `meta.kind(T)`, read by `requires`, R-277.
     Kind,
     /// `meta.tag_find(T, Tag)`, R-175.
@@ -918,6 +931,8 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("bytes_mut", Primitive::BytesMut),
     ("size_of", Primitive::SizeOf),
     ("align_of", Primitive::AlignOf),
+    ("enum_value", Primitive::EnumValue),
+    ("values", Primitive::Values),
     ("kind", Primitive::Kind),
     ("tag_find", Primitive::TagFind),
     ("require", Primitive::Require),

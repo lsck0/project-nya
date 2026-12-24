@@ -24,6 +24,29 @@ const Cell := struct {
     more: u8[7];
 };
 
+const Way := enum s16 {
+    back = -2;
+    still = 0;
+    onward;
+};
+
+const enum_values := fn(n: u32) -> u32 {
+    let mut sum := n;
+    for way in meta.values(Way) {
+        let value: Way = way;
+        let digit: u32 = switch value { case .back { 1 } case .still { 2 } case .onward { 3 } };
+        sum = sum * 10 + digit;
+    }
+    return sum;
+};
+
+const enum_from_integers := fn(n: s16) -> u32 {
+    return switch Way.from_value(n) {
+        case .some(way) { if way == .back { 1 } else { 2 } }
+        case .none { 3 }
+    };
+};
+
 const zeroed := fn(n: u32) -> Cell[3] {
     return meta.zero(Cell[3]);
 };
@@ -279,6 +302,17 @@ fn a_swizzle_of_a_vector_written_from_itself_reads_it_first() {
     let database = database();
     for name in ["reversed", "reversed_through"] {
         assert_eq!(floats(&database, name, 1.0), [3.0, 2.0, 1.0, 0.0], "{name}");
+    }
+}
+
+#[test]
+fn enum_values_and_the_enum_of_an_integer_evaluate() {
+    let database = database();
+    assert_eq!(number(&run(&database, "enum_values", 4u32.to_le_bytes())), 4123);
+    for (integer, expected) in [(-2i16, 1), (1, 2), (-1, 3), (i16::MIN, 3)] {
+        let argument = Value::of_bytes(&integer.to_le_bytes());
+        let evaluation = database.evaluation(declared(&database, "enum_from_integers"), argument);
+        assert_eq!(number(&evaluation), expected, "{integer}");
     }
 }
 

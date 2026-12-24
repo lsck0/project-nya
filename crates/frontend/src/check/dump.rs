@@ -120,7 +120,7 @@ pub(crate) fn declaration_item(db: Db<'_>, declaration: Declaration) -> (Map<Str
     fields.insert("signature".to_owned(), described.into());
     fields.insert("statements".to_owned(), statements.into());
     fields.insert("expressions".to_owned(), expressions.into());
-    if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
+    if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Enum(_)) {
         let (layout, layout_line) = layout_item(&type_layout(db, Type::named(db, declaration)));
         fields.insert("layout".to_owned(), layout);
         line.push_str(&layout_line);

@@ -122,7 +122,7 @@ impl<'database> Membership<'database> {
         let held = match members_of(self.db, member) {
             Members::Fields(held) => held,
             Members::Error => return None,
-            Members::Variants(_) | Members::None => Vec::new(),
+            Members::Variants(_) | Members::Values(_) | Members::None => Vec::new(),
         };
         let missing = required.iter().find(|required| {
             !held.iter().any(|field| field.name == required.name && field.field_type == required.field_type)

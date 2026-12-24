@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::enums::enum_names_value;
 use super::generics::{self, CompileTimeKind, CompileTimeParameter, Members, ParameterMeaning, members_of};
 use super::operators::is_alike;
 use super::patterns::variant_find;
@@ -240,6 +241,10 @@ impl Found {
         }
     }
 
+    fn is_declared_type(&self) -> bool {
+        matches!(self, Self::Declarations(named) if named.kind() == DeclarationKind::Type)
+    }
+
     /// Whether a syntax error stands in the declaration this means, so it may not be what the text says.
     pub(super) fn is_faulty(&self) -> bool {
         matches!(self, Self::Declarations(named) if named.first_entry().faulty)
@@ -413,8 +418,8 @@ impl Walk {
 /// What an alias names, `None` when it is still to be followed.
 type Followed<'follow> = &'follow dyn Fn(Declaration) -> Option<Found>;
 
-/// A name after `found.` as a file sees it, an alias itself; `None` when `found` is no scope and no type, and the
-/// error an alias to follow first.
+/// A name after `found.` as a file sees it, an alias itself; `None` when `found` is no scope and no type, or the name is
+/// that of a value of the enum `found`, and the error an alias to follow first.
 fn member_of(
     db: Db<'_>,
     file: SourceFile,
@@ -425,7 +430,10 @@ fn member_of(
     match (found.scope(db), found) {
         (Some(target), _) => Ok(Some(member_declared(db, target, name))),
         (None, Found::Declarations(named)) if named.kind() == DeclarationKind::Type => {
-            type_member(db, file, named.first(), name, followed).map(Some)
+            let member = type_member(db, file, named.first(), name, followed)?;
+            let is_unknown = member == (Found::Nothing { silent: false });
+            let is_value = is_unknown && enum_names_value(db, named.first(), name);
+            Ok((!is_value).then_some(member))
         }
         (None, Found::Scalar(scalar)) => Ok(Some(scalar_member(db, file, *scalar, name))),
         _ => Ok(None),
@@ -1613,7 +1621,11 @@ impl<'checker> BodyChecker<'checker> {
             | SignatureKind::Hook
             | SignatureKind::RequiredConstant(_)
             | SignatureKind::RequiredType => self.value_waits("P5"),
-            SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Type(_) | SignatureKind::Skipped => {
+            SignatureKind::Struct(_)
+            | SignatureKind::Union(_)
+            | SignatureKind::Enum(_)
+            | SignatureKind::Type(_)
+            | SignatureKind::Skipped => {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, span, "a value goes here");
                 self.error_expression()
@@ -1652,12 +1664,16 @@ impl<'checker> BodyChecker<'checker> {
         Some((names, walk))
     }
 
-    /// What `scope.name` or `Type.name` finds; a name before the last that finds nothing is reported here, and `None`
-    /// is a member of a value.
+    /// What `scope.name` or `Type.name` finds, nothing for a value that an enum names; a name before the last that finds
+    /// nothing is reported here, and `None` is a member of a value.
     pub(super) fn member_named(&mut self, member: NodeIndex) -> Option<Found> {
         let (names, walk) = self.path_find(member)?;
         if walk.steps.len() == names.len() {
             return Some(walk.found);
+        }
+        // `Direction.north`, where a walk ends before a value that an enum names.
+        if walk.steps.len() + 1 == names.len() && walk.found.is_declared_type() {
+            return Some(Found::Nothing { silent: false });
         }
         let is_unknown = walk.found == (Found::Nothing { silent: false });
         if is_unknown && self.path_names_variant(member, &names[..walk.steps.len()]) {

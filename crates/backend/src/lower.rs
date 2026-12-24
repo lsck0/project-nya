@@ -412,6 +412,8 @@ impl Lowerer<'_, '_> {
             Expression::Integer(bits) | Expression::Float(bits) => Some(self.number(shape, bits)),
             Expression::Boolean(value) => Some(self.builder.integer(Class::B8, u128::from(value))),
             Expression::Text { start, end } => Some(self.text(shape, start, end)),
+            Expression::Recast(value) => self.expression(value),
+            Expression::EnumValues { backing, values } => Some(self.enum_values(shape, backing, values)),
             Expression::Read(place) => self.place_read(place),
             Expression::Address(place) => self.address_of(place),
             Expression::Struct { fields } => self.struct_make(shape, fields),

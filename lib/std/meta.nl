@@ -33,6 +33,10 @@ pub const storage_bit_set: fn(storage: *mut storage(b1, $count), index: u64, val
 @intrinsic("meta.size_of") pub const size_of: fn(T: type) -> u64;
 /// The alignment of `T` in bytes, R-330.
 @intrinsic("meta.align_of") pub const align_of: fn(T: type) -> u64;
+/// The integer of an enum's value, R-037.
+@intrinsic("meta.enum_value") pub const enum_value: fn(value: $E) -> u64;
+/// The values an enum names, in declaration order, R-037.
+@intrinsic("meta.values") pub const values: fn(E: type) -> Slice(*E);
 /// What kind of type `T` is, R-160.
 @intrinsic("meta.kind") pub const kind: fn(T: type) -> Kind;
 /// The value of the first tag of type `Tag` before the declaration of `T`, `.none` without one, R-175.

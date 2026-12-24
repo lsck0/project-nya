@@ -337,6 +337,15 @@ impl BodyChecker<'_> {
         written.pointee(self.db).map_or(written, |(pointee, _)| pointee)
     }
 
+    /// The one function a declared type has attached under a name; `None` for none and for several.
+    pub(super) fn attached_function(&self, owner: Declaration, name: &str) -> Option<Declaration> {
+        let found = attached_find(self.db, self.scope.file, Owner::Declared(owner), name);
+        match found.as_slice() {
+            [only] => Some(only.declaration),
+            _ => None,
+        }
+    }
+
     /// The functions a receiver's type, or what it points to, has attached under a name.
     pub(super) fn receiver_candidates(&self, receiver: Receiver, name: &str) -> Vec<Candidate> {
         self.type_candidates(self.receiver_base(receiver), name)
@@ -1091,6 +1100,9 @@ impl BodyChecker<'_> {
         node: NodeIndex,
         expected: Option<Type>,
     ) -> u32 {
+        if let Some(enumeration) = self.enum_of_from_value(callee) {
+            return self.enum_from_integer_check(callee, &enumeration, arguments);
+        }
         let operands: Vec<FoldRef> = arguments.iter().copied().map(FoldRef::syntax).collect();
         let functions = match self.callees_find(callee) {
             Callees::Functions(functions) => functions,

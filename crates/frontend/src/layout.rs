@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::check::{Db, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, TypeList, members_of};
+use crate::check::{Db, EnumSignature, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, TypeList, members_of};
 use crate::database::{Instance, declaration_layout, instance_index, needs_too_long};
 use crate::lang::{Lanes, Scalar};
 
@@ -178,7 +178,7 @@ fn parts_of(members: &Members) -> Vec<Option<Type>> {
     match members {
         Members::Fields(fields) => fields.iter().map(|field| Some(field.field_type)).collect(),
         Members::Variants(variants) => variants.iter().map(|variant| variant.payload).collect(),
-        Members::Error | Members::None => Vec::new(),
+        Members::Values(_) | Members::Error | Members::None => Vec::new(),
     }
 }
 
@@ -327,6 +327,13 @@ fn members_layout(db: Db<'_>, members: &Members) -> TypeLayout {
             None => TypeLayout::too_large(),
         },
         Members::Variants(_) => union_place(&parts),
+        // A closed enum that names no value has none.
+        Members::Values(signature) if signature.values.is_empty() && !signature.open => {
+            TypeLayout::of(0, 1, LayoutKind::Never)
+        }
+        Members::Values(EnumSignature { backing, .. }) => {
+            TypeLayout::of(u64::from(backing.bytes()), backing.bytes(), LayoutKind::Scalar(*backing))
+        }
         Members::Error | Members::None => TypeLayout::of(0, 1, LayoutKind::Empty),
     }
 }

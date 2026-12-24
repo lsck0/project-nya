@@ -168,6 +168,7 @@ crates/
     check/function_values.rs  functions as values: from a name to its address, and calls through it, R-263
     check/control.rs        blocks, statements, labels, `loop` and what each gives its place
     check/dead_arms.rs      the arms of a `switch` over a constant that never run, cut from generated code, R-197
+    check/enums.rs          enums: their integers and backing types, what they compare and convert to, R-037
     check/captures.rs       the capture list of a block: the locals it sees and which it writes, R-066
     check/patterns.rs       `switch`: patterns and guards, and its errors
     check/coverage.rs       which value no arm of a `switch` takes and which arms no value reaches, R-046
@@ -9625,3 +9626,18 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
 - 2026-12-24, the old prototype leaves the specs, by the designer, who marked its description at the head of
   COMPILER_SPEC as out of date. Its notes beside the requirements and its description under Starting point go, since
   nothing is built from it. Entries of this log that name it stay, as every entry does.
+- 2026-12-24, enums before their phase, decided by the designer: "yes" to building R-037 now, so that `scope "sdl"`,
+  whose structs hold enums over `u32`, can be used in this run. R-037 and what R-046 asks of a `switch` over an enum
+  move from P6 to this run; their gate tests stay P6's, since they also use what P6 brings beside them.
+- 2026-12-24, what an enum is in the compiler, decided by the agent under the principles of R-037, R-046 and R-304 (one
+  value has one name). An enum is its backing integer in layout, in every row of the IR and across the C ABI: a name is
+  that integer as a constant, `==` and a `switch` read it, and `meta.enum_value` and the enum of a known integer are one
+  row that changes the type alone. Two names with one integer are an error, whose help writes the second name as an
+  attached constant, as R-304 has `nya bind` write a C enum's: otherwise `meta.values`, the name of a value and the arms
+  of a `switch` would each choose between them. A value that states no integer counts on from the one before, the first
+  from 0, and an error of the count stands at the name. A stated integer is a literal, a named integer constant or
+  operators over those, as the count of an array is; any other expression waits for the evaluation of constants inside a
+  type. `E.from_value(n)` of a closed enum is a `switch` over its integers, of an open one a `.some` always, so nothing
+  traps. An operator the program declares over an enum is taken before the comparison every enum has. A closed enum is
+  not `Plain`, and has a zero only when it names one. `meta.values(E)` points into read-only memory. Rejected: an own
+  evaluator for a value's expression.
