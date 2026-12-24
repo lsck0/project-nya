@@ -1,4 +1,4 @@
-//! Values that become a union, R-120, R-253, and the early return of a postfix `!` or `?`, R-036.
+//! Values that become a union, R-120, and unions written in place, R-253.
 
 use harness::sim::Seed;
 
@@ -19,7 +19,7 @@ const half := fn(count: u32) -> ?u32 { return count / 2; };
 ";
 
 /// The code and message of each diagnostic of `source` after `DECLARED`.
-fn found(source: &str) -> Vec<(String, String)> {
+pub(super) fn found(source: &str) -> Vec<(String, String)> {
     let source = format!("{DECLARED}\n{source}\n");
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     assert_eq!(code == 0, diagnostics.is_empty(), "{source}: {diagnostics:?}");
@@ -27,12 +27,12 @@ fn found(source: &str) -> Vec<(String, String)> {
     codes.zip(diagnostics.iter().map(|found| found["message"].as_str().unwrap_or_default().to_owned())).collect()
 }
 
-fn checks(source: &str) {
+pub(super) fn checks(source: &str) {
     assert_eq!(found(source), [], "{source}");
 }
 
 /// `source` has one error of `code` whose message holds `part`.
-fn refuses(source: &str, code: &str, part: &str) {
+pub(super) fn refuses(source: &str, code: &str, part: &str) {
     let found = found(source);
     assert!(matches!(&found[..], [(given, message)] if given == code && message.contains(part)), "{source}: {found:?}");
 }
@@ -114,41 +114,6 @@ fn a_switch_over_an_error_union_takes_no_written_wildcard() {
     checks("const f := fn(x: union { a; b; }) { if let .a := x {} };");
 }
 
-#[test]
-fn a_postfix_operator_goes_on_with_the_value_or_returns_its_residual() {
-    for source in [
-        "const f := fn() -> Result(u32, union { full: u8; other; empty; }) { return both(3)! + 1; };",
-        "const f := fn() -> Result(u32, Failure) { return failing(3)!; };",
-        "const f := fn() -> ?u32 { return failing(3)?; };",
-        "const f := fn() -> ?u32 { return half(half(8)?)? + 1; };",
-        "const f := fn() -> u32 { return always(3)! * 2; };",
-        "const f := fn() { let x := always(3)!; };",
-        "const f := fn() -> Result(void, Failure) { if true { failing(3)!; } };",
-        "const Own := struct { count: u32; };\n\
-         const Own.(_!) := fn(own: Own) -> Branch(u32, String) { return .stop(\"no\"); };\n\
-         const Own.from_residual := fn(reason: String) -> Own { return .{ count = 0 }; };\n\
-         const f := fn(own: Own) -> Own { let n := own!; return .{ count = n }; };",
-    ] {
-        checks(source);
-    }
-}
-
-#[test]
-fn a_postfix_operator_its_function_cannot_return_from_is_one_error() {
-    for (source, code, part) in [
-        ("const f := fn(x: u32) -> ?u32 { return x!; };", "N0015", "`u32` has no postfix operator `(_!)`"),
-        ("const f := fn() -> Result(u32, u8) { return small(3)! * 2; };", "N0012", "which `u8` does not meet"),
-        ("const f := fn() -> ?u32 { return failing(3)!; };", "N0016", "`Option(u32)` does not accept"),
-        ("const f := fn() { let x := failing(3)!; };", "N0016", "`void` does not accept"),
-        ("const f := fn() -> Result(u32, union { empty; }) { return both(3)!; };", "N0016", "does not list: `full`"),
-        ("const f := fn() -> Result(u32, Failure) { return half(3)?; };", "N0016", "with `void`"),
-        ("const f := fn() -> Result(void, Failure) { defer { failing(1)!; } };", "N0038", "deferred statement"),
-    ] {
-        refuses(source, code, part);
-    }
-}
-
-/// `Propagating` as `std/error` writes it, but for the call's site.
 const PROPAGATING: &str = "const Propagating := struct {};
 const Propagating.propagated: fn(failure: *mut Self);
 const Propagating.induced := fn(failure: *mut $U) requires meta.kind(U) is .union {};
@@ -168,12 +133,6 @@ fn a_shape_induced_over_unions_takes_each_union_and_the_types_that_attach_its_fu
         let source = format!("{PROPAGATING}const f := fn(failure: *mut {error}) {{ taken(failure); }};");
         refuses(&source, "N0012", &format!("requires `E: Propagating`, which `{error}` does not meet"));
     }
-}
-
-#[test]
-fn a_function_ends_in_success_only_where_its_value_is_void() {
-    checks("const f := fn() -> Result(void, Failure) {};");
-    refuses("const f := fn() -> Result(u32, Failure) {};", "N0016", "ends without `return`");
 }
 
 #[test]
@@ -263,11 +222,6 @@ fn an_error_a_const_names_widens_by_its_variants_and_a_value_of_it_does_not() {
 }
 
 #[test]
-fn an_infix_bang_between_types_is_one_error_that_names_result() {
-    refuses("const f := fn() -> u8 ! u8 { return 3; };", "N0015", "infix operator `!`");
-}
-
-#[test]
 fn types_nested_deep_convert_in_a_time_that_does_not_double_with_each_level() {
     const FEW: &str = "Result(u8, union { a; })";
     const MORE: &str = "Result(u8, union { a; b; })";
@@ -334,7 +288,9 @@ fn a_constant_whose_value_wraps_waits_for_the_signature_that_holds_it() {
 
 #[test]
 fn a_variant_of_a_union_in_place_is_built_and_passed_by_its_name() {
-    checks("const f := fn(count: u32) -> union { empty; full: u32; } { if count == 0 { return .empty; } return .full(count); };");
+    checks(
+        "const f := fn(count: u32) -> union { empty; full: u32; } { if count == 0 { return .empty; } return .full(count); };",
+    );
     checks("const f := fn() -> Result(u64, union { empty; }) { return .error(.empty); };");
     let taking = "const S := struct { n: u8; };\nconst S.put := fn(s: *S, x: union { a; b: u8; }) {};\n\
                   const put := fn(x: union { a; b: u8; }) {};\n";
@@ -342,25 +298,14 @@ fn a_variant_of_a_union_in_place_is_built_and_passed_by_its_name() {
     refuses(&format!("{taking}const f := fn() {{ put(.c); }};"), "N0020", "has no variant `c`");
 }
 
-#[test]
-fn a_failure_in_a_fields_default_is_one_error_since_no_function_returns_it() {
-    refuses("const S := struct { a: u32 = failing(3)!; };", "N0016", "a field's default stands in none");
-}
-
-#[test]
-fn two_successes_at_a_functions_end_are_one_error_where_its_body_ends() {
-    let source = "scope main;\n\nconst A := union { @implicit a: void; @implicit b: void; };\n\n\
-                  const f := fn() -> A {\n};\n";
-    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0018".to_owned(), 6)]), "{diagnostics:?}");
-}
-
 /// The outermost of 200 structs in a union written in place takes no stack of their number, and of 20,000 is the one
 /// error that a struct of them is.
 #[test]
 fn a_union_in_place_over_deeply_nested_structs_needs_no_stack_of_their_number() {
     for (count, expected) in [(200, 0), (20_000, 1)] {
-        let used = format!("\nconst f := fn(value: *union {{ a: T{count}; }}) -> union {{ a: T{count}; }} {{\n    return *value;\n}};\n");
+        let used = format!(
+            "\nconst f := fn(value: *union {{ a: T{count}; }}) -> union {{ a: T{count}; }} {{\n    return *value;\n}};\n"
+        );
         let source = format!("{}{used}", structs_nested(count, "u64"));
         let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!(diagnostics.len(), expected, "{count}: {diagnostics:?}");

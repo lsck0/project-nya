@@ -15,6 +15,7 @@
 mod calls;
 mod control;
 mod dump;
+mod early_return;
 mod generics;
 mod indexing;
 mod input;
@@ -27,7 +28,7 @@ mod places;
 mod scopes;
 mod signatures;
 mod types;
-mod unions_and_early_return;
+mod union_conversions;
 mod values;
 mod vectors;
 
