@@ -1,0 +1,394 @@
+//! What a scalar operation gives over the bits of its operands, as COMPILER_SPEC's opcode table says: exact integers,
+//! IEEE 754 floats rounded to nearest even with subnormals kept, R-042, and the conversions between them.
+//!
+//! Rust fixes the results of a float's operators and casts on every host but for a NaN's bits, so each new NaN is
+//! written as the canonical quiet one. Only a fused multiply-add would reach the host's `libm`, so it is computed here.
+
+use super::Opcode;
+use crate::lang::{Integer, Scalar, TrapKind};
+
+/// The bits of a scalar's width.
+pub(super) fn mask(scalar: Scalar) -> u128 {
+    u128::MAX >> (128 - scalar.bits())
+}
+
+/// The value of a signed scalar's bits.
+fn signed(scalar: Scalar, bits: u128) -> i128 {
+    let unused = 128 - scalar.bits();
+    (bits << unused) as i128 >> unused
+}
+
+/// A scalar operation, a call of its own: inlined it would take registers from every other instruction of the loop,
+/// which runs the operations of two integers itself through `integer_operate`. `first` is what a `MultiplyAdd` adds,
+/// and a conversion or a negation has `left` alone.
+#[inline(never)]
+pub(super) fn operate(
+    opcode: Opcode,
+    scalar: Scalar,
+    target: Scalar,
+    [first, left, right]: [u128; 3],
+) -> Result<u128, TrapKind> {
+    match opcode {
+        Opcode::Convert => convert(scalar, target, left),
+        Opcode::ConvertWrap => Ok(widened(scalar, left) & mask(target)),
+        Opcode::ConvertRound => convert_float(scalar, target, left, f64::round_ties_even),
+        Opcode::ConvertTruncate => convert_float(scalar, target, left, f64::trunc),
+        Opcode::ConvertSaturate => Ok(convert_saturate(scalar, target, left)),
+        _ => match scalar {
+            Scalar::F32 => Ok(float_operate(opcode, &SINGLE, [first, left, right])),
+            Scalar::F64 => Ok(float_operate(opcode, &DOUBLE, [first, left, right])),
+            _ => integer_operate(opcode, scalar, left, right),
+        },
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------- integers
+
+/// An operation of two integers, exact or its trap. Inlined since most instructions of a program are one.
+#[inline(always)]
+pub(super) fn integer_operate(opcode: Opcode, scalar: Scalar, left: u128, right: u128) -> Result<u128, TrapKind> {
+    if scalar.is_signed() {
+        return signed_operate(opcode, scalar, left, right);
+    }
+    let exact = match opcode {
+        Opcode::Add => left.checked_add(right),
+        Opcode::Subtract => left.checked_sub(right),
+        Opcode::Multiply => left.checked_mul(right),
+        Opcode::Divide => Some(left.checked_div(right).ok_or(TrapKind::Division)?),
+        Opcode::Remainder => Some(left.checked_rem(right).ok_or(TrapKind::Division)?),
+        Opcode::BitAnd => Some(left & right),
+        Opcode::BitOr => Some(left | right),
+        Opcode::BitXor => Some(left ^ right),
+        Opcode::Equal => Some(u128::from(left == right)),
+        Opcode::NotEqual => Some(u128::from(left != right)),
+        Opcode::Less => Some(u128::from(left < right)),
+        Opcode::LessOrEqual => Some(u128::from(left <= right)),
+        Opcode::Greater => Some(u128::from(left > right)),
+        Opcode::GreaterOrEqual => Some(u128::from(left >= right)),
+        _ => panic!("{opcode:?} takes no two integers"),
+    };
+    exact.filter(|&bits| bits <= mask(scalar)).ok_or(TrapKind::Overflow)
+}
+
+/// `integer_operate` of a signed scalar.
+fn signed_operate(opcode: Opcode, scalar: Scalar, left: u128, right: u128) -> Result<u128, TrapKind> {
+    let left = signed(scalar, left);
+    let right = signed(scalar, right);
+    if right == 0 && matches!(opcode, Opcode::Divide | Opcode::Remainder) {
+        return Err(TrapKind::Division);
+    }
+    let exact = match opcode {
+        Opcode::Add => left.checked_add(right),
+        Opcode::Subtract => left.checked_sub(right),
+        Opcode::Multiply => left.checked_mul(right),
+        Opcode::Divide => left.checked_div(right),
+        // The minimum over -1 traps in both, though its remainder is zero.
+        Opcode::Remainder if right == -1 && left == i128::MIN >> (128 - scalar.bits()) => None,
+        Opcode::Remainder => left.checked_rem(right),
+        Opcode::BitAnd => Some(left & right),
+        Opcode::BitOr => Some(left | right),
+        Opcode::BitXor => Some(left ^ right),
+        Opcode::Equal => Some(i128::from(left == right)),
+        Opcode::NotEqual => Some(i128::from(left != right)),
+        Opcode::Less => Some(i128::from(left < right)),
+        Opcode::LessOrEqual => Some(i128::from(left <= right)),
+        Opcode::Greater => Some(i128::from(left > right)),
+        Opcode::GreaterOrEqual => Some(i128::from(left >= right)),
+        _ => panic!("{opcode:?} takes no two integers"),
+    };
+    let bits = exact.ok_or(TrapKind::Overflow)? as u128 & mask(scalar);
+    if Some(signed(scalar, bits)) == exact { Ok(bits) } else { Err(TrapKind::Overflow) }
+}
+
+/// A scalar's bits at 128, a signed one's sign extended.
+fn widened(scalar: Scalar, bits: u128) -> u128 {
+    if scalar.is_signed() { signed(scalar, bits) as u128 } else { bits }
+}
+
+/// An integer scalar's value.
+fn integer_read(scalar: Scalar, bits: u128) -> Integer {
+    if scalar.is_signed() && signed(scalar, bits) < 0 {
+        return Integer::negative(signed(scalar, bits).unsigned_abs());
+    }
+    Integer::positive(bits)
+}
+
+/// The largest magnitude an integer type holds of a sign.
+fn magnitude_max(scalar: Scalar, negative: bool) -> u128 {
+    if scalar.is_signed() {
+        return (mask(scalar) >> 1) + u128::from(negative);
+    }
+    if negative { 0 } else { mask(scalar) }
+}
+
+/// The bits of an integer whose magnitude the type holds.
+fn integer_bits(scalar: Scalar, integer: Integer) -> u128 {
+    if integer.negative { integer.magnitude.wrapping_neg() & mask(scalar) } else { integer.magnitude }
+}
+
+/// The bits of an integer, an `overflow` trap when the type does not hold it.
+fn integer_write(scalar: Scalar, integer: Integer) -> Result<u128, TrapKind> {
+    if integer.magnitude > magnitude_max(scalar, integer.negative) {
+        return Err(TrapKind::Overflow);
+    }
+    Ok(integer_bits(scalar, integer))
+}
+
+/// An index of a lane or a column as a `u64` below `count`, a `bounds` trap when it is none, R-045.
+pub(super) fn lane_index(scalar: Scalar, bits: u128, count: u128) -> Result<u128, TrapKind> {
+    let index = integer_read(scalar, bits);
+    if index.negative || index.magnitude >= count { Err(TrapKind::Bounds) } else { Ok(index.magnitude) }
+}
+
+// ----------------------------------------------------------------------------------------------------- conversions
+
+/// The first power of two past every `u128`, 2^128.
+const PAST_U128: f64 = f64::from_bits(0x47f0_0000_0000_0000);
+
+/// `convert`: the value itself as another type, an `overflow` trap when the type does not hold it. A float's `-0.0` is
+/// the integer 0, and a NaN any float type's, never an integer.
+fn convert(from: Scalar, to: Scalar, bits: u128) -> Result<u128, TrapKind> {
+    if from.is_float() {
+        return float_convert(from, to, bits);
+    }
+    let integer = integer_read(from, bits);
+    if !to.is_float() {
+        return integer_write(to, integer);
+    }
+    let digits = integer.magnitude.checked_ilog2().map_or(0, |top| top + 1 - integer.magnitude.trailing_zeros());
+    if digits > format_of(to).precision { Err(TrapKind::Overflow) } else { Ok(integer_round(from, to, bits)) }
+}
+
+/// `convert` of a float.
+fn float_convert(from: Scalar, to: Scalar, bits: u128) -> Result<u128, TrapKind> {
+    let value = float_read(from, bits);
+    if !to.is_float() {
+        return if value.fract() != 0.0 { Err(TrapKind::Overflow) } else { convert_float(from, to, bits, f64::trunc) };
+    }
+    let written = float_write(to, value);
+    let is_kept = value.is_nan() || float_read(to, written) == value;
+    if is_kept { Ok(written) } else { Err(TrapKind::Overflow) }
+}
+
+/// `convert_round` and `convert_truncate`: a float to an integer by `round`, an `overflow` trap on what the type does
+/// not hold, and any number to a float by its nearest.
+fn convert_float(from: Scalar, to: Scalar, bits: u128, round: fn(f64) -> f64) -> Result<u128, TrapKind> {
+    if !from.is_float() {
+        return Ok(integer_round(from, to, bits));
+    }
+    let value = float_read(from, bits);
+    if to.is_float() {
+        return Ok(float_write(to, value));
+    }
+    let whole = round(value);
+    if !whole.is_finite() || whole.abs() >= PAST_U128 {
+        return Err(TrapKind::Overflow);
+    }
+    integer_write(to, float_whole(whole))
+}
+
+/// `convert_saturate`: toward zero and clamped to the type's range, a NaN as zero.
+fn convert_saturate(from: Scalar, to: Scalar, bits: u128) -> u128 {
+    let integer = if from.is_float() { float_whole(float_read(from, bits)) } else { integer_read(from, bits) };
+    let magnitude = integer.magnitude.min(magnitude_max(to, integer.negative));
+    integer_bits(to, Integer { magnitude, ..integer })
+}
+
+/// A float toward zero, its magnitude at most `u128`'s largest and a NaN as zero, both as Rust casts them.
+fn float_whole(value: f64) -> Integer {
+    let magnitude = value.abs() as u128;
+    if value < 0.0 { Integer::negative(magnitude) } else { Integer::positive(magnitude) }
+}
+
+/// An integer as the nearest float, ties to even, a `u128` past `f32`'s range as its infinity.
+fn integer_round(from: Scalar, to: Scalar, bits: u128) -> u128 {
+    let (value, is_signed) = (widened(from, bits), from.is_signed());
+    match (to, is_signed) {
+        (Scalar::F32, false) => u128::from((value as f32).to_bits()),
+        (Scalar::F32, true) => u128::from((value as i128 as f32).to_bits()),
+        (Scalar::F64, false) => u128::from((value as f64).to_bits()),
+        (Scalar::F64, true) => u128::from((value as i128 as f64).to_bits()),
+        _ => panic!("{to} is no float"),
+    }
+}
+
+// ----------------------------------------------------------------------------------------------------------- floats
+
+/// An IEEE 754 binary format.
+struct Format {
+    scalar: Scalar,
+    /// The significant bits, the one a normal number leaves out among them.
+    precision: u32,
+    /// The power of two of the smallest subnormal's one bit.
+    exponent_min: i32,
+    infinity: u128,
+}
+
+const SINGLE: Format = Format { scalar: Scalar::F32, precision: 24, exponent_min: -149, infinity: 0x7f80_0000 };
+const DOUBLE: Format =
+    Format { scalar: Scalar::F64, precision: 53, exponent_min: -1074, infinity: 0x7ff0_0000_0000_0000 };
+
+fn format_of(scalar: Scalar) -> &'static Format {
+    match scalar {
+        Scalar::F32 => &SINGLE,
+        Scalar::F64 => &DOUBLE,
+        _ => panic!("{scalar} is no float"),
+    }
+}
+
+/// A float's value, which an `f64` holds exactly.
+fn float_read(scalar: Scalar, bits: u128) -> f64 {
+    if scalar == Scalar::F32 { f64::from(f32::from_bits(bits as u32)) } else { f64::from_bits(bits as u64) }
+}
+
+/// The nearest float of the type, ties to even, a NaN as the canonical quiet one.
+fn float_write(scalar: Scalar, value: f64) -> u128 {
+    let bits = if scalar == Scalar::F32 { u128::from((value as f32).to_bits()) } else { u128::from(value.to_bits()) };
+    canonical(format_of(scalar), bits)
+}
+
+/// The bits, those of any NaN replaced by the canonical quiet NaN with a clear sign, R-042.
+fn canonical(format: &Format, bits: u128) -> u128 {
+    let is_nan = bits & (mask(format.scalar) >> 1) > format.infinity;
+    if is_nan { format.infinity | 1 << (format.precision - 2) } else { bits }
+}
+
+/// The answer of a comparison of floats, all three false beside a NaN, `None` for any other operation.
+fn compared(opcode: Opcode, equal: bool, less: bool, greater: bool) -> Option<bool> {
+    match opcode {
+        Opcode::Equal => Some(equal),
+        Opcode::NotEqual => Some(!equal),
+        Opcode::Less => Some(less),
+        Opcode::LessOrEqual => Some(less || equal),
+        Opcode::Greater => Some(greater),
+        Opcode::GreaterOrEqual => Some(greater || equal),
+        _ => None,
+    }
+}
+
+fn float_operate(opcode: Opcode, format: &Format, [first, left, right]: [u128; 3]) -> u128 {
+    macro_rules! of {
+        ($float:ident, $bits:ident) => {{
+            let (x, y) = ($float::from_bits(left as $bits), $float::from_bits(right as $bits));
+            if let Some(answer) = compared(opcode, x == y, x < y, x > y) {
+                return u128::from(answer);
+            }
+            let value = match opcode {
+                Opcode::Add => x + y,
+                Opcode::Subtract => x - y,
+                Opcode::Multiply => x * y,
+                Opcode::Divide => x / y,
+                Opcode::Negate => -x,
+                Opcode::MultiplyAdd => return multiply_add(format, left, right, first),
+                _ => panic!("{opcode:?} takes no two floats"),
+            };
+            canonical(format, u128::from(value.to_bits()))
+        }};
+    }
+    if format.scalar == Scalar::F32 { of!(f32, u32) } else { of!(f64, u64) }
+}
+
+/// A finite number: `digits` times two to the power of `exponent`, negated when `negative`.
+#[derive(Clone, Copy)]
+struct Number {
+    negative: bool,
+    digits: u128,
+    exponent: i32,
+}
+
+impl Number {
+    /// The value of a finite float.
+    fn read(format: &Format, bits: u128) -> Self {
+        let stored = format.precision - 1;
+        let biased = bits >> stored & (format.infinity >> stored);
+        let fraction = bits & ((1 << stored) - 1);
+        let negative = bits >> (format.scalar.bits() - 1) == 1;
+        if biased == 0 {
+            return Self { negative, digits: fraction, exponent: format.exponent_min };
+        }
+        Self { negative, digits: fraction | 1 << stored, exponent: format.exponent_min + biased as i32 - 1 }
+    }
+
+    /// The same number, not zero, with its top digit at `TOP_BIT`.
+    fn raised(self) -> Self {
+        let shift = self.digits.leading_zeros() - (u128::BITS - 1 - TOP_BIT);
+        Self { digits: self.digits << shift, exponent: self.exponent - shift as i32, ..self }
+    }
+}
+
+/// Where the top bit of both terms of a sum is put: their carry still fits, and a product's 106 bits leave zeros below
+/// for the bits an alignment shifts out to be kept as one.
+const TOP_BIT: u32 = 126;
+
+/// `left * right + added`, rounded once.
+fn multiply_add(format: &Format, left: u128, right: u128, added: u128) -> u128 {
+    let is_finite = |bits: u128| bits & format.infinity != format.infinity;
+    let magnitude_bits = mask(format.scalar) >> 1;
+    let is_exact_zero = left & magnitude_bits == 0 || right & magnitude_bits == 0;
+    if !is_finite(left) || !is_finite(right) || is_exact_zero {
+        let product = float_operate(Opcode::Multiply, format, [0, left, right]);
+        return float_operate(Opcode::Add, format, [0, product, added]);
+    }
+    if !is_finite(added) {
+        return canonical(format, added);
+    }
+    let left = Number::read(format, left);
+    let right = Number::read(format, right);
+    let product = Number {
+        negative: left.negative != right.negative,
+        digits: left.digits * right.digits,
+        exponent: left.exponent + right.exponent,
+    };
+    let added = Number::read(format, added);
+    if added.digits == 0 {
+        return rounded(format, product);
+    }
+    let product = product.raised();
+    let added = added.raised();
+    let is_product_larger = (product.exponent, product.digits) >= (added.exponent, added.digits);
+    let larger = if is_product_larger { product } else { added };
+    let smaller = if is_product_larger { added } else { product };
+    let distance = (larger.exponent - smaller.exponent) as u32;
+    let kept = smaller.digits.checked_shr(distance).unwrap_or(0);
+    let is_lossy = kept.checked_shl(distance) != Some(smaller.digits);
+    let smaller_digits = kept | u128::from(is_lossy);
+    if larger.negative == smaller.negative {
+        return rounded(format, Number { digits: larger.digits + smaller_digits, ..larger });
+    }
+    // Two equal terms of opposite signs are a zero with a clear sign.
+    if larger.digits == smaller_digits {
+        return 0;
+    }
+    rounded(format, Number { digits: larger.digits - smaller_digits, ..larger })
+}
+
+/// The nearest float to a number that is not zero, ties to even.
+fn rounded(format: &Format, number: Number) -> u128 {
+    let top = number.exponent + number.digits.ilog2() as i32;
+    let lowest = (top + 1 - format.precision as i32).max(format.exponent_min);
+    let shift = lowest - number.exponent;
+    let magnitude =
+        if shift <= 0 { number.digits << -shift } else { digits_round(number.digits, shift.unsigned_abs()) };
+    // A carry into the next power of two raises the exponent by itself, and so does the one that makes a normal number.
+    let implied = 1 << (format.precision - 1);
+    let bits = if magnitude < implied {
+        magnitude
+    } else {
+        ((lowest - format.exponent_min + 1) as u128) * implied + (magnitude - implied)
+    };
+    let sign = u128::from(number.negative) << (format.scalar.bits() - 1);
+    sign | bits.min(format.infinity)
+}
+
+/// The digits over two to the power of `shift`, which is not zero, to the nearest integer, ties to even.
+fn digits_round(digits: u128, shift: u32) -> u128 {
+    // Past every digit the value is below half of the lowest bit.
+    if shift >= u128::BITS {
+        return 0;
+    }
+    let whole = digits >> shift;
+    let remainder = digits & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    let is_raised = remainder > half || remainder == half && whole & 1 == 1;
+    whole + u128::from(is_raised)
+}

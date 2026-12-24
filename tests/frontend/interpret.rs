@@ -22,6 +22,8 @@
 
 mod bytecode;
 mod memory;
+mod scalar;
+mod values;
 
 use std::io;
 use std::path::{Path, PathBuf};

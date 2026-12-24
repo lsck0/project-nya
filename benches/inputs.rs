@@ -17,7 +17,7 @@ use backend::link::{Libraries, executable_link};
 use backend::lower;
 use cli::LanguageServer;
 use frontend::check::{CheckedBody, Expression, Pattern, Statement, Target, Type};
-use frontend::database::{Database, Declaration, DeclarationKind, SourceText};
+use frontend::database::{Database, DeclarationKind, Instance, SourceText};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
 };
@@ -1419,7 +1419,7 @@ fn collatz_body(database: &Database) -> CheckedBody {
 }
 
 /// The sum of `collatz` over every number from `count` down to 1.
-fn total_body(database: &Database, collatz: Declaration) -> CheckedBody {
+fn total_body(database: &Database, collatz: Instance) -> CheckedBody {
     let (scalar, number) = (Scalar::U64, Type::scalar(Scalar::U64));
     let mut rows = Rows::new(database, &[number]);
     let (left, sum) = (rows.local(number, true), rows.local(number, true));

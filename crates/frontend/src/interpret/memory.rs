@@ -8,8 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{Budget, Cause, TrapKind};
-use crate::database::Declaration;
+use super::{Budget, Cause};
+use crate::database::Instance;
+use crate::lang::TrapKind;
 
 /// The bytes a stored pointer takes on every target of R-002.
 pub(super) const POINTER_BYTES: u64 = 8;
@@ -31,6 +32,13 @@ pub(super) struct Register(pub u128);
 const _: () = assert!(size_of::<Register>() as u64 == REGISTER_COST);
 
 impl Register {
+    /// The address that is none, what `none` of a `?*T` holds, R-254. It names no storage.
+    pub(super) const NULL: Register = Register(0);
+
+    pub(super) fn is_null(self) -> bool {
+        self.address() == 0
+    }
+
     fn pointer(address: u64, handle: Handle) -> Self {
         Self(u128::from(address) | u128::from(handle.0) << 64)
     }
@@ -324,6 +332,7 @@ impl Arena {
             return Err(Cause::Trap(TrapKind::Uninitialized));
         }
         match &allocation.relocations[relocations_within(&allocation.relocations, start, end)] {
+            [] if allocation.bytes[start..end] == [0; POINTER_BYTES as usize] => Ok(Register::NULL),
             &[Relocation { offset, handle }] if offset == start as u64 => {
                 let mut bytes = [0; POINTER_BYTES as usize];
                 bytes.copy_from_slice(&allocation.bytes[start..end]);
@@ -345,6 +354,9 @@ impl Arena {
 
     pub(super) fn store_pointer(&mut self, pointer: Register, offset: u64, value: Register) -> Result<(), Cause> {
         self.store(pointer, offset, POINTER_BYTES, u128::from(value.address()))?;
+        if value == Register::NULL {
+            return Ok(());
+        }
         let (slot, start) = self.locate(pointer, offset, POINTER_BYTES)?;
         let relocations = &mut self.allocations[slot].relocations;
         let index = relocations.partition_point(|relocation| relocation.offset < start as u64);
@@ -391,7 +403,7 @@ impl Arena {
         &self,
         parts: &[(Class, Register)],
         bytes_max: u64,
-        function: impl Fn(u32) -> Declaration,
+        function: impl Fn(u32) -> Instance,
     ) -> Result<Option<Value>, Cause> {
         let mut root = Object::default();
         let mut found: Vec<Handle> = Vec::new();
@@ -419,6 +431,7 @@ impl Arena {
                     root.bytes[start..end].copy_from_slice(&register.0.to_le_bytes()[..usize::from(size)]);
                     bits_write(&mut root.initialized, start, end, true);
                 }
+                Class::Pointer if register == Register::NULL => bits_write(&mut root.initialized, start, end, true),
                 Class::Pointer => {
                     let (slot, _) = self.locate_target(register)?;
                     let target = number_of(register.handle(), &mut found);
@@ -637,7 +650,7 @@ pub struct Object {
     /// Sorted by offset.
     pub pointers: Vec<Pointer>,
     /// The function this is the address of, its other fields empty.
-    pub function: Option<Declaration>,
+    pub function: Option<Instance>,
 }
 
 /// A pointer at `offset` of its object, `target` bytes into another.
@@ -749,7 +762,7 @@ impl Value {
     }
 
     /// The canonical encoding of R-289: equal for equal values alone, a function by the stable symbol `symbol` gives.
-    pub fn encode(&self, symbol: impl Fn(Declaration) -> String) -> Vec<u8> {
+    pub fn encode(&self, symbol: impl Fn(Instance) -> String) -> Vec<u8> {
         let mut encoded = Vec::new();
         let number = |encoded: &mut Vec<u8>, value: u64| encoded.extend_from_slice(&value.to_le_bytes());
         number(&mut encoded, self.objects.len() as u64);
@@ -793,7 +806,7 @@ mod tests {
         Arena::new(1 << 20)
     }
 
-    fn no_function(_: u32) -> Declaration {
+    fn no_function(_: u32) -> Instance {
         panic!("the value holds no function")
     }
 
@@ -933,7 +946,7 @@ mod tests {
 
     #[test]
     fn encodings_differ_where_values_do() {
-        let symbol = |_: Declaration| String::new();
+        let symbol = |_: Instance| String::new();
         let written = Value::of_bytes(&[0, 1]);
         let mut half = Object::written(vec![0, 1]);
         half.mark(0, 1, false);

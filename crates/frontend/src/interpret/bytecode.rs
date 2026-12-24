@@ -8,17 +8,17 @@
 //! frame owns until the block or the statement that made it ends. An aggregate is always built in storage nothing else
 //! names yet and then copied, so a value read while another is built is never half of it.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::memory::Class;
-use super::{TrapKind, type_reaches};
+use super::type_reaches;
 use crate::check::{
-    Arm, Block, CheckedBody, Conversion, Db, Expression, FunctionInput, Guard, Pattern, Place, SITE_NONE, Shape,
-    Statement, Target, TypeKey,
+    Arm, Block, CheckedBody, Conversion, Db, DeferWhen, Expression, Failure, FunctionInput, Guard, Pattern, Place,
+    SITE_NONE, Shape, Statement, Target, TypeKey,
 };
-use crate::database::Declaration;
-use crate::lang::{Intrinsic, Operation, Scalar};
-use crate::layout::type_layout;
+use crate::database::Instance;
+use crate::lang::{Intrinsic, Lanes, Operation, Scalar, TrapKind};
 
 /// What an instruction does. `a`, `b` and `c` name registers of the window unless the text says otherwise.
 #[repr(u8)]
@@ -43,24 +43,44 @@ pub enum Opcode {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
+    /// `a = b` times `c` plus `a`, rounded once.
+    MultiplyAdd,
+    /// `a = b` with its sign flipped.
+    Negate,
     /// `a = b` as `target`, exact or an `overflow` trap.
     Convert,
-    /// `a =` the low bits of `b` that `target` holds.
+    /// `a = b` as `target`, its low bits.
     ConvertWrap,
+    /// `a = b` as `target`: to nearest, toward zero, or clamped to its range.
+    ConvertRound,
+    ConvertTruncate,
+    ConvertSaturate,
+    /// Runs the next instruction, one of those above, over the lanes `0..a`: its `a` points to the lanes written, its
+    /// `b` to lanes when this one's `b` is 1 and its `c` when this one's `c` is, else it holds what every lane takes.
+    /// An `Equal` answers whether it holds of every lane, a `NotEqual` whether it does of any.
+    Lanes,
+    /// `a = b` as a `u64` below the constant `c`, or a `bounds` trap.
+    LaneIndex,
     /// `a =` the address of the constant bytes `c`.
     Text,
     /// `a =` the address of the callee `c`.
     Function,
     /// `a =` new storage of the frame, of the constant `c` bytes.
     Allocate,
-    /// Ends the frame's storage past its first `a`.
+    /// Ends the frame's storage past its first `a`, those before a deferred block, which `b` holds, not counted.
     Release,
     /// `a =` the scalar `c` bytes past the pointer `b`, a `tag` trap on a `b8` that is neither value, R-329.
     Load,
     LoadPointer,
+    /// `a =` whether the pointer `b` is an address, the variant of a `?*T` it stands for, R-254.
+    Present,
     /// Writes `b` to `c` bytes past the pointer `a`.
     Store,
     StorePointer,
+    /// `a =` the bit at the index `c` of the packed storage `b` points to, R-277.
+    LoadBit,
+    /// Writes `c` to the bit at the index `b` of the packed storage `a` points to.
+    StoreBit,
     /// Copies the constant `c` bytes from where `b` points to where `a` does.
     Copy,
     /// `a =` the pointer `b` the constant `c` bytes on.
@@ -71,6 +91,11 @@ pub enum Opcode {
     Step,
     /// Goes on at the instruction `a`.
     Jump,
+    /// Runs the deferred block at the instruction `a`: `b` is where to go on after it, `b + 1` how much storage the
+    /// frame has before it.
+    Defer,
+    /// Goes on at the instruction `a` holds.
+    Resume,
     /// Goes on at the instruction `a` when `b` is the constant `c`.
     JumpIfEqual,
     /// The back edge of a loop, one step, R-345: goes on at the instruction `a`.
@@ -114,7 +139,7 @@ pub struct Bytecode {
     /// The bytes with an address of their own, a string literal's with the zero after them, R-106, ranges of `text`.
     pub texts: Vec<[u32; 2]>,
     pub text: Vec<u8>,
-    pub callees: Vec<Declaration>,
+    pub callees: Vec<Instance>,
     pub parameters: Vec<Class>,
     pub result: Class,
     /// How many registers its window holds.
@@ -133,7 +158,7 @@ impl Bytecode {
             .map(|(index, instruction)| {
                 let Instruction { opcode, scalar, target, immediate, a, b, c } = *instruction;
                 let mut line = format!("{index} {opcode:?} {scalar}");
-                if matches!(opcode, Opcode::Convert | Opcode::ConvertWrap) {
+                if target != scalar {
                     let _ = write!(line, " {target}");
                 }
                 let _ = write!(line, " {a} {b} {}{c}", if immediate { "constant " } else { "" });
@@ -145,7 +170,7 @@ impl Bytecode {
     /// The bytecode of an intrinsic, for a call through its value.
     pub fn of_intrinsic(intrinsic: Intrinsic) -> Self {
         let (parameters, result) = intrinsic.signature();
-        let class = |scalar: Scalar| Class::Scalar((scalar.bits() / 8) as u8);
+        let class = |scalar: Scalar| Class::Scalar(scalar.bytes() as u8);
         let instruction = |opcode| Instruction {
             opcode,
             scalar: intrinsic.operand,
@@ -153,11 +178,16 @@ impl Bytecode {
             immediate: false,
             a: 0,
             b: 1,
-            c: 2,
+            c: if parameters.len() > 1 { 2 } else { 0 },
         };
+        let mut instructions = vec![instruction(opcode_of(intrinsic.operation)), instruction(Opcode::Return)];
+        if intrinsic.operation == Operation::FloatMultiplyAdd {
+            // The third parameter is what the product is added to.
+            instructions.insert(0, Instruction { b: 3, ..instruction(Opcode::Move) });
+        }
         Self {
-            instructions: vec![instruction(opcode_of(intrinsic.operation)), instruction(Opcode::Return)],
-            sites: vec![0; 2],
+            sites: vec![0; instructions.len()],
+            instructions,
             constants: Vec::new(),
             texts: Vec::new(),
             text: Vec::new(),
@@ -173,10 +203,10 @@ impl Bytecode {
 /// The opcode of an operation, the one place that knows both names.
 fn opcode_of(operation: Operation) -> Opcode {
     match operation {
-        Operation::Add => Opcode::Add,
-        Operation::Subtract => Opcode::Subtract,
-        Operation::Multiply => Opcode::Multiply,
-        Operation::Divide => Opcode::Divide,
+        Operation::Add | Operation::FloatAdd => Opcode::Add,
+        Operation::Subtract | Operation::FloatSubtract => Opcode::Subtract,
+        Operation::Multiply | Operation::FloatMultiply => Opcode::Multiply,
+        Operation::Divide | Operation::FloatDivide => Opcode::Divide,
         Operation::Remainder => Opcode::Remainder,
         Operation::BitAnd => Opcode::BitAnd,
         Operation::BitOr => Opcode::BitOr,
@@ -187,17 +217,13 @@ fn opcode_of(operation: Operation) -> Opcode {
         Operation::CompareLessEqual => Opcode::LessOrEqual,
         Operation::CompareGreater => Opcode::Greater,
         Operation::CompareGreaterEqual => Opcode::GreaterOrEqual,
+        Operation::FloatMultiplyAdd => Opcode::MultiplyAdd,
+        Operation::FloatNegate => Opcode::Negate,
         Operation::Convert => Opcode::Convert,
         Operation::ConvertWrap => Opcode::ConvertWrap,
-        Operation::FloatAdd
-        | Operation::FloatSubtract
-        | Operation::FloatMultiply
-        | Operation::FloatDivide
-        | Operation::FloatMultiplyAdd
-        | Operation::FloatNegate
-        | Operation::ConvertRound
-        | Operation::ConvertTruncate
-        | Operation::ConvertSaturate => panic!("a body that awaits a phase has no bytecode"),
+        Operation::ConvertRound => Opcode::ConvertRound,
+        Operation::ConvertTruncate => Opcode::ConvertTruncate,
+        Operation::ConvertSaturate => Opcode::ConvertSaturate,
     }
 }
 
@@ -232,6 +258,46 @@ enum Location {
     /// A local without storage.
     Register(u32),
     Memory(Address),
+    /// The lanes a swizzle names of the vector at an address, as many as its shape has.
+    Swizzle(Address, [u8; 4]),
+}
+
+/// Whether a value of the shape is in memory, a register holding its address.
+fn in_memory(shape: Shape) -> bool {
+    matches!(shape, Shape::Aggregate(_) | Shape::Vector(_))
+}
+
+/// What `parts_zero` has left to do at an offset.
+enum ZeroWork {
+    Part {
+        shape: Shape,
+        offset: u64,
+    },
+    /// The first `written` bytes hold an element, repeated until `size` are.
+    Repeat {
+        offset: u64,
+        written: u64,
+        size: u64,
+    },
+}
+
+/// An operand of an operation over lanes.
+#[derive(Clone, Copy)]
+enum LanesOperand {
+    /// A register that holds what every lane takes.
+    Each(u32),
+    /// A vector or a matrix.
+    At(Address),
+}
+
+/// A deferred block waiting for its enclosing block's exits, compiled once however many there are.
+#[derive(Clone, Copy)]
+struct Deferred {
+    /// Its first instruction.
+    start: u32,
+    /// The first of the two registers `Opcode::Defer` writes.
+    resume: u32,
+    when: DeferWhen,
 }
 
 /// A labelled block or loop being compiled.
@@ -239,6 +305,8 @@ struct Open {
     destination: Destination,
     /// The storage the frame owns where it begins.
     owned: u32,
+    /// The deferred blocks waiting where it begins.
+    deferred: usize,
     /// The loop's first instruction.
     start: u32,
     /// The register counting the back edges a `limit iterations` leaves.
@@ -254,13 +322,15 @@ struct Contents {
     statements: bool,
     /// A pointer to a local or a held value of the function.
     addresses: bool,
+    /// A call, which may write what a pointer reaches.
+    calls: bool,
 }
 
-const _: () = assert!(size_of::<Contents>() == 2);
+const _: () = assert!(size_of::<Contents>() == 3);
 
 struct Compiler<'input> {
     db: Db<'input>,
-    declaration: Declaration,
+    instance: Instance,
     input: &'input FunctionInput,
     body: &'input CheckedBody,
     bytecode: Bytecode,
@@ -271,8 +341,12 @@ struct Compiler<'input> {
     held: Vec<(u32, Location)>,
     /// The next temporary.
     next: u32,
-    /// How many allocations the frame owns here.
+    /// How many allocations the frame owns here, in a deferred block those since its start.
     owned: u32,
+    /// The register holding how many it owned at the start of the deferred block compiled now, else `RESULT`.
+    owned_before: u32,
+    /// The deferred blocks waiting here, the last to run first.
+    deferred: Vec<Deferred>,
     /// How many aggregates are half built here.
     building: u32,
     /// How many expressions hold the one compiled now.
@@ -280,50 +354,12 @@ struct Compiler<'input> {
     site: u32,
 }
 
-/// The phase a body that checked clean waits for before it has bytecode: it holds storage of a counted type, traps by
-/// name, computes with floats or vectors, zeroes a value, defers a statement or calls an instance with arguments, whose
-/// functions the interpreter does not tell apart.
-pub fn phase_awaited(db: Db<'_>, input: &FunctionInput) -> Option<&'static str> {
-    let is_awaited = |expression: &Expression| {
-        matches!(
-            expression,
-            Expression::Bit { .. }
-                | Expression::BitSet { .. }
-                | Expression::Elements { .. }
-                | Expression::Dangling
-                | Expression::Trap { .. }
-                | Expression::Lanes { .. }
-                | Expression::LaneIndex { .. }
-                | Expression::Product { .. }
-                | Expression::Zero
-                | Expression::Fill { .. }
-        ) || matches!(expression, Expression::Intrinsic { intrinsic, .. } if intrinsic_awaited(*intrinsic).is_some())
-    };
-    let widens_to_float =
-        |conversion: &Conversion| matches!(conversion, Conversion::Widen(scalar) if scalar.is_float());
-    let parts = input.parts.iter().map(|(_, shape)| shape);
-    let mut shapes = input.shapes.iter().chain(&input.places).chain(&input.locals).chain(parts);
-    let calls_instance = input.body.callees.iter().any(|callee| !callee.arguments(db).is_empty());
-    let awaits = calls_instance
-        || input.body.expressions.iter().any(is_awaited)
-        || input.conversions.iter().any(widens_to_float)
-        || shapes.any(|shape| matches!(shape, Shape::Vector(_)))
-        || input.body.statements.iter().any(|statement| matches!(statement, Statement::Defer { .. }));
-    awaits.then_some("P3")
-}
-
-/// The phase an intrinsic without an opcode here waits for: a float's, and a conversion that saturates.
-pub fn intrinsic_awaited(intrinsic: Intrinsic) -> Option<&'static str> {
-    let is_float = intrinsic.operand.is_float() || intrinsic.target.is_float();
-    (is_float || intrinsic.operation == Operation::ConvertSaturate).then_some("P3")
-}
-
-/// The bytecode of a function whose body checked clean and awaits no phase, `phase_awaited`.
-pub fn bytecode_build(db: Db<'_>, declaration: Declaration, input: &FunctionInput) -> Bytecode {
+/// The bytecode of a function whose body checked clean.
+pub fn bytecode_build(db: Db<'_>, instance: Instance, input: &FunctionInput) -> Bytecode {
     let body = input.body.as_ref();
     let mut compiler = Compiler {
         db,
-        declaration,
+        instance,
         input,
         body,
         bytecode: Bytecode {
@@ -332,7 +368,7 @@ pub fn bytecode_build(db: Db<'_>, declaration: Declaration, input: &FunctionInpu
             constants: Vec::new(),
             texts: Vec::new(),
             text: Vec::new(),
-            callees: body.callees.iter().map(|callee| callee.declaration(db)).collect(),
+            callees: body.callees.clone(),
             parameters: Vec::new(),
             result: Class::Nothing,
             registers: 0,
@@ -341,8 +377,10 @@ pub fn bytecode_build(db: Db<'_>, declaration: Declaration, input: &FunctionInpu
         contents: contents_find(body),
         open: body.targets.iter().map(|_| None).collect(),
         held: Vec::new(),
-        next: local_register(body.locals.len() as u32),
+        next: local_register(body.locals.len() as u32) + u32::from(body.failure.is_some()),
         owned: 0,
+        owned_before: RESULT,
+        deferred: Vec::new(),
         building: 0,
         depth: 0,
         site: 0,
@@ -380,7 +418,10 @@ impl ContentsFinder<'_> {
             | Expression::Float(_)
             | Expression::Boolean(_)
             | Expression::Text { .. }
-            | Expression::Function(_) => {}
+            | Expression::Function(_)
+            | Expression::Dangling
+            | Expression::Zero
+            | Expression::Trap { .. } => {}
             Expression::Read(place) => self.add_place(&mut found, place),
             Expression::Address(place) => {
                 self.add_place(&mut found, place);
@@ -392,16 +433,27 @@ impl ContentsFinder<'_> {
             Expression::Variant { payload, .. } => {
                 payload.into_iter().for_each(|payload| self.add_operand(&mut found, payload))
             }
-            Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. } => {
+            Expression::Call { arguments, .. }
+            | Expression::Intrinsic { arguments, .. }
+            | Expression::BitSet { arguments }
+            | Expression::Elements { elements: arguments }
+            | Expression::Lanes { parts: arguments } => {
+                found.calls |= matches!(body.expressions[expression as usize], Expression::Call { .. });
                 body.list(arguments).iter().for_each(|&argument| self.add_operand(&mut found, argument));
             }
             Expression::CallValue { callee, arguments } => {
+                found.calls = true;
                 self.add_operand(&mut found, callee);
                 body.list(arguments).iter().for_each(|&argument| self.add_operand(&mut found, argument));
             }
-            Expression::Element { pointer, index } => {
-                self.add_operand(&mut found, pointer);
-                self.add_operand(&mut found, index);
+            Expression::Element { pointer: first, index: second }
+            | Expression::Bit { storage: first, index: second }
+            | Expression::Product { left: first, right: second } => {
+                self.add_operand(&mut found, first);
+                self.add_operand(&mut found, second);
+            }
+            Expression::LaneIndex { index: operand, .. } | Expression::Fill { value: operand, .. } => {
+                self.add_operand(&mut found, operand);
             }
             Expression::Switch { scrutinee, arms } => {
                 self.add_operand(&mut found, scrutinee);
@@ -421,16 +473,6 @@ impl ContentsFinder<'_> {
                 self.add_block(&mut found, block);
             }
             Expression::Block { block, .. } => self.add_block(&mut found, block),
-            Expression::Bit { .. }
-            | Expression::BitSet { .. }
-            | Expression::Elements { .. }
-            | Expression::Dangling
-            | Expression::Lanes { .. }
-            | Expression::LaneIndex { .. }
-            | Expression::Product { .. }
-            | Expression::Zero
-            | Expression::Fill { .. }
-            | Expression::Trap { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
         self.found[expression as usize] = Some(found);
         found
@@ -440,10 +482,18 @@ impl ContentsFinder<'_> {
         let operand = self.expression_contents(operand);
         found.statements |= operand.statements;
         found.addresses |= operand.addresses;
+        found.calls |= operand.calls;
     }
 
-    fn add_place(&mut self, found: &mut Contents, place: u32) {
-        if let Place::Pointee(operand) | Place::Value(operand) = place_root(self.body, place) {
+    fn add_place(&mut self, found: &mut Contents, mut place: u32) {
+        let body = self.body;
+        while let Some(outer) = place_outer(body, place) {
+            if let Place::Lane { index, .. } = body.places[place as usize] {
+                self.add_operand(found, index);
+            }
+            place = outer;
+        }
+        if let Place::Pointee(operand) | Place::Value(operand) = body.places[place as usize] {
             self.add_operand(found, operand);
         }
     }
@@ -461,6 +511,7 @@ impl ContentsFinder<'_> {
                 Statement::Return(value) | Statement::Break { value, .. } => {
                     value.into_iter().for_each(|value| self.add_operand(found, value));
                 }
+                // What it holds runs after the block's value and is part of no operand.
                 Statement::Defer { .. } | Statement::Continue { .. } => {}
             }
         }
@@ -469,14 +520,20 @@ impl ContentsFinder<'_> {
     }
 }
 
-/// The place a chain of fields begins at.
-fn place_root(body: &CheckedBody, mut place: u32) -> Place {
-    loop {
-        match body.places[place as usize] {
-            Place::Field { place: outer, .. } => place = outer,
-            root => return root,
-        }
+/// The place a field, a lane or a swizzle is a part of.
+fn place_outer(body: &CheckedBody, place: u32) -> Option<u32> {
+    match body.places[place as usize] {
+        Place::Field { place, .. } | Place::Lane { place, .. } | Place::Swizzle { place, .. } => Some(place),
+        _ => None,
     }
+}
+
+/// The place a chain of parts begins at.
+fn place_root(body: &CheckedBody, mut place: u32) -> Place {
+    while let Some(outer) = place_outer(body, place) {
+        place = outer;
+    }
+    body.places[place as usize]
 }
 
 impl Compiler<'_> {
@@ -537,7 +594,7 @@ impl Compiler<'_> {
     /// Ends the storage made since the frame owned `owned`.
     fn release(&mut self, owned: u32) {
         if self.owned > owned {
-            self.emit_plain(Opcode::Release, owned, 0, 0);
+            self.emit_plain(Opcode::Release, owned, self.owned_before, 0);
         }
         self.owned = owned;
     }
@@ -566,6 +623,14 @@ impl Compiler<'_> {
         self.emit_plain(Opcode::Offset, register, address.pointer, offset);
     }
 
+    /// Points `register` to the element `index` holds of those `stride` bytes apart from the pointer `from` on.
+    fn step(&mut self, register: u32, from: u32, index: u32, stride: u64) {
+        let bytes = self.temporary_register();
+        let stride = self.constant(u128::from(stride));
+        self.emit_plain(Opcode::Scale, bytes, index, stride);
+        self.emit_plain(Opcode::Step, register, from, bytes);
+    }
+
     /// A register that points to the address.
     fn pointer_register(&mut self, address: Address) -> u32 {
         if address.offset == 0 {
@@ -589,9 +654,9 @@ impl Compiler<'_> {
     fn size(&self, shape: Shape) -> u64 {
         match shape {
             Shape::Void | Shape::Never => 0,
-            Shape::Scalar(scalar) => u64::from(scalar.bits() / 8),
-            Shape::Pointer => super::memory::POINTER_BYTES,
+            Shape::Scalar(scalar) => u64::from(scalar.bytes()),
             Shape::Vector(lanes) => u64::from(lanes.bytes()),
+            Shape::Pointer => super::memory::POINTER_BYTES,
             Shape::Aggregate(index) => self.input.aggregates[index as usize].size,
         }
     }
@@ -599,7 +664,7 @@ impl Compiler<'_> {
     fn class(&self, shape: Shape) -> Class {
         match shape {
             Shape::Void | Shape::Never => Class::Nothing,
-            Shape::Scalar(scalar) => Class::Scalar((scalar.bits() / 8) as u8),
+            Shape::Scalar(scalar) => Class::Scalar(scalar.bytes() as u8),
             Shape::Pointer => Class::Pointer,
             Shape::Aggregate(_) | Shape::Vector(_) => Class::Aggregate(self.size(shape)),
         }
@@ -609,6 +674,19 @@ impl Compiler<'_> {
     fn part(&self, shape: Shape, index: u32) -> (u64, Shape) {
         let Shape::Aggregate(aggregate) = shape else { panic!("only an aggregate has parts, not {shape:?}") };
         self.input.aggregate_parts(&self.input.aggregates[aggregate as usize])[index as usize]
+    }
+
+    /// The lanes of a vector or of a matrix, an aggregate of its columns.
+    fn lanes_of(&self, shape: Shape) -> Lanes {
+        match shape {
+            Shape::Vector(lanes) => lanes,
+            Shape::Aggregate(aggregate) => {
+                let parts = self.input.aggregate_parts(&self.input.aggregates[aggregate as usize]);
+                let &[(_, Shape::Vector(column)), ..] = parts else { panic!("a matrix is its columns") };
+                Lanes { columns: parts.len() as u8, ..column }
+            }
+            _ => panic!("{shape:?} has no lanes"),
+        }
     }
 
     /// The shape an expression has once it is converted.
@@ -622,7 +700,7 @@ impl Compiler<'_> {
     }
 
     fn has_storage(&self, local: u32) -> bool {
-        self.body.locals[local as usize].addressed || matches!(self.input.locals[local as usize], Shape::Aggregate(_))
+        self.body.locals[local as usize].addressed || in_memory(self.input.locals[local as usize])
     }
 
     // ------------------------------------------------------------------------------------------------- the function
@@ -642,7 +720,7 @@ impl Compiler<'_> {
                 self.allocate(storage, self.size(shape));
                 let register = local_register(local);
                 match shape {
-                    Shape::Aggregate(_) => self.copy(storage, register, shape),
+                    _ if in_memory(shape) => self.copy(storage, register, shape),
                     _ => self.store(shape, register, Address { pointer: storage, offset: 0 }),
                 }
                 self.emit_plain(Opcode::Move, register, storage, 0);
@@ -684,7 +762,7 @@ impl Compiler<'_> {
 
     /// Compiles a block; the storage it made ends with it.
     fn block(&mut self, block: Block, destination: Destination) {
-        let owned = self.owned;
+        let (owned, deferred) = (self.owned, self.deferred.len());
         for index in block.statements[0]..block.statements[1] {
             let mark = self.next;
             self.statement(self.body.statements[index as usize]);
@@ -695,7 +773,59 @@ impl Compiler<'_> {
             self.evaluate(value, destination);
             self.next = mark;
         }
+        self.deferred_run(deferred, false);
+        self.deferred.truncate(deferred);
         self.release(owned);
+    }
+
+    /// Compiles a deferred block, which its enclosing block's exits run, R-056.
+    fn defer(&mut self, block: u32, when: DeferWhen) {
+        let over = self.emit_plain(Opcode::Jump, 0, 0, 0);
+        let start = self.position();
+        // No register from here on is in use where the enclosing block exits.
+        let resume = self.temporaries(2);
+        let (owned, before) = (std::mem::take(&mut self.owned), std::mem::replace(&mut self.owned_before, resume + 1));
+        self.block(self.body.blocks[block as usize], Destination::Nothing);
+        (self.owned, self.owned_before) = (owned, before);
+        self.emit_plain(Opcode::Resume, resume, 0, 0);
+        self.land(vec![over]);
+        self.deferred.push(Deferred { start, resume, when });
+    }
+
+    /// Runs the deferred blocks waiting since `first` on the way out, at a `return` those its value's failure asks for.
+    fn deferred_run(&mut self, first: usize, returning: bool) {
+        let failed = local_register(self.body.locals.len() as u32);
+        for index in (first..self.deferred.len()).rev() {
+            let Deferred { start, resume, when } = self.deferred[index];
+            let skipping = match when {
+                DeferWhen::Error if !returning => continue,
+                DeferWhen::Error => Some(0),
+                DeferWhen::Success if returning => Some(1),
+                DeferWhen::Success | DeferWhen::Always => None,
+            };
+            let skip = skipping.map(|answer| {
+                let answer = self.constant(answer);
+                self.emit_plain(Opcode::JumpIfEqual, 0, failed, answer)
+            });
+            self.emit_plain(Opcode::Defer, start, resume, 0);
+            self.land(skip.into_iter().collect());
+        }
+    }
+
+    /// Asks whether the value returned is a failure, before any deferred block runs, when one runs by the answer.
+    fn failure_ask(&mut self, result: Destination) {
+        let Some(Failure { local, value }) = self.body.failure else { return };
+        if self.deferred.iter().all(|deferred| deferred.when == DeferWhen::Always) {
+            return;
+        }
+        let shape = self.input.result;
+        let returned = match result {
+            Destination::Nothing => Location::Nothing,
+            Destination::Register(register) => Location::Register(register),
+            Destination::Memory(address) => Location::Memory(address),
+        };
+        self.bind(local, |compiler, to| compiler.load(shape, returned, to));
+        self.evaluate(value, Destination::Register(local_register(self.body.locals.len() as u32)));
     }
 
     fn statement(&mut self, statement: Statement) {
@@ -705,22 +835,25 @@ impl Compiler<'_> {
             Statement::Expression(expression) => self.evaluate(expression, Destination::Nothing),
             Statement::Assign { place, value } => self.assign(place, value),
             Statement::Return(value) => return self.function_return(value),
+            Statement::Defer { block, when } => return self.defer(block, when),
             Statement::Break { target, value } => {
                 let open = self.open_target(target);
-                let (destination, start) = (open.destination, open.owned);
+                let (destination, start, deferred) = (open.destination, open.owned, open.deferred);
                 if let Some(value) = value {
                     self.evaluate_whole(value, destination);
                 }
+                self.deferred_run(deferred, false);
                 self.leave(start);
                 let exit = self.emit_plain(Opcode::Jump, 0, 0, 0);
                 self.open_target(target).exits.push(exit);
             }
             Statement::Continue { target } => {
-                let start = self.open_target(target).owned;
+                let open = self.open_target(target);
+                let (start, deferred) = (open.owned, open.deferred);
+                self.deferred_run(deferred, false);
                 self.leave(start);
                 self.back_edge(target);
             }
-            Statement::Defer { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
         self.release(owned);
     }
@@ -760,8 +893,13 @@ impl Compiler<'_> {
         self.held.push((place, location));
         match (location, shape) {
             (Location::Nothing, _) => self.evaluate(value, Destination::Nothing),
+            // A statement of the value, a deferred one too, still reads the local as it was.
+            (Location::Register(register), _) if self.contents[value as usize].statements => {
+                let built = self.operand(value, false);
+                self.emit_plain(Opcode::Move, register, built, 0);
+            }
             (Location::Register(register), _) => self.evaluate(value, Destination::Register(register)),
-            (Location::Memory(address), Shape::Aggregate(_)) => {
+            (Location::Memory(address), _) if in_memory(shape) => {
                 let built = self.temporary_register();
                 self.allocate(built, self.size(shape));
                 self.evaluate(value, Destination::Memory(Address { pointer: built, offset: 0 }));
@@ -772,6 +910,14 @@ impl Compiler<'_> {
                 let register = self.operand(value, false);
                 self.store(shape, register, address);
             }
+            (Location::Swizzle(address, named), _) => {
+                // Read whole before the first lane is written, since the value may be the vector itself.
+                let from = self.lanes_operand(value, true);
+                let lanes = self.lanes_of(shape);
+                for (lane, &to) in named[..usize::from(lanes.count)].iter().enumerate() {
+                    self.lane_move(lanes.lane, (from, lane as u32), (address, u32::from(to)));
+                }
+            }
         }
         self.held.pop();
     }
@@ -779,7 +925,7 @@ impl Compiler<'_> {
     fn function_return(&mut self, value: Option<u32>) {
         let owned = self.owned;
         if let Some(value) = value {
-            if self.tail_call(value) {
+            if self.deferred.is_empty() && self.tail_call(value) {
                 return;
             }
             let destination = match self.input.result {
@@ -788,7 +934,9 @@ impl Compiler<'_> {
                 Shape::Aggregate(_) | Shape::Vector(_) => Destination::Memory(Address { pointer: RESULT, offset: 0 }),
             };
             self.evaluate_whole(value, destination);
+            self.failure_ask(destination);
         }
+        self.deferred_run(0, true);
         // The frame's storage ends with it, so nothing is released here.
         self.emit_plain(Opcode::Return, 0, 0, 0);
         self.owned = owned;
@@ -799,7 +947,7 @@ impl Compiler<'_> {
     fn tail_call(&mut self, value: u32) -> bool {
         let Expression::Call { callee, arguments } = self.body.expressions[value as usize] else { return false };
         let arguments = self.body.list(arguments);
-        if self.bytecode.callees[callee as usize] != self.declaration
+        if self.body.callees[callee as usize] != self.instance
             || self.input.conversions[value as usize] != Conversion::Same
             || arguments.iter().any(|&argument| self.contents[argument as usize].addresses)
         {
@@ -821,7 +969,7 @@ impl Compiler<'_> {
         let shape = self.converted(value);
         let apart = self.building > 0 || self.contents[value as usize].statements;
         match (destination, shape) {
-            (Destination::Memory(address), Shape::Aggregate(_)) if apart => {
+            (Destination::Memory(address), _) if apart && in_memory(shape) => {
                 let built = self.storage_for(shape, Destination::Nothing);
                 self.evaluate(value, Destination::Memory(built));
                 let to = self.pointer_register(address);
@@ -849,7 +997,11 @@ impl Compiler<'_> {
     }
 
     fn copy(&mut self, to: u32, from: u32, shape: Shape) {
-        let size = self.constant(u128::from(self.size(shape)));
+        self.copy_bytes(to, from, self.size(shape));
+    }
+
+    fn copy_bytes(&mut self, to: u32, from: u32, size: u64) {
+        let size = self.constant(u128::from(size));
         self.emit_plain(Opcode::Copy, to, from, size);
     }
 
@@ -858,7 +1010,7 @@ impl Compiler<'_> {
         match (location, shape) {
             (Location::Nothing, _) | (_, Shape::Void | Shape::Never) => {}
             (Location::Register(register), _) => self.deliver(shape, register, destination),
-            (Location::Memory(address), Shape::Aggregate(_)) => {
+            (Location::Memory(address), _) if in_memory(shape) => {
                 let to = match destination {
                     Destination::Memory(to) => self.pointer_register(to),
                     // The bytes dropped are still read, so an access outside its storage is found.
@@ -879,6 +1031,14 @@ impl Compiler<'_> {
                     _ => self.emit_plain(Opcode::LoadPointer, register, pointer, offset),
                 };
                 self.deliver(shape, register, destination);
+            }
+            (Location::Swizzle(from, named), _) => {
+                let to = self.storage_for(shape, destination);
+                let lanes = self.lanes_of(shape);
+                for (lane, &named) in named[..usize::from(lanes.count)].iter().enumerate() {
+                    self.lane_move(lanes.lane, (from, u32::from(named)), (to, lane as u32));
+                }
+                self.lanes_pad(to, lanes);
             }
         }
     }
@@ -930,20 +1090,42 @@ impl Compiler<'_> {
                     }
                 }
             }
+            Place::Lane { place: outer, index } => {
+                let location = self.place(outer, guarded || self.contents[index as usize].statements);
+                let Location::Memory(address) = location else {
+                    self.never_trap(self.input.places[outer as usize]);
+                    return Location::Nothing;
+                };
+                let stride = self.size(shape);
+                if let Expression::Integer(integer) = self.body.expressions[index as usize] {
+                    let offset = address.offset + self.body.integers[integer as usize] as u64 * stride;
+                    return Location::Memory(Address { offset, ..address });
+                }
+                let (from, index) = (self.pointer_register(address), self.operand(index, guarded));
+                let register = self.temporary_register();
+                self.step(register, from, index, stride);
+                Location::Memory(Address { pointer: register, offset: 0 })
+            }
+            Place::Swizzle { place: outer, lanes } => match self.place(outer, guarded) {
+                Location::Memory(address) => Location::Swizzle(address, lanes),
+                _ => {
+                    self.never_trap(self.input.places[outer as usize]);
+                    Location::Nothing
+                }
+            },
             Place::Constant(integer) => {
                 let register = self.temporary_register();
                 let bytes = self.body.integers[integer as usize].to_le_bytes();
                 self.bytes(register, &bytes[..self.size(shape) as usize]);
                 Location::Memory(Address { pointer: register, offset: 0 })
             }
-            Place::Lane { .. } | Place::Swizzle { .. } => panic!("a body that awaits a phase has no bytecode"),
             Place::Value(value) => match self.converted(value) {
                 Shape::Void | Shape::Never => {
                     self.evaluate(value, Destination::Nothing);
                     Location::Nothing
                 }
                 Shape::Scalar(_) | Shape::Pointer => Location::Register(self.operand(value, guarded)),
-                shape @ (Shape::Aggregate(_) | Shape::Vector(_)) => {
+                shape => {
                     let storage = self.temporary_register();
                     self.allocate(storage, self.size(shape));
                     let address = Address { pointer: storage, offset: 0 };
@@ -1046,9 +1228,9 @@ impl Compiler<'_> {
         let shape = self.input.shapes[expression as usize];
         match self.body.expressions[expression as usize] {
             Expression::Error => panic!("a body in error has no input"),
-            Expression::Integer(index) => self.constant_write(self.body.integers[index as usize], shape, destination),
-            // A float's bits move as an integer's do, and only arithmetic over them is P3's.
-            Expression::Float(index) => self.constant_write(self.body.integers[index as usize], shape, destination),
+            Expression::Integer(index) | Expression::Float(index) => {
+                self.constant_write(self.body.integers[index as usize], shape, destination);
+            }
             Expression::Boolean(value) => self.constant_write(u128::from(value), shape, destination),
             Expression::Text { start, end } => self.text(start, end, shape, destination),
             Expression::Read(place) => {
@@ -1060,8 +1242,19 @@ impl Compiler<'_> {
             Expression::Struct { fields } if !matches!(shape, Shape::Aggregate(_)) => {
                 self.body.list(fields).as_chunks().0.iter().for_each(|&[_, value]| self.drop_value(value));
             }
+            // A `?*T` is its payload, or the null address.
+            Expression::Variant { payload: Some(payload), .. } if shape == Shape::Pointer => {
+                self.evaluate(payload, destination);
+            }
+            Expression::Variant { payload: None, .. } if shape == Shape::Pointer => {
+                self.constant_write(0, shape, destination);
+            }
             Expression::Variant { payload, .. } if !matches!(shape, Shape::Aggregate(_)) => {
                 payload.into_iter().for_each(|payload| self.drop_value(payload));
+            }
+            Expression::Fill { value, .. } if !matches!(shape, Shape::Aggregate(_)) => self.drop_value(value),
+            Expression::Elements { elements } if !matches!(shape, Shape::Aggregate(_)) => {
+                self.body.list(elements).iter().for_each(|&element| self.drop_value(element));
             }
             Expression::Struct { fields } => {
                 let address = self.storage_for(shape, destination);
@@ -1106,20 +1299,61 @@ impl Compiler<'_> {
                     self.deliver(shape, window, destination);
                 }
             }
-            Expression::Intrinsic { .. } => self.intrinsic(expression, shape, destination),
+            Expression::Intrinsic { intrinsic, arguments } => {
+                let arguments = self.body.list(arguments);
+                if self.takes_lanes(arguments) {
+                    self.lanes_intrinsic(intrinsic, arguments, shape, destination);
+                } else {
+                    self.intrinsic(expression, shape, destination);
+                }
+            }
+            Expression::Lanes { parts } => self.lanes(parts, shape, destination),
+            Expression::LaneIndex { index, count } => {
+                let Shape::Scalar(scalar) = self.converted(index) else { panic!("an index is an integer") };
+                let register = self.register_for(destination);
+                let (index, count) = (self.operand(index, false), self.constant(u128::from(count)));
+                self.emit(Opcode::LaneIndex, scalar, register, index, count);
+                self.deliver(shape, register, destination);
+            }
+            Expression::Product { left, right } => self.product(left, right, shape, destination),
             Expression::Element { pointer, index } => {
                 let register = self.register_for(destination);
                 let guarded = self.contents[index as usize].statements;
-                let element = self.body.types[pointer as usize].pointee(self.db);
-                let stride = element.map_or(0, |(element, _)| type_layout(self.db, element).size);
+                let stride = self.size(self.input.pointee(expression));
                 let from = self.operand(pointer, guarded);
                 let count = self.operand(index, false);
-                let bytes = self.temporary_register();
-                let stride = self.constant(u128::from(stride));
-                self.emit_plain(Opcode::Scale, bytes, count, stride);
-                self.emit_plain(Opcode::Step, register, from, bytes);
+                self.step(register, from, count, stride);
                 self.deliver(shape, register, destination);
             }
+            Expression::Elements { elements } => self.elements(elements, shape, destination),
+            Expression::Zero => self.zero(shape, destination),
+            Expression::Fill { value, count } => {
+                self.fill(value, self.body.integers[count as usize], shape, destination);
+            }
+            Expression::Bit { storage, index } => {
+                let register = self.register_for(destination);
+                let storage = self.operand(storage, self.contents[index as usize].statements);
+                let index = self.operand(index, false);
+                self.emit_plain(Opcode::LoadBit, register, storage, index);
+                self.deliver(shape, register, destination);
+            }
+            Expression::BitSet { arguments } => {
+                let &[storage, index, value] = self.body.list(arguments) else {
+                    panic!("a bit is written over three arguments")
+                };
+                let statements = |operand: u32| self.contents[operand as usize].statements;
+                let (after_storage, after_index) = (statements(index) || statements(value), statements(value));
+                let storage = self.operand(storage, after_storage);
+                let index = self.operand(index, after_index);
+                let value = self.operand(value, false);
+                self.emit_plain(Opcode::StoreBit, storage, index, value);
+            }
+            Expression::Dangling => {
+                let register = self.register_for(destination);
+                self.bytes(register, &[]);
+                self.deliver(shape, register, destination);
+            }
+            Expression::Trap { kind, .. } => self.trap(kind),
             Expression::Switch { scrutinee, arms } => self.switch(scrutinee, arms, destination),
             Expression::Loop { block, target } => self.repeat(block, target, destination),
             Expression::Block { block, target: None } => self.block(self.body.blocks[block as usize], destination),
@@ -1128,16 +1362,6 @@ impl Compiler<'_> {
                 self.block(self.body.blocks[block as usize], destination);
                 self.open_pop(target);
             }
-            Expression::Bit { .. }
-            | Expression::BitSet { .. }
-            | Expression::Elements { .. }
-            | Expression::Dangling
-            | Expression::Lanes { .. }
-            | Expression::LaneIndex { .. }
-            | Expression::Product { .. }
-            | Expression::Zero
-            | Expression::Fill { .. }
-            | Expression::Trap { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
     }
 
@@ -1148,7 +1372,140 @@ impl Compiler<'_> {
         self.next = mark;
     }
 
-    /// Writes a field or payload.
+    /// `meta.storage_literal`: the elements one after another, or, for `b1`, each a bit of the storage's words, R-277.
+    fn elements(&mut self, elements: [u32; 2], shape: Shape, destination: Destination) {
+        let elements = self.body.list(elements);
+        let address = self.storage_for(shape, destination);
+        self.building += 1;
+        if elements.first().is_some_and(|&element| self.converted(element) == Shape::Scalar(Scalar::B1)) {
+            let word = Shape::Scalar(Scalar::U64);
+            let mark = self.next;
+            self.zero(shape, Destination::Memory(address));
+            let storage = self.pointer_register(address);
+            for (index, &element) in elements.iter().enumerate() {
+                let mark = self.next;
+                let bit = self.operand(element, false);
+                let position = self.temporary_register();
+                self.constant_write(index as u128, word, Destination::Register(position));
+                self.emit_plain(Opcode::StoreBit, storage, position, bit);
+                self.next = mark;
+            }
+            self.next = mark;
+        } else {
+            let mut offset = address.offset;
+            for &element in elements {
+                self.write_part(element, Address { offset, ..address });
+                offset += self.size(self.converted(element));
+            }
+        }
+        self.building -= 1;
+    }
+
+    /// `meta.zero`, R-117. Its padding is zero as in any new storage but stays unwritten, so it equals a literal of the
+    /// same parts, R-289.
+    fn zero(&mut self, shape: Shape, destination: Destination) {
+        if !in_memory(shape) {
+            return self.constant_write(0, shape, destination);
+        }
+        let address = self.storage_for(shape, destination);
+        self.parts_zero(shape, address);
+    }
+
+    /// Writes zero to every scalar and pointer of the shape at the address. An aggregate met again is copied from where
+    /// it was zeroed first, so the code grows with the types and not with their sizes; their nesting has any depth.
+    fn parts_zero(&mut self, shape: Shape, address: Address) {
+        let input = self.input;
+        let mut zeroed: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut waiting = vec![ZeroWork::Part { shape, offset: address.offset }];
+        while let Some(work) = waiting.pop() {
+            let mark = self.next;
+            match work {
+                ZeroWork::Repeat { offset, written, size } => {
+                    self.copies(Address { offset, ..address }, written, size);
+                }
+                ZeroWork::Part { shape: Shape::Void | Shape::Never, .. } => {}
+                ZeroWork::Part { shape: shape @ (Shape::Scalar(_) | Shape::Pointer), offset } => {
+                    self.constant_write(0, shape, Destination::Memory(Address { offset, ..address }));
+                }
+                // The zero that follows a third lane is written too, as `lanes_pad` does.
+                ZeroWork::Part { shape: Shape::Vector(lanes), offset } => {
+                    let written = u64::from(lanes.lane.bytes());
+                    waiting.push(ZeroWork::Repeat { offset, written, size: u64::from(lanes.bytes()) });
+                    waiting.push(ZeroWork::Part { shape: Shape::Scalar(lanes.lane), offset });
+                }
+                ZeroWork::Part { shape: shape @ Shape::Aggregate(index), offset } => {
+                    if let Some(&first) = zeroed.get(&index) {
+                        let to = self.pointer_register(Address { offset, ..address });
+                        let from = self.pointer_register(Address { offset: first, ..address });
+                        self.copy(to, from, shape);
+                        self.next = mark;
+                        continue;
+                    }
+                    zeroed.insert(index, offset);
+                    let layout = &input.aggregates[index as usize];
+                    if let Some(element) = input.storage_element(layout) {
+                        // The bits of a `b1` storage lie in words, R-277.
+                        let is_bits = element == Shape::Scalar(Scalar::B1);
+                        let element = if is_bits { Shape::Scalar(Scalar::U64) } else { element };
+                        let written = self.size(element);
+                        waiting.push(ZeroWork::Repeat { offset, written, size: layout.size });
+                        waiting.push(ZeroWork::Part { shape: element, offset });
+                        continue;
+                    }
+                    for &(part_offset, shape) in input.aggregate_parts(layout) {
+                        waiting.push(ZeroWork::Part { shape, offset: offset + part_offset });
+                    }
+                }
+            }
+            self.next = mark;
+        }
+    }
+
+    /// A storage of one value over and over, R-280; for `b1`, words of that bit, what follows the last one zero, R-277.
+    fn fill(&mut self, value: u32, count: u128, shape: Shape, destination: Destination) {
+        let size = self.size(shape);
+        if size == 0 {
+            return self.evaluate(value, Destination::Nothing);
+        }
+        let address = self.storage_for(shape, destination);
+        if self.converted(value) != Shape::Scalar(Scalar::B1) {
+            self.building += 1;
+            self.write_part(value, address);
+            self.building -= 1;
+            return self.copies(address, self.size(self.converted(value)), size);
+        }
+        let word = Shape::Scalar(Scalar::U64);
+        let bit = self.operand(value, false);
+        let filled = self.temporary_register();
+        let word_of = |compiler: &mut Self, bits: u128, offset: u64| {
+            let bits = compiler.constant(bits);
+            let at = compiler.emit(Opcode::Multiply, Scalar::U64, filled, bit, bits);
+            compiler.bytecode.instructions[at as usize].immediate = true;
+            compiler.store(word, filled, Address { offset: address.offset + offset, ..address });
+        };
+        let last = size - u64::from(Scalar::U64.bytes());
+        if last > 0 {
+            word_of(self, u128::from(u64::MAX), 0);
+            self.copies(address, u64::from(Scalar::U64.bytes()), last);
+        }
+        let rest = (count - 1) as u32 % u64::BITS + 1;
+        word_of(self, u128::from(u64::MAX >> (u64::BITS - rest)), last);
+    }
+
+    /// Repeats the first `written` bytes at the address until `size` are, each copy twice as long as the one before.
+    fn copies(&mut self, address: Address, mut written: u64, size: u64) {
+        while written < size {
+            let mark = self.next;
+            let run = written.min(size - written);
+            let to = self.pointer_register(Address { offset: address.offset + written, ..address });
+            let from = self.pointer_register(address);
+            self.copy_bytes(to, from, run);
+            self.next = mark;
+            written += run;
+        }
+    }
+
+    /// Writes a field, payload or element.
     fn write_part(&mut self, value: u32, address: Address) {
         let mark = self.next;
         self.evaluate(value, Destination::Memory(address));
@@ -1196,12 +1553,8 @@ impl Compiler<'_> {
             Location::Memory(address) => address,
             // A value no storage names is given some for as long as the statement runs.
             location => {
-                let storage = self.temporary_register();
-                self.allocate(storage, self.size(shape));
-                let address = Address { pointer: storage, offset: 0 };
-                if let Location::Register(register) = location {
-                    self.store(shape, register, address);
-                }
+                let address = self.storage_for(shape, Destination::Nothing);
+                self.load(shape, location, Destination::Memory(address));
                 address
             }
         };
@@ -1217,6 +1570,9 @@ impl Compiler<'_> {
             Expression::Intrinsic { intrinsic, arguments } => Some((intrinsic, body.list(arguments))),
             _ => None,
         };
+        if let Some((intrinsic, &[left, right, added])) = row(expression) {
+            return self.multiply_add(intrinsic.operand, [left, right, added], destination);
+        }
         let register = self.register_for(destination);
         let site = self.site;
         let mut chain = Vec::new();
@@ -1224,7 +1580,8 @@ impl Compiler<'_> {
         while let Some((intrinsic, arguments)) = row(first) {
             chain.push((intrinsic, arguments.get(1).copied(), self.site));
             first = arguments[0];
-            if row(first).is_none() || self.input.conversions[first as usize] != Conversion::Same {
+            let is_link = row(first).is_some_and(|(_, inner)| inner.len() < 3 && !self.takes_lanes(inner));
+            if !is_link || self.input.conversions[first as usize] != Conversion::Same {
                 break;
             }
             self.site_enter(first);
@@ -1255,6 +1612,243 @@ impl Compiler<'_> {
         self.deliver(shape, register, destination);
     }
 
+    fn multiply_add(&mut self, scalar: Scalar, [left, right, added]: [u32; 3], destination: Destination) {
+        let statements = |operand: u32| self.contents[operand as usize].statements;
+        let (after_left, after_right) = (statements(right) || statements(added), statements(added));
+        let left = self.operand(left, after_left);
+        let right = self.operand(right, after_right);
+        // The sum is built apart, since the destination may be an operand's own register.
+        let register = self.temporary_register();
+        self.evaluate(added, Destination::Register(register));
+        self.emit(Opcode::MultiplyAdd, scalar, register, left, right);
+        self.deliver(Shape::Scalar(scalar), register, destination);
+    }
+
+    // -------------------------------------------------------------------------------------------------------- lanes
+
+    /// Whether an operation runs over lanes, R-045.
+    fn takes_lanes(&self, operands: &[u32]) -> bool {
+        operands.iter().any(|&operand| in_memory(self.converted(operand)))
+    }
+
+    /// Whether an operand after another may write what that one read.
+    fn may_write(&self, operand: u32) -> bool {
+        let Contents { statements, calls, .. } = self.contents[operand as usize];
+        statements || calls
+    }
+
+    /// The operand of an operation over lanes, a vector or matrix read where it lies unless a later operand may write
+    /// it first, which `guarded` says.
+    fn lanes_operand(&mut self, expression: u32, guarded: bool) -> Address {
+        let shape = self.converted(expression);
+        let same = self.input.conversions[expression as usize] == Conversion::Same;
+        if let (Expression::Read(place), true) = (self.body.expressions[expression as usize], same && !guarded) {
+            let location = self.place(place, false);
+            if let Location::Memory(address) = location {
+                return address;
+            }
+            let address = self.storage_for(shape, Destination::Nothing);
+            self.load(shape, location, Destination::Memory(address));
+            return address;
+        }
+        let address = self.storage_for(shape, Destination::Nothing);
+        self.evaluate(expression, Destination::Memory(address));
+        address
+    }
+
+    /// Copies one lane between two vectors, each its address and the lane's index.
+    fn lane_move(&mut self, scalar: Scalar, from: (Address, u32), to: (Address, u32)) {
+        let lane = |(address, index): (Address, u32)| Address {
+            offset: address.offset + u64::from(index * scalar.bytes()),
+            ..address
+        };
+        let mark = self.next;
+        let register = self.temporary_register();
+        self.load(Shape::Scalar(scalar), Location::Memory(lane(from)), Destination::Register(register));
+        self.store(Shape::Scalar(scalar), register, lane(to));
+        self.next = mark;
+    }
+
+    /// Writes the zero that follows a third lane in each column, R-045.
+    fn lanes_pad(&mut self, address: Address, lanes: Lanes) {
+        if lanes.count != 3 {
+            return;
+        }
+        for column in 0..lanes.columns {
+            let mark = self.next;
+            let offset = address.offset + u64::from(u32::from(column) * lanes.bytes() + 3 * lanes.lane.bytes());
+            let lane = Destination::Memory(Address { offset, ..address });
+            self.constant_write(0, Shape::Scalar(lanes.lane), lane);
+            self.next = mark;
+        }
+    }
+
+    /// One operation over the lanes of a vector or a column, `to` a pointer to them or, for a compare, the register of
+    /// its answer.
+    fn lanes_emit(&mut self, intrinsic: Intrinsic, count: u8, to: u32, operands: [LanesOperand; 2]) {
+        let [(left, left_lanes), (right, right_lanes)] = operands.map(|operand| match operand {
+            LanesOperand::Each(register) => (register, 0),
+            LanesOperand::At(address) => (self.pointer_register(address), 1),
+        });
+        self.emit(Opcode::Lanes, intrinsic.operand, u32::from(count), left_lanes, right_lanes);
+        let at = self.emit(opcode_of(intrinsic.operation), intrinsic.operand, to, left, right);
+        self.bytecode.instructions[at as usize].target = intrinsic.target;
+    }
+
+    /// An intrinsic over each lane, R-116, a scalar beside vectors or matrices standing for every lane: a compare's
+    /// answer is one `b8` for all of them, R-110.
+    fn lanes_intrinsic(&mut self, intrinsic: Intrinsic, arguments: &[u32], shape: Shape, destination: Destination) {
+        let mut operands = Vec::with_capacity(arguments.len());
+        let mut lanes = None;
+        for (index, &argument) in arguments.iter().enumerate() {
+            let guarded = arguments[index + 1..].iter().any(|&later| self.may_write(later));
+            let shape = self.converted(argument);
+            operands.push(if in_memory(shape) {
+                lanes = Some(self.lanes_of(shape));
+                LanesOperand::At(self.lanes_operand(argument, guarded))
+            } else {
+                LanesOperand::Each(self.operand(argument, guarded))
+            });
+        }
+        let lanes = lanes.expect("an operand has lanes");
+        let column_of = |operand: LanesOperand, column: u8| match operand {
+            LanesOperand::At(address) => {
+                let offset = address.offset + u64::from(u32::from(column) * lanes.bytes());
+                LanesOperand::At(Address { offset, ..address })
+            }
+            each @ LanesOperand::Each(_) => each,
+        };
+        let left = operands[0];
+        let right = operands.get(1).copied().unwrap_or(LanesOperand::Each(RESULT));
+        if intrinsic.operation.is_compare() {
+            let answer = self.temporary_register();
+            self.lanes_emit(intrinsic, lanes.count, answer, [left, right]);
+            let combine = if intrinsic.operation == Operation::Equal { Opcode::BitAnd } else { Opcode::BitOr };
+            for column in 1..lanes.columns {
+                let mark = self.next;
+                let next = self.temporary_register();
+                self.lanes_emit(intrinsic, lanes.count, next, [column_of(left, column), column_of(right, column)]);
+                self.emit(combine, Scalar::B8, answer, answer, next);
+                self.next = mark;
+            }
+            return self.deliver(shape, answer, destination);
+        }
+        let result = self.storage_for(shape, destination);
+        let written = Lanes { lane: intrinsic.target, ..lanes };
+        for column in 0..lanes.columns {
+            let mark = self.next;
+            let offset = result.offset + u64::from(u32::from(column) * written.bytes());
+            let to = Address { offset, ..result };
+            match operands.get(2).map(|&added| column_of(added, column)) {
+                Some(LanesOperand::At(added)) => {
+                    let (to, from) = (self.pointer_register(to), self.pointer_register(added));
+                    self.copy_bytes(to, from, u64::from(lanes.bytes()));
+                }
+                Some(LanesOperand::Each(added)) => {
+                    for lane in 0..u32::from(lanes.count) {
+                        let offset = to.offset + u64::from(lane * lanes.lane.bytes());
+                        self.store(Shape::Scalar(lanes.lane), added, Address { offset, ..to });
+                    }
+                }
+                None => {}
+            }
+            let to = self.pointer_register(to);
+            self.lanes_emit(intrinsic, lanes.count, to, [column_of(left, column), column_of(right, column)]);
+            self.next = mark;
+        }
+        self.lanes_pad(result, written);
+    }
+
+    /// A vector or matrix from its lanes, scalars and vectors laid out one after another.
+    fn lanes(&mut self, parts: [u32; 2], shape: Shape, destination: Destination) {
+        let lanes = self.lanes_of(shape);
+        let address = self.storage_for(shape, destination);
+        let (count, lane_bytes) = (u32::from(lanes.count), lanes.lane.bytes());
+        let place_of = |lane: u32| Address {
+            offset: address.offset + u64::from(lane / count * lanes.bytes() + lane % count * lane_bytes),
+            ..address
+        };
+        self.building += 1;
+        let mut lane = 0;
+        for &part in self.body.list(parts) {
+            let mark = self.next;
+            if let Shape::Vector(held) = self.converted(part) {
+                let from = self.lanes_operand(part, false);
+                let mut done = 0;
+                while done < u32::from(held.count) {
+                    // What is left of the part, or of the column it is laid into.
+                    let run = (u32::from(held.count) - done).min(count - lane % count);
+                    let from = Address { offset: from.offset + u64::from(done * lane_bytes), ..from };
+                    let (to, from) = (self.pointer_register(place_of(lane)), self.pointer_register(from));
+                    self.copy_bytes(to, from, u64::from(run * lane_bytes));
+                    (done, lane) = (done + run, lane + run);
+                }
+            } else {
+                self.write_part(part, place_of(lane));
+                lane += 1;
+            }
+            self.next = mark;
+        }
+        self.lanes_pad(address, lanes);
+        self.building -= 1;
+    }
+
+    /// The matrix product, a vector on the left a row and on the right a column, R-045: each sum adds its products from
+    /// the first to the last, each step rounded.
+    fn product(&mut self, left: u32, right: u32, shape: Shape, destination: Destination) {
+        let [left_lanes, right_lanes] = [left, right].map(|operand| self.lanes_of(self.converted(operand)));
+        let guarded = self.may_write(right);
+        let (left, right) = (self.lanes_operand(left, guarded), self.lanes_operand(right, false));
+        let result = self.storage_for(shape, destination);
+        let (scalar, count) = (left_lanes.lane, u32::from(left_lanes.count));
+        let operation = |operation| Intrinsic { operation, operand: scalar, target: scalar };
+        let (multiply, add) = (operation(Operation::FloatMultiply), operation(Operation::FloatAdd));
+        let lane_of = |address: Address, column: u32, lane: u32| Address {
+            offset: address.offset + u64::from(column * left_lanes.bytes() + lane * scalar.bytes()),
+            ..address
+        };
+        let element = Shape::Scalar(scalar);
+        if left_lanes.is_matrix() {
+            // A column of the result is the left columns, each times its own element of the right column, summed.
+            let term = self.storage_for(Shape::Vector(left_lanes.column()), Destination::Nothing);
+            for column in 0..u32::from(right_lanes.columns) {
+                for index in 0..count {
+                    let mark = self.next;
+                    let factor = self.temporary_register();
+                    let from = Location::Memory(lane_of(right, column, index));
+                    self.load(element, from, Destination::Register(factor));
+                    let sum = lane_of(result, column, 0);
+                    let to = self.pointer_register(if index == 0 { sum } else { term });
+                    let from = LanesOperand::At(lane_of(left, index, 0));
+                    self.lanes_emit(multiply, left_lanes.count, to, [from, LanesOperand::Each(factor)]);
+                    if index > 0 {
+                        let to = self.pointer_register(sum);
+                        self.lanes_emit(add, left_lanes.count, to, [LanesOperand::At(sum), LanesOperand::At(term)]);
+                    }
+                    self.next = mark;
+                }
+            }
+        } else {
+            for column in 0..count {
+                let mark = self.next;
+                let (sum, first, second) =
+                    (self.temporary_register(), self.temporary_register(), self.temporary_register());
+                for index in 0..count {
+                    self.load(element, Location::Memory(lane_of(left, 0, index)), Destination::Register(first));
+                    self.load(element, Location::Memory(lane_of(right, column, index)), Destination::Register(second));
+                    let to = if index == 0 { sum } else { first };
+                    self.emit(Opcode::Multiply, scalar, to, first, second);
+                    if index > 0 {
+                        self.emit(Opcode::Add, scalar, sum, sum, first);
+                    }
+                }
+                self.store(element, sum, lane_of(result, 0, column));
+                self.next = mark;
+            }
+        }
+        self.lanes_pad(result, self.lanes_of(shape));
+    }
+
     // -------------------------------------------------------------------------------------------------------- calls
 
     fn call(&mut self, expression: u32, callee: u32, arguments: [u32; 2], destination: Destination) -> u32 {
@@ -1273,7 +1867,7 @@ impl Compiler<'_> {
     /// The callee's window with its arguments evaluated and, for an aggregate, where its result goes.
     fn window(&mut self, expression: u32, arguments: &[u32], destination: Destination) -> u32 {
         let shape = self.input.shapes[expression as usize];
-        if let Shape::Aggregate(_) = shape {
+        if in_memory(shape) {
             let address = self.storage_for(shape, destination);
             let window = self.arguments(arguments);
             self.pointer(address, window);
@@ -1289,7 +1883,7 @@ impl Compiler<'_> {
         for (register, &argument) in (window + 1..).zip(arguments) {
             let mark = self.next;
             let shape = self.converted(argument);
-            if let Shape::Aggregate(_) = shape {
+            if in_memory(shape) {
                 self.allocate(register, self.size(shape));
                 self.evaluate(argument, Destination::Memory(Address { pointer: register, offset: 0 }));
             } else {
@@ -1304,8 +1898,8 @@ impl Compiler<'_> {
     // ------------------------------------------------------------------------------------------------------ control
 
     fn open_push(&mut self, target: u32, destination: Destination, remaining: Option<u32>) {
-        let (owned, start) = (self.owned, self.position());
-        self.open[target as usize] = Some(Open { destination, owned, start, remaining, exits: Vec::new() });
+        let (owned, deferred, start) = (self.owned, self.deferred.len(), self.position());
+        self.open[target as usize] = Some(Open { destination, owned, deferred, start, remaining, exits: Vec::new() });
     }
 
     fn open_pop(&mut self, target: u32) {
@@ -1434,6 +2028,11 @@ impl Compiler<'_> {
                 self.load(tag_shape, at, Destination::Register(tag));
                 Some(tag)
             }
+            (Location::Register(register), Shape::Pointer) => {
+                let variant = self.temporary_register();
+                self.emit_plain(Opcode::Present, variant, register, 0);
+                Some(variant)
+            }
             (Location::Register(register), _) => Some(register),
             _ => None,
         };
@@ -1449,9 +2048,9 @@ impl Compiler<'_> {
                 self.evaluate(expression, Destination::Nothing);
                 Location::Nothing
             }
-            (Expression::Read(place), Shape::Aggregate(_)) if same && !guarded => self.place(place, false),
+            (Expression::Read(place), _) if in_memory(shape) && same && !guarded => self.place(place, false),
             (_, Shape::Scalar(_) | Shape::Pointer) => Location::Register(self.operand(expression, guarded)),
-            (_, Shape::Aggregate(_) | Shape::Vector(_)) => {
+            _ => {
                 let address = self.storage_for(shape, Destination::Nothing);
                 self.evaluate(expression, Destination::Memory(address));
                 Location::Memory(address)
@@ -1493,12 +2092,14 @@ impl Compiler<'_> {
 struct Scrutinee {
     location: Location,
     shape: Shape,
-    /// The register that tells the patterns apart, a union's tag or the value itself; `None` for a value without bytes.
+    /// The register that tells the patterns apart, a union's tag, whether an optional pointer is present, or the value
+    /// itself; `None` for a value without bytes.
     selector: Option<u32>,
 }
 
 /// How many expressions deep a body is compiled, each some frames of a stack that is 8 MB on a one-thread run. Source
-/// nests far less, `NESTING_MAX`; only a chain folded into calls, or to the right, is as deep as it is long.
+/// nests far less, `NESTING_MAX`; only a chain folded into calls, over vectors or to the right, is as deep as it is
+/// long.
 const DEPTH_MAX: u32 = 1024;
 
 /// How many of the last constants a new one is looked for among, so the pool of a long body is built in linear time.

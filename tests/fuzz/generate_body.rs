@@ -33,7 +33,7 @@ fn programs_repeat_from_their_seed_and_end_in_every_way() {
             (ending, lines)
         };
         let (ending, lines) = run();
-        assert_eq!((ending, &lines), (run().0, &run().1), "seed {seed}");
+        assert_eq!((&ending, &lines), (&run().0, &run().1), "seed {seed}");
         match ending.0 {
             Ending::Returned(_) => returned += 1,
             Ending::Trapped(kind) => {
@@ -55,8 +55,16 @@ fn programs_repeat_from_their_seed_and_end_in_every_way() {
         Opcode::Step,
         Opcode::CallValue,
         Opcode::TailCall,
+        Opcode::Present,
+        Opcode::Lanes,
+        Opcode::LaneIndex,
+        Opcode::Negate,
+        Opcode::MultiplyAdd,
+        Opcode::ConvertRound,
+        Opcode::ConvertTruncate,
+        Opcode::ConvertSaturate,
     ] {
         assert!(!opcodes.contains(&format!("{left:?}")), "{left:?} is generated now");
     }
-    assert_eq!(opcodes.len(), 30, "{opcodes:?}");
+    assert_eq!(opcodes.len(), 32, "{opcodes:?}");
 }

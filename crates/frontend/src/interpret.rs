@@ -16,51 +16,21 @@ use harness::intern::NameId;
 use harness::log::Level;
 
 use crate::check::{Db, Members, Type, TypeKey, members_of};
-use crate::database::{Database, Declaration, SourceFile, declaration_index, declaration_name, name_text};
+use crate::database::{Database, Instance, SourceFile, declaration_name, instance_index, name_text};
 use crate::diagnostic::{Code as DiagnosticCode, Diagnostic, FileId, Span};
-use crate::lang::Scalar;
+use crate::lang::{Scalar, TrapKind};
 use crate::layout::{LayoutKind, type_layout};
 
 mod bytecode;
 mod memory;
+mod scalar;
 
-pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build, intrinsic_awaited, phase_awaited};
+pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build};
 use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
 pub use memory::{Class, Object, Pointer, Value};
+use scalar::{integer_operate, lane_index, operate};
 
 // ------------------------------------------------------------------------------------------------- what a run gives
-
-/// The kinds of R-121's list compile time code traps with.
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum TrapKind {
-    Overflow,
-    Division,
-    /// A `switch` no arm of which matches, or a value outside its type's valid ones, R-329.
-    Tag,
-    Uninitialized,
-    /// An access outside the storage its pointer names or after that storage ended, R-325.
-    Memory,
-    Limit,
-    Unreachable,
-}
-
-impl TrapKind {
-    pub const ALL: &[TrapKind] =
-        &[Self::Overflow, Self::Division, Self::Tag, Self::Uninitialized, Self::Memory, Self::Limit, Self::Unreachable];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Overflow => "overflow",
-            Self::Division => "division",
-            Self::Tag => "tag",
-            Self::Uninitialized => "uninitialized",
-            Self::Memory => "memory",
-            Self::Limit => "limit",
-            Self::Unreachable => "unreachable",
-        }
-    }
-}
 
 /// A budget of one evaluation, R-080.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -87,7 +57,7 @@ pub enum Cause {
     Trap(TrapKind),
     Exceeded(Budget),
     /// It called this function, which cannot run while compiling, R-077.
-    Unreachable(Declaration),
+    Unreachable(Instance),
     /// Its value points into storage that ended, R-290.
     Dangling,
     /// It called a function in error. The report is the function's own diagnostics, R-380, or the form of a later phase
@@ -102,7 +72,7 @@ pub enum Cause {
 /// A call or an operation being run: the byte of the declaration's copy it is at, and how many frames were there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CallSite {
-    pub declaration: Declaration,
+    pub instance: Instance,
     pub site: u32,
     pub count: u64,
 }
@@ -115,6 +85,8 @@ const _: () = assert!(size_of::<CallSite>() == 16);
 pub struct Failure {
     pub cause: Cause,
     pub calls: Vec<CallSite>,
+    /// The first lane that trapped, of an operation over lanes, R-032.
+    pub lane: Option<u32>,
 }
 
 /// What an evaluation gave and what it charged.
@@ -142,12 +114,12 @@ pub enum Code {
 
 /// Where an evaluation finds the functions it calls, asked once each.
 pub trait Functions {
-    fn code(&self, declaration: Declaration) -> Code;
+    fn code(&self, instance: Instance) -> Code;
 }
 
 /// A function of the evaluation.
 struct Loaded {
-    declaration: Declaration,
+    instance: Instance,
     code: Code,
     /// The first of `Interpreter::links` that is its callees'.
     links: u32,
@@ -200,7 +172,7 @@ struct Interpreter<'run> {
     functions: &'run dyn Functions,
     limits: Limits,
     loaded: Vec<Loaded>,
-    /// Each loaded function, by its declaration's index.
+    /// Each loaded function, by its instance's index.
     indices: BTreeMap<u32, u32>,
     /// Each callee's place in `loaded`, `LINK_NONE` until its first call.
     links: Vec<u32>,
@@ -213,6 +185,7 @@ struct Interpreter<'run> {
     frames_peak: u64,
     remembered: u64,
     memo_hits: u64,
+    failed_lane: Option<u32>,
 }
 
 const _: () = assert!(size_of::<Option<Register>>() == 32);
@@ -228,12 +201,12 @@ enum Transfer {
 pub fn evaluate(
     db: Db<'_>,
     functions: &dyn Functions,
-    declaration: Declaration,
+    instance: Instance,
     arguments: &Value,
     limits: Limits,
 ) -> Evaluation {
     let _span = harness::probe!("interpret");
-    harness::log!(Level::Debug, "interpret", text = declaration_name(db, declaration));
+    harness::log!(Level::Debug, "interpret", text = declaration_name(db, instance.declaration(db)));
     let mut interpreter = Interpreter {
         db,
         functions,
@@ -248,10 +221,12 @@ pub fn evaluate(
         frames_peak: 0,
         remembered: 0,
         memo_hits: 0,
+        failed_lane: None,
     };
-    let result = interpreter.evaluation(declaration, arguments);
+    let result = interpreter.evaluation(instance, arguments);
     let bytes = interpreter.arena.live_max + interpreter.arena.interned;
-    let outcome = result.map_err(|cause| Failure { cause, calls: interpreter.call_sites() });
+    let outcome =
+        result.map_err(|cause| Failure { cause, calls: interpreter.call_sites(), lane: interpreter.failed_lane });
     harness::counter!("interpret.steps", interpreter.steps);
     harness::counter!("interpret.bytes_peak", bytes);
     harness::counter!("interpret.frames_peak", interpreter.frames_peak);
@@ -294,8 +269,8 @@ pub fn arguments_join(bytecode: &Bytecode, arguments: &[Vec<Option<u8>>]) -> Opt
 }
 
 impl Interpreter<'_> {
-    fn evaluation(&mut self, declaration: Declaration, arguments: &Value) -> Result<Value, Cause> {
-        let function = self.load(declaration);
+    fn evaluation(&mut self, instance: Instance, arguments: &Value) -> Result<Value, Cause> {
+        let function = self.load(instance);
         let bytecode = self.bytecode(function)?;
         let (offsets, size) = arguments_place(&bytecode.parameters);
         assert_eq!(arguments.bytes().len() as u64, size, "the arguments are laid out as the parameters");
@@ -329,8 +304,8 @@ impl Interpreter<'_> {
     /// Writes a value into the arena, loading the functions it names.
     fn value_write(&mut self, value: &Value) -> Result<Register, Cause> {
         let mut addresses = Vec::new();
-        for declaration in value.objects().iter().filter_map(|object| object.function) {
-            let function = self.load(declaration);
+        for instance in value.objects().iter().filter_map(|object| object.function) {
+            let function = self.load(instance);
             addresses.push(self.address_of(function)?);
         }
         let mut addresses = addresses.into_iter();
@@ -338,25 +313,25 @@ impl Interpreter<'_> {
     }
 
     fn value_read(&self, parts: &[(Class, Register)], bytes_max: u64) -> Result<Option<Value>, Cause> {
-        self.arena.value_read(parts, bytes_max, |function| self.loaded[function as usize].declaration)
+        self.arena.value_read(parts, bytes_max, |function| self.loaded[function as usize].instance)
     }
 
     // --------------------------------------------------------------------------------------------------- functions
 
     /// The function's place in `loaded`.
-    fn load(&mut self, declaration: Declaration) -> u32 {
-        let index = declaration_index(declaration);
+    fn load(&mut self, instance: Instance) -> u32 {
+        let index = instance_index(instance);
         if let Some(&function) = self.indices.get(&index) {
             return function;
         }
-        let code = self.functions.code(declaration);
+        let code = self.functions.code(instance);
         let (links, texts) = (self.links.len() as u32, self.texts.len() as u32);
         if let Code::Bytecode(bytecode) = &code {
             self.links.resize(self.links.len() + bytecode.callees.len(), LINK_NONE);
             self.texts.resize(self.texts.len() + bytecode.texts.len(), None);
         }
         let function = self.loaded.len() as u32;
-        self.loaded.push(Loaded { declaration, code, links, texts, address: None, memo: Memo::default() });
+        self.loaded.push(Loaded { instance, code, links, texts, address: None, memo: Memo::default() });
         self.indices.insert(index, function);
         function
     }
@@ -366,7 +341,7 @@ impl Interpreter<'_> {
         let loaded = &self.loaded[function as usize];
         match &loaded.code {
             Code::Bytecode(bytecode) => Ok(Arc::clone(bytecode)),
-            Code::Foreign => Err(Cause::Unreachable(loaded.declaration)),
+            Code::Foreign => Err(Cause::Unreachable(loaded.instance)),
             Code::Broken => Err(Cause::Broken),
             Code::Awaits(phase) => Err(Cause::Awaits(phase)),
         }
@@ -497,7 +472,7 @@ impl Interpreter<'_> {
             bytecode.parameters.iter().copied().zip(registers.iter().copied()).collect();
         let value = self.value_read(&parts, MEMO_BYTES_MAX).ok()??;
         // The key never leaves this evaluation, so a function's place in the program names it.
-        Some(value.encode(|function| declaration_index(function).to_string()))
+        Some(value.encode(|function| instance_index(function).to_string()))
     }
 
     /// Answers a call from the memo, charging what its first run did; one that would pass a budget runs instead, so
@@ -573,6 +548,8 @@ impl Interpreter<'_> {
     }
 
     /// Runs a frame's instructions from `cursor` until it calls, returns or fails, `cursor` one past the last.
+    /// A call of its own, so that no register of its loop holds what its caller keeps.
+    #[inline(never)]
     fn frame_run(&mut self, frame: &Frame, bytecode: &Bytecode, cursor: &mut usize) -> Result<Transfer, Cause> {
         let first = frame.window as usize;
         let constant = |index: u32| bytecode.constants[index as usize];
@@ -600,12 +577,46 @@ impl Interpreter<'_> {
                 | Opcode::Less
                 | Opcode::LessOrEqual
                 | Opcode::Greater
-                | Opcode::GreaterOrEqual => {
+                | Opcode::GreaterOrEqual
+                    if !scalar.is_float() =>
+                {
                     let right = if immediate { constant(c) } else { register!(c).0 };
-                    register!(a) = Register(operate(opcode, scalar, register!(b).0, right).map_err(Cause::Trap)?);
+                    let bits = integer_operate(opcode, scalar, register!(b).0, right).map_err(Cause::Trap)?;
+                    register!(a) = Register(bits);
                 }
-                Opcode::Convert | Opcode::ConvertWrap => {
-                    register!(a) = Register(convert(opcode, scalar, target, register!(b).0).map_err(Cause::Trap)?);
+                Opcode::Add
+                | Opcode::Subtract
+                | Opcode::Multiply
+                | Opcode::Divide
+                | Opcode::Remainder
+                | Opcode::BitAnd
+                | Opcode::BitOr
+                | Opcode::BitXor
+                | Opcode::Equal
+                | Opcode::NotEqual
+                | Opcode::Less
+                | Opcode::LessOrEqual
+                | Opcode::Greater
+                | Opcode::GreaterOrEqual
+                | Opcode::MultiplyAdd
+                | Opcode::Negate
+                | Opcode::Convert
+                | Opcode::ConvertWrap
+                | Opcode::ConvertRound
+                | Opcode::ConvertTruncate
+                | Opcode::ConvertSaturate => {
+                    let right = if immediate { constant(c) } else { register!(c).0 };
+                    let operands = [register!(a).0, register!(b).0, right];
+                    register!(a) = Register(operate(opcode, scalar, target, operands).map_err(Cause::Trap)?);
+                }
+                Opcode::Lanes => {
+                    let operation = bytecode.instructions[*cursor];
+                    *cursor += 1;
+                    self.lanes_run(first, operation, a, [b == 1, c == 1])?;
+                }
+                Opcode::LaneIndex => {
+                    let index = lane_index(scalar, register!(b).0, constant(c)).map_err(Cause::Trap)?;
+                    register!(a) = Register(index);
                 }
                 Opcode::Text => register!(a) = self.text(frame.function, bytecode, c)?,
                 Opcode::Function => {
@@ -613,22 +624,31 @@ impl Interpreter<'_> {
                     register!(a) = self.address_of(function)?;
                 }
                 Opcode::Allocate => register!(a) = self.arena.allocate_owned(size_of_constant(constant(c)))?,
-                Opcode::Release => self.arena.release(frame.owned + a, self.arena.owned_count()),
+                Opcode::Release => {
+                    let before = if b == bytecode::RESULT { 0 } else { register!(b).0 as u32 };
+                    self.arena.release(frame.owned + before + a, self.arena.owned_count());
+                }
                 Opcode::Load => {
-                    let bits = self.arena.load(register!(b), u64::from(c), u64::from(scalar.bits() / 8))?;
-                    if scalar == Scalar::B8 && bits > 1 {
-                        return Err(Cause::Trap(TrapKind::Tag));
-                    }
-                    register!(a) = Register(bits);
+                    register!(a) = Register(self.scalar_load(scalar, register!(b), u64::from(c))?);
                 }
                 Opcode::LoadPointer => register!(a) = self.arena.load_pointer(register!(b), u64::from(c))?,
+                Opcode::Present => register!(a) = Register(u128::from(!register!(b).is_null())),
                 Opcode::Store => {
                     let (pointer, value) = (register!(a), register!(b));
-                    self.arena.store(pointer, u64::from(c), u64::from(scalar.bits() / 8), value.0)?;
+                    self.arena.store(pointer, u64::from(c), u64::from(scalar.bytes()), value.0)?;
                 }
                 Opcode::StorePointer => {
                     let (pointer, value) = (register!(a), register!(b));
                     self.arena.store_pointer(pointer, u64::from(c), value)?;
+                }
+                Opcode::LoadBit => {
+                    let (word, position) = bit_place(register!(b), register!(c));
+                    register!(a) = Register(self.arena.load(word, 0, WORD_BYTES)? >> position & 1);
+                }
+                Opcode::StoreBit => {
+                    let (word, position) = bit_place(register!(a), register!(b));
+                    let cleared = self.arena.load(word, 0, WORD_BYTES)? & !(1 << position);
+                    self.arena.store(word, 0, WORD_BYTES, cleared | register!(c).0 << position)?;
                 }
                 Opcode::Copy => {
                     let (to, from) = (register!(a), register!(b));
@@ -641,6 +661,12 @@ impl Interpreter<'_> {
                 }
                 Opcode::Step => register!(a) = register!(b).step(register!(c).0 as u64),
                 Opcode::Jump => *cursor = a as usize,
+                Opcode::Defer => {
+                    register!(b) = Register(*cursor as u128);
+                    register!(b + 1) = Register(u128::from(self.arena.owned_count() - frame.owned));
+                    *cursor = a as usize;
+                }
+                Opcode::Resume => *cursor = register!(a).0 as usize,
                 Opcode::JumpIfEqual => {
                     if register!(b).0 == constant(c) {
                         *cursor = a as usize;
@@ -671,6 +697,53 @@ impl Interpreter<'_> {
         }
     }
 
+    /// Reads a scalar, a `tag` trap on a boolean that is neither value, R-329.
+    fn scalar_load(&self, scalar: Scalar, pointer: Register, offset: u64) -> Result<u128, Cause> {
+        let bits = self.arena.load(pointer, offset, u64::from(scalar.bytes()))?;
+        if matches!(scalar, Scalar::B1 | Scalar::B8) && bits > 1 {
+            return Err(Cause::Trap(TrapKind::Tag));
+        }
+        Ok(bits)
+    }
+
+    /// Runs `operation` over each lane from the first, `Opcode::Lanes`, in the window that begins at `first`.
+    fn lanes_run(
+        &mut self,
+        first: usize,
+        operation: Instruction,
+        count: u32,
+        in_lanes: [bool; 2],
+    ) -> Result<(), Cause> {
+        let Instruction { opcode, scalar, target, a, b, c, .. } = operation;
+        let [to, left, right] = [a, b, c].map(|index| self.arena.registers[first + index as usize]);
+        let mut answer = opcode == Opcode::Equal;
+        for lane in 0..count {
+            let offset = u64::from(lane * scalar.bytes());
+            let read = |operand: Register, in_lanes: bool| match in_lanes {
+                true => self.scalar_load(scalar, operand, offset),
+                false => Ok(operand.0),
+            };
+            let operands = [
+                if opcode == Opcode::MultiplyAdd { read(to, true)? } else { 0 },
+                read(left, in_lanes[0])?,
+                read(right, in_lanes[1])?,
+            ];
+            let bits = operate(opcode, scalar, target, operands).map_err(|kind| {
+                self.failed_lane = Some(lane);
+                Cause::Trap(kind)
+            })?;
+            match opcode {
+                Opcode::Equal => answer &= bits == 1,
+                Opcode::NotEqual => answer |= bits == 1,
+                _ => self.arena.store(to, u64::from(lane * target.bytes()), u64::from(target.bytes()), bits)?,
+            }
+        }
+        if matches!(opcode, Opcode::Equal | Opcode::NotEqual) {
+            self.arena.registers[first + a as usize] = Register(u128::from(answer));
+        }
+        Ok(())
+    }
+
     /// The call stack, for a failure: each frame at the instruction it ran last.
     fn call_sites(&self) -> Vec<CallSite> {
         let mut calls: Vec<CallSite> = Vec::new();
@@ -686,7 +759,7 @@ impl Interpreter<'_> {
                 Some(&index) => calls[index].count += 1,
                 None => {
                     known.insert((frame.function, site), calls.len());
-                    calls.push(CallSite { declaration: loaded.declaration, site, count: 1 });
+                    calls.push(CallSite { instance: loaded.instance, site, count: 1 });
                 }
             }
         }
@@ -699,92 +772,18 @@ fn frame_cost(bytecode: &Bytecode) -> u64 {
     FRAME_COST + u64::from(bytecode.registers) * REGISTER_COST
 }
 
+/// The bytes of a word of packed storage, R-277.
+const WORD_BYTES: u64 = 8;
+
+/// The word of packed storage that holds the bit at an index, and the bit's position in it.
+fn bit_place(storage: Register, index: Register) -> (Register, u32) {
+    let index = index.0 as u64;
+    (storage.step(index / 64 * WORD_BYTES), (index % 64) as u32)
+}
+
 /// A size or an offset of the constants, each written there as a `u64`.
 fn size_of_constant(bits: u128) -> u64 {
     bits as u64
-}
-
-// ------------------------------------------------------------------------------------------------------- arithmetic
-
-/// The bits of a scalar's width.
-fn mask(scalar: Scalar) -> u128 {
-    u128::MAX >> (128 - scalar.bits())
-}
-
-/// The value of a signed scalar's bits.
-fn signed(scalar: Scalar, bits: u128) -> i128 {
-    let unused = 128 - scalar.bits();
-    (bits << unused) as i128 >> unused
-}
-
-/// A two operand intrinsic over a scalar's bits, exact or the trap COMPILER_SPEC's opcode table gives it.
-fn operate(opcode: Opcode, scalar: Scalar, left: u128, right: u128) -> Result<u128, TrapKind> {
-    if matches!(opcode, Opcode::Divide | Opcode::Remainder) && right == 0 {
-        return Err(TrapKind::Division);
-    }
-    let compared = |equal: bool, less: bool| match opcode {
-        Opcode::Equal => Some(equal),
-        Opcode::NotEqual => Some(!equal),
-        Opcode::Less => Some(less),
-        Opcode::LessOrEqual => Some(less || equal),
-        Opcode::Greater => Some(!less && !equal),
-        Opcode::GreaterOrEqual => Some(!less),
-        _ => None,
-    };
-    if !scalar.is_signed() {
-        if let Some(answer) = compared(left == right, left < right) {
-            return Ok(u128::from(answer));
-        }
-        let exact = match opcode {
-            Opcode::Add => left.checked_add(right),
-            Opcode::Subtract => left.checked_sub(right),
-            Opcode::Multiply => left.checked_mul(right),
-            Opcode::Divide => left.checked_div(right),
-            Opcode::Remainder => left.checked_rem(right),
-            Opcode::BitAnd => Some(left & right),
-            Opcode::BitOr => Some(left | right),
-            Opcode::BitXor => Some(left ^ right),
-            _ => panic!("{opcode:?} takes no two scalars"),
-        };
-        return exact.filter(|&bits| bits <= mask(scalar)).ok_or(TrapKind::Overflow);
-    }
-    let (left, right) = (signed(scalar, left), signed(scalar, right));
-    if let Some(answer) = compared(left == right, left < right) {
-        return Ok(u128::from(answer));
-    }
-    let exact = match opcode {
-        Opcode::Add => left.checked_add(right),
-        Opcode::Subtract => left.checked_sub(right),
-        Opcode::Multiply => left.checked_mul(right),
-        Opcode::Divide => left.checked_div(right),
-        // The minimum over -1 traps in both, though its remainder is zero.
-        Opcode::Remainder if right == -1 && left == i128::MIN >> (128 - scalar.bits()) => None,
-        Opcode::Remainder => left.checked_rem(right),
-        Opcode::BitAnd => Some(left & right),
-        Opcode::BitOr => Some(left | right),
-        Opcode::BitXor => Some(left ^ right),
-        _ => panic!("{opcode:?} takes no two scalars"),
-    };
-    let bits = exact.ok_or(TrapKind::Overflow)? as u128 & mask(scalar);
-    if Some(signed(scalar, bits)) == exact { Ok(bits) } else { Err(TrapKind::Overflow) }
-}
-
-/// An integer as another type: its low bits for `ConvertWrap`, else exact or an `overflow` trap, R-044. A call of its
-/// own, since inlined it takes registers from every other instruction of the loop.
-#[inline(never)]
-fn convert(opcode: Opcode, from: Scalar, to: Scalar, bits: u128) -> Result<u128, TrapKind> {
-    if opcode == Opcode::ConvertWrap {
-        return Ok(bits & mask(to));
-    }
-    let negative = from.is_signed() && signed(from, bits) < 0;
-    let wide = if negative { signed(from, bits) as u128 } else { bits };
-    let kept = wide & mask(to);
-    let exact = if negative {
-        to.is_signed() && signed(to, kept) as u128 == wide
-    } else {
-        kept == wide && (!to.is_signed() || signed(to, kept) >= 0)
-    };
-    if exact { Ok(kept) } else { Err(TrapKind::Overflow) }
 }
 
 // ------------------------------------------------------------------------------------------------------------ types
@@ -801,7 +800,10 @@ fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> 
         }
         match *key {
             TypeKey::Pointer { pointee, .. } => stack.push(pointee),
-            TypeKey::Named(_) | TypeKey::Tuple(_) | TypeKey::Union(_) if walked.insert(written.index()) => {
+            TypeKey::Storage { element, .. } => stack.push(element),
+            TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_)
+                if walked.insert(written.index()) =>
+            {
                 match members_of(db, written) {
                     Members::Fields(fields) => stack.extend(fields.iter().map(|field| field.field_type)),
                     Members::Variants(variants) => {
@@ -816,10 +818,12 @@ fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> 
     false
 }
 
-/// A step of the interning walk: into a field or a variant's payload, or through a pointer.
+/// A step of the interning walk: into a field, a variant's payload or an element, or through a pointer.
 #[derive(Clone, Copy)]
 enum PathStep {
     Name(NameId),
+    /// By its index, which the byte budget of an evaluation keeps far below 2 to the 32.
+    Element(u32),
     Pointee,
 }
 
@@ -832,16 +836,18 @@ fn path_text(db: Db<'_>, steps: &[(u32, PathStep)], mut last: u32) -> String {
     let mut names = Vec::new();
     while let Some(&(from, step)) = steps.get(last as usize) {
         names.push(match step {
-            PathStep::Name(name) => name_text(db, name),
-            PathStep::Pointee => "*",
+            PathStep::Name(name) => format!(".{}", name_text(db, name)),
+            PathStep::Element(index) => format!("[{index}]"),
+            PathStep::Pointee => ".*".to_owned(),
         });
         last = from;
     }
-    names.iter().rev().flat_map(|name| [".", name]).collect()
+    names.reverse();
+    names.concat()
 }
 
 /// The interning walk of R-290 over a constant's final value: the path of the first `*mut` it reaches, `.node.next` a
-/// field and `.*` what a pointer points to, or `None` when run time code may read it.
+/// field, `[3]` an element and `.*` what a pointer points to, or `None` when run time code may read it.
 pub fn writable_path(db: Db<'_>, written: Type, value: &Value) -> Option<String> {
     // Each place is walked once as each type, however many pointers or fields without bytes lead to it.
     let mut seen: BTreeMap<(u32, u64), Vec<Type>> = BTreeMap::new();
@@ -871,7 +877,20 @@ pub fn writable_path(db: Db<'_>, written: Type, value: &Value) -> Option<String>
                     stack.push((*pointee, pointer.object, pointer.target, path));
                 }
             }
-            TypeKey::Named(_) | TypeKey::Tuple(_) | TypeKey::Union(_) => {
+            TypeKey::Storage { element, .. } => {
+                // Bits and whatever holds no pointer have nothing to walk into.
+                if !type_reaches(db, *element, |key| matches!(key, TypeKey::Pointer { .. })) {
+                    continue;
+                }
+                let stride = type_layout(db, *element).size;
+                let count = type_layout(db, written).size / stride;
+                // The first element is walked first.
+                for index in (0..count).rev() {
+                    let path = step(&mut steps, path, PathStep::Element(index as u32));
+                    stack.push((*element, object, offset.wrapping_add(index * stride), path));
+                }
+            }
+            TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_) => {
                 let layout = type_layout(db, written);
                 match (members_of(db, written), &layout.kind) {
                     (Members::Fields(fields), LayoutKind::Struct { offsets }) => {
@@ -883,7 +902,7 @@ pub fn writable_path(db: Db<'_>, written: Type, value: &Value) -> Option<String>
                     }
                     (Members::Variants(variants), LayoutKind::Union { tag, payload_offset }) => {
                         let start = offset as usize;
-                        let end = start.wrapping_add((tag.bits() / 8) as usize);
+                        let end = start.wrapping_add(tag.bytes() as usize);
                         let Some(bytes) = held.bytes.get(start..end).filter(|_| held.is_written(start, end)) else {
                             continue;
                         };
@@ -911,19 +930,19 @@ pub fn writable_path(db: Db<'_>, written: Type, value: &Value) -> Option<String>
 /// its own diagnostics report, R-380, or of one that waits for a later phase, `Cause::Awaits`.
 pub fn failure_diagnostic(
     database: &Database,
-    evaluated: Declaration,
+    evaluated: Instance,
     failure: &Failure,
     code: DiagnosticCode,
 ) -> Option<(SourceFile, Diagnostic)> {
-    let name = |declaration| declaration_name(database, declaration);
+    let name = |instance: Instance| declaration_name(database, instance.declaration(database));
+    let file_of = |instance: Instance| instance.declaration(database).file(database);
     let calls = &failure.calls;
     let last = calls.len().checked_sub(1);
-    let innermost =
-        calls.iter().position(|call| !crate::check::file_is_std(database, call.declaration.file(database))).or(last);
+    let innermost = calls.iter().position(|call| !crate::check::file_is_std(database, file_of(call.instance))).or(last);
     let mut names: Vec<&str> = Vec::new();
     for call in calls {
-        if !names.contains(&name(call.declaration)) {
-            names.push(name(call.declaration));
+        if !names.contains(&name(call.instance)) {
+            names.push(name(call.instance));
         }
     }
     let stack = match names.is_empty() {
@@ -933,7 +952,9 @@ pub fn failure_diagnostic(
     let (primary, message, label) = match failure.cause {
         Cause::Trap(kind) => {
             let kind = kind.name();
-            (innermost, format!("compile time code traps with `{kind}` in {stack}"), format!("traps with `{kind}`"))
+            let lane = failure.lane.map_or(String::new(), |lane| format!(" at lane {lane}"));
+            let message = format!("compile time code traps with `{kind}`{lane} in {stack}");
+            (innermost, message, format!("traps with `{kind}`{lane}"))
         }
         Cause::Exceeded(budget) => {
             let limit = match budget {
@@ -955,8 +976,8 @@ pub fn failure_diagnostic(
         Cause::Broken | Cause::Awaits(_) => return None,
     };
     let site = |call: &CallSite| {
-        let start = database.declaration_start(call.declaration).unwrap_or(0);
-        let length = database.declaration_syntax(call.declaration).map_or(0, |syntax| {
+        let start = database.declaration_start(call.instance.declaration(database)).unwrap_or(0);
+        let length = database.declaration_syntax(call.instance.declaration(database)).map_or(0, |syntax| {
             let tokens = &syntax.tree.tokens;
             let index = tokens.starts.partition_point(|&start| start <= call.site).saturating_sub(1);
             tokens.starts.get(index + 1).map_or(0, |&end| {
@@ -967,19 +988,19 @@ pub fn failure_diagnostic(
         Span::new(FileId(0), start + call.site, start + call.site + length)
     };
     let Some(primary) = primary else {
-        let span = site(&CallSite { declaration: evaluated, site: 0, count: 1 });
-        return Some((evaluated.file(database), Diagnostic::error(code, message).with_primary(span, label)));
+        let span = site(&CallSite { instance: evaluated, site: 0, count: 1 });
+        return Some((file_of(evaluated), Diagnostic::error(code, message).with_primary(span, label)));
     };
-    let file = calls[primary].declaration.file(database);
+    let file = file_of(calls[primary].instance);
     let mut diagnostic = Diagnostic::error(code, message).with_primary(site(&calls[primary]), label);
     for (index, call) in calls.iter().enumerate().filter(|&(index, _)| index != primary) {
         let times = if call.count > 1 { format!(" {} times", call.count) } else { String::new() };
         let what = if index == 0 { "stops here" } else { "calls here" };
-        let text = format!("`{}` {what}{times}", name(call.declaration));
-        if call.declaration.file(database) == file {
+        let text = format!("`{}` {what}{times}", name(call.instance));
+        if file_of(call.instance) == file {
             diagnostic = diagnostic.with_secondary(site(call), text);
         } else {
-            let path = database.path(call.declaration.file(database)).display();
+            let path = database.path(file_of(call.instance)).display();
             let text = format!("{text}, in {path}");
             diagnostic = diagnostic.with_note(text);
         }

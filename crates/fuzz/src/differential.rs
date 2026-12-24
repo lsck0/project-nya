@@ -5,6 +5,8 @@
 
 use std::path::Path;
 #[cfg(feature = "backend")]
+use std::path::PathBuf;
+#[cfg(feature = "backend")]
 use std::sync::Arc;
 
 #[cfg(feature = "backend")]
@@ -16,7 +18,7 @@ use backend::lower::{function_hash, program_lower};
 #[cfg(feature = "backend")]
 use frontend::diagnostic::{Format, LineIndex, Severity, SourceView, diagnostic_render};
 #[cfg(feature = "backend")]
-use frontend::loader::{self, Layout};
+use frontend::loader::{self, Layout, Loaded};
 #[cfg(feature = "backend")]
 use harness::NotSupported;
 #[cfg(feature = "backend")]
@@ -72,23 +74,23 @@ fn object_write(platform: &Platform, path: &Path, object: &Object) -> Result<(),
     platform.files.write(path, &object.bytes).map_err(|error| format!("{} does not write: {error}", path.display()))
 }
 
-/// The objects of the program at `source_path`, one per LLVM module, or its errors in the short form of R-336.
+/// A program loaded and checked without an error.
 #[cfg(feature = "backend")]
-fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Object>, String> {
-    let executor = SimulatedExecutor::new(platform.seed);
-    let modules = modules_lower(platform, &executor, source_path)?;
-    let generated = modules_generate(&executor, modules, &CodegenOptions::host());
-    generated.into_iter().map(|result| result.map_err(|error| error.to_string())).collect()
+pub struct CheckedProgram {
+    pub loaded: Loaded,
+    /// Its root file.
+    pub root: PathBuf,
+    /// The form of a later phase that the check of a file met.
+    pub unsupported: Option<NotSupported>,
 }
 
-/// The lowered modules of the program at `source_path`, one per file, checked and lowered on `executor`, or its errors
-/// in the short form of R-336.
+/// Loads and checks the program at `source_path` on `executor`, or gives its errors in the short form of R-336.
 #[cfg(feature = "backend")]
-pub fn modules_lower(
+pub fn program_load(
     platform: &Platform,
     executor: &dyn Executor,
     source_path: &Path,
-) -> Result<Vec<Arc<Module>>, String> {
+) -> Result<CheckedProgram, String> {
     let current = platform.environment.current_directory();
     let current = current.map_err(|error| format!("the current directory cannot be read: {error}"))?;
     let (project, root) = loader::project_root(platform.files.as_ref(), source_path, &current);
@@ -110,9 +112,27 @@ pub fn modules_lower(
             }
         }
     }
-    if !errors.is_empty() {
-        return Err(errors);
-    }
+    if errors.is_empty() { Ok(CheckedProgram { loaded, root, unsupported }) } else { Err(errors) }
+}
+
+/// The objects of the program at `source_path`, one per LLVM module, or its errors in the short form of R-336.
+#[cfg(feature = "backend")]
+fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Object>, String> {
+    let executor = SimulatedExecutor::new(platform.seed);
+    let modules = modules_lower(platform, &executor, source_path)?;
+    let generated = modules_generate(&executor, modules, &CodegenOptions::host());
+    generated.into_iter().map(|result| result.map_err(|error| error.to_string())).collect()
+}
+
+/// The lowered modules of the program at `source_path`, one per file, checked and lowered on `executor`, or its errors
+/// in the short form of R-336.
+#[cfg(feature = "backend")]
+pub fn modules_lower(
+    platform: &Platform,
+    executor: &dyn Executor,
+    source_path: &Path,
+) -> Result<Vec<Arc<Module>>, String> {
+    let CheckedProgram { loaded, root, unsupported } = program_load(platform, executor, source_path)?;
     if let Some(phase) = unsupported.map(|form| form.0).or_else(|| loaded.database.phase_awaited()) {
         return Err(format!("{} is not supported yet: {phase}", root.display()));
     }

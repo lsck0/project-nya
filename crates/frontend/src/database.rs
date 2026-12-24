@@ -1233,32 +1233,28 @@ impl salsa::plumbing::FromId for InvocationId {
 #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = InvocationId, debug)]
 pub struct Invocation {
     #[returns(copy)]
-    pub declaration: Declaration,
+    pub instance: Instance,
     #[returns(ref)]
     pub arguments: interpret::Value,
 }
 
-/// What a declaration is to the interpreter: the bytecode of its body, position-free as the body is.
+/// What a function is to the interpreter: the bytecode of its body, position-free as the body is.
 #[salsa::tracked(returns(clone))]
-pub(crate) fn function_bytecode(db: &dyn salsa::Database, declaration: Declaration) -> interpret::Code {
+pub(crate) fn function_bytecode(db: &dyn salsa::Database, instance: Instance) -> interpret::Code {
     let _span = harness::probe!("function_bytecode");
     let _passing = PhasePassing;
-    let signature = declaration_signature(db, declaration);
+    let signature = declaration_signature(db, instance.declaration(db));
     match signature.function().map(|function| &function.implementation) {
         Some(check::Implementation::CImport { .. }) => interpret::Code::Foreign,
-        Some(check::Implementation::Intrinsic(intrinsic)) => match interpret::intrinsic_awaited(*intrinsic) {
-            Some(phase) => interpret::Code::Awaits(phase),
-            None => interpret::Code::Bytecode(Arc::new(Bytecode::of_intrinsic(*intrinsic))),
-        },
+        Some(check::Implementation::Intrinsic(intrinsic)) => {
+            interpret::Code::Bytecode(Arc::new(Bytecode::of_intrinsic(*intrinsic)))
+        }
         _ => {
-            let Some(input) = check::function_input_build(db, Instance::of(db, declaration)) else {
-                let waits_for = body_check(db, Instance::of(db, declaration)).waits_for;
+            let Some(input) = check::function_input_build(db, instance) else {
+                let waits_for = body_check(db, instance).waits_for;
                 return waits_for.map_or(interpret::Code::Broken, interpret::Code::Awaits);
             };
-            if let Some(phase) = interpret::phase_awaited(db, &input) {
-                return interpret::Code::Awaits(phase);
-            }
-            let bytecode = interpret::bytecode_build(db, declaration, &input);
+            let bytecode = interpret::bytecode_build(db, instance, &input);
             harness::counter!("interpret.instructions", bytecode.instructions.len() as u64);
             interpret::Code::Bytecode(Arc::new(bytecode))
         }
@@ -1271,16 +1267,16 @@ pub(crate) fn function_bytecode(db: &dyn salsa::Database, declaration: Declarati
 pub(crate) fn evaluation(db: &dyn salsa::Database, invocation: Invocation) -> Arc<Evaluation> {
     let _span = harness::probe!("evaluation");
     let _passing = PhasePassing;
-    let (declaration, arguments) = (invocation.declaration(db), invocation.arguments(db));
-    Arc::new(interpret::evaluate(db, &QueriedFunctions(db), declaration, arguments, Limits::BUILD))
+    let (instance, arguments) = (invocation.instance(db), invocation.arguments(db));
+    Arc::new(interpret::evaluate(db, &QueriedFunctions(db), instance, arguments, Limits::BUILD))
 }
 
 /// The program's functions, each through its query.
 struct QueriedFunctions<'database>(&'database dyn salsa::Database);
 
 impl Functions for QueriedFunctions<'_> {
-    fn code(&self, declaration: Declaration) -> interpret::Code {
-        function_bytecode(self.0, declaration)
+    fn code(&self, instance: Instance) -> interpret::Code {
+        function_bytecode(self.0, instance)
     }
 }
 
@@ -1796,23 +1792,18 @@ impl Database {
         self.asked(|database| check::declaration_item(database, declaration))
     }
 
-    pub fn function_bytecode(&self, declaration: Declaration) -> interpret::Code {
-        self.asked(|database| function_bytecode(database, declaration))
+    pub fn function_bytecode(&self, instance: Instance) -> interpret::Code {
+        self.asked(|database| function_bytecode(database, instance))
     }
 
     /// Calls a function while compiling, R-077, on arguments `interpret::arguments_join` laid out.
-    pub fn evaluation(&self, declaration: Declaration, arguments: interpret::Value) -> Arc<Evaluation> {
-        self.asked(|database| evaluation(database, Invocation::new(database, declaration, arguments)))
+    pub fn evaluation(&self, instance: Instance, arguments: interpret::Value) -> Arc<Evaluation> {
+        self.asked(|database| evaluation(database, Invocation::new(database, instance, arguments)))
     }
 
     /// `evaluation` under other budgets than the build's, outside salsa, for the executors of the differential tests.
-    pub fn evaluation_within(
-        &self,
-        declaration: Declaration,
-        arguments: &interpret::Value,
-        limits: Limits,
-    ) -> Evaluation {
-        interpret::evaluate(self, &QueriedFunctions(self), declaration, arguments, limits)
+    pub fn evaluation_within(&self, instance: Instance, arguments: &interpret::Value, limits: Limits) -> Evaluation {
+        interpret::evaluate(self, &QueriedFunctions(self), instance, arguments, limits)
     }
 
     pub fn type_layout(&self, written: Type) -> Arc<TypeLayout> {

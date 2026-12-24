@@ -285,8 +285,8 @@ waits for that.
   to the constant's bytes, R-268: `operand_storage` in `check/names.rs` learns them in the same change.
 - C signatures with structs by value, R-303, P3: the back end lowers them, both ways and variadic, and the frontend's
   half waits for `wip/p3-values` on `master`. `c_import_types_check` in `check/signatures.rs` still refuses them.
-  Missing: `FunctionInput` carrying a union's mark, a field's own alignment and an array's element, where
-  `LayoutKind::Storage` gives none today, for `FunctionBuilder::layout_add_c`; the errors of R-303 at the call, a record
+  Missing: `FunctionInput` carrying a union's mark and a field's own alignment, as `AggregateLayout::element` carries an
+  array's element, for `FunctionBuilder::layout_add_c`; the errors of R-303 at the call, a record
   aligned over 16 bytes by value and an `f16` where C has none, which code generation alone states; `variadic` on
   `Implementation::CImport`, with the arguments' promotion before `call_c_variadic`, whose verifier refuses an argument
   not promoted, and with it the error of R-057 in `check/signatures.rs`; and `@c_export` and `@c_layout` in the
@@ -643,6 +643,10 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   one write goes through `(_[_] = _)`. The way agreed: the receiver's address, reached to be written, and the index each
   go into a local, both calls read these locals, and a conversion stands after the read, since the two overloads may
   take different types. The rows this adds count in `rows_extra`, or `rows_complete_assert` stops a debug build.
+- `meta.zero(?*T)` and `.none` are one value, R-117, and encode differently, R-289, while `layout.rs` lays `?*T` out as
+  a tag and a pointer: `parts_zero` in `crates/frontend/src/interpret/bytecode.rs` writes both, `.none` the tag alone.
+  The one-pointer layout of R-254, on `wip/p3-optional-pointers`, ends it; a test there compares the two, also as a
+  field.
 
 `Result`, `!` and `?`, P5, R-035 and R-036:
 `Result` and `Branch` in `std/core`, `!` returning the error and `?` dropping it, unions written in place and widened by
@@ -667,9 +671,9 @@ their variants, and the wraps of R-120. What stays open:
 
 - 2026-12-23, P3's values in the checker: floats, list literals and untyped literals; vectors and matrices as their lane
   type's operators lane by lane, and the order of a matrix product's sums; which jumps a deferred statement may hold and
-  when a failure is asked; what a refused zero, default or view as bytes names; PROJECT_SPEC, Decisions. A struct whose
-  field passes the largest size and takes a default is reported twice, at the struct and at a function that asks for the
-  struct's default, R-142. Open, R-045: a vector among an array's values,
+  when a failure is asked; what a refused zero, default or view as bytes names; floats, vectors and `defer` in the
+  interpreter; PROJECT_SPEC, Decisions. A struct whose field passes the largest size and takes a default is reported
+  twice, at the struct and at a function that asks for the struct's default, R-142. Open, R-045: a vector among an array's values,
   `let packed: f32[4] = .{ position.xyz, 1 };`, waits for P3, whose row that lays its lanes out in the array is not
   written. R-045 is not ticked and P3 does not end before that. Open, R-439: completion offers the scalar types and not
   the vector and matrix ones, and no lane after a vector's `.`.

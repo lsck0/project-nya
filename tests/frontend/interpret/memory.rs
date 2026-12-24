@@ -70,7 +70,7 @@ fn the_interning_walk_names_the_path_of_a_writing_pointer() {
 fn the_interning_walk_goes_into_a_union_written_in_place() {
     let source = "scope main;\n\nconst f := fn(x: union { a: *mut u32; b; }) -> void {};\n";
     let database = database_of(source);
-    let signature = database.declaration_signature(declared(&database, "f"));
+    let signature = database.declaration_signature(declared(&database, "f").declaration(&database));
     let union = signature.function().expect("`f` is a function").parameters[0];
     // The tag, its first byte, is the variant's index.
     let pointer = Value::new(vec![pointing(16, &[(8, 1, 0)]), Object::written(vec![0; 4])]);

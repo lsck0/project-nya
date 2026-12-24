@@ -10,12 +10,13 @@ use std::path::Path;
 
 use backend::ir::VerifyError;
 use frontend::check::type_symbol;
-use frontend::database::Database;
+use frontend::database::{Database, Instance};
 use frontend::interpret::{self, Cause, Code, Failure, Limits, arguments_join};
-use frontend::loader::{self, Layout};
 use harness::jobs::ThreadExecutor;
 use harness::sim::{Platform, Seed};
 use harness::{NotSupported, not_supported};
+
+use crate::differential::program_load;
 
 /// What runs a program's calls.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -101,7 +102,7 @@ pub struct RunOptions {
 /// Why a program's calls did not run.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ExecutionError {
-    /// The program did not check: its diagnostics as text.
+    /// The program was not read or does not check: why, or its errors in the short form of R-336.
     Diagnostics(String),
     /// Lowering gave IR the verifier rejects, Failure modes 32, before any executor ran.
     Verifier(VerifyError),
@@ -130,34 +131,13 @@ pub fn calls_run(
     if options.executor != Executor::Interpreter {
         return Err(ExecutionError::Build("not supported yet: P3".to_owned()));
     }
-    let project = source_path.parent().unwrap_or(Path::new("")).to_path_buf();
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    let layout = Layout { std: loader::std_directory(platform, &checkout), project };
-    let loaded = loader::load(platform, &ThreadExecutor::new(1), layout, source_path);
-    let database = &loaded.database;
-    let mut reported = String::new();
-    let mut unsupported: Option<NotSupported> = None;
-    for &file in database.files() {
-        let (diagnostics, form) = loaded.file_check(file);
-        unsupported = unsupported.or(form);
-        for diagnostic in diagnostics {
-            reported.push_str(&format!(
-                "{}: {} {}\n",
-                database.path(file).display(),
-                diagnostic.code,
-                diagnostic.message
-            ));
-        }
-    }
-    if !reported.is_empty() {
-        return Err(ExecutionError::Diagnostics(reported));
-    }
-    // Only once nothing else is wrong, R-142.
-    if let Some(NotSupported(phase)) = unsupported {
+    let program = program_load(platform, &ThreadExecutor::new(1), source_path).map_err(ExecutionError::Diagnostics)?;
+    if let Some(NotSupported(phase)) = program.unsupported {
         return Err(ExecutionError::Build(format!("not supported yet: {phase}")));
     }
+    let database = &program.loaded.database;
     let limits = options.budgets.map_or(Limits::BUILD, |budgets| Limits { steps: budgets.steps, bytes: budgets.bytes });
-    calls.iter().map(|call| call_interpret(database, source_path, limits, call)).collect()
+    calls.iter().map(|call| call_interpret(database, &program.root, limits, call)).collect()
 }
 
 /// One call through the interpreter.
@@ -177,10 +157,10 @@ fn call_interpret(
         let parameters: Vec<String> =
             function.parameters.iter().map(|&parameter| type_symbol(database, parameter)).collect();
         let is_called = database.declaration_key(declaration).name == call.function && parameters == given;
-        is_called.then_some((declaration, function.result))
+        is_called.then(|| (Instance::of(database, declaration), function.result))
     });
-    let (declaration, result) = found.ok_or_else(|| refused(format!("takes no ({})", given.join(", "))))?;
-    let bytecode = match database.function_bytecode(declaration) {
+    let (instance, result) = found.ok_or_else(|| refused(format!("takes no ({})", given.join(", "))))?;
+    let bytecode = match database.function_bytecode(instance) {
         Code::Bytecode(bytecode) => bytecode,
         Code::Awaits(phase) => return Err(refused(format!("waits for {phase}"))),
         Code::Foreign | Code::Broken => return Err(refused("has no body to interpret".to_owned())),
@@ -189,7 +169,7 @@ fn call_interpret(
         call.arguments.iter().map(|argument| argument.bytes.iter().copied().map(Some).collect()).collect();
     let arguments = arguments_join(&bytecode, &arguments)
         .ok_or_else(|| refused("is given arguments of other sizes than its parameters".to_owned()))?;
-    match database.evaluation_within(declaration, &arguments, limits).outcome {
+    match database.evaluation_within(instance, &arguments, limits).outcome {
         Ok(value) => {
             Ok(Outcome::Returned(Value { type_name: type_symbol(database, result), bytes: value.bytes().to_vec() }))
         }

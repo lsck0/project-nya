@@ -22,7 +22,7 @@ use editor::{
     MAIN_PATH, MAIN_URI, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session,
     platform_with, span_count,
 };
-use frontend::database::{Database, Declaration, SourceText};
+use frontend::database::{Database, Declaration, Instance, SourceText};
 use frontend::diagnostic::{Code, FileId, Label, Severity};
 use frontend::format::{Refusal, format};
 use frontend::interpret::{Cause, Code as FunctionCode, Evaluation, arguments_join};
@@ -1117,9 +1117,29 @@ const INTERPRET_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\n
     const fourfold := fn(pair: Pair) -> u64 {\n    return twice(pair) + twice(pair);\n};\n\n\
     const main := fn() {\n    io.println(\"hello, world\");\n};\n";
 
+/// An evaluation with the functions of its call stack by name, since an instance's id follows the schedule that
+/// interned it.
+#[derive(PartialEq, Debug)]
+struct NamedEvaluation {
+    /// Without its call stack.
+    evaluation: Evaluation,
+    calls: Vec<String>,
+}
+
+/// Names the functions of the evaluation's call stack.
+fn evaluation_named(database: &Database, mut evaluation: Evaluation) -> NamedEvaluation {
+    let calls = evaluation.outcome.as_mut().map_or_else(|failure| std::mem::take(&mut failure.calls), |_| Vec::new());
+    let calls = calls.iter().map(|call| {
+        let name = &database.declaration_key(call.instance.declaration(database)).name;
+        format!("{name} at {} x{}", call.site, call.count)
+    });
+    let calls = calls.collect();
+    NamedEvaluation { evaluation, calls }
+}
+
 /// What `sum`, `twice` and `fourfold` give for each pair, one job per call on a clone of the loaded program's
 /// database, or the crash a faulted load leads to.
-fn interpret_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<Option<Evaluation>>, String> {
+fn interpret_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<Option<NamedEvaluation>>, String> {
     let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(schedule);
     let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1137,12 +1157,12 @@ fn interpret_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<Option<E
         let file = database.file(Path::new(ROOT_PATH))?;
         let summary = database.file_summary(file);
         let found = summary.declarations.iter().find(|&&found| database.declaration_key(found).name == name);
-        let &declaration = found?;
-        let FunctionCode::Bytecode(bytecode) = database.function_bytecode(declaration) else { return None };
+        let instance = Instance::of(&database, *found?);
+        let FunctionCode::Bytecode(bytecode) = database.function_bytecode(instance) else { return None };
         let mut pair = vec![Some(3), Some(0), Some(0), Some(0), None, None, None, None];
         pair.extend(right.to_le_bytes().map(Some));
         let arguments = arguments_join(&bytecode, &[pair]).expect("a pair is sixteen bytes");
-        Some(Evaluation::clone(&database.evaluation(declaration, arguments)))
+        Some(evaluation_named(&database, Evaluation::clone(&database.evaluation(instance, arguments))))
     });
     map(&executor, calls, work)
         .into_iter()
@@ -1165,7 +1185,7 @@ fn interpret_schedules() {
     let numbers: Vec<Option<u64>> = reference
         .iter()
         .map(|evaluation| {
-            let value = evaluation.as_ref()?.outcome.as_ref().ok()?;
+            let value = evaluation.as_ref()?.evaluation.outcome.as_ref().ok()?;
             Some(u64::from_le_bytes(value.bytes().try_into().ok()?))
         })
         .collect();
@@ -1180,8 +1200,8 @@ fn interpret_schedules() {
         }
         let faulted = written(Platform::simulated(seed, Faults::STANDARD));
         for (index, evaluation) in interpret_outcome(&faulted, seed)?.into_iter().enumerate() {
-            let broken = evaluation.as_ref().is_none_or(|evaluation| {
-                evaluation.outcome.as_ref().is_err_and(|failure| failure.cause == Cause::Broken)
+            let broken = evaluation.as_ref().is_none_or(|named| {
+                named.evaluation.outcome.as_ref().is_err_and(|failure| failure.cause == Cause::Broken)
             });
             if !broken && evaluation != reference[index] {
                 return Err(format!("call {index} gives {evaluation:?} after a faulted load under {seed:?}"));

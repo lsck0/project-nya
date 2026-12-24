@@ -21,8 +21,7 @@ use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_O
 use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
 
-use frontend::check::Implementation;
-use frontend::database::{self, Database, DeclarationKind, SourceFile, SourceText, supported};
+use frontend::database::{self, Database, DeclarationKind, Instance, SourceFile, SourceText, supported};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Position, Severity, SourceView, Span, diagnostic_render, span_json,
 };
@@ -835,22 +834,23 @@ fn check_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
-/// `-compiler_dump interpret`: one event per function with a body, in load order, with its bytecode, a line per
-/// instruction.
+/// `-compiler_dump interpret`: one event per function with a body and per instance the program reaches, in load order,
+/// with its bytecode, a line per instruction.
 fn interpret_dump(loaded: &Loaded, output: &Output<'_>) {
     let database = &loaded.database;
+    let program_instances = database.program_instances();
     for loaded_file in &loaded.files {
-        for declaration in database.declarations(loaded_file.file) {
-            let signature = database.declaration_signature(declaration);
-            if !signature.function().is_some_and(|function| function.implementation == Implementation::Body) {
-                continue;
-            }
-            let interpret::Code::Bytecode(bytecode) = database.function_bytecode(declaration) else { continue };
-            let symbol = database.function_symbol(declaration);
+        let declared = database.declarations(loaded_file.file).into_iter();
+        let declared = declared.map(|declaration| Instance::of(database, declaration));
+        let reached = program_instances.iter().filter(|(file, _)| *file == loaded_file.file);
+        let reached = reached.map(|&(_, instance)| instance);
+        for instance in declared.chain(reached) {
+            let Some(input) = database.instance_input(instance) else { continue };
+            let interpret::Code::Bytecode(bytecode) = database.function_bytecode(instance) else { continue };
             let instructions = bytecode.describe();
-            let line = format!("{symbol} registers {}\n  {}", bytecode.registers, instructions.join("\n  "));
+            let line = format!("{} registers {}\n  {}", input.symbol, bytecode.registers, instructions.join("\n  "));
             let mut fields = Map::new();
-            fields.insert("symbol".to_owned(), symbol.into());
+            fields.insert("symbol".to_owned(), input.symbol.into());
             fields.insert("registers".to_owned(), bytecode.registers.into());
             fields.insert("instructions".to_owned(), instructions.into());
             output.event(&dump_event("interpret", fields, &line));

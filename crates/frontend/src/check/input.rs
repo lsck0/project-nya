@@ -38,10 +38,15 @@ const _: () = assert!(size_of::<Shape>() == 8);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AggregateLayout {
     pub align: u32,
+    /// What a `meta.storage` repeats from its start, an index of `FunctionInput::parts`; `ELEMENT_NONE` for another.
+    pub element: u32,
     pub parts: [u32; 2],
     pub size: u64,
 }
 const _: () = assert!(size_of::<AggregateLayout>() == 24);
+
+/// The element of an aggregate that is no storage.
+pub const ELEMENT_NONE: u32 = u32::MAX;
 
 /// A function a body names: its symbol, a range of `FunctionInput::text`, whether it is a C function, and the shape
 /// of its result.
@@ -110,6 +115,12 @@ impl FunctionInput {
 
     pub fn aggregate_parts(&self, layout: &AggregateLayout) -> &[(u64, Shape)] {
         &self.parts[layout.parts[0] as usize..layout.parts[1] as usize]
+    }
+
+    /// The shape of a storage's elements, `None` for another aggregate.
+    pub fn storage_element(&self, layout: &AggregateLayout) -> Option<Shape> {
+        let &(_, element) = self.parts.get(layout.element as usize)?;
+        Some(element)
     }
 }
 
@@ -325,6 +336,15 @@ struct Shapes<'shapes> {
 impl Shapes<'_> {
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
     fn shape(&mut self, written: Type) -> Shape {
+        // A storage names its element's layout, so the innermost element's are added first.
+        let mut element = written;
+        while let TypeKey::Storage { element: inner, .. } = element.key(self.db) {
+            element = *inner;
+        }
+        if element != written {
+            self.shape(element);
+            return self.shape_with_parts(written);
+        }
         let is_in_place = matches!(written.key(self.db), TypeKey::Tuple(_) | TypeKey::Union(_));
         let has_parts = is_in_place || written.as_declared(self.db).is_some();
         if !has_parts || self.known.contains_key(&written.index()) {
@@ -392,6 +412,7 @@ impl Shapes<'_> {
             }
         }
         let layout = type_layout(self.db, written);
+        let mut element_shape = None;
         let parts: Vec<(u64, Shape)> = match &layout.kind {
             LayoutKind::Never => return Shape::Never,
             LayoutKind::Cyclic | LayoutKind::TooLarge => {
@@ -407,7 +428,11 @@ impl Shapes<'_> {
                 columns.map(|column| (column * u64::from(lanes.bytes()), Shape::Vector(lanes.column()))).collect()
             }
             // Its elements are reached by `meta.element`, never as parts.
-            LayoutKind::Storage => Vec::new(),
+            LayoutKind::Storage => {
+                let TypeKey::Storage { element, .. } = *written.key(self.db) else { return Shape::Void };
+                element_shape = Some(self.shape_with_parts(element));
+                Vec::new()
+            }
             LayoutKind::Struct { offsets } => {
                 let Members::Fields(fields) = members_of(self.db, written) else { return Shape::Void };
                 offsets
@@ -431,10 +456,15 @@ impl Shapes<'_> {
         }
         let start = self.parts.len() as u32;
         self.parts.extend(parts);
+        let end = self.parts.len() as u32;
+        if let Some(shape) = element_shape {
+            self.parts.push((0, shape));
+        }
         let index = self.aggregates.len() as u32;
         self.aggregates.push(AggregateLayout {
             align: layout.align,
-            parts: [start, self.parts.len() as u32],
+            element: if element_shape.is_some() { end } else { ELEMENT_NONE },
+            parts: [start, end],
             size: layout.size,
         });
         self.known.insert(written.index(), Shape::Aggregate(index));

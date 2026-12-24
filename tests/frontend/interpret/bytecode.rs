@@ -7,12 +7,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::{Expression, Local, Pattern, Place, Statement, Target, Type};
-use frontend::database::{Database, Declaration};
+use frontend::database::{Database, Instance};
 use frontend::diagnostic::Code;
 use frontend::interpret::{
-    Budget, Cause, Evaluation, Failure, Limits, Opcode, TrapKind, Value, arguments_join, evaluate, failure_diagnostic,
+    Budget, Cause, Evaluation, Failure, Limits, Opcode, Value, arguments_join, evaluate, failure_diagnostic,
 };
-use frontend::lang::{Intrinsic, Operation, Scalar};
+use frontend::lang::{Intrinsic, Operation, Scalar, TrapKind};
 use fuzz::generate_body::{Rows, TYPES, Written, database_of, database_with, declared, named};
 use harness::crash::NotSupported;
 use harness::jobs::{ThreadExecutor, map};
@@ -28,15 +28,15 @@ fn run_within(
     arguments: &[u128],
     limits: Limits,
 ) -> Evaluation {
-    let declaration = declared(database, name);
-    let bytecode = written.bytecode(declaration).expect("the function is written");
+    let instance = declared(database, name);
+    let bytecode = written.bytecode(instance).expect("the function is written");
     let bytes: Vec<Vec<Option<u8>>> = arguments
         .iter()
         .zip(&bytecode.parameters)
         .map(|(bits, class)| bits.to_le_bytes()[..class.size() as usize].iter().map(|&byte| Some(byte)).collect())
         .collect();
     let arguments = arguments_join(bytecode, &bytes).expect("the arguments are the parameters'");
-    evaluate(database, written, declaration, &arguments, limits)
+    evaluate(database, written, instance, &arguments, limits)
 }
 
 fn run(written: &Written<'_>, database: &Database, name: &str, arguments: &[u128]) -> Evaluation {
@@ -54,8 +54,8 @@ fn cause(evaluation: &Evaluation) -> Cause {
     evaluation.outcome.as_ref().expect_err("the evaluation fails").cause
 }
 
-fn opcodes(written: &Written<'_>, declaration: Declaration) -> Vec<Opcode> {
-    let bytecode = written.bytecode(declaration).expect("the function is written");
+fn opcodes(written: &Written<'_>, instance: Instance) -> Vec<Opcode> {
+    let bytecode = written.bytecode(instance).expect("the function is written");
     bytecode.instructions.iter().map(|instruction| instruction.opcode).collect()
 }
 
@@ -111,7 +111,7 @@ fn a_recursion_uses_the_heap_and_ends_at_the_byte_budget() {
     let failure = short.outcome.as_ref().expect_err("a byte is missing");
     assert_eq!(failure.cause, Cause::Exceeded(Budget::Bytes));
     assert_eq!(failure.calls.len(), 1, "one call site, however deep");
-    assert_eq!((failure.calls[0].declaration, failure.calls[0].count), (count, 200_000));
+    assert_eq!((failure.calls[0].instance, failure.calls[0].count), (count, 200_000));
     let exact = run_within(&written, &database, "count", &[200_000, 0], Limits { bytes: deep.bytes, ..Limits::BUILD });
     assert_eq!(exact, deep);
 }
@@ -157,7 +157,7 @@ fn a_wrapped_argument_pointing_to_a_local_keeps_the_frame() {
 const NUMBER: &str = "scope main;\n\nconst f := fn(n: u32) -> u32 {\n    return n;\n};\n";
 
 /// `f` alone, its body written by `write` over its one parameter.
-fn number_function(database: &Database, write: impl FnOnce(&mut Rows<'_>) -> Vec<Statement>) -> Written<'_> {
+fn number_function(database: &Database, write: impl FnOnce(&mut Rows) -> Vec<Statement>) -> Written<'_> {
     let mut rows = Rows::new(database, &[U32]);
     let statements = write(&mut rows);
     let mut written = Written::new(database);
@@ -396,7 +396,7 @@ fn a_remembered_call_charges_its_steps_again() {
         let failure = short.outcome.as_ref().expect_err("a step is missing");
         assert_eq!((failure.cause, short.steps), (Cause::Exceeded(Budget::Steps), steps));
         let inside = (steps - 1) % 1_001 != 0;
-        assert_eq!(failure.calls[0].declaration == slow, inside, "{steps}");
+        assert_eq!(failure.calls[0].instance == slow, inside, "{steps}");
     }
 }
 
@@ -417,6 +417,77 @@ fn an_unwritten_local_traps_at_its_read() {
     });
     // Its storage ended with the block that declares it, which is found first.
     assert_eq!(cause(&run(&written, &database, "f", &[0])), Cause::Trap(TrapKind::Memory));
+}
+
+/// A packed storage filled with one bit holds it at every index and zero after the last, R-277, R-280.
+#[test]
+fn a_filled_storage_of_bits_holds_the_bit_in_every_word() {
+    let database = database_of(COUNT);
+    let count = declared(&database, "count");
+    let word = U64.pointer_to(&database, false);
+    for (bit, length, words) in [
+        (true, 1, vec![1]),
+        (true, 64, vec![u64::MAX]),
+        (true, 128, vec![u64::MAX; 2]),
+        (true, 130, vec![u64::MAX, u64::MAX, 0b11]),
+        (false, 130, vec![0; 3]),
+    ] {
+        let bits = Type::storage(&database, Type::scalar(Scalar::B1), Type::value(&database, length));
+        let mut rows = Rows::new(&database, &[U64, U64]);
+        let held = rows.local(bits, false);
+        let value = rows.push(Expression::Boolean(bit), Type::scalar(Scalar::B1));
+        rows.body.integers.push(u128::from(length));
+        let index = rows.body.integers.len() as u32 - 1;
+        let filled = rows.push(Expression::Fill { value, count: index }, bits);
+        let (pointer, at) = (rows.address_local(&database, held), rows.read_local(0));
+        let element = rows.push(Expression::Element { pointer, index: at }, word);
+        let place = rows.place(Place::Pointee(element), U64);
+        let read = rows.read(place);
+        let mut written = Written::new(&database);
+        let statements = [Statement::Let { local: held, value: filled }, Statement::Return(Some(read))];
+        written.write(count, rows.finish(&statements));
+        for (at, expected) in words.into_iter().enumerate() {
+            let evaluation = run(&written, &database, "count", &[at as u128, 0]);
+            assert_eq!(number(&evaluation), u128::from(expected), "{length} of {bit}, word {at}");
+        }
+    }
+}
+
+/// A `?*u32` is one pointer, `none` the null address, R-254: made, kept in storage, matched and read through.
+#[test]
+fn a_pointer_that_may_be_absent_is_null_or_its_payload() {
+    let database = database_of(NUMBER);
+    let written = number_function(&database, |rows| {
+        let optional = U32.pointer_to(&database, false);
+        let held = rows.local(optional, true);
+        rows.body.locals[held as usize] = Local { local_type: optional, mutable: true, addressed: true };
+        let none = rows.push(Expression::Variant { index: 0, payload: None }, optional);
+        let (n, zero) = (rows.read_local(0), rows.integer(Scalar::U32, 0));
+        let is_some = rows.operate(Operation::NotEqual, Scalar::U32, n, zero);
+        let payload = rows.address_local(&database, 0);
+        rows.convert(payload, optional);
+        let some = rows.push(Expression::Variant { index: 1, payload: Some(payload) }, optional);
+        let place = rows.place_local(held);
+        let then = rows.block(&[Statement::Assign { place, value: some }], None);
+        let otherwise = rows.block(&[], None);
+        let filled = branch(rows, is_some, then, otherwise);
+        let bound = rows.local(optional, false);
+        let pointer = rows.read_local(bound);
+        let pointee = rows.place(Place::Pointee(pointer), U32);
+        let value = rows.read(pointee);
+        let found = rows.block(&[], Some(value));
+        let absent = rows.integer(Scalar::U32, 99);
+        let missing = rows.block(&[], Some(absent));
+        let scrutinee = rows.read_local(held);
+        let arms: [(&[Pattern], _, _); 2] = [
+            (&[Pattern::Variant { index: 1, payload: None }], Some(bound), found),
+            (&[Pattern::Variant { index: 0, payload: None }], None, missing),
+        ];
+        let result = rows.switch(scrutinee, &arms, U32);
+        vec![Statement::Let { local: held, value: none }, filled, Statement::Return(Some(result))]
+    });
+    assert_eq!(number(&run(&written, &database, "f", &[7])), 7);
+    assert_eq!(number(&run(&written, &database, "f", &[0])), 99);
 }
 
 // ---------------------------------------------------------------------------------------------------- from source
@@ -615,13 +686,13 @@ fn a_guard_that_fails_falls_to_the_arms_after_it() {
 }
 
 /// `if condition { taken } else { other }`, each a block.
-fn branch(rows: &mut Rows<'_>, condition: u32, taken: u32, other: u32) -> Statement {
+fn branch(rows: &mut Rows, condition: u32, taken: u32, other: u32) -> Statement {
     let arms: [(&[Pattern], _, _); 2] = [(&[Pattern::Boolean(true)], None, taken), (&[Pattern::Any], None, other)];
     Statement::Expression(rows.switch(condition, &arms, rows.void))
 }
 
 /// `f`, of one `u32` and a `Shape`, its body written by `write` given the types `Pair` and `Shape`.
-fn shape_of(write: impl FnOnce(&mut Rows<'_>, Declaration, [Type; 2]) -> Vec<Statement>, argument: u128) -> Evaluation {
+fn shape_of(write: impl FnOnce(&mut Rows, Instance, [Type; 2]) -> Vec<Statement>, argument: u128) -> Evaluation {
     let database = database_of(&format!("{TYPES}const f := fn(n: u32) -> Shape {{\n    return f(n);\n}};\n"));
     let named = |name| named(&database, name);
     let f = declared(&database, "f");
@@ -633,13 +704,13 @@ fn shape_of(write: impl FnOnce(&mut Rows<'_>, Declaration, [Type; 2]) -> Vec<Sta
 }
 
 /// `.pair({ first, second })`.
-fn pair_of(rows: &mut Rows<'_>, [pair, shape]: [Type; 2], first: u128, second: u32) -> u32 {
+fn pair_of(rows: &mut Rows, [pair, shape]: [Type; 2], first: u128, second: u32) -> u32 {
     let first = rows.integer(Scalar::U8, first);
     let payload = rows.structure(&[(0, first), (1, second)], pair);
     rows.push(Expression::Variant { index: 2, payload: Some(payload) }, shape)
 }
 
-fn block_of(rows: &mut Rows<'_>, statements: &[Statement], value: Option<u32>) -> u32 {
+fn block_of(rows: &mut Rows, statements: &[Statement], value: Option<u32>) -> u32 {
     let block = rows.block(statements, value);
     rows.push(Expression::Block { block, target: None }, U32)
 }
@@ -762,7 +833,7 @@ fn a_function_given_a_writing_pointer_in_a_union_written_in_place_is_not_memoiza
         let source = format!("scope main;\n\nconst f := fn(x: {parameter}) -> u32 {{\n    return 0;\n}};\n");
         let database = database_of(&source);
         let f = declared(&database, "f");
-        let signature = database.declaration_signature(f);
+        let signature = database.declaration_signature(f.declaration(&database));
         let parameter_type = signature.function().expect("`f` is a function").parameters[0];
         let mut rows = Rows::new(&database, &[parameter_type]);
         let zero = rows.integer(Scalar::U32, 0);
@@ -891,4 +962,127 @@ fn an_evaluation_that_ends_reports_no_more_bytes_than_its_budget() {
     let within = |bytes| run_within(&written, &database, "f", &[1], Limits { bytes, ..Limits::BUILD });
     assert_eq!(within(full.bytes), full);
     assert_eq!(cause(&within(full.bytes - 1)), Cause::Exceeded(Budget::Bytes));
+}
+
+const OVER_STD: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Sample := union {
+    empty;
+    count: u32;
+    pair: Pair;
+};
+
+const Pair := struct {
+    first: u32;
+    second: u32;
+};
+
+const LIMIT: u32 = 7;
+
+const largest := fn(values: Slice(*$T)) -> T requires T: Integer {
+    let mut found := values[0];
+    for value in values[1..] {
+        if *value > found { found = *value; }
+    }
+    return found;
+};
+
+const sliced := fn(n: u32) -> u32 {
+    let mut values: u32[4] = meta.storage_literal(u32[4], .{
+        items = meta.storage_literal(meta.storage(u32, 4), .{ 3, n, 5, 1 })
+    });
+    for index in 0..4 { values[index] += 1; }
+    values[3] = 6;
+    return largest(values[1..]);
+};
+
+const looped := fn(n: u32) -> u32 {
+    let mut sum: u32 = 0;
+    for:rows row in 1..=n {
+        for column in 1..=n {
+            if column > row { continue rows; }
+            if row * column > 12 { break rows; }
+            sum += row * column;
+        }
+    }
+    let mut left := n;
+    while left > 0 and not (left == 2) { left -= 1; }
+    return sum * 10 + left;
+};
+
+const packed := fn(n: u32) -> u32 {
+    let mut flags: b1[3] = meta.storage_literal(b1[3], .{
+        items = meta.storage_literal(meta.storage(b1, 3), .{ true, false, true })
+    });
+    switch flags[n] {
+        case true { flags[n] = false; }
+        case false { flags[n] = true; }
+    }
+    let mut bits: u32 = 0;
+    for index in 0..3 {
+        bits *= 2;
+        switch flags[index] {
+            case true { bits += 1; }
+            case false {}
+        }
+    }
+    return bits;
+};
+
+const guarded := fn(n: u32) -> u32 {
+    let mut seen := n;
+    let sample: Sample = if n < 5 { .count(n) } else { .pair(.{ first = n, second = 2 }) };
+    return switch sample {
+        case .count(count) if count > 3 { 100 }
+        case .count(count) if let whole := count and whole > 1 { seen = whole; seen * 10 }
+        case .count(count) { count }
+        case .pair(pair) if pair.first == LIMIT { pair.second }
+        case .pair(pair) { pair.first * pair.second }
+        case .empty { 0 }
+    };
+};
+
+const outside := fn(n: u32) -> u32 {
+    let values: u32[2] = meta.storage_literal(u32[2], .{
+        items = meta.storage_literal(meta.storage(u32, 2), .{ 3, 4 })
+    });
+    return values[n];
+};
+";
+
+/// Generic functions, `for`, `while`, `and`, slices, arrays, packed bits, guards and the bounds trap of `std` evaluate
+/// as the program's own rows say, R-070, each through its query.
+#[test]
+fn functions_over_std_evaluate() {
+    let files = ["core.nl", "meta.nl"].map(|name| {
+        let text = RealFileSystem::new().read(&Path::new("std").join(name)).expect("the file of `std` reads");
+        (name, text)
+    });
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(name, text)| (*name, text.as_slice())).collect();
+    let database = database_with(OVER_STD, &files);
+    let main = database.files()[0];
+    assert_eq!(database.file_check_diagnostics(main), [], "the program checks");
+    let evaluated =
+        |name: &str, n: u32| database.evaluation(declared(&database, name), Value::of_bytes(&n.to_le_bytes()));
+    let cases = [
+        ("sliced", 9, 10),
+        ("sliced", 2, 6),
+        // 1, 2 + 4, 3 + 6 + 9, 4 + 8 + 12, then 16 ends the rows: 5 rows would start at 5.
+        ("looped", 4, 492),
+        ("looped", 1, 10),
+        ("packed", 0, 0b001),
+        ("packed", 1, 0b111),
+        ("guarded", 4, 100),
+        ("guarded", 3, 30),
+        ("guarded", 1, 1),
+        ("guarded", 7, 2),
+        ("guarded", 6, 12),
+        ("outside", 1, 4),
+    ];
+    for (name, n, expected) in cases {
+        assert_eq!(number(&evaluated(name, n)), expected, "{name}({n})");
+    }
+    assert_eq!(cause(&evaluated("outside", 2)), Cause::Trap(TrapKind::Bounds));
 }

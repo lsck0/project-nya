@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use frontend::check::Type;
+use frontend::check::{Shape, Type};
 use frontend::layout::LayoutKind;
 use frontend::loader::{Layout, load};
 use harness::jobs::ThreadExecutor;
@@ -288,6 +288,26 @@ fn a_chain_of_structs_needs_no_stack_of_its_length() {
         let written = Type::named(&database, declared(&database, name));
         assert_eq!(database.type_layout(written).kind, LayoutKind::Cyclic, "{name} holds itself");
     }
+}
+
+/// A storage names its element's layout, so the longest chain of structs that has one is laid out from the inside.
+#[test]
+fn a_storage_adds_the_layouts_its_element_holds_before_its_own() {
+    let used = "\nconst meta := scope \"std/meta\";\n\
+        const f := fn(value: meta.storage(T250, 1)) -> u32 {\n    return 0;\n};\n";
+    let source = format!("{}{used}", structs_nested(250, "u64"));
+    let platform = platform_with_std(Seed(0));
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let layout = Layout { std: STD_PATH.into(), project: "/project".into() };
+    let database = load(&platform, &ThreadExecutor::new(1), layout, Path::new(SOURCE_PATH)).database;
+    let root = database.files().iter().copied().find(|&file| database.path(file) == Path::new(SOURCE_PATH));
+    let declarations = database.declarations(root.expect("the root is loaded"));
+    let found = declarations.into_iter().find(|&found| database.declaration_key(found).name == "f");
+    let input = database.function_input(found.expect("`f` is declared")).expect("the body is clean");
+    let layouts = &input.aggregates;
+    assert_eq!(layouts.len(), 252, "each struct from the innermost on, then the storage");
+    assert_eq!(input.storage_element(&layouts[251]), Some(Shape::Aggregate(250)));
 }
 
 /// A long cycle entered through structs outside it: a chain that ends as deep as layouts nest, one short of it, one

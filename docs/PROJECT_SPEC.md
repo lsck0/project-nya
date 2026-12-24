@@ -172,6 +172,7 @@ crates/
                             stack, tiering up to ORC -O0, and its reference mode, every illegal behaviour checked,
                             R-070, R-345, R-349
     interpret/bytecode.rs   the register bytecode and its compiler
+    interpret/scalar.rs     the arithmetic and conversions of one scalar, a fused multiply-add among them, R-042
     interpret/memory.rs     the arena: allocations, registers and frames, and values in canonical form, R-289
     meta.rs                 reflection, constructed types and the meta primitives, R-160, R-243
     build_loop.rs           build.nl and its message loop, R-260
@@ -8211,6 +8212,20 @@ confirmed it. Requirement ids point to where the rule lives now.
   bodies built row by row, until the differential of `interpret` runs against LLVM. An expression 1024 deep, which only
   a chain folded into calls or to the right reaches, reports P3. Rejected: a step per instruction (every change of the
   bytecode would move the budget) and counting the host's allocations.
+- 2026-12-23, floats, vectors and `defer` in the compile time interpreter, decided by the agent under the principles of
+  R-042 (the same bits on every host), R-045 and R-056. The host computes only what IEEE 754 fixes; every float result
+  that is a NaN is written as the canonical quiet one, which arithmetic may do since a NaN's bits are unspecified, and
+  the fused multiply-add is the interpreter's own over 128-bit integers, since Rust's reaches the host's `libm`. Where
+  the opcode table's text leaves room: `convert` of `-0.0` to an integer is 0, `convert` between float types keeps an
+  infinity and a NaN, and `convert_round` of a `u128` past `f32`'s range is infinity without a trap. A vector lies in
+  storage as an aggregate does, and one instruction runs a scalar operation over its lanes, so lanes and scalars share
+  one implementation and a trap names its first lane, R-032. A deferred block is compiled once, where it stands, and
+  each exit of its enclosing block calls it within the same frame, one or two instructions for each block that waits
+  there; the storage of the enclosing block ends after its deferred blocks ran. A `return` of the function itself is a
+  tail call, R-390, only where no deferred block waits. `meta.zero` and a storage filled with one value write their
+  first bytes and copy what stands there, each copy twice as long as the last, so a count costs its logarithm in
+  instructions. A sum of vectors is compiled a call deep for each term, so one of more than 1024 terms reports P3 too.
+  Rejected: a copy of the deferred block at each exit, which doubles with every nesting.
 - 2026-12-23, the file a replace writes first, decided by the agent, under the principles of R-004 and of COMPILER_SPEC,
   Deterministic simulation with seeds and faults. `FileSystem::replace` and `files_replace` stage new and old contents
   beside their file as `.<digits>.replace`, 16 hexadecimal digits from the entropy source and none of the file's own

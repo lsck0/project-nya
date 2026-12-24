@@ -526,14 +526,18 @@ pub fn canonical_encoding(bytes: &[u8]) {
 /// padded, ends in the interpreter as its model does: one value or trap after the same steps, with room for all of
 /// them and with fewer, R-080.
 pub fn interpret_body(bytes: &[u8]) {
-    let mut seed = [0; 8];
+    if let Err(difference) = program_check(&mut random_of(bytes)) {
+        panic!("{difference}");
+    }
+}
+
+/// The generator an input's first 8 bytes seed, little endian and zero padded.
+fn random_of(bytes: &[u8]) -> Random {
+    let mut seed = [0u8; 8];
     for (slot, byte) in seed.iter_mut().zip(bytes) {
         *slot = *byte;
     }
-    let mut random = Random::from_seed(Seed(u64::from_le_bytes(seed)));
-    if let Err(difference) = program_check(&mut random) {
-        panic!("{difference}");
-    }
+    Random::from_seed(Seed(u64::from_le_bytes(seed)))
 }
 
 /// A constant's value graph the input describes, with cycles, interior pointers, padding and every scalar, serializes
@@ -544,7 +548,7 @@ pub fn serialize_constant(_bytes: &[u8]) {
 
 /// The oracle of `from_integer_literal`, written apart from the mirror over Rust's own integer conversions: the
 /// value's bits in the scalar's width, or `None` when it does not fit.
-fn integer_literal_oracle(scalar: Scalar, negative: bool, magnitude: u128) -> Option<u128> {
+pub(crate) fn integer_literal_oracle(scalar: Scalar, negative: bool, magnitude: u128) -> Option<u128> {
     let signed: Option<i128> = if negative {
         if magnitude == 1 << 127 { Some(i128::MIN) } else { i128::try_from(magnitude).ok().map(|value| -value) }
     } else {
@@ -932,13 +936,9 @@ pub fn expand(bytes: &[u8]) {
 /// the functions have more than one block, and the tenth the row of the target table, R-012, code is generated for.
 #[cfg(feature = "backend")]
 pub fn codegen(bytes: &[u8]) {
-    let mut seed = [0u8; 8];
-    for (slot, byte) in seed.iter_mut().zip(bytes) {
-        *slot = *byte;
-    }
     let function_count = u64::from(bytes.get(8).copied().unwrap_or(0) % CODEGEN_FUNCTIONS_MAX + 1);
     let generate = if bytes.get(8).is_some_and(|byte| byte >> 7 == 1) { module_random_blocks } else { module_random };
-    let module = generate(&mut Random::from_seed(Seed(u64::from_le_bytes(seed))), "generated", function_count);
+    let module = generate(&mut random_of(bytes), "generated", function_count);
     let target = &TARGETS[usize::from(bytes.get(9).copied().unwrap_or(0)) % TARGETS.len()];
     let release = CodegenOptions { verify: true, ..CodegenOptions::release() };
     modules_verify(module_halves(&module).into(), &release, "generated IR in two files at `-O2`");
