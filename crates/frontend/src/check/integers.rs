@@ -507,8 +507,9 @@ impl<'checker> BodyChecker<'checker> {
         if self.is_literal(value) {
             return self.literal_check(value, Some(target));
         }
-        // `b8.(true)` is the untyped boolean typed as `b8`, R-115.
-        if target.as_scalar() == Some(Scalar::B8) && self.view.kind(self.unwrapped(value)) == NodeKind::Boolean {
+        let is_boolean = |written: Type| written.as_scalar().is_some_and(Scalar::is_boolean);
+        // `b8.(true)` and `b1.(true)` are the untyped boolean typed as `b8` or `b1`, R-115.
+        if is_boolean(target) && self.view.kind(self.unwrapped(value)) == NodeKind::Boolean {
             return self.expression_check(value, Some(target));
         }
         let checked = self.expression_check(value, None);
@@ -535,6 +536,8 @@ impl<'checker> BodyChecker<'checker> {
             (None, _) if lost || found.mistaken => self.error_expression(),
             // `noreturn` is every type's, so the target alone chooses, R-282's.
             (None, _) if source.is_never(self.db) => harness::not_supported("P2"),
+            // Between `b1` and `b8` a value converts, R-115.
+            (None, _) if source != target && is_boolean(source) && is_boolean(target) => harness::not_supported("P2"),
             (None, _) => {
                 let scalars = source.as_scalar().zip(target.as_scalar());
                 let is_number = |scalar: Scalar| scalar.is_integer() || scalar.is_float();

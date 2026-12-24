@@ -570,6 +570,9 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   included, and the `for` word for a walk's check. The site is an offset in the declaration that holds `meta.trap`, so
   the caller's site has to reach it with no cost on the path that does not trap. std's line may stand beneath the first,
   whose later lines R-121 leaves open. `tests/backend/lower/indexing.rs::assert_stops` holds std's line until then.
+- `b8.(OFF)` over `const OFF := false;` and `b8.(true and false)` are refused with N0011, though R-044 and R-261 type an
+  untyped boolean by the conversion as they do `b8.(true)`, `convert_check` in `crates/frontend/src/check/integers.rs`.
+  The conversions between `b1` and `b8` of a value known when the program runs, R-115, wait for P2.
 - `values[index] += 1` over a type that attaches `(_[_] = _)` is "not supported yet: P2", R-116, `check/places.rs`. By
   R-326 the receiver and the index are evaluated once, the element is read through `(_[_])`, then the right side, then
   one write goes through `(_[_] = _)`. The way agreed: the receiver's address, reached to be written, and the index each

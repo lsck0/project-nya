@@ -56,6 +56,20 @@ fn a_boolean_literal_converts_into_b8_and_a_value_of_b8_does_not() {
 }
 
 #[test]
+fn a_boolean_literal_converts_into_b1_and_a_value_of_the_other_boolean_waits() {
+    let source = |body: &str| format!("scope main;\n\nconst set := fn(is_set: b8, bit: b1) {{\n    {body}\n}};\n");
+    let platform = platform_with_std(Seed(0));
+    for literal in ["let on: b1 = b1.(true);", "let off := b1.((false));"] {
+        let (_, code, diagnostics) = check_run(&platform, source(literal).as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "`{literal}` types it as b1, R-115: {diagnostics:?}");
+    }
+    for value in ["let on := b1.(is_set);", "let wide := b8.(bit);"] {
+        let (code, errors) = check_error_text(&platform, source(value).as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "`{value}` is no mistake");
+    }
+}
+
+#[test]
 fn scalar_conversion_operator_widens_only() {
     let platform = platform_with_std(Seed(0));
     let core_path = Path::new(STD_PATH).join("core.nl");
