@@ -18,7 +18,7 @@ use backend::codegen_spirv::{Form, shader_generate};
 use backend::ir::{Module, VerifyError};
 use frontend::check::{CheckedBody, FunctionInput, Implementation, SignatureKind};
 use frontend::constant::{ConstantData, DataTarget, EMPTY_ADDRESS};
-use frontend::database::{Database, Declaration, DeclarationSyntax, Instance, SourceFile, SourceText, panic_is_echo};
+use frontend::database::{Database, Declaration, DeclarationSyntax, Instance, SourceFile, SourceText};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
     render_human, render_json, render_short, render_terminal,
@@ -700,8 +700,8 @@ thread_local! {
     static SUPPORTED_RUN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// What `work` gives, `None` when it reached what a later phase brings, `NotSupported` or its echo; any other panic
-/// goes on, and ends the run, so an echo is always a later phase's. libFuzzer's panic hook aborts before a panic
+/// What `work` gives, `None` when it reached what a later phase brings, `NotSupported`; any other panic goes on, and
+/// ends the run. libFuzzer's panic hook aborts before a panic
 /// unwinds, so the hook standing at the first call is kept from this function's `NotSupported` ones: caught alone, they
 /// would end the fuzzer at the first input a later phase reads.
 pub(crate) fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
@@ -719,7 +719,7 @@ pub(crate) fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Out
     SUPPORTED_RUN.set(outer);
     match ran {
         Ok(output) => Some(output),
-        Err(payload) if payload.is::<NotSupported>() || panic_is_echo(payload.as_ref()) => None,
+        Err(payload) if payload.is::<NotSupported>() => None,
         Err(payload) => std::panic::resume_unwind(payload),
     }
 }
@@ -814,7 +814,7 @@ fn loaded_check(
         reported = supported_run(|| database.bodies_clean_assert()).is_none();
     }
     // The two marks decide what a build never asks, so each must say what its query would have given. Asked
-    // after the file's check, which reports a later phase only when it meets the phase itself and not its echo.
+    // after the file's check.
     for placed in database.declarations_placed(file) {
         let declaration = placed.declaration;
         if let Some(folded) = supported_run(|| database.expression_fold(declaration)) {

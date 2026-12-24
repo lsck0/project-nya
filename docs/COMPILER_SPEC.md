@@ -483,12 +483,10 @@ edit is of `std/`, the edit begins another round, an input every lookup reads, w
 program still makes note its name again and runs no query above it. The answer after an edit is a fresh database's, but for
 one case that lasts until the next edit: a mistaken name that a request of the editor alone reads is reported too where
 the request reads it before the check of its revision has found the names of the program. No command, edit or request
-builds a second database to give the answer. A query that recovers from cycles, and one that
-many ask, answers with the phase of a form of a later phase that it met and does not panic: a query that panicked leaves
-no memo, so each asker would run it again, and of one that recovers from cycles salsa tells a later asker that it
-panicked and not with what. The phase is kept as any answer is, until what the query read changes, so an edit of one file
-checks no body of another again; only where it passed through a query that keeps none, of whose reads salsa recorded
-nothing, does it hold for one revision alone. An operator is looked up at the types
+builds a second database to give the answer. Every query answers with the phase of a form of a later phase that it met
+and does not panic, which a test holds of each: a query that panicked leaves no memo, so each asker would run it again,
+and a thread that waited for it is told that it panicked and not with what. The phase is kept as any answer is, until
+what the query read changes, so an edit of one file checks no body of another again. An operator is looked up at the types
 of its operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check std/core.nl` reads the file it is given whole, as a test does with every file of
 `std/`, and a file whose shape the pass does not know is read whole too. The bench `check_grown_std` checks the program of the
 `check` bench over a `std/core` of ten times the size, so its budget is what an unused declaration costs.

@@ -1940,7 +1940,7 @@ pub fn symbols_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
 #[cfg(test)]
 mod tests {
     use harness::jobs::{SimulatedExecutor, ThreadExecutor};
-    use harness::sim::{Faults, Seed};
+    use harness::sim::{Faults, RealFileSystem, Seed, directory_files};
     use harness::trace::{EventKind, SessionOptions, session_begin};
 
     use super::*;
@@ -2305,8 +2305,11 @@ mod tests {
 
     impl Steps {
         fn start(platform: &Platform, capabilities: Value) -> Self {
+            Self::start_on(platform, Arc::new(SimulatedExecutor::new(Seed(0))), capabilities)
+        }
+
+        fn start_on(platform: &Platform, executor: Arc<dyn Executor>, capabilities: Value) -> Self {
             let (server, client) = Connection::memory();
-            let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
             let server = LanguageServer::new(Arc::new(server), platform, executor.clone(), settings());
             let mut steps = Self { server, executor, client };
             for message in initialize(capabilities) {
@@ -2768,6 +2771,61 @@ mod tests {
         assert!(outdates(replace(MAIN, 2, CLEAN)));
         let changes = json!([{ "uri": "file:///project/alone.nl", "type": 2 }]);
         assert!(outdates(notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }))));
+    }
+
+    /// The messages of each file that has any, sorted, by its URI.
+    type Reported = BTreeMap<String, Vec<String>>;
+
+    /// A server that checks `std/` on many threads publishes what it does on one, each time, and beside the forms of
+    /// later phases the errors `nya check` reports: neither depends on which thread met such a form first. The errors
+    /// of `build.nl` and `context.nl`, 2026-12-24, stand beside a form that most files read, and were lost with it.
+    #[test]
+    fn a_server_of_many_threads_publishes_of_std_what_nya_check_reports() {
+        const THREADS: usize = 8;
+        const RUNS: usize = 5;
+        const FORM: &str = "not supported yet: ";
+        let importer = "scope main;\n\nconst cli := scope \"std/cli\";\nconst html := scope \"std/html\";\n\
+                        const io := scope \"std/io\";\n";
+        let platform = platform(&[("/project/main.nl", importer)]);
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+        let real = RealFileSystem::new();
+        for path in directory_files(&real, &checkout).expect("the checkout's std lists") {
+            let held = settings().std_checkout.join(path.strip_prefix(&checkout).expect("it stands under std"));
+            platform.files.write(&held, &real.read(&path).expect("a file of std reads")).expect("the file writes");
+        }
+
+        let published = |executor: Arc<dyn Executor>| -> Reported {
+            let mut steps = Steps::start_on(&platform, executor, json!({}));
+            let mut reported = Reported::new();
+            for (uri, _, mut messages) in steps.step(open(MAIN, importer)) {
+                messages.sort();
+                reported.insert(uri, messages);
+            }
+            reported.retain(|_, messages| !messages.is_empty());
+            reported
+        };
+        let on_one = published(Arc::new(SimulatedExecutor::new(Seed(0))));
+        assert!(!on_one.is_empty(), "std checks clean, so this test needs a program with errors and forms of its own");
+
+        let layout = Layout { std: settings().std_checkout, project: PathBuf::from("/project") };
+        let main = Path::new("/project/main.nl");
+        let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, main);
+        let mut checked = Reported::new();
+        for held in &loaded.files {
+            let (diagnostics, _) = loaded.file_check(held.file);
+            let mut messages: Vec<String> = diagnostics.into_iter().map(|diagnostic| diagnostic.message).collect();
+            messages.sort();
+            checked.insert(format!("file://{}", loaded.database.path(held.file).display()), messages);
+        }
+        checked.retain(|_, messages| !messages.is_empty());
+        let mut errors = on_one.clone();
+        errors.values_mut().for_each(|messages| messages.retain(|message| !message.starts_with(FORM)));
+        errors.retain(|_, messages| !messages.is_empty());
+        assert_eq!(errors, checked);
+
+        for run in 0..RUNS {
+            assert_eq!(published(Arc::new(ThreadExecutor::new(THREADS))), on_one, "run {run}");
+        }
     }
 
     /// Edits sent faster than their checks end, on threads: the versions published never go back, the last one is the

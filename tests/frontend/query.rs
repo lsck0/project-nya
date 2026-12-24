@@ -309,7 +309,7 @@ fn an_answer_holds_what_waits_for_a_later_phase_beside_the_symbols_of_the_others
 fn a_symbol_that_only_a_waiting_declaration_may_have_is_reported() {
     let loaded = waiting_program();
     let database = &loaded.database;
-    assert_eq!(supported(|| symbol_find(database, "main.Glyph.letter")), Err(Some(NotSupported("P3"))));
+    assert_eq!(supported(|| symbol_find(database, "main.Glyph.letter")), Err(NotSupported("P3")));
     assert_eq!(symbol_find(database, "main.nothing"), [], "no waiting declaration has a name like it");
     assert_eq!(symbol_find(database, "missing"), [], "no waiting declaration imports it");
     let other =
@@ -318,7 +318,7 @@ fn a_symbol_that_only_a_waiting_declaration_may_have_is_reported() {
         @c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n";
     let loaded = program(&[(MAIN, main), ("/project/other.nl", other)]);
     let imports = supported(|| symbol_find(&loaded.database, "abs"));
-    assert_eq!(imports, Err(Some(NotSupported("P3"))), "one of two imports of a C function waits");
+    assert_eq!(imports, Err(NotSupported("P3")), "one of two imports of a C function waits");
 }
 
 /// A file that does not parse answers nothing and names why; the others answer still.
@@ -512,7 +512,7 @@ fn a_macro_that_runs_code_is_reported_and_not_left_out() {
     let loaded = program(&[(MAIN, main)]);
     let database = &loaded.database;
     let [helper] = symbol_find(database, "main.helper(u32) -> u32")[..] else { panic!("one helper") };
-    assert_eq!(supported(|| references(database, helper)), Err(Some(NotSupported("P5"))));
+    assert_eq!(supported(|| references(database, helper)), Err(NotSupported("P5")));
     let place = offset(main, "helper(2)", "helper");
     assert!(supported(|| target_at(database, file(&loaded, MAIN), place)).is_err(), "a place in its body");
 }

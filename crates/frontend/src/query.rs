@@ -221,9 +221,6 @@ impl Seen<'_> {
     }
 }
 
-/// What stands for the phase where an earlier asker met the form and this one only its echo.
-const PHASE_ECHOED: &str = "a later phase";
-
 /// What `read` records of a declaration, up to what a later phase brings; `read` returns the phase of a value it left
 /// out on the way.
 fn declaration_record(declaration: Declaration, read: impl FnOnce(Seen<'_>) -> Option<&'static str>) -> Recording {
@@ -236,8 +233,7 @@ fn declaration_record(declaration: Declaration, read: impl FnOnce(Seen<'_>) -> O
     let mut recording = recording.into_inner();
     recording.names.waits_for = match ran {
         Ok(phase) => phase,
-        Err(Some(NotSupported(phase))) => Some(phase),
-        Err(None) => Some(PHASE_ECHOED),
+        Err(NotSupported(phase)) => Some(phase),
     };
     recording
 }
@@ -249,10 +245,6 @@ pub(crate) fn names_build(db: check::Db<'_>, declaration: Declaration) -> Declar
         return DeclarationNames::default();
     }
     let mut names = declaration_record(declaration, |seen| check::declaration_read(db, declaration, seen)).names;
-    if names.waits_for.is_some() {
-        // What stopped the checker is no dependency of this query: the query it stopped in gave no result.
-        db.report_untracked_read();
-    }
     names.names.sort_by_key(|name| (name.start, std::cmp::Reverse(name.end)));
     // What an alias names comes before the alias itself, both used where the alias is written.
     let is_alias = |name: &Name| {

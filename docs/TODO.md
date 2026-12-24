@@ -205,6 +205,11 @@ waits for that.
 
 ## Next
 
+- A gap of the simulation, for the audit, COMPILER_SPEC, Deterministic simulation with seeds and faults: the
+  `SimulatedExecutor` runs each job to its end on one OS thread, so no seed shows one query waiting for another thread's
+  run of it, nor what the waiting thread is told when that run panics. A fault of this kind lost errors of `std/` in
+  `nya lsp` and passed every simulated session. Two tests cover it on real threads: in `crates/frontend/src/database.rs`
+  one whose order salsa's events force, and in `crates/lsp/src/language_server.rs` one that repeats a server of 8 threads.
 - A parameter's default, R-063, for the plan of the next run. The parser reads it and nothing after it does: `nya check`
   answers P2 at a function's parameter with one, and P5 at a macro's. It is the first stop of 10 of the 309 files of
   `std/`, counted on 2026-12-23 on the P5 branches, below. Its seven gate tests, P2's, are listed under R-063 in
