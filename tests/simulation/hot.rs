@@ -12,6 +12,8 @@ use harness::sim::{
 };
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const SOURCE_PATH: &str = "/project/main.nl";
 const MILLISECOND_NS: u64 = 1_000_000;
 
@@ -150,13 +152,13 @@ const GREETING: &str = "main.GREETING";
 
 const STEP_BODY: &str = "return (count + 1) % 1000;";
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, its console and its
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, its console and its
 /// virtual clock returned beside it.
 fn platform_with_std(seed: Seed) -> (Platform, Arc<SimulatedConsole>, Arc<SimulatedClock>) {
     let files = SimulatedFileSystem::new(seed, Faults::NONE);
     let clock = files.clock();
     let console = Arc::new(SimulatedConsole::new());
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform {
         files: Arc::new(files),
         clock: clock.clone(),

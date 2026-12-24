@@ -3212,7 +3212,7 @@ impl Database {
 
     fn durability(&self, path: &Path) -> Durability {
         let layout = self.layout();
-        if path.starts_with(&layout.std) {
+        if layout.library.is_std(path) {
             Durability::HIGH
         } else if path.starts_with(layout.project.join(crate::loader::VENDOR_DIRECTORY)) {
             Durability::MEDIUM
@@ -3257,9 +3257,13 @@ fn declarations_changed(database: &Database, before: Vec<Copied>, after: Vec<Cop
 mod tests {
     use super::*;
     use crate::format::print;
+    use crate::loader::Library;
 
     fn database() -> Database {
-        Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1)
+        Database::new(
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
+            1,
+        )
     }
 
     fn read(text: &str) -> SourceText {
@@ -3335,7 +3339,8 @@ mod tests {
         const RUNS_MAX: usize = 7;
         let turns: Arc<TurnsShared> = Arc::default();
         let events = turns.clone();
-        let layout = Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") };
+        let layout =
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let mut database = Database::with_events(layout, 8, Box::new(move |event| events.event_meet(&event)));
         let groups = "scope main;\n\nconst .{ meta } := value;\nconst GROUPS := meta.precedence_groups(.{});\n";
         database.apply_edit(&[MAIN, "/std/core.nl"].map(PathBuf::from), vec![read(groups), read(OPERATORS_CORE)]);
@@ -3547,7 +3552,8 @@ mod tests {
     ) -> Vec<String> {
         let visited: Arc<std::sync::Mutex<Vec<salsa::DatabaseKeyIndex>>> = Arc::default();
         let log = visited.clone();
-        let layout = Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") };
+        let layout =
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let events = move |event: salsa::Event| {
             if let salsa::EventKind::DidValidateMemoizedValue { database_key }
             | salsa::EventKind::WillExecute { database_key } = event.kind
@@ -3682,7 +3688,8 @@ mod tests {
                 log.lock().expect("no test thread panicked").push(database_key);
             }
         };
-        let layout = Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") };
+        let layout =
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let mut database = Database::with_events(layout, 8, Box::new(events));
         database.roots_set(vec![PathBuf::from("/std/core.nl")]);
         database.apply_edit(&[MAIN, "/std/core.nl"].map(PathBuf::from), vec![read(USER), read(&core)]);

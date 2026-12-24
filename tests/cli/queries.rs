@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use super::commands::platform_with_std as platform_with;
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const SOURCE_PATH: &str = "/project/main.nl";
 /// Two overloads of `pick`, a function used twice, a local read inside an `if`, the prelude's expansion.
 const SOURCE: &str = "scope main;
@@ -52,10 +54,10 @@ const PICK_PRICE: &str = "main.pick(main.Price) -> main.Price";
 const PICK_COUPON: &str = "main.pick(main.Coupon) -> main.Coupon";
 const ORIGIN: &str = "main.origin() -> main.Price";
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `SOURCE`.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and `SOURCE`.
 fn platform_with_source() -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform.files.write(Path::new(SOURCE_PATH), SOURCE.as_bytes()).expect("the simulated file system writes");

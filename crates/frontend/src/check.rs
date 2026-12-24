@@ -141,10 +141,7 @@ fn file_at(db: Db<'_>, path: &Path) -> Option<SourceFile> {
 }
 
 pub fn file_is_std(db: Db<'_>, file: SourceFile) -> bool {
-    let (path, std) = (file.path(db), &layout(db).std);
-    // The bytes answer for a file of `std/`, without a walk over the components of both paths.
-    let below = path.as_os_str().as_encoded_bytes().strip_prefix(std.as_os_str().as_encoded_bytes());
-    below.is_some_and(|below| below.starts_with(b"/")) || path.starts_with(std)
+    layout(db).library.is_std(file.path(db))
 }
 
 /// The prelude, `std/core.nl`, when the program holds it, through its query.
@@ -154,12 +151,12 @@ pub fn prelude(db: Db<'_>) -> Option<SourceFile> {
 
 /// `prelude`'s body.
 pub(crate) fn prelude_find(db: Db<'_>) -> Option<SourceFile> {
-    file_at(db, &layout(db).std.join(PRELUDE_FILE))
+    file_at(db, &layout(db).library.std_file(PRELUDE_FILE))
 }
 
 /// Whether the file is `std/meta.nl`, whose names type a template's operands, R-268.
 pub(crate) fn is_meta(db: Db<'_>, file: SourceFile) -> bool {
-    *file.path(db) == layout(db).std.join(META_FILE)
+    *file.path(db) == layout(db).library.std_file(META_FILE)
 }
 
 /// Whether a file did not read or parse whole: no function of it is lowered and no chain of it folded, whose text a
@@ -195,13 +192,13 @@ pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
 }
 
 /// The scope path of a file's path without its extension or of a directory's: its path from the project root, a shipped
-/// binding's from `bindings/` or, under `std/` or `engine/`, that name and its path from there, `/` turned into `.`.
+/// binding's from `bindings/` or, in a scope of the toolchain's `lib/`, its path from there, `/` turned into `.`.
 fn path_scope(db: Db<'_>, path: &Path) -> String {
     let layout = layout(db);
-    let (prefix, relative) = match layout.toolchain_path(path) {
-        Some(toolchain) => (Some(toolchain.directory), toolchain.relative),
+    let (prefix, relative) = match layout.library.scope_path(path) {
+        Some(shipped) => (Some(shipped.scope), shipped.relative),
         None => {
-            let own = path.strip_prefix(&layout.project).or_else(|_| path.strip_prefix(layout.bindings()));
+            let own = path.strip_prefix(&layout.project).or_else(|_| path.strip_prefix(layout.library.bindings()));
             (None, own.unwrap_or(path))
         }
     };

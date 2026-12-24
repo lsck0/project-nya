@@ -190,6 +190,8 @@ fn r191_moved_c_head_leaves_the_oracle_green() {
 // ------------------------------------------------------------------------------------------- P6's harness column
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const SOURCE_PATH: &str = "/project/main.nl";
 const NYA_BIN: &str = "NYA_BIN";
 const PROGRAM_DIRECTORY: &str = "target/fuzz/programs";
@@ -203,10 +205,10 @@ const REACH_SEEDS: u64 = 1_000;
 
 // ---------------------------------------------------------------------------------------------------------- platform
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`.
 pub fn platform_with_std(seed: Seed) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform

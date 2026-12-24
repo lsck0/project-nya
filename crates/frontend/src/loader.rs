@@ -24,53 +24,115 @@ use harness::sim::{FileSystem, Platform};
 use crate::database::{CheckRun, Database, EmbedContent, EmbedKey, FileHead, SourceFile, SourceText};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 
-/// The variable that names the toolchain's `std/` for tests, over both other places.
-pub const STD_VARIABLE: &str = "NYA_STD";
+/// The variable that names the toolchain's `lib/` for tests, over both other places.
+pub const LIBRARY_VARIABLE: &str = "NYA_LIB";
+/// The toolchain's folder of all its nya code, R-021.
+pub const LIBRARY_DIRECTORY: &str = "lib";
+/// The standard library's folder in `lib/`, which holds the prelude, R-258.
 pub const STD_DIRECTORY: &str = "std";
-/// The toolchain's directory of the engine's modules, beside its `std/`, R-021.
-pub const ENGINE_DIRECTORY: &str = "engine";
 pub const VENDOR_DIRECTORY: &str = "vendor";
 pub const SOURCE_EXTENSION: &str = "nl";
-/// The toolchain's directory of the shipped C libraries' bindings, R-403, beside its `std/`, and their extension.
+/// The folder in `lib/` of the shipped C libraries' bindings, R-403, each a scope by its own name, and their extension.
 pub const BINDINGS_DIRECTORY: &str = "bindings";
 pub const INTERFACE_EXTENSION: &str = "ni";
 /// The file that is its directory's scope where the directory has one, R-021.
 pub const INDEX_FILE: &str = "index.nl";
 
-/// Where imports resolve: the toolchain's `std/`, with `engine/` and `bindings/` beside it, and the project root, which
-/// holds `vendor/` and `out/`.
+/// The toolchain's `lib/`, which holds all its nya code, and the names of the scopes in it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Library {
+    pub root: PathBuf,
+    /// The folders of `lib/` that are scopes, each by its name, R-021. `bindings/` is none: its files have names of
+    /// their own.
+    pub scopes: Vec<String>,
+    /// Why `lib/` did not list, R-380; a folder that is not there lists as empty.
+    pub unread: Option<String>,
+}
+
+impl Library {
+    /// `lib/` at `root` with the scopes it holds, by its listing alone: no file of it is read.
+    pub fn listed(files: &dyn FileSystem, root: PathBuf) -> Self {
+        let (scopes, unread) = match library_scopes(files, &root) {
+            Ok(scopes) => (scopes, None),
+            Err(error) if is_absent(&error) => (Vec::new(), None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        Self { root, scopes, unread }
+    }
+
+    /// `lib/` at `root` with these scopes, for a program that is not read from a disk.
+    pub fn of_scopes(root: impl Into<PathBuf>, scopes: &[&str]) -> Self {
+        Self { root: root.into(), scopes: scopes.iter().map(|&name| name.to_owned()).collect(), unread: None }
+    }
+
+    /// Whether an import whose first segment is `name` names a file of `lib/`. `std` always does, so that a toolchain
+    /// without it is told what is missing.
+    fn holds(&self, name: &str) -> bool {
+        name == STD_DIRECTORY || self.scopes.iter().any(|scope| scope == name)
+    }
+
+    pub fn std(&self) -> PathBuf {
+        self.root.join(STD_DIRECTORY)
+    }
+
+    /// A file of `std/` by its path there, in one allocation, since the queries of every body ask for some.
+    pub fn std_file(&self, name: &str) -> PathBuf {
+        let mut path = PathBuf::with_capacity(self.root.as_os_str().len() + STD_DIRECTORY.len() + name.len() + 2);
+        path.push(&self.root);
+        path.push(STD_DIRECTORY);
+        path.push(name);
+        path
+    }
+
+    pub fn bindings(&self) -> PathBuf {
+        self.root.join(BINDINGS_DIRECTORY)
+    }
+
+    /// Whether a file is one of `std/`, which has rules of its own: the prelude, the intrinsics and the outlines.
+    pub fn is_std(&self, path: &Path) -> bool {
+        // The bytes answer for a file of `std/`, without a walk over the components of both paths.
+        let below = path.as_os_str().as_encoded_bytes().strip_prefix(self.root.as_os_str().as_encoded_bytes());
+        below.is_some_and(|below| below.starts_with(b"/std/"))
+            || path.strip_prefix(&self.root).is_ok_and(|below| below.starts_with(STD_DIRECTORY))
+    }
+
+    /// The scope of `lib/` that `path` lies in and the path from there; `None` for one outside and for a binding.
+    pub fn scope_path<'path>(&self, path: &'path Path) -> Option<LibraryPath<'path>> {
+        let mut below = path.strip_prefix(&self.root).ok()?.components();
+        let scope = below.next()?.as_os_str().to_str().filter(|name| self.holds(name))?;
+        Some(LibraryPath { scope, relative: below.as_path() })
+    }
+}
+
+/// The names of the folders at `root` that an import can name, sorted.
+fn library_scopes(files: &dyn FileSystem, root: &Path) -> io::Result<Vec<String>> {
+    let mut scopes = Vec::new();
+    for entry in files.read_dir(root)? {
+        let Some(name) = entry.file_name().and_then(|name| name.to_str()) else { continue };
+        if name.contains('.') || name == BINDINGS_DIRECTORY {
+            continue;
+        }
+        match files.read_dir(&entry) {
+            Ok(_) => scopes.push(name.to_owned()),
+            Err(error) if is_absent(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    scopes.sort();
+    Ok(scopes)
+}
+
+/// A path in a scope of the toolchain's `lib/`.
+pub struct LibraryPath<'path> {
+    pub scope: &'path str,
+    pub relative: &'path Path,
+}
+
+/// Where imports resolve: the toolchain's `lib/` and the project root, which holds `vendor/` and `out/`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Layout {
-    pub std: PathBuf,
+    pub library: Library,
     pub project: PathBuf,
-}
-
-impl Layout {
-    /// The toolchain's `bindings/`, R-403.
-    pub fn bindings(&self) -> PathBuf {
-        self.std.with_file_name(BINDINGS_DIRECTORY)
-    }
-
-    /// The toolchain's `engine/`, R-021.
-    pub fn engine(&self) -> PathBuf {
-        self.std.with_file_name(ENGINE_DIRECTORY)
-    }
-
-    /// The directory of the toolchain that `path` lies in, by the first segment of an import from it, `std` or `engine`,
-    /// and the path from there.
-    pub fn toolchain_path<'path>(&self, path: &'path Path) -> Option<ToolchainPath<'path>> {
-        if let Ok(relative) = path.strip_prefix(&self.std) {
-            return Some(ToolchainPath { directory: STD_DIRECTORY, relative });
-        }
-        let relative = path.strip_prefix(self.engine()).ok()?;
-        Some(ToolchainPath { directory: ENGINE_DIRECTORY, relative })
-    }
-}
-
-/// A path in the toolchain's `std/` or `engine/`.
-pub struct ToolchainPath<'path> {
-    pub directory: &'static str,
-    pub relative: &'path Path,
 }
 
 /// `path` joined onto `current` without `.` and `..`, so two spellings of one file are one path. A `..` takes back the
@@ -95,20 +157,28 @@ fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBu
     normal
 }
 
-/// The toolchain's `std/`, PROJECT_SPEC, Week 4: `NYA_STD` when set, else `<directory of the nya executable>/../lib/std`
-/// when present, else the `lib/std/` of the checkout the executable was built from, `checkout`. It is normalized onto the
-/// current directory as `project_root` is, so a `std` file given as the root is the one file an import of it names.
-pub fn std_directory(platform: &Platform, checkout: &Path) -> PathBuf {
-    toolchain_directory(platform, STD_VARIABLE, "lib/std", checkout)
+/// The toolchain's `lib/`: `NYA_LIB` when set, else `<directory of the nya executable>/../lib` when `std/` stands in
+/// it, since a system has a `lib/` of its own there, else the `lib/` of the checkout the executable was built from,
+/// `checkout`. It is normalized onto the current directory as `project_root` is, so a file of it given as the root is
+/// the one file an import of it names.
+pub fn library_directory(platform: &Platform, checkout: &Path) -> PathBuf {
+    toolchain_directory(platform, LIBRARY_VARIABLE, LIBRARY_DIRECTORY, Some(STD_DIRECTORY), checkout)
 }
 
-/// The toolchain's directory `name`, found as its `std/` is: what `variable` names, else the one beside the executable's
-/// directory, else `checkout`.
-pub fn toolchain_directory(platform: &Platform, variable: &str, name: &str, checkout: &Path) -> PathBuf {
+/// The toolchain's directory `name`: what `variable` names, else the one beside the executable's directory, where it
+/// exists and holds `held`, else `checkout`.
+pub fn toolchain_directory(
+    platform: &Platform,
+    variable: &str,
+    name: &str,
+    held: Option<&str>,
+    checkout: &Path,
+) -> PathBuf {
     let environment = &platform.environment;
     let beside = || {
         let beside = environment.executable_path().ok()?.parent()?.parent()?.join(name);
-        platform.files.exists(&beside).then_some(beside)
+        let shown_by = held.map_or_else(|| beside.clone(), |held| beside.join(held));
+        platform.files.exists(&shown_by).then_some(beside)
     };
     let named = environment.variable(variable).filter(|path| !path.is_empty()).map(PathBuf::from);
     let directory = named.or_else(beside).unwrap_or_else(|| checkout.to_path_buf());
@@ -131,68 +201,67 @@ pub enum ImportProblem {
     NotAPath,
     /// The file the path names does not exist.
     Missing(PathBuf),
-    /// One name both the toolchain, by a shipped binding or its `engine/`, and a file or directory of the project have,
-    /// R-021: the toolchain's and the other.
+    /// One name both the toolchain, by a shipped binding or a scope of its `lib/`, and a file or directory of the
+    /// project have, R-021: the toolchain's and the other.
     Twice(PathBuf, PathBuf),
     /// The directory the path names, or one in it, does not list, with its OS error, R-380.
     Unreadable(PathBuf, String),
 }
 
 /// The places an import's path may name: a file, the directory whose scope it is when no file stands there, and, for
-/// one name alone, the binding of a shipped C library. A path into the toolchain's `engine/` holds where the project may
-/// have an `engine` of its own, which is an error.
+/// one name alone, the binding of a shipped C library. A path into a scope of the toolchain's `lib/` but `std` holds
+/// where the project may have a scope of that name, which is an error.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ImportPath {
     pub file: PathBuf,
     pub directory: PathBuf,
     pub binding: Option<PathBuf>,
-    pub engine: Option<EnginePlaces>,
+    pub shipped: Option<ShippedPlaces>,
 }
 
-/// The toolchain's `engine/` and the place at the project's root under its name.
+/// A scope of the toolchain's `lib/` and the place at the project's root under its name.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct EnginePlaces {
+pub struct ShippedPlaces {
     pub shipped: PathBuf,
     pub own: PathBuf,
 }
 
-/// What an import's path names, from its literal's text alone: under the toolchain's `std/` or `engine/` for that first
-/// segment, else from the project root, a file by its last segment with `.nl`; `std` or `engine` alone is the toolchain's
-/// directory by its `index.nl`. Whether
-/// either exists is its read's to say, so a read that fails for another reason carries its OS error, R-380. A git
-/// path, whose first segment holds a dot, R-286, is P5's. One name alone may be a shipped binding's, R-403.
+/// What an import's path names, from its literal's text alone: in the toolchain's `lib/` where the first segment is a
+/// scope there, else from the project root, a file by its last segment with `.nl`; `std` alone, or another scope of
+/// `lib/`, is that directory by its `index.nl`. Whether either exists is its read's to say, so a read that fails for
+/// another reason carries its OS error, R-380. A git path, whose first segment holds a dot, R-286, is P5's. One name
+/// alone may be a shipped binding's, R-403.
 pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportProblem> {
     let segments: Vec<&str> = text.split('/').collect();
     if segments.iter().any(|segment| matches!(*segment, "" | "." | "..") || segment.contains('\0')) {
         return Err(ImportProblem::NotAPath);
     }
+    let library = &layout.library;
     let (root, rest) = match segments[0] {
-        STD_DIRECTORY => (layout.std.clone(), &segments[1..]),
-        ENGINE_DIRECTORY => (layout.engine(), &segments[1..]),
+        first if library.holds(first) => (library.root.join(first), &segments[1..]),
         // A package's path holds its host and its repository, so one dotted name is none: a file with its extension.
         first if first.contains('.') && segments.len() == 1 => return Err(ImportProblem::NotAPath),
         first if first.contains('.') => harness::not_supported("P5"),
         _ => (layout.project.clone(), &segments[..]),
     };
+    // Which scopes `lib/` has is not known, so what the name means is not.
+    if let Some(error) = library.unread.as_ref().filter(|_| segments[0] != STD_DIRECTORY) {
+        return Err(ImportProblem::Unreadable(library.root.clone(), error.clone()));
+    }
     let directory = rest.iter().fold(root, |path, segment| path.join(segment));
     let file = match rest.split_last() {
         Some((last, _)) => directory.with_file_name(format!("{last}.{SOURCE_EXTENSION}")),
         None => directory.join(INDEX_FILE),
     };
     let binding = match segments[..] {
-        [name] if !is_toolchain_directory(name) => {
-            Some(layout.bindings().join(format!("{name}.{INTERFACE_EXTENSION}")))
-        }
+        [name] if !library.holds(name) => Some(library.bindings().join(format!("{name}.{INTERFACE_EXTENSION}"))),
         _ => None,
     };
-    let engine = (segments[0] == ENGINE_DIRECTORY)
-        .then(|| EnginePlaces { shipped: layout.engine(), own: layout.project.join(ENGINE_DIRECTORY) });
-    Ok(ImportPath { file, directory, binding, engine })
-}
-
-/// Whether an import whose first segment is `segment` names a file of the toolchain's `std/` or `engine/`.
-fn is_toolchain_directory(segment: &str) -> bool {
-    matches!(segment, STD_DIRECTORY | ENGINE_DIRECTORY)
+    // `std` is asked by nearly every file, and no program has one of its own.
+    let is_shipped = segments[0] != STD_DIRECTORY && library.holds(segments[0]);
+    let shipped = is_shipped
+        .then(|| ShippedPlaces { shipped: library.root.join(segments[0]), own: layout.project.join(segments[0]) });
+    Ok(ImportPath { file, directory, binding, shipped })
 }
 
 /// What the project's root has at `directory`, a path without an extension: the file of that name, else the directory
@@ -205,10 +274,10 @@ fn project_scope_find(files: &dyn FileSystem, file: &Path, directory: &Path) -> 
     holds_files.then(|| directory.to_path_buf())
 }
 
-/// Refuses a path into the toolchain's `engine/` where the project's root has an `engine` of its own, R-021. In the
-/// toolchain's own repository both are one directory and so one scope.
-fn engine_check(files: &dyn FileSystem, path: &ImportPath) -> Result<(), ImportProblem> {
-    let Some(EnginePlaces { shipped, own }) = &path.engine else { return Ok(()) };
+/// Refuses a path into a scope of the toolchain's `lib/` where the project's root has one of that name, R-021. In a
+/// project whose root is `lib/` itself both are one directory and so one scope.
+fn shipped_check(files: &dyn FileSystem, path: &ImportPath) -> Result<(), ImportProblem> {
+    let Some(ShippedPlaces { shipped, own }) = &path.shipped else { return Ok(()) };
     let is_one = |own: &Path| files.canonicalize(own).is_ok_and(|own| files.canonicalize(shipped).ok() == Some(own));
     if shipped == own || is_one(own) {
         return Ok(());
@@ -305,16 +374,16 @@ fn binding_name(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str().filter(|name| is_interface && !name.contains('.'))
 }
 
-/// The files and directories that the toolchain's `engine/` and `bindings/` and the project's root have under one name:
-/// an import of either is an error, R-021.
+/// The files and directories that the toolchain's `lib/` and the project's root have under one name: an import of
+/// either is an error, R-021.
 pub fn scopes_clashing(files: &dyn FileSystem, layout: &Layout) -> Vec<PathBuf> {
-    let bindings = files.read_dir(&layout.bindings()).unwrap_or_default();
+    let bindings = files.read_dir(&layout.library.bindings()).unwrap_or_default();
     let mut names: Vec<&str> = bindings.iter().filter_map(|path| binding_name(path)).collect();
-    names.push(ENGINE_DIRECTORY);
+    names.extend(layout.library.scopes.iter().map(String::as_str));
     let mut clashing = Vec::new();
     for name in names {
         let Ok(path) = import_resolve(layout, name) else { continue };
-        let checked = engine_check(files, &path).and_then(|()| binding_find(files, &path));
+        let checked = shipped_check(files, &path).and_then(|()| binding_find(files, &path));
         if let Err(ImportProblem::Twice(shipped, own)) = checked {
             clashing.extend([shipped, own]);
         }
@@ -323,31 +392,36 @@ pub fn scopes_clashing(files: &dyn FileSystem, layout: &Layout) -> Vec<PathBuf> 
 }
 
 /// The path an import names the file at `path` by, `import_resolve`'s inverse; `None` for a file no import reaches: one
-/// outside the project, `std/` and `engine/`, one of the project's own under such a name, which the toolchain's takes, or
+/// outside the project and `lib/`, one of the project's own under the name of a scope there, which that takes, or
 /// one below a directory whose name is no segment. An `index.nl` goes by its directory's
 /// path, which names nothing else, since a file beside the directory under its name is R-021's error; a shipped
 /// library's binding goes by its name alone; the project
 /// root's own directory has no path, so its `index.nl` goes by its own.
 pub fn import_text(layout: &Layout, path: &Path) -> Option<String> {
-    if path.parent()? == layout.bindings() {
+    let library = &layout.library;
+    if path.parent()? == library.bindings() {
         return binding_name(path).map(str::to_owned);
     }
     if path.extension()? != SOURCE_EXTENSION {
         return None;
     }
     let is_directory_scope = path.file_name()? == INDEX_FILE && path.parent()? != layout.project;
+    // `lib/` holds folders alone.
+    if !is_directory_scope && path.parent()? == library.root && library.root != layout.project {
+        return None;
+    }
     let path = if is_directory_scope { path.parent()?.to_path_buf() } else { path.with_extension("") };
-    let toolchain = layout.toolchain_path(&path);
-    let relative = match &toolchain {
-        Some(toolchain) => toolchain.relative,
+    let shipped = library.scope_path(&path);
+    let relative = match &shipped {
+        Some(shipped) => shipped.relative,
         None => path.strip_prefix(&layout.project).ok()?,
     };
-    let mut segments: Vec<&str> = toolchain.iter().map(|toolchain| toolchain.directory).collect();
+    let mut segments: Vec<&str> = shipped.iter().map(|shipped| shipped.scope).collect();
     for segment in relative {
         segments.push(segment.to_str().filter(|segment| !segment.contains('.'))?);
     }
-    let is_no_projects = |segment: &&str| *segment == VENDOR_DIRECTORY || is_toolchain_directory(segment);
-    if toolchain.is_none() && segments.first().is_some_and(is_no_projects) {
+    let is_no_projects = |segment: &&str| *segment == VENDOR_DIRECTORY || library.holds(segment);
+    if shipped.is_none() && segments.first().is_some_and(is_no_projects) {
         return None;
     }
     Some(segments.join("/"))
@@ -368,8 +442,8 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, [start, end]: [u32; 2]
                 .with_note(format!("`{}`: {error}", path.display()))
         }
         ImportProblem::Twice(binding, other) => {
-            let is_engine = binding.extension().is_none();
-            let shipped = if is_engine { "the engine" } else { "the C library's binding" };
+            let is_scope = binding.extension().is_none();
+            let shipped = if is_scope { "the scope" } else { "the C library's binding" };
             Diagnostic::error(Code::NameTaken, format!("`{text}` names two scopes"))
                 .with_primary(span, "imported here")
                 .with_note(format!("{shipped} `nya` ships, `{}`", binding.display()))
@@ -518,7 +592,7 @@ impl Loaded {
     pub fn refresh(&mut self, platform: &Platform, executor: &dyn Executor) {
         let _span = harness::probe!("load");
         let database = &mut self.database;
-        let prelude = database.layout().std.join(crate::check::PRELUDE_FILE);
+        let prelude = database.layout().library.std_file(crate::check::PRELUDE_FILE);
         let mut files: Vec<LoadedFile> = Vec::new();
         let mut directories: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
         let mut import_diagnostics = Vec::new();
@@ -593,7 +667,7 @@ impl Loaded {
                 }
                 for (text, span) in &head.imports {
                     let resolved = import_resolve(database.layout(), text).and_then(|path| {
-                        engine_check(platform.files.as_ref(), &path)?;
+                        shipped_check(platform.files.as_ref(), &path)?;
                         Ok((binding_find(platform.files.as_ref(), &path)?, path))
                     });
                     match resolved {
@@ -771,9 +845,8 @@ const _: () = assert!(size_of::<EmbeddingFile>() == 32);
 /// Who owns a file that may be embedded, R-105.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Repository {
-    Std,
-    /// The toolchain's `engine/`, which embeds from itself alone as `std/` does.
-    Engine,
+    /// A scope of the toolchain's `lib/`, by its place in `RepositoryRoots::shipped`: each embeds from itself alone.
+    Shipped(usize),
     Project,
     /// A package's directory under `vendor/`, the nearest one around the file that holds a `.git`, as each submodule's
     /// does, R-286.
@@ -782,8 +855,7 @@ enum Repository {
 
 /// The directories repositories are told apart by, their links followed.
 struct RepositoryRoots {
-    std: PathBuf,
-    engine: PathBuf,
+    shipped: Vec<PathBuf>,
     project: PathBuf,
     vendor: PathBuf,
 }
@@ -791,9 +863,11 @@ struct RepositoryRoots {
 impl RepositoryRoots {
     fn new(files: &dyn FileSystem, layout: &Layout) -> Self {
         let resolved = |path: &Path| files.canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let library = &layout.library;
+        let scopes = library.scopes.iter().map(String::as_str).filter(|&scope| scope != STD_DIRECTORY);
+        let scopes = std::iter::once(STD_DIRECTORY).chain(scopes);
         Self {
-            std: resolved(&layout.std),
-            engine: resolved(&layout.engine()),
+            shipped: scopes.map(|scope| resolved(&library.root.join(scope))).collect(),
             project: resolved(&layout.project),
             vendor: resolved(&layout.project.join(VENDOR_DIRECTORY)),
         }
@@ -801,11 +875,8 @@ impl RepositoryRoots {
 
     /// The owner of a file whose path has its links followed, `None` for one in no repository of the program.
     fn owner(&self, files: &dyn FileSystem, path: &Path) -> Option<Repository> {
-        if path.starts_with(&self.std) {
-            return Some(Repository::Std);
-        }
-        if path.starts_with(&self.engine) {
-            return Some(Repository::Engine);
+        if let Some(scope) = self.shipped.iter().position(|scope| path.starts_with(scope)) {
+            return Some(Repository::Shipped(scope));
         }
         if path.starts_with(&self.vendor) {
             let mut directories = path.ancestors().skip(1).take_while(|&directory| directory != self.vendor);
@@ -935,7 +1006,7 @@ mod tests {
     use super::*;
 
     fn layout() -> Layout {
-        Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") }
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") }
     }
 
     #[test]

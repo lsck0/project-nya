@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use frontend::diagnostic::FileId;
-use frontend::loader::{self, Layout};
+use frontend::loader::{self, Layout, Library};
 use frontend::syntax::{TokenKind, lex, scope_line_missing};
 use fuzz::checkout::std_sources;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{FileSystem, RealFileSystem, Seed};
 
-use super::check::{STD_PATH, platform_with_std};
+use super::check::{LIBRARY_PATH, STD_PATH, platform_with_std};
 
 const STD_DIRECTORY: &str = "lib/std";
 const STD_UNCHECKED_HEADING: &str = "\n## Files of `std/` with mistakes\n";
@@ -571,7 +571,8 @@ fn r248_std_core_declares_slice_as_the_slice_language_item() {
 /// `build.target` does, so this one stands for all.
 fn std_mistakes() -> BTreeMap<String, String> {
     let platform = platform_with_std(Seed(0));
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(STD_PATH).join(path)).collect();
     let loaded = loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots);
     let database = &loaded.database;

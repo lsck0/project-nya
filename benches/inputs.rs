@@ -712,6 +712,8 @@ pub const FUNCTION_LINES: usize = 8;
 /// The file a session opens and edits.
 pub const OPEN_UNIT: usize = CORPUS_FILES / 2;
 pub const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+pub const LIBRARY_PATH: &str = "/toolchain";
 pub const PROJECT_ROOT: &str = "/project";
 
 /// The `build.nl` of `benches/language_server_edit`'s project: its loop subscribes to every declaration of the corpus
@@ -789,10 +791,10 @@ pub fn corpus_files(subscribed: bool) -> Vec<(String, Vec<u8>)> {
 }
 
 /// A simulated platform holding `files` under the project root and what they reach of the checkout's `std/` at
-/// `STD_PATH`, which `NYA_STD` names.
+/// `STD_PATH`, under `NYA_LIB`.
 pub fn project_platform(files: &[(String, Vec<u8>)]) -> Platform {
     let simulated = Platform::simulated(Seed(0), Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..simulated };
     let sources: Vec<&[u8]> = files.iter().map(|(_, bytes)| bytes.as_slice()).collect();
     for (path, bytes) in std_reached(&sources) {
@@ -874,6 +876,8 @@ pub fn language_server_edit() {
 
 const LOAD_ROOT: &str = "/project/main.nl";
 const LOAD_STD: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LOAD_LIBRARY: &str = "/toolchain";
 
 /// Loads hello, whose `std/io` is the generated input here, over the simulated file system: two files read, parsed
 /// once each, summarized and copied declaration by declaration.
@@ -885,7 +889,10 @@ pub fn load() {
             panic!("the simulated file system refused {path}");
         }
     }
-    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let layout = frontend::loader::Layout {
+        library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
+        project: "/project".into(),
+    };
     let executor = ThreadExecutor::new(1);
     let loaded = frontend::loader::load(&platform, &executor, layout, black_box(std::path::Path::new(LOAD_ROOT)));
     assert_eq!(loaded.files.len(), files.len(), "the load reaches both files");
@@ -898,7 +905,10 @@ static CHAINS: [u8; generated_length(&CHAIN_INPUT)] = generated(&CHAIN_INPUT);
 
 /// The chains beside the checkout's `std/core`, both split into declarations and each declaration's copies read.
 fn chains_database() -> Database {
-    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let layout = frontend::loader::Layout {
+        library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
+        project: "/project".into(),
+    };
     let mut database = Database::new(layout, 1);
     let files = [(LOAD_ROOT, &CHAINS[..]), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
     database.apply_edit(
@@ -961,7 +971,10 @@ fn forms_prepare(program: &'static [u8]) -> Measured {
             panic!("the simulated file system refused {path}");
         }
     }
-    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let layout = frontend::loader::Layout {
+        library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
+        project: "/project".into(),
+    };
     let loaded = frontend::loader::load(&platform, &ThreadExecutor::new(1), layout, Path::new(LOAD_ROOT));
     Box::new(move || {
         let database = &loaded.database;
@@ -1046,7 +1059,10 @@ fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8
 
 /// The program of `root` over the `std/` that `platform` holds.
 fn std_written_load(platform: &Platform, executor: &ThreadExecutor, root: &str) -> frontend::loader::Loaded {
-    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let layout = frontend::loader::Layout {
+        library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
+        project: "/project".into(),
+    };
     frontend::loader::load(platform, executor, layout, black_box(Path::new(root)))
 }
 
@@ -1130,7 +1146,10 @@ const sum := fn(pair: Pair, scale: u64) -> u64 {
     let platform = hello_platform();
     let source = [HELLO, WRITTEN.as_bytes()].concat();
     platform.files.write(Path::new(LOAD_ROOT), &source).expect("the simulated file system writes");
-    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let layout = frontend::loader::Layout {
+        library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
+        project: "/project".into(),
+    };
     let executor = ThreadExecutor::new(1);
     let loaded = frontend::loader::load(&platform, &executor, layout, black_box(Path::new(LOAD_ROOT)));
     let database = &loaded.database;
@@ -1197,7 +1216,10 @@ pub fn check() {
 
 /// The measured part reads the outline of `std/core` and what it says of the file.
 fn outline_prepare() -> Measured {
-    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let layout = frontend::loader::Layout {
+        library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
+        project: "/project".into(),
+    };
     let mut database = Database::new(layout, 1);
     let added =
         database.apply_edit(&["/toolchain/std/core.nl".into()], vec![SourceText::read(STD_CORE.to_vec())]).added;
@@ -1528,7 +1550,10 @@ fn constants_prepare() -> Measured {
             panic!("the simulated file system refused {path}");
         }
     }
-    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let layout = frontend::loader::Layout {
+        library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
+        project: "/project".into(),
+    };
     let mut loaded = frontend::loader::load(&platform, &ThreadExecutor::new(1), layout, Path::new(LOAD_ROOT));
     loaded.database.code_hasher_install(lower::function_hash);
     for &file in loaded.database.files() {

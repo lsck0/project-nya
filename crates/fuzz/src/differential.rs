@@ -18,7 +18,7 @@ use backend::lower::{function_hash, program_lower};
 #[cfg(feature = "backend")]
 use frontend::diagnostic::{Format, LineIndex, Severity, SourceView, diagnostic_render};
 #[cfg(feature = "backend")]
-use frontend::loader::{self, Layout, Loaded};
+use frontend::loader::{self, Layout, Library, Loaded};
 #[cfg(feature = "backend")]
 use harness::NotSupported;
 #[cfg(feature = "backend")]
@@ -26,9 +26,9 @@ use harness::jobs::{Executor, SimulatedExecutor};
 use harness::sim::{Platform, ProcessCommand};
 
 const BUDGETS_PATH: &str = "benches/budgets.toml";
-/// The checkout's `std/`, the last place `loader::std_directory` looks.
+/// The checkout's `lib/`, the last place `loader::library_directory` looks.
 #[cfg(feature = "backend")]
-const STD_CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/std");
+const LIBRARY_CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib");
 const CLANG_FLAGS: &[&str] = &["-std=c17", "-O0"];
 
 /// A lowering bug the build plants on request, each a standing CI test of the differential, PROJECT_SPEC, P1a.
@@ -94,7 +94,8 @@ pub fn program_load(
     let current = platform.environment.current_directory();
     let current = current.map_err(|error| format!("the current directory cannot be read: {error}"))?;
     let (project, root) = loader::project_root(platform.files.as_ref(), source_path, &current);
-    let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
+    let library = loader::library_directory(platform, Path::new(LIBRARY_CHECKOUT));
+    let layout = Layout { library: Library::listed(platform.files.as_ref(), library), project };
     let mut loaded = loader::load(platform, executor, layout, &root);
     loaded.database.code_hasher_install(function_hash);
     let mut errors = String::new();

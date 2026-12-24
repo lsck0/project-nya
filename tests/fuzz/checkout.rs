@@ -3,12 +3,14 @@
 use std::path::{Path, PathBuf};
 
 use frontend::diagnostic::Code;
-use frontend::loader::{Layout, load};
+use frontend::loader::{Layout, Library, load};
 use fuzz::checkout::{std_reached, std_write};
 use harness::jobs::ThreadExecutor;
 use harness::sim::{Faults, Platform, Seed};
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const ROOT_PATH: &str = "/project/main.nl";
 
 /// The paths under `std/` the loader reads for `source` over the whole of `std/`, sorted, and the codes of its
@@ -17,7 +19,8 @@ fn loaded_files(source: &str) -> (Vec<PathBuf>, Vec<Code>) {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform.files.write(Path::new(ROOT_PATH), source.as_bytes()).expect("the simulated file system writes");
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let loaded = load(&platform, &ThreadExecutor::new(1), layout, Path::new(ROOT_PATH));
     let paths = loaded.files.iter().map(|loaded_file| loaded.database.path(loaded_file.file));
     let mut paths: Vec<PathBuf> =

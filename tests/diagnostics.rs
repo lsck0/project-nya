@@ -21,8 +21,10 @@ const GOLDEN_DIRECTORY: &str = "tests/diagnostics";
 const FIRST_CODE: &str = "N0001";
 /// The extension of a golden's list of paths whose reads fail.
 const READ_FAILS_EXTENSION: &str = "read_fails";
-/// Where P2's runners place the checkout's `std/`, which `NYA_STD` names.
+/// Where P2's runners place the checkout's `std/`, under `NYA_LIB`.
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 
 fn golden_render(path: &Path, source: &[u8]) -> Vec<u8> {
     let console = Arc::new(SimulatedConsole::new());
@@ -44,11 +46,11 @@ fn golden_read_fails(path: &Path) -> Vec<(PathBuf, ReadFailure)> {
 }
 
 /// `nya check <path> -format <format>` over a golden on a simulated platform holding the checkout's `std/` at
-/// `STD_PATH`, `NYA_STD` naming it, the golden's `.read_fails` honoured: the console's output and the fault-free
+/// `STD_PATH`, `NYA_LIB` naming it, the golden's `.read_fails` honoured: the console's output and the fault-free
 /// file system the run read, which holds every file a span may name.
 fn golden_check(path: &Path, source: &[u8], format: &str) -> (Vec<u8>, Arc<dyn FileSystem>) {
     let console = Arc::new(SimulatedConsole::new());
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform {
         console: console.clone(),
         environment: Arc::new(environment),
@@ -448,10 +450,10 @@ fn mutants(source: &str, kind: MutationKind) -> Vec<Mutant> {
     found
 }
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`.
 fn platform_with_std() -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform

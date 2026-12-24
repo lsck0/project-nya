@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use frontend::database::SourceText;
 use frontend::diagnostic::{Code, FileId};
-use frontend::loader::{Layout, Loaded, load};
+use frontend::loader::{Layout, Library, Loaded, load};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::Seed;
 
-use super::super::check::{STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{LIBRARY_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
 
 const TYPES: &str = "scope main;
 
@@ -355,7 +355,10 @@ fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
         let messages_after = |asked: Option<(usize, bool)>| {
             let platform = platform_with_std(Seed(0));
             platform.files.write(&main, format!("scope main;\n\n{rest}\n").as_bytes()).expect("a write");
-            let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+            let layout = Layout {
+                library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]),
+                project: PathBuf::from("/project"),
+            };
             let loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main);
             let file = loaded.database.file(&main).expect("main.nl is loaded");
             let declared = loaded.database.declarations_placed(file);
@@ -392,7 +395,8 @@ fn a_cycle_through_a_type_reports_the_same_after_each_edit() {
     let main = PathBuf::from("/project/main.nl");
     let platform = platform_with_std(Seed(0));
     platform.files.write(&main, cyclic.as_bytes()).expect("a write");
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let mut loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main);
     let messages = |loaded: &Loaded| {
         let file = loaded.database.file(&main).expect("main.nl is loaded");

@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 
 use frontend::database::SourceText;
 use frontend::diagnostic::Code;
-use frontend::loader::{self, Layout, Loaded};
+use frontend::loader::{self, Layout, Library, Loaded};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, Seed};
 
 use super::build_loop::primary_place;
 use super::check::{
-    STD_PATH, check_error_text, check_events, check_existing, check_run, codes_and_lines, platform_with_std,
+    LIBRARY_PATH, STD_PATH, check_error_text, check_events, check_existing, check_run, codes_and_lines,
+    platform_with_std,
 };
 use super::lines::line_of;
 use super::session::{TRACE_PATH, check_run as traced_check_run, lsp_session, span_count, trace_events_parse};
@@ -251,7 +252,8 @@ fn a_cycle_that_names_std_is_one_error() {
 }
 
 pub(super) fn program_load(platform: &Platform) -> Loaded {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     loader::load(platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH))
 }
 
@@ -445,7 +447,8 @@ fn outlines(events: &[serde_json::Value]) -> usize {
 
 /// The files of `std/` that `nya check <path>` outlines.
 fn files_outlined(platform: &Platform, path: &str) -> usize {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let loaded = loader::load(platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(path));
     loaded.database.files().iter().filter(|&&file| loaded.database.is_outlined(file)).count()
 }

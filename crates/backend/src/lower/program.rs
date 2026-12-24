@@ -166,27 +166,28 @@ fn instance_assert_checked(database: &Database, instance: Instance) {
 
 /// The module name of the file at `path`, its object's file name, in the letters, digits, `_` and `-` a module name
 /// takes: its path under the project root without `.nl`, `--` for each `/`, and `-` with two hexadecimal digits for any
-/// other byte; a file of the toolchain's `std/` opens with `std-_`, one of its `engine/` with `engine-_`, one of its
-/// `bindings/` with `bindings-_`, and one not ending in `.nl` ends in `-_`. No two paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over
-/// `MODULE_NAME_BYTES_MAX` keeps its start, cut between two bytes of the path, then `-h`, which no shorter name holds
-/// there, and the 128-bit hash of all of it.
+/// other byte; a file in the toolchain's `lib/` opens with the name of its folder there and `-_`, `std-_` or
+/// `bindings-_`, and one not ending in `.nl` ends in `-_`. No two paths share a name, `a/b.nl` giving `a--b` and
+/// `a-b.nl` `a-2db`. One over `MODULE_NAME_BYTES_MAX` keeps its start, cut between two bytes of the path, then `-h`,
+/// which no shorter name holds there, and the 128-bit hash of all of it.
 pub fn module_name(layout: &Layout, path: &Path) -> String {
-    let (mut name, relative) = if let Some(toolchain) = layout.toolchain_path(path) {
-        (format!("{}-_", toolchain.directory), toolchain.relative)
-    } else if let Ok(relative) = path.strip_prefix(layout.bindings()) {
-        (format!("{}-_", loader::BINDINGS_DIRECTORY), relative)
+    let library = &layout.library;
+    let mut name = String::new();
+    let relative = if let Some(shipped) = library.scope_path(path) {
+        shipped.scope.bytes().for_each(|byte| module_name_byte_push(&mut name, byte));
+        name.push_str("-_");
+        shipped.relative
+    } else if let Ok(relative) = path.strip_prefix(library.bindings()) {
+        name.push_str(&format!("{}-_", loader::BINDINGS_DIRECTORY));
+        relative
     } else {
-        (String::new(), path.strip_prefix(&layout.project).unwrap_or(path))
+        path.strip_prefix(&layout.project).unwrap_or(path)
     };
     let mut start_bytes = name.len();
     let bytes = relative.as_os_str().as_encoded_bytes();
     let stem = bytes.strip_suffix(b".nl");
     for &byte in stem.unwrap_or(bytes) {
-        match byte {
-            b'/' => name.push_str("--"),
-            b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => name.push(char::from(byte)),
-            _ => name.push_str(&format!("-{byte:02x}")),
-        }
+        module_name_byte_push(&mut name, byte);
         if name.len() <= MODULE_NAME_BYTES_MAX - MODULE_NAME_HASH_BYTES {
             start_bytes = name.len();
         }
@@ -202,13 +203,25 @@ pub fn module_name(layout: &Layout, path: &Path) -> String {
     name
 }
 
+/// Adds one byte of a path to a module name.
+fn module_name_byte_push(name: &mut String, byte: u8) {
+    match byte {
+        b'/' => name.push_str("--"),
+        b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => name.push(char::from(byte)),
+        _ => name.push_str(&format!("-{byte:02x}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use frontend::loader::Library;
+
     use super::*;
 
     #[test]
     fn module_names_are_valid_and_tell_every_path_apart() {
-        let layout = Layout { std: "/toolchain/std".into(), project: "/project".into() };
+        let layout =
+            Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: "/project".into() };
         let name = |path: &str| module_name(&layout, Path::new(path));
         assert_eq!(name("/project/main.nl"), "main");
         assert_eq!(name("/project/a/b.nl"), "a--b");
@@ -241,7 +254,8 @@ mod tests {
 
     #[test]
     fn a_module_name_too_long_for_a_file_keeps_its_start_and_ends_in_a_hash() {
-        let layout = Layout { std: "/toolchain/std".into(), project: "/project".into() };
+        let layout =
+            Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: "/project".into() };
         let name = |stem: &str| module_name(&layout, Path::new(&format!("/project/{stem}.nl")));
         let longest = "a".repeat(MODULE_NAME_BYTES_MAX);
         assert_eq!(name(&longest), longest, "a name that fits stays as it is");

@@ -24,7 +24,7 @@ use harness::log::Level;
 use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replace};
 
 use crate::commands::Invocation;
-use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, program_report, std_directory};
+use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
 /// edits halve each round, and one fix reveals the next a few times, not without end.
@@ -59,7 +59,7 @@ pub(crate) fn fix(
         }
     }
     output.counts.name(&["errors", "warnings", "changed", "edits"]);
-    let layout = Layout { std: std_directory(platform), project: project.clone() };
+    let layout = Layout { library: library(platform), project: project.clone() };
     let Settled { round, originals, held } = rounds_settle(platform, executor, &layout, root);
     let (replacements, edits) = replacements_find(originals, &held);
     harness::counter!("fix.edits", edits);
@@ -253,8 +253,8 @@ impl Round {
     fn fixes(&self, layout: &Layout, root: &Path, held: &HeldFiles, kept: &BTreeSet<PathBuf>) -> Vec<Fix> {
         let database = &self.loaded.database;
         let named = held.key(root);
-        let shipped = [layout.std.clone(), layout.engine()];
-        let toolchain = [shipped.clone(), shipped.map(|directory| held.key(&directory))].concat();
+        let shipped = &layout.library.root;
+        let toolchain = [shipped.clone(), held.key(shipped)];
         let foreign = |path: &Path| {
             toolchain.iter().any(|directory| path.starts_with(directory))
                 || path.iter().any(|part| part == VENDOR_DIRECTORY)

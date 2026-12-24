@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use harness::sim::{Platform, Seed, SimulatedEnvironment};
 
-use super::super::check::{SOURCE_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    LIBRARY_PATH, SOURCE_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std,
+};
 use super::super::database::{database_of, declared};
 
 #[test]
@@ -281,7 +283,7 @@ fn a_shipped_library_is_imported_by_its_name() {
     let platform = platform_with_std(Seed(0));
     let archive = Path::new(STD_PATH).with_file_name("archives").join("x86_64-linux-glibc/sdl/libsdl.a");
     platform.files.write(&archive, b"").expect("the simulated file system writes");
-    let variables = [("NYA_STD", STD_PATH), ("NYA_ARCHIVES", "/toolchain/archives")];
+    let variables = [("NYA_LIB", LIBRARY_PATH), ("NYA_ARCHIVES", "/toolchain/archives")];
     assert!(archive.starts_with(variables[1].1), "{}", archive.display());
     let variables = variables.map(|(name, value)| (name.to_owned(), value.to_owned())).to_vec();
     let environment = Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1));

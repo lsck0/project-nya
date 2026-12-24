@@ -25,7 +25,7 @@ use frontend::database::{Database, FileHead, ReadStop, ReadToken, SourceFile, So
 use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
-use frontend::loader::{self, ImportPath, Layout, Loaded};
+use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
 use harness::jobs::{Executor, Job, Spawner};
@@ -151,8 +151,8 @@ fn frame_refusal(id: &Value, code: ErrorCode, message: &str) -> Vec<u8> {
 
 /// What the driver gives the server.
 pub struct Settings {
-    /// The `std/` of the checkout the executable was built from, for `loader::std_directory`.
-    pub std_checkout: PathBuf,
+    /// The `lib/` of the checkout the executable was built from, for `loader::library_directory`.
+    pub library_checkout: PathBuf,
     /// The C libraries the toolchain ships for the host, R-403, for `Database::libraries_install`.
     pub libraries: BTreeSet<String>,
     /// What a crash report records.
@@ -476,7 +476,7 @@ impl OutlinedChecks {
 struct LanguageServer {
     shared: Arc<Shared>,
     executor: Arc<dyn Executor>,
-    std: PathBuf,
+    library: Library,
     version: String,
     phase: Phase,
     client: Client,
@@ -491,7 +491,10 @@ struct LanguageServer {
 impl LanguageServer {
     fn new(connection: Arc<Connection>, platform: &Platform, executor: Arc<dyn Executor>, settings: Settings) -> Self {
         Self {
-            std: loader::std_directory(platform, &settings.std_checkout),
+            library: Library::listed(
+                platform.files.as_ref(),
+                loader::library_directory(platform, &settings.library_checkout),
+            ),
             shared: Arc::new(Shared {
                 platform: platform.clone(),
                 context: settings.context,
@@ -818,7 +821,7 @@ impl LanguageServer {
         let open: Vec<PathBuf> = self.documents.keys().cloned().collect();
         for path in &open {
             if !self.programs.values().any(|program| program.holds(path)) {
-                let program = Program::load(&self.shared, &platform, self.executor.as_ref(), &self.std, path);
+                let program = Program::load(&self.shared, &platform, self.executor.as_ref(), &self.library, path);
                 self.programs.insert(path.clone(), program);
                 updated.insert(path.clone());
             }
@@ -1215,10 +1218,13 @@ impl NamesReading {
     }
 
     /// What `read` gives of the directories whose files are offered, listed, in the order their names are read: the
-    /// project's, then the toolchain's `std/`, `bindings/` and `engine/`.
+    /// project's, then those of the toolchain's `lib/`, `std/` and `bindings/` before its other scopes.
     fn directories_listed<Answer>(&self, layout: &Layout, read: impl FnOnce(&[&Path]) -> Answer) -> Answer {
-        let (bindings, engine) = (layout.bindings(), layout.engine());
-        let directories = [layout.project.as_path(), layout.std.as_path(), &bindings, &engine];
+        let library = &layout.library;
+        let mut directories = vec![layout.project.clone(), library.std(), library.bindings()];
+        let others = library.scopes.iter().filter(|&scope| scope != loader::STD_DIRECTORY);
+        directories.extend(others.map(|scope| library.root.join(scope)));
+        let directories: Vec<&Path> = directories.iter().map(PathBuf::as_path).collect();
         self.shared.public_names.directories_list(self.files.as_ref(), &directories);
         read(&directories)
     }
@@ -1347,9 +1353,9 @@ struct Failed {
 
 impl Program {
     /// The program `nya check <root>` loads.
-    fn load(shared: &Shared, platform: &Platform, executor: &dyn Executor, std: &Path, root: &Path) -> Self {
+    fn load(shared: &Shared, platform: &Platform, executor: &dyn Executor, library: &Library, root: &Path) -> Self {
         let (project, root) = loader::project_root(platform.files.as_ref(), root, Path::new("/"));
-        let layout = Layout { std: std.to_path_buf(), project };
+        let layout = Layout { library: library.clone(), project };
         let loaded = loaded_empty(shared, layout, executor, std::slice::from_ref(&root));
         let mut program = Self { root, loaded, unfiled: BTreeSet::new(), failure: None };
         program.follow(shared, platform, executor);
@@ -2046,7 +2052,7 @@ mod tests {
         let root = PathBuf::from("/project");
         let context = CrashContext { compiler_version: String::new(), command: Vec::new(), seed: Seed(0), root };
         Settings {
-            std_checkout: PathBuf::from("/toolchain/std"),
+            library_checkout: PathBuf::from("/toolchain"),
             libraries: BTreeSet::new(),
             context,
             version: "test".to_owned(),
@@ -3009,7 +3015,10 @@ mod tests {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/std");
         let real = RealFileSystem::new();
         for path in directory_files(&real, &checkout).expect("the checkout's std lists") {
-            let held = settings().std_checkout.join(path.strip_prefix(&checkout).expect("it stands under std"));
+            let held = settings()
+                .library_checkout
+                .join(loader::STD_DIRECTORY)
+                .join(path.strip_prefix(&checkout).expect("it stands under std"));
             platform.files.write(&held, &real.read(&path).expect("a file of std reads")).expect("the file writes");
         }
 
@@ -3026,7 +3035,10 @@ mod tests {
         let on_one = published(Arc::new(SimulatedExecutor::new(Seed(0))));
         assert!(!on_one.is_empty(), "std checks clean, so this test needs a program with errors and forms of its own");
 
-        let layout = Layout { std: settings().std_checkout, project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes(settings().library_checkout, &["std"]),
+            project: PathBuf::from("/project"),
+        };
         let main = Path::new("/project/main.nl");
         let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, main);
         let mut checked = Reported::new();

@@ -5,12 +5,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use frontend::database::{Database, SourceText};
-use frontend::loader::Layout;
+use frontend::loader::{Layout, Library};
 use fuzz::evaluate::{Run, Stop, Value, body_run};
 
 /// The run of `const main := fn() { <body> };` with the constant `LEVEL` 3.
 fn run(body: &str) -> Run {
-    let mut database = Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1);
+    let mut database = Database::new(
+        Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
+        1,
+    );
     let source = format!("scope main;\n\nconst main := fn() {{ {body} }};\n");
     let edit = database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![SourceText::read(source.into_bytes())]);
     let declaration = database.file_summary(edit.added[0]).declarations[0];

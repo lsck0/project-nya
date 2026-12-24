@@ -13,6 +13,8 @@ mod regions;
 mod words;
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const STD_SOURCE_DIRECTORY: &str = "lib/std";
 const SOURCE_PATH: &str = "/project/main.nl";
 
@@ -29,10 +31,10 @@ fn directory_copy(real: &RealFileSystem, platform: &Platform, source: &Path, tar
     }
 }
 
-/// A simulated platform holding the checkout's whole `std/` at `STD_PATH`, which `NYA_STD` names.
+/// A simulated platform holding the checkout's whole `std/` at `STD_PATH`, under `NYA_LIB`.
 fn platform_with_std() -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     directory_copy(&RealFileSystem::new(), &platform, Path::new(STD_SOURCE_DIRECTORY), Path::new(STD_PATH));
     platform

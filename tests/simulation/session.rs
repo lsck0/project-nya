@@ -20,6 +20,8 @@ use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const ROOT_URI: &str = "file:///project";
 const SESSION_SEEDS: u64 = 10_000;
 const SESSION_STEPS: usize = 6;
@@ -146,11 +148,11 @@ fn uri(file: usize) -> String {
     format!("file://{}", PROJECT[file].path)
 }
 
-/// A simulated platform of `seed` holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and the
+/// A simulated platform of `seed` holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and the
 /// project's files at `state`.
 fn platform_at(seed: Seed, state: &ProjectState) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (file, project_file) in PROJECT.iter().enumerate() {

@@ -26,7 +26,7 @@ use frontend::database::{Database, Declaration, Instance, SourceText};
 use frontend::diagnostic::{Code, FileId, Label, Severity};
 use frontend::format::{Refusal, format};
 use frontend::interpret::{Cause, Code as FunctionCode, Evaluation, arguments_join};
-use frontend::loader::{self, Layout};
+use frontend::loader::{self, Layout, Library};
 use frontend::query::names_dump;
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
 use fuzz::checkout;
@@ -447,7 +447,7 @@ pub fn part_imports(index: Option<usize>) -> Vec<usize> {
 /// The checkout's `std/` files on the platform at `STD_PATH`, and the platform's environment naming it.
 pub fn std_write(platform: Platform) -> Platform {
     checkout::std_write(platform.files.as_ref(), Path::new(STD_PATH));
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     Platform { environment: Arc::new(environment), ..platform }
 }
 
@@ -478,7 +478,8 @@ pub fn project_write(platform: &Platform) {
 /// A load as a comparable value: per file in load order its path, round, read outcome, summary entries, signature
 /// copies and diagnostic codes.
 fn load_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
@@ -705,7 +706,8 @@ fn format_command_schedules() {
 /// file, its path, its diagnostics' codes with every label's file and bytes, and each function's lowering input, or
 /// the crash.
 fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
@@ -815,7 +817,8 @@ const EXPAND_SOURCES: [(&str, &str); 2] = [
 /// Every declaration's core text and diagnostics, expanded as jobs of the schedule, by file and place; a file that
 /// failed to read has none.
 fn expand_outcome(platform: &Platform, schedule: Seed) -> Vec<String> {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     // The simulated files fail inside a trace session alone.
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
@@ -886,7 +889,8 @@ fn fold_write(platform: Platform) -> Platform {
 /// Per file under one seed's schedule: its path, its load's and its fold's diagnostics by code and position, and each
 /// chain's tree; or the crash.
 fn fold_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(schedule);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
@@ -944,7 +948,8 @@ fn fold_schedules() {
 /// Each name and type of every declaration under a schedule, one line each, and the paths of the files that failed to
 /// read, or the crash.
 fn names_outcome(platform: &Platform, schedule: Seed) -> Result<(Vec<String>, Vec<String>), String> {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let executor = SimulatedExecutor::new(schedule);
@@ -1140,7 +1145,8 @@ fn evaluation_named(database: &Database, mut evaluation: Evaluation) -> NamedEva
 /// What `sum`, `twice` and `fourfold` give for each pair, one job per call on a clone of the loaded program's
 /// database, or the crash a faulted load leads to.
 fn interpret_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<Option<NamedEvaluation>>, String> {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(schedule);
     let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         loader::load(platform, &executor, layout, Path::new(ROOT_PATH))
@@ -1599,6 +1605,8 @@ fn bind_schedules() {
 const HOT_SOURCE_PATH: &str = "/project/main.nl";
 const HOT_TRACE_PATH: &str = "/project/out/trace.json";
 const HOT_STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const HOT_LIBRARY_PATH: &str = "/toolchain";
 const HOT_EXIT_CODE: u8 = 7;
 /// The `arguments` of a `socket_refused` log event name its socket: the agent's 0.
 const SOCKET_AGENT: u64 = 0;
@@ -1616,11 +1624,12 @@ const main := fn() {{\n    hot.safe_point();\n    step();\n    hot.safe_point();
     .into_bytes()
 }
 
-/// A simulated platform of `seed` holding the checkout's `std/` at `HOT_STD_PATH`, which `NYA_STD` names, the old
+/// A simulated platform of `seed` holding the checkout's `std/` at `HOT_STD_PATH`, under `NYA_LIB`, the old
 /// program at `HOT_SOURCE_PATH`, its console captured and its agent link `program`.
 fn hot_platform(seed: Seed, program: Arc<SimulatedProgram>) -> (Platform, Arc<SimulatedConsole>) {
     let platform = Platform::simulated(seed, Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), HOT_STD_PATH.to_owned())], 1);
+    let environment =
+        SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), HOT_LIBRARY_PATH.to_owned())], 1);
     let console = Arc::new(SimulatedConsole::new());
     let platform =
         Platform { environment: Arc::new(environment), console: console.clone(), agent: program, ..platform };
@@ -1930,6 +1939,8 @@ fn r015_only_the_link_waits_on_the_whole_program() {
 const WATCH_ENTRY_PATH: &str = "/project/main.nl";
 const WATCH_TRACE_PATH: &str = "/project/out/trace.json";
 const WATCH_STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const WATCH_LIBRARY_PATH: &str = "/toolchain";
 const WATCH_SAVE_NS: u64 = 100_000_000;
 const WATCH_EXIT_NS: u64 = 600_000_000;
 const WATCH_SAFE_POINT_INTERVAL_NS: u64 = 1_000_000;
@@ -2060,8 +2071,11 @@ fn watch_simulated(
     };
     let platform = Platform::simulated_watch(seed, faults, program, agent_faults, vec![save]);
     let console = Arc::new(harness::sim::SimulatedConsole::new());
-    let environment =
-        harness::sim::SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), WATCH_STD_PATH.to_owned())], 1);
+    let environment = harness::sim::SimulatedEnvironment::new(
+        Vec::new(),
+        vec![("NYA_LIB".to_owned(), WATCH_LIBRARY_PATH.to_owned())],
+        1,
+    );
     let platform = Platform { console: console.clone(), environment: Arc::new(environment), ..platform };
     checkout::std_write(platform.files.as_ref(), Path::new(WATCH_STD_PATH));
     platform.files.write(Path::new(WATCH_ENTRY_PATH), &watch_program(1)).map_err(|error| error.to_string())?;
@@ -2942,14 +2956,16 @@ const fourth := fn(value: u64) -> u64 {\n    return value + missing_three;\n};\n
 // ------------------------------------------------------------------------------------- the build's message loop
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const PROJECT_ROOT: &str = "/project";
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files` under the
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and `files` under the
 /// project root.
 fn project_platform(files: &[(&str, &str)]) -> Platform {
     let simulated = Platform::simulated(Seed(0), Faults::NONE);
     let environment =
-        harness::sim::SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+        harness::sim::SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..simulated };
     checkout::std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, text) in files {

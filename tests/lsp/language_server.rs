@@ -35,9 +35,9 @@ use serde_json::{Value, json};
 use crate::inputs;
 
 use crate::{
-    EXIT_SUCCESS, INITIALIZE_ID, ROOT_URI, SOURCE_PATH, SOURCE_URI, STD_PATH, STD_SOURCE_DIRECTORY, Session,
-    Transcript, check_diagnostics, cli_events, edits_apply, platform_with_std, platform_with_std_faulted, position,
-    position_json, range_start,
+    EXIT_SUCCESS, INITIALIZE_ID, LIBRARY_PATH, ROOT_URI, SOURCE_PATH, SOURCE_URI, STD_PATH, Session, Transcript,
+    check_diagnostics, cli_events, edits_apply, platform_with_std, platform_with_std_faulted, position, position_json,
+    range_start,
 };
 
 /// A user type with a user operator, `Price.(_ + _)`, a function used twice and a local of the user type.
@@ -2412,10 +2412,10 @@ fn r286_the_language_server_never_fetches_and_offers_nya_build_at_the_import() {
 }
 // ------------------------------------------------------------------------------------------------------- platforms
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files`.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and `files`.
 fn platform_with_files(files: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, text) in files {
@@ -2424,10 +2424,10 @@ fn platform_with_files(files: &[(&str, &str)]) -> Platform {
     platform
 }
 
-/// The real environment of a project in `directory`, with the checkout's `std/` as `NYA_STD`.
+/// The real environment of a project in `directory`, with the checkout's `lib/` as `NYA_LIB`.
 struct ProjectEnvironment {
     directory: PathBuf,
-    std: String,
+    library: String,
 }
 
 impl Environment for ProjectEnvironment {
@@ -2436,7 +2436,7 @@ impl Environment for ProjectEnvironment {
     }
 
     fn variable(&self, name: &str) -> Option<String> {
-        if name == "NYA_STD" { Some(self.std.clone()) } else { RealEnvironment::new().variable(name) }
+        if name == "NYA_LIB" { Some(self.library.clone()) } else { RealEnvironment::new().variable(name) }
     }
 
     fn thread_count(&self) -> usize {
@@ -2456,10 +2456,10 @@ impl Environment for ProjectEnvironment {
     }
 }
 
-/// The checkout's `std/` as an absolute path.
-fn checkout_std() -> String {
+/// The checkout's `lib/` as an absolute path.
+fn checkout_library() -> String {
     let checkout = RealEnvironment::new().current_directory().expect("the test runs in the checkout");
-    checkout.join(STD_SOURCE_DIRECTORY).to_string_lossy().into_owned()
+    checkout.join("lib").to_string_lossy().into_owned()
 }
 
 /// A directory of its own under the target's temporary directory, removed when dropped.
@@ -2476,7 +2476,7 @@ impl ScratchDirectory {
 
     /// The real platform, its current directory this one.
     fn platform(&self) -> Platform {
-        let environment = ProjectEnvironment { directory: self.path.clone(), std: checkout_std() };
+        let environment = ProjectEnvironment { directory: self.path.clone(), library: checkout_library() };
         Platform { environment: Arc::new(environment), ..Platform::real() }
     }
 

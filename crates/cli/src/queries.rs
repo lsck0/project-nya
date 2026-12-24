@@ -18,9 +18,7 @@ use harness::sim::Platform;
 use serde_json::Map;
 
 use crate::commands::Invocation;
-use crate::{
-    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, program_report, std_directory,
-};
+use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
 
 /// How a query is asked and answered; `Err` names what an argument that means nothing named.
 #[derive(Clone, Copy)]
@@ -196,7 +194,7 @@ pub(crate) fn query(
 
 /// The program of `roots`, on a database of its own: no server publishes one before R-351's sockets.
 fn program_load(platform: &Platform, executor: &dyn Executor, project: PathBuf, roots: &[PathBuf]) -> Loaded {
-    let layout = Layout { std: std_directory(platform), project };
+    let layout = Layout { library: library(platform), project };
     let mut loaded = loader::load_roots(platform, executor, layout, roots);
     loaded.database.libraries_install(libraries_shipped(platform, codegen_llvm::Target::host()));
     loaded

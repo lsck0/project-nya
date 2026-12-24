@@ -661,6 +661,8 @@ const EXIT_SUCCESS: u8 = 0;
 const EXIT_PROGRAM: u8 = 1;
 const EXIT_ENVIRONMENT: u8 = 3;
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const EXECUTABLE_SIMULATED_PATH: &str = "/project/out/bin/main";
 /// The modes `nya run` builds ahead of time at P1a, R-002: `release` exists from P3.
 const MODES_P1A: &[&str] = &["debug", "dev"];
@@ -714,9 +716,9 @@ impl Processes for RefusingProcesses {
     }
 }
 
-/// A simulated platform over `console` holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
+/// A simulated platform over `console` holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`.
 fn platform_simulated_with_std(console: Arc<dyn Console>) -> Platform {
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform =
         Platform { console, environment: Arc::new(environment), ..Platform::simulated(Seed(1), Faults::NONE) };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
@@ -1942,7 +1944,10 @@ fn develop_corpus_writes_files_that_parse_and_load_from_the_root_in_exactly_the_
             assert!(tree.diagnostics.is_empty(), "{}: {:?}", path.display(), tree.diagnostics);
         }
         let project = Path::new(SIMULATED_CURRENT_DIRECTORY).join(CORPUS_DIRECTORY);
-        let layout = frontend::loader::Layout { std: STD_PATH.into(), project: project.clone() };
+        let layout = frontend::loader::Layout {
+            library: frontend::loader::Library::of_scopes(LIBRARY_PATH, &["engine", "std"]),
+            project: project.clone(),
+        };
         let executor = harness::jobs::SimulatedExecutor::new(Seed(1));
         let loaded = frontend::loader::load(&platform, &executor, layout, &project.join("main.nl"));
         let reached = |path: &Path| loaded.files.iter().any(|file| loaded.database.path(file.file) == path);
@@ -3340,7 +3345,7 @@ fn checkout_copy(directory: &str, files: &dyn FileSystem, target: &Path) {
         .unwrap_or_else(|error| panic!("{directory}/ copies: {error}"));
 }
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files`.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and `files`.
 pub(crate) fn platform_with_std(files: &[(&str, &str)]) -> Platform {
     let platform = platform_simulated_with_std(Arc::new(SimulatedConsole::new()));
     for (path, text) in files {
@@ -3349,7 +3354,7 @@ pub(crate) fn platform_with_std(files: &[(&str, &str)]) -> Platform {
     platform
 }
 
-/// The real environment of a project in `directory`, its `std/` the copy beside it.
+/// The real environment of a project in `directory`, its `lib/` the copy beside it.
 struct ProjectEnvironment {
     directory: PathBuf,
 }
@@ -3360,8 +3365,8 @@ impl Environment for ProjectEnvironment {
     }
 
     fn variable(&self, name: &str) -> Option<String> {
-        if name == "NYA_STD" {
-            Some(self.directory.join("std").to_string_lossy().into_owned())
+        if name == "NYA_LIB" {
+            Some(self.directory.join("lib").to_string_lossy().into_owned())
         } else {
             RealEnvironment::new().variable(name)
         }
@@ -3395,7 +3400,7 @@ impl Scratch {
         let scratch = Self { path: Path::new(env!("CARGO_TARGET_TMPDIR")).join(name) };
         assert!(scratch.remove(), "{} is removed", scratch.path.display());
         let files = RealFileSystem::new();
-        checkout_copy("lib/std", &files, &scratch.path.join("std"));
+        checkout_copy("lib/std", &files, &scratch.path.join("lib/std"));
         checkout_copy("examples", &files, &scratch.path.join("examples"));
         scratch
     }
@@ -4277,7 +4282,7 @@ fn tree_copy(platform: &Platform, from: &str, to: &str) {
         .expect("the checkout's directory copies onto the simulated file system");
 }
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, with its console.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, with its console.
 fn platform_with_std_console() -> (Platform, Arc<SimulatedConsole>) {
     let console = Arc::new(SimulatedConsole::new());
     (platform_simulated_with_std(console.clone()), console)

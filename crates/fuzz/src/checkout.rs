@@ -9,12 +9,12 @@ use std::sync::OnceLock;
 
 use frontend::check::PRELUDE_FILE;
 use frontend::database::{Database, SourceText};
-use frontend::loader::{Layout, SOURCE_EXTENSION, STD_DIRECTORY, import_files, import_resolve};
+use frontend::loader::{Layout, Library, SOURCE_EXTENSION, STD_DIRECTORY, import_files, import_resolve};
 use harness::sim::{FileSystem, RealFileSystem, directory_files};
 
-/// The checkout's `std/` on the disk.
-fn std_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib").join(STD_DIRECTORY)
+/// The checkout's `lib/` on the disk.
+fn library_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib")
 }
 
 /// A file of `std/` and, once asked, the files its imports name.
@@ -28,7 +28,7 @@ fn std_files() -> &'static BTreeMap<PathBuf, StdFile> {
     static FILES: OnceLock<BTreeMap<PathBuf, StdFile>> = OnceLock::new();
     FILES.get_or_init(|| {
         let files = RealFileSystem::new();
-        let root = std_root();
+        let root = library_root().join(STD_DIRECTORY);
         let paths = directory_files(&files, &root).unwrap_or_else(|error| panic!("{}: {error}", root.display()));
         paths
             .into_iter()
@@ -75,7 +75,8 @@ pub fn std_reached(sources: &[&[u8]]) -> Vec<(&'static Path, &'static [u8])> {
 
 /// The files of `std/` the imports of `source` name, as the loader takes them.
 fn std_imported(source: &[u8]) -> Vec<&'static Path> {
-    let layout = Layout { std: std_root(), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(library_root(), &[STD_DIRECTORY]), project: PathBuf::from("/project") };
     let path = layout.project.join("main.nl");
     let mut database = Database::new(layout.clone(), 1);
     database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(source.to_vec())]);
@@ -83,6 +84,6 @@ fn std_imported(source: &[u8]) -> Vec<&'static Path> {
     let paths = summary.imports.iter().filter_map(|import| import_resolve(&layout, summary.import_path(import)).ok());
     let files = paths.flat_map(|path| import_files(&RealFileSystem::new(), path));
     files
-        .filter_map(|file| Some(std_files().get_key_value(file.strip_prefix(&layout.std).ok()?)?.0.as_path()))
+        .filter_map(|file| Some(std_files().get_key_value(file.strip_prefix(layout.library.std()).ok()?)?.0.as_path()))
         .collect()
 }

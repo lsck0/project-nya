@@ -715,21 +715,21 @@ platform module is the error of R-077 at the compile time call.
 
 ### Native macros
 
-A user macro compiles once to native code, `macro_code(definition, target)`, cached under `out/cache/macros/` by the
-nya IR hash of everything it reaches, the host, the target and the compiler version, R-345, since a macro's code may
-read `build.target` and an edited helper must not leave old code cached; a hot ordinary compile time function takes
-the same path. Native compile time code counts steps per back edge and call as the interpreter does, polls cancellation
-every 4096 steps, R-081, and runs on a guarded thread whose trap handler turns a trap or overrun into the compile time
-error, so a trap or an endless loop in a macro is a diagnostic; under `nya lsp` that thread lives in the macro host
-process of R-081, so a fault the handler cannot classify restarts the host, never the server. It lowers through
-nya IR and LLVM's ORC inside the compiler's process. `crates/frontend` cannot depend on `crates/backend`, so the driver
-injects a `MacroCompiler` trait into the database and the frontend calls through it. The prelude's macros ship
-compiled with the toolchain, one entry per host and target, read in place beside `std/` and never copied into a
-project's `out/`. Until ORC runs in the compiler, Plan, macros run in the interpreter, which stays the reference: the
-`macro_native` fuzz target holds native output equal to it. Native code is laid out with the target's sizes, not the
-host's: every target is 64-bit and little-endian, R-012, floating point is fixed, R-042, and every type whose layout
-differs between operating systems, a C type among them, is lowered with the target's layout, so R-080 holds for
-native macros too. A vendored package's macros run in the interpreter unless the root grants them native code, R-274.
+A user macro compiles once to native code, `macro_code(definition, target)`, cached under `out/cache/macros/` by the nya
+IR hash of everything it reaches, the host, the target and the compiler version, R-345, since a macro's code may read
+`build.target` and an edited helper must not leave old code cached; a hot ordinary compile time function takes the same
+path. Native compile time code counts steps per back edge and call as the interpreter does, polls cancellation every
+4096 steps, R-081, and runs on a guarded thread whose trap handler turns a trap or overrun into the compile time error,
+so a trap or an endless loop in a macro is a diagnostic; under `nya lsp` that thread lives in the macro host process of
+R-081, so a fault the handler cannot classify restarts the host, never the server. It lowers through nya IR and LLVM's
+ORC inside the compiler's process. `crates/frontend` cannot depend on `crates/backend`, so the driver injects a
+`MacroCompiler` trait into the database and the frontend calls through it. The prelude's macros ship compiled with the
+toolchain, one entry per host and target, read in place beside `lib/` and never copied into a project's `out/`. Until
+ORC runs in the compiler, Plan, macros run in the interpreter, which stays the reference: the `macro_native` fuzz target
+holds native output equal to it. Native code is laid out with the target's sizes, not the host's: every target is 64-bit
+and little-endian, R-012, floating point is fixed, R-042, and every type whose layout differs between operating systems,
+a C type among them, is lowered with the target's layout, so R-080 holds for native macros too. A vendored package's
+macros run in the interpreter unless the root grants them native code, R-274.
 
 - [ ] **R-345** A macro's native code, R-274, compiles through nya IR and ORC in the compiler's process, R-069,
       cached by the nya IR hash of everything it can reach, as R-017 keys inlined bodies, plus the host, the target and

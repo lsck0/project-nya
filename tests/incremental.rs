@@ -16,13 +16,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use frontend::database::{Database, FunctionCode, SourceText};
-use frontend::loader::{self, Layout, Loaded};
+use frontend::loader::{self, Layout, Library, Loaded};
 use harness::jobs::SimulatedExecutor;
 use harness::log::Level;
 use harness::sim::{Faults, Platform, Seed};
 use harness::trace::{EventKind, SessionOptions, session_begin};
 use session::{
-    MAIN_PATH, PAST_DECLARATION_SYNTAX, QUERIES, Reported, STD_PATH, Session, body_edit_executions, check_run,
+    LIBRARY_PATH, MAIN_PATH, PAST_DECLARATION_SYNTAX, QUERIES, Reported, Session, body_edit_executions, check_run,
     executions, executions_added, lsp_session, platform_with,
 };
 
@@ -184,7 +184,8 @@ fn files_load(files: &[(&str, &str)]) -> Loaded {
     for (path, text) in files {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     }
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
     assert_eq!(loaded.files.len(), files.len(), "every file loads");
     loaded.database.precedence_hold();
@@ -499,7 +500,8 @@ pub const Metre.(_): fn(count: u32) -> Metre;
 
 /// Loads `main.nl` with `shapes.nl` and `lone.nl`, which nothing `main.nl` names reaches.
 fn conversion_database(shapes: &str, lone: &str) -> Database {
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
     let files = [(MAIN_PATH, CONVERSION_MAIN), (SHAPES_PATH, shapes), (LONE_PATH, lone)];
     let paths = files.map(|(path, _)| PathBuf::from(path));
@@ -577,7 +579,8 @@ fn a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operat
     write(EXTRA_PATH, DECLARING_EXTRA);
     write(LONE_PATH, &with_extra);
     write(MAIN_PATH, SUM_MAIN);
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(Seed(0));
     let mut loaded = loader::load(&platform, &executor, layout, Path::new(MAIN_PATH));
     let main_check = |loaded: &Loaded| {
@@ -611,7 +614,8 @@ fn a_syntax_error_in_one_signature_expands_no_other_declaration() {
              const second := fn() {{ if true {{ third(); }} }};\nconst third := fn() {{ if true {{ second(); }} }};\n"
         )
     };
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
     let files = [
         (MAIN_PATH, source("count: u32")),
@@ -698,7 +702,8 @@ fn a_directory_s_edit_executes_what_names_that_directory_alone() {
     write(SHAPES_PATH, DATABASE_SHAPES);
     write("/project/game/world.nl", "scope world;\n\npub const HEIGHT: u32 = 8;\n");
     write("/project/tools/axe.nl", "scope axe;\n\npub const WEAR: u32 = 2;\n");
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(Seed(0));
     let mut loaded = loader::load(&platform, &executor, layout, Path::new(MAIN_PATH));
     let check = |loaded: &Loaded| {
@@ -761,7 +766,8 @@ const twice := fn(square: Square) -> u32 {
 /// value, and every signature and body check of the file.
 fn tag_executions(from: &str, to: &str) -> [usize; 4] {
     let platform = platform_with(Seed(0), &[(MAIN_PATH, TAGGED)]);
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
     let main = loaded.files[0].file;
     let ask = |database: &Database| {

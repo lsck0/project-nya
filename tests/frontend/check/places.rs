@@ -5,11 +5,11 @@ use std::path::Path;
 
 use frontend::check::{Shape, Type};
 use frontend::layout::LayoutKind;
-use frontend::loader::{Layout, load};
+use frontend::loader::{Layout, Library, load};
 use harness::jobs::ThreadExecutor;
 use harness::sim::Seed;
 
-use super::super::check::{SOURCE_PATH, STD_PATH, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{LIBRARY_PATH, SOURCE_PATH, check_run, codes_and_lines, platform_with_std};
 use super::super::database::{database_of, declared};
 
 #[test]
@@ -234,7 +234,8 @@ fn a_place_form_takes_a_value_that_never_comes() {
         let platform = platform_with_std(Seed(0));
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!((code, diagnostics.len()), (0, 0), "{statement}: {diagnostics:?}");
-        let layout = Layout { std: STD_PATH.into(), project: "/project".into() };
+        let layout =
+            Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: "/project".into() };
         let executor = ThreadExecutor::new(1);
         let database = load(&platform, &executor, layout, Path::new(SOURCE_PATH)).database;
         let root = database.files().iter().copied().find(|&file| database.path(file) == Path::new(SOURCE_PATH));
@@ -299,7 +300,7 @@ fn a_storage_adds_the_layouts_its_element_holds_before_its_own() {
     let platform = platform_with_std(Seed(0));
     let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
     assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
-    let layout = Layout { std: STD_PATH.into(), project: "/project".into() };
+    let layout = Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: "/project".into() };
     let database = load(&platform, &ThreadExecutor::new(1), layout, Path::new(SOURCE_PATH)).database;
     let root = database.files().iter().copied().find(|&file| database.path(file) == Path::new(SOURCE_PATH));
     let declarations = database.declarations(root.expect("the root is loaded"));

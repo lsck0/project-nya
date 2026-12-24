@@ -1262,9 +1262,10 @@ The items land in dependency order, each adding the queries it serves; the hello
   `Database::apply_edit(paths, texts)` the one write path, Salsa, with a fence around it. The loader is the fixpoint of
   Packages and the loader, so each file parses once. The loader's rounds parse their new files through `jobs::map` from
   their first commit; `loader.rs` and `database.rs` are the `[stage.load]` row, fuzzed by `incremental_edit`. The
-  toolchain's `std/` is `<directory of the nya executable>/../lib/std` when present, else `lib/std/` of the checkout it was
-  built from, the one holding `crates/cli`; `NYA_STD` overrides both for tests. A single file's project root is its
-  directory, and `out/` is written there.
+  toolchain's `lib/` is `<directory of the nya executable>/../lib` when `std/` stands in it, else `lib/` of the checkout
+  it was built from, the one holding `crates/cli`; `NYA_LIB` overrides both for tests. An installed toolchain is `bin/`
+  and `lib/` side by side, `lib/` whole and with no list of its parts. A single file's project root is its directory,
+  and `out/` is written there.
 - `tests/incremental.rs`: the query-counter invariant of R-381 over `declaration_syntax` and `signature_syntax`: a
   body edit and an inserted line each execute only the queries R-381 allows, counted from the trace's query events. It
   is the one test that sees a broken firewall, since every answer stays correct (design repo:
@@ -9366,3 +9367,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   `r275_while_takes_a_lazy_condition_and_a_loop_body`, `r144_ci_runs_nya_check_strict_over_examples_and_std`,
   `r390_tail_is_a_std_core_template_over_meta_tail_call` and
   `r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check`; none asks anything else than before.
+- 2026-12-24, `lib/` is the one root of the shipped code, decided by the designer: "Alright, and then you only need to
+  namespace that one folder, and everything inside will be visible through LSP and automatically shipped with the
+  compiler when it comes to the language." R-021 follows: the first segment of a path is looked up among the folders of
+  `lib/`, by one listing at the start and with no list of names in the compiler, so a new folder is a scope there at
+  once, refused where the project's root has the name too, and known to the language server, which reads names from the
+  listing and files when asked. A binding keeps its name, `scope "sdl"`. `NYA_LIB`, which names `lib/`, replaces
+  `NYA_STD`, which entries before this one name. Rules that are about `std` alone stay with it: the prelude, the
+  intrinsics, the unused declarations and the outlines. An installed toolchain is `bin/` and `lib/`, whole; P13 packages
+  it so.
+- 2026-12-24, what `lib/` beside the executable must hold, decided by the agent, under the principles of R-012 and
+  R-380. `<directory of the nya executable>/../lib` is taken only when `std/` stands in it, since `/usr/bin/nya` would
+  otherwise take the system's own `/usr/lib`. A `lib/` that does not list for another reason than its absence is an
+  error at each import but `std`'s, naming `lib/` and the OS error, since what a name means is then not known.

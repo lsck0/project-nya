@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 /// Where a session's platform holds the checkout's `std/`.
 pub const SESSION_STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+pub const SESSION_LIBRARY_PATH: &str = "/toolchain";
 const SESSION_PROJECT_PATH: &str = "/project";
 const INITIALIZE_ID: i32 = 0;
 /// The panic's words in a published diagnostic and in a refused request, which no session may hold.
@@ -118,7 +120,7 @@ impl Script {
             }
         }
         let settings = Settings {
-            std_checkout: PathBuf::from(SESSION_STD_PATH),
+            library_checkout: PathBuf::from(SESSION_LIBRARY_PATH),
             libraries: BTreeSet::new(),
             context: CrashContext {
                 compiler_version: String::new(),

@@ -18,14 +18,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 
 use frontend::database::SourceText;
-use frontend::loader::{Layout, Loaded};
+use frontend::loader::{Layout, Library, Loaded};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{
     Environment, FUZZ_INPUTS_VARIABLE, Faults, FileSystem, Platform, RealEnvironment, RealFileSystem, Seed,
 };
 
 use crate::checkout::{std_sources, std_write};
-use crate::targets::{CHECK_PARTS, CHECK_PATH, CHECK_STD_PATH, not_supported_unwinds, supported_run};
+use crate::targets::{
+    CHECK_LIBRARY_PATH, CHECK_PARTS, CHECK_PATH, CHECK_STD_PATH, not_supported_unwinds, supported_run,
+};
 
 /// How many inputs the directory of `FUZZ_INPUTS_VARIABLE` holds, the last ones: `cargo xtask fuzz` replays them as one
 /// command's arguments.
@@ -114,7 +116,10 @@ impl Program {
         std_write(platform.files.as_ref(), Path::new(CHECK_STD_PATH));
         let (parts_path, parts) = CHECK_PARTS;
         platform.files.write(Path::new(parts_path), parts.as_bytes()).expect("the simulated file system writes");
-        let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]),
+            project: PathBuf::from("/project"),
+        };
         let loaded = Loaded::new(layout, 1, &[PathBuf::from(CHECK_PATH)]);
         Self { target, platform, loaded, directory: None, input_count: 0 }
     }

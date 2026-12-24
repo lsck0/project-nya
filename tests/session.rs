@@ -23,6 +23,8 @@ use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
 pub const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+pub const LIBRARY_PATH: &str = "/toolchain";
 const PROJECT_PATH: &str = "/project";
 const PROJECT_URI: &str = "file:///project";
 const SOURCE_EXTENSION: &str = "nl";
@@ -94,10 +96,10 @@ pub const PAST_DECLARATION_SYNTAX: &[&str] = &[
 /// counted from 1.
 pub type Reported = (String, String, u64);
 
-/// A simulated platform of `seed` holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files`.
+/// A simulated platform of `seed` holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and `files`.
 pub fn platform_with(seed: Seed, files: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, text) in files {

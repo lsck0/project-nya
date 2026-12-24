@@ -383,6 +383,10 @@ fn an_imports_path_offers_the_bindings_and_the_engine() {
     assert_eq!(offered("s"), ["sdl", "std/"]);
     assert_eq!(offered("en"), ["engine/"]);
     assert_eq!(offered("engine/"), ["ui", "window"]);
+    let tools = Path::new(SESSION_STD_PATH).with_file_name("tools").join("shapes.nl");
+    platform.files.write(&tools, b"scope shapes;\n").expect("the simulated file system writes");
+    assert_eq!(offered("to"), ["tools/"], "a new folder of `lib/` is offered as the others are");
+    assert_eq!(offered("tools/"), ["shapes"]);
 }
 
 /// Such an import is an error, R-021, so nothing offers it.

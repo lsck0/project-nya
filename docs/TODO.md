@@ -79,7 +79,7 @@ instead of `ci: open`. Open: that step's skips, the f-string hole's injection.
 
 Week 4's loader landed on 2026-12-23 from `wip/chain-loader`: `database.rs` (salsa 0.29.0, `SourceFile` and the
 singleton `Program`, `file_parse`, `file_summary`, `file_diagnostics`, `declaration_syntax`, `signature_syntax`,
-`Database::apply_edit`) and `loader.rs` (the import fixpoint over `jobs::map`, `NYA_STD`, `N0007`, unresolved import,
+`Database::apply_edit`) and `loader.rs` (the import fixpoint over `jobs::map`, `NYA_LIB`, `N0007`, unresolved import,
 `N0006` having gone to R-238's `///` rule), `nya check` over it with `-compiler_dump load`, the `[stage.load]` row, the
 `incremental_edit` fuzz target with its `cargo fuzz` wrapper, and the loader's own tests beside the gate tests in
 `tests/frontend/database.rs`, `tests/frontend/loader.rs`, `tests/incremental.rs` and `tests/simulation/eio.rs`. A
@@ -220,7 +220,7 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
   conflict, `check/calls.rs`, `check/operators.rs`, `check/signatures.rs`, `database.rs` and the oracle in substance.
   A port and a new review.
 - `wip/std-prelude-2`, e5fc675b0: the library's own `core.nl`, `io.nl` and `meta.nl` in place of the trunk's. One
-  commit on 05891d2a0; `std/core.nl` and `std/meta.nl` conflict in substance.
+  commit on 05891d2a0; `lib/std/core.nl` and `lib/std/meta.nl` conflict in substance.
 - `wip/p5-char-t33`, 54ec186d4: `char`, its literals and comparisons, `..=`, and the walk of a text, over an older form
   of those shifts, on 2cb4ae242. No review yet. It waits for the question on the budgets of `check` and `editor` below.
 - `wip/requires-or`, 562972187: the alternatives of a `requires` clause in parentheses in `std/`. It applies as it is
@@ -1110,10 +1110,10 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-- 2026-12-24, the budgets of `check` and `editor` once `std/core.nl` grows by the characters of `wip/p5-char-t33`, about
-  4,600 bytes. Every program outlines the whole file, so each byte added to it costs every program. The two rows counted
-  7,108,884 and 16,085,979 instructions over limits of 6,991,644 and 15,351,790, on 2cb4ae242 and before later savings.
-  Options: (a) count them again on the trunk, and give them a budget per byte, as `check_grown_std` has by the
+- 2026-12-24, the budgets of `check` and `editor` once `lib/std/core.nl` grows by the characters of `wip/p5-char-t33`,
+  about 4,600 bytes. Every program outlines the whole file, so each byte added to it costs every program. The two rows
+  counted 7,108,884 and 16,085,979 instructions over limits of 6,991,644 and 15,351,790, on 2cb4ae242 and before later
+  savings. Options: (a) count them again on the trunk, and give them a budget per byte, as `check_grown_std` has by the
   designer's decision of 2026-12-24, if they are still over; (b) outline only the declarations a program reaches, which
   takes the cost away and is work of its own; (c) leave the characters out. Recommended: (a) with the characters, (b)
   when the checker is next worked on.
@@ -1491,7 +1491,7 @@ Open, whether the file, `std` or the compiler is to change:
   and `source` other than `compiler`) at P2, the clause at P5; (b) keep it at P2 tested on the renderer alone, which
   passes today. Recommended: (a).
 - The frozen P0 gate `tests/diagnostics.rs::r145_runner_reads_every_golden` renders each golden through `golden_render`
-  on a bare simulated platform, no `std/` and no `NYA_STD`, so a golden that needs the prelude, `N0014` or `N0022`,
+  on a bare simulated platform, no `lib/` and no `NYA_LIB`, so a golden that needs the prelude, `N0014` or `N0022`,
   renders a missing-prelude error and fails; the 17 goldens that landed need none. P2's gate leaves it as frozen and
   checks every golden through its own runner, `r145_every_golden_renders_its_expected_with_std`, on a platform holding
   `std/` with the `.read_fails` of N0002 honoured. Options: (a) the designer approves `golden_render` placing `std/` and

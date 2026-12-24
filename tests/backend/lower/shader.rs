@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use backend::codegen_spirv::{Binding, Mark, RegionKind, Shader, Stage};
 use backend::lower::{function_hash, shader_lower};
-use frontend::loader::{self, Layout};
+use frontend::loader::{self, Layout, Library};
 use fuzz::generate_shader::image_fragment;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Faults, Platform, Seed};
@@ -30,7 +30,7 @@ fn program_load(source: &str) -> loader::Loaded {
     }
     write(&std.join("gpu.nl"), GPU.as_bytes());
     write(Path::new(ROOT_PATH), source.as_bytes());
-    let layout = Layout { std: std.to_owned(), project: PathBuf::from("/project") };
+    let layout = Layout { library: Library::of_scopes("/toolchain", &["std"]), project: PathBuf::from("/project") };
     let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
     loaded.database.code_hasher_install(function_hash);
     loaded

@@ -16,7 +16,7 @@ use frontend::interpret::{
     Budget, Bytecode, Cause, Code, Functions, Limits, Value, arguments_join, bytecode_build, evaluate,
 };
 use frontend::lang::{Intrinsic, Operation, Scalar, TrapKind};
-use frontend::loader::Layout;
+use frontend::loader::{Layout, Library};
 use harness::sim::Random;
 
 use crate::targets::integer_literal_oracle;
@@ -248,7 +248,8 @@ pub fn database_of(source: &str) -> Database {
 
 /// A program of one file beside these files of `std`, each its name and its text.
 pub fn database_with(source: &str, std: &[(&str, &[u8])]) -> Database {
-    let mut database = Database::new(Layout { std: "/std".into(), project: "/project".into() }, 1);
+    let mut database =
+        Database::new(Layout { library: Library::of_scopes("/", &["engine", "std"]), project: "/project".into() }, 1);
     let mut paths = vec!["/project/main.nl".into()];
     let mut texts = vec![SourceText::read(source.as_bytes().to_vec())];
     for (name, text) in std {

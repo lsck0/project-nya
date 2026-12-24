@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use frontend::database::SourceText;
 use frontend::diagnostic::Code;
-use frontend::loader::{Layout, Loaded, STD_VARIABLE, load, project_root, std_directory};
+use frontend::loader::{LIBRARY_VARIABLE, Layout, Library, Loaded, library_directory, load, project_root};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
@@ -30,7 +30,7 @@ use harness::trace::{EventKind, SessionOptions, session_begin};
 
 use crate::build_loop::{nya_json, primary_place, real_project};
 use crate::check::{
-    GEOMETRY_PATH, MAIN, MERGING, MONEY, SCALE, STD_PATH, assert_project_clean, assert_project_one_error,
+    GEOMETRY_PATH, LIBRARY_PATH, MAIN, MERGING, MONEY, SCALE, STD_PATH, assert_project_clean, assert_project_one_error,
     check_one_error, check_path, check_run, edits_apply, line_in, platform_with_std, position, project_check,
     span_places,
 };
@@ -177,6 +177,31 @@ const main := fn() {
     write(Path::new("/project/src/engine/shapes.nl"), b"scope shapes;\n");
     let (_, code, diagnostics) = check_run(&platform, main);
     assert_eq!((code, diagnostics.len()), (0, 0), "one further down has another path: {diagnostics:?}");
+}
+
+/// A new folder of `lib/` is a scope by its name alone, with no rule for it, and one the project has too is refused.
+#[test]
+fn a_new_folder_of_lib_is_a_scope_by_its_name() {
+    let platform = platform_with_std(Seed(0));
+    let write = |path: &Path, bytes: &[u8]| {
+        platform.files.write(path, bytes).expect("the simulated file system writes");
+    };
+    write(&Path::new(LIBRARY_PATH).join("tools/geometry.nl"), GEOMETRY);
+    let main = br#"scope main;
+
+const geometry := scope "tools/geometry";
+
+const main := fn() {
+    let size := geometry.area(3, 4);
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, main);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a folder of `lib/` is a scope: {diagnostics:?}");
+    write(Path::new("/project/tools/own.nl"), b"scope own;\n");
+    let (_, code, diagnostics) = check_run(&platform, main);
+    let at_import = on_line(&diagnostics, 3);
+    assert_eq!((code, at_import.len()), (1, 1), "{diagnostics:?}");
+    assert_eq!(at_import[0]["code"], "N0030", "{diagnostics:?}");
 }
 
 const SHAPES_PATH: &str = "/project/geometry/shapes.nl";
@@ -1479,7 +1504,7 @@ pub struct Project {
 /// its submodules.
 pub fn project_over(remote: &Arc<SimulatedGitRemote>, seed: Seed, repository: bool) -> Project {
     let processes = Arc::new(RecordingProcesses::default());
-    let variables = vec![("NYA_STD".to_owned(), STD_PATH.to_owned()), ("HOME".to_owned(), HOME_PATH.to_owned())];
+    let variables = vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned()), ("HOME".to_owned(), HOME_PATH.to_owned())];
     let base = match repository {
         true => platform_with_remote(seed, remote.clone()),
         false => Platform { git: remote.clone(), ..platform_with_std(seed) },
@@ -2093,7 +2118,7 @@ fn r306_the_toolchain_s_std_and_nya_build_refuse_a_name_as_the_project_s_check_d
 }
 
 fn layout() -> Layout {
-    Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") }
+    Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") }
 }
 
 fn platform(files: &[(&str, &str)]) -> Platform {
@@ -2109,32 +2134,43 @@ fn platform_faulted(files: &[(&str, &str)], faults: Faults) -> Platform {
 }
 
 #[test]
-fn std_is_the_variable_then_beside_the_executable_then_the_checkout() {
-    let checkout = Path::new("/checkout/std");
+fn the_library_is_the_variable_then_beside_the_executable_then_the_checkout() {
+    let checkout = Path::new("/checkout/lib");
     let simulated = |variables: Vec<(String, String)>| Platform {
         environment: Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1)),
         ..Platform::simulated(Seed(0), Faults::NONE)
     };
     let platform = simulated(Vec::new());
-    assert_eq!(std_directory(&platform, checkout), checkout);
+    assert_eq!(library_directory(&platform, checkout), checkout);
+    platform.files.write(Path::new("/nya/lib/other.so"), b"").expect("the simulated file system writes");
+    assert_eq!(library_directory(&platform, checkout), checkout, "a system's `lib/` holds no `std/`");
     platform
         .files
         .write(Path::new("/nya/lib/std/core.nl"), b"scope core;\n")
         .expect("the simulated file system writes");
-    assert_eq!(std_directory(&platform, checkout), Path::new("/nya/lib/std"));
-    let platform = simulated(vec![(STD_VARIABLE.to_owned(), "/tests/std".to_owned())]);
+    assert_eq!(library_directory(&platform, checkout), Path::new("/nya/lib"));
+    let platform = simulated(vec![(LIBRARY_VARIABLE.to_owned(), "/tests/lib".to_owned())]);
     platform
         .files
         .write(Path::new("/nya/lib/std/core.nl"), b"scope core;\n")
         .expect("the simulated file system writes");
-    assert_eq!(std_directory(&platform, checkout), Path::new("/tests/std"));
-    let relative = simulated(vec![(STD_VARIABLE.to_owned(), "tests/std".to_owned())]);
+    assert_eq!(library_directory(&platform, checkout), Path::new("/tests/lib"));
+    let relative = simulated(vec![(LIBRARY_VARIABLE.to_owned(), "tests/lib".to_owned())]);
     let current = relative.environment.current_directory().expect("the simulated current directory");
-    let (project, root) = project_root(relative.files.as_ref(), Path::new("tests/std/core.nl"), &current);
-    let std = std_directory(&relative, checkout);
-    assert_eq!(std, project, "a relative NYA_STD joins onto the current directory, as a project root does");
+    let (project, root) = project_root(relative.files.as_ref(), Path::new("tests/lib/std/core.nl"), &current);
+    let library = library_directory(&relative, checkout);
+    assert_eq!(
+        library.join("std"),
+        project,
+        "a relative NYA_LIB joins onto the current directory, as a project root does"
+    );
     relative.files.write(&root, b"scope core;\n").expect("the simulated file system writes");
-    let loaded = load(&relative, &SimulatedExecutor::new(Seed(9)), Layout { std, project }, &root);
+    let loaded = load(
+        &relative,
+        &SimulatedExecutor::new(Seed(9)),
+        Layout { library: Library::of_scopes(library, &["std"]), project },
+        &root,
+    );
     assert_eq!(loaded.files.len(), 1, "the prelude given as the root loads once");
 }
 
@@ -2153,19 +2189,24 @@ fn a_single_file_is_its_own_directory_project() {
 
 #[test]
 fn a_std_file_reached_through_dots_loads_once() {
-    let checkout = Path::new("/checkout/crates/../std");
-    let cases = [("../std3", "../std3/core.nl"), ("../project", "core.nl"), ("", "../checkout/./std/core.nl")];
+    let checkout = Path::new("/checkout/crates/../lib");
+    let cases = [("../lib3", "../lib3/std/core.nl"), ("..", "../std/core.nl"), ("", "../checkout/./lib/std/core.nl")];
     for (variable, named) in cases {
-        let variables = vec![(STD_VARIABLE.to_owned(), variable.to_owned())];
+        let variables = vec![(LIBRARY_VARIABLE.to_owned(), variable.to_owned())];
         let environment = Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1));
         let platform = Platform { environment, ..platform(&[]) };
         let current = platform.environment.current_directory().expect("the simulated current directory");
         let (project, root) = project_root(platform.files.as_ref(), Path::new(named), &current);
         platform.files.write(&root, b"scope core;\n").expect("the simulated file system writes");
-        let std = std_directory(&platform, checkout);
-        assert_eq!(std, project, "NYA_STD={variable:?} and {named} name one directory");
-        let loaded = load(&platform, &SimulatedExecutor::new(Seed(12)), Layout { std, project }, &root);
-        assert_eq!(loaded.files.len(), 1, "{named} under NYA_STD={variable:?} loads once");
+        let library = library_directory(&platform, checkout);
+        assert_eq!(library.join("std"), project, "NYA_LIB={variable:?} and {named} name one directory");
+        let loaded = load(
+            &platform,
+            &SimulatedExecutor::new(Seed(12)),
+            Layout { library: Library::of_scopes(library, &["std"]), project },
+            &root,
+        );
+        assert_eq!(loaded.files.len(), 1, "{named} under NYA_LIB={variable:?} loads once");
     }
 }
 
@@ -2226,7 +2267,7 @@ fn a_bare_root_named_back_by_an_import_loads_once() {
         ("/current/a.nl", "scope a;\nconst main := scope \"main\";\n"),
     ]);
     let (project, root) = project_root(platform.files.as_ref(), Path::new("main.nl"), Path::new("/current"));
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project };
+    let layout = Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project };
     let loaded = load(&platform, &SimulatedExecutor::new(Seed(4)), layout, &root);
     assert_eq!(loaded.files.len(), 2, "the cycle back to the root names the root's own path");
     let diagnostics: Vec<Code> = loaded
@@ -2526,7 +2567,10 @@ fn a_prelude_that_vanished_as_the_root_is_a_failed_read() {
     let path = PathBuf::from(CORE);
     let files = Vanishing { files: simulated.files.clone(), path, vanished: AtomicUsize::new(0), times: 1 };
     let platform = Platform { files: Arc::new(files), ..simulated };
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/toolchain/std") };
+    let layout = Layout {
+        library: Library::of_scopes("/toolchain", &["engine", "std"]),
+        project: PathBuf::from("/toolchain/std"),
+    };
     let loaded = load(&platform, &SimulatedExecutor::new(Seed(11)), layout, Path::new(CORE));
     assert_eq!(loaded.files.len(), 1, "the root stays in the program");
     let codes: Vec<Code> = loaded.diagnostics(loaded.files[0].file).iter().map(|diagnostic| diagnostic.code).collect();

@@ -446,7 +446,7 @@ mod tests {
 
     use super::BODIES_VISITED;
     use crate::database::{Database, SourceText};
-    use crate::loader::Layout;
+    use crate::loader::{Layout, Library};
 
     const SHARED_FUNCTIONS: u32 = 20;
 
@@ -474,7 +474,10 @@ mod tests {
             paths.push(PathBuf::from(format!("/project/user_{index}.nl")));
             texts.push(caller(index));
         }
-        let mut database = Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1);
+        let mut database = Database::new(
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
+            1,
+        );
         database.roots_set(paths[1..].to_vec());
         let texts = texts.into_iter().map(|text| SourceText::read(text.into_bytes())).collect();
         let added = database.apply_edit(&paths, texts).added;

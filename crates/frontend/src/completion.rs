@@ -31,7 +31,7 @@ use crate::database::{
 };
 use crate::editor::{ImportEdit, documentation_above, import_edit, import_of, token_at, type_spelled};
 use crate::lang::Scalar;
-use crate::loader::{ENGINE_DIRECTORY, Layout, import_text};
+use crate::loader::{Layout, STD_DIRECTORY, import_text};
 use crate::query::{self, NameGap};
 use crate::syntax::{TokenIndex, TokenKind, Tokens};
 
@@ -645,20 +645,21 @@ enum Origin {
     /// The file imports it.
     Imported,
     Std,
-    Engine,
+    /// Another scope of the toolchain's `lib/`, as the engine is.
+    Shipped,
     Binding,
 }
 
 impl Origin {
     fn of_file(layout: &Layout, path: &Path, is_imported: bool) -> Self {
-        if path.starts_with(layout.bindings()) {
+        if path.starts_with(layout.library.bindings()) {
             return if is_imported { Self::Imported } else { Self::Binding };
         }
-        match layout.toolchain_path(path) {
+        match layout.library.scope_path(path) {
             None => Self::Project,
             Some(_) if is_imported => Self::Imported,
-            Some(shipped) if shipped.directory == ENGINE_DIRECTORY => Self::Engine,
-            Some(_) => Self::Std,
+            Some(shipped) if shipped.scope == STD_DIRECTORY => Self::Std,
+            Some(_) => Self::Shipped,
         }
     }
 }

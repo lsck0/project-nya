@@ -18,6 +18,8 @@ use harness::sim::{
 use serde_json::Value;
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const PROJECT_PATH: &str = "/project";
 const SOURCE_PATH: &str = "/project/main.nl";
 const TRACE_PATH: &str = "/project/trace.json";
@@ -27,11 +29,11 @@ const MACRO_CACHE_PART: &str = "out/cache/macros/";
 const MACRO_CODE_QUERY: &str = "macro_code";
 const INPUT_LENGTH_MAX: u64 = 256;
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `source` at
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and `source` at
 /// `SOURCE_PATH`.
 fn platform_with_source(source: &str) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");

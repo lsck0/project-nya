@@ -17,7 +17,7 @@ use frontend::editor::{HintKinds, HintShown, hints};
 use frontend::exact::{Form, Number, NumberFault};
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
-use frontend::loader::Layout;
+use frontend::loader::{Layout, Library};
 use frontend::query::{definition, references, symbol_find};
 use frontend::syntax::{SyntaxTree, TokenKind, lex, number_fault, parse};
 use fuzz::checkout::{std_reached, std_write};
@@ -480,12 +480,11 @@ fn operator_use_source(operator: &str) -> String {
     format!("scope main;\n\nconst sum := fn(left: u32, right: u32) -> u32 {{\n    return left {operator} right;\n}};\n")
 }
 
-/// A simulated platform holding the checkout's `std/` at `/toolchain/std`, which `NYA_STD` names, with `core_added`
+/// A simulated platform holding the checkout's `std/` at `/toolchain/std`, under `NYA_LIB`, with `core_added`
 /// appended to `std/core.nl`.
 fn platform_with_std_core_added(core_added: &str) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let environment =
-        SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), "/toolchain/std".to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), "/toolchain".to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     let std = Path::new("/toolchain/std");
     std_write(platform.files.as_ref(), std);
@@ -662,16 +661,18 @@ fn r004_generated_programs_format_idempotently_over_10k_seeds() {
 }
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const SOURCE_PATH: &str = "/project/main.nl";
 /// The most elements either array of a generated pair holds.
 const ELEMENT_COUNT_MAX: u64 = 4;
 /// Generated elements stay below this, so the bumped one never overflows.
 const ELEMENT_BOUND: u64 = 1 << 31;
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`.
 fn platform_with_std(seed: Seed) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform
@@ -927,7 +928,10 @@ fn load_declarations_position_free() {
             return Err(format!("{input:?} holds no line {scope_line:?}"));
         }
         let moved = input.replacen(&scope_line, &format!("{scope_line}{inserted}"), 1);
-        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes("/toolchain", &["engine", "std"]),
+            project: PathBuf::from("/project"),
+        };
         let mut database = Database::new(layout, 1);
         let added =
             database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(input.as_bytes().to_vec())]).added;
@@ -988,8 +992,15 @@ fn check_reports_each_cycle_of_constants_once() {
         let files = database.files().iter();
         files.map(|&file| (database.path(file).to_path_buf(), database.file_check_diagnostics(file))).collect()
     };
-    let database_new =
-        || Database::new(Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") }, 1);
+    let database_new = || {
+        Database::new(
+            Layout {
+                library: Library::of_scopes("/toolchain", &["engine", "std"]),
+                project: PathBuf::from("/project"),
+            },
+            1,
+        )
+    };
     let sources = |texts: &[String]| texts.iter().map(|text| SourceText::read(text.clone().into_bytes())).collect();
     seeded_run(&test, |seed: Seed| {
         let mut random = Random::from_seed(seed);
@@ -1075,7 +1086,10 @@ fn check_reports_the_cycles_that_share_types() {
         text
     };
     let database_of = |text: &str| {
-        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes("/toolchain", &["engine", "std"]),
+            project: PathBuf::from("/project"),
+        };
         let mut database = Database::new(layout, 1);
         database.apply_edit(&path, vec![SourceText::read(text.as_bytes().to_vec())]);
         database
@@ -1198,7 +1212,10 @@ fn check_places_are_written_through_mut_alone() {
         };
         let source =
             format!("scope main;\n\n{types}\nconst f := fn({root}Level{depth}) {{\n{binding}    {write}\n}};\n");
-        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes("/toolchain", &["engine", "std"]),
+            project: PathBuf::from("/project"),
+        };
         let mut database = Database::new(layout, 1);
         let mut paths = std_paths.clone();
         let mut texts = std_texts.clone();
@@ -1374,7 +1391,10 @@ fn check_literals_take_their_type_or_one_error() {
         let negative = random.below(2) == 1 && magnitude != 0;
         let value = if negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) };
         let source = format!("scope main;\n\nconst f := fn() -> {scalar} {{\n    return {value};\n}};\n");
-        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes("/toolchain", &["engine", "std"]),
+            project: PathBuf::from("/project"),
+        };
         let mut database = Database::new(layout, 1);
         let mut paths = std_paths.clone();
         let mut texts = std_texts.clone();
@@ -1402,7 +1422,8 @@ const CHAINS_FOLDED_MIN: u64 = 60;
 fn chain_folded(std: &(Vec<PathBuf>, Vec<SourceText>), chain: &str) -> Result<Option<String>, String> {
     let source = format!("scope main;\n\nconst value := fn() {{\n    let value := {chain};\n}};\n");
     let main = PathBuf::from("/project/main.nl");
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
     let paths = [std.0.as_slice(), std::slice::from_ref(&main)].concat();
     let texts = [std.1.as_slice(), &[SourceText::read(source.into_bytes())]].concat();
@@ -1460,7 +1481,8 @@ fn fold_keeps_operands_in_order_and_refolds_to_itself() {
 
 /// A database over the checkout's `std/` and `source` as `SOURCE_PATH`.
 fn database_with(source: &str) -> Database {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
     let (mut paths, mut texts) = std_texts();
     paths.push(PathBuf::from(SOURCE_PATH));
@@ -1562,7 +1584,8 @@ fn command_over(platform: &Platform, command: &str, source: &[u8]) -> (u8, Vec<u
 
 /// Whether the text of `source` alone, no import loaded, gives a diagnostic with a certain edit.
 fn certain_edit_in_text(source: &[u8]) -> bool {
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
     database.apply_edit(&[PathBuf::from(SOURCE_PATH)], vec![SourceText::read(source.to_vec())]);
     let diagnostics = database.file_diagnostics(database.files()[0]);

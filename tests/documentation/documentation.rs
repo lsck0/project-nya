@@ -8,6 +8,8 @@ use fuzz::checkout::std_write;
 use harness::sim::{Faults, FileSystem, Platform, Seed, SimulatedConsole, SimulatedEnvironment};
 
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const MAIN_PATH: &str = "/project/main.nl";
 const GEOMETRY_PATH: &str = "/project/geometry.nl";
 const DOC_DIRECTORY: &str = "/project/out/doc";
@@ -64,10 +66,10 @@ const MAIN_EXPORTED_COMMENT: &str = "The area of the unit square.";
 const GEOMETRY_EXPORTED_COMMENT: &str = "The area of a rectangle.";
 const PRIVATE_COMMENT: &str = "Kept inside";
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `sources`.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and `sources`.
 fn platform_with(sources: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, source) in sources {

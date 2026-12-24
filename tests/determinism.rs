@@ -30,6 +30,8 @@ const JOB_GRAPH_NODE_COUNT: usize = 64;
 const JOB_GRAPH_DEPENDENCY_COUNT_MAX: u64 = 3;
 const JOB_GRAPH_SEED: Seed = Seed(0x6a6f_6273);
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const CYCLE_SOURCE_PATH: &str = "/project/main.nl";
 /// Three structs holding each other by value in a ring, the one real cycle of R-198, each in its own file so the
 /// schedule decides which layout query meets it first.
@@ -615,10 +617,10 @@ fn r261_untyped_float_fold_keeps_the_sign_of_zero() {
     assert_eq!(text, NEGATIVE_ZERO_OUTPUT, "each fold gives the zero IEEE 754 rounding to nearest gives");
 }
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and the cycle's files.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`, and the cycle's files.
 fn platform_cycle(console: Arc<SimulatedConsole>) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), console, ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     for (path, source) in CYCLE_FILES {

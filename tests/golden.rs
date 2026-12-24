@@ -20,7 +20,7 @@ use serde_json::Value;
 
 const DOCUMENT_PATH: &str = "tests/golden/language.md";
 const TODO_PATH: &str = "docs/TODO.md";
-const STD_DIRECTORY: &str = "lib/std";
+const LIBRARY_DIRECTORY: &str = "lib";
 const PHASES: [&str; 15] =
     ["P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13"];
 /// The phase of a case of a `std` library the Phases table gives no row: after every phase, so always waiting.
@@ -40,9 +40,11 @@ const FENCE: &str = "```";
 const METADATA_PREFIX: &str = "<!-- case: ";
 const METADATA_SUFFIX: &str = " -->";
 const MAIN_PATH: &str = "main.nl";
-/// Where the simulated platform holds the case's files and std, `NYA_STD` naming the latter.
+/// Where the simulated platform holds the case's files and `lib/`, `NYA_LIB` naming the latter.
 const PROJECT_DIRECTORY: &str = "/project";
 const SIMULATED_STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const SIMULATED_LIBRARY_PATH: &str = "/toolchain";
 const SEED: Seed = Seed(0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -778,7 +780,7 @@ fn diagnostic_from_event(event: &Value, project: &str) -> DiagnosticLine {
 fn simulated_run(case: &Case, arguments: &[String], json: bool) -> Observed {
     let console = Arc::new(SimulatedConsole::with_input(case.expected.stdin.clone().unwrap_or_default().into_bytes()));
     let environment =
-        SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), SIMULATED_STD_PATH.to_owned())], 1);
+        SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), SIMULATED_LIBRARY_PATH.to_owned())], 1);
     let platform = Platform {
         console: console.clone(),
         environment: Arc::new(environment),
@@ -864,12 +866,12 @@ fn native_run(case: &Case, nya: &Path) -> Observed {
             return observed;
         }
     }
-    let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join(STD_DIRECTORY);
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join(LIBRARY_DIRECTORY);
     let command = ProcessCommand {
         program: nya.to_path_buf(),
         arguments: json_arguments(command_with_target(case, "run")),
         directory: Some(directory.clone()),
-        environment: vec![("NYA_STD".to_owned(), standard.display().to_string())],
+        environment: vec![("NYA_LIB".to_owned(), library.display().to_string())],
     };
     match RealProcesses::new().run(&process::core_limited(&command)) {
         Ok(output) => {

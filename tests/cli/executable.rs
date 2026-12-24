@@ -859,16 +859,16 @@ fn assert_later_phase(name: &str, phase: &str, added: &str, source: &str) {
         let text = platform.files.read(&Path::new("lib/std").join(file)).expect("std/ reads");
         let added = if file == "io.nl" { added } else { "" };
         let text = [text.as_slice(), b"\n", added.as_bytes()].concat();
-        platform.files.write(&directory.join("std").join(file), &text).expect("std/ writes");
+        platform.files.write(&directory.join("lib/std").join(file), &text).expect("std/ writes");
     }
     let path = directory.join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
-    let std = std::path::absolute(directory.join("std")).expect("the directory has a path");
+    let library = std::path::absolute(directory.join("lib")).expect("the directory has a path");
     let command = ProcessCommand {
         program: nya_path(&platform).into(),
         arguments: ["check".to_owned(), path.to_string_lossy().into_owned()].to_vec(),
         directory: None,
-        environment: vec![("NYA_STD".to_owned(), std.to_string_lossy().into_owned())],
+        environment: vec![("NYA_LIB".to_owned(), library.to_string_lossy().into_owned())],
     };
     let output = platform.processes.run(&command).expect("nya runs");
     let error = String::from_utf8_lossy(&output.stderr).into_owned();

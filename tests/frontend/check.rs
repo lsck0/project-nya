@@ -62,6 +62,8 @@ use crate::lines::line_of;
 use super::meta::{checks_clean, diagnostic_position, facts_hold};
 
 pub const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+pub const LIBRARY_PATH: &str = "/toolchain";
 const STD_SOURCE_DIRECTORY: &str = "lib/std";
 pub const SOURCE_PATH: &str = "/project/main.nl";
 const CORPUS_LINES: &str = "1000000";
@@ -78,14 +80,14 @@ const TEMPLATE_LINES: u64 = 3;
 const BODY_QUERIES: &[&str] = &["body_check", "expansion"];
 const CODE_QUERIES: &[&str] = &["function_code"];
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`.
 pub fn platform_with_std(seed: Seed) -> Platform {
     std_install(Platform::simulated(seed, Faults::NONE))
 }
 
-/// `platform` with the checkout's `std/` written at `STD_PATH` and an environment of one thread naming it in `NYA_STD`.
+/// `platform` with the checkout's `std/` written at `STD_PATH` and an environment of one thread naming it in `NYA_LIB`.
 pub fn std_install(platform: Platform) -> Platform {
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform

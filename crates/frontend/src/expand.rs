@@ -3862,14 +3862,17 @@ mod tests {
 
     use super::*;
     use crate::database::{Database, SourceText};
-    use crate::loader::Layout;
+    use crate::loader::{Layout, Library};
     use crate::query::Target;
 
     const STD_CORE: &str = include_str!("../../../lib/std/core.nl");
 
     /// A program of `std/core` and one function `main` with this body, and that function.
     fn program(body: &str) -> (Database, Declaration) {
-        let mut database = Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1);
+        let mut database = Database::new(
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
+            1,
+        );
         let paths = [PathBuf::from("/project/main.nl"), PathBuf::from("/std/core.nl")];
         let source = format!("scope main;\n\nconst main := fn() {{\n{body}\n}};\n");
         let texts = [source.as_str(), STD_CORE].map(|text| SourceText::read(text.as_bytes().to_vec())).to_vec();
@@ -4352,7 +4355,10 @@ mod tests {
     /// A program of `std` and these files of the project, the first one `main.nl`'s text without its scope line and its
     /// import of `std/meta`.
     fn project(main: &str, others: &[(&str, &str)]) -> (Database, SourceFile) {
-        let mut database = Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1);
+        let mut database = Database::new(
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
+            1,
+        );
         let mut files = vec![(PathBuf::from("/project/main.nl"), format!("{HEAD}{main}"))];
         files.extend(others.iter().map(|(path, text)| (PathBuf::from(path), (*text).to_owned())));
         files.push((PathBuf::from("/std/core.nl"), STD_CORE.to_owned()));

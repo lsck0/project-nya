@@ -2223,7 +2223,7 @@ mod tests {
 
     use super::*;
     use crate::database::{Database, SourceText};
-    use crate::loader::Layout;
+    use crate::loader::{Layout, Library};
 
     const MAIN: &str = "/project/main.nl";
     const CORE: &str = "/toolchain/std/core.nl";
@@ -2291,7 +2291,10 @@ mod tests {
 
     /// A program of `core`, `std/meta` and `files`, whose texts may hold syntax errors.
     fn program_faulty(core: &str, files: &[(&str, &str)]) -> Database {
-        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes("/toolchain", &["engine", "std"]),
+            project: PathBuf::from("/project"),
+        };
         let mut database = Database::new(layout, 1);
         let mut paths = vec![PathBuf::from(CORE), PathBuf::from("/toolchain/std/meta.nl")];
         let mut texts = vec![core.to_owned(), "scope meta;\n".to_owned()];

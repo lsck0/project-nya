@@ -29,13 +29,15 @@ use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
 pub const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+pub const LIBRARY_PATH: &str = "/toolchain";
 pub const STD_SOURCE_DIRECTORY: &str = "lib/std";
 pub const SOURCE_PATH: &str = "/project/main.nl";
 pub const SOURCE_URI: &str = "file:///project/main.nl";
 pub const ROOT_URI: &str = "file:///project";
 pub const EXIT_SUCCESS: u8 = 0;
 
-/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, under `NYA_LIB`.
 pub fn platform_with_std(seed: Seed) -> Platform {
     platform_with_std_faulted(seed, Faults::NONE)
 }
@@ -43,7 +45,7 @@ pub fn platform_with_std(seed: Seed) -> Platform {
 /// `platform_with_std` with `faults` injected at the simulated file system's probe points.
 pub fn platform_with_std_faulted(seed: Seed, faults: Faults) -> Platform {
     let platform = Platform::simulated(seed, faults);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform

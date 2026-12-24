@@ -7,7 +7,7 @@ use backend::ir::module_verify;
 use backend::ir::opcode::Opcode;
 use backend::lower::{function_hash, module_lower, program_libraries, program_lower};
 use frontend::check::FunctionInput;
-use frontend::loader::{self, Layout, Loaded};
+use frontend::loader::{self, Layout, Library, Loaded};
 use fuzz::checkout::std_write;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Faults, Platform, Seed};
@@ -45,7 +45,8 @@ fn program_load(files: &[(&str, &str)]) -> Loaded {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     }
     std_write(platform.files.as_ref(), Path::new("/toolchain/std"));
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
     loaded.database.code_hasher_install(function_hash);
     loaded

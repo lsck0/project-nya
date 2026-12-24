@@ -1738,14 +1738,15 @@ mod tests {
 
     use super::*;
     use crate::database::{Database, name_intern};
-    use crate::loader::Layout;
+    use crate::loader::{Layout, Library};
 
     #[test]
     fn a_table_finds_names_that_share_their_prefix_or_are_shorter_than_it() {
         let sorted =
             ["", "a", "ab", "abcdefg", "abcdefgh", "abcdefgh", "abcdefghi", "abcdefghij", "abcdefgi", "é", "éa"];
         let mut table = DeclarationTable::default();
-        let layout = Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") };
+        let layout =
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let database = Database::new(layout, 1);
         let file = SourceFile::new(&database, PathBuf::from("/project/main.nl"), SourceText::read(Vec::new()));
         for (ordinal, name) in sorted.iter().enumerate() {

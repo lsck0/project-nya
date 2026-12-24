@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use frontend::database::{Database, Declaration, DeclarationKind, DeclarationSyntax, SourceFile, SourceText};
 use frontend::diagnostic::Code;
-use frontend::loader::Layout;
+use frontend::loader::{Layout, Library};
 use harness::sim::{Platform, Seed, SimulatedEnvironment};
 
-use super::check::{STD_PATH, check_run, platform_with_std};
+use super::check::{LIBRARY_PATH, check_run, platform_with_std};
 use super::constant::diagnostic_text;
 
 /// The second file of the module test, beside `main.nl` in its project root.
@@ -30,7 +30,7 @@ const SCHEDULE_THREADS: usize = 8;
 
 /// `platform_with_std` whose `SimulatedExecutor` runs `SCHEDULE_THREADS` workers.
 fn platform_threaded(seed: Seed) -> Platform {
-    let standard = vec![("NYA_STD".to_owned(), STD_PATH.to_owned())];
+    let standard = vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())];
     let environment = SimulatedEnvironment::new(Vec::new(), standard, SCHEDULE_THREADS);
     Platform { environment: Arc::new(environment), ..platform_with_std(seed) }
 }
@@ -130,7 +130,10 @@ fn r198_constant_value_needing_itself_is_one_error_naming_each_step() {
 }
 
 fn database() -> Database {
-    Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1)
+    Database::new(
+        Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
+        1,
+    )
 }
 
 fn read(text: &str) -> SourceText {
@@ -237,7 +240,10 @@ fn a_failed_read_is_its_one_diagnostic_and_an_empty_file() {
 
 /// A database of one file at the project's root.
 pub fn database_of(source: &str) -> Database {
-    let mut database = Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1);
+    let mut database = Database::new(
+        Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
+        1,
+    );
     database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![SourceText::read(source.as_bytes().to_vec())]);
     database
 }

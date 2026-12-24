@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use frontend::database::{Database, EmbedContent, EmbedKey, Instance};
 use frontend::diagnostic::{Code, Diagnostic};
-use frontend::loader::{Layout, Loaded, load};
+use frontend::loader::{Layout, Library, Loaded, load};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, Seed};
 
-use crate::check::{STD_PATH, platform_with_std};
+use crate::check::{LIBRARY_PATH, STD_PATH, platform_with_std};
 
 /// The checkout's prelude beside a `std/file` that declares `embed` alone: what the checkout's own imports is ahead of
 /// the checker, and a program that reaches it is refused for that.
@@ -55,7 +55,8 @@ fn an_embedded_file_is_an_input_of_its_constant() {
     ] {
         platform.files.write(Path::new(path), bytes).expect("the simulated file system writes");
     }
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let mut loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
     let reported = |loaded: &Loaded| -> Vec<Diagnostic> {
         loaded.files.iter().flat_map(|held| loaded.file_check(held.file).0).collect()
@@ -92,7 +93,8 @@ fn an_embed_in_a_quote_is_relative_to_its_template() {
     ] {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     }
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
     assert_eq!(loaded.file_check(loaded.files[0].file).0, []);
     assert_eq!(bytes_of_constant(&loaded.database, "/project/main.nl", "OWN"), b"beside the use");
@@ -117,7 +119,8 @@ fn a_file_of_the_engine_embeds_its_own() {
     for (path, text) in [(Path::new("/project/main.nl"), main.as_str()), (&window_path, window), (&icon, "an icon")] {
         platform.files.write(path, text.as_bytes()).expect("the simulated file system writes");
     }
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
     let window_path = window_path.to_str().expect("the path is text");
     assert_eq!(bytes_of_constant(&loaded.database, window_path, "ICON"), b"an icon");
@@ -140,7 +143,8 @@ fn an_outlined_file_of_std_embeds_its_own() {
     for (path, text) in [(Path::new("/project/main.nl"), main), (&reload_path, reload), (&script_path, "a script")] {
         platform.files.write(path, text.as_bytes()).expect("the simulated file system writes");
     }
-    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
     let database = &loaded.database;
     let file = database.files().iter().find(|&&file| database.path(file) == reload_path).expect("the file loads");
@@ -184,7 +188,10 @@ fn a_file_outside_the_caller_s_repository_is_not_embedded() {
             let link = Path::new("/project/data").join(link);
             platform.files.symlink(Path::new(target), &link).expect("the link is made");
         }
-        let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]),
+            project: PathBuf::from("/project"),
+        };
         let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
         let found = loaded.file_check(loaded.files[0].file).0;
         let [diagnostic] = found.as_slice() else { panic!("{path} is one error: {found:?}") };

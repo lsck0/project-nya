@@ -26,7 +26,7 @@ use frontend::diagnostic::{
 use frontend::exact::Number;
 use frontend::interpret::{Object, Pointer, Value};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
-use frontend::loader::{self, Layout};
+use frontend::loader::{self, Layout, Library};
 use frontend::precedence::FoldedChains;
 use frontend::query;
 use harness::crash::{NotSupported, not_supported};
@@ -207,7 +207,8 @@ fn database_fresh(text: &[u8]) -> (Database, SourceFile) {
 }
 
 fn database_fresh_at(path: &str, text: &[u8]) -> (Database, SourceFile) {
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
     let edit = database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(text.to_vec())]);
     (database, edit.added[0])
@@ -674,6 +675,8 @@ fn integer_bounds_oracle(scalar: Scalar) -> (String, String) {
 pub(crate) const CHECK_PATH: &str = "/project/main.nl";
 
 pub(crate) const CHECK_STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+pub(crate) const CHECK_LIBRARY_PATH: &str = "/toolchain";
 
 /// A module beside the checked file, `parts`, which imports it back: an input that names it checks names across files.
 pub(crate) const CHECK_PARTS: (&str, &str) = (
@@ -737,7 +740,10 @@ pub(crate) fn input_load(bytes: &[u8]) -> loader::Loaded {
     }
     platform.files.write(Path::new(CHECK_PARTS.0), CHECK_PARTS.1.as_bytes()).expect("the simulated file system writes");
     platform.files.write(Path::new(CHECK_PATH), bytes).expect("the simulated file system writes");
-    let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
+    let layout = Layout {
+        library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]),
+        project: PathBuf::from("/project"),
+    };
     loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH))
 }
 
@@ -1768,7 +1774,10 @@ pub fn fold_compare(bytes: &[u8], plant: Option<Plant>) -> Result<u64, String> {
 }
 
 fn fold_database(core: &str, library: &str, main: SourceText) -> Database {
-    let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
+    let layout = Layout {
+        library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]),
+        project: PathBuf::from("/project"),
+    };
     let mut database = Database::new(layout, 1);
     let std_path = Path::new(CHECK_STD_PATH);
     let paths = [std_path.join("core.nl"), std_path.join("meta.nl"), "/project/ops.nl".into(), CHECK_PATH.into()];

@@ -50,7 +50,7 @@ use std::sync::Arc;
 use backend::ir::module_verify;
 use backend::lower::{function_hash, module_lower};
 use frontend::database::{Database, SourceText};
-use frontend::loader::Layout;
+use frontend::loader::{Layout, Library};
 use fuzz::checkout::std_reached;
 use harness::sim::{Platform, ProcessCommand, ProcessOutput, Random, SeededTest, SimulatedConsole, seeded_run};
 use serde_json::Value;
@@ -4369,7 +4369,8 @@ fn database_with(source: &[u8]) -> Database {
         .unzip();
     paths.push(PathBuf::from(ROOT_PATH));
     texts.push(SourceText::read(source.to_vec()));
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
     database.code_hasher_install(function_hash);
     database.apply_edit(&paths, texts);

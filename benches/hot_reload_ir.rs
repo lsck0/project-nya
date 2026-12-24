@@ -21,6 +21,8 @@ use watch_session::{GENERATION_PROGRAM, program};
 const SEED: Seed = Seed(0x686f_7472);
 const ENTRY_PATH: &str = "/bench/main.nl";
 const STD_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_PATH: &str = "/toolchain";
 const SAVE_NS: u64 = 100_000_000;
 const EXIT_NS: u64 = 300_000_000;
 const SAFE_POINT_INTERVAL_NS: u64 = 1_000_000;
@@ -39,7 +41,7 @@ fn session_platform() -> Platform {
         text: program(GENERATION_PROGRAM, 2).into_bytes(),
     };
     let platform = Platform::simulated_watch(SEED, Faults::NONE, simulated, AgentFaults::default(), vec![save]);
-    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform =
         Platform { console: Arc::new(SimulatedConsole::new()), environment: Arc::new(environment), ..platform };
     let source = program(GENERATION_PROGRAM, 1);

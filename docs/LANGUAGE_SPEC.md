@@ -264,11 +264,11 @@ pub const physics_step: fn(body: ?*mut Body, seconds: f32);
 
 ### Imports and the prelude
 
-An import is a constant, so the importing file picks the name. A path resolves under the toolchain's `std/`, `engine/`
-or `bindings/`, the project's `vendor/`, where every repository of the program is checked out once, or the project root.
-Imports may cycle: two files may import and call each other, and only a value, type or expansion that needs itself is an
-error. The graph holds only edges a file uses. One fixed prelude, `std/core`, is in every file without an import and is
-the only name source a file does not write; the rest of `std` is imported.
+An import is a constant, so the importing file picks the name. A path resolves under the toolchain's `lib/`, which holds
+all nya code that ships with the language, the project's `vendor/`, where every repository of the program is checked out
+once, or the project root. Imports may cycle: two files may import and call each other, and only a value, type or
+expansion that needs itself is an error. The graph holds only edges a file uses. One fixed prelude, `std/core`, is in
+every file without an import and is the only name source a file does not write; the rest of `std` is imported.
 
 ```nya
 scope game;
@@ -292,31 +292,34 @@ const main := fn() {
 };
 ```
 
-- [ ] **R-021** `scope "std/io"` names a file's scope: a path under the toolchain's `std/`, one under its `engine/`,
-      `scope "engine/window"`, a binding of the toolchain's `bindings/` by its name alone, `scope "sdl"`, R-403, a path
-      whose first segment holds a dot under the project's `vendor/`, or outside a git repository in the per-user cache
-      of R-286, any other path from the project root (in the glyphs prototype, `src/database.rs#import_resolve`). A path
-      may name a directory, `scope "std"`: its scope is its `index.nl` where it has one, and otherwise a scope holding
-      the scope of each of its files under the name its first line states, R-238, two files stating one name being a
-      compile error spanned at both stated names; where one of the two states a name other than its file's name, the
-      duplicate and `std/check`'s mismatch error of R-238 are one cause, R-142, reported once, at that file's stated
-      name. A subdirectory stands in its directory's scope under its directory's name, and a file and a subdirectory
-      under one name are the same error as two files. So are two scopes a path's first segment could name: the
-      toolchain's `std`, its `engine` and each binding of its `bindings/` stand beside the files and directories of the
-      project's root as in one directory, so a project with its own `sdl.nl` or `engine.nl`, or an `sdl/` or `engine/`
-      holding nya files, at its root does not compile, the error naming both places, whether or not anything imports
-      either; one directory seen as both, as in the toolchain's own repository, is one scope. An import added later so
-      never changes what a name means. A file further down, `src/sdl.nl` or `src/engine/world.nl`, has another path, and
-      a git package's first segment holds a dot, R-286. The path in `scope "..."` is a string literal, so the import
-      graph is read from syntax alone, R-024, except the edges into a generated scope, R-260, which resolve after the
-      handler that adds it runs. A constant binds it, `const io := scope "std/io";`, so the name in the importing file
-      is that file's choice like any other constant's, R-238. `const .{ io, math, meta } := scope "std";` binds several
-      of a scope's declarations at once, a directory's modules or a file's symbols, each under its own name or, with
-      `as`, a new one, `const .{ println as say } := scope "std/io";`, and nested, `const .{ io = .{ println } }
-      := scope "std";`, with the scope pattern of R-212, so a file's imports are one line. Each scope a name of such a
-      pattern reaches through directories alone is imported as its own path would import it, `scope "std/io"` in the
-      last one, with its operators and attachments, R-192, R-222; a scope that a file on the way binds is that file's
-      import and no other's. A pattern or a path over a name, `const .{ io } := std;`, binds names and imports nothing.
+- [ ] **R-021** `scope "std/io"` names a file's scope: a path whose first segment is a folder of the toolchain's `lib/`,
+      `scope "engine/window"` for `lib/engine/window.nl`, a binding of `lib/bindings/` by its name alone, `scope "sdl"`,
+      R-403, a path whose first segment holds a dot under the project's `vendor/`, or outside a git repository in the
+      per-user cache of R-286, any other path from the project root (in the glyphs prototype,
+      `src/database.rs#import_resolve`). A path may name a directory, `scope "std"`: its scope is its `index.nl` where
+      it has one, and otherwise a scope holding the scope of each of its files under the name its first line states,
+      R-238, two files stating one name being a compile error spanned at both stated names; where one of the two states
+      a name other than its file's name, the duplicate and `std/check`'s mismatch error of R-238 are one cause, R-142,
+      reported once, at that file's stated name. A subdirectory stands in its directory's scope under its directory's
+      name, and a file and a subdirectory under one name are the same error as two files. So are two scopes a path's
+      first segment could name: each folder of the toolchain's `lib/` but `bindings/` and each binding in that one stand
+      beside the files and directories of the project's root as in one directory, so a project with its own `sdl.nl` or
+      `engine.nl`, or an `sdl/` or `engine/` holding nya files, at its root does not compile, the error naming both
+      places, whether or not anything imports either; one directory seen as both, as in a project whose root is `lib/`
+      itself, is one scope. The compiler holds no list of these folders: it lists `lib/` once at its start and reads a
+      file there only when a program imports it, so a new folder is a scope with no change to the compiler, and the
+      language server completes, imports and finds its names as it does `std`'s. An import added later so never changes
+      what a name means. A file further down, `src/sdl.nl` or `src/engine/world.nl`, has another path, and a git
+      package's first segment holds a dot, R-286. The path in `scope "..."` is a string literal, so the import graph is
+      read from syntax alone, R-024, except the edges into a generated scope, R-260, which resolve after the handler
+      that adds it runs. A constant binds it, `const io := scope "std/io";`, so the name in the importing file is that
+      file's choice like any other constant's, R-238. `const .{ io, math, meta } := scope "std";` binds several of a
+      scope's declarations at once, a directory's modules or a file's symbols, each under its own name or, with `as`, a
+      new one, `const .{ println as say } := scope "std/io";`, and nested, `const .{ io = .{ println } } := scope
+      "std";`, with the scope pattern of R-212, so a file's imports are one line. Each scope a name of such a pattern
+      reaches through directories alone is imported as its own path would import it, `scope "std/io"` in the last one,
+      with its operators and attachments, R-192, R-222; a scope that a file on the way binds is that file's import and
+      no other's. A pattern or a path over a name, `const .{ io } := std;`, binds names and imports nothing.
 - [ ] **R-286** A path whose first segment holds a dot names a git repository on any host git clones from over HTTPS:
       GitHub, GitLab with its subgroups, Codeberg, a self-hosted forge. The repository is everything before an `@` that
       names a tag or commit, `scope "gitlab.com/group/sub/engine@v2.1.0"`, and without one the shortest prefix of the
@@ -5699,17 +5702,18 @@ const cycles_read := fn() -> u64 {
       wrapper. Which library exists on which target is the table below, and a call that reaches one where it does not,
       R-053, is a compile error at the call naming the targets it has, so a program for several targets keeps one import
       and calls it behind `build.target`, R-197. The import reads `scope "sdl"`, one binding per library in the
-      toolchain's `bindings/`, its files per target, R-304, being one scope: `box2d`, `box3d`, `curl`, `lua`, `luajit`,
-      `lz4`, `monocypher`, `raylib`, `sdl`, `sdl_image`, `sdl_mixer`, `sdl_ttf`, `sqlite`, which holds the entry points
-      of sqlean and sqlite-vec too, `tomcrypt` and `ufbx`, each upstream's own name in the form of R-306. The compiler
-      holds no list of them: what lies in `bindings/` is a scope, and a project's own scope of that name is a second
-      one, R-021's error. So a library added in a later release stops a project whose root holds that name until the
-      project renames its own, which is a breaking change as R-293 means it from v1 on. The link takes a library's
-      archive, and those it depends on, only when the exact call graph, R-053, reaches one of its functions, so an
-      unused import costs nothing, and `--gc-sections` drops what no call reaches, each archive built with a section per
-      function and per object. Two shipped libraries that define one symbol cannot stand in one program, an error naming
-      both libraries and the symbol, never the linker's. Within one archive no two objects define one symbol, R-404.
-      Known pairs: raylib with SDL_image, `qoi_decode`, and with SDL_mixer, `drmp3_*`; `lua` with `luajit`, 115 names.
+      toolchain's `lib/bindings/`, its files per target, R-304, being one scope: `box2d`, `box3d`, `curl`, `lua`,
+      `luajit`, `lz4`, `monocypher`, `raylib`, `sdl`, `sdl_image`, `sdl_mixer`, `sdl_ttf`, `sqlite`, which holds the
+      entry points of sqlean and sqlite-vec too, `tomcrypt` and `ufbx`, each upstream's own name in the form of R-306.
+      The compiler holds no list of them: what lies in `lib/bindings/` is a scope, and a project's own scope of that
+      name is a second one, R-021's error. So a library added in a later release stops a project whose root holds that
+      name until the project renames its own, which is a breaking change as R-293 means it from v1 on. The link takes a
+      library's archive, and those it depends on, only when the exact call graph, R-053, reaches one of its functions,
+      so an unused import costs nothing, and `--gc-sections` drops what no call reaches, each archive built with a
+      section per function and per object. Two shipped libraries that define one symbol cannot stand in one program, an
+      error naming both libraries and the symbol, never the linker's. Within one archive no two objects define one
+      symbol, R-404. Known pairs: raylib with SDL_image, `qoi_decode`, and with SDL_mixer, `drmp3_*`; `lua` with
+      `luajit`, 115 names.
 - [ ] **R-404** A shipped library's truth is its source, pinned under the toolchain repository's `vendor/<name>/`. Its
       `SOURCE` holds the upstream address, the exact commit, the licence as an SPDX expression with the side taken of an
       `OR`, the licence of every bundled part that is compiled in, the source files and defines per target, every patch
@@ -6216,7 +6220,7 @@ const effect_apply := fn(name: String, entity: *mut Entity) {
       repository. The C nyangine the oracle runs is built with `-ffp-contract=off`, as `nya` builds C, R-013, since
       clang contracts `a * b + c` into a fused multiply-add by default and every physics step would differ in the last
       bit; the oracle refuses to compare against a build that lacks the flag. A ported module becomes part of `std` or
-      of the engine, which ships with `nya` beside `std`, its modules under `engine/`, R-021, by the cut in
+      of the engine, which ships with `nya` beside `std`, its modules under `lib/engine/`, R-021, by the cut in
       PROJECT_SPEC, The standard library. The oracle pins one C nyangine commit per module, the one it was ported from,
       recorded in `tests/oracle/pins.nc` and built in a worktree, so a later C change never turns a ported module red; a
       re-pin is a dated change that re-runs the module. Outputs compare as typed values and state hashes over bit
@@ -6969,7 +6973,7 @@ const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic)
 
 ### The agent skill
 
-Most nya code is expected to be written by agents. The toolchain ships the rules an agent works by, beside `std/`.
+Most nya code is expected to be written by agents. The toolchain ships the rules an agent works by, beside `lib/`.
 
 - [ ] **R-324** The toolchain repository ships one skill for writing nya, `skills/nya/SKILL.md`, which
       `nya version +skill` prints so any harness copies it: the edit loop, `nya format`, `nya check -format short`,

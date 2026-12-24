@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use frontend::check::{declaration_path, declaration_path_within, type_symbol};
 use frontend::database::{SourceFile, supported};
-use frontend::loader::{self, Layout, Loaded};
+use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::query::{
     self, Location, Target, TargetAnswer, definition, references, symbol_find, symbols, target_at, target_symbol,
     type_at,
@@ -64,7 +64,8 @@ pub fn program(files: &[(&str, &str)]) -> Loaded {
     for (path, text) in files {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the file writes");
     }
-    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(files[0].0))
 }
 

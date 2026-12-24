@@ -100,7 +100,7 @@ const GPU_MARKS: &[(&str, GpuMark)] = &[
 impl GpuMark {
     /// The mark `name` of a file's scope, `None` in every file but `std/gpu.nl`.
     pub(super) fn find(db: Db<'_>, file: SourceFile, name: &str) -> Option<Self> {
-        if *file.path(db) != layout(db).std.join(GPU_FILE) {
+        if *file.path(db) != layout(db).library.std_file(GPU_FILE) {
             return None;
         }
         GPU_MARKS.iter().find(|(known, _)| *known == name).map(|(_, mark)| *mark)
@@ -572,7 +572,7 @@ pub struct SampledTexture {
 
 pub fn texture_of(db: Db<'_>, written: Type) -> Option<SampledTexture> {
     let (declaration, arguments) = written.as_declared(db)?;
-    if *declaration.file(db).path(db) != layout(db).std.join(GPU_FILE) {
+    if *declaration.file(db).path(db) != layout(db).library.std_file(GPU_FILE) {
         return None;
     }
     let is_volume = match declaration_name(db, declaration) {

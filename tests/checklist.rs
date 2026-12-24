@@ -31,6 +31,8 @@ const REGRESSION_BUDGETS_PATH: &str = "target/checklist/budgets_regressed.toml";
 const WITHIN_BUDGETS_PATH: &str = "target/checklist/budgets_within.toml";
 const RATE_BUDGETS_PATH: &str = "target/checklist/budgets_rate.toml";
 const STD_SIMULATED_PATH: &str = "/toolchain/std";
+/// The `lib/` it stands in.
+const LIBRARY_SIMULATED_PATH: &str = "/toolchain";
 /// The stages hello reaches, each a stage row and never an infrastructure one, PROJECT_SPEC, Week 4.
 const HELLO_STAGES: &[&str] = &["lex", "parse", "load", "check", "codegen"];
 const SYNTAX_PATH: &str = "crates/frontend/src/syntax.rs";
@@ -205,7 +207,7 @@ fn size_asserts_missing(text: &str) -> Vec<String> {
 fn dump_events(stage: &str) -> usize {
     let console = Arc::new(SimulatedConsole::new());
     let environment =
-        SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_SIMULATED_PATH.to_owned())], 1);
+        SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_SIMULATED_PATH.to_owned())], 1);
     let platform = Platform {
         console: console.clone(),
         environment: Arc::new(environment),

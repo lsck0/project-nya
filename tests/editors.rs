@@ -592,13 +592,13 @@ fn process_run(
         .unwrap_or_else(|error| panic!("{} runs: {error}", program.display()))
 }
 
-/// The environment every spawned tool sees: `nya` first on `PATH`, and the checkout's `std/`.
+/// The environment every spawned tool sees: `nya` first on `PATH`, and the checkout's `lib/`.
 fn tool_environment(platform: &Platform) -> Vec<(String, String)> {
     let nya_directory = nya_bin(platform).parent().expect("NYA_BIN has a directory").to_owned();
     let path = platform.environment.variable("PATH").unwrap_or_default();
     vec![
         ("PATH".to_owned(), format!("{}:{path}", nya_directory.display())),
-        ("NYA_STD".to_owned(), checkout(platform).join("lib/std").display().to_string()),
+        ("NYA_LIB".to_owned(), checkout(platform).join("lib").display().to_string()),
     ]
 }
 

@@ -711,10 +711,10 @@ pub fn type_symbol(db: Db<'_>, written: Type) -> String {
 mod tests {
     use super::*;
     use crate::database::Database;
-    use crate::loader::Layout;
+    use crate::loader::{Layout, Library};
 
     fn database() -> Database {
-        Database::new(Layout { std: "/std".into(), project: "/project".into() }, 1)
+        Database::new(Layout { library: Library::of_scopes("/", &["engine", "std"]), project: "/project".into() }, 1)
     }
 
     #[test]

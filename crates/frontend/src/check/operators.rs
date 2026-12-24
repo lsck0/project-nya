@@ -554,7 +554,7 @@ mod tests {
     use harness::sim::{Faults, Platform, Seed};
 
     use super::*;
-    use crate::loader::{Layout, load};
+    use crate::loader::{Layout, Library, load};
 
     /// An operator of an outlined file is found by the types of its use, so `std/` attaches each to one of its
     /// operands'.
@@ -568,7 +568,10 @@ mod tests {
         ] {
             platform.files.write(path, text.as_bytes()).expect("the simulated file system writes");
         }
-        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let layout = Layout {
+            library: Library::of_scopes("/toolchain", &["engine", "std"]),
+            project: PathBuf::from("/project"),
+        };
         let loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, core);
         let core = loaded.files[0].file;
         assert!(!queries::is_outlined(&loaded.database, core), "the command names the file, so it is read whole");

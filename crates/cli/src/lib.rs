@@ -29,7 +29,7 @@ pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::expand::BodyLayout;
 use frontend::format::{self, Refusal};
 use frontend::interpret;
-use frontend::loader::{self, Layout, Loaded};
+use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
@@ -51,7 +51,7 @@ pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_ENVIRONMENT: u8 = 3;
 pub const EXIT_INTERNAL: u8 = 4;
 
-/// This crate's directory in the checkout it was built from, whose `std/` and shipped archives are the toolchain's when
+/// This crate's directory in the checkout it was built from, whose `lib/` and shipped archives are the toolchain's when
 /// none stand beside the executable, PROJECT_SPEC, Week 4.
 const CRATE_DIRECTORY: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -275,7 +275,7 @@ fn language_server_serve(
     let root = platform.environment.current_directory().unwrap_or_default();
     let context = CrashContext { compiler_version: build_metadata.line(), command: vec!["lsp".to_owned()], seed, root };
     let settings = Settings {
-        std_checkout: std_checkout(),
+        library_checkout: library_checkout(),
         libraries: libraries_shipped(platform, codegen_llvm::Target::host()),
         context,
         version: build_metadata.commit.to_owned(),
@@ -461,21 +461,22 @@ fn checkout_directory(name: &str) -> PathBuf {
     Path::new(CRATE_DIRECTORY).ancestors().nth(2).unwrap_or(Path::new("/")).join(name)
 }
 
-/// The toolchain's `std/`: beside the executable, or else the checkout's.
-fn std_directory(platform: &Platform) -> PathBuf {
-    loader::std_directory(platform, &std_checkout())
+/// The toolchain's `lib/`: beside the executable, or else the checkout's.
+fn library(platform: &Platform) -> Library {
+    let root = loader::library_directory(platform, &library_checkout());
+    Library::listed(platform.files.as_ref(), root)
 }
 
-/// The checkout's `std/`.
-fn std_checkout() -> PathBuf {
-    checkout_directory("lib/std")
+/// The checkout's `lib/`.
+fn library_checkout() -> PathBuf {
+    checkout_directory(loader::LIBRARY_DIRECTORY)
 }
 
-/// Where the archives of the shipped C libraries lie, R-404, found as `std/` is: a checkout's executable stands in
+/// Where the archives of the shipped C libraries lie, R-404, found as `lib/` is: a checkout's executable stands in
 /// `target/<profile>/`, so what `cargo xtask archives` writes to `target/archives/` is beside it.
 fn archives_directory(platform: &Platform) -> PathBuf {
     let checkout = checkout_directory("target/archives");
-    loader::toolchain_directory(platform, link::ARCHIVES_VARIABLE, link::ARCHIVES_DIRECTORY, &checkout)
+    loader::toolchain_directory(platform, link::ARCHIVES_VARIABLE, link::ARCHIVES_DIRECTORY, None, &checkout)
 }
 
 /// The C libraries the toolchain ships for `target`, R-403, none for a host R-012 has no row for.
@@ -738,7 +739,7 @@ fn check(
         Target::File { project, root, .. } => (project.clone(), root),
     };
     output.counts.name(&["errors", "warnings"]);
-    let layout = Layout { std: std_directory(platform), project };
+    let layout = Layout { library: library(platform), project };
     let mut loaded = loader::load(platform, executor, layout, root);
     loaded.database.code_hasher_install(lower::function_hash);
     let row = invocation.text("target").map_or(codegen_llvm::Target::host(), codegen_llvm::Target::find);
