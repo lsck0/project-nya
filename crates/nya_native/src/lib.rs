@@ -1020,7 +1020,8 @@ mod llvm {
         /// Declares a function, defined later by `body_begin` or imported from another object; a name declared before
         /// is the same function. It carries `no-builtins`, so LLVM recognizes no library function in a definition and
         /// infers no attribute for a C declaration of `write`'s name and type, R-294. A definition carries
-        /// `disable-tail-calls` too, which turns off `tailcallelim` and reaches no `musttail`, R-390.
+        /// `disable-tail-calls` too, which turns off `tailcallelim` and reaches no `musttail`, R-390, and
+        /// `frame-pointer`, so one chain of frames leads through every function, a leaf too, R-208.
         pub fn function_declare(
             &mut self,
             name: &str,
@@ -1224,8 +1225,9 @@ mod llvm {
         /// Starts the body of a declared function; its values restart from zero.
         pub fn body_begin(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
-            let disabled = self.context.create_string_attribute("disable-tail-calls", "true");
-            function.add_attribute(AttributeLoc::Function, disabled);
+            for (name, value) in [("disable-tail-calls", "true"), ("frame-pointer", "all")] {
+                function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute(name, value));
+            }
             let entry = self.context.append_basic_block(function, "entry");
             self.builder.position_at_end(entry);
             self.values.clear();

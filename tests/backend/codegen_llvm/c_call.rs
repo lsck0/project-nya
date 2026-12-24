@@ -116,7 +116,7 @@ fn pool_label_strip(line: &str) -> String {
 fn clang_instructions(platform: &Platform, triple: &str, input: &Path) -> BTreeMap<String, Vec<String>> {
     let output = input.with_extension(format!("{}.s", input.extension().unwrap_or_default().to_string_lossy()));
     let mut words = arguments(&["-S", "-O2", "-ffreestanding", "-fno-builtin", "-fno-optimize-sibling-calls"]);
-    words.extend(arguments(&["-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-Wno-override-module"]));
+    words.extend(arguments(&["-fno-asynchronous-unwind-tables", "-fno-omit-frame-pointer", "-Wno-override-module"]));
     // nya's declarations promise no `nounwind`, which orders the instructions of a prologue.
     words.push("-fexceptions".to_owned());
     words.extend([format!("--target={triple}"), "-o".to_owned(), output.to_string_lossy().into_owned()]);

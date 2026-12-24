@@ -435,6 +435,21 @@ fn text_scan(object: &Object) -> Result<(), String> {
     if let Some(prototype) = narrow_prototypes(text).first() {
         return Err(format!("module `{}` holds a nya prototype with a narrow integer: {prototype}", object.name));
     }
+    frame_pointers_scan(object)
+}
+
+/// Whether every function the module defines keeps its frame pointer, a leaf too, COMPILER_SPEC, Backends, linking and
+/// targets.
+fn frame_pointers_scan(object: &Object) -> Result<(), String> {
+    let text = object.text.as_deref().ok_or("no LLVM IR text was kept")?;
+    for definition in text.lines().filter(|line| line.starts_with("define ")) {
+        let group = definition.rsplit_once(" #").and_then(|(_, rest)| rest.split_whitespace().next());
+        let group = group.ok_or_else(|| format!("a function without attributes: {definition}"))?;
+        let attributes = text.lines().find(|line| line.starts_with(&format!("attributes #{group} = ")));
+        if !attributes.is_some_and(|line| line.contains("\"frame-pointer\"=\"all\"")) {
+            return Err(format!("module `{}` drops a frame pointer: {definition}", object.name));
+        }
+    }
     Ok(())
 }
 
@@ -461,8 +476,9 @@ fn random_ir_case(seed: Seed) -> Result<(), String> {
     module_verify(&module).map_err(|error| format!("the generator made invalid IR: {error}"))?;
     let instructions = module.functions.iter().flat_map(|function| &function.instructions);
     let tail_calls = instructions.filter(|instruction| instruction.opcode == Opcode::TailCall).count();
-    let release = CodegenOptions { verify: true, ..CodegenOptions::release() };
-    module_generate(&Arc::new(module.clone()), &release).map_err(|error| format!("-O2: {error}"))?;
+    let release = CodegenOptions { verify: true, text: true, ..CodegenOptions::release() };
+    let optimized = module_generate(&Arc::new(module.clone()), &release).map_err(|error| format!("-O2: {error}"))?;
+    frame_pointers_scan(&optimized)?;
     let object = generate_one(module).map_err(|error| error.to_string())?;
     if object.bytes.is_empty() {
         return Err("an empty object".to_owned());
