@@ -13,7 +13,7 @@ use super::{
 use crate::constant::ConstantData;
 use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
 use crate::lang::{Lanes, Scalar};
-use crate::layout::{LayoutKind, instances_held, part_instances, type_layout};
+use crate::layout::{LayoutKind, type_layout, types_held};
 use harness::log::Level;
 
 /// How the lowering lays out a type, the checker's answer so the lowering reads no type.
@@ -145,8 +145,13 @@ pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
 }
 
 pub fn instance_symbol(db: Db<'_>, instance: Instance) -> String {
+    instance_symbol_within(db, &scope_path(db, instance.declaration(db).file(db)), instance)
+}
+
+/// `instance_symbol` for a caller that has the scope path of the declaration's file at hand.
+fn instance_symbol_within(db: Db<'_>, scope: &str, instance: Instance) -> String {
     let declaration = instance.declaration(db);
-    let mut path = declaration_path(db, declaration);
+    let mut path = declaration_path_whole(db, scope, declaration);
     let arguments = instance.arguments(db);
     if !arguments.is_empty() {
         let written: Vec<String> = arguments.iter().map(|&argument| type_symbol(db, argument)).collect();
@@ -163,12 +168,15 @@ pub fn instance_symbol(db: Db<'_>, instance: Instance) -> String {
 /// A declaration's symbol up to its parameter types, `<scope path>.<name>`, an operator's signature alone read for the
 /// type its name holds.
 pub fn declaration_path(db: Db<'_>, declaration: Declaration) -> String {
-    let scope = scope_path(db, declaration.file(db));
+    declaration_path_whole(db, &scope_path(db, declaration.file(db)), declaration)
+}
+
+fn declaration_path_whole(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
     let name = declaration_name(db, declaration);
     if !name.is_empty() && !is_attached_elsewhere(db, declaration) {
-        return path_within(db, &scope, declaration, name);
+        return path_within(db, scope, declaration, name);
     }
-    signature_path(db, &scope, declaration)
+    signature_path(db, scope, declaration)
 }
 
 /// `declaration_path` for a caller that lists a whole file's, whose scope path is at hand: an operator of the prelude
@@ -309,10 +317,17 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
 
 /// Writes the stable symbols of the function and of its callees.
 fn symbols_name(db: Db<'_>, instance: Instance, input: &mut FunctionInput) {
-    input.symbol = instance_symbol(db, instance);
+    let own_file = instance.declaration(db).file(db);
+    let own_scope = scope_path(db, own_file);
+    input.symbol = instance_symbol_within(db, &own_scope, instance);
     for (row, &callee) in input.callees.iter_mut().zip(&input.body.callees) {
         let start = input.text.len() as u32;
-        input.text.push_str(&instance_symbol(db, callee));
+        // Most of what a function names stands in its own file.
+        let symbol = match callee.declaration(db).file(db) == own_file {
+            true => instance_symbol_within(db, &own_scope, callee),
+            false => instance_symbol(db, callee),
+        };
+        input.text.push_str(&symbol);
         row.symbol = [start, input.text.len() as u32];
     }
     harness::log!(Level::Debug, "check.input", text = &input.symbol);
@@ -419,10 +434,8 @@ impl Shapes<'_> {
         if !matches!(key, TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_)) {
             return self.shape_with_parts(written);
         }
-        // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes: at
-        // first the type itself, or what the parts of a tuple or the payloads of a union written in place are.
-        let mut open = self.types_of(part_instances(self.db, written));
-        open.reverse();
+        // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes.
+        let mut open = vec![written];
         while let Some(&next) = open.last() {
             let held = self.aggregates_unknown(next);
             if held.is_empty() {
@@ -441,7 +454,6 @@ impl Shapes<'_> {
 
     /// The aggregates `written` holds by value whose layouts are not added yet; none of a type without a size.
     fn aggregates_unknown(&self, written: Type) -> Vec<Type> {
-        let Some((declaration, arguments)) = written.as_declared(self.db) else { return Vec::new() };
         let is_unknown = |found: Type| {
             !self.known.contains_key(&found.index())
                 && matches!(type_layout(self.db, found).kind, LayoutKind::Struct { .. } | LayoutKind::Union { .. })
@@ -449,13 +461,7 @@ impl Shapes<'_> {
         if !is_unknown(written) {
             return Vec::new();
         }
-        let held = instances_held(self.db, Instance::new(self.db, declaration, arguments.to_vec(self.db)));
-        self.types_of(held).into_iter().filter(|&held| is_unknown(held)).collect()
-    }
-
-    fn types_of(&self, instances: Vec<Instance>) -> Vec<Type> {
-        let db = self.db;
-        instances.into_iter().map(|held| Type::declared(db, held.declaration(db), held.arguments(db))).collect()
+        types_held(self.db, written).into_iter().filter(|&held| is_unknown(held)).collect()
     }
 
     /// `shape` of a type whose aggregates are added, so that asking for a part's goes no deeper.

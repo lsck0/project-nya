@@ -201,8 +201,8 @@ impl Drop for NestedBuild {
 /// The declared types whose layouts a part's own needs, in order: the part, what an array holds, the parts of a tuple and
 /// what the variants of a union written in place carry. An instance nested past `INSTANCE_DEPTH_MAX`, which
 /// `type_layout` refuses, is left out.
-pub(crate) fn part_instances(db: Db<'_>, part: Type) -> Vec<Instance> {
-    let mut instances = Vec::new();
+fn part_types(db: Db<'_>, part: Type) -> Vec<Type> {
+    let mut declared = Vec::new();
     let mut open = vec![part];
     while let Some(part) = open.pop() {
         match part.key(db) {
@@ -211,23 +211,30 @@ pub(crate) fn part_instances(db: Db<'_>, part: Type) -> Vec<Instance> {
                 open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten());
             }
             _ => {
-                if let Some((declaration, arguments)) = part.as_declared(db)
+                if let Some((_, arguments)) = part.as_declared(db)
                     // One without arguments nests nothing.
                     && (arguments == TypeList::EMPTY || !part.nests_past(db, INSTANCE_DEPTH_MAX))
                 {
-                    instances.push(Instance::new(db, declaration, arguments.to_vec(db)));
+                    declared.push(part);
                 }
             }
         }
     }
-    instances
+    declared
 }
 
-/// The declared types an instance holds by value, each once, those of one part after another.
-pub(crate) fn instances_held(db: Db<'_>, instance: Instance) -> Vec<Instance> {
+/// The declared types a struct or a union holds by value, those of one part after another, one as often as it is held.
+pub(crate) fn types_held(db: Db<'_>, written: Type) -> Vec<Type> {
+    parts_of(&members_of(db, written)).into_iter().flatten().flat_map(|part| part_types(db, part)).collect()
+}
+
+/// `types_held` of an instance as instances, each once.
+fn instances_held(db: Db<'_>, instance: Instance) -> Vec<Instance> {
     let mut met = BTreeSet::new();
-    let parts = parts_of(&instance_members(db, instance)).into_iter().flatten();
-    parts.flat_map(|part| part_instances(db, part)).filter(|&part| met.insert(instance_index(part))).collect()
+    let held = types_held(db, Type::declared(db, instance.declaration(db), instance.arguments(db)));
+    let declared =
+        held.into_iter().filter(|written| met.insert(written.index())).filter_map(|held| held.as_declared(db));
+    declared.map(|(declaration, arguments)| Instance::new(db, declaration, arguments.to_vec(db))).collect()
 }
 
 /// Lays out what `instance` holds at any depth, the innermost types first, so each finds its parts' layouts built.
