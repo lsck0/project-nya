@@ -1167,10 +1167,11 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
         Needs::NamedAndTags => declaration_names_and_tags(db, step),
         Needs::All | Needs::FirstNames => declaration_uses(db, step),
     };
-    let name = |step: usize| step_text(db, steps[step % steps.len()].0);
-    let needs: Vec<String> = (0..steps.len()).map(|step| format!("{} needs {}", name(step), name(step + 1))).collect();
-    let mut error =
-        Diagnostic::error(Code::NeedsItself, format!("{} needs itself to be computed: {}", name(0), needs.join(", ")));
+    let names: Vec<String> = steps.iter().map(|&(step, _)| step_text(db, step)).collect();
+    let names_next = names.iter().cycle().skip(1);
+    let needs: Vec<String> = names.iter().zip(names_next).map(|(name, next)| format!("{name} needs {next}")).collect();
+    let message = format!("{} needs itself to be computed: {}", names[0], needs.join(", "));
+    let mut error = Diagnostic::error(Code::NeedsItself, message);
     for (index, (&(step, place), need)) in steps.iter().zip(&needs).enumerate() {
         let Some(&(_, span)) = uses_of(step).get(place as usize) else { continue };
         // The reporter's own copy is the one that the diagnostic is reported for.
@@ -1183,7 +1184,7 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
     if steps.iter().all(|&(step, _)| declaration_kind(db, step) == Some(DeclarationKind::Type)) {
         return error.with_note("a field holds its type's bytes; a pointer to the type, `*T`, needs none of them");
     }
-    if steps.iter().any(|&(step, _)| is_tag(db, step)) {
+    if needs_followed == Needs::NamedAndTags && steps.iter().any(|&(step, _)| is_tag(db, step)) {
         return error.with_note("`meta.tag_find` reads the tags before the type it is given");
     }
     error
