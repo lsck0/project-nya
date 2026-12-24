@@ -194,6 +194,11 @@ nothing the grammar already colours.
   Once it reads one, `not T: Shape` expands as any other `not`, R-268; until then the core forms keep it as written. The
   unit test `a_requires_clause_keeps_its_own_conjunction` of `crates/frontend/src/expand.rs` still expects `T: Numeric
   or dead` to read as one shape and changes with the parser.
+- A mistake in a file of `std/` that a program reads has the check read the program a second time: the `names` bench
+  counted 66,468,554 instructions with such a mistake in its input, against a budget of 48,659,612. Its input holds none
+  any more, so no bench row measures the case: it wants a row of its own, or a check that does not read twice. Beside
+  it, the defaults of the structs of `std/` are checked again in each pass and after each edit; a query of their own
+  would end that.
 - The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
   the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
   can read `std/` as documents once a session need not load `std/` anew.
