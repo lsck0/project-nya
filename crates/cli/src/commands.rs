@@ -136,7 +136,7 @@ pub const COMMON_FLAGS: &[Flag] = &[
 ];
 
 const MODE: Flag = Flag {
-    values_later: &[("dev", "P1a"), ("release", "P3"), ("profile", "P3")],
+    values_later: &[("dev", "P1a"), ("profile", "P3")],
     ..flag("mode", FlagValue::Choice(MODES), "the build mode, debug by default")
 };
 const TARGET: Flag = Flag {
@@ -901,7 +901,9 @@ mod tests {
         assert_eq!(parsed("check x +strict").expect("parses").phase_needed(), Some("P2"));
         assert_eq!(parsed("version +skill").expect("parses").phase_needed(), Some("P5"));
         assert_eq!(parsed("build").expect("parses").phase_needed(), None);
-        assert_eq!(parsed("build x -mode release").expect("parses").phase_needed(), Some("P3"));
+        for (mode, phase) in [("debug", None), ("dev", Some("P1a")), ("release", None), ("profile", Some("P3"))] {
+            assert_eq!(parsed(&format!("build x -mode {mode}")).expect("parses").phase_needed(), phase, "{mode}");
+        }
         assert_eq!(parsed("build x -mode debug -target wasm64-web").expect("parses").phase_needed(), None);
         assert_eq!(parsed("build x -target x86_64-none").expect("parses").phase_needed(), Some("P5"));
         assert_eq!(parsed("lsp").expect("parses").phase_needed(), None);

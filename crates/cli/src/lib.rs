@@ -900,7 +900,11 @@ fn build(
     let modules = lower::program_lower(&loaded, &root, |path| target.path_shown(path));
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let llvm_stage = invocation.text("compiler_dump").filter(|stage| matches!(*stage, "llvm" | "llvm_passes"));
-    let options = CodegenOptions { target: row.options(), passes: llvm_stage.is_some(), ..CodegenOptions::host() };
+    let mode = match invocation.text("mode") {
+        Some("release") => CodegenOptions::release(),
+        _ => CodegenOptions::host(),
+    };
+    let options = CodegenOptions { target: row.options(), passes: llvm_stage.is_some(), ..mode };
     let llvm_dumped = llvm_stage.map(|stage| (stage, module_paths(&loaded)));
     let objects = objects_or_crash(modules_generate(executor, modules, &options));
     if let Some((stage, paths)) = llvm_dumped {

@@ -15,6 +15,7 @@
 
 mod c_call;
 mod number;
+mod sharing;
 mod wasm;
 
 use std::collections::{BTreeMap, BTreeSet};

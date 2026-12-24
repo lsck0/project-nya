@@ -1,0 +1,149 @@
+//! The `release` build of R-069, `codegen_llvm/sharing.rs`: small functions inline across files, a function no other
+//! module names is its module's own, and every trap still names its site, R-121.
+
+use std::sync::Arc;
+
+use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
+use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type, YIELD_SYMBOL};
+use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
+use harness::sim::{Platform, Seed};
+
+use super::{CALLEE_SYMBOL, elf_symbols, holder_module};
+use crate::{executable_run, program_build, program_source};
+
+/// Another file's functions: one that traps in reach of the inliner, and one past the size a module copies.
+fn steps_source() -> String {
+    let rounds = "    value = value ^ ((value & 65535) + 7);\n".repeat(40);
+    format!(
+        "scope steps;\n\npub const climb := fn(height: u64, step: u64) -> u64 {{\n    return height + step;\n}};\n\n\
+         pub const mix := fn(seed: u64) -> u64 {{\n    let mut value := seed & 255;\n{rounds}    return value;\n}};\n"
+    )
+}
+
+const MAIN: &str = "scope main;\n\nconst steps := scope \"steps\";\n\n@c_import(.{ library = \"c\" }) const rand: fn() -> \
+                    u32;\n\nconst main := fn() {\n    let mut height := steps.mix(u64.(rand()));\n    loop {\n        \
+                    height = steps.climb(height, 1152921504606846976);\n    }\n};\n";
+
+fn steps_write(name: &str) {
+    let source = program_source(name);
+    Platform::real().files.write(&source.with_file_name("steps.nl"), steps_source().as_bytes()).expect("it writes");
+    Platform::real().files.write(&source, MAIN.as_bytes()).expect("it writes");
+}
+
+fn steps_objects(name: &str, executor: &dyn Executor) -> Vec<Object> {
+    steps_write(name);
+    let platform = Platform::real();
+    let modules = fuzz::differential::modules_lower(&platform, executor, &program_source(name)).expect("it lowers");
+    let options = CodegenOptions { text: true, passes: true, verify: true, ..CodegenOptions::release() };
+    modules_generate(executor, modules, &options).into_iter().map(|object| object.expect("it generates")).collect()
+}
+
+fn object<'objects>(objects: &'objects [Object], name: &str) -> &'objects Object {
+    objects.iter().find(|object| object.name == name).expect("the module generates")
+}
+
+/// The line that defines the function of `prefix`, and none when the text holds no such definition.
+fn definition<'text>(text: &'text str, prefix: &str) -> Option<&'text str> {
+    text.lines().find(|line| line.starts_with("define ") && line.contains(&format!("@\"{prefix}")))
+}
+
+#[test]
+fn a_small_function_of_another_file_inlines_and_its_trap_names_its_own_site() {
+    let objects = steps_objects("release_steps", &ThreadExecutor::new(1));
+    let optimized = object(&objects, "main").text.as_deref().expect("text was asked");
+    assert!(!optimized.contains("@\"steps.climb("), "climb inlines into main and leaves no copy: {optimized}");
+    assert!(optimized.contains("call i64 @\"steps.mix("), "mix is past the limit and stays a call: {optimized}");
+    let executable = program_build("release_steps", MAIN.as_bytes(), "release");
+    let ran = executable_run(&executable, None);
+    let stderr = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert_eq!(ran.code, Some(101), "{stderr}");
+    assert!(stderr.starts_with("trap: overflow at ") && stderr.ends_with("steps.nl:4:19\n"), "{stderr}");
+    let symbols = elf_symbols(&Platform::real().files.read(&executable).expect("the executable reads"));
+    assert!(!symbols.iter().any(|(name, _, _)| name.starts_with("steps.climb(")), "no copy is left: {symbols:?}");
+}
+
+#[test]
+fn a_function_is_external_only_where_another_module_calls_it() {
+    let objects = steps_objects("release_linkage", &ThreadExecutor::new(1));
+    let before = |name| object(&objects, name).passes.as_ref().expect("both sides were asked").before.as_str();
+    let linkage = |module, function| {
+        let line = definition(before(module), function).expect("the module defines it");
+        line.split_whitespace().nth(1).expect("a linkage or a type").to_owned()
+    };
+    assert_eq!(linkage("main", "main.main("), "internal", "only main's module names it");
+    assert_eq!(linkage("steps", "steps.mix("), "i64", "main calls it where it is");
+    assert_eq!(linkage("steps", "steps.climb("), "linkonce_odr");
+    assert_eq!(linkage("main", "steps.climb("), "linkonce_odr");
+    assert_eq!(definition(before("main"), "steps.mix("), None, "main copies no large function");
+}
+
+#[test]
+fn a_function_named_by_a_constant_alone_is_copied_with_it() {
+    let mut symbols = Symbols::default();
+    let mut builder =
+        FunctionBuilder::new(symbols.add(SymbolKind::Function, CALLEE_SYMBOL), &[], Type::class(Class::U32));
+    let seven = builder.constant(Type::class(Class::U32), &7u32.to_le_bytes(), &[]);
+    builder.return_value(Some(seven));
+    let callee = Module { name: "callee".to_owned(), symbols, functions: vec![builder.finish()], entry: None };
+    let options = CodegenOptions { passes: true, verify: true, ..CodegenOptions::release() };
+    let modules = vec![Arc::new(holder_module()), Arc::new(callee)];
+    let objects: Vec<Object> = modules_generate(&ThreadExecutor::new(1), modules, &options)
+        .into_iter()
+        .map(|object| object.expect("it generates"))
+        .collect();
+    let holder = object(&objects, "main").passes.as_ref().expect("both sides were asked").before.as_str();
+    let copy = definition(holder, "main.callee(").expect("the holder's module copies the callee");
+    assert!(copy.starts_with("define linkonce_odr i32 "), "{copy}");
+}
+
+/// A `yield` names no symbol, and its function is still one another module calls, never copied, R-350.
+#[test]
+fn the_function_yield_calls_stays_external_for_the_modules_that_yield() {
+    let void_function = |name: &str, symbol: &[u8], parameters: &[Type], is_yielding: bool| {
+        let mut symbols = Symbols::default();
+        let mut builder = FunctionBuilder::new(symbols.add(SymbolKind::Function, symbol), parameters, Type::VOID);
+        if is_yielding {
+            builder.yield_point(3);
+        }
+        builder.return_value(None);
+        Module { name: name.to_owned(), symbols, functions: vec![builder.finish()], entry: is_yielding.then_some(0) }
+    };
+    let scheduler = void_function("scheduler", YIELD_SYMBOL.as_bytes(), &[Type::class(Class::U32)], false);
+    let main = void_function("main", b"main.main() -> void", &[], true);
+    let options = CodegenOptions { passes: true, verify: true, ..CodegenOptions::release() };
+    let modules = vec![Arc::new(scheduler), Arc::new(main)];
+    let generated = modules_generate(&ThreadExecutor::new(1), modules, &options);
+    let objects: Vec<Object> = generated.into_iter().map(|object| object.expect("it generates")).collect();
+    let text = object(&objects, "scheduler").passes.as_ref().expect("both sides were asked").before.as_str();
+    assert!(text.contains(&format!("define void @{YIELD_SYMBOL}(")), "external and defined: {text}");
+}
+
+#[test]
+fn release_objects_are_the_same_at_any_thread_count_and_schedule() {
+    let one = steps_objects("release_threads", &ThreadExecutor::new(1));
+    assert!(one.len() >= 2, "the program has a module per file");
+    assert_eq!(one, steps_objects("release_threads", &ThreadExecutor::new(8)));
+    for seed in 0..8 {
+        assert_eq!(one, steps_objects("release_threads", &SimulatedExecutor::new(Seed(seed))), "schedule {seed}");
+    }
+}
+
+/// No path that goes on runs a trap's call, so the checks of a small function never keep it from inlining.
+#[test]
+fn a_function_of_many_checks_inlines_at_every_call() {
+    let source = "scope main;\n\n@c_import(.{ library = \"c\" }) const rand: fn() -> u32;\n\n\
+                  const blend := fn(a: u64, b: u64, c: u64) -> u64 {\n    return a * b + b * c + \
+                  c * a + a * a + b * b + c * c - a - b;\n};\n\nconst main := fn() {\n    let first := \
+                  blend(u64.(rand()), u64.(rand()), u64.(rand()));\n    let second := blend(first, first % 7, \
+                  first % 9);\n    if second % 2 == 1 {\n        rand();\n    }\n};\n";
+    let path = program_source("release_checks");
+    let platform = Platform::real();
+    platform.files.write(&path, source.as_bytes()).expect("it writes");
+    let executor = ThreadExecutor::new(1);
+    let modules = fuzz::differential::modules_lower(&platform, &executor, &path).expect("it lowers");
+    let options = CodegenOptions { text: true, ..CodegenOptions::release() };
+    let generated = modules_generate(&executor, modules, &options);
+    let objects: Vec<Object> = generated.into_iter().map(|object| object.expect("it generates")).collect();
+    let optimized = object(&objects, "main").text.as_deref().expect("text was asked");
+    assert!(!optimized.contains("@\"main.blend("), "both calls inline and no body is left: {optimized}");
+}
