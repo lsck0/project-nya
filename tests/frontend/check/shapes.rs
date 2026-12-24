@@ -251,6 +251,18 @@ const put := fn(holder: $T, item: T.Item) {};
     }
 }
 
+/// `*T` is no union whatever `T` is, while a bare `T` waits for its instance.
+#[test]
+fn a_kind_is_asked_of_what_no_instance_changes() {
+    let takes = "const meta := scope \"std/meta\";
+const Takes := struct(T: type) { count: u8; } requires meta.kind(T) is .union;
+";
+    for (written, count) in [("T", 0), ("?T", 0), ("*T", 1)] {
+        let found = scope_check(&format!("{takes}const Holds := struct(T: type) {{ held: Takes({written}); }};\n"));
+        assert_eq!(found.len(), count, "{written}: {found:?}");
+    }
+}
+
 #[test]
 fn a_type_a_member_does_not_attach_is_one_error() {
     let refused = [

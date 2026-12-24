@@ -360,3 +360,16 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{
         assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P10\n"), "{statements}");
     }
 }
+
+/// A clause reads the names of the members behind their marks, R-240, and takes nothing from the marks.
+#[test]
+fn a_clause_stands_beside_a_marked_member() {
+    for program in [
+        "const Marked := struct(T: type) { @gpu.position place: f32x4; extra: T; } requires T != b1;",
+        "const Held := union(T: type) { @implicit some: T; none; } requires T != b1;",
+    ] {
+        let source = format!("{HEAD}{program}\n");
+        let (_, code, diagnostics) = check_run(&platform_with_gpu(), source.as_bytes());
+        assert_eq!((code, diagnostics.as_slice()), (0, [].as_slice()), "{program}");
+    }
+}

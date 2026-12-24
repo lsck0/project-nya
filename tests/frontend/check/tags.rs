@@ -137,6 +137,12 @@ fn a_tag_that_is_no_struct_value_or_stands_nowhere_is_one_error() {
 }
 
 #[test]
+fn a_tag_after_what_it_describes_or_before_nothing_is_one_error() {
+    assert_eq!(one_error("volume: u32 = 8;", "volume: u32 = 8 #LOUD;").0, "N0003");
+    assert_eq!(one_error("plain: u32 = 0;", "plain: u32 = 0;\n    #LOUD").0, "N0003");
+}
+
+#[test]
 fn a_tag_before_an_alias_or_a_scope_pattern_is_checked_once() {
     let last = "const PICKED: Choice = .second(2);\n";
     let alias = format!("{last}\n#Missing\nconst Limits := Bounds;\n");

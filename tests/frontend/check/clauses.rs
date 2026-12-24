@@ -5,7 +5,7 @@ use std::path::Path;
 
 use harness::sim::Seed;
 
-use super::super::check::{STD_PATH, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
 
 const DECLARATIONS: &str = "scope main;
 
@@ -248,6 +248,26 @@ const sink := fn(value: $T) requires T.density > 1 {};
     assert!(found[0].contains("which is in error") && found[0].contains("density"), "{found:?}");
 }
 
+/// Checking the clause of `f` for `s32` needs that of `f` for `*s32`, and so on: an error at R-311's depth.
+#[test]
+fn an_entry_that_needs_its_clause_over_ever_larger_types_ends_in_an_error() {
+    let source = "scope main;
+
+const meta := scope \"std/meta\";
+const f := fn(value: $T) requires g(T) {};
+const g := fn(T: type) -> b8 {
+    let held: T = meta.default(T);
+    f(&held);
+    return true;
+};
+const main := fn() {
+    f(1);
+};
+";
+    let (_, code, _) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!(code, 2, "R-311's error waits for P5");
+}
+
 /// `most` calls what only `most` allows, so neither has an answer: an error, and no endless check.
 #[test]
 fn an_entry_that_evaluates_the_body_around_its_call_is_an_error() {
@@ -380,6 +400,18 @@ const f := fn(value: $T) requires is_wide(T) {};
         assert_eq!(found.len(), 1, "{statement}: {found:?}");
         assert!(found[0].contains("`is_wide` is in error: no value named `missing`"), "{statement}: {found:?}");
     }
+}
+
+/// A requirement may carry a clause, `Traversable.traverse`'s, R-256, which nothing asks yet: a refusal and no silence.
+#[test]
+fn a_clause_of_a_function_without_a_body_waits_for_its_phase() {
+    let source = "scope main;
+
+const Sized := struct {};
+const Sized.measure: fn(value: Self) -> u32 requires missing(Self);
+";
+    let (code, text) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, text.as_str()), (2, "nya check: not supported yet: P5\n"));
 }
 
 #[test]

@@ -62,6 +62,22 @@ const main := fn() {
     assert_eq!((code, places), (1, expected.map(|(code, line)| (code.to_string(), line)).to_vec()), "{diagnostics:?}");
 }
 
+/// A `T: type` is known at compile time and no local, R-051: a constant of the body that names it waits, also where its
+/// type or its value stands further in.
+#[test]
+fn a_constant_of_a_body_that_names_a_type_parameter_waits() {
+    for constant in
+        ["const C := other(T);", "const C: T = 1;", "const C := struct { x: T; };", "const C := fn(x: T) { };"]
+    {
+        let source = format!(
+            "scope main;\n\nconst other := fn(T: type) -> u64 {{\n    return 3;\n}};\n\n\
+             const f := fn(T: type) {{\n    {constant}\n}};\n\nconst main := fn() {{\n    f(u8);\n}};\n"
+        );
+        let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{constant}");
+    }
+}
+
 /// A type a call gives waits where only a later phase tells which one it is: a compile time parameter around the
 /// constant that holds the call, or a constant whose value is a computed type. A number stays no type.
 #[test]
