@@ -311,6 +311,14 @@ fn a_symbol_that_only_a_waiting_declaration_may_have_is_reported() {
     let database = &loaded.database;
     assert_eq!(supported(|| symbol_find(database, "main.Glyph.letter")), Err(Some(NotSupported("P3"))));
     assert_eq!(symbol_find(database, "main.nothing"), [], "no waiting declaration has a name like it");
+    assert_eq!(symbol_find(database, "missing"), [], "no waiting declaration imports it");
+    let other =
+        "scope other;\n\n@c_import(.{ library = \"c\", symbol = \"abs\" }) const c_abs: fn(value: char) -> s32;\n";
+    let main = "scope main;\n\nconst other := scope \"other\";\n\n\
+        @c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n";
+    let loaded = program(&[(MAIN, main), ("/project/other.nl", other)]);
+    let imports = supported(|| symbol_find(&loaded.database, "abs"));
+    assert_eq!(imports, Err(Some(NotSupported("P3"))), "one of two imports of a C function waits");
 }
 
 /// A file that does not parse answers nothing and names why; the others answer still.

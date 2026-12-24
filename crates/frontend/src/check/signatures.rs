@@ -19,7 +19,7 @@ use super::scopes::import_scope;
 use super::union_conversions::implicit_variants;
 use super::{
     C_LIBRARY, Db, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span, declaration_table,
-    file_is_std, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
+    file_is_std, mark_read, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SyntaxFault,
@@ -30,7 +30,7 @@ use crate::exact::{FoldValue, Number};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, Operation, Primitive, Scalar};
 use crate::precedence::{self, FoldedChains};
 use crate::query::{Seen, Target};
-use crate::syntax::{Fixity, NodeIndex, NodeKind};
+use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree};
 use harness::intern::NameId;
 
 /// How a function's calls run: its body, a C function, R-057, or a scalar intrinsic, R-247.
@@ -1524,6 +1524,23 @@ pub(super) fn name_written(db: Db<'_>, declaration: Declaration) -> String {
     let view = View::new(&syntax);
     let name = view.declaration().and_then(|declared| view.slot(declared, 0));
     name.map_or(String::new(), |name| view.text(name).to_owned())
+}
+
+/// The symbol of the C function a declaration imports, R-057, read from its `@c_import` and its name alone, for one
+/// whose signature waits for a later phase; `None` without the mark.
+pub(crate) fn c_symbol_written(db: Db<'_>, declaration: Declaration) -> Option<String> {
+    let syntax = queries::signature_syntax(db, declaration)?;
+    let view = View::new(&syntax);
+    if view.kind(SyntaxTree::ROOT) != NodeKind::Annotated {
+        return None;
+    }
+    let annotations = view.children(view.slot(SyntaxTree::ROOT, 0)?).into_iter();
+    let marks = annotations.filter(|&node| view.kind(node) == NodeKind::Mark);
+    let import = marks.filter_map(|node| mark_read(&view, node)).find(|mark| mark.name == "c_import")?;
+    let items = import.arguments.first().and_then(|&argument| mark_items(&view, argument)).unwrap_or_default();
+    let stated = items.into_iter().find(|(key, _)| key == "symbol");
+    let symbol = stated.and_then(|(_, value)| string_value(&view, value));
+    Some(symbol.unwrap_or_else(|| declaration_name(db, declaration).to_owned()))
 }
 
 /// `declaration_signature`'s body.

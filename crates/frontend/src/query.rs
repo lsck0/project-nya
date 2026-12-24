@@ -696,30 +696,32 @@ pub fn symbols(database: &Database, pattern: &str) -> Vec<Declaration> {
 }
 
 /// Everything whose stable symbol, R-025, is `symbol`: declarations, a struct's field as `<type>.<field>` or a file's
-/// scope. Several only for two declarations of one C function. Where nothing has it and a declaration that may have it
-/// waits for a later phase, the phase ends the run, since the answer would be silently short.
+/// scope. Several only for two declarations of one C function. The phase of a declaration that waits for one ends the
+/// run where the answer would be silently short: it imports that C function, or it may have the symbol and nothing has.
 pub fn symbol_find(database: &Database, symbol: &str) -> Vec<Target> {
     let _span = harness::probe!("query.symbol_find");
     let mut found = Vec::new();
     // The phase of the first declaration that may have the symbol and waits for one.
     let mut waits_for = None;
     let field = symbol.rsplit_once('.');
+    // Only a C function's symbol, R-057, and a file's scope hold neither.
+    let is_c_symbol = !symbol.contains(['.', '(']);
     for &file in database.files().iter().filter(|&&file| !check::file_broken(database, file)) {
         if database.scope_path(file) == symbol {
             found.push(Target::Scope(file));
         }
         for placed in declarations_placed(database, file) {
             let declaration = placed.declaration;
-            // A name `symbol` does not hold is no part of it, unless `symbol` is a C function's, R-057, which its
+            // A name `symbol` does not hold is no part of it, unless `symbol` is a C function's, which its
             // `symbol = "..."` may state.
-            let c_symbol = placed.kind == DeclarationKind::Function && !symbol.contains(['.', '(']);
+            let may_import = is_c_symbol && placed.kind == DeclarationKind::Function;
             // An operator has no name; its symbol holds its form, `(_ + _)` or `(_)`, or nothing where it is in error.
             // A member's symbol holds its type's own name, where its declaration may write an alias of the type.
             let is_held = match check::name_last(declaration_name(database, declaration)) {
                 "" => symbol.contains("(_") || symbol.ends_with('.'),
                 name => symbol.contains(name),
             };
-            if !c_symbol && !is_held {
+            if !may_import && !is_held {
                 continue;
             }
             let own = symbol_or_path(database, declaration);
@@ -729,7 +731,11 @@ pub fn symbol_find(database: &Database, symbol: &str) -> Vec<Target> {
             let signature = match database.declaration_signature_or_phase(declaration) {
                 Ok(signature) => signature,
                 Err(phase) => {
-                    waits_for = waits_for.or(Some(phase));
+                    // Another declaration of the C function may be found, and the answer lacks this one.
+                    if is_c_symbol && check::c_symbol_written(database, declaration).as_deref() == Some(symbol) {
+                        harness::not_supported(phase);
+                    }
+                    waits_for = waits_for.or((!is_c_symbol).then_some(phase));
                     continue;
                 }
             };

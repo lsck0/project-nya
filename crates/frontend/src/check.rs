@@ -84,7 +84,7 @@ pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
     SignatureKind, VariantSignature,
 };
-pub(crate) use signatures::{import_literal_error, signature_build};
+pub(crate) use signatures::{c_symbol_written, import_literal_error, signature_build};
 pub(crate) use slices::is_list_constant;
 pub(crate) use types::type_text;
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
@@ -505,19 +505,24 @@ fn marks<'syntax>(view: &View<'syntax>) -> Vec<Mark<'syntax>> {
         if view.kind(node) != NodeKind::Mark {
             harness::not_supported("P6");
         }
-        let Some(operand) = view.slot(node, 0) else { continue };
-        let (name, arguments) = match view.kind(operand) {
-            NodeKind::Identifier => (view.token_text(operand), Vec::new()),
-            NodeKind::Call => {
-                let name = view.slot(operand, 0).map_or("", |callee| view.token_text(callee));
-                let arguments = view.slot(operand, 1).map(|list| view.children(list)).unwrap_or_default();
-                (name, arguments)
-            }
-            _ => (view.text(operand), Vec::new()),
-        };
-        found.push(Mark { name, node, arguments });
+        found.extend(mark_read(view, node));
     }
     found
+}
+
+/// The mark at a node of the annotations.
+fn mark_read<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Option<Mark<'syntax>> {
+    let operand = view.slot(node, 0)?;
+    let (name, arguments) = match view.kind(operand) {
+        NodeKind::Identifier => (view.token_text(operand), Vec::new()),
+        NodeKind::Call => {
+            let name = view.slot(operand, 0).map_or("", |callee| view.token_text(callee));
+            let arguments = view.slot(operand, 1).map(|list| view.children(list)).unwrap_or_default();
+            (name, arguments)
+        }
+        _ => (view.text(operand), Vec::new()),
+    };
+    Some(Mark { name, node, arguments })
 }
 
 // ----------------------------------------------------------------------------------------------------------- bodies
