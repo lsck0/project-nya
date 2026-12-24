@@ -298,6 +298,7 @@ impl BodyChecker<'_> {
                     let place = self.place_check(node, true);
                     self.place_value(place)
                 }
+                None if self.joins_conditions(assigned.left) => self.condition_target_refuse(assigned.left, span),
                 None => self.fold_check(assigned.left, None),
             },
         };
@@ -318,6 +319,29 @@ impl BodyChecker<'_> {
             }
             _ => Statement::Expression(self.error_expression()),
         })
+    }
+
+    /// Whether the last operator of a tree is `and`, `or` or `not`, which the expansion leaves before an `=`.
+    fn joins_conditions(&self, root: FoldRef) -> bool {
+        let Folded::Operator(last) = root.get() else { return false };
+        matches!(self.view.token_text(self.folded.nodes[last as usize].operator), "and" | "or" | "not")
+    }
+
+    /// The error of `ready and done = true;`, whose target is a condition, beside the mistakes of its operands.
+    fn condition_target_refuse(&mut self, target: FoldRef, span: Span) -> u32 {
+        let Folded::Operator(last) = target.get() else { panic!("a condition of `and`, `or` or `not` is an operator") };
+        let folded = self.folded;
+        for index in folded.tree_nodes(last) {
+            let node = folded.nodes[index];
+            for side in [node.left, node.right] {
+                if let Folded::Syntax(operand) = side.get() {
+                    let operand = self.operand_of(operand);
+                    self.operand_alone(operand);
+                }
+            }
+        }
+        self.value_place_refuse(span);
+        self.error_expression()
     }
 
     /// `object[index] = value` through the assignment shape its type declares, R-278.
@@ -407,12 +431,16 @@ impl BodyChecker<'_> {
                 Some(self.place_push(Place::Constant(number), written))
             }
             _ => {
-                let message =
-                    "this is a value and no place: a place is a local, a field or what a pointer points to".to_owned();
-                self.error(Code::PlaceInvalid, message, span, "no place");
+                self.value_place_refuse(span);
                 None
             }
         }
+    }
+
+    fn value_place_refuse(&mut self, span: Span) {
+        let message =
+            "this is a value and no place: a place is a local, a field or what a pointer points to".to_owned();
+        self.error(Code::PlaceInvalid, message, span, "no place");
     }
 
     /// The local a place is a part of or reached through, by the name the user gave it.

@@ -357,3 +357,71 @@ fn a_defer_takes_an_exit_and_a_statement_that_stays_in_it() {
     assert!(diagnostics.iter().all(|diagnostic| diagnostic["code"] == "N0003"), "{diagnostics:?}");
     assert_eq!(code, 1, "the syntax error alone is reported");
 }
+
+/// `=` where a form wants a value is one error at the `=` in each form, whatever else the program has wrong, R-142, and
+/// `nya fix` writes the `==` of a condition with two plain sides, R-141.
+#[test]
+fn an_assignment_as_the_operand_of_a_form_is_one_error_whose_fix_compares() {
+    let platform = platform_with_std(Seed(0));
+    let count_assigned = "count = 2";
+    for (statement, is_certain) in [
+        ("if count = 2 { count = 3; }", true),
+        ("if count = 2 { count = 3; } else { count = 4; }", true),
+        ("if count == 2 { count = 3; } else if count = 2 { count = 4; }", true),
+        ("while count = 2 { count = 3; }", true),
+        ("let chosen := if count = 2 { count } else { count + 1 };", true),
+        ("if count = 2 and is_ready { count = 3; }", false),
+        ("if count = 2 and (is_ready or is_ready) { count = 3; }", false),
+        ("if is_ready and count = 2 { count = 3; }", false),
+        ("if is_ready and not is_ready and count = 2 { count = 3; }", false),
+        ("if not count = 2 { count = 3; }", false),
+        ("for step in count = 2 { count = step; }", false),
+    ] {
+        for mistake_beside in ["", "    missing();\n"] {
+            let source = format!(
+                "scope main;\n\nconst main := fn() {{\n    let is_ready := true;\n    let mut count: u32 = 1;\n    \
+                 {statement}\n{mistake_beside}}};\n"
+            );
+            let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+            let assigned_at = source.find(count_assigned).expect("the statement assigns") + "count ".len();
+            let expected: &[(&str, u64)] =
+                if mistake_beside.is_empty() { &[("N0003", 6)] } else { &[("N0003", 6), ("N0008", 7)] };
+            let expected: Vec<(String, u64)> = expected.iter().map(|&(code, line)| (code.to_owned(), line)).collect();
+            assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected), "{statement}{diagnostics:?}");
+            assert_eq!(primary_span(&diagnostics[0])["byte_start"], assigned_at, "{statement}{diagnostics:?}");
+            let edit = &diagnostics[0]["edits"][0];
+            let applicability = if is_certain { "certain" } else { "suggested" };
+            assert_eq!((&edit["text"], &edit["applicability"]), (&"==".into(), &applicability.into()), "{edit}");
+        }
+    }
+}
+
+/// A place and a value of the assignment keep their own mistakes, R-142.
+#[test]
+fn an_assignment_as_an_operand_hides_no_mistake_of_its_sides() {
+    let platform = platform_with_std(Seed(0));
+    for (statement, codes) in [
+        ("if count = absent {}", ["N0003", "N0008"]),
+        ("if absent and count = 1 {}", ["N0008", "N0003"]),
+        ("absent and count = 1;", ["N0008", "N0034"]),
+    ] {
+        let source = format!("scope main;\n\nconst main := fn() {{\n    let count: u32 = 1;\n    {statement}\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        let expected = codes.map(|code| (code.to_owned(), 5));
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected.to_vec()), "{statement}: {diagnostics:?}");
+    }
+}
+
+/// A condition as the target of an assignment is no place, R-047, whichever of its words joins it.
+#[test]
+fn an_assignment_to_a_condition_is_one_error() {
+    let platform = platform_with_std(Seed(0));
+    for target in ["ready and done", "ready or done", "not ready", "not ready and done"] {
+        let source = format!(
+            "scope main;\n\nconst main := fn() {{\n    let ready := true;\n    let mut done := false;\n    \
+             {target} = true;\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0034".to_owned(), 6)]), "{diagnostics:?}");
+    }
+}

@@ -9,7 +9,7 @@ use super::shifts::is_shift;
 use super::signatures::states_no_number;
 use super::{BodyChecker, Expression, Place, SignatureKind, Type, View, prelude_broken};
 use crate::database::{self as queries, Declaration};
-use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
 use crate::exact::{EXPONENT_MAX, FoldValue, Form, INTEGER_BITS_MAX, Number, NumberFault};
 use crate::lang::{self, Integer, Scalar, StringProblem};
 use crate::precedence::{FoldNode, FoldRef, Folded};
@@ -683,6 +683,8 @@ impl<'checker> BodyChecker<'checker> {
         for index in nodes.clone().filter(|&index| takes_sides(index)) {
             sides[folded.tree_nodes(index as u32).start - first..index - first].fill(true);
         }
+        let reported = self.body.diagnostics.len();
+        let is_assignment = self.assigns(folded.nodes[last as usize].operator);
         let mut operands: Vec<Option<Operand>> = Vec::with_capacity(nodes.len());
         for index in nodes {
             let node = folded.nodes[index];
@@ -705,12 +707,22 @@ impl<'checker> BodyChecker<'checker> {
                 Folded::Syntax(operand) => Some(self.operand_of(operand)),
                 Folded::Operator(index) => operands[index as usize - first],
             });
-            // An assignment inside an expression is the parser's error, R-116, and a word left as written the
-            // expansion's.
-            let is_reported = self.assigns(node.operator)
-                || self.view.is_incomplete() && symbol.starts_with(|first: char| first.is_ascii_alphabetic());
+            // A word left as written is the expansion's error.
+            let is_reported =
+                self.view.is_incomplete() && symbol.starts_with(|first: char| first.is_ascii_alphabetic());
+            // The expansion leaves these before an `=`, which is the error below.
+            let is_assigned_condition = is_assignment && matches!(symbol, "and" | "or" | "not");
             operands.push(Some(match (left, right) {
                 _ if is_reported => Operand::Checked(self.error_expression()),
+                _ if is_assigned_condition => {
+                    left.into_iter().chain(right).for_each(|operand| self.operand_alone(operand));
+                    Operand::Checked(self.error_expression())
+                }
+                (Some(place), Some(value)) if self.assigns(node.operator) => {
+                    self.operand_alone(place);
+                    self.assigned_value_alone(value, node.operator, reported);
+                    Operand::Checked(self.assigned_operand_refuse(node, expected))
+                }
                 // `language/core` writes these two as templates, and the right side of neither is a value.
                 (Some(value), Some(_)) if symbol == "is" => {
                     self.operand_alone(value);
@@ -746,6 +758,41 @@ impl<'checker> BodyChecker<'checker> {
         operands.pop().flatten().expect("a tree ends in its root")
     }
 
+    /// Checks the value side of an assignment where a form wants a value. In `if count = 19 and is_ready {` the `and`
+    /// belongs to that side, but `==` binds tighter, so that `19` is no condition is no mistake of its own. The chain's
+    /// diagnostics start at `reported`.
+    fn assigned_value_alone(&mut self, value: Operand, operator: NodeIndex, reported: usize) {
+        self.operand_alone(value);
+        let start = self.view.written_start_after(operator);
+        let own = self.body.diagnostics.split_off(reported);
+        let is_of_first_operand = |found: &Diagnostic| {
+            found.code == Code::TypeMismatch && found.primary().map(|label| label.span.start) == start
+        };
+        self.body.diagnostics.extend(own.into_iter().filter(|found| !is_of_first_operand(found)));
+    }
+
+    /// The error of a form's operand that assigns, `if x = 2 {`, which the parser takes for the forms that want one,
+    /// R-269. `==` is the certain fix where the operand is a condition of two plain sides, since an operator beside it
+    /// may need parentheses.
+    fn assigned_operand_refuse(&mut self, assignment: FoldNode, expected: Option<Type>) -> u32 {
+        let operator = self.view.token_span(assignment.operator);
+        let is_condition = expected == Some(Type::scalar(Scalar::B8));
+        // An `and` stands here as what its template wrote.
+        let is_plain = |side: FoldRef| matches!(side.get(), Folded::Syntax(node) if self.view.is_written(node));
+        let is_certain = is_condition && is_plain(assignment.left) && is_plain(assignment.right);
+        let applicability = if is_certain { Applicability::Certain } else { Applicability::Suggested };
+        let message = match is_condition {
+            true => "`=` assigns and has no value, and a condition is a `b8`",
+            false => "`=` assigns and has no value, and one goes here",
+        };
+        let error = Diagnostic::error(Code::UnexpectedToken, message)
+            .with_primary(operator, "an assignment")
+            .with_help("compare with `==`")
+            .with_edit(applicability, operator, "==");
+        self.body.diagnostics.push(error);
+        self.error_expression()
+    }
+
     /// `left symbol right`, the tree `root`, as an operand of the next operator: folded where both are untyped, R-261,
     /// waiting for a type where neither has one, R-116, and otherwise checked.
     fn binary_operator_operand(
@@ -776,7 +823,7 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// An operand of a chain that folds to no value, checked alone so its own mistakes are reported once.
-    fn operand_alone(&mut self, operand: Operand) {
+    pub(super) fn operand_alone(&mut self, operand: Operand) {
         match operand {
             Operand::Literal(literal) => {
                 self.literal_check(literal, Some(Type::ERROR));
@@ -792,7 +839,7 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    fn operand_of(&self, node: NodeIndex) -> Operand {
+    pub(super) fn operand_of(&self, node: NodeIndex) -> Operand {
         let mut inner = node;
         while let (NodeKind::Paren, Some(within)) = (self.view.kind(inner), self.view.slot(inner, 0)) {
             inner = within;

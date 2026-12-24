@@ -438,6 +438,16 @@ impl<'syntax> View<'syntax> {
         next.map_or_else(|| self.span(node).end, |token| self.place(token).start)
     }
 
+    /// The byte where the first significant token after the node that the user wrote starts, past those of a template.
+    fn written_start_after(&self, node: NodeIndex) -> Option<u32> {
+        let tokens = &self.tree.tokens;
+        let is_written =
+            |token: TokenIndex| self.expanded.is_none_or(|expanded| expanded.origins[token.0 as usize].expansion == 0);
+        let mut after = (self.tree.last_token(node).0 + 1..tokens.kinds.len() as u32).map(TokenIndex);
+        let next = after.find(|&token| !tokens.kind(token).is_trivia() && is_written(token))?;
+        Some(self.place(next).start)
+    }
+
     /// Whether `mut` stands before the node, as in `let mut name`.
     fn follows_mut(&self, node: NodeIndex) -> bool {
         let tokens = &self.tree.tokens;
