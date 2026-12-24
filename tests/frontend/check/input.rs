@@ -122,3 +122,23 @@ fn a_missing_input_names_what_is_in_error() {
     assert_eq!(missing("wrong"), Some(InputMissing::NotLowered));
     assert_eq!(missing("points"), None);
 }
+
+/// A constant whose type is another name of nothing is in error without a word, so what reads it, or a constant that
+/// reads it, names the one that reports the error.
+#[test]
+fn a_missing_input_follows_a_declaration_in_error_without_a_word() {
+    let database = database_of(
+        "scope main;\n\nconst Gone := missing;\nconst held: Gone = .{};\nconst next: Gone = held;\n\
+         const read := fn() -> u8 { let value := held; return 1; };\n\
+         const reads := fn() -> u8 { let value := next; return 1; };\n",
+    );
+    let gone = declared(&database, "Gone");
+    for silent in ["held", "next"] {
+        assert!(database.declaration_signature(declared(&database, silent)).diagnostics.is_empty(), "{silent}");
+    }
+    for name in ["read", "reads"] {
+        let function = declared(&database, name);
+        assert_eq!(database.function_input_missing(function), Some(InputMissing::InError(gone)), "{name}");
+        assert_eq!(database.error_origin(function), Some(gone), "{name}");
+    }
+}

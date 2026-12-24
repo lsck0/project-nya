@@ -362,8 +362,9 @@ pub(crate) fn input_missing(db: Db<'_>, instance: Instance) -> Option<InputMissi
 }
 
 /// The declaration in error that gives the error type to one that says nothing itself: the first one named, by the
-/// declaration or by what it names in turn, whose signature is in error. A function is followed only where its own
-/// parameters or its result have the error type, since what its body names gives its callers nothing.
+/// declaration or by what it names in turn, whose signature reports an error. One in error without a word is followed as
+/// any other. A function is followed only where its own parameters or its result have the error type, since what its
+/// body names gives its callers nothing.
 pub(crate) fn error_origin(db: Db<'_>, declaration: Declaration) -> Option<Declaration> {
     let mut met = BTreeSet::from([declaration_index(declaration)]);
     let mut open = VecDeque::from([declaration]);
@@ -378,7 +379,7 @@ pub(crate) fn error_origin(db: Db<'_>, declaration: Declaration) -> Option<Decla
                 continue;
             }
             let signature = queries::declaration_signature(db, named);
-            if is_in_error(&signature) {
+            if !signature.diagnostics.is_empty() {
                 return Some(named);
             }
             let gives_error = signature.function().is_none_or(|function| {
@@ -392,8 +393,13 @@ pub(crate) fn error_origin(db: Db<'_>, declaration: Declaration) -> Option<Decla
     None
 }
 
-fn is_in_error(signature: &Signature) -> bool {
-    signature.kind == SignatureKind::Error || !signature.diagnostics.is_empty()
+/// Why what uses a declaration has no input, `None` where the declaration's signature is no error. One in error without
+/// a word has the error type from another, which `error_origin` looks for.
+fn signature_missing(declaration: Declaration, signature: &Signature) -> Option<InputMissing> {
+    if !signature.diagnostics.is_empty() {
+        return Some(InputMissing::InError(declaration));
+    }
+    (signature.kind == SignatureKind::Error).then_some(InputMissing::ErrorType)
 }
 
 /// `function_input_lowered` of a function whose body stands within the calls of `around`, outermost first, none for
@@ -492,11 +498,10 @@ fn function_shape(
     let mut callees = Vec::with_capacity(body.callees.len());
     for &callee in &body.callees {
         let callee_signature = queries::declaration_signature(db, callee.declaration(db));
-        let in_error = InputMissing::InError(callee.declaration(db));
-        let callee_function = instance_signature(db, callee).ok_or(in_error)?;
-        if !callee_signature.diagnostics.is_empty() {
-            return Err(in_error);
+        if let Some(missing) = signature_missing(callee.declaration(db), &callee_signature) {
+            return Err(missing);
         }
+        let callee_function = instance_signature(db, callee).ok_or(InputMissing::ErrorType)?;
         if callee_function.parameters.iter().any(|written| written.is_error()) {
             return Err(InputMissing::ErrorType);
         }
@@ -820,8 +825,8 @@ impl<'shapes> Shapes<'shapes> {
             }
             TypeKey::Named(declaration) | TypeKey::Instance { declaration, .. } => {
                 let signature = queries::declaration_signature(self.db, declaration);
-                if is_in_error(&signature) {
-                    self.missing.get_or_insert(InputMissing::InError(declaration));
+                if let Some(missing) = signature_missing(declaration, &signature) {
+                    self.missing.get_or_insert(missing);
                     return Shape::Void;
                 }
             }

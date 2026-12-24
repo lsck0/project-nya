@@ -682,7 +682,8 @@ fn check_target_judges_what_stands_beside_a_later_phase() {
 
 /// What uses a declaration in error in another file has no error of its own and no input; the other file reports it.
 /// The functions of `std/math` ask for shapes that `std/core` lacks, an account's `id` gives `orm.Id` an argument that
-/// it does not take, a checkpoint counts in a type that `std/c` lacks, `NONE` is a maximum that `u32` lacks and `SubjectType` another name of nothing.
+/// it does not take, a checkpoint counts in a type that `std/c` lacks, `NONE` is a maximum that `u32` lacks and
+/// `SubjectType` another name of nothing.
 #[test]
 fn check_target_takes_what_uses_a_declaration_in_error_in_another_file() {
     let uses = [
