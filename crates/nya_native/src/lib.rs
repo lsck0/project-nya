@@ -102,6 +102,7 @@ mod llvm {
     use inkwell::intrinsics::Intrinsic;
     use inkwell::module::{FlagBehavior, Linkage, Module};
     use inkwell::passes::PassBuilderOptions;
+    use inkwell::support::LLVMString;
     use inkwell::targets::{
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetMachineOptions, TargetTriple,
     };
@@ -111,7 +112,7 @@ mod llvm {
     };
     use inkwell::values::{
         AnyValue, AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
-        GlobalValue, IntValue, LLVMTailCallKind, PhiValue, PointerValue, UnnamedAddress,
+        GlobalValue, IntValue, LLVMTailCallKind, PhiValue, PointerValue, StructValue, UnnamedAddress,
     };
     use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, GlobalVisibility, IntPredicate, OptimizationLevel};
     use llvm_sys::core::{
@@ -420,6 +421,12 @@ mod llvm {
         Within(Option<GlobalId>, i64),
     }
 
+    /// A stretch of a constant's bytes, or an address that lies between two of them.
+    enum ConstantPart<'bytes> {
+        Bytes(&'bytes [u8]),
+        Address(Address),
+    }
+
     /// The machine an object is generated for: an LLVM target triple, `x86_64-pc-linux-gnu`, its CPU, features and ABI
     /// following from its architecture, so an object is the same on every machine of the triple.
     #[derive(Clone, PartialEq, Eq, Debug)]
@@ -594,6 +601,7 @@ mod llvm {
     const FALLBACK_CALL_TEXT: &[u8] = b"FastISel missed call";
 
     /// What the context's handler gathers from LLVM's diagnostics while one module generates.
+    #[derive(Default)]
     struct Diagnostics {
         arguments_fall_back: bool,
         /// The fallbacks but a call's.
@@ -675,18 +683,19 @@ mod llvm {
         });
     }
 
+    fn llvm_error(step: &str, error: &LLVMString) -> NativeError {
+        NativeError::new(format!("{step}: {}", error.to_string_lossy()))
+    }
+
     /// A TargetMachine for the `generic` CPU of the triple's architecture, R-069 and R-294: at `-O0` with FastISel
     /// where the architecture has it, GlobalISel off everywhere, since AArch64 defaults to GlobalISel at `-O0`;
     /// the architecture's relocation mode in the small code model.
-    fn target_machine_create(
-        target: &TargetOptions,
-        optimization: Optimization,
-    ) -> Result<(TargetMachine, Architecture), NativeError> {
+    fn target_machine_create(target: &TargetOptions, optimization: Optimization) -> Result<KeptMachine, NativeError> {
         let architecture = target.architecture()?;
         targets_initialize();
         let triple = TargetTriple::create(&target.triple);
-        let llvm_target = Target::from_triple(&triple)
-            .map_err(|error| NativeError::new(format!("target {}: {}", target.triple, error.to_string_lossy())))?;
+        let llvm_target =
+            Target::from_triple(&triple).map_err(|error| llvm_error(&format!("target {}", target.triple), &error))?;
         let mut options = TargetMachineOptions::new()
             .set_cpu("generic")
             .set_features(architecture.features())
@@ -714,7 +723,7 @@ mod llvm {
                 i32::from(selection.global_isel),
             );
         }
-        Ok((machine, architecture))
+        Ok(KeptMachine { triple: target.triple.clone(), optimization, machine, architecture })
     }
 
     /// A TargetMachine with what it was made for.
@@ -745,17 +754,13 @@ mod llvm {
         let kept =
             MACHINE.take().filter(|kept| kept.triple == target.triple && kept.optimization == options.optimization);
         let machine_reused = kept.is_some();
-        let (machine, architecture) = match kept {
-            Some(kept) => (kept.machine, kept.architecture),
+        let kept = match kept {
+            Some(kept) => kept,
             None => target_machine_create(target, options.optimization)?,
         };
         // Declared before the context, whose handler points at it, so it outlives it.
-        let mut diagnostics = Diagnostics {
-            arguments_fall_back: target.arguments_fall_back()?,
-            fallbacks: Fallbacks::default(),
-            calls: 0,
-            error: None,
-        };
+        let mut diagnostics =
+            Diagnostics { arguments_fall_back: target.arguments_fall_back()?, ..Diagnostics::default() };
         let diagnostics_pointer = &raw mut diagnostics;
         let context = Context::create();
         // The names of blocks and instructions, which no object holds, are kept for a reader of the text alone.
@@ -771,9 +776,9 @@ mod llvm {
         }
         let module = context.create_module(name);
         module.set_source_file_name(name);
-        module.set_triple(&machine.get_triple());
-        module.set_data_layout(&machine.get_target_data().get_data_layout());
-        if let Some(abi) = architecture.abi() {
+        module.set_triple(&kept.machine.get_triple());
+        module.set_data_layout(&kept.machine.get_target_data().get_data_layout());
+        if let Some(abi) = kept.architecture.abi() {
             module.add_metadata_flag("target-abi", FlagBehavior::Error, context.metadata_string(abi));
         }
         let mut writer = ModuleWriter {
@@ -781,8 +786,8 @@ mod llvm {
             builder: context.create_builder(),
             slot_builder: context.create_builder(),
             module,
-            architecture,
-            constant_linkage: if target.is_windows() && architecture == Architecture::Aarch64 {
+            architecture: kept.architecture,
+            constant_linkage: if target.is_windows() && kept.architecture == Architecture::Aarch64 {
                 Linkage::Internal
             } else {
                 Linkage::Private
@@ -799,17 +804,12 @@ mod llvm {
         };
         write(&mut writer)?;
         if options.verify {
-            writer
-                .module
-                .verify()
-                .map_err(|error| NativeError::new(format!("LLVM verifier: {}", error.to_string_lossy())))?;
+            writer.module.verify().map_err(|error| llvm_error("LLVM verifier", &error))?;
         }
         let before = options.passes.then(|| (writer.module.print_to_string().to_string(), definitions(&writer.module)));
         if options.optimization == Optimization::Default {
-            writer
-                .module
-                .run_passes("default<O2>", &machine, PassBuilderOptions::create())
-                .map_err(|error| NativeError::new(format!("LLVM passes: {}", error.to_string_lossy())))?;
+            let ran = writer.module.run_passes("default<O2>", &kept.machine, PassBuilderOptions::create());
+            ran.map_err(|error| llvm_error("LLVM passes", &error))?;
         }
         let passes = before.map(|(text_before, before)| PassedModule {
             text_before,
@@ -817,9 +817,8 @@ mod llvm {
             after: definitions(&writer.module),
         });
         let text = options.text.then(|| writer.module.print_to_string().to_string());
-        let buffer = machine
-            .write_to_memory_buffer(&writer.module, FileType::Object)
-            .map_err(|error| NativeError::new(format!("LLVM code generation: {}", error.to_string_lossy())))?;
+        let buffer = kept.machine.write_to_memory_buffer(&writer.module, FileType::Object);
+        let buffer = buffer.map_err(|error| llvm_error("LLVM code generation", &error))?;
         let object = buffer.as_slice().to_vec();
         // SAFETY: the pointer is `diagnostics`'s, and LLVM writes through it only inside the calls above.
         let gathered = unsafe { &*diagnostics_pointer };
@@ -827,12 +826,7 @@ mod llvm {
             return Err(NativeError::new(format!("LLVM code generation: {error}")));
         }
         let fallbacks = gathered.fallbacks_with(writer.tail_calls);
-        MACHINE.set(Some(KeptMachine {
-            triple: target.triple.clone(),
-            optimization: options.optimization,
-            machine,
-            architecture,
-        }));
+        MACHINE.set(Some(kept));
         Ok(Emitted { object, text, fallbacks, passes, machine_reused })
     }
 
@@ -941,6 +935,12 @@ mod llvm {
             }
         }
 
+        /// The type of `count` values as one array, 0 for the one value itself.
+        fn array_or_value_type(&self, value: ValueType, count: u32) -> Result<BasicTypeEnum<'context>, NativeError> {
+            let value_type = self.basic_type(value)?;
+            Ok(if count == 0 { value_type } else { value_type.array_type(count).into() })
+        }
+
         fn function_type(
             &self,
             parameters: &[ValueType],
@@ -1007,6 +1007,12 @@ mod llvm {
             ValueId((self.values.len() - 1) as u32)
         }
 
+        /// Takes the member at `index` out of a struct that an instruction gave.
+        fn member_push(&mut self, of: StructValue<'context>, index: u32) -> Result<ValueId, NativeError> {
+            let member = self.builder.build_extract_value(of, index, "").map_err(builder_error)?;
+            Ok(self.value_push(member))
+        }
+
         fn address_pointer(&self, address: Address) -> Result<PointerValue<'context>, NativeError> {
             match address {
                 Address::Function(function) => Ok(self.function(function)?.as_global_value().as_pointer_value()),
@@ -1055,11 +1061,7 @@ mod llvm {
         fn function_type_c(&self, prototype: &CPrototype) -> Result<FunctionType<'context>, NativeError> {
             let mut parameters: Vec<BasicMetadataTypeEnum<'context>> = Vec::new();
             for parameter in prototype.declared() {
-                let value_type = self.basic_type(parameter.value_type)?;
-                parameters.push(match parameter.count {
-                    0 => value_type.into(),
-                    count => value_type.array_type(count).into(),
-                });
+                parameters.push(self.array_or_value_type(parameter.value_type, parameter.count)?.into());
             }
             let mut results: Vec<BasicTypeEnum<'context>> = Vec::new();
             for result in &prototype.results {
@@ -1157,40 +1159,40 @@ mod llvm {
             relocations: &[(u32, Address)],
             align: u32,
         ) -> Result<GlobalId, NativeError> {
-            // The bytes before each relocation and after the last.
-            let mut runs: Vec<&[u8]> = Vec::with_capacity(relocations.len() + 1);
+            let mut parts = Vec::with_capacity(relocations.len() * 2 + 1);
             let mut position = 0usize;
-            for (offset, _) in relocations {
-                let offset = *offset as usize;
-                runs.push(bytes.get(position..offset).ok_or_else(|| NativeError::new("a relocation out of order"))?);
+            for &(offset, target) in relocations {
+                let offset = offset as usize;
+                let run = bytes.get(position..offset).ok_or_else(|| NativeError::new("a relocation out of order"))?;
+                if !run.is_empty() {
+                    parts.push(ConstantPart::Bytes(run));
+                }
+                parts.push(ConstantPart::Address(target));
                 position = offset + POINTER_BYTES as usize;
             }
-            runs.push(bytes.get(position..).ok_or_else(|| NativeError::new("a relocation past the constant's end"))?);
-            let pointer = self.context.ptr_type(AddressSpace::default());
-            let is_kept = |index: usize, run: &[u8]| !run.is_empty() || relocations.is_empty() && index == 0;
-            let mut types: Vec<BasicTypeEnum<'context>> = Vec::with_capacity(runs.len() * 2);
-            for (index, run) in runs.iter().enumerate() {
-                if is_kept(index, run) {
-                    types.push(self.context.i8_type().array_type(run.len() as u32).into());
-                }
-                if index < relocations.len() {
-                    types.push(pointer.into());
-                }
+            let tail = bytes.get(position..).ok_or_else(|| NativeError::new("a relocation past the constant's end"))?;
+            if !tail.is_empty() || parts.is_empty() {
+                parts.push(ConstantPart::Bytes(tail));
             }
             // The global stands before its value, which may hold its own address.
+            let part_type = |part: &ConstantPart<'_>| -> BasicTypeEnum<'context> {
+                match part {
+                    ConstantPart::Bytes(run) => self.context.i8_type().array_type(run.len() as u32).into(),
+                    ConstantPart::Address(_) => self.context.ptr_type(AddressSpace::default()).into(),
+                }
+            };
+            let types: Vec<_> = parts.iter().map(part_type).collect();
             let global =
                 self.module.add_global(self.context.struct_type(&types, true), Some(AddressSpace::default()), "");
             self.globals.push(global);
-            let mut parts: Vec<BasicValueEnum<'context>> = Vec::with_capacity(types.len());
-            for (index, run) in runs.iter().enumerate() {
-                if is_kept(index, run) {
-                    parts.push(self.context.const_string(run, false).into());
+            let part_value = |part: &ConstantPart<'_>| -> Result<BasicValueEnum<'context>, NativeError> {
+                match part {
+                    ConstantPart::Bytes(run) => Ok(self.context.const_string(run, false).into()),
+                    ConstantPart::Address(target) => Ok(self.address_pointer(*target)?.into()),
                 }
-                if let Some(&(_, target)) = relocations.get(index) {
-                    parts.push(self.address_pointer(target)?.into());
-                }
-            }
-            global.set_initializer(&self.context.const_struct(&parts, true));
+            };
+            let values: Vec<_> = parts.iter().map(part_value).collect::<Result<_, _>>()?;
+            global.set_initializer(&self.context.const_struct(&values, true));
             global.set_constant(true);
             global.set_linkage(self.constant_linkage);
             global.set_unnamed_address(UnnamedAddress::Global);
@@ -1484,12 +1486,7 @@ mod llvm {
         }
 
         pub fn load(&mut self, value_type: ValueType, place: ValueId, align: u32) -> Result<ValueId, NativeError> {
-            let place = self.pointer(place)?;
-            let loaded = self.builder.build_load(self.basic_type(value_type)?, place, "").map_err(builder_error)?;
-            if let Some(instruction) = loaded.as_instruction_value() {
-                instruction.set_alignment(align).map_err(builder_error)?;
-            }
-            Ok(self.value_push(loaded))
+            self.load_array(value_type, 0, place, align)
         }
 
         /// Loads `count` values of `value_type` at `place` as one array, 0 for the one value itself.
@@ -1500,12 +1497,9 @@ mod llvm {
             place: ValueId,
             align: u32,
         ) -> Result<ValueId, NativeError> {
-            if count == 0 {
-                return self.load(value_type, place, align);
-            }
-            let array = self.basic_type(value_type)?.array_type(count);
+            let loaded_type = self.array_or_value_type(value_type, count)?;
             let place = self.pointer(place)?;
-            let loaded = self.builder.build_load(array, place, "").map_err(builder_error)?;
+            let loaded = self.builder.build_load(loaded_type, place, "").map_err(builder_error)?;
             if let Some(instruction) = loaded.as_instruction_value() {
                 instruction.set_alignment(align).map_err(builder_error)?;
             }
@@ -1635,7 +1629,8 @@ mod llvm {
         ) -> Result<BasicValueEnum<'context>, NativeError> {
             let declaration = self.intrinsic_declare(name, Some(overload))?;
             let operands = self.arguments(operands)?;
-            call_result(self.builder.build_call(declaration, &operands, "").map_err(builder_error)?)
+            let call = self.builder.build_call(declaration, &operands, "").map_err(builder_error)?;
+            call.try_as_basic_value().basic().ok_or_else(|| NativeError::new("a call that returns nothing"))
         }
 
         /// The wrapped result and the `i1`, one per lane, that is true when the exact result does not fit, through
@@ -1648,9 +1643,7 @@ mod llvm {
         ) -> Result<(ValueId, ValueId), NativeError> {
             let operand_type = self.value(left)?.get_type();
             let pair = self.intrinsic_call(operation.llvm(), operand_type, &[left, right])?.into_struct_value();
-            let wrapped = self.builder.build_extract_value(pair, 0, "").map_err(builder_error)?;
-            let overflowed = self.builder.build_extract_value(pair, 1, "").map_err(builder_error)?;
-            Ok((self.value_push(wrapped), self.value_push(overflowed)))
+            Ok((self.member_push(pair, 0)?, self.member_push(pair, 1)?))
         }
 
         /// An `i1`, one per lane, true when the predicate holds.
@@ -1895,9 +1888,7 @@ mod llvm {
                 llvm_sys::core::LLVMSetWeak(exchange, i32::from(weak));
                 BasicValueEnum::new(exchange).into_struct_value()
             };
-            let held = self.builder.build_extract_value(pair, 0, "").map_err(builder_error)?;
-            let stored = self.builder.build_extract_value(pair, 1, "").map_err(builder_error)?;
-            Ok((self.value_push(held), self.value_push(stored)))
+            Ok((self.member_push(pair, 0)?, self.member_push(pair, 1)?))
         }
 
         /// Orders the thread's atomics around it; a relaxed one orders nothing and writes nothing.
@@ -1953,11 +1944,8 @@ mod llvm {
         /// which LLVM keeps at every level, of `callee`, a pointer to a nya function of the caller's parameters and
         /// result.
         pub fn tail_call(&mut self, callee: ValueId, arguments: &[ValueId]) -> Result<(), NativeError> {
-            let callee = self.pointer(callee)?;
             let function_type = self.current()?.function.get_type();
-            let arguments = self.arguments(arguments)?;
-            let call =
-                self.builder.build_indirect_call(function_type, callee, &arguments, "").map_err(builder_error)?;
+            let call = self.indirect_call_build(callee, function_type, arguments)?;
             call.set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindMustTail);
             self.tail_calls += 1;
             let result = call.try_as_basic_value().basic().map(|value| self.value_push(value));
@@ -1978,6 +1966,7 @@ mod llvm {
             Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
         }
 
+        /// A call through `callee`, `notail` until its caller says otherwise.
         fn indirect_call_build(
             &mut self,
             callee: ValueId,
@@ -2012,12 +2001,7 @@ mod llvm {
             let BasicValueEnum::StructValue(returned) = returned else {
                 return Err(NativeError::new("several results in no struct"));
             };
-            let mut results = Vec::with_capacity(prototype.results.len());
-            for index in 0..prototype.results.len() as u32 {
-                let result = self.builder.build_extract_value(returned, index, "").map_err(builder_error)?;
-                results.push(self.value_push(result));
-            }
-            Ok(results)
+            (0..prototype.results.len() as u32).map(|index| self.member_push(returned, index)).collect()
         }
 
         fn extension_attribute(&self, extension: Extension) -> Option<Attribute> {
@@ -2031,15 +2015,9 @@ mod llvm {
 
         /// Ends the block with a return of `value`, or of nothing.
         pub fn return_value(&mut self, value: Option<ValueId>) -> Result<(), NativeError> {
-            match value {
-                Some(value) => {
-                    let value = self.value(value)?;
-                    self.builder.build_return(Some(&value as &dyn BasicValue<'context>))
-                }
-                None => self.builder.build_return(None),
-            }
-            .map_err(builder_error)?;
-            Ok(())
+            let value = value.map(|value| self.value(value)).transpose()?;
+            let returned = value.as_ref().map(|value| value as &dyn BasicValue<'context>);
+            self.builder.build_return(returned).map_err(builder_error).map(|_| ())
         }
 
         /// Ends the block with a return of `values`, several as one struct of them.
@@ -2056,10 +2034,6 @@ mod llvm {
             }
             self.builder.build_return(Some(&returned)).map_err(builder_error).map(|_| ())
         }
-    }
-
-    fn call_result(call: CallSiteValue<'_>) -> Result<BasicValueEnum<'_>, NativeError> {
-        call.try_as_basic_value().basic().ok_or_else(|| NativeError::new("a call that returns nothing"))
     }
 
     #[cfg(test)]
